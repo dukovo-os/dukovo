@@ -357,16 +357,25 @@ impl WindowTree {
 
     /// Gives the focus its place when the window first shows: where it was
     /// in the window's last run, else the widget marked
-    /// `.initial_focus()`, else the first stop.
+    /// `.initial_focus()`, else the first stop, where one in what is focused
+    /// last comes after all others.
     pub(crate) fn focus_first(&mut self) -> Option<Moved> {
         // The window's scrolls are where the last run left them, which the
         // focus may have been scrolled out of.
         if let Some(target) = self.returning_focus() {
             return self.give_focus(Some(target), false);
         }
-        let target =
-            self.marked_within(&[]).or_else(|| self.stops().first().map(|s| s.landing.clone()))?;
+        let target = self.marked_within(&[]).or_else(|| {
+            let mut stops = self.stops();
+            let first = stops.iter().position(|stop| !self.is_focused_last(&stop.landing));
+            (!stops.is_empty()).then(|| stops.swap_remove(first.unwrap_or(0)).landing)
+        })?;
         self.set_focus(Some(target))
+    }
+
+    fn is_focused_last(&self, path: &[usize]) -> bool {
+        let mut around = (0..=path.len()).filter_map(|depth| self.retained(&path[..depth]));
+        around.any(|node| node.modifiers.focused_last)
     }
 
     /// What the first element within the one at `path` that is marked
@@ -647,7 +656,8 @@ fn takes_asked(node: &Retained) -> bool {
 
 /// The first of `node`, which is at `path`, and of what is within it that
 /// `takes` the focus: of a widget with an
-/// [entry](crate::widget::AnyWidget::entry) the first in that.
+/// [entry](crate::widget::AnyWidget::entry) the first in that. What is focused
+/// last comes after what stands beside it.
 fn first_of(node: &Retained, path: &[usize], takes: fn(&Retained) -> bool) -> Option<Vec<usize>> {
     if !node.laid.placed {
         return None;
@@ -655,11 +665,17 @@ fn first_of(node: &Retained, path: &[usize], takes: fn(&Retained) -> bool) -> Op
     if takes(node) {
         return Some(path.to_vec());
     }
+    if node.modifiers.still {
+        return None;
+    }
     let entry = node.state.as_ref().and_then(|widget| widget.entry());
+    let waits = |index: &usize| node.children[*index].modifiers.focused_last;
     let others = (0..node.children.len()).filter(|index| Some(*index) != entry);
+    let (last, first): (Vec<usize>, Vec<usize>) = others.partition(waits);
     entry
         .into_iter()
-        .chain(others)
+        .chain(first)
+        .chain(last)
         .find_map(|index| first_of(node.children.get(index)?, &[path, &[index]].concat(), takes))
 }
 
@@ -692,6 +708,7 @@ fn gather(
             }
             return;
         }
+        Focus::None if node.modifiers.still => return,
         Focus::None => {}
     }
     for (index, child) in node.children.iter().enumerate() {
@@ -730,6 +747,9 @@ fn item_paths(node: &Retained, path: &mut Vec<usize>, items: &mut Vec<Vec<usize>
         items.push(path.clone());
         return;
     }
+    if node.modifiers.still {
+        return;
+    }
     for (index, child) in node.children.iter().enumerate() {
         path.push(index);
         item_paths(child, path, items);
@@ -750,12 +770,14 @@ fn group_above(root: &Retained, path: &[usize]) -> Option<Vec<usize>> {
     found
 }
 
-/// The node at `path`, if the last layout placed it and every node above
-/// it: what a loading placeholder unplaces keeps its own marks.
+/// The node at `path`, if something in it may take the focus: the last layout
+/// placed it and every node above it, as what a loading placeholder unplaces
+/// keeps its own marks, and none of them is a picture of itself.
 fn placed_at<'a>(root: &'a Retained, path: &[usize]) -> Option<&'a Retained> {
     let mut node = root;
     for &index in path {
-        node = node.children.get(index).filter(|child| child.laid.placed)?;
+        let open = |child: &&Retained| child.laid.placed && !child.modifiers.still;
+        node = node.children.get(index).filter(open)?;
     }
     Some(node)
 }

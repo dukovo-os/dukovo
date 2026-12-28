@@ -115,6 +115,12 @@
   },
   {
     "group": "Apps",
+    "id": "documents",
+    "title": "Documents",
+    "words": "save autosave versions history backup draft paper letter a4 print Saving Documents save By themselves When I press Save Also when I go to another window Earlier versions Keep them Fewer as they get older No new ones Room, at the most Now Never saved Paper Size Letter A4 Paper size"
+  },
+  {
+    "group": "Apps",
     "id": "startup-apps",
     "title": "Startup apps",
     "words": "autostart sign in log on boot launch open again Startup apps autostart sign in log on boot launch open again At sign-in Open my apps again"

@@ -35,6 +35,8 @@ pub enum DialogKind {
     EmojiPicker,
     /// `cx.authenticate`.
     SignIn,
+    /// `cx.print`.
+    Print,
 }
 
 /// The command whose work uses something: its `run`, or a task it spawned.

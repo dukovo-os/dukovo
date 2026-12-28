@@ -77,6 +77,12 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The names of the system's commands, a line each, which the SDK reads whole.
+[[annotations]]
+path = "userspace/programs/sdk/app-build/src/system-commands.txt"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # JSON has no comments.
 [[annotations]]
 path = [
@@ -613,6 +619,13 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # (userspace/programs/dukui/dukui-gallery/src/tests.rs).
 [[annotations]]
 path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The pages that the examples of printing give
+# (userspace/programs/sdk/examples/src/guides/printing.rs).
+[[annotations]]
+path = "userspace/programs/sdk/examples/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

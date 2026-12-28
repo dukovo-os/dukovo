@@ -19,6 +19,8 @@
 
 // The connection to docd, which only Dukovo has. The tests on Linux have a
 // stand-in for it.
+#[cfg(any(target_os = "linux", target_os = "radix"))]
+pub(crate) mod follows;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "service/elsewhere.rs")]
 mod link;
 #[cfg(test)]
@@ -34,12 +36,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
-use file_work::apps::{self, Choose, DOCUMENTS, Handed, Offer, Offered, Refused, Reply};
+use file_work::apps::{
+    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, Settings, Yes,
+};
+use file_work::said::Why;
+use file_work::versions::{Draft, Kept, NoVersions, Version};
 
 pub(crate) use self::link::Closer;
 use self::link::{Asking, BESIDE_MAX};
-use super::FileRef;
+use super::{FileError, FileErrorKind, FileRef};
 use crate::log;
+use crate::{Reason, Text};
 
 /// Why docd did not do what was asked.
 #[derive(Debug)]
@@ -56,6 +63,27 @@ impl From<io::Error> for NotDone {
     }
 }
 
+impl NotDone {
+    /// Why, as the person reads it.
+    pub(crate) fn reason(&self) -> Text {
+        let kind = match self {
+            NotDone::Refused(Refused::NotYours | Refused::NotAllowed) => FileErrorKind::Denied,
+            NotDone::Refused(Refused::Failed(why)) => match why {
+                Why::Denied | Why::ReadOnly | Why::Kept(_) => FileErrorKind::Denied,
+                Why::Missing => FileErrorKind::NotFound,
+                Why::Full => FileErrorKind::Full,
+                Why::Taken => FileErrorKind::Exists,
+                Why::TooLarge => FileErrorKind::TooLarge,
+                Why::DriveGone | Why::ServerGone => FileErrorKind::Gone,
+                Why::Unreadable | Why::Differs => FileErrorKind::Damaged,
+                _ => FileErrorKind::Other,
+            },
+            _ => FileErrorKind::Other,
+        };
+        FileError::of(kind).reason()
+    }
+}
+
 impl fmt::Display for NotDone {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -66,13 +94,16 @@ impl fmt::Display for NotDone {
 }
 
 /// Where docd is found, and where an app finds what it was handed.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub(crate) struct Service {
     socket: PathBuf,
     documents: PathBuf,
     /// Whether the app is in a sandbox, whose files docd cannot reach by
     /// the paths the app has.
     confined: bool,
+    /// The files that the app follows.
+    #[cfg(any(target_os = "linux", target_os = "radix"))]
+    follows: follows::Follows,
 }
 
 /// What an answer brings: files, each with a descriptor if one came.
@@ -88,16 +119,20 @@ impl Service {
             let inside = Path::new("/").join(APPS_AT).join("files");
             let confined = inside.exists();
             let socket = if confined { inside } else { allow::socket(uid).into() };
-            let service = Service { socket, documents: DOCUMENTS.into(), confined };
-            (uid != 0 && service.socket.exists()).then(|| Arc::new(service))
+            (uid != 0 && socket.exists()).then(|| Service::at(socket, DOCUMENTS.into(), confined))
         });
         found.clone()
     }
 
     /// The docd at `socket`, which hands files over in `documents`.
-    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn at(socket: PathBuf, documents: PathBuf, confined: bool) -> Arc<Service> {
-        Arc::new(Service { socket, documents, confined })
+        Arc::new(Service {
+            socket,
+            documents,
+            confined,
+            #[cfg(any(target_os = "linux", target_os = "radix"))]
+            follows: follows::Follows::default(),
+        })
     }
 
     /// Asks docd for what `ask` says, with descriptors of the files
@@ -189,10 +224,129 @@ impl Service {
         files.into_iter().map(told).collect()
     }
 
+    /// Keeps a version of the file at `path` as it is on the disk now, as
+    /// the app `app`, and waits until the copy is there to stay.
+    pub(crate) fn keep_version(&self, path: &Path, why: Kept, app: &str) -> Result<(), NotDone> {
+        let app = self.said(app);
+        match self.begin(apps::Ask::Keep { file: text(path)?, why, app }, &[])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// Keeps what `left_out` holds, which the person left out of the file at
+    /// `path`, as a version of it.
+    pub(crate) fn keep_left_out(
+        &self,
+        path: &Path,
+        left_out: &File,
+        app: &str,
+    ) -> Result<(), NotDone> {
+        let app = self.said(app);
+        let keep = apps::Ask::Keep { file: text(path)?, why: Kept::LeftOut, app };
+        match self.begin(keep, &[left_out])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// The earlier versions of the file at `path`, the last one first, and
+    /// why no more are kept, if none are.
+    pub(crate) fn versions(
+        &self,
+        path: &Path,
+    ) -> Result<(Vec<Version>, Option<NoVersions>), NotDone> {
+        let mut asking = self.begin(apps::Ask::Versions { file: text(path)? }, &[])?;
+        let mut versions = Vec::new();
+        loop {
+            match asking.answer()?.0 {
+                DocumentReply::Versions(part) => {
+                    versions.extend(part.rows.rows);
+                    if !part.rows.more {
+                        return Ok((versions, part.none));
+                    }
+                }
+                other => return Err(unasked(&other)),
+            }
+        }
+    }
+
+    /// The version `id` of the file at `path`, to be read.
+    pub(crate) fn version(&self, path: &Path, id: String) -> Result<File, NotDone> {
+        let (answer, beside) =
+            self.begin(apps::Ask::Version { file: text(path)?, id }, &[])?.answer()?;
+        match (answer, beside.into_iter().next()) {
+            (DocumentReply::Version(_), Some(file)) => Ok(file),
+            (other, _) => Err(unasked(&other)),
+        }
+    }
+
+    /// Gives the file at `path` another name, moves it to `folder`, or does
+    /// both, and gives it back at its new place.
+    pub(crate) fn move_file(
+        self: &Arc<Service>,
+        path: &Path,
+        name: Option<String>,
+        folder: Option<&Path>,
+    ) -> Result<FileRef, NotDone> {
+        let folder = folder.map(text).transpose()?;
+        let files = self.handed(apps::Ask::Move { file: text(path)?, name, folder })?;
+        let moved = files.into_iter().next();
+        let (handed, file) = moved.ok_or(NotDone::Refused(Refused::NotYours))?;
+        Ok(FileRef::given(self, handed, file, false))
+    }
+
+    /// Takes the file that was at `path` out of the Trash.
+    pub(crate) fn put_back(&self, path: &Path) -> Result<(), NotDone> {
+        match self.begin(apps::Ask::PutBack { file: text(path)? }, &[])?.answer()?.0 {
+            DocumentReply::Ok => Ok(()),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// Whether the file that was at `path` is in the Trash.
+    pub(crate) fn is_in_trash(&self, path: &Path) -> Result<bool, NotDone> {
+        match self.begin(apps::Ask::InTrash { file: text(path)? }, &[])?.answer()?.0 {
+            Yes::Ok => Ok(true),
+            Yes::Refused(Refused::Failed(Why::Missing | Why::Taken)) => Ok(false),
+            Yes::Refused(why) => Err(NotDone::Refused(why)),
+        }
+    }
+
+    /// Tells docd all that the app `app` has that was never saved, and gives
+    /// the IDs of those the person deleted in Settings.
+    pub(crate) fn drafts(&self, drafts: Vec<Draft>, app: &str) -> Result<Vec<String>, NotDone> {
+        let app = self.said(app);
+        match self.begin(apps::Ask::Drafts { drafts, app }, &[])?.answer()?.0 {
+            DocumentReply::Dropped(ids) => Ok(ids),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// What the person chose for the documents of every app.
+    pub(crate) fn settings(&self) -> Result<Settings, NotDone> {
+        match self.begin(apps::Ask::Settings, &[])?.answer()?.0 {
+            DocumentReply::Settings(settings) => Ok(settings),
+            other => Err(unasked(&other)),
+        }
+    }
+
+    /// `app` as docd is told it: it knows a confined app by its socket.
+    fn said(&self, app: &str) -> Option<String> {
+        (!self.confined).then(|| app.to_owned())
+    }
+
     /// Whether the file at `path` is one that docd serves, so that it can
     /// give a descriptor of the file itself.
     pub(super) fn serves(&self, path: &Path) -> bool {
         self.confined && path.starts_with(&self.documents)
+    }
+
+    /// Whether `path` is where docd serves a file, or a folder, that it
+    /// handed over by itself: its folder there is the app's alone.
+    pub(crate) fn hands_alone(&self, path: &Path) -> bool {
+        let under = path.strip_prefix(&self.documents);
+        self.confined && under.is_ok_and(|under| under.components().count() == 2)
     }
 }
 
@@ -200,6 +354,14 @@ impl Service {
 fn text(path: &Path) -> io::Result<String> {
     let whole = || io::Error::new(io::ErrorKind::InvalidInput, "a name that is not UTF-8");
     path.to_str().map(str::to_owned).ok_or_else(whole)
+}
+
+/// Why the documents' `reply` is not what was asked for.
+fn unasked(reply: &DocumentReply) -> NotDone {
+    match reply {
+        DocumentReply::Refused(why) => NotDone::Refused(why.clone()),
+        _ => unknown(),
+    }
 }
 
 /// An answer to something else than was asked.

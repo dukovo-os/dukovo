@@ -29,6 +29,7 @@
 
 pub(crate) mod access;
 mod adapter;
+pub(crate) mod apart;
 mod columns;
 pub(crate) mod drawings;
 #[cfg(feature = "preview")]
@@ -537,8 +538,9 @@ impl WindowTree {
     }
 
     /// Records the window as [`WindowTree::paint`] does with everything
-    /// drawn anew, for a test of what is drawn again ([`drawings`]).
-    #[cfg(all(test, feature = "testing"))]
+    /// drawn anew, for a test of what is drawn again ([`drawings`]) and for
+    /// one that reads the words it draws.
+    #[cfg(feature = "testing")]
     pub(crate) fn paint_anew(&mut self) -> Scene {
         self.paint_with(None)
     }
@@ -669,7 +671,7 @@ impl WindowTree {
     /// The surfaces the window's widgets show are passed by: they are
     /// hit-tested alone ([`WindowTree::hit_layer`]).
     pub(crate) fn hit(&self, point: Point) -> Vec<Vec<usize>> {
-        self.hit_within(point, None)
+        self.out_of_still(self.hit_within(point, None))
     }
 
     /// Sends `event` to the widget it is for and up through the widgets
@@ -1648,7 +1650,7 @@ fn update(
             dirty = Dirty::ALL;
         }
     }
-    if *node.modifiers != *element.modifiers {
+    if !Rc::ptr_eq(&node.modifiers, &element.modifiers) && node.modifiers != element.modifiers {
         // The widgets below read the scheme, the direction and the control
         // size this node's modifiers set, so they are laid out and drawn
         // again too.

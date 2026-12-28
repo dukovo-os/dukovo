@@ -484,6 +484,7 @@ impl Link {
             told.events.extend(object.told().into_iter().map(power_event));
         }
         told.hear_above();
+        told.hear_title_presses();
         told.hear_readers();
         told.hear_desk();
         told.hear_found();

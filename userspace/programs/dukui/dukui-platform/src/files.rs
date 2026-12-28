@@ -8,7 +8,7 @@
 //! type a file's name gives ([`content_type`]).
 
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -166,6 +166,56 @@ pub fn write_whole_with(path: &Path, bytes: &[u8], name: &str, value: &[u8]) -> 
     })
 }
 
+/// What [`write_whole_unless`] did.
+#[derive(Debug)]
+pub enum Written {
+    /// The new file is in place: what the system says of it.
+    Whole(Metadata),
+    /// The new file is in place, but the disk did not say that it is there
+    /// after a power cut.
+    Unsure(Metadata, io::Error),
+    /// The file was left as it is.
+    Not,
+}
+
+/// [`write_whole`], with the content put in by `fill` and, once it is on the
+/// disk, `stands` asked whether the file at `path` is still one to write
+/// over: it is given what the system says of the file, or none where there is
+/// no file. Little time is left after that for another program to change the
+/// file unseen.
+///
+/// # Errors
+///
+/// As [`write_whole`].
+pub fn write_whole_unless(
+    path: &Path,
+    fill: impl FnOnce(&mut File) -> io::Result<()>,
+    stands: impl FnOnce(Option<&Metadata>) -> bool,
+) -> io::Result<Written> {
+    let mut refused = false;
+    let done = put_in_place(path, |copy, _| {
+        fill(copy)?;
+        copy.sync_all()?;
+        let there = match fs::metadata(path) {
+            Ok(there) => Some(there),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error),
+        };
+        refused = !stands(there.as_ref());
+        if refused {
+            // An error takes the copy away and leaves the file.
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        Ok(())
+    });
+    match done {
+        Ok((new, None)) => Ok(Written::Whole(new)),
+        Ok((new, Some(error))) => Ok(Written::Unsure(new, error)),
+        Err(_) if refused => Ok(Written::Not),
+        Err(error) => Err(error),
+    }
+}
+
 /// Writes `bytes` as the whole file at `path`, which its owner alone may read,
 /// for another program that runs now: whoever opens it meanwhile has the old
 /// file or the new one, but neither is made to last through a power cut. A
@@ -197,6 +247,16 @@ pub fn attribute(path: &Path, name: &str) -> io::Result<Option<Vec<u8>>> {
     system::attribute(path, name)
 }
 
+/// Has the names in `folder` last through a power cut.
+///
+/// # Errors
+///
+/// What the system says when it could not, but not of a disk that has no
+/// way to, such as a network drive.
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    system::sync_folder(folder)
+}
+
 /// The folder of the file at `path`, and its name there.
 fn place_of(path: &Path) -> io::Result<(&Path, &OsStr)> {
     let name = path.file_name().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
@@ -207,6 +267,16 @@ fn place_of(path: &Path) -> io::Result<(&Path, &OsStr)> {
 /// [`write_whole`], with the copy's content put in by `fill`, which gets
 /// the copy and its path.
 fn replace(path: &Path, fill: impl FnOnce(&mut File, &Path) -> io::Result<()>) -> io::Result<()> {
+    put_in_place(path, fill)?.1.map_or(Ok(()), Err)
+}
+
+/// [`replace`], which gives what the system says of the new file, and the
+/// error of the last step alone apart: the new file is in place, and may be
+/// gone after a power cut.
+fn put_in_place(
+    path: &Path,
+    fill: impl FnOnce(&mut File, &Path) -> io::Result<()>,
+) -> io::Result<(Metadata, Option<io::Error>)> {
     let path = link_end(path)?;
     let (folder, name) = place_of(&path)?;
     let mode = match fs::metadata(&path) {
@@ -222,8 +292,7 @@ fn replace(path: &Path, fill: impl FnOnce(&mut File, &Path) -> io::Result<()>) -
         // be removed is a hidden file and no more.
         let _ = fs::remove_file(&made);
     }
-    written?;
-    system::sync_folder(folder)
+    Ok((written?, sync_folder(folder).err()))
 }
 
 fn fill_and_rename(
@@ -232,14 +301,17 @@ fn fill_and_rename(
     path: &Path,
     mode: Option<system::Mode>,
     fill: impl FnOnce(&mut File, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Metadata> {
     fill(&mut copy, made)?;
     if let Some(mode) = mode {
         // Set on the open file, so the umask takes no bit away.
         system::set_mode(&copy, mode)?;
     }
+    system::keep_time(&copy);
     copy.sync_all()?;
-    fs::rename(made, path)
+    let new = copy.metadata()?;
+    fs::rename(made, path)?;
+    Ok(system::in_place(&copy, new))
 }
 
 /// The file `path` names once every symbolic link at its end is followed.
@@ -381,6 +453,27 @@ mod tests {
         assert_eq!(failed.unwrap_err().kind(), io::ErrorKind::StorageFull);
         assert_eq!(fs::read(&file).unwrap(), b"old");
         assert_eq!(folder.names(), ["note.txt"]);
+    }
+
+    #[test]
+    fn a_file_that_does_not_stand_is_left_and_one_that_does_is_told_of() {
+        let folder = Folder::new();
+        let file = folder.0.join("note.txt");
+        fs::write(&file, b"theirs").unwrap();
+        let fill = |copy: &mut File| copy.write_all(b"mine");
+        let left = write_whole_unless(&file, fill, |there| there.is_none()).unwrap();
+        assert!(matches!(left, Written::Not));
+        assert_eq!(fs::read(&file).unwrap(), b"theirs");
+        assert_eq!(folder.names(), ["note.txt"]);
+        let size = |there: Option<&Metadata>| there.map(Metadata::len);
+        let done = write_whole_unless(&file, fill, |there| size(there) == Some(6)).unwrap();
+        let Written::Whole(new) = done else { panic!("it stands") };
+        let there = fs::metadata(&file).unwrap();
+        assert_eq!((new.len(), new.modified().unwrap()), (4, there.modified().unwrap()));
+        let full = |_: &mut File| Err(io::Error::from(io::ErrorKind::StorageFull));
+        let failed = write_whole_unless(&file, full, |_| true).unwrap_err();
+        assert_eq!(failed.kind(), io::ErrorKind::StorageFull);
+        assert_eq!(fs::read(&file).unwrap(), b"mine");
     }
 
     #[test]

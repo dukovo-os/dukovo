@@ -35,7 +35,7 @@ use crate::controls::look::{
     Touch, control_height, from_start, paint_cross, text_options, two_stops,
 };
 use crate::dialog::{Press, own_button};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::ids::{Address, StepId};
 use crate::render::Painter;
 use crate::style::{Corner, Elevation, Outline};
@@ -104,7 +104,7 @@ pub(crate) fn bar<C>(text: Text, button: Option<(Text, Press)>) -> Element<C> {
     let has_button = button.is_some();
     let button = button.map(|(label, press)| own_button::<C>(label, press, false));
     let close =
-        has_button.then(|| Element::new(Kind::Widget(Rc::new(CloseKind)), Vec::new(), false));
+        has_button.then(|| Element::new(Kind::Widget(Rc::new(CloseKind(None))), Vec::new(), false));
     let children = button.into_iter().chain(close).collect();
     Element::new(Kind::Widget(Rc::new(BarKind { text, has_button })), children, false)
         .clip(Outline::Rounded(Corner::Menu))
@@ -214,9 +214,15 @@ impl AnyWidget for BarWidget {
 const CROSS: f64 = 8.0;
 const CROSS_ROOM: f64 = 8.0;
 
-/// The close mark at the end of a bar with a button, which takes it down.
-#[derive(Clone, Copy)]
-struct CloseKind;
+/// The close mark at the end of a bar with a button, which takes it down, or
+/// the one that sends this.
+#[derive(Clone)]
+struct CloseKind(Option<Act>);
+
+/// A close mark that sends `act`, for a message of DukUI's own.
+pub(crate) fn close_mark<C>(act: Act) -> Element<C> {
+    Element::new(Kind::Widget(Rc::new(CloseKind(Some(act)))), Vec::new(), false)
+}
 
 impl ElementKind for CloseKind {
     fn name(&self) -> &'static str {
@@ -224,16 +230,22 @@ impl ElementKind for CloseKind {
     }
 
     fn build(&self, _cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(CloseWidget { touch: Touch::default() })
+        Box::new(CloseWidget { kind: self.clone(), touch: Touch::default() })
     }
 }
 
 struct CloseWidget {
+    kind: CloseKind,
     touch: Touch,
 }
 
 impl AnyWidget for CloseWidget {
-    fn update(&mut self, _element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {}
+    fn update(&mut self, element: &dyn ElementKind, _cx: &mut UpdateCx<'_>) {
+        let element: &dyn std::any::Any = element;
+        if let Some(kind) = element.downcast_ref::<CloseKind>() {
+            self.kind = kind.clone();
+        }
+    }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let height = control_height(cx.inherited.tokens, cx.control_size());
@@ -255,7 +267,10 @@ impl AnyWidget for CloseWidget {
             cx.repaint();
         }
         if touched.activated {
-            cx.effects.push(Effect::BarClosed);
+            match &self.kind.0 {
+                Some(act) => cx.send(act.clone()),
+                None => cx.effects.push(Effect::BarClosed),
+            }
         }
         Handled::Yes
     }
@@ -267,14 +282,20 @@ impl AnyWidget for CloseWidget {
     }
 }
 
-/// The window's foot: the bar, if there is one, and the question a
-/// `confirm` command asks, which is a surface and takes no room.
+/// The window's foot: the bar, if there is one, and the dialogs of DukUI's
+/// own, each a surface that takes no room.
 #[derive(Clone, Copy)]
 pub(crate) struct DockKind;
 
-/// The element of the dock holding `bar` and `question`.
-pub(crate) fn dock<C>(bar: Element<C>, question: Element<C>, chooser: Element<C>) -> Element<C> {
-    let children = vec![bar, question, chooser];
+/// The element of the dock holding `bar`, `question` and the dialogs of a
+/// chooser and of the sheet of Print.
+pub(crate) fn dock<C>(
+    bar: Element<C>,
+    question: Element<C>,
+    chooser: Element<C>,
+    print: Element<C>,
+) -> Element<C> {
+    let children = vec![bar, question, chooser, print];
     Element::new(Kind::Widget(Rc::new(DockKind)), children, false)
 }
 
@@ -297,10 +318,10 @@ impl AnyWidget for DockWidget {
         let bar = cx.measure(0, room.loosen().deflate(2.0 * FOOT, FOOT));
         cx.place(0, Point::new(0.0, 0.0), bar);
         let none = Size::new(0.0, 0.0);
-        let question = cx.measure(1, Constraints::tight(none));
-        cx.place(1, Point::new(0.0, 0.0), question);
-        let chooser = cx.measure(2, Constraints::tight(none));
-        cx.place(2, Point::new(0.0, 0.0), chooser);
+        for dialog in 1..cx.len() {
+            let size = cx.measure(dialog, Constraints::tight(none));
+            cx.place(dialog, Point::new(0.0, 0.0), size);
+        }
         room.fit(bar)
     }
 

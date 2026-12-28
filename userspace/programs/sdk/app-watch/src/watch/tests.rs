@@ -264,16 +264,21 @@ fn a_crate_that_the_app_takes_no_more_can_go_away() {
     let project = workspace("watch-crate-gone");
     project.begins(&[]);
     assert_eq!(project.says(), "one shared");
-    fs::remove_dir_all(project.folder.at("shared")).unwrap();
+    // Its files go in one step, and what is saved after them one at a time:
+    // a build may begin between any two saves.
+    fs::rename(project.folder.at("shared"), project.folder.at("aside")).unwrap();
     project.begins(&["shared/Cargo.toml", "shared/src/lib.rs"]);
     project.fails();
     let manifest = fs::read_to_string(project.folder.at("app/Cargo.toml")).unwrap();
     let manifest = manifest.replace("shared = { path = \"../shared\" }\n", "");
     let members = "[workspace]\nresolver = \"3\"\nmembers = [\"app\", \"other\"]\n";
-    project.folder.write("Cargo.toml", members);
-    project.folder.write("app/Cargo.toml", &manifest);
+    for (file, text) in [("Cargo.toml", members), ("app/Cargo.toml", &manifest)] {
+        project.folder.write(file, text);
+        project.begins(&[file]);
+        project.fails();
+    }
     project.folder.write("app/src/main.rs", "fn main() { println!(\"alone\"); }\n");
-    project.begins(&["Cargo.toml", "app/Cargo.toml", "app/src/main.rs"]);
+    project.begins(&["app/src/main.rs"]);
     assert_eq!(project.says(), "alone");
     project.is_silent();
 }

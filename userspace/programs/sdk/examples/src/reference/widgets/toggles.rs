@@ -7,6 +7,7 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
+use crate::reference::roles;
 use crate::shown;
 
 struct Sharing {
@@ -64,4 +65,10 @@ fn a_click_turns_location_on() {
     let mut app = TestApp::showing(Sharing::default());
     app.click(Role::CheckBox, "Include location");
     assert!(app.find(Role::CheckBox, "Include location").is_checked());
+}
+
+#[test]
+fn a_toggle_is_read_as_a_check_box() {
+    let mut app = TestApp::new(toggle_picture());
+    roles::hold(&mut app, &[("toggle", Role::CheckBox, "Include location")]);
 }

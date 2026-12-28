@@ -21,8 +21,9 @@ send the answer back as a command. `None` means the person canceled.
 `FileRequest::open()` answers with one `FileRef`, and with a list after
 `.multiple()`. `.kinds(..)` shows files of those kinds, though the person
 may still pick "All files". `FileRequest::save(name)` offers a name, and
-replacing a file is asked first. `FolderRequest::new()` gives the right to a
-folder.
+replacing a file is asked first. `.beside(&file)` begins in the folder of a
+file that the app has, and else a chooser begins where the person chose last.
+`FolderRequest::new()` gives the right to a folder.
 
 A chooser does not open for a command that a client or a web page began: the
 answer is `None` at once.
@@ -62,6 +63,20 @@ gives its error and the rest follow.
 folder's right. None reaches outside the folder: a `RelativePath` has no
 `..`, and a link that leads out is refused. A file that the person handed
 over alone cannot be renamed or deleted.
+
+## Follow a file
+
+`watch(file, make)` in a component's `subscriptions` tells it what becomes of a
+file, or of the names in a folder, whichever program did it. Look again at
+`Changed`, take the file that comes with `Renamed`, and say so at `Removed`.
+What changed since the app last read the file comes first.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/files/folder.rs:FileChange}}
+```
+
+A window whose document is a file needs none of this: it follows its file
+[by itself](dukui-documents.md).
 
 ## Keep a file for later
 
@@ -120,6 +135,20 @@ An app is one process: a second launch hands its files and links to the one that
 With neither, it opens a new window, or brings forward the one window of a `.single_window()` app.
 In a test, `app.open_files([&file])` and `app.open_link(address, Origin::Person)` play the person,
 and start the app where nothing did before. `app.launch_again()` is a launch with neither.
+
+## Documents
+
+An app whose windows are files, as a text editor's are, does not do all this
+by hand. It says how its document becomes the bytes of a file and back, and
+DukUI has the rest: a window for each, the File menu, saving by itself,
+drafts, earlier versions and printing.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/documents.rs:app}}
+```
+
+[Documents](dukui-documents.md) makes one step by step, and
+`dukovo new --from markdown` starts from a whole app of this kind.
 
 ## Pictures
 

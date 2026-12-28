@@ -19,6 +19,7 @@ use file_work::{is_in, split};
 use crate::desk::Conn;
 use crate::history::Done;
 use crate::records::{Record, Way};
+use crate::versions::Follow;
 
 /// How long a job runs beside another that has its disk.
 const TRIAL: Duration = Duration::from_secs(1);
@@ -293,6 +294,29 @@ impl Job {
                 _ => 0,
             },
         }
+    }
+
+    /// Whether it deletes files for good.
+    fn deletes(&self) -> bool {
+        let is_act = matches!(self.doing.act, Act::Delete | Act::Empty);
+        is_act && matches!(self.is_for, For::New | For::Age)
+    }
+
+    /// What the versions of files are told as it begins with `order`: what it
+    /// deletes for good, if it does.
+    #[must_use]
+    pub fn goes(&self, order: &Order) -> Option<Follow> {
+        self.deletes().then(|| {
+            let paths = || order.items.iter().map(|item| item.path.clone()).collect();
+            let paths = (self.doing.act == Act::Delete).then(paths);
+            Follow::Goes { job: self.doing.id, paths }
+        })
+    }
+
+    /// What they are told as it ends.
+    #[must_use]
+    pub fn went(&self) -> Option<Follow> {
+        self.deletes().then_some(Follow::Went { job: self.doing.id })
     }
 
     fn state(&self) -> State {

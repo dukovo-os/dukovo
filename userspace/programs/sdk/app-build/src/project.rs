@@ -22,7 +22,7 @@ use serde_json::{Map, Value as Json, json};
 
 use crate::bundle::{self, At, Bundle, Kind, Permission, in_words, place_of, places_of};
 use crate::error::read;
-use crate::{Context, Error, Result};
+use crate::{Context, Error, Result, system_commands};
 
 /// Where a bundle keeps its icon, without the file's extension.
 pub const ICON_AT: &str = "resources/app";
@@ -227,9 +227,37 @@ impl Project {
         self.rest(&mut out).map_err(|wrong| vec![wrong])?;
         let (text, origins) = out.finish();
         match manifest::bundle::from_json(&text) {
-            Ok(_) => Ok(text),
+            Ok(manifest) => match self.taken(&manifest) {
+                wrongs if wrongs.is_empty() => Ok(text),
+                wrongs => Err(wrongs),
+            },
             Err(errors) => Err(self.refused(&errors, &origins)),
         }
+    }
+
+    /// The commands of `manifest` that a Dukovo has already, for which it would
+    /// refuse to install the app.
+    fn taken(&self, manifest: &manifest::bundle::Manifest) -> Vec<Wrong> {
+        let names = manifest.commands.iter().map(|command| command.name.to_string());
+        let taken = names.filter(|name| system_commands::has(name));
+        taken
+            .map(|name| {
+                let what = format!("its command `{name}` is one of the system's own");
+                let wrong = Wrong::new(bundle::FILE, what);
+                if self.bundle.commands.contains_key(&name) {
+                    let hint = "Give the command another name.";
+                    wrong.at(self.bundle.at(&format!("commands.{name}"))).hint(hint)
+                } else if self.bundle.kind == Kind::Command {
+                    let hint = "Give the command a name of its own in `[commands]`, or the ID \
+                                another last part.";
+                    wrong.at(self.bundle.at("id")).hint(hint)
+                } else {
+                    let hint = "The command is named after the last part of the ID. Give the ID \
+                                another one.";
+                    wrong.at(self.bundle.at("id")).hint(hint)
+                }
+            })
+            .collect()
     }
 
     /// The fields that say what the app is.
@@ -1009,6 +1037,37 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&german).unwrap();
         std::fs::write(german.join("main.ftl"), "app-name = Zwei\n    Zeilen\n").unwrap();
         assert_eq!(wrong("").file, Path::new("i18n/de"));
+    }
+
+    #[test]
+    fn a_command_of_the_system_s_own_name_is_refused_where_its_name_is_from() {
+        let folder = scratch("taken");
+        let wrong = |more: &str, id: &str| {
+            counter(&folder.0, more).unwrap();
+            let file = folder.0.join(bundle::FILE);
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("org.example.counter", id)).unwrap();
+            let wrongs = Project::read(&folder.0).unwrap().made(&defaults()).unwrap_err();
+            let [wrong] = &wrongs[..] else { panic!("{wrongs:?}") };
+            assert_eq!(wrong.file, Path::new(bundle::FILE));
+            (wrong.message.clone(), wrong.at.unwrap().line, wrong.hint.clone().unwrap())
+        };
+        let (message, line, hint) = wrong("", "org.example.tar");
+        assert_eq!(message, "its command `tar` is one of the system's own");
+        assert_eq!((line, hint.contains("[commands]")), (1, false));
+        let (_, line, hint) = wrong("kind = \"command\"\n", "org.example.tar");
+        assert_eq!((line, hint.contains("[commands]")), (1, true));
+        // The ID may end in any name when the command has another.
+        let more = "kind = \"command\"\n[commands]\nls = \"sandbox\"\npack = \"sandbox\"\n";
+        let (message, line, _) = wrong(more, "org.example.tar");
+        assert_eq!((message.as_str(), line), ("its command `ls` is one of the system's own", 7));
+        // A service adds no command.
+        std::fs::write(
+            folder.0.join(bundle::FILE),
+            BUNDLE.replace("counter", "tar") + "kind = \"service\"\n",
+        )
+        .unwrap();
+        Project::read(&folder.0).unwrap().made(&defaults()).unwrap();
     }
 
     #[test]

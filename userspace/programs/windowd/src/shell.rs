@@ -102,7 +102,7 @@ use smithay::{
     delegate_xdg_decoration, delegate_xdg_dialog, delegate_xdg_shell,
 };
 use sysapi::time::monotonic_ns;
-use window_frame::{Bar, Edge};
+use window_frame::{Bar, Edge, Rect};
 
 use crate::access;
 use crate::activation::Forward;
@@ -511,6 +511,22 @@ impl Shell {
         TitleBar::of(window).keep_above(&self.display, above);
         self.windows.restack();
         self.changed.windows = true;
+    }
+
+    /// Where the title of `window` lies from its corner, if that opens
+    /// something and `at` is on it.
+    pub fn title_pressed(&self, window: &Window, at: Point<f64, Logical>) -> Option<Rect> {
+        let framed = self.windows.framed(window)?;
+        let title = framed.title_at().filter(|title| title.to_f64().contains(at))?;
+        let from = title.loc - framed.geometry_at();
+        Some(Rect::new(from.x, from.y, title.size.w, title.size.h))
+    }
+
+    /// Tells the program of `window` that the person pressed its title, if
+    /// that opens something and `at` is on it.
+    pub fn press_title(&mut self, window: &Window, at: Point<f64, Logical>) {
+        let Some(place) = self.title_pressed(window, at) else { return };
+        TitleBar::of(window).say_pressed(&self.display, SERIAL_COUNTER.next_serial(), place);
     }
 
     /// Has every xdg toplevel have the `suspended` state, or not: the

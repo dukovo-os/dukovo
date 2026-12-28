@@ -19,6 +19,7 @@ use super::past::Asked;
 use super::told::{HEARS, Told};
 use super::{APP_NAME, App, Folders, checked_bundle, logged, name_in, opening_title};
 use crate::about::Facts;
+use crate::context;
 use crate::error::{Error, Result};
 use crate::file::service::Service;
 use crate::host::first::FirstFrame;
@@ -161,7 +162,11 @@ impl App {
         let id = self.id.clone();
         let image_cache = self.image_cache;
         let mut runtime = self.start(Box::new(DateTime::now), Rng::from_system(), folders);
-        runtime.hand_over_by(Service::of_the_person());
+        let service = Service::of_the_person();
+        if let Some(desk) = context::desk() {
+            desk.keep_with(service.as_ref());
+        }
+        runtime.hand_over_by(service);
         let options = WindowOptions {
             title: opening_title(&id, &catalog),
             app_id: id.clone(),

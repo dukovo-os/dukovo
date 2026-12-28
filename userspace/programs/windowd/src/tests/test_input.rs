@@ -15,6 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use display_pattern::pattern;
 use dukui_driver::{Driver, Error};
 use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_A, KEY_B, KEY_D, KEY_F2, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
@@ -22,7 +23,7 @@ use input::abi::{
 };
 use window_protocols::client::{TreeSaid, WindowSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
-use window_test::{Heard, PowerState, PowerTold};
+use window_test::{Client, Heard, PowerState, PowerTold};
 
 use super::desks::{SUPER_CTRL, chord};
 use super::{PATIENCE, PERSON, Program, World, middle};
@@ -598,6 +599,40 @@ fn a_tree_that_was_coming_is_none_once_its_window_goes_or_is_described_no_more()
         assert_eq!(wait_for(&mut world, &answered).unwrap(), None, "{what}");
         assert_eq!(world.desktop.trees_held(), 0, "{what}");
     }
+}
+
+/// A menu has its items in the tree before it shows: a click on one would
+/// go to what is there still.
+#[test]
+fn a_tree_waits_for_the_popup_that_its_window_opens() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    windows_of(&mut world, &tester, 1);
+    assert!(tree_of(&mut world, &tester, 1).unwrap().is_some());
+
+    let ((placed, is_placed), (draw, drawn)) = (mpsc::channel(), mpsc::channel());
+    let opens = move |client: &mut Client| {
+        let waits = move || {
+            placed.send(()).unwrap();
+            drawn.recv().unwrap();
+        };
+        client.popup_drawn_after((100, 60), (20, 20), 21, false, waits).unwrap();
+    };
+    program.jobs.send(Box::new(opens)).unwrap();
+    wait_for(&mut world, &is_placed);
+    let answered = asks_tree(&tester, 1);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+    for _ in 0..20 {
+        world.turn();
+    }
+    assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+    draw.send(()).unwrap();
+    assert!(wait_for(&mut world, &answered).unwrap().is_some());
+    let (left, top) = middle((320, 200));
+    world.settle();
+    assert_eq!(world.colour(left + 20, top + 20), pattern::colour(21, 0, 0));
 }
 
 /// So a look for something in every window does not wait for one behind the

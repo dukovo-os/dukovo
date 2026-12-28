@@ -1,0 +1,33 @@
+SPDX-FileCopyrightText: the krilla authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+krilla takes the JPEG and GIF decoders with their features as they come.
+For JPEG that turns on the paths for one processor, which are the
+decoder's only unsafe code, and for GIF the palettes that only writing one
+needs. Cargo joins the features of all that use a crate, so every app
+that links DukUI would have both, where DukUI's own pictures go without.
+krilla only reads the head of a file with them, so it loses nothing.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -91,7 +91,9 @@
+ 
+ [dependencies.gif]
+ version = "0.14.2"
++features = ["std"]
+ optional = true
++default-features = false
+ 
+ [dependencies.hayro-write]
+ version = "0.7.0"
+@@ -156,7 +158,9 @@
+ 
+ [dependencies.zune-jpeg]
+ version = "0.5.5"
++features = ["std"]
+ optional = true
++default-features = false
+ 
+ [dev-dependencies.parley]
+ version = "0.8.0"

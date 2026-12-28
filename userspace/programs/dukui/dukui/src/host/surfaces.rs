@@ -388,8 +388,9 @@ impl Surfaces {
     }
 
     /// The widget that had the focus before the menus it is in, at
-    /// `focus`, took it; none where it is in no menu.
-    pub(super) fn before_menus(&self, focus: &[usize]) -> Option<&NodeRef> {
+    /// `focus`, took it, or none if nothing had it. None at all where it is
+    /// in no menu.
+    pub(super) fn before_menus(&self, focus: &[usize]) -> Option<Option<&NodeRef>> {
         let mut found: Option<&NodeRef> = None;
         // A chain of menus is no longer than the layers there are.
         for _ in 0..self.layers.len() {
@@ -397,10 +398,11 @@ impl Surfaces {
             let layer = at.first().and_then(|root| self.get(root.checked_sub(FIRST)?));
             match layer.filter(|layer| layer.is_menu()).and_then(|layer| layer.restore.as_ref()) {
                 Some(Some(before)) => found = Some(before),
-                _ => break,
+                Some(None) => return Some(None),
+                None => break,
             }
         }
-        found
+        found.map(Some)
     }
 
     /// The path of the widget whose surface the surface that the widget
@@ -681,7 +683,7 @@ impl WindowHost {
                 self.tree.focus_dialog(&[FIRST + index]);
             }
             _ if refocus => {
-                self.tree.refocus();
+                self.refocus();
             }
             _ => {}
         }
@@ -981,12 +983,18 @@ impl WindowHost {
 
     /// Whether the screen reader's `request`, made of `window`, is refused:
     /// it acts on a widget a modal dialog keeps the person from, as the
-    /// pointer's press there is.
+    /// pointer's press there is, or on one that is only to be looked at.
     fn act_refused(&self, window: WindowId, request: &accesskit::ActionRequest) -> bool {
-        if !self.shows_window(window) || self.surfaces.modal().is_none() {
+        if !self.shows_window(window) {
             return false;
         }
-        self.tree.path_of(request.target_node).is_none_or(|path| self.surfaces.blocked(&path))
+        match self.tree.path_of(request.target_node) {
+            Some(path) => {
+                let blocked = self.surfaces.modal().is_some() && self.surfaces.blocked(&path);
+                blocked || self.tree.is_in_still(&path)
+            }
+            None => self.surfaces.modal().is_some(),
+        }
     }
 
     /// After the platform's events were handled: the keyboard that left
@@ -1267,6 +1275,29 @@ impl WindowHost {
         !grabbing.is_empty()
     }
 
+    /// The platform's window of the modal dialog that the person is to answer
+    /// first, if one shows.
+    pub(super) fn asking(&self) -> Option<WindowId> {
+        self.surfaces.get(self.surfaces.modal()?)?.window
+    }
+
+    /// The screen reader's `request` is about to be done. One that opens a
+    /// menu or a list of a widget in the window itself dismisses the popups
+    /// that grab, as a press there does, and goes on: the menu takes the
+    /// keyboard from them, and is about the window and not about them.
+    pub(super) fn reader_opens<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        request: &accesskit::ActionRequest,
+    ) {
+        use accesskit::Action::{Expand, ShowContextMenu};
+        let opens = matches!(request.action, Expand | ShowContextMenu);
+        let in_window = |path: Vec<usize>| path.first().is_none_or(|root| *root < FIRST);
+        if opens && self.tree.path_of(request.target_node).is_some_and(in_window) {
+            self.pressed_outside_surfaces(app);
+        }
+    }
+
     /// Whether the window has the person answer a modal dialog. One opens
     /// only as the window is laid out, for a frame that may be a refresh
     /// away and that a hidden window does not get: until then the view
@@ -1483,6 +1514,11 @@ impl WindowHost {
             Some(layer) => self.tree.hit_layer(layer, at),
             None => self.tree.hit(at),
         }
+    }
+
+    /// The pointer's hits at `at` for a turn of the wheel there.
+    pub(super) fn hit_to_scroll(&self, at: Point) -> Vec<Vec<usize>> {
+        self.tree.hit_to_scroll(self.pointer_layer, at)
     }
 
     /// The path of the deepest element at `at` of the platform's window

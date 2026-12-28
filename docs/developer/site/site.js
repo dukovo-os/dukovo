@@ -143,8 +143,12 @@ if (box) {
     if (!pages.length) return close();
     list.replaceChildren();
     if (nothing) list.append(element("p", "Nothing by that name. Did you mean one of these?"));
-    pages.forEach(([title, kind, path, summary], at) => {
-      const link = element("a", "", { href: `${home}${path}.html`, role: "option", id: `found-${at}` });
+    const asked = tellingWords(typed).join(" ");
+    pages.forEach(([title, kind, path, summary, names], at) => {
+      // A page found by the name of a member opens at it.
+      const member = names.find((name) => tellingWords(name).join(" ") === asked);
+      const place = member && tellingWords(title).join(" ") !== asked ? `#member.${member}` : "";
+      const link = element("a", "", { href: `${home}${path}.html${place}`, role: "option", id: `found-${at}` });
       link.append(element("b", title), element("i", kind), element("span", summary));
       list.append(link);
     });

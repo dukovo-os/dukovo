@@ -23,6 +23,7 @@ use crate::actions::Answer as Asked;
 use crate::component::{Component, Declare};
 use crate::encoding::{Out, Value, read_newtype};
 use crate::folder::{FolderType, PromptSchema, QuerySchema, TypeRef, Types};
+use crate::ids::ModelId;
 use crate::task::Making;
 use crate::{CommandArg, Model, Text};
 
@@ -485,6 +486,11 @@ impl Prompt {
 pub struct DocumentId(u64);
 
 impl DocumentId {
+    /// The ID of the document whose model is `model`.
+    pub(crate) fn of_model(model: ModelId) -> DocumentId {
+        DocumentId(model.number())
+    }
+
     /// The ID with this number.
     #[cfg(test)]
     pub(crate) fn from_number(number: u64) -> DocumentId {

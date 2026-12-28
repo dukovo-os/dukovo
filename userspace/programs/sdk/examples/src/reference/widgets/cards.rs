@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use dukui::style::{Corner, NamedColor};
 use dukui::testing::TestApp;
 
+use crate::reference::roles;
 use crate::shown;
 
 #[derive(Default)]
@@ -111,6 +112,14 @@ fn status_page_picture() -> App {
 #[test]
 fn the_filters_open_from_their_button() {
     let mut app = TestApp::showing(Trips::default());
-    app.click(Role::ToggleButton, "Filters");
+    app.click(Role::PopupButton, "Filters");
     app.expect(Role::Label, "Only trips that are not over");
+}
+
+#[test]
+fn the_filters_are_read_as_a_button_that_opens() {
+    let mut app = TestApp::new(popover_button_picture());
+    let elements =
+        [("popover_button", Role::PopupButton, "Filters"), ("swatch", Role::Image, "Work")];
+    roles::hold(&mut app, &elements);
 }

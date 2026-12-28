@@ -65,7 +65,7 @@ mod picture_tests;
 pub(crate) mod tests;
 
 pub use avatar::{Avatar, AvatarStack, Presence, avatar, avatar_stack};
-pub(crate) use bars::{Bars, own_info_bar};
+pub(crate) use bars::{Bars, own_info_bar, strip};
 pub use bars::{
     CommandBar, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, command_bar_of, info_bar,
     status_bar_of,

@@ -65,16 +65,30 @@ pub(super) fn set_mode(file: &File, mode: Mode) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(mode))
 }
 
+/// Has a file that was written keep the time of that as it is closed, which
+/// it does here by itself.
+pub(super) fn keep_time(_written: &File) {}
+
+/// What the system says of a file that took another's place, where `new` is
+/// what it said before. That is the same here, and has nothing of what
+/// another program did to it since.
+pub(super) fn in_place(_file: &File, new: Metadata) -> Metadata {
+    new
+}
+
 /// Makes the file `path`, which must not be there, for its writer alone if
 /// it is `private`.
 pub(super) fn create_new(path: &Path, private: bool) -> io::Result<File> {
     let mode = if private { 0o600 } else { 0o666 };
-    OpenOptions::new().write(true).create_new(true).mode(mode).open(path)
+    OpenOptions::new().read(true).write(true).create_new(true).mode(mode).open(path)
 }
 
-/// Has the names in `folder` last through a power cut.
 pub(super) fn sync_folder(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
+    match File::open(folder)?.sync_all() {
+        // A disk that syncs no folder, as a network drive, has no way to.
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        done => done,
+    }
 }
 
 /// The error of a path whose links lead to no end.

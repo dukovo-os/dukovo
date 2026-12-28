@@ -826,6 +826,13 @@ dukui-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkey
 dukui-window userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-window userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-window tools/xtask/src/userspace.rs tools/xtask/src/app.rs tools/xtask/src/bundles.rs userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/dukui/dukui-driver/ tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-documents userspace/programs/dukui/ userspace/programs/docd/ userspace/programs/file-work/ userspace/programs/file-kit/
+dukui-documents userspace/programs/sdk/samples/markdown/ userspace/programs/sdk/app-build/ userspace/programs/windowd/
+dukui-documents userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+dukui-documents userspace/programs/systools/src/bundles/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
+dukui-documents userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
+dukui-documents tools/xtask/src/app.rs tools/xtask/src/bundles.rs tools/xtask/src/userspace.rs
+dukui-documents tools/xtask/src/test/cases/dukui-documents.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-frames userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-frames userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-frames kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs

@@ -403,6 +403,12 @@ impl<C: Component> Window<C> {
         self
     }
 
+    /// The window of `component` with `options`, whose tabbing is decided.
+    pub(crate) fn with_spec(component: C, options: WindowSpec) -> Window<C> {
+        let tabbing = Some(options.tabbing);
+        Window { component, options, tabbing }
+    }
+
     /// The component and the options it opens with, its tabbing decided.
     pub(crate) fn into_parts(self) -> (C, WindowSpec) {
         let mut options = self.options;
@@ -455,6 +461,12 @@ pub(crate) enum WindowCall {
     TakeKeyboard { origin: Origin },
     /// Opens the command palette over the asking component's window.
     Palette,
+    /// Has the asking component's window found by this `.unique` key from
+    /// now on, as a document's is by its file.
+    Rekey(Option<UniqueKey>),
+    /// Undoes the last step of the asking component's window, as the
+    /// person's Undo does.
+    Undo,
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -481,6 +493,8 @@ impl fmt::Debug for WindowCall {
                 f.debug_struct("Focus").field("id", id).field("origin", origin).finish()
             }
             WindowCall::Palette => f.write_str("Palette"),
+            WindowCall::Rekey(key) => f.debug_tuple("Rekey").field(key).finish(),
+            WindowCall::Undo => f.write_str("Undo"),
             WindowCall::TakeKeyboard { origin } => {
                 f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }

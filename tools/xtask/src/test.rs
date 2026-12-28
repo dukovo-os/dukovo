@@ -712,6 +712,11 @@ const SDK_PUBLISH_FILES: u8 = 81;
 /// ([`cases::sdk_trace::make_disk`]).
 const SDK_TRACE_FILES: u8 = 82;
 
+/// [`Disk::fat`] for the window server, the driver and the SDK's sample
+/// `markdown`, with the script of the `dukui-documents` test
+/// ([`cases::dukui_documents::make_disk`]).
+const DUKUI_DOCUMENTS_FILES: u8 = 84;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -2306,6 +2311,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
             disk.fat,
             DESKTOP_RESTART_FILES
                 | DESKTOP_YOURS_FILES
+                | DUKUI_DOCUMENTS_FILES
                 | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
@@ -6496,6 +6502,11 @@ fn make_disks(
         }
         if disk.fat == SDK_TRACE_FILES {
             cases::sdk_trace::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_DOCUMENTS_FILES {
+            cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

@@ -162,8 +162,6 @@ fn every_role_reaches_the_reader_as_section_17_8_names_it() {
             "TextField" => "Field",
             "ListItem" => "Item",
             "TabList" => "Tabs",
-            // The reader has no role for a splitter and says nothing for it.
-            "Separator" => "Unknown",
             same => same,
         };
         let read = tree.node(id).map(|node| format!("{:?}", node.role));

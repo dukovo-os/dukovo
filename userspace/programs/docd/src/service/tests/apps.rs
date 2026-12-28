@@ -13,6 +13,7 @@ use file_work::apps::{
 
 use super::*;
 use crate::documents::Common;
+use crate::drafts::Drafts;
 use crate::handing::Given;
 use crate::hands::{Entry, Hands};
 use crate::opening::Named;
@@ -22,8 +23,8 @@ use crate::tickets::File;
 use crate::who::{App, AppKey};
 
 /// The connections of two apps, and of the program that is the desktop.
-const DRAW: Conn = Conn(11);
-const PLAY: Conn = Conn(12);
+pub(super) const DRAW: Conn = Conn(11);
+pub(super) const PLAY: Conn = Conn(12);
 const DESKTOP: Conn = Conn(13);
 
 const HOME: &str = "/users/dana";
@@ -33,6 +34,7 @@ pub(super) fn common() -> Common {
     let changed = channel().0;
     Common {
         hands: Hands::new(BTreeMap::new(), changed.clone()),
+        drafts: Drafts::new(BTreeMap::new(), changed.clone()),
         recents: Recents::new(Vec::new(), <_>::default(), changed),
         home: HOME.into(),
         state: format!("{HOME}/.local/state/files"),
@@ -40,13 +42,13 @@ pub(super) fn common() -> Common {
     }
 }
 
-fn app(id: &str, run: u64) -> App {
+pub(super) fn app(id: &str, run: u64) -> App {
     App { key: AppKey { id: id.into(), key: "0a".into() }, run, network: false }
 }
 
 /// A world with the two apps, `org.draw` with the home's `work` as its number
 /// 1 and `a.txt` as number 2, to be read, and `org.play` with `b.txt`.
-fn world() -> World {
+pub(super) fn world() -> World {
     let mut world = World::new();
     for (conn, who) in [
         (DRAW, Who::App(app("org.draw", 71).into())),
@@ -65,26 +67,26 @@ fn world() -> World {
     world
 }
 
-fn entry((name, folder, change): (&str, bool, bool)) -> Entry {
+pub(super) fn entry((name, folder, change): (&str, bool, bool)) -> Entry {
     let place = home(name);
     Entry { place, folder, change, along: Vec::new(), used: Moment::default(), copy: false }
 }
 
-fn home(name: &str) -> String {
+pub(super) fn home(name: &str) -> String {
     format!("{HOME}/{name}")
 }
 
 impl World {
-    fn asks_app(&mut self, conn: Conn, id: u32, ask: apps::Ask) {
+    pub(super) fn asks_app(&mut self, conn: Conn, id: u32, ask: apps::Ask) {
         self.hears(Heard::Said { conn, asked: Asked { id, ask: Ask::App(ask) } });
     }
 
-    fn manages(&mut self, conn: Conn, id: u32, ask: Manage) {
+    pub(super) fn manages(&mut self, conn: Conn, id: u32, ask: Manage) {
         self.hears(Heard::Said { conn, asked: Asked { id, ask: Ask::Manage(ask) } });
     }
 
     /// The answers about files in the hands of apps.
-    fn told_app(&mut self, conn: Conn, id: u32) -> Vec<apps::Answer> {
+    pub(super) fn told_app(&mut self, conn: Conn, id: u32) -> Vec<apps::Answer> {
         let answers = self.answers.remove(&(conn, id)).unwrap_or_default();
         let told = |answer| match answer {
             Answer::App(answer) => answer,
@@ -101,7 +103,7 @@ impl World {
     }
 
     /// The tasks there are since a test looked, by who asked.
-    fn tasks(&mut self) -> Vec<(Conn, u32, Task)> {
+    pub(super) fn tasks(&mut self) -> Vec<(Conn, u32, Task)> {
         let does = std::mem::take(&mut self.does).into_iter();
         does.map(|does| match does {
             Does::Task { conn, id, task } => (conn, id, task),
@@ -111,7 +113,7 @@ impl World {
     }
 }
 
-fn refused(why: Not) -> Vec<apps::Answer> {
+pub(super) fn refused(why: Not) -> Vec<apps::Answer> {
     vec![apps::Answer::Refused(why)]
 }
 
@@ -124,7 +126,7 @@ fn choose(window: &str) -> Choose {
 }
 
 /// What names a file that `org.draw` does not have, one way or another.
-const NOT_ITS: [&str; 12] = [
+pub(super) const NOT_ITS: [&str; 12] = [
     "/users/dana/a.txt",
     "/documents/3/b.txt",
     "/documents/1/b.txt",
@@ -303,6 +305,30 @@ fn what_was_made_for_an_app_that_left_goes_too() {
     world.hears(Heard::Came { conn: DRAW, id: 1, came: Came::Made(Ok(vec![copy])) });
     assert_eq!(world.does, [Does::DropCopies(vec!["/copies/x".into()])]);
     assert!(world.answers(DRAW, 1).is_empty());
+}
+
+#[test]
+fn a_chooser_begins_in_the_folder_of_a_file_that_the_app_has() {
+    let mut world = world();
+    world.has_desktop();
+    let copy = Entry { copy: true, ..entry(("copies/c.txt", false, true)) };
+    let hands = &world.service.apps.common.hands;
+    assert_eq!(hands.hand(&app("org.draw", 71).key, None, vec![copy]), Some(vec![3]));
+    let folders = [
+        ("/documents/1/work", Some(home("work"))),
+        ("/documents/2/a.txt", Some(HOME.to_owned())),
+        // The person has no use for the folder of a copy.
+        ("/documents/3/c.txt", None),
+    ];
+    for ((at, folder), chooser) in folders.into_iter().zip(1..) {
+        let id = u32::try_from(chooser).unwrap();
+        let window = choose(at);
+        let asked = Choose { folder: Some(at.into()), ..window.clone() };
+        world.asks_app(DRAW, id, apps::Ask::Choose(asked));
+        world.manages(ONE, id, Manage::Choosing { chooser });
+        let choosing = Choosing { choose: window, app: Some("org.draw".into()), folder };
+        assert_eq!(world.told_app(ONE, id), [apps::Answer::Choosing(Box::new(choosing))]);
+    }
 }
 
 #[test]
@@ -532,6 +558,30 @@ fn an_app_uses_again_what_it_has() {
     world.asks_app(ONE, 1, apps::Ask::Again { files: files(&["/etc/x"]) });
     let file = File { place: "/etc/x".into(), change: true, copy: false };
     assert_eq!(world.tasks(), [(ONE, 1, Task::Give(vec![file]))]);
+}
+
+#[test]
+fn an_app_follows_what_is_in_its_hands_until_it_closes_the_request() {
+    let mut world = world();
+    let watch = |file: &str| apps::Ask::Watch { file: file.into() };
+    for (id, file, name) in
+        [(1, "/documents/2/a.txt", "a.txt"), (2, "/documents/1/work/x", "work/x")]
+    {
+        world.asks_app(DRAW, id, watch(file));
+        let does = Does::Watch { conn: DRAW, id, file: file.into(), place: home(name) };
+        assert_eq!(std::mem::take(&mut world.does), [does]);
+    }
+    world.hears(Heard::Said { conn: DRAW, asked: Asked { id: 1, ask: Ask::Close } });
+    assert_eq!(std::mem::take(&mut world.does), [Does::Unwanted { conn: DRAW, id: 1 }]);
+    // The other is over by itself, so that nothing is left to be closed.
+    world.hears(Heard::Listed { conn: DRAW, id: 2 });
+    world.hears(Heard::Said { conn: DRAW, asked: Asked { id: 2, ask: Ask::Close } });
+    world.asks_app(DRAW, 3, watch("/documents/3/b.txt"));
+    assert_eq!(world.told_app(DRAW, 3), refused(Not::NotYours));
+    // A program outside a sandbox watches its files itself.
+    world.asks_app(ONE, 1, watch("/etc/x"));
+    assert_eq!(world.told_app(ONE, 1), refused(Not::NotAllowed));
+    assert_eq!(world.does, []);
 }
 
 #[test]

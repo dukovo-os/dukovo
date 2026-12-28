@@ -32,6 +32,8 @@ Written for WinUI 3 in Windows App SDK 2.7, with C# and the MVVM Toolkit.
 | `DispatcherQueueTimer` | `every`, `at` in `subscriptions` | Declared from state, not started |
 | `ApplicationData` | `#[derive(Stored, Settings)]` | A typed struct, saved as TOML |
 | `FileOpenPicker` | `FileRef`, `cx.choose_file(..)` | The answer comes back as a command |
+| `StorageFile`, your own File menu | `App::documents`, `Document` | A window, a menu and saving for each file |
+| `PrintManager`, `PrintDocument` | `cx.print(..)`, `pdf::write` | A view prints as it is, or your own pages |
 | `.resw` files, `x:Uid` | Fluent files, `t!` | One `.ftl` file for each language |
 | `AutomationProperties.Name` | `.accessible_name(..)` | A button is named by its command |
 | XAML Hot Reload | `#[dukui::preview]`, `dukovo preview` | Builds again as you save |

@@ -28,7 +28,7 @@ use dukui_platform::{
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
-    KEY_A, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
+    BTN_LEFT, KEY_A, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
     KEY_LEFTSHIFT, KEY_UP,
 };
 use window_frame::Look;
@@ -1252,6 +1252,129 @@ fn an_app_s_edited_window_shows_the_dot_and_keeps_its_ratio_when_maximized() {
     });
     let Some(Event::Configure { size, .. }) = told.last() else { panic!("{told:?}") };
     assert_eq!(*size, Some(Size { width: 1024, height: 512 }));
+}
+
+/// Lets the time pass in which a second press would make a double click.
+fn after_a_double_click(world: &mut World) {
+    world.kernel.borrow_mut().now += 600_000_000;
+    world.settle();
+}
+
+#[test]
+fn a_press_on_a_title_that_opens_something_is_told_and_its_popup_takes_the_keyboard() {
+    let (mut world, app, window) = with_window();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    let on_title = (corner.0 + layout.title.x + 4, corner.1 + layout.title.h / 2);
+    // Without the hint, a press on the title is the window server's alone.
+    world.click(on_title.0 + 100, on_title.1);
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { opens: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        pump.send();
+    });
+    world.settle();
+    let look = Look { title: "Notes", opens: true, ..look(true) };
+    world.shows_frame(&layout, corner, &look);
+    // A press that moves the window is none on its title.
+    let titled = |event: &Event| matches!(event, Event::TitlePressed { .. });
+    world.point(on_title.0, on_title.1);
+    world.button(BTN_LEFT, true);
+    world.point(on_title.0 + 40, on_title.1 + 30);
+    world.button(BTN_LEFT, false);
+    world.click(on_title.0 + 40, on_title.1 + 30);
+    after_a_double_click(&mut world);
+    let told = ask(&mut world, &app, move |pump| pump.until(titled));
+    let presses: Vec<&Event> = told.iter().filter(|event| titled(event)).collect();
+    let [Event::TitlePressed { window: of, at }] = presses[..] else { panic!("{told:?}") };
+    let (left, top) = (layout.surface.x, layout.surface.y);
+    assert_eq!((*of, at.x, at.y), (window, layout.title.x - left, layout.title.y - top));
+    assert!(at.width > 20 && at.height == layout.title.h as u32, "{at:?}");
+    // The popup it opens may take the keyboard, though nothing was pressed
+    // in the app's windows.
+    let size = Size { width: 100, height: 60 };
+    let anchor = Area { x: 14, y: 0, width: 1, height: 1 };
+    let (anchor_edge, gravity) = (Edge::BottomLeft, Edge::BottomRight);
+    let placement = Placement { anchor, size, anchor_edge, gravity, ..Placement::default() };
+    let popup = ask(&mut world, &app, move |pump| {
+        let role = Role::Popup { parent: window, placement, grab: true, pointer: true };
+        let popup = pump.platform.open(&WindowOptions { size, role, ..WindowOptions::default() });
+        let popup = popup.expect("the desktop takes the popup");
+        pump.until(|event| matches!(event, Event::Configure { window, .. } if *window == popup));
+        assert!(pump.platform.present(popup, &whole(1, size, &pattern_of(size, 21))).unwrap());
+        pump.send();
+        popup
+    });
+    world.settle();
+    world.tap(KEY_A);
+    ask(&mut world, &app, move |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if key.window == popup));
+    });
+}
+
+/// The hand that pressed it may rest, and nothing else may go on: the time
+/// that passes is all that wakes the desktop then.
+#[test]
+fn a_title_that_was_pressed_is_told_while_nothing_else_wakes_the_desktop() {
+    let (mut world, app, window) = with_window();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { opens: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        pump.send();
+    });
+    world.settle();
+    world.click(corner.0 + layout.title.x + 4, corner.1 + layout.title.h / 2);
+    world.settle();
+    let (tell, told) = mpsc::channel();
+    let hears = move |pump: &mut Pump| {
+        pump.until(|event| matches!(event, Event::TitlePressed { .. }));
+        tell.send(()).unwrap();
+    };
+    app.jobs.send(Box::new(hears)).unwrap();
+    world.kernel.borrow_mut().now += 600_000_000;
+    let now = world.now();
+    assert!(world.desktop.due(now).is_some_and(|due| due <= now));
+    world.desktop.draw(now).unwrap();
+    told.recv_timeout(PATIENCE).expect("the app was told nothing");
+}
+
+#[test]
+fn a_double_click_and_a_press_that_raises_the_window_open_nothing_of_its_title() {
+    let (mut world, app, window) = with_window();
+    let (layout, corner) = framed((SIZE.width, SIZE.height));
+    let on_title = (corner.0 + layout.title.x + 4, corner.1 + layout.title.h / 2);
+    ask(&mut world, &app, move |pump| {
+        let hints = Hints { opens: true, ..Hints::default() };
+        pump.platform.set_hints(window, hints).unwrap();
+        pump.send();
+    });
+    world.settle();
+    let titled = |event: &Event| matches!(event, Event::TitlePressed { .. });
+    let maximized = |to: bool| move |event: &Event| matches!(event, Event::Configure { state, .. } if state.maximized == to);
+    // It is to fill the screen, and then not to. The frame stays where it is
+    // until the app draws so.
+    for to in [true, false] {
+        world.click(on_title.0, on_title.1);
+        world.click(on_title.0, on_title.1);
+        let told = ask(&mut world, &app, move |pump| pump.until(maximized(to)));
+        assert!(!told.iter().any(titled), "{told:?}");
+        world.settle();
+    }
+    // The press of a window under another raises it. The next is on its
+    // title.
+    let program = world.program();
+    world.show(&program, (200, 100), 7);
+    for press in 0..2 {
+        after_a_double_click(&mut world);
+        let told = ask(&mut world, &app, |pump| {
+            pump.send();
+            pump.told.drain(..).collect::<Vec<_>>()
+        });
+        assert!(!told.iter().any(titled), "{press}: {told:?}");
+        world.click(on_title.0, on_title.1);
+    }
+    after_a_double_click(&mut world);
+    ask(&mut world, &app, move |pump| pump.until(titled));
 }
 
 #[test]

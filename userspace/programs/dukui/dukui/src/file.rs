@@ -33,6 +33,7 @@ mod known;
 mod listing;
 mod path;
 pub(crate) mod service;
+mod stamp;
 #[cfg_attr(not(unix), path = "file/elsewhere.rs")]
 mod system;
 #[cfg(test)]
@@ -65,6 +66,8 @@ pub use listing::Files;
 pub use path::RelativePath;
 pub(crate) use path::is_name;
 use service::Service;
+pub(crate) use stamp::{KeptStamp, NotReplaced, STAGED, Stamp};
+pub(crate) use system::read_at;
 pub use token::FileToken;
 pub use watch::FileChange;
 
@@ -190,13 +193,16 @@ struct Given {
     change: bool,
     /// Whether it is a copy made for the app.
     copy: bool,
+    /// Whose it is, if it is somebody else's.
+    owner: Option<String>,
 }
 
 impl Given {
     /// As `service` says that it `handed` the file over.
     fn by(service: &Arc<Service>, handed: Handed) -> Given {
-        let Handed { place, change, copy, .. } = handed;
-        Given { service: Arc::clone(service), place: place.map(PathBuf::from), change, copy }
+        let Handed { place, change, copy, owner, .. } = handed;
+        let place = place.map(PathBuf::from);
+        Given { service: Arc::clone(service), place, change, copy, owner }
     }
 }
 
@@ -431,6 +437,12 @@ impl FileRef {
         self.0.given.as_ref().is_some_and(|given| given.copy)
     }
 
+    /// The name of the person whose file it is, where docd said that it is
+    /// somebody else's.
+    pub(crate) fn owner(&self) -> Option<String> {
+        self.0.given.as_ref().and_then(|given| given.owner.clone())
+    }
+
     /// The docd that serves the file or its folder, if one handed it over.
     fn service(&self) -> Option<Arc<Service>> {
         if let Some(given) = &self.0.given {
@@ -441,6 +453,21 @@ impl FileRef {
             At::Under(folder, _) => folder.service(),
             At::Path(_) => Service::of_the_person(),
         }
+    }
+
+    /// The docd that serves the file at the path that it has here, so that
+    /// this app alone finds it there.
+    pub(crate) fn served_by(&self) -> Option<Arc<Service>> {
+        let path = self.path();
+        self.service().filter(|service| service.serves(&path))
+    }
+
+    /// Whether what the app makes beside the file is in the person's folder
+    /// too. Beside a file that docd handed over by itself nothing is: it
+    /// would be gone after the app's run.
+    pub(crate) fn has_neighbors(&self) -> bool {
+        let path = self.path();
+        !self.service().is_some_and(|service| service.hands_alone(&path))
     }
 
     /// The file itself, for a large one that docd serves at `path`, which
@@ -802,7 +829,7 @@ fn only_a_file(path: &Path) -> Result<(), FileError> {
 /// Renames `from` to `to`, unless something is there. A second link to a
 /// file refuses a taken name in one step; a folder, and a filesystem
 /// without links, can only look first.
-fn rename_to_a_free_name(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_to_a_free_name(from: &Path, to: &Path) -> io::Result<()> {
     if fs::symlink_metadata(from)?.is_file() {
         match fs::hard_link(from, to) {
             Ok(()) => return fs::remove_file(from),

@@ -26,7 +26,10 @@
 //! whose whole tree is still coming ([`Accessible::tree_coming`]) is
 //! held until it comes, the window goes or the program stops describing
 //! it, and answered when the desktop next settles; a test that gives up
-//! waiting and goes takes its requests with it.
+//! waiting and goes takes its requests with it. So is one for the tree
+//! of a window with a popup that has a place and no pixels yet: the tree
+//! may have a menu's items by then, and a click on one would go to what
+//! shows there still, and close the menu.
 //!
 //! Version 3 lets a test play an input method for the window that has
 //! the keyboard ([`Input::Compose`], [`Input::Commit`],
@@ -55,13 +58,14 @@ use std::ffi::{CStr, CString};
 use std::os::fd::{OwnedFd, RawFd};
 use std::sync::Arc;
 
-use smithay::desktop::Window;
+use smithay::desktop::{PopupManager, Window};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
 use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
+use smithay::wayland::seat::WaylandFocus;
 use window_protocols::power::State;
 use window_protocols::test_input::{
     Axis, FINGERS_MOST, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
@@ -71,6 +75,7 @@ use crate::access::{Accessible, Described};
 use crate::clients::{Kind, Peer};
 use crate::screens::tally::Tally;
 use crate::shell::{Shell, app_of};
+use crate::shell_protocol::surfaces::shows_buffer;
 use crate::text_input::{Field, TextInput};
 use crate::windows::{Framed, Windows};
 
@@ -271,13 +276,14 @@ impl TestInput {
         }
     }
 
-    /// Whether the whole tree of the window `number` is coming. A program
-    /// sends it with a frame, and draws none for a window that it is told
-    /// nobody can see.
+    /// Whether the whole tree of the window `number` is coming, or a popup
+    /// the tree may tell of. A program sends either with a frame, and draws
+    /// none for a window that it is told nobody can see.
     fn coming(&self, number: u32) -> bool {
         let known = self.known.iter().find(|known| known.number == number);
-        known.is_some_and(|known| {
-            Accessible::of(&known.window).tree_coming() && !is_suspended(&known.window)
+        known.is_some_and(|Known { window, .. }| {
+            let comes = Accessible::of(window).tree_coming() || opens_popup(window);
+            comes && !is_suspended(window)
         })
     }
 
@@ -547,6 +553,12 @@ fn is_suspended(window: &Window) -> bool {
     window.toplevel().is_some_and(|toplevel| {
         toplevel.with_pending_state(|state| state.states.contains(xdg_toplevel::State::Suspended))
     })
+}
+
+/// Whether a popup of `window` is to show and has no pixels yet.
+fn opens_popup(window: &Window) -> bool {
+    let Some(surface) = window.wl_surface() else { return false };
+    PopupManager::popups_for_surface(&surface).any(|(popup, _)| !shows_buffer(popup.wl_surface()))
 }
 
 /// Offers the test input on `display`, to the person's own programs.

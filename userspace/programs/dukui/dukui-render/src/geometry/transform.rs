@@ -34,6 +34,11 @@ impl Transform {
         Self { coefficients: [a, b, c, d, e, f] }
     }
 
+    /// The transform of the renderer's own `affine`.
+    pub(crate) const fn new_of(affine: kurbo::Affine) -> Self {
+        Self { coefficients: affine.as_coeffs() }
+    }
+
     /// A move by `by`.
     #[must_use]
     pub const fn translate(by: Vector) -> Self {

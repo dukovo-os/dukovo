@@ -133,6 +133,23 @@ named a folder for them. To publish, a second job gets the key in
 `DUKOVO_KEY`, its password in `DUKOVO_KEY_PASSWORD`, and the first one's
 package, and runs `dukovo publish --built FOLDER`.
 
+## A package that others can make again
+
+The same project packs to the same file, byte for byte, on every computer
+with Linux or Windows. Whoever doubts a package can build it from its source
+and compare. On macOS the compiler can choose other instructions for a
+function, which do the same, and then the file is another one. This makes the
+same file on all three:
+
+```sh
+dukovo pack --reproducible
+```
+
+Say so beside your source, since a package made with it is compared with
+one that is made with it too. Such an app works a little harder: a frame of
+its window costs the processor about 1 % more, and reading a picture 3 % to
+30 %, by its format.
+
 ## Every 30 days
 
 A computer has to be able to tell the newest version from an old one that

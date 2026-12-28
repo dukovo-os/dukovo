@@ -38,6 +38,7 @@ use crate::check;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::machine::{self, Machine, Wanted};
+use crate::offers;
 use crate::pack::{self, For, Staged};
 use crate::packages::{self, Part};
 use crate::permissions::{self, Asked};
@@ -387,6 +388,11 @@ impl Ready {
         let making = making(env, &bundle.id)?;
         let profile = options.trace.map_or(Profile::Run, |watched| watched.profile);
         let (machine, staged) = build_and_open(env, place, &bundle.sdk, profile)?;
+        // A trace is of the app alone, with nothing at work beside it.
+        let _behind = match options.trace {
+            None => offers::behind(env, &staged, ". AI clients see it from the next run on")?,
+            Some(_) => None,
+        };
         if let Some(begins) = options.begins {
             // Before it is signed: a folder holds only what was. The next run
             // makes the folder anew without it.

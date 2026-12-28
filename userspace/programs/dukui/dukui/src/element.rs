@@ -226,6 +226,12 @@ impl RunMark {
 }
 
 impl Act {
+    /// The act that sends `command` to the component whose view holds it, of
+    /// whose group it is.
+    pub(crate) fn own<C: Commands>(command: C) -> Act {
+        Act::new(Rc::new(command), <C as Uses<C>>::route())
+    }
+
     /// `command`, going where `route` says, sent other than by editing a
     /// value.
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
@@ -259,7 +265,7 @@ impl<C> Element<C> {
             name: None,
             offers: Vec::new(),
             models: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             children: children.into_iter().map(|child| child.node).collect(),
             from_iterator,
             made: MadeAt::here(),
@@ -792,7 +798,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let popover = crate::popover::Popover::shown(open, make, content);
-        self.into_element().modified(|m| m.popover = popover)
+        self.into_element().modified(|m| m.popover = popover.map(Box::new))
     }
 
     /// Says which side of its element the popover before it prefers; it
@@ -994,6 +1000,15 @@ pub trait IntoElement<C>: Sized {
     #[track_caller]
     fn heading_level(self, level: u8) -> Element<C> {
         self.into_element().said(|m| m.heading_level = Some(level.max(1)))
+    }
+
+    /// Keeps the element on one page where its view is printed
+    /// ([`print::View`](crate::print::View)): a signature with its line, or
+    /// a total with its label. One that is higher than a page is cut all the
+    /// same. In a window it changes nothing.
+    #[track_caller]
+    fn keep_together(self) -> Element<C> {
+        self.into_element().modified(|m| m.keep_together = true)
     }
 
     /// Sets the element in by `Space::Indent` in a form, as a dependent

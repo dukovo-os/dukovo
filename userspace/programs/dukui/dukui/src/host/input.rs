@@ -296,7 +296,7 @@ impl WindowHost {
                 None
             }
             PointerKind::Scroll { .. } => {
-                let chain = self.hit_at(at);
+                let chain = self.hit_to_scroll(at);
                 Some(self.tree.deliver(&chain, &widget_event))
             }
             PointerKind::Button { pressed: true, button } => {

@@ -170,6 +170,21 @@ impl<H: Component, P: Component> PartElement<H, P> {
     }
 }
 
+impl<H: Component, P: Component> PartElement<H, P> {
+    /// The part as a picture of itself, for a component that shows another
+    /// state of the app's own: without the bars at the top of its view, and with
+    /// nothing in it that the person can change.
+    pub(crate) fn still(self) -> Element<H::Command> {
+        self.into_element().modified(|modifiers| modifiers.still = true)
+    }
+
+    /// The part with `message` under the command bar of its view
+    /// (`runtime/under_bar.rs`).
+    pub(crate) fn under_bar(self, message: Element<H::Command>) -> Element<H::Command> {
+        Element::new(Kind::Part(self.node), vec![message], false).made(self.made)
+    }
+}
+
 impl<H: Component, P: Component> IntoElement<H::Command> for PartElement<H, P> {
     fn into_element(self) -> Element<H::Command> {
         let made = self.made;

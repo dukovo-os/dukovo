@@ -22,6 +22,9 @@ label. `.description(..)` adds what a name leaves out, such as a row's
 preview. `icon(name, description)` takes the words a screen reader reads; a
 decorative picture is left unread.
 
+[Keys and roles](../../developer/guides/element-keys.md) says what a screen
+reader calls each element, and what the element does with the keys.
+
 A name holds the label that shows, so that a person who speaks to the
 computer can say what they see. When something changes without moving the
 focus, `cx.announce(text)` tells a screen reader:

@@ -820,6 +820,7 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-host",
     "dukui-macros",
     "dukui-notes",
+    "dukui-pdf",
     "dukui-platform",
     "dukui-render",
     "dukui-speed",

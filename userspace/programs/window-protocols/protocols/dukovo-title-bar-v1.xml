@@ -38,7 +38,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     that is one piece of glass with the bar.
   </description>
 
-  <interface name="dukovo_title_bar_manager_v1" version="4">
+  <interface name="dukovo_title_bar_manager_v1" version="5">
     <description summary="gives windows a title bar object">
       The global a program binds to share title bars with the window
       server.
@@ -69,7 +69,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </request>
   </interface>
 
-  <interface name="dukovo_title_bar_v1" version="4">
+  <interface name="dukovo_title_bar_v1" version="5">
     <description summary="a toplevel's title bar, shared with its program">
       While a toplevel has a title bar object, the window server may
       share the toplevel's title bar with the program. The bar event
@@ -123,6 +123,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="glass" value="4"
              summary="the frame's glass goes on behind the command bar; from
                       version 4 set_glass says how far"/>
+      <entry name="opens" value="8" since="5"
+             summary="the title opens something of the program's"/>
     </enum>
 
     <enum name="kind" since="3">
@@ -173,12 +175,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <request name="set_hints" since="3">
       <description summary="say what the frame is to show of the window">
         The flags and the kind of the window, in the place of what was
-        said before. An edited window has a dot on its close button. A
-        private window, and each dialog of it, is told to no other
-        program, and what is selected in it is not the primary
-        selection. A utility window has no taskbar entry of its own.
+        said before. An edited window has a dot before its title and on
+        its close button. A title that opens something has an arrow after
+        it, and the program is told of a press on it (title_pressed),
+        while the window server draws the title. A private window, and
+        each dialog of it, is told to no other program, and what is
+        selected in it is not the primary selection. A utility window
+        has no taskbar entry of its own.
 
-        A flag or a kind this version does not name is the
+        A flag or a kind the object's version does not name is the
         invalid_hints error. The hints are double-buffered state: they
         take effect with the next wl_surface.commit of the toplevel's
         surface.
@@ -310,6 +315,27 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         on or off, or the program's set_above took effect.
       </description>
       <arg name="above" type="uint"/>
+    </event>
+
+    <event name="title_pressed" since="5">
+      <description summary="the person pressed the title">
+        The person pressed the title of a window whose hints say that it
+        opens something, and did not move the window by it. The press of a
+        window that they did not work in raises it alone, and a double click
+        is none of this: the event is sent once no second press can come.
+        The serial is the event's own: a popup that takes the keyboard may
+        be asked for with it.
+
+        The rectangle is where the title is, from the dot before it to the
+        arrow after it, in the coordinates of the toplevel's window
+        geometry: above its first row, since the bar is the window server's
+        whole.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
     </event>
   </interface>
 </protocol>

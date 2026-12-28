@@ -81,6 +81,8 @@ pub struct App {
     pub id: String,
     /// What the menus call it.
     pub name: String,
+    /// The file of its icon, as its launcher has it: empty when it has none.
+    pub icon: String,
     /// The other ways to start it.
     pub tasks: Vec<launchers::Task>,
     /// Whether it is one of the person's own.
@@ -95,6 +97,10 @@ impl App {
         !self.own && launchers::is_developed(&self.id)
     }
 }
+
+/// The pixels across that the icon of an app is drawn at: a row's on a screen
+/// of three pixels to the point.
+const ICON_PIXELS: u16 = 84;
 
 /// The most apps listed: more than any person installs.
 const APPS_MOST: usize = 1024;
@@ -623,6 +629,7 @@ impl Store {
         let app = |launcher: &Launcher, own| App {
             id: launcher.id.clone(),
             name: launcher.name.clone(),
+            icon: launcher.icon.clone(),
             tasks: launcher.tasks.clone(),
             own,
         };
@@ -638,6 +645,22 @@ impl Store {
         let mut apps: Vec<App> = system.chain(own).chain(bundles).take(APPS_MOST).collect();
         apps.sort_by(|a, b| collate::compare(&a.name, &b.name));
         apps
+    }
+
+    /// The app with the ID `id`, by which bundled(8) and docd(8) know it: a
+    /// bundle by its own, whichever launchers it has, and a program of the
+    /// system's by its launcher's.
+    #[must_use]
+    pub fn app_of(&self, id: &str) -> Option<App> {
+        let its = |app: &App| app.id.split_once('/').map_or(&*app.id, |(bundle, _)| bundle) == id;
+        self.apps().into_iter().find(|app| !app.own && its(app))
+    }
+
+    /// What the app with the ID `id` is called: its ID when it is not there
+    /// any more.
+    #[must_use]
+    pub fn called(&self, id: &str) -> Text {
+        self.app_of(id).map_or_else(|| Text::data(id), |app| Text::data(&app.name))
     }
 
     /// Writes the launcher `own`, here and not on another thread: its file
@@ -914,6 +937,21 @@ pub(crate) fn listed(
     asked.write_all(launchers::request(uid, false).as_bytes())?;
     let list = launchers::read(&mut BufReader::new(asked))?;
     list.ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))
+}
+
+/// The icon `file` of the launcher `id`, both as the lists have them, if it is
+/// one that can be drawn: a program of the system's names a file, and what a
+/// bundle has is asked of bundled at `socket`. It waits, so it is not for the
+/// thread that draws.
+pub(crate) fn icon(socket: &std::path::Path, id: &str, file: &str) -> Option<Image> {
+    let bytes = if file.is_empty() {
+        return None;
+    } else if id.contains('/') {
+        app_icon::fetch(socket, id, file)
+    } else {
+        app_icon::read(file.as_ref())
+    };
+    Image::decode_within(&bytes.ok()?, ICON_PIXELS, ICON_PIXELS).ok()
 }
 
 /// Has the store look each time that something of the files is to be looked

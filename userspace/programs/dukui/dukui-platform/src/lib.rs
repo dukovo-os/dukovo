@@ -192,6 +192,9 @@ pub struct Hints {
     pub private: bool,
     /// The window has changes not saved.
     pub edited: bool,
+    /// The title opens something of the app's, which is told of a press on
+    /// it ([`Event::TitlePressed`]) by a window server that knows this.
+    pub opens: bool,
     /// The frame's glass continues behind the app's command bar.
     pub glass: bool,
     /// What the window is for.
@@ -705,6 +708,14 @@ pub enum Event {
     },
     /// The person asked to close the window.
     Close(WindowId),
+    /// The person pressed the window's title, which opens something as the
+    /// window's [`Hints`] say. A popup may take the keyboard for it.
+    TitlePressed {
+        /// The window.
+        window: WindowId,
+        /// Where the title is, from the window's corner: over its first row.
+        at: Area,
+    },
     /// The window server placed the popup at `rect`, in its parent's
     /// points: where it is, which its placement may not have said once
     /// the screen's edge flipped or slid it. It comes before the

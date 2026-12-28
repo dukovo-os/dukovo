@@ -19,10 +19,12 @@ use launchers::openers::{self, Opener, Openers, Step};
 use super::*;
 use crate::bundled::Bundled;
 use crate::documents::{Common, tidy};
+use crate::drafts::Drafts;
 use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
 use crate::recent::Recents;
+use crate::versions;
 use crate::who::App;
 
 const NOW: Moment = Moment(1_800_000_000, 0);
@@ -88,6 +90,7 @@ impl World {
         let none = root.join("none");
         let common = Common {
             hands: Hands::new([].into(), changed.clone()),
+            drafts: Drafts::new(<_>::default(), changed.clone()),
             recents: Recents::new(Vec::new(), (none.clone(), none), changed),
             home: path("home"),
             state: path("home/.local/state/files"),
@@ -98,7 +101,8 @@ impl World {
             thread::spawn(move || play_bundled(theirs));
             Ok(ours)
         });
-        let handing = Handing { common, bundled: Arc::new(bundled) };
+        let versions = versions::Versions::new(versions::tests::given(&root));
+        let handing = Handing { common, bundled: Arc::new(bundled), versions };
         World { folder, handing, _changed: hears }
     }
 
@@ -547,4 +551,188 @@ fn a_program_is_told_what_opens_a_file() {
     assert_eq!(script.kind, "text/x-shellscript");
     assert_eq!(script.words, "a text/x-shellscript");
     assert_eq!((&*script.apps[0].with.app, script.apps[0].first), ("nano", false));
+}
+
+#[test]
+fn versions_are_kept_told_in_groups_and_read_by_a_descriptor() {
+    let world = World::new("versions");
+    let draw = app("org.draw");
+    let file = world.path("film/a.txt");
+    let keep =
+        |file: &str| Task::Keep { file: file.into(), app: "org.draw".into(), why: Kept::Saved };
+    for number in 0..700 {
+        world.write("film/a.txt", format!("text {number}"));
+        assert_eq!(world.does(&draw, keep(&file), Vec::new()).1, [Answer::Ok]);
+    }
+    let versions = |who, file: &str| {
+        let (_, answers, _) = world.does(who, Task::Versions(file.into()), Vec::new());
+        let last = answers.len() - 1;
+        let mut all = Vec::new();
+        for (at, answer) in answers.into_iter().enumerate() {
+            let Answer::Versions(Versions { rows, none: None }) = answer else {
+                panic!("{answer:?}")
+            };
+            assert_eq!(rows.more, at < last);
+            all.extend(rows.rows);
+        }
+        (all, last)
+    };
+    let (rows, groups) = versions(&draw, &file);
+    assert_eq!(rows.len(), 700);
+    assert!(groups > 0);
+    let read = |id: &str| {
+        let task = Task::Version { file: file.clone(), id: id.into() };
+        let (_, answers, texts) = world.does(&draw, task, Vec::new());
+        (answers, texts)
+    };
+    assert_eq!(
+        read(&rows[0].id),
+        (vec![Answer::Version(rows[0].clone())], vec!["text 699".into()])
+    );
+    assert_eq!(read(&rows[699].id).1, ["text 0"]);
+    assert_eq!(read("7777").0, failed(Why::Missing));
+    // What the person left out comes with the request, and is a file.
+    let left_out = |beside: OwnedFd| {
+        let task = Task::Keep { file: file.clone(), app: "org.draw".into(), why: Kept::LeftOut };
+        world.does(&draw, task, vec![beside]).1
+    };
+    world.write("mine", "mine");
+    assert_eq!(left_out(File::open(world.path("mine")).unwrap().into()), [Answer::Ok]);
+    assert_eq!(read(&versions(&draw, &file).0[0].id).1, ["mine"]);
+    assert_eq!(left_out(File::open("/dev/null").unwrap().into()), failed(Why::Special));
+    // A program outside a sandbox may come by a link.
+    symlink(world.path("film"), world.path("films")).unwrap();
+    assert_eq!(versions(&PERSON, &world.path("films/a.txt")).0.len(), 701);
+    // An app has no link in its hands: one was put there since.
+    symlink("a.txt", world.path("film/link")).unwrap();
+    let (_, answers, _) = world.does(&draw, keep(&world.path("film/link")), Vec::new());
+    assert!(matches!(answers[..], [Answer::Refused(Refused::Failed(_))]), "{answers:?}");
+
+    let chosen = || world.does(&draw, Task::Settings, Vec::new()).1;
+    assert_eq!(chosen(), [Answer::Settings(apps::Settings::default())]);
+
+    let (_, answers, _) = world.does(&PERSON, Task::VersionsUse, Vec::new());
+    let [Answer::VersionsUse(used)] = &answers[..] else { panic!("{answers:?}") };
+    assert_eq!((used.apps[0].app.as_str(), used.apps[0].count), ("org.draw", 701));
+    assert!(used.most > used.bytes);
+    let clear = Task::ClearVersions("org.draw".into());
+    assert_eq!(world.does(&PERSON, clear, Vec::new()).1, [Answer::Ok]);
+    // One group says that there is none.
+    assert_eq!(versions(&draw, &file), (Vec::new(), 0));
+}
+
+#[test]
+fn a_file_can_be_moved_where_nothing_is() {
+    let world = World::new("moves");
+    let draw = app("org.draw");
+    world.write("film/a.txt", "a");
+    world.write("film/b.txt", "b");
+    symlink("a.txt", world.path("film/link")).unwrap();
+    let moves = |from: &str, to: &str| {
+        let moves = Moves { from: world.path(from), to: world.path(to), back: false };
+        let (came, answers, _) = world.does(&draw, Task::Move(moves), Vec::new());
+        assert!(answers.is_empty());
+        let Some(Came::Moves(moves)) = came else { panic!("{came:?}") };
+        if let Ok(Moves { from, .. }) = &moves {
+            assert!(!world.handing.common.hands.begin_move(from), "it is on its way");
+            world.handing.common.hands.is_moved(from, None);
+        }
+        moves.map(|moves| moves.to)
+    };
+    let failed = |why| Err(Refused::Failed(why));
+    assert_eq!(moves("film/a.txt", "film/c.txt"), Ok(world.path("film/c.txt")));
+    // The same name in other letters is the file's own, if it is that file.
+    assert_eq!(moves("film/a.txt", "film/A.txt"), Ok(world.path("film/A.txt")));
+    assert_eq!(moves("film/a.txt", "film/b.txt"), failed(Why::Taken));
+    fs::hard_link(world.path("film/a.txt"), world.path("film/d.txt")).unwrap();
+    assert_eq!(moves("film/a.txt", "film/d.txt"), failed(Why::Taken));
+    assert_eq!(moves("film/a.txt", "none/a.txt"), failed(Why::Missing));
+    assert_eq!(moves("film/none.txt", "film/c.txt"), failed(Why::Missing));
+    for other in ["film/link", "film"] {
+        assert_eq!(moves(other, "film/c"), Err(Refused::NotAllowed), "{other}");
+    }
+    // Two at once.
+    assert!(world.handing.common.hands.begin_move(&world.path("film/a.txt")));
+    assert_eq!(moves("film/a.txt", "film/c.txt"), Err(Refused::Busy));
+}
+
+#[test]
+fn the_versions_have_followed_once_the_program_hears_of_its_new_place() {
+    let world = World::new("moved");
+    let draw = app("org.draw");
+    let file = world.write("film/a.txt", "a");
+    let versions = &world.handing.versions;
+    versions.keep(&file, "org.draw", Kept::Saved, None).unwrap();
+    let entry = Entry {
+        place: world.path("film/b.txt"),
+        folder: false,
+        change: true,
+        along: Vec::new(),
+        used: NOW,
+        copy: false,
+    };
+    fs::rename(&file, &entry.place).unwrap();
+    // Another file with the old name has none of them.
+    world.write("film/a.txt", "another");
+    let moved = Moved { from: file.clone(), to: entry.place.clone(), joins: false };
+    let given = Given { number: Some(4), entry, beneath: String::new(), opens: true };
+    let (rows, texts) = world.rows(&draw, Task::Moved(vec![moved], Some(given)));
+    assert_eq!((rows[0].path.as_str(), texts), ("/documents/4/b.txt", vec!["a".into()]));
+    assert_eq!(versions.list(&world.path("film/b.txt")).unwrap().0.len(), 1);
+    assert_eq!(versions.list(&file).unwrap().0.len(), 0);
+    assert_eq!(world.does(&draw, Task::Moved(Vec::new(), None), Vec::new()).1, [Answer::Ok]);
+}
+
+#[test]
+fn what_went_to_the_trash_last_is_put_back() {
+    let world = World::new("back");
+    let draw = app("org.draw");
+    let place = world.path("film/a.txt");
+    let bin = world.path(".local/share/Trash");
+    for made in ["files", "info"] {
+        fs::create_dir_all(format!("{bin}/{made}")).unwrap();
+        fs::set_permissions(format!("{bin}/{made}"), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+    let throws = |name: &str, from: &str, day: u8| {
+        fs::write(format!("{bin}/files/{name}"), name).unwrap();
+        let info = format!("[Trash Info]\nPath={from}\nDeletionDate=2026-12-{day}T10:00:00\n");
+        fs::write(format!("{bin}/info/{name}.trashinfo"), info).unwrap();
+    };
+    let back = || {
+        let (came, ..) = world.does(&draw, Task::PutBack(place.clone()), Vec::new());
+        let Some(Came::Moves(moves)) = came else { panic!("{came:?}") };
+        moves
+    };
+    let is_there = || world.does(&draw, Task::InTrash(place.clone()), Vec::new()).1;
+    throws("other.txt", &world.path("film/other.txt"), 24);
+    assert_eq!(back(), Err(Refused::Failed(Why::Missing)));
+    assert_eq!(is_there(), [Answer::Refused(Refused::Failed(Why::Missing))]);
+    throws("a.txt", &place, 12);
+    throws("a.2.txt", &place, 23);
+    throws("a.3.txt", &place, 14);
+    let from = format!("{bin}/files/a.2.txt");
+    // To ask is to move nothing.
+    assert_eq!(is_there(), [Answer::Ok]);
+    assert_eq!(back(), Ok(Moves { from, to: place.clone(), back: true }));
+    world.write("film/a.txt", "new");
+    assert_eq!(back(), Err(Refused::Failed(Why::Taken)));
+}
+
+#[test]
+fn a_program_hears_whose_the_file_is_that_it_may_not_change() {
+    let world = World::new("owner");
+    let of = |place: String| {
+        let file = tickets::File { place, change: true, copy: false };
+        let (rows, _) = world.rows(&app("org.view"), Task::Give(vec![file]));
+        (rows[0].owner.clone(), rows[0].change)
+    };
+    let mine = world.write("mine", "x");
+    assert_eq!(of(mine.clone()), (None, true));
+    // Root may write what is protected.
+    let is_root = sysapi::process::uid() == 0;
+    fs::set_permissions(&mine, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(of(mine), (None, is_root));
+    let theirs = of("/etc/passwd".into());
+    assert_eq!(theirs, if is_root { (None, true) } else { (Some("root".into()), false) });
 }

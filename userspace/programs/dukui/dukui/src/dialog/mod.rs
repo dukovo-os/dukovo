@@ -357,7 +357,14 @@ impl<C> Dialog<C> {
             foot.push(text(footer).caption().into_element());
         }
         let default = in_row.map(|at| vec![1, 0, at]);
-        let kind = frame::FrameKind { name, task, enter, width: Some(self.width), default };
+        let kind = frame::FrameKind {
+            name,
+            task,
+            enter,
+            width: Some(self.width),
+            default,
+            to_edges: false,
+        };
         Open { content: over(kind, shown, foot).node, dismissal, step: self.step }
     }
 }
@@ -375,6 +382,7 @@ pub fn sheet<C>(name: impl Into<Text>, content: impl IntoElement<C>) -> Element<
         enter: None,
         width: None,
         default: None,
+        to_edges: false,
     };
     frame::framed(kind, content.into_element())
 }
@@ -454,6 +462,7 @@ pub(crate) fn confirm_open(question: Text, command: &dyn AnyCommand) -> Open {
         enter: Some(Press::Confirm(false)),
         width: Some(WIDTH),
         default: Some(vec![1, 0, 1]),
+        to_edges: false,
     };
     let dismissal = Some(Press::Confirm(false));
     Open { content: over(kind, shown, foot).node, dismissal, step: 0 }

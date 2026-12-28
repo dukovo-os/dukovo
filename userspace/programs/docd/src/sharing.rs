@@ -28,7 +28,7 @@ use crate::report::report;
 /// The bit of the rights that lets somebody look into a folder.
 const READ: u8 = 4;
 /// Where the drives are that can be pulled out, each in a folder there.
-const DRIVES: &str = "/volumes";
+pub(crate) const DRIVES: &str = "/volumes";
 /// What is on other machines, and nobody here is named in, and the folder
 /// For everyone, which everyone finds by itself.
 const ELSEWHERE: [&str; 3] = ["/network", "/phones", EVERYONE];

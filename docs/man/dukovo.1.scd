@@ -42,7 +42,9 @@ app's name, version and SDK.
 	default), *command* (a program for the terminal), *service* (a network
 	service) or *files* (fonts, pictures and other files, with no program).
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
-	*preferences*, *clock*, *pictures*, *wordcount* or *hello-http*.
+	*preferences*, *clock*, *pictures*, *markdown*, *wordcount* or
+	*hello-http*. *new --list* says what each kind and each sample is, and
+	writes nothing.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
 	*--github* the files with which GitHub tests, packs and publishes it,
 	for an app at the top of its repository. The app's ID is
@@ -79,10 +81,11 @@ app's name, version and SDK.
 	Its log comes with the time of each line, and a refused permission is
 	said once, when it happens. Ctrl+C stops the app, and then *run* says
 	what it was refused and did not ask for, and what it asks for and has
-	not used. An app that ends badly leaves its message, the lines of its
-	code and the end of the log in _target/dukovo/report-\*.txt_, of which
-	the last five are kept. A second *run* of an app takes its place on the
-	machine.
+	not used. While the app runs, the _commands_ folder is brought up to
+	date with the code. An app that ends badly leaves its message, the
+	lines of its code and the end of the log in
+	_target/dukovo/report-\*.txt_, of which the last five are kept. A second
+	*run* of an app takes its place on the machine.
 
 	*--watch* follows the app's code and the files it reads: at each change
 	the app is built and sent while the last one runs, and starts again.
@@ -117,6 +120,11 @@ app's name, version and SDK.
 	*--junit* writes the results as JUnit XML. What differs is in
 	_target/dukovo/pictures/_ and _target/dukovo/golden/_, as it is now and
 	with each place framed.
+
+	The tests write the _commands_ folder, which says what the app offers
+	scripts and AI clients, as the code declares it (*dukui-commands*(5)).
+	Where the *CI* variable is set they compare it, and one that differs
+	fails.
 
 	*--explore* goes on for _time_, such as *60s*, *5m* or *1h* and a day at
 	most, with the tests that use the app at random: each again and again
@@ -226,11 +234,18 @@ app's name, version and SDK.
 *permissions remove* _name_
 	Takes the permission _name_ out of _bundle.toml_.
 
-*pack* [*--out* _file_]
+*pack* [*--out* _file_] [*--reproducible*]
 	Looks for what *check* does, builds the app for release and writes the
-	signed _.dkv_, the same bytes on every system. For an app that is
-	published with a page, the pictures of its previews marked
-	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
+	signed _.dkv_. If the code offers scripts and AI clients something else
+	than the _commands_ folder says, it writes the folder first, or refuses
+	where the *CI* variable is set. For an app that is published with a
+	page, the pictures of its previews marked *#[dukui::preview(page)]* are
+	beside it, in _target/dukovo/page/_.
+
+	The same project gives the same bytes on Linux and Windows. With
+	*--reproducible* it gives the same on macOS too, where the compiler
+	otherwise chooses other instructions for some functions. The app then
+	costs the processor a little more, most of all where it reads pictures.
 
 *publish* [*--notes* _file_] [*--test*] [*--first*] [*--built* _folder_] [*--key* _file_]
 	Puts out the version _Cargo.toml_ names, where *[publish]* in

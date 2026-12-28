@@ -24,19 +24,22 @@ use file_work::ask::{
     Answer, Answered, Ask, Asked, End, Hello, Items, Refusal, Say, Saying, Trashed, VERSION, Work,
 };
 use file_work::plan::{Act, Item, Moment, Person, Plan};
-use file_work::said::{Group, How};
+use file_work::said::{Group, How, Why};
+use file_work::versions::{Draft, Drafted, Kept};
 use file_work::wire::{self, Reader};
 use file_work::{inside, join, lines};
 use sysapi::net;
+use sysapi::poll::wait_readable;
 
 use super::{Apps, CONNS_MAX, Given, Outside};
 use crate::authd::Authd;
 use crate::bundled::Bundled;
 use crate::looks::Looks;
-use crate::looks::kept::Kept;
+use crate::looks::kept;
 use crate::looks::tests::{plain, played};
 use crate::process::Process;
 use crate::trash::Trash;
+use crate::versions::{self, Versions};
 use crate::who::{App, AppKey};
 
 /// What the played authd is told to do.
@@ -94,7 +97,7 @@ impl Computer {
                     words::Ask::Picture { side } => vec![plain(side)],
                     _ => vec![],
                 }),
-                Kept::new(self.folder.join("kept")),
+                kept::Kept::new(self.folder.join("kept")),
                 (self.folder.join("none"), self.folder.join("none")),
                 self.folder.join("none"),
             ),
@@ -103,6 +106,7 @@ impl Computer {
             bundled: Arc::new(Bundled::by(|| Err(io::ErrorKind::NotFound.into()))),
             desktop: (self.folder.join("none"), self.folder.join("none")),
             finds: |_| Err(io::ErrorKind::NotFound.into()),
+            versions: Versions::new(versions::tests::given(&self.folder)),
         };
         self.docd = Some(thread::spawn(|| Outside::new(given)?.serve()));
     }
@@ -529,6 +533,35 @@ fn whoever_asks_too_much_harms_nobody_else() {
 }
 
 impl Program {
+    /// What an app asks, or any program as one.
+    fn app(&mut self, ask: apps::Ask) -> apps::Answer {
+        match self.asks_with(Ask::App(ask), &[]).0 {
+            Answer::App(answer) => answer,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Follows `file`, and gives the number of the request.
+    fn follows(&mut self, file: &str) -> u32 {
+        let id = self.asks(Ask::App(apps::Ask::Watch { file: file.into() }));
+        assert_eq!(self.news(), [(id, apps::Answer::Ok)]);
+        id
+    }
+
+    /// What it hears until nothing more comes, each answer to a request once.
+    fn news(&mut self) -> Vec<(u32, apps::Answer)> {
+        let mut news = Vec::new();
+        let quiet = 4 * crate::watches::REST;
+        while !self.from.buffer().is_empty() || wait_readable(&self.to, quiet).unwrap() {
+            let Some(Answered { id, answer }) = lines::read(&mut self.from).unwrap() else { break };
+            let Answer::App(answer) = answer else { panic!("{answer:?}") };
+            if !news.contains(&(id, answer.clone())) {
+                news.push((id, answer));
+            }
+        }
+        news
+    }
+
     /// Asks with a descriptor beside the line, and gives the answer, with
     /// the descriptors beside it.
     fn asks_with(&mut self, ask: Ask, beside: &[OwnedFd]) -> (Answer, Vec<OwnedFd>) {
@@ -592,4 +625,172 @@ fn a_file_goes_from_one_program_into_the_hands_of_another_and_is_theirs_the_next
     assert_eq!(paths, ["/documents/2/a.txt"]);
     assert!(!computer.folder.join("state/copies").exists());
     computer.ends();
+}
+
+#[test]
+fn an_app_keeps_moves_and_gets_back_its_file_and_the_versions_stay_with_it() {
+    let mut computer = Computer::new("versions");
+    fs::create_dir(computer.home("work")).unwrap();
+    fs::write(computer.home("a.txt"), "one").unwrap();
+    let (mut person, mut one) = (computer.connect(), computer.connect_app());
+    let files = ["a.txt", "work"].map(|name| Offered::At(computer.home(name))).to_vec();
+    let offer = Ask::App(apps::Ask::Offer(Offer { files, change: true }));
+    let Answer::App(apps::Answer::Ticket(ticket)) = person.asks_with(offer, &[]).0 else {
+        panic!("no ticket")
+    };
+    one.app(apps::Ask::Take { ticket, change: true });
+    let keep = |file: &str| apps::Ask::Keep { file: file.into(), why: Kept::Saved, app: None };
+    let count =
+        |one: &mut Program, file: &str| match one.app(apps::Ask::Versions { file: file.into() }) {
+            apps::Answer::Versions(versions) => versions.rows.rows.len(),
+            other => panic!("{other:?}"),
+        };
+    assert_eq!(one.app(keep("/documents/1/a.txt")), apps::Answer::Ok);
+    fs::write(computer.home("a.txt"), "two").unwrap();
+    assert_eq!(one.app(keep("/documents/1/a.txt")), apps::Answer::Ok);
+
+    let moves = |file: &str, name: Option<&str>, folder: Option<&str>| apps::Ask::Move {
+        file: file.into(),
+        name: name.map(str::to_owned),
+        folder: folder.map(str::to_owned),
+    };
+    let taken = |why| apps::Answer::Refused(apps::Refused::Failed(why));
+    fs::write(computer.home("work/b.txt"), "other").unwrap();
+    let clash = moves("/documents/1/a.txt", Some("b.txt"), Some("/documents/2/work"));
+    assert_eq!(one.app(clash), taken(Why::Taken));
+    let there = moves("/documents/1/a.txt", Some("c.txt"), Some("/documents/2/work"));
+    let apps::Answer::Handed(group) = one.app(there) else { panic!("it is not there") };
+    assert_eq!(group.rows[0].path, "/documents/1/c.txt");
+    assert_eq!(group.rows[0].place.as_ref(), Some(&computer.home("work/c.txt")));
+    assert_eq!(fs::read_to_string(computer.home("work/c.txt")).unwrap(), "two");
+    assert!(!fs::exists(computer.home("a.txt")).unwrap());
+    assert_eq!(count(&mut one, "/documents/1/c.txt"), 2);
+    assert_eq!(count(&mut one, "/documents/2/work/b.txt"), 0);
+
+    // Thrown away, and back.
+    let thrown = apps::Ask::Trash { files: vec!["/documents/1/c.txt".into()] };
+    assert_eq!(one.app(thrown), apps::Answer::Left(Vec::new()));
+    assert!(!fs::exists(computer.home("work/c.txt")).unwrap());
+    let back = apps::Ask::PutBack { file: "/documents/1/c.txt".into() };
+    assert_eq!(one.app(back.clone()), apps::Answer::Ok);
+    assert_eq!(one.app(back), taken(Why::Taken));
+    assert_eq!(count(&mut one, "/documents/1/c.txt"), 2);
+
+    // The person renames the folder that it is in, and docd starts again.
+    let (from, to) = (computer.home("work"), computer.home("old"));
+    person.does(Act::Rename, vec![Item::going(from, to)]);
+    let draft = Draft {
+        id: "u1".into(),
+        title: "Untitled".into(),
+        detail: String::new(),
+        changed: Moment(1, 0),
+    };
+    let drafts = apps::Ask::Drafts { drafts: vec![draft.clone()], app: None };
+    assert_eq!(one.app(drafts), apps::Answer::Dropped(Vec::new()));
+    computer.ends();
+    drop((person, one));
+    computer.start();
+    let mut person = computer.connect();
+    assert_eq!(count(&mut person, &computer.home("old/c.txt")), 2);
+    let Answer::App(apps::Answer::Drafts(group)) =
+        person.asks_with(Ask::Manage(Manage::Drafts), &[]).0
+    else {
+        panic!("no drafts")
+    };
+    assert_eq!(group.rows, [Drafted { app: "org.one".into(), draft }]);
+
+    // They go with the file, and not before it is gone for good.
+    person.does(Act::Trash, vec![Item::new(computer.home("old"))]);
+    let used =
+        |person: &mut Program| match person.asks_with(Ask::Manage(Manage::VersionsUse), &[]).0 {
+            Answer::App(apps::Answer::VersionsUse(used)) => used.bytes,
+            other => panic!("{other:?}"),
+        };
+    assert_eq!(used(&mut person), 6);
+    let id = person.asks(Ask::Empty { drive: None });
+    let answer = person.end(id);
+    assert!(matches!(answer, Answer::Ended(_)), "{answer:?}");
+    let until = Instant::now() + Duration::from_secs(10);
+    while used(&mut person) > 0 {
+        assert!(Instant::now() < until, "they stay");
+        thread::sleep(Duration::from_millis(5));
+    }
+    computer.ends();
+}
+
+#[test]
+fn an_app_hears_what_other_programs_do_to_its_files() {
+    let mut computer = Computer::new("watches");
+    let trip = computer.home("trip");
+    fs::create_dir_all(join(&trip, "work")).unwrap();
+    for name in ["trip/a.txt", "trip/b.txt", "trip/work/x"] {
+        fs::write(computer.home(name), "one").unwrap();
+    }
+    let (mut person, mut one) = (computer.connect(), computer.connect_app());
+    let files = ["trip/a.txt", "trip/work"].map(|name| Offered::At(computer.home(name))).to_vec();
+    let offer = Ask::App(apps::Ask::Offer(Offer { files, change: true }));
+    let Answer::App(apps::Answer::Ticket(ticket)) = person.asks_with(offer, &[]).0 else {
+        panic!("no ticket")
+    };
+    one.app(apps::Ask::Take { ticket, change: true });
+    let (file, folder) = (one.follows("/documents/1/a.txt"), one.follows("/documents/2/work"));
+    let look = |id| (id, apps::Answer::Ok);
+
+    // Written in place, by a new file, and thrown away.
+    fs::write(join(&trip, "a.txt"), "two").unwrap();
+    assert_eq!(one.news(), [look(file)]);
+    fs::rename(join(&trip, "b.txt"), join(&trip, "a.txt")).unwrap();
+    assert_eq!(one.news(), [look(file)]);
+    fs::remove_file(join(&trip, "a.txt")).unwrap();
+    assert_eq!(one.news(), [look(file)]);
+    fs::write(join(&trip, "c.txt"), "nobody's").unwrap();
+    assert_eq!(one.news(), []);
+    fs::write(join(&trip, "a.txt"), "again").unwrap();
+    assert_eq!(one.news(), [look(file)]);
+    fs::write(join(&trip, "work/y"), "new").unwrap();
+    assert_eq!(one.news(), [look(folder)]);
+
+    // What it does not follow any more, and what is not its own any more.
+    let again = one.follows("/documents/1/a.txt");
+    one.write(&Asked { id: file, ask: Ask::Close });
+    assert_eq!(one.news(), []);
+    fs::write(join(&trip, "a.txt"), "more").unwrap();
+    assert_eq!(one.news(), [look(again)]);
+    let back = Manage::TakeBack { app: "org.one".into(), files: vec![join(&trip, "a.txt")] };
+    person.asks_with(Ask::Manage(back), &[]);
+    fs::write(join(&trip, "a.txt"), "not for it").unwrap();
+    let refused = |why| apps::Answer::Refused(why);
+    assert_eq!(one.news(), [(again, refused(apps::Refused::NotYours))]);
+    fs::write(join(&trip, "a.txt"), "nor this").unwrap();
+    assert_eq!(one.news(), []);
+
+    // The folder that it is in gets another name, and it is asked for anew.
+    let gone = refused(apps::Refused::Failed(Why::Missing));
+    fs::rename(&trip, computer.home("old")).unwrap();
+    assert_eq!(one.news(), [(folder, gone.clone())]);
+    let asks = one.asks(Ask::App(apps::Ask::Watch { file: "/documents/2/work".into() }));
+    assert_eq!(one.news(), [(asks, gone)]);
+    fs::rename(computer.home("old"), &trip).unwrap();
+    one.follows("/documents/2/work");
+    computer.ends();
+}
+
+#[test]
+fn an_app_hears_nothing_of_what_a_link_leads_to() {
+    let computer = Computer::new("watches-link");
+    fs::create_dir_all(computer.home("work")).unwrap();
+    fs::create_dir_all(computer.home("else")).unwrap();
+    std::os::unix::fs::symlink(computer.home("else"), computer.home("work/link")).unwrap();
+    let (mut person, mut one) = (computer.connect(), computer.connect_app());
+    let files = vec![Offered::At(computer.home("work"))];
+    let offer = Ask::App(apps::Ask::Offer(Offer { files, change: true }));
+    let Answer::App(apps::Answer::Ticket(ticket)) = person.asks_with(offer, &[]).0 else {
+        panic!("no ticket")
+    };
+    one.app(apps::Ask::Take { ticket, change: true });
+    let id = one.asks(Ask::App(apps::Ask::Watch { file: "/documents/1/work/link/x".into() }));
+    let news = one.news();
+    assert!(matches!(&news[..], [(of, apps::Answer::Refused(_))] if *of == id), "{news:?}");
+    fs::write(computer.home("else/x"), "x").unwrap();
+    assert_eq!(one.news(), []);
 }
