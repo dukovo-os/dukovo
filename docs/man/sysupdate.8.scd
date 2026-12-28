@@ -317,6 +317,14 @@ It never changes the slot state: the default, the previous version and
 an update's tries are as they were. The boot menu takes no try while an
 update is being tried, and *changes bisect* does not begin one then.
 
+The boot menu can also start the previous version once. That start changes
+no setting, so the previous version runs with the service files of the
+version that stays the default. People sign in as usual, but a service that
+is new in the later version, or needs more than the previous one gives,
+does not run and is tried again and again: with 1.0.0-alpha.1 these are
+_inputd_ and _tune-battery_. *sysupdate rollback* puts the older version's
+own service files back, and is the way to stay on it.
+
 # OPTIONS
 
 *--version* _version_

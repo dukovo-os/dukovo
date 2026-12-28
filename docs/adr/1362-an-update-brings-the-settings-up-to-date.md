@@ -87,7 +87,9 @@ Three ways were weighed:
 - A right that a release takes from a service is taken on every machine,
   unless the administrator had added it.
 - Starting the older version once from the boot menu runs it with the new
-  release's service files. Older versions run the last good copy of a file
+  release's service files, so a service that is new to it, or that needs
+  more than it gives, does not run in that start: with 1.0.0-alpha.1,
+  *inputd* and *tune-battery*. Older versions run the last good copy of a file
   they cannot read; those copies have a new place,
   `/system/state/spark/last-good`, so that neither version reads the
   other's.

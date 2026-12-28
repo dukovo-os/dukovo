@@ -697,6 +697,14 @@ seconds, remembering which you chose last; where the firmware has a menu
 of its own settings, it offers **UEFI firmware settings**. Its last entry,
 Rescue, is the next section.
 
+Started once in this way, the previous version runs with the settings of
+the version that is there now, since nothing is put back for one start.
+You can sign in and work, but a service that is new in the later version,
+or needs more than the previous one gives, does not run: with
+1.0.0-alpha.1 these are `inputd` and `tune-battery`. To stay on the
+previous version, use `elevate sysupdate rollback`, which puts its own
+service files back.
+
 On a UEFI computer the menu is Dukovo's boot manager's (see [Moving to the
 boot manager](#moving-to-the-boot-manager) for a computer that has not
 yet moved), and the same menu starts a restart that asks for one start of
