@@ -226,7 +226,12 @@ pub(crate) fn describe(
         children.clear();
     }
     if written.role().is_none() {
-        out.append(&mut children);
+        if out.is_empty() {
+            // Nothing is copied through the wrappers around one element.
+            *out = children;
+        } else {
+            out.append(&mut children);
+        }
         return;
     }
     out.push(AccessNode {
