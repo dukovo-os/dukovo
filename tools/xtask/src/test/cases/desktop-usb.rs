@@ -149,7 +149,7 @@ fn stick(vm: &mut Vm, case: &Case) -> Result<(), String> {
     plugged(vm, case, "again", "HOLIDAY")?;
     told(vm, "ready", "HOLIDAY is ready")?;
     // The stick is hers, so volumed may not list it, and yet says its room.
-    told(vm, "room", "MB free of 1[0-9.]* MB")?;
+    told(vm, "room", "MB free of 3[0-9.]* MB")?;
     vm.type_text("logger list $(grep -o '\"name\":\"[A-Z]*\"' /system/live/disk/drives.json)\n")?;
     vm.expect("alice: list \"name\":\"HOLIDAY\"")?;
 
