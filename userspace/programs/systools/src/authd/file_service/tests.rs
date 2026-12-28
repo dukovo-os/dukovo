@@ -9,8 +9,10 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use accounts::EVERYONE_GROUP;
 use accounts::request::{FILE_WORK_FILES, FILE_WORK_LINES, FILE_WORK_MAX, FileWork};
 use accounts::screens::ScreenEvent;
+use acl::{Acl, Entry, Tag};
 use file_job::files::Kind;
 use file_job::start::{self, Asked};
 use file_job::system::System;
@@ -85,12 +87,13 @@ fn thing(act: &Act, path: &str, to: Option<&str>) -> Thing {
         size: 3000,
         closed: false,
         taken: false,
+        group: None,
     }
 }
 
 /// The words for a new job that is about `things`.
 fn words_of(things: &[Thing]) -> FileWork {
-    words(things, &plan((*things[0].act).clone()), &names())
+    words(things, &plan((*things[0].act).clone()), &names()).unwrap()
 }
 
 #[test]
@@ -229,7 +232,7 @@ fn a_job_that_goes_on_is_told_as_such_without_what_is_done() {
     let things = [gone, Thing { taken: true, ..moved("a") }, moved("b")];
     let mut on = plan(Act::Move);
     on.going_on = true;
-    let said = words(&things, &on, &names());
+    let said = words(&things, &on, &names()).unwrap();
     assert!(said.heading.starts_with("Move 2 files "), "{said:?}");
     assert_eq!(said.files.len(), 2);
     assert_eq!(said.places[1], "to finish what was cut off before");
@@ -237,11 +240,11 @@ fn a_job_that_goes_on_is_told_as_such_without_what_is_done() {
                 be replaced.";
     assert_eq!(said.warnings, [same]);
     // When all of it went, that is still what is asked about.
-    let said = words(&things[..1], &on, &names());
+    let said = words(&things[..1], &on, &names()).unwrap();
     assert_eq!(said.files, ["gone, not there"]);
     let mut on = plan(Act::Undo);
     on.going_on = true;
-    let said = words(&things, &on, &names());
+    let said = words(&things, &on, &names()).unwrap();
     assert_eq!(said.places[1], "to finish an undo that was cut off");
     assert!(said.warnings.is_empty(), "{said:?}");
 }
@@ -294,12 +297,210 @@ fn a_change_of_rights_says_who_gets_what() {
          not open it."
     );
     assert_eq!(mode.warnings, Vec::<String>::new());
-    // With many, those who may do the most are told.
-    let mut may: Vec<_> = (0..30).map(|n| (Whom::Person(2000 + n), May::Read)).collect();
-    may.push((Whom::Person(1001), May::Change));
-    let many = change(Rights { may, ..Rights::default() });
-    assert!(many.places[1].starts_with("ben may change it. number 2000 may open it."));
-    assert!(many.places[1].ends_with(" more changes."), "{many:?}");
+    // With many, those who may do the most are told first, and none is left
+    // out.
+    let many = |count: u32| {
+        let mut may: Vec<_> = (0..count).map(|n| (Whom::Person(2000 + n), May::Read)).collect();
+        may.push((Whom::Person(1001), May::Change));
+        Rights { may, ..Rights::default() }
+    };
+    let said = change(many(10)).places[1..].join(" ");
+    assert!(said.starts_with("ben may change it. number 2000, number 2001, "), "{said}");
+    assert!((0..10).all(|n| said.contains(&format!("number {}", 2000 + n))), "{said}");
+    let of = [thing(&Act::Rights(many(32)), "/shared/a", None)];
+    let refused = words(&of, &plan((*of[0].act).clone()), &names());
+    assert!(matches!(refused, Err(Refused::Unclear(_))), "{refused:?}");
+}
+
+#[test]
+fn what_is_closed_is_listed_first_and_said_whatever_is_done_with_it() {
+    let rights = Rights { may: vec![(Whom::Person(1000), May::Read)], ..Rights::default() };
+    for act in [Act::Delete, Act::Rights(rights), Act::Point("/shared/x".into())] {
+        let own = (0..40).map(|n| thing(&act, &format!("{HOME}/{n}"), None));
+        let closed = Thing { closed: true, ..thing(&act, "/users/ben/work", None) };
+        let mut things: Vec<Thing> = own.collect();
+        things.push(closed.clone());
+        let said = words_of(&things);
+        assert_eq!((&*said.files[0], &*said.files[3]), ("work, 3 KB", "and 38 more"));
+        assert!(said.places[0].starts_with("in /users/ben and "), "{said:?}");
+        assert!(said.warnings.contains(&"Some of this is closed to you.".to_owned()), "{said:?}");
+        let said = words_of(&[closed]);
+        assert!(said.warnings.contains(&"This is closed to you.".to_owned()), "{said:?}");
+    }
+}
+
+#[test]
+fn a_look_says_that_the_folders_inside_are_seen_too() {
+    let look =
+        Thing { kind: Some(Kind::Folder), closed: true, ..thing(&Act::Look, "/users", None) };
+    let said = words_of(&[look]);
+    assert_eq!(
+        said.places,
+        ["in /", "for 5 minutes, and only names, sizes and dates, in it and the folders inside"]
+    );
+    assert!(said.warnings.is_empty(), "{said:?}");
+}
+
+#[test]
+fn the_group_of_everyone_is_everyone() {
+    let everyone = "Everyone here may change it from then on.";
+    let says = |rights: Rights, group: u32| {
+        let of = Thing { group: Some(group), ..thing(&Act::Rights(rights), "/shared/a", None) };
+        words_of(&[of]).warnings.iter().any(|line| line == everyone)
+    };
+    let may = |whom, may| Rights { may: vec![(whom, may)], ..Rights::default() };
+    let mode = |mode| Rights { mode: Some(mode), ..Rights::default() };
+    assert!(says(may(Whom::People(EVERYONE_GROUP), May::Change), 50));
+    assert!(!says(may(Whom::People(EVERYONE_GROUP), May::Read), 50));
+    assert!(!says(may(Whom::People(50), May::Change), 50));
+    // The file's own group can be that one, or become it.
+    assert!(says(mode(0o660), EVERYONE_GROUP) && !says(mode(0o660), 50));
+    assert!(says(may(Whom::Group, May::Change), EVERYONE_GROUP));
+    let given = |mode| Rights { group: Some(EVERYONE_GROUP), mode, ..Rights::default() };
+    assert!(says(given(Some(0o664)), 50) && !says(given(Some(0o644)), 50));
+    // Whoever gives a file to that group leaves it as open to it as it was.
+    assert!(says(given(None), 50));
+}
+
+#[test]
+fn every_right_that_is_given_is_said() {
+    let line = |rights: Rights, kind: Kind| {
+        let of = Thing { kind: Some(kind), ..thing(&Act::Rights(rights), "/shared/a", None) };
+        words_of(&[of]).places[1..].join(" ")
+    };
+    let mode = |mode| Rights { mode: Some(mode), ..Rights::default() };
+    let runs = "It runs as its owner. It runs as its group.";
+    assert!(line(mode(0o6755), Kind::File).starts_with(runs));
+    let folder = line(mode(0o3775), Kind::Folder);
+    assert!(folder.contains("What is made in it gets its group."), "{folder}");
+    assert!(folder.contains("In it each takes away only their own."), "{folder}");
+    for bits in [0o4000, 0o2000, 0o1000] {
+        assert_ne!(line(mode(0o755), Kind::File), line(mode(0o755 | bits), Kind::File));
+    }
+    let closes =
+        Rights { may: vec![(Whom::Person(1001), May::Pass)], closes: true, ..Rights::default() };
+    assert!(line(closes, Kind::Folder).contains("What is in it is closed to all others."));
+}
+
+/// The step of an undo that gives the file at `path` these rights.
+fn gives(path: &str, owner: u32, mode: u32, named: &[(Tag, u32, u8)]) -> Step {
+    let access = (!named.is_empty()).then(|| {
+        let mut list = Acl::from_mode(mode);
+        for &(tag, id, perm) in named {
+            list.set(Entry { tag, id, perm });
+        }
+        list.set(Entry { tag: Tag::Mask, id: acl::NO_ID, perm: list.calc_mask() });
+        list.to_value()
+    });
+    let (seen, group, inherited) = (SEEN, owner, None);
+    Step::Rights { path: path.into(), seen, owner, group, mode, access, inherited }
+}
+
+/// The words of an undo of `steps`, or why there is none.
+fn undone(steps: Vec<Step>) -> Result<FileWork, Refused> {
+    let mut asked = undo(steps);
+    check::is_fit(&asked, &ana())?;
+    let things = check::fill(&System, &mut asked, &ana(), soon());
+    words(&things, &asked.plan, &names())
+}
+
+#[test]
+fn an_undo_says_whom_each_of_its_files_is_given_to() {
+    let one = |name: &str, mode| gives(&format!("{FONTS}/{name}"), 1000, mode, &[]);
+    let said = undone(vec![one("a", 0o600), one("b", 0o644)]).unwrap();
+    let rights = said.places.last().unwrap();
+    assert_eq!(rights, "They belong to ana. Everyone else may open 1 of them.");
+    assert!(!format!("{said:?}").contains("that it had"), "{said:?}");
+    // What is given of the system's own is said before the rest.
+    let named = [(Tag::User, 1001, 6), (Tag::Group, 50, 4)];
+    let steps = vec![
+        gives("/shared/a", 1000, 0o644, &[]),
+        gives("/shared/b", 1000, 0o640, &named),
+        gives(&format!("{FONTS}/c"), 1001, 0o666, &[]),
+    ];
+    let said = undone(steps).unwrap();
+    assert_eq!(
+        said.places[2..].join(" "),
+        "1 of them belongs to ben. Everyone else may change 1 of them. 2 of them belong to ana. \
+         ben may change 1 of them. Everyone else may open 1 of them. The group editors and the \
+         group number 1000 may open 1 of them."
+    );
+    assert!(
+        said.warnings.contains(&"Everyone here may change 1 of them from then on.".to_owned()),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn an_undo_that_gives_more_than_a_prompt_can_say_is_refused() {
+    let some = |count: u32| {
+        (0..count).map(|n| gives(&format!("/shared/{n}"), 2000 + n, 0o600, &[])).collect()
+    };
+    let said = undone(some(6)).unwrap();
+    for n in 0..6 {
+        let owner = format!("belongs to number {}.", 2000 + n);
+        assert!(said.places.iter().any(|line| line.contains(&owner)), "{owner} {said:?}");
+    }
+    assert!(said.places.len() <= FILE_WORK_LINES);
+    assert!(said.places.iter().all(|line| line.chars().count() <= FILE_WORK_MAX));
+    assert!(matches!(undone(some(30)), Err(Refused::Unclear(_))));
+}
+
+#[test]
+fn an_undo_of_links_says_where_each_leads() {
+    let leads = |name: &str, to: &str| {
+        let (path, to) = (format!("{FONTS}/{name}"), to.into());
+        Step::Pointed { path, to, seen: SEEN }
+    };
+    let said = undone(vec![leads("a", "/shared/x"), leads("b", "/shared/y")]).unwrap();
+    assert!(said.files[0].ends_with("leads to “/shared/x”"), "{said:?}");
+    assert!(said.files[1].ends_with("leads to “/shared/y”"), "{said:?}");
+}
+
+#[test]
+fn only_what_is_in_a_trash_comes_out_of_it() {
+    let back = |path: &str| {
+        check::is_fit(&asked(Act::PutBack, vec![Item::going(path, "/shared/a")]), &ana())
+    };
+    let step = |at: &str| {
+        let (from, at) = ("/shared/a".into(), at.into());
+        check::is_fit(&undo(vec![Step::Trashed { from, at, seen: SEEN }]), &ana())
+    };
+    for good in [
+        "/users/ana/.local/share/Trash/files/a",
+        "/users/ben/.local/share/Trash/files/a/b",
+        "/volumes/STICK/.Trash-1000/files/a",
+        "/shared/.Trash-1001/files/a",
+    ] {
+        assert_eq!((back(good), step(good)), (Ok(()), Ok(())), "{good}");
+    }
+    for bad in [
+        "/users/ben/work",
+        "/users/ben/.local/share/Trash/files",
+        "/users/ben/.local/share/Trash/info/a",
+        "/volumes/STICK/.Trash-1000/files",
+        "/volumes/STICK/.Trash-x/files/a",
+        "/volumes/STICK/Trash-1000/files/a",
+        "/system/settings/hosts",
+    ] {
+        assert!(matches!(back(bad), Err(Refused::Unclear(_))), "{bad}");
+        assert!(matches!(step(bad), Err(Refused::Unclear(_))), "{bad}");
+    }
+}
+
+#[test]
+fn what_comes_out_of_a_trash_says_whose() {
+    let from = |path: &str| {
+        let to = format!("{HOME}/a");
+        words_of(&[thing(&Act::PutBack, path, Some(&to))]).places.remove(0)
+    };
+    for (path, says) in [
+        ("/users/ana/.local/share/Trash/files/a", "from your Trash to your home"),
+        ("/users/ben/.local/share/Trash/files/a", "from ben's Trash to your home"),
+        ("/volumes/S/.Trash-1000/files/a", "from /volumes/S/.Trash-1000/files to your home"),
+    ] {
+        assert_eq!(from(path), says);
+    }
 }
 
 /// The next of a row of numbers that is the same in each run.
@@ -374,8 +575,9 @@ fn four_hundred_plans_each_get_whole_and_honest_words() {
         let warned = |words: &str| said.warnings.iter().any(|line| line.contains(words));
         assert_eq!(warned("how Dukovo works"), touches, "{why}");
         let goes = matches!(act, Act::Copy | Act::Move | Act::Trash | Act::PutBack | Act::MakeFile);
-        let closed = goes && things.iter().any(|t| t.closed);
+        let closed = things.iter().any(|t| t.closed);
         assert_eq!(warned("is closed to you"), closed, "{why}");
+        assert_eq!(warned("may be open to others"), goes && closed, "{why}");
         let folder = things.iter().any(|t| t.kind == Some(Kind::Folder));
         let opens = goes && act != Act::MakeFile && folder;
         assert_eq!(warned("may be closed to you"), opens && !closed, "{why}");
@@ -536,7 +738,11 @@ fn nobody_gets_the_systems_places_or_an_apps_touched() {
             Keeper::App,
         ),
         (
-            step(Step::Trashed { from: "/system/x".into(), at: "/shared/x".into(), seen: SEEN }),
+            step(Step::Trashed {
+                from: "/system/x".into(),
+                at: "/volumes/STICK/.Trash-1000/files/x".into(),
+                seen: SEEN,
+            }),
             "/system/x",
             Keeper::System,
         ),
@@ -645,7 +851,7 @@ fn authd_says_itself_which_files_a_plan_means() {
     let things = check::fill(&System, &mut plan, &ana(), soon());
     assert!(matches!(&plan.steps[0], Step::Made { seen, .. } if seen.ino == 0));
     assert!(matches!(plan.steps[1], Step::Gone { mode: 0o755, .. }));
-    let said = words(&things, &plan.plan, &names());
+    let said = words(&things, &plan.plan, &names()).unwrap();
     assert_eq!(said.heading, "Undo what was done with 2 items?");
     assert!(said.files.contains(&"missing, is made again, empty".to_owned()), "{said:?}");
 
