@@ -448,6 +448,7 @@ machine with AMT, an AMD machine and a laptop; see
 | Containers: secrets for a container service: `[container]` has no key for them, so `service add` refuses secrets; Spark's `service secret set` exists but does not reach Podman (ADR 1152) | A secret would have to pass from Spark to Podman's store for the service's account at each start | A need |
 | `devbox export`, a command on the host that runs a devbox's command (ADR 1154) | A wrapper for each exported command, with its own place on the `PATH` and its removal with the devbox | The developer track, D0 |
 | Graphical Linux programs from a devbox (ADR 1154) | They need Wayland and X11 for Linux programs | Phase 34 |
+| Containers: the command line of Dev Containers (`@devcontainers/cli`) on Dukovo itself (ADR 1155): Node.js runs as a Linux program, in a view that holds no Podman, so it finds none to start | A Linux program that runs with the person's access has no way to start one of Dukovo's commands outside its view (ADR 0626) | A need |
 | Containers: a checkpoint of a container on the machine's network, such as a devbox: Hull refuses it (ADRs 0958, 1154) | The network is the machine's own, which a checkpoint cannot carry | A need |
 | Containers in the web console: another person's containers are not shown (ADR 1150) | Root cannot open another person's rootless store; the Accounts page shows what each person uses of the machine | A need, and a way into a person's store that they grant |
 | Containers in the web console: no history charts for a container that is not a service; its figures are live while the page is open (ADR 1150) | metricsd keeps a service's figures, not each container's, as Cockpit and Portainer show a container's live | A need |
@@ -1003,6 +1004,7 @@ machine asks for them.
 | An interface MTU below 1500 from DHCP's option 26 | ADR 0197 |
 | A TCP connection finding out for itself how long a packet its way takes (RFC 4821), where a router or firewall drops long ones without a word, or a link takes less than 576 bytes: such a connection stalls | ADR 0345 |
 | A ping socket bound to an address its echo requests do not go from: Radix sends them from the outgoing interface's own address, where Linux sends from the bound one or refuses with EINVAL when no route goes from it, so the routers' errors about them do not reach the socket (mtr's was, bound to 127.0.0.1, until its patch 0002) | ADR 0345 |
+| Sockets bound to any address of 127.0.0.0/8, as on Linux: of those, `lo` holds 127.0.0.1 and the resolver's 127.0.0.53, and `bind` to another says EADDRNOTAVAIL | ADR 0193 |
 | RSA keys made by certd: `this-machine` has an ECDSA P-256 key, since ring makes no RSA keys and every browser takes ECDSA; a certificate with an RSA key added by `cert add` works | ADR 0512 |
 | ENA's low-latency queues; gVNIC's DQO queue format; fiber and SerDes gigabit cards | ADR 0197 |
 | Legacy INTx interrupts through `_PRT`, for cards and SD controllers without MSI | ADRs 0197, 0198, 0437 |

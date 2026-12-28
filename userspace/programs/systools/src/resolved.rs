@@ -11,11 +11,11 @@
 //! passed over for the next, and for half a minute after.
 //!
 //! A server named by address alone is asked over DNS over TLS on port
-//! 853 first, taking any certificate (RFC 7858's opportunistic privacy
-//! profile), and over plain DNS if it does not answer there, which is
-//! tried again an hour later; `dns-over-tls = yes` has it asked over TLS
-//! only, its certificate checked for its address, and `no` over plain
-//! DNS. A server named with the name its certificate carries
+//! 853, taking any certificate (RFC 7858's opportunistic privacy
+//! profile), and over plain DNS while it does not answer there, which is
+//! tried again an hour later ([`speaks`]); `dns-over-tls = yes` has it
+//! asked over TLS only, its certificate checked for its address, and `no`
+//! over plain DNS. A server named with the name its certificate carries
 //! (`9.9.9.9#dns.quad9.net`) is asked over TLS only, its certificate
 //! checked, and one named by an `https://` URL over DNS over HTTPS (RFC
 //! 8484). Plain queries go from a port the kernel picks at random each
@@ -61,6 +61,8 @@ use crate::tls;
 use crate::util::{self, Fail};
 use netproto::dns::{self, Question};
 
+mod speaks;
+
 /// Where resolved answers.
 pub const LISTEN: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 53), 53);
 /// Its settings (resolved(5)).
@@ -88,9 +90,6 @@ const TCP_IDLE: Duration = Duration::from_secs(10);
 const TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a server that failed is passed over.
 const PASS_OVER: Duration = Duration::from_secs(30);
-/// How long a server that does not answer DNS over TLS is asked over
-/// plain DNS before TLS is tried again.
-const TLS_RETRY: Duration = Duration::from_secs(3600);
 /// How often the settings and netd's resolv.conf are looked at.
 const WATCH: Duration = Duration::from_secs(2);
 /// The answers kept, unless the settings say otherwise.
@@ -335,8 +334,6 @@ pub fn stub_text(search: &[String]) -> String {
 struct Health {
     /// Until when it is passed over, after failing.
     failed_until: Option<Instant>,
-    /// Until when it is asked over plain DNS, after not answering over TLS.
-    plain_until: Option<Instant>,
     /// How it answered last.
     last: Option<Transport>,
     answered: u64,
@@ -467,6 +464,8 @@ struct Shared {
     /// and their health, in the same order.
     servers: RwLock<Arc<Vec<Server>>>,
     health: Mutex<Vec<Health>>,
+    /// Which of those named by address alone speak TLS.
+    speaks: Arc<speaks::Servers>,
     /// Bumped when the servers change, so that the workers drop their
     /// connections.
     generation: AtomicU64,
@@ -562,9 +561,7 @@ impl Shared {
         let mut fallback = None;
         for index in order {
             let server = &servers[index];
-            let plain = health.get(index).and_then(|h| h.plain_until).is_some_and(|t| t > now);
-            let result =
-                self.ask_one(links, index, server, settings.over_tls, plain, query, question);
+            let result = self.ask_one(links, index, server, settings.over_tls, query, question);
             let mut health = self.health.lock().unwrap_or_else(PoisonError::into_inner);
             if self.generation.load(Ordering::Acquire) != generation {
                 return result.ok().map(|(answer, _)| answer);
@@ -574,13 +571,6 @@ impl Shared {
                 Ok((answer, how)) => {
                     let rcode = dns::header(&answer).map_or(dns::SERVFAIL, |h| h.rcode());
                     h.last = Some(how);
-                    if matches!(how, Transport::Udp | Transport::Tcp)
-                        && settings.over_tls == OverTls::Opportunistic
-                        && server.kind == Kind::Address
-                        && !plain
-                    {
-                        h.plain_until = Some(now + TLS_RETRY);
-                    }
                     if rcode == dns::SERVFAIL || rcode == dns::REFUSED {
                         h.failed += 1;
                         fallback = Some(answer);
@@ -601,14 +591,12 @@ impl Shared {
 
     /// Asks `server`, the `index`th, for `query`'s answer, as it is asked:
     /// the answer, and how it came.
-    #[allow(clippy::too_many_arguments)]
     fn ask_one(
         &self,
         links: &mut Links,
         index: usize,
         server: &Server,
         over_tls: OverTls,
-        plain: bool,
         query: &[u8],
         question: &Question,
     ) -> io::Result<(Vec<u8>, Transport)> {
@@ -634,17 +622,52 @@ impl Shared {
                             links.tls(index, tls_address, None, &config, self, query, question)?;
                         Ok((answer, Transport::Tls { checked: true }))
                     }
-                    OverTls::Opportunistic if !plain => {
-                        let config = self.opportunistic.clone();
-                        match links.tls(index, tls_address, None, &config, self, query, question) {
-                            Ok(answer) => Ok((answer, Transport::Tls { checked: false })),
-                            Err(_) => self.plain(server.address, query, question),
-                        }
+                    OverTls::Opportunistic => {
+                        self.opportunistic(links, index, server.address, query, question)
                     }
-                    _ => self.plain(server.address, query, question),
+                    OverTls::No => self.plain(server.address, query, question),
                 }
             }
         }
+    }
+
+    /// Asks `address`, the `index`th server's, over TLS if it speaks it, and
+    /// over plain DNS otherwise.
+    fn opportunistic(
+        &self,
+        links: &mut Links,
+        index: usize,
+        address: SocketAddr,
+        query: &[u8],
+        question: &Question,
+    ) -> io::Result<(Vec<u8>, Transport)> {
+        let tls_address = SocketAddr::new(address.ip(), 853);
+        let config = self.opportunistic.clone();
+        let connect = move || {
+            tls::connect(tls_address, tls::server_name(None, tls_address)?, &config, TIMEOUT)
+        };
+        let mut over_tls = || {
+            links.offer(index, || self.speaks.connection(tls_address));
+            let config = &self.opportunistic;
+            let answer = links.tls(index, tls_address, None, config, self, query, question)?;
+            Ok((answer, Transport::Tls { checked: false }))
+        };
+        if self.speaks.speaks_tls(tls_address, connect) {
+            let answer = over_tls();
+            if answer.is_ok() {
+                return answer;
+            }
+            self.speaks.failed(tls_address);
+        }
+        let answer = self.plain(address, query, question);
+        if answer.is_err() {
+            // It may speak TLS alone, and have said so in the meantime.
+            if self.speaks.spoke_tls(tls_address) {
+                return over_tls();
+            }
+            self.speaks.forget(tls_address);
+        }
+        answer
     }
 
     /// Asks `address` over plain DNS: UDP, then TCP if the answer was cut.
@@ -760,6 +783,15 @@ impl Links {
         match slot {
             Some(stream) => Ok((stream, fresh)),
             None => Err(io::ErrorKind::NotConnected.into()),
+        }
+    }
+
+    /// Keeps the connection `made` gives, if server `index` has none.
+    fn offer(&mut self, index: usize, made: impl FnOnce() -> Option<tls::Stream>) {
+        if let Some(slot) = self.streams.get_mut(index)
+            && slot.is_none()
+        {
+            *slot = made();
         }
     }
 
@@ -929,6 +961,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         settings: RwLock::new(Arc::new(Settings::default())),
         servers: RwLock::new(Arc::new(Vec::new())),
         health: Mutex::new(Vec::new()),
+        speaks: Arc::default(),
         generation: AtomicU64::new(0),
         cache: Mutex::new(Cache::default()),
         verified: RwLock::new(tls::verified(rustls::RootCertStore::empty(), &[DOT_ALPN])),
@@ -1170,6 +1203,7 @@ impl Watcher {
             }
             *shared.health.lock().unwrap_or_else(PoisonError::into_inner) =
                 vec![Health::default(); servers.len()];
+            shared.speaks.forget_all();
             write(&shared.servers, Arc::new(servers));
             shared.generation.fetch_add(1, Ordering::AcqRel);
             shared.cache.lock().unwrap_or_else(PoisonError::into_inner).era += 1;

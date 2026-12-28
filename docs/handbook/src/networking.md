@@ -758,8 +758,8 @@ Queries: 431, 302 from the cache, 6 answered here, 0 failed
 Server: 10.0.2.3 (from DHCP): plain DNS over UDP; 123 answered, 0 failed
 ```
 
-A server DHCP gave is asked over DNS over TLS first, on port 853, and
-over plain DNS if it does not answer there. To have every name go
+A server DHCP gave is asked over DNS over TLS, on port 853, if it
+answers there, and over plain DNS if not. To have every name go
 encrypted to servers you trust, name them with the name their
 certificate carries, or by an `https://` URL for DNS over HTTPS, and
 read the file again:

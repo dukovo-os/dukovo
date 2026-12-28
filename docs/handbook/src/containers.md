@@ -555,12 +555,9 @@ The `docker` command on Dukovo is Podman, and the Docker API starts when a
 connection asks for it and ends after two minutes with no request. The
 containers are yours, in your own store.
 
-The command line of Dev Containers also runs on Dukovo itself, with the
-Node.js bundle. Tell it to use Podman:
-
-```
-$ npx @devcontainers/cli up --workspace-folder DIR --docker-path podman
-```
+The command line of Dev Containers, `@devcontainers/cli`, does not run on
+Dukovo itself: Node.js runs there as a Linux program, in a view that holds no
+Podman.
 
 A dev container that needs Docker inside Docker, or privileged features, does
 not work.

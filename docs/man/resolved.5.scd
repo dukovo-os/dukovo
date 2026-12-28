@@ -50,8 +50,8 @@ name, does not.
 *dns-over-tls =* *opportunistic* | *yes* | *no*
 	How servers named by their address alone are asked, those DHCP
 	gave among them. *opportunistic*, the default: over TLS if they
-	answer there, taking any certificate, else over plain DNS, and over
-	TLS again an hour later. *yes*: over TLS only, with their
+	answer there, taking any certificate, else over plain DNS, with TLS
+	tried again an hour later. *yes*: over TLS only, with their
 	certificates checked for their addresses; a server whose
 	certificate does not carry its address fails. *no*: over plain DNS.
 

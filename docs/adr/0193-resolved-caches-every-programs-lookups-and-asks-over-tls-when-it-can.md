@@ -49,10 +49,18 @@ whoever reads the network but not whoever pretends to be the server.
   systemd's syntax, `https://HOST[:PORT]/PATH#ADDRESS` for DNS over HTTPS
   by POST over HTTP/1.1. Connections over TLS are kept for the next
   queries, by four worker threads.
-- **A server named by address alone is asked over TLS first,**
-  opportunistically, on port 853, and over plain DNS if it does not
-  answer there, trying TLS again an hour later: `dns-over-tls =
-  opportunistic`, the default. `yes` asks such servers over TLS only,
+- **A server named by address alone is asked over TLS if it speaks it,**
+  opportunistically, on port 853, and over plain DNS otherwise, trying
+  TLS again an hour later: `dns-over-tls = opportunistic`, the default.
+  A thread finds out whether it does, and the first lookup waits 0.3
+  seconds at most to hear it: time for a connection and its handshake
+  with a server 75 ms away. Past that, names go over plain DNS until the
+  thread has its answer. A network that drops what goes to port 853, as
+  many do, then costs that wait once, where it cost each first lookup two
+  to four seconds, longer than some programs wait. An hour later the
+  thread tries again with no lookup waiting. Android's Private DNS finds
+  out behind the lookups in the same way, and sends them in the clear
+  meanwhile. `yes` asks such servers over TLS only,
   their certificates checked for their addresses; `no` over plain DNS
   only. TLS is rustls on ring with the system's roots and the
   settings' `certificates` (ADR 0192).
@@ -96,7 +104,7 @@ whoever reads the network but not whoever pretends to be the server.
   microseconds; a server that stops answering costs one timeout, not
   one in each program.
 - On a network whose DHCP server speaks no DNS over TLS, which is most,
-  lookups still go over plain DNS, as before, after one failed
+  lookups still go over plain DNS, as before, beside one failed
   connection to port 853 an hour. Encrypted lookups need servers named
   in the settings; the handbook shows how. Nothing yet offers them in
   the first-boot setup.
