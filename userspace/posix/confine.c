@@ -682,10 +682,22 @@ static void from_outside(void) {
 	CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
 }
 
+// The path of `name` beneath the directory that descriptor `dir` holds.
+static const char *within(int dir, const char *name) {
+	static char paths[2][64];
+	static int next;
+	char *path = paths[next++ % 2];
+	snprintf(path, sizeof(paths[0]), "/devices/fd/%d/%s", dir, name);
+	return path;
+}
+
 // A process that has let go of its root finds a file in a directory that it
 // was handed, by a path from the directory's descriptor, and by no other.
 static void handed_directory(void) {
 	CHECK(mkdir("/tmp/handed", 0755) == 0);
+	CHECK(symlink("/tmp/beside", "/tmp/handed/there") == 0);
+	int beside = open("/tmp/beside", O_WRONLY | O_CREAT, 0644);
+	CHECK(beside >= 0 && close(beside) == 0);
 	pid_t pid = check_fork();
 	if(pid == 0) {
 		int dir = open("/tmp/handed", O_RDONLY | O_DIRECTORY);
@@ -702,10 +714,33 @@ static void handed_directory(void) {
 		CHECK_ERROR(access("/", F_OK), ENOENT);
 		CHECK_ERROR(open("kept", O_RDONLY), ENOENT);
 		CHECK_ERROR(rename(path, "/tmp/kept"), ENOENT);
+		// Nor does one lead out of the directory: not by `..`, not by a
+		// link of the directory's own making, and not by a link that was
+		// there.
+		CHECK(mkdir(within(dir, "sub"), 0755) == 0);
+		CHECK_ERROR(stat(within(dir, ".."), &st), EXDEV);
+		CHECK_ERROR(stat(within(dir, "sub/../../beside"), &st), EXDEV);
+		CHECK_ERROR(open(within(dir, "../beside"), O_RDWR | O_CREAT, 0644), EXDEV);
+		CHECK(symlink("/tmp/beside", within(dir, "absolute")) == 0);
+		CHECK_ERROR(open(within(dir, "absolute"), O_RDONLY), EXDEV);
+		CHECK(symlink("../beside", within(dir, "relative")) == 0);
+		CHECK_ERROR(open(within(dir, "relative"), O_RDONLY), EXDEV);
+		CHECK_ERROR(open(within(dir, "there"), O_RDONLY), EXDEV);
+		CHECK_ERROR(link(within(dir, "../beside"), within(dir, "taken")), EXDEV);
+		CHECK(chdir(within(dir, "")) == -1);
+		CHECK_ERROR(openat(dir, "../beside", O_RDONLY), EXDEV);
+		// Within it, both work.
+		CHECK(stat(within(dir, "sub/../kept"), &st) == 0);
+		CHECK(symlink("sub/../kept", within(dir, "inside")) == 0);
+		CHECK(stat(within(dir, "inside"), &st) == 0 && st.st_size == 4);
+		CHECK(unlink(within(dir, "inside")) == 0);
 		check_exit_child();
 	}
 	CHECK_CHILD(pid);
-	CHECK(unlink("/tmp/handed/kept") == 0 && rmdir("/tmp/handed") == 0);
+	CHECK(unlink("/tmp/handed/kept") == 0 && rmdir("/tmp/handed/sub") == 0);
+	CHECK(unlink("/tmp/handed/absolute") == 0 && unlink("/tmp/handed/relative") == 0);
+	CHECK(unlink("/tmp/handed/there") == 0 && rmdir("/tmp/handed") == 0);
+	CHECK(unlink("/tmp/beside") == 0);
 }
 
 int main(void) {

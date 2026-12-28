@@ -389,6 +389,12 @@ int from_root(int dirfd, const char *path, size_t len, Path *out) {
 	return out->len ? 0 : ENAMETOOLONG;
 }
 
+int from_root(Path *path) {
+	// What resolve leaves beneath a descriptor is the caller's own string,
+	// never `own`, which this writes.
+	return from_root(static_cast<int>(path->dir - FD_BASE), path->text, path->len, path);
+}
+
 int named_descriptor(const char *path, size_t len, size_t *end) {
 	// The bytes of the path from `at` on start with `word`. (The dynamic
 	// linker, which has this code too, has no memcmp.)
@@ -447,11 +453,11 @@ int resolve(int dirfd, const char *path, Path *out) {
 		out->dir = slot_of(dirfd);
 		if(out->dir == NO_SLOT)
 			return EBADF;
-		// `..` cannot climb above that directory there, so a path with
-		// one goes from the root, by the directory's path, when the C
-		// library knows it (ADR 0089); one that climbs above a directory
-		// without a path fails with EXDEV.
-		if(climbs(path, total)) {
+		// `..` cannot climb above that directory there, so a path that
+		// starts with one goes from the root, by the directory's path,
+		// when the C library knows it (ADR 0089). One that climbs above
+		// it later on fails with EXDEV, and `at` makes it again so.
+		if(path[0] == '.' && path[1] == '.' && (!path[2] || path[2] == '/')) {
 			if(int e = from_root(dirfd, path, total, out); e != EXDEV)
 				return e;
 		}
@@ -490,7 +496,10 @@ int resolve(int dirfd, const char *path, Path *out) {
 		rest += end;
 		while(*rest == '/')
 			rest++;
-		return resolve(fd, *rest ? rest : ".", out);
+		out->dir = slot_of(fd);
+		out->text = *rest ? rest : ".";
+		out->len = strlen(out->text);
+		return 0;
 	}
 	out->text = out->len ? rest : ".";
 	if(!out->len)
@@ -751,16 +760,22 @@ size_t dir_path(int fd, char *out) {
 }
 
 int path_errno(int e, int dirfd, const char *path, const Path &resolved) {
-	if(e == EBADF && (path[0] == '/' || dirfd == AT_FDCWD))
-		return ENOENT;
-	if(e == EOPNOTSUPP && resolved.dir != SLOT_ROOT) {
-		// The kernel's answer to a directory's method on something else,
-		// which a filesystem gives too for what it does not have.
-		struct radix_file_status status;
-		if(radix_directory_stat(resolved.dir, ".", 1, 0, &status, sizeof(status)))
-			return ENOTDIR;
+	if(e != EBADF && e != EOPNOTSUPP)
+		return e;
+	// Whether it is the directory's: a call may take another descriptor,
+	// and a filesystem may not have what was asked for.
+	struct radix_file_status st;
+	switch(to_errno(radix_directory_stat(resolved.dir, ".", 1, 0, &st, sizeof(st)))) {
+	case EOPNOTSUPP: // A directory's method, on something else.
+		return ENOTDIR;
+	case EBADF:
+		if(path[0] == '/' || dirfd == AT_FDCWD)
+			return ENOENT;
+		// The root that a `..` was to go by.
+		return resolved.dir == SLOT_ROOT ? EXDEV : EBADF;
+	default:
+		return e;
 	}
-	return e;
 }
 
 namespace {

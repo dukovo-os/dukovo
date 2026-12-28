@@ -27,8 +27,13 @@ from such a name, as it leads to a directory like any other.
 
 - **`/devices/fd/N/rest`, and the same in `/dev`, is `rest` beneath the
   directory of descriptor N**, for every call of the C library that takes a
-  path. It is what `openat(N, "rest")` finds: `..` and links lead no further
-  than they do there.
+  path. It is what `openat(N, "rest")` finds. The kernel resolves it beneath the
+  directory's capability, so `..`, a link and an absolute link lead a process
+  without a root nowhere outside (EXDEV). One with a root has them followed from
+  there, by the path that the directory was opened with (ADR 0089).
+- **It gives nobody anything.** The path is a way to write `openat`: the kernel
+  sees the descriptor and its rights, and a process that holds none for the
+  directory has no name for it.
 - The path has to be absolute as it is given. A name that is found by way of
   a link or the working directory is not looked for, as in ADR 0084.
 - `realpath` gives such a path back by the same name, as a process without a
@@ -39,6 +44,9 @@ from such a name, as it leads to a directory like any other.
   no such file: ENOENT, which libraries expect of a path. What is beneath a
   descriptor of no directory fails with ENOTDIR, by its name and by `openat`
   alike, where it failed with EOPNOTSUPP.
+- A path with `..` after its start is given to the kernel beneath its descriptor
+  first, and goes from the root only if it leads out. So `a/../b` works without
+  a root.
 
 ## Consequences
 

@@ -306,8 +306,8 @@ Directory descriptors (`openat`) go to the kernel with their capability,
 beneath which `..` fails with `outside` (EXDEV). So the C library notes
 the path, beneath the root, by which each directory descriptor was
 opened (ADR 0089), copies it with the descriptor on `dup`, and forgets
-it on `close`: a path with a `..` beneath a descriptor goes to the
-kernel from the root by that path, and `fchdir` changes to it. A
+it on `close`: a path that leads out of a descriptor's directory by a `..`
+goes to the kernel from the root by that path, and `fchdir` changes to it. A
 descriptor from before exec has none, so `..` above it still fails
 with EXDEV and `fchdir` with ENOSYS.
 

@@ -311,7 +311,7 @@ struct Path {
 // Resolves `path`, relative to the directory `dirfd` (AT_FDCWD for the
 // working directory): an absolute path, or one relative to the working
 // directory, becomes a path beneath the root, whose `.`, `..` and
-// symbolic links the kernel works out. A path with a `..` in it,
+// symbolic links the kernel works out. A path that starts with `..`,
 // relative to a directory descriptor whose path is known, becomes one
 // beneath the root too. An absolute path that goes on from a name of a
 // descriptor (`/devices/fd/5/file`) is one relative to that directory.
@@ -335,6 +335,10 @@ int named_descriptor(const char *path, size_t len, size_t *end);
 // Returns 0, ENAMETOOLONG if the whole does not fit, or EXDEV if the C
 // library does not know the directory's path.
 int from_root(int dirfd, const char *path, size_t len, Path *out);
+
+// As above, for a path beneath a directory descriptor as resolve gave it,
+// in its place. It is unchanged if it fails with EXDEV.
+int from_root(Path *path);
 
 // The paths of directory descriptors (ADR 0089). The kernel resolves a
 // path beneath a directory capability and never above it, so the C
@@ -413,9 +417,11 @@ int at(int dirfd, const char *path, Call call) {
 	int e = call(resolved);
 	if(e != EXDEV || resolved.dir == SLOT_ROOT)
 		return path_errno(e, dirfd, path, resolved);
-	if(from_root(dirfd, path, strlen(path), &resolved))
+	if(from_root(&resolved))
 		return e;
-	return call(resolved);
+	int again = call(resolved);
+	// Without a root the path leads out of what the process has.
+	return again == EBADF ? e : again;
 }
 
 // at for the calls with two paths, `call` taking both resolved Paths:
@@ -432,11 +438,14 @@ int at2(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path
 	if(e != EXDEV)
 		return path_errno(path_errno(e, old_dirfd, old_path, from), new_dirfd, new_path, to);
 	bool again = false;
-	if(from.dir != SLOT_ROOT && !from_root(old_dirfd, old_path, strlen(old_path), &from))
+	if(from.dir != SLOT_ROOT && !from_root(&from))
 		again = true;
-	if(to.dir != SLOT_ROOT && !from_root(new_dirfd, new_path, strlen(new_path), &to))
+	if(to.dir != SLOT_ROOT && !from_root(&to))
 		again = true;
-	return again ? call(from, to) : e;
+	if(!again)
+		return e;
+	int retried = call(from, to);
+	return retried == EBADF ? e : retried;
 }
 
 // The working directory, absolute, as the program knows it.

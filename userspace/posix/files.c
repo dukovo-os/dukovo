@@ -1568,6 +1568,24 @@ static void names_beneath_descriptors(void) {
 	CHECK_ERROR(fstatat(fd, "x", &st, 0), EBADF);
 	CHECK_ERROR(stat(name, &st), ENOENT);
 	CHECK_ERROR(rename(name, "/tmp/x"), ENOENT);
+	CHECK_ERROR(chdir(name), ENOENT);
+	CHECK(realpath(name, real) == NULL && errno == ENOENT);
+	CHECK_ERROR(getxattr(name, "user.x", real, sizeof(real)), ENOENT);
+	// An absolute link in the directory leads where it does by any other
+	// path, and another descriptor given beside the path has no part in it.
+	CHECK(mkdir("/tmp/aside", 0755) == 0 && symlink("/tmp/aside", "/tmp/handed-on/away") == 0);
+	int aside = open("/tmp/aside", O_RDONLY | O_DIRECTORY);
+	int again = open("/tmp/handed-on", O_RDONLY | O_DIRECTORY);
+	CHECK(aside >= 0 && again >= 0);
+	snprintf(name, sizeof(name), "/devices/fd/%d/away/made", again);
+	fd = openat(aside, name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	CHECK(fd >= 0 && close(fd) == 0);
+	CHECK(stat(name, &st) == 0 && unlink("/tmp/aside/made") == 0);
+	snprintf(name, sizeof(name), "/devices/fd/%d", again);
+	CHECK(chdir(name) == -1 || chdir("/") == 0);
+	close(again);
+	close(aside);
+	CHECK(unlink("/tmp/handed-on/away") == 0 && rmdir("/tmp/aside") == 0);
 	close(dir);
 	CHECK(rmdir("/tmp/handed-on") == 0);
 }

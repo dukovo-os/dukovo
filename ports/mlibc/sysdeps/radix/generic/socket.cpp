@@ -998,7 +998,7 @@ int send_to_name(uint32_t slot, const void *data, size_t size, int flags,
 		bool stream = is(status, RADIX_KERNEL_CONNECTED)
 				|| is(status, RADIX_KERNEL_NOT_SUPPORTED);
 		if(!stream || unix_kind(slot) != RADIX_SOCKET_TYPE_SEQUENCED_PACKET)
-			return socket_errno(status);
+			return radix::path_errno(socket_errno(status), AT_FDCWD, name, path);
 		size_t done;
 		if(int e = send_on(radix::cancellable, slot, data, size, flags, slots, count, &done); e)
 			return e;
@@ -1595,7 +1595,7 @@ int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr, socklen_t len
 		return EADDRINUSE;
 	if(is(status, RADIX_KERNEL_INVALID_ARGUMENT))
 		return EINVAL;
-	return status ? socket_errno(status) : 0;
+	return status ? radix::path_errno(socket_errno(status), AT_FDCWD, name, path) : 0;
 }
 
 int Sysdeps<Listen>::operator()(int fd, int backlog) {
@@ -1659,7 +1659,7 @@ int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *addr, socklen_t 
 	// Another thread's connect is under way.
 	if(is(status, RADIX_KERNEL_BUSY))
 		return EALREADY;
-	return status ? socket_errno(status) : 0;
+	return status ? radix::path_errno(socket_errno(status), AT_FDCWD, name, path) : 0;
 }
 
 int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr, socklen_t *length,
