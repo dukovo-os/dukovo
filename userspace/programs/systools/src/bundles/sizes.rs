@@ -627,6 +627,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
+    use crate::stand_in;
 
     /// A tree that is planted: each folder by its path, and what it holds.
     #[derive(Default)]
@@ -943,10 +944,8 @@ mod tests {
 
     /// A program that says what it is told to, as the walk's process does.
     fn script(name: &str, body: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let path = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
-        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in::program(&path, &format!("#!/bin/sh\n{body}\n"));
         path.to_string_lossy().into_owned()
     }
 

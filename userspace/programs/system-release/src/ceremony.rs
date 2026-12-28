@@ -498,6 +498,16 @@ pub(crate) mod tests {
     use std::process::Command;
     use tuf::repo::Ed25519;
 
+    /// Writes the program `script` at `path`. A shell writes it, not the
+    /// test: what this process has open for writing is open for a moment in
+    /// whatever another test starts just then, and a file that is open for
+    /// writing does not run (ETXTBSY).
+    pub(crate) fn program(path: &Path, script: &str) {
+        let write = r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#;
+        let wrote = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+        assert!(wrote.unwrap().success(), "writing {}", path.display());
+    }
+
     /// A P-256 key such as a YubiKey's slot holds.
     pub(crate) struct P256 {
         key: Key,
@@ -562,8 +572,7 @@ pub(crate) mod tests {
              *) exit 1 ;;\nesac\n",
             dir.display()
         );
-        std::fs::write(&helper, script).unwrap();
-        Command::new("chmod").arg("755").arg(&helper).status().unwrap();
+        program(&helper, &script);
         helper
     }
 
