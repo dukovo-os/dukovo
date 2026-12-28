@@ -1160,8 +1160,7 @@ int Sysdeps<Renameat>::operator()(int olddirfd, const char *old_path, int newdir
 		const char *new_path) {
 	return radix::at2(olddirfd, old_path, newdirfd, new_path,
 			[&](const radix::Path &from, const radix::Path &to) {
-		return radix::to_errno(radix_directory_rename(from.dir, from.text, from.len, to.dir,
-				to.text, to.len));
+		return radix_directory_rename(from.dir, from.text, from.len, to.dir, to.text, to.len);
 	});
 }
 
@@ -1241,19 +1240,11 @@ void Sysdeps<Sync>::operator()() {
 	radix_directory_sync(radix::SLOT_ROOT);
 }
 
-int Sysdeps<Chdir>::operator()(const char *path) {
-	radix::Path resolved;
-	if(int e = radix::resolve(AT_FDCWD, path, &resolved); e)
-		return e;
-	if(resolved.dir != radix::SLOT_ROOT) {
-		// By the name of a directory descriptor, whose path the program
-		// is to have as its own: as fchdir does.
-		struct stat st;
-		if(int e = stat_path(resolved, &st, 0); e)
-			return radix::path_errno(e, AT_FDCWD, path, resolved);
-		if(int e = radix::from_root(&resolved); e)
-			return e == EXDEV ? ENOSYS : e;
-	}
+namespace {
+
+// Makes the directory at `resolved`, beneath the root, the working
+// directory: `path` as the program gave it.
+int enter(const radix::Path &resolved, const char *path) {
 	// One call (radix-directory(2)'s `enter`, ADR 0800): a directory the
 	// caller may search, as on Linux (ADR 0214), and where it really is,
 	// links followed, so that getcwd says so and `..` from it leads where
@@ -1273,19 +1264,51 @@ int Sysdeps<Chdir>::operator()(const char *path) {
 	return radix::set_cwd(absolute);
 }
 
-int Sysdeps<Fchdir>::operator()(int fd) {
+// Makes the directory `there`, found by a descriptor or beneath one, the
+// working directory. A descriptor does not know its own path, so `noted` is
+// made of the one that the C library noted for it (ADR 0089), and has to
+// lead there still.
+int enter_noted(const radix::Path &noted, const struct stat &there) {
 	struct stat st;
-	if(int e = stat_fd(fd, &st); e)
+	if(int e = stat_path(noted, &st); e)
+		return radix::path_errno(e, AT_FDCWD, "/", noted);
+	if(st.st_dev != there.st_dev || st.st_ino != there.st_ino)
+		return ENOENT;
+	return enter(noted, "/");
+}
+
+} // namespace
+
+int Sysdeps<Chdir>::operator()(const char *path) {
+	radix::Path resolved;
+	if(int e = radix::resolve(AT_FDCWD, path, &resolved); e)
 		return e;
-	if(!S_ISDIR(st.st_mode))
+	if(int fd = named_fd(resolved); fd >= 0) {
+		int e = sysdep<Fchdir>(fd);
+		return e == EBADF ? ENOENT : e;
+	}
+	if(resolved.dir == radix::SLOT_ROOT)
+		return enter(resolved, path);
+	// Beneath a directory descriptor, by its name.
+	struct stat there;
+	if(int e = sysdep<Stat>(mlibc::fsfd_target::path, 0, path, 0, &there); e)
+		return e;
+	if(int e = radix::from_root(&resolved); e)
+		return e == EXDEV ? ENOSYS : e;
+	return enter_noted(resolved, there);
+}
+
+int Sysdeps<Fchdir>::operator()(int fd) {
+	struct stat there;
+	if(int e = stat_fd(fd, &there); e)
+		return e;
+	if(!S_ISDIR(there.st_mode))
 		return ENOTDIR;
-	// By the path the C library noted for it (ADR 0089): a descriptor
-	// does not know its own, and one from before exec has none.
-	char path[radix::PATH_MAX_BYTES + 1];
-	path[0] = '/';
-	if(!radix::dir_path(fd, path + 1))
-		return ENOSYS;
-	return sysdep<Chdir>(path);
+	// A descriptor from before exec has no path.
+	radix::Path noted;
+	if(int e = radix::from_root(fd, ".", 1, &noted); e)
+		return e == EXDEV ? ENOSYS : e;
+	return enter_noted(noted, there);
 }
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
@@ -1324,50 +1347,49 @@ int Sysdeps<Readlinkat>::operator()(int dirfd, const char *path, void *buffer, s
 }
 
 int Sysdeps<Realpath>::operator()(const char *path, char *out, size_t size) {
-	radix::Path resolved;
-	if(int e = radix::resolve(AT_FDCWD, path, &resolved); e)
-		return e;
-	if(size < 2)
-		return ERANGE;
-	// A descriptor's name leads to no other.
-	if(int from = named_fd(resolved); from >= 0) {
-		struct stat st;
-		if(int e = stat_named(from, &st); e)
-			return e;
-		if(resolved.len + 2 > size)
-			return ENAMETOOLONG;
+	return radix::at(AT_FDCWD, path, [&](const radix::Path &resolved) {
+		if(size < 2)
+			return ERANGE;
+		// A descriptor's name leads to no other.
+		if(int from = named_fd(resolved); from >= 0) {
+			struct stat st;
+			if(int e = stat_named(from, &st); e)
+				return e;
+			if(resolved.len + 2 > size)
+				return ENAMETOOLONG;
+			out[0] = '/';
+			memcpy(out + 1, resolved.text, resolved.len + 1);
+			return 0;
+		}
+		// The kernel's answer is beneath the root, or beneath the directory
+		// descriptor whose name `path` starts with: after a `/`, or after
+		// that name, with room for the NUL.
+		size_t start = 0;
+		if(resolved.dir != radix::SLOT_ROOT) {
+			while(path[start] == '/')
+				start++;
+			size_t end = 0;
+			radix::named_descriptor(path + start, strlen(path + start), &end);
+			if(end + 3 > size)
+				return ENAMETOOLONG;
+			memcpy(out + 1, path + start, end);
+			start = end + 1;
+		}
 		out[0] = '/';
-		memcpy(out + 1, resolved.text, resolved.len + 1);
-		return 0;
-	}
-	// The kernel's answer is beneath the root, or beneath the directory
-	// descriptor whose name `path` starts with: after a `/`, or after that
-	// name, with room for the NUL.
-	size_t start = 0;
-	if(resolved.dir != radix::SLOT_ROOT) {
-		while(path[start] == '/')
-			start++;
-		size_t end = 0;
-		radix::named_descriptor(path + start, strlen(path + start), &end);
-		if(end + 3 > size)
+		out[start] = '/';
+		size_t room = size - start - 2;
+		struct radix_directory_real_path_results r;
+		if(uint64_t status = radix_directory_real_path(resolved.dir, resolved.text,
+				resolved.len, out + start + 1, room, &r); status)
+			return radix::to_errno(status);
+		if(r.len > room)
 			return ENAMETOOLONG;
-		memcpy(out + 1, path + start, end);
-		start = end + 1;
-	}
-	out[0] = '/';
-	out[start] = '/';
-	size_t room = size - start - 2;
-	struct radix_directory_real_path_results r;
-	if(uint64_t status = radix_directory_real_path(resolved.dir, resolved.text, resolved.len,
-			out + start + 1, room, &r); status)
-		return radix::path_errno(radix::to_errno(status), AT_FDCWD, path, resolved);
-	if(r.len > room)
-		return ENAMETOOLONG;
-	if(r.len == 1 && out[start + 1] == '.')
-		out[start ? start : 1] = 0;
-	else
-		out[start + r.len + 1] = 0;
-	return 0;
+		if(r.len == 1 && out[start + 1] == '.')
+			out[start ? start : 1] = 0;
+		else
+			out[start + r.len + 1] = 0;
+		return 0;
+	});
 }
 
 int Sysdeps<Link>::operator()(const char *old_path, const char *new_path) {
@@ -1379,13 +1401,13 @@ int Sysdeps<Linkat>::operator()(int olddirfd, const char *old_path, int newdirfd
 	if(flags & ~AT_SYMLINK_FOLLOW)
 		return EINVAL;
 	uint32_t link_flags = flags & AT_SYMLINK_FOLLOW ? RADIX_LINK_FLAGS_FOLLOW : 0;
-	return radix::at2(olddirfd, old_path, newdirfd, new_path,
+	int e = radix::at2(olddirfd, old_path, newdirfd, new_path,
 			[&](const radix::Path &from, const radix::Path &to) {
-		int e = radix::to_errno(radix_directory_link(from.dir, from.text, from.len, link_flags,
-				to.dir, to.text, to.len));
-		// Linux refuses a directory with EPERM, as POSIX allows.
-		return e == EISDIR ? EPERM : e;
+		return radix_directory_link(from.dir, from.text, from.len, link_flags, to.dir, to.text,
+				to.len);
 	});
+	// Linux refuses a directory with EPERM, as POSIX allows.
+	return e == EISDIR ? EPERM : e;
 }
 
 int Sysdeps<Symlink>::operator()(const char *target_path, const char *link_path) {
@@ -1703,15 +1725,6 @@ int name_len(const char *name, size_t *len) {
 	return 0;
 }
 
-// Resolves `path` for an attribute call: a name in /devices/fd gives its
-// descriptor in `fd` instead (named_fd), and -1 there otherwise.
-int attribute_path(const char *path, radix::Path *resolved, int *fd) {
-	if(int e = radix::resolve(AT_FDCWD, path, resolved); e)
-		return e;
-	*fd = named_fd(*resolved);
-	return 0;
-}
-
 int get_fd(int fd, const char *name, void *val, size_t size, ssize_t *nread) {
 	uint32_t slot = radix::slot_of(fd);
 	if(slot == radix::NO_SLOT)
@@ -1728,21 +1741,19 @@ int get_fd(int fd, const char *name, void *val, size_t size, ssize_t *nread) {
 
 int get_path(const char *path, int flags, const char *name, void *val, size_t size,
 		ssize_t *nread) {
-	radix::Path resolved;
-	int fd;
-	if(int e = attribute_path(path, &resolved, &fd); e)
-		return e;
-	if(fd >= 0)
-		return get_fd(fd, name, val, size, nread);
-	size_t len;
-	if(int e = name_len(name, &len); e)
-		return e;
-	struct radix_directory_get_attribute_results r;
-	if(uint64_t status = radix_directory_get_attribute(resolved.dir, resolved.text,
-			resolved.len, path_flags(flags), name, len, val, size, &r); status)
-		return radix::path_errno(radix::to_errno(status), AT_FDCWD, path, resolved);
-	*nread = r.len;
-	return 0;
+	return radix::at(AT_FDCWD, path, [&](const radix::Path &resolved) {
+		if(int fd = named_fd(resolved); fd >= 0)
+			return get_fd(fd, name, val, size, nread);
+		size_t len;
+		if(int e = name_len(name, &len); e)
+			return e;
+		struct radix_directory_get_attribute_results r;
+		if(uint64_t status = radix_directory_get_attribute(resolved.dir, resolved.text,
+				resolved.len, path_flags(flags), name, len, val, size, &r); status)
+			return radix::to_errno(status);
+		*nread = r.len;
+		return 0;
+	});
 }
 
 int set_fd(int fd, const char *name, const void *val, size_t size, int flags) {
@@ -1760,23 +1771,20 @@ int set_fd(int fd, const char *name, const void *val, size_t size, int flags) {
 
 int set_path(const char *path, int at_flags, const char *name, const void *val, size_t size,
 		int flags) {
-	radix::Path resolved;
-	int fd;
-	if(int e = attribute_path(path, &resolved, &fd); e)
-		return e;
-	if(fd >= 0)
-		return set_fd(fd, name, val, size, flags);
-	uint32_t how;
-	if(int e = attribute_flags(flags, &how); e)
-		return e;
-	if(at_flags & AT_SYMLINK_NOFOLLOW)
-		how |= RADIX_ATTRIBUTE_FLAGS_NO_FOLLOW;
-	size_t len;
-	if(int e = name_len(name, &len); e)
-		return e;
-	int e = radix::to_errno(radix_directory_set_attribute(resolved.dir, resolved.text,
-			resolved.len, how, name, len, val, size));
-	return radix::path_errno(e, AT_FDCWD, path, resolved);
+	return radix::at(AT_FDCWD, path, [&](const radix::Path &resolved) {
+		if(int fd = named_fd(resolved); fd >= 0)
+			return set_fd(fd, name, val, size, flags);
+		uint32_t how;
+		if(int e = attribute_flags(flags, &how); e)
+			return e;
+		if(at_flags & AT_SYMLINK_NOFOLLOW)
+			how |= RADIX_ATTRIBUTE_FLAGS_NO_FOLLOW;
+		size_t len;
+		if(int e = name_len(name, &len); e)
+			return e;
+		return radix::to_errno(radix_directory_set_attribute(resolved.dir, resolved.text,
+				resolved.len, how, name, len, val, size));
+	});
 }
 
 int list_fd(int fd, char *list, size_t size, ssize_t *nread) {
@@ -1791,18 +1799,16 @@ int list_fd(int fd, char *list, size_t size, ssize_t *nread) {
 }
 
 int list_path(const char *path, int flags, char *list, size_t size, ssize_t *nread) {
-	radix::Path resolved;
-	int fd;
-	if(int e = attribute_path(path, &resolved, &fd); e)
-		return e;
-	if(fd >= 0)
-		return list_fd(fd, list, size, nread);
-	struct radix_directory_list_attributes_results r;
-	if(uint64_t status = radix_directory_list_attributes(resolved.dir, resolved.text,
-			resolved.len, path_flags(flags), list, size, &r); status)
-		return radix::path_errno(radix::to_errno(status), AT_FDCWD, path, resolved);
-	*nread = r.len;
-	return 0;
+	return radix::at(AT_FDCWD, path, [&](const radix::Path &resolved) {
+		if(int fd = named_fd(resolved); fd >= 0)
+			return list_fd(fd, list, size, nread);
+		struct radix_directory_list_attributes_results r;
+		if(uint64_t status = radix_directory_list_attributes(resolved.dir, resolved.text,
+				resolved.len, path_flags(flags), list, size, &r); status)
+			return radix::to_errno(status);
+		*nread = r.len;
+		return 0;
+	});
 }
 
 int remove_fd(int fd, const char *name) {
@@ -1816,18 +1822,15 @@ int remove_fd(int fd, const char *name) {
 }
 
 int remove_path(const char *path, int flags, const char *name) {
-	radix::Path resolved;
-	int fd;
-	if(int e = attribute_path(path, &resolved, &fd); e)
-		return e;
-	if(fd >= 0)
-		return remove_fd(fd, name);
-	size_t len;
-	if(int e = name_len(name, &len); e)
-		return e;
-	int e = radix::to_errno(radix_directory_remove_attribute(resolved.dir, resolved.text,
-			resolved.len, path_flags(flags), name, len));
-	return radix::path_errno(e, AT_FDCWD, path, resolved);
+	return radix::at(AT_FDCWD, path, [&](const radix::Path &resolved) {
+		if(int fd = named_fd(resolved); fd >= 0)
+			return remove_fd(fd, name);
+		size_t len;
+		if(int e = name_len(name, &len); e)
+			return e;
+		return radix::to_errno(radix_directory_remove_attribute(resolved.dir, resolved.text,
+				resolved.len, path_flags(flags), name, len));
+	});
 }
 
 } // namespace

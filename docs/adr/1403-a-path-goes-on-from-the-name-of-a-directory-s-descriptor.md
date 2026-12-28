@@ -38,7 +38,11 @@ from such a name, as it leads to a directory like any other.
   a link or the working directory is not looked for, as in ADR 0084.
 - `realpath` gives such a path back by the same name, as a process without a
   root has no other for the file. `chdir` makes the directory's own path the
-  working directory, as `fchdir` does, and fails with ENOSYS where that does.
+  working directory, as `fchdir` does, and fails with ENOSYS where that does, or
+  with ENOENT if another directory has that path by now.
+- **Only a path that leads out is tried again from the root.** A rename or a link
+  between two filesystems fails with EXDEV too, and at once: the directory's path
+  is only noted, and by now it may lead to another one with other files.
 - **A path that starts from no descriptor of the caller's never fails with
   EBADF.** Without a root, or beneath a descriptor that is not open, there is
   no such file: ENOENT, which libraries expect of a path. What is beneath a
@@ -53,6 +57,9 @@ from such a name, as it leads to a directory like any other.
 - A process with no root gives any library a path to a directory that it was
   handed. No kernel change and no process beside it is needed.
 - A path is good for as long as the descriptor is open, and for this process
-  alone: another one has its own number for the directory, or none.
+  alone: another one has its own number for the directory, or none. A Unix
+  socket bound by such a path has it as its address, which means another
+  directory, or none, to whoever answers by it, as Linux's `/proc/self/fd` does.
+  Such a socket is to be connected, or named by another path.
 - `userspace/posix/files.c` covers the paths, and `confine.c` a process with
   no root.

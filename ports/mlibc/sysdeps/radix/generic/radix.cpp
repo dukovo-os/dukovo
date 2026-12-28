@@ -769,6 +769,8 @@ int path_errno(int e, int dirfd, const char *path, const Path &resolved) {
 	case EOPNOTSUPP: // A directory's method, on something else.
 		return ENOTDIR;
 	case EBADF:
+		if(e != EBADF)
+			return e;
 		if(path[0] == '/' || dirfd == AT_FDCWD)
 			return ENOENT;
 		// The root that a `..` was to go by.

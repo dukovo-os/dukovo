@@ -988,25 +988,25 @@ int send_to_name(uint32_t slot, const void *data, size_t size, int flags,
 	size_t len;
 	if(int e = unix_path(to, length, name, &len); e)
 		return e;
-	radix::Path path;
-	if(int e = radix::resolve(AT_FDCWD, name, &path); e)
-		return e;
-	struct radix_directory_send_datagram_results r;
-	if(uint64_t status = radix_directory_send_datagram_with(radix::cancellable, path.dir,
-			path.text, path.len, slot, data, size, slots, count * sizeof(uint32_t),
-			send_flags(flags), &r); status) {
-		bool stream = is(status, RADIX_KERNEL_CONNECTED)
-				|| is(status, RADIX_KERNEL_NOT_SUPPORTED);
-		if(!stream || unix_kind(slot) != RADIX_SOCKET_TYPE_SEQUENCED_PACKET)
-			return radix::path_errno(socket_errno(status), AT_FDCWD, name, path);
-		size_t done;
-		if(int e = send_on(radix::cancellable, slot, data, size, flags, slots, count, &done); e)
-			return e;
-		*sent = static_cast<ssize_t>(done);
+	return radix::at(AT_FDCWD, name, [&](const radix::Path &path) {
+		struct radix_directory_send_datagram_results r;
+		if(uint64_t status = radix_directory_send_datagram_with(radix::cancellable, path.dir,
+				path.text, path.len, slot, data, size, slots, count * sizeof(uint32_t),
+				send_flags(flags), &r); status) {
+			bool stream = is(status, RADIX_KERNEL_CONNECTED)
+					|| is(status, RADIX_KERNEL_NOT_SUPPORTED);
+			if(!stream || unix_kind(slot) != RADIX_SOCKET_TYPE_SEQUENCED_PACKET)
+				return socket_errno(status);
+			size_t done;
+			if(int e = send_on(radix::cancellable, slot, data, size, flags, slots, count,
+					&done); e)
+				return e;
+			*sent = static_cast<ssize_t>(done);
+			return 0;
+		}
+		*sent = static_cast<ssize_t>(r.count);
 		return 0;
-	}
-	*sent = static_cast<ssize_t>(r.count);
-	return 0;
+	});
 }
 
 // Sends the `sum` bytes of `hdr`'s buffers as one datagram from Unix
@@ -1585,17 +1585,17 @@ int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *addr, socklen_t len
 	size_t len;
 	if(int e = unix_path(addr, length, name, &len); e)
 		return e;
-	radix::Path path;
-	if(int e = radix::resolve(AT_FDCWD, name, &path); e)
-		return e;
-	uint64_t status = radix_directory_bind_socket(path.dir, path.text, path.len, slot, name, len);
-	// A file of that name is there already.
-	if(RADIX_STATUS_DOMAIN(status) == RADIX_FILE_ERROR_DOMAIN
-			&& RADIX_STATUS_CODE(status) == RADIX_FILE_EXISTS)
-		return EADDRINUSE;
-	if(is(status, RADIX_KERNEL_INVALID_ARGUMENT))
-		return EINVAL;
-	return status ? radix::path_errno(socket_errno(status), AT_FDCWD, name, path) : 0;
+	return radix::at(AT_FDCWD, name, [&](const radix::Path &path) {
+		uint64_t status = radix_directory_bind_socket(path.dir, path.text, path.len, slot, name,
+				len);
+		// A file of that name is there already.
+		if(RADIX_STATUS_DOMAIN(status) == RADIX_FILE_ERROR_DOMAIN
+				&& RADIX_STATUS_CODE(status) == RADIX_FILE_EXISTS)
+			return EADDRINUSE;
+		if(is(status, RADIX_KERNEL_INVALID_ARGUMENT))
+			return EINVAL;
+		return status ? socket_errno(status) : 0;
+	});
 }
 
 int Sysdeps<Listen>::operator()(int fd, int backlog) {
@@ -1650,16 +1650,15 @@ int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *addr, socklen_t 
 	size_t len;
 	if(int e = unix_path(addr, length, name, &len); e)
 		return e;
-	radix::Path path;
-	if(int e = radix::resolve(AT_FDCWD, name, &path); e)
-		return e;
-	// A cancellation point, as accept is.
-	uint64_t status = radix_directory_connect_socket_with(radix::cancellable, path.dir, path.text,
-			path.len, slot);
-	// Another thread's connect is under way.
-	if(is(status, RADIX_KERNEL_BUSY))
-		return EALREADY;
-	return status ? radix::path_errno(socket_errno(status), AT_FDCWD, name, path) : 0;
+	return radix::at(AT_FDCWD, name, [&](const radix::Path &path) {
+		// A cancellation point, as accept is.
+		uint64_t status = radix_directory_connect_socket_with(radix::cancellable, path.dir,
+				path.text, path.len, slot);
+		// Another thread's connect is under way.
+		if(is(status, RADIX_KERNEL_BUSY))
+			return EALREADY;
+		return status ? socket_errno(status) : 0;
+	});
 }
 
 int Sysdeps<Accept>::operator()(int fd, int *newfd, struct sockaddr *addr, socklen_t *length,

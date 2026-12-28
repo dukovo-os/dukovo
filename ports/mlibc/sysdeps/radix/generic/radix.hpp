@@ -407,8 +407,6 @@ int path_errno(int e, int dirfd, const char *path, const Path &resolved);
 // fails with EXDEV for a path beneath `dirfd`, it is made again with the
 // path from the root, by the directory's path (ADR 0089), if the C
 // library knows it, and the kernel then follows the link from the root.
-// An EXDEV that has another reason (a rename or a link across mounts)
-// comes again, which costs one more kernel call on an error path.
 template<typename Call>
 int at(int dirfd, const char *path, Call call) {
 	Path resolved;
@@ -424,8 +422,11 @@ int at(int dirfd, const char *path, Call call) {
 	return again == EBADF ? e : again;
 }
 
-// at for the calls with two paths, `call` taking both resolved Paths:
-// each that was beneath a directory descriptor is made from the root.
+// at for the calls with two paths, `call` taking both resolved Paths and
+// returning the kernel's status: each path that was beneath a directory
+// descriptor is made from the root. Not for paths on two filesystems,
+// which is EXDEV too: the path from the root is only noted, and may lead
+// to another directory by now, with other files to act on.
 template<typename Call>
 int at2(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path, Call call) {
 	Path from;
@@ -434,8 +435,10 @@ int at2(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path
 	Path to;
 	if(int e = resolve(new_dirfd, new_path, &to); e)
 		return e;
-	int e = call(from, to);
-	if(e != EXDEV)
+	uint64_t status = call(from, to);
+	int e = to_errno(status);
+	if(RADIX_STATUS_DOMAIN(status) != RADIX_FILE_ERROR_DOMAIN
+			|| RADIX_STATUS_CODE(status) != RADIX_FILE_OUTSIDE)
 		return path_errno(path_errno(e, old_dirfd, old_path, from), new_dirfd, new_path, to);
 	bool again = false;
 	if(from.dir != SLOT_ROOT && !from_root(&from))
@@ -444,7 +447,7 @@ int at2(int old_dirfd, const char *old_path, int new_dirfd, const char *new_path
 		again = true;
 	if(!again)
 		return e;
-	int retried = call(from, to);
+	int retried = to_errno(call(from, to));
 	return retried == EBADF ? e : retried;
 }
 

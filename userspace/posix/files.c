@@ -1580,9 +1580,16 @@ static void names_beneath_descriptors(void) {
 	snprintf(name, sizeof(name), "/devices/fd/%d/away/made", again);
 	fd = openat(aside, name, O_WRONLY | O_CREAT | O_EXCL, 0644);
 	CHECK(fd >= 0 && close(fd) == 0);
-	CHECK(stat(name, &st) == 0 && unlink("/tmp/aside/made") == 0);
+	CHECK(stat(name, &st) == 0);
+	CHECK(realpath(name, real) != NULL && !strcmp(real, "/tmp/aside/made"));
+	CHECK(unlink("/tmp/aside/made") == 0);
 	snprintf(name, sizeof(name), "/devices/fd/%d", again);
-	CHECK(chdir(name) == -1 || chdir("/") == 0);
+	CHECK(chdir(name) == 0 && getcwd(real, sizeof(real)) != NULL);
+	CHECK(!strcmp(real, "/tmp/handed-on") && chdir("/") == 0);
+	// Where another directory has its path now, it is not entered.
+	CHECK(rename("/tmp/handed-on", "/tmp/moved-on") == 0 && mkdir("/tmp/handed-on", 0755) == 0);
+	CHECK_ERROR(chdir(name), ENOENT);
+	CHECK(rmdir("/tmp/handed-on") == 0 && rename("/tmp/moved-on", "/tmp/handed-on") == 0);
 	close(again);
 	close(aside);
 	CHECK(unlink("/tmp/handed-on/away") == 0 && rmdir("/tmp/aside") == 0);
