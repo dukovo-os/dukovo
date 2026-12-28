@@ -3,7 +3,7 @@
 
 //! What an account chose about its notifications, which notifyd keeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -171,11 +171,16 @@ pub struct App {
     /// Whether it can send critical ones.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub may_be_critical: bool,
+    /// Its kinds of notices that the person turned off, by the IDs that its
+    /// manifest has for them. They stay while the app is gone and through its
+    /// versions, also one that lacks the kind for a while.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub kinds_off: BTreeSet<String>,
 }
 
 impl Default for App {
     fn default() -> App {
-        App { show: None, critical: true, may_be_critical: false }
+        App { show: None, critical: true, may_be_critical: false, kinds_off: BTreeSet::new() }
     }
 }
 
@@ -214,6 +219,15 @@ pub enum Change {
     Critical {
         /// Whose.
         app: Group,
+        /// They do.
+        on: bool,
+    },
+    /// Whether one sender's notices of a kind come at all.
+    Kind {
+        /// Whose.
+        app: Group,
+        /// Which, by its ID.
+        kind: String,
         /// They do.
         on: bool,
     },

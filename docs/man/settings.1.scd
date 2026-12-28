@@ -15,7 +15,7 @@ settings - set how the desktop looks and works
 
 *settings* *wallpaper* _screen_-_number_
 
-*settings* *installed-apps* _app_
+*settings* *installed-apps* _app_ [_its-page_]
 
 *settings* *--list* | *--search-list*
 
@@ -137,8 +137,9 @@ with no row.
 
 *notifications*
 	Do not disturb, its schedule and whether it is on while a window fills
-	a screen; how long notifications are kept; how each app's show, and
-	whether its critical ones come through; and the tiles of the quick
+	a screen; how long notifications are kept; how each app's show, which
+	of the kinds that its manifest names come, and whether its critical
+	ones come through; and the tiles of the quick
 	settings. All but the tiles is kept by notifyd (*notifyd*(8)), which
 	the page asks again every few seconds. While it does not answer, that
 	part is dimmed and says why. Putting the page back turns the schedule
@@ -245,7 +246,8 @@ with no row.
 
 *shortcuts*
 	Every key of the desktop's by what it does, the keys that open what
-	you chose, and those you allowed apps. Press a key, then the new ones:
+	you chose, and those you allowed apps or that an app's manifest asks
+	for. Press a key, then the new ones:
 	*Escape* keeps what it had, and *Backspace* leaves none. Keys that
 	something has already are said with what has them, and "Use it here
 	instead" gives them here and takes them there. "As built" puts a changed
@@ -292,10 +294,21 @@ with no row.
 
 *installed-apps*
 	The apps that you installed, by name. The page of one has its icon, its
-	name and its version, and its own settings where it has any: rows that
-	Settings draws from what the app's signed manifest says, so an app
-	draws nothing here. A page of an app that is called as one of this
-	window's own has the app's name instead. A change shows at once.
+	name and its version, who published it and the day it was installed,
+	and the pages of its own settings where it has any: rows that Settings
+	draws from what the app's signed manifest says, so an app draws nothing
+	here. The way at the top of the window leads back to the app and to the
+	list, and Back and Forward go through these pages too. A page of an app
+	that is called as one of this window's own has the app's name instead.
+	With _app_, an app's ID, Settings opens on the page of that app, and
+	with _its-page_, the ID of a page in the app's manifest, on that page.
+	A change shows at once.
+
+	"Also" has what else the app adds to the system, as far as you have a
+	say in it: how its notifications show, with a tick for each kind of
+	them; whether it starts by itself when you sign in; and the keys
+	it asks to have everywhere, each off until you tick it. Keys that
+	something has already stay with that, and the page says what has them.
 	*bundled*(8) writes it into the app's file, and the app hears it while
 	it runs or finds it as it starts. A number or a text that the app would
 	not take is not written, and what the app changes in its own window
@@ -333,8 +346,9 @@ with no row.
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.
 	An app that is not on the computer any more says so and has no
-	switch. "Add an app..." lists the apps, with a search. An app cannot add
-	itself. "Open my apps again" starts, at a sign-in, what had windows
+	switch. An app whose manifest says that it can start by itself is in
+	the list too, with its switch off: no app turns itself on. "Add an
+	app..." lists the apps, with a search. "Open my apps again" starts, at a sign-in, what had windows
 	when you signed out (*desktop*(1)).
 
 *added-by-you*

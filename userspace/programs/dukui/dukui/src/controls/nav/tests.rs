@@ -127,7 +127,8 @@ impl Component for Window {
                         Text::verbatim("Devices"),
                         [
                             nav_item("go-home", Text::verbatim("Display"), Spot::Display),
-                            nav_item("go-home", Text::verbatim("Sound"), Spot::Sound),
+                            // One of its devices is shown.
+                            nav_item("go-home", Text::verbatim("Sound"), Spot::Sound).deeper(true),
                         ],
                     ),
                 ],
@@ -271,6 +272,14 @@ fn a_press_on_the_marked_row_sends_nothing() {
     let mut app = app_of(Kind::Pages, Spot::Network);
     app.click(Role::ListItem, "Network");
     assert!(ran().is_empty());
+}
+
+#[test]
+fn a_press_on_the_marked_row_goes_back_to_its_page_from_a_deeper_one() {
+    let mut app = app_of(Kind::Pages, Spot::Sound);
+    assert!(app.find(Role::ListItem, "Sound").is_selected());
+    app.click(Role::ListItem, "Sound");
+    assert_eq!(ran(), vec![Cmd::Go(Spot::Sound)]);
 }
 
 #[test]

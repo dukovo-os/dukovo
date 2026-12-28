@@ -13,6 +13,8 @@
 
 use std::fmt::Write as _;
 
+use manifest::bundle::adds::{FileAction, Shortcut};
+use manifest::bundle::launchers::Entries;
 use manifest::bundle::permissions;
 use manifest::bundle::{Manifest, Need, RunsWith};
 
@@ -315,6 +317,10 @@ fn added_lines(m: &Manifest) -> Vec<String> {
             format!("A line in the menu of files ({types}): \"{}\"", action.name)
         })
         .collect();
+    let schemes = schemes(entries);
+    if !schemes.is_empty() {
+        lines.push(format!("Can open links of: {}", shown(&schemes.join(", "), 200)));
+    }
     if entries.start.is_some() {
         lines.push("Can start when you sign in, if you allow it".into());
     }
@@ -325,7 +331,83 @@ fn added_lines(m: &Manifest) -> Vec<String> {
     if !keys.is_empty() {
         lines.push(format!("Keys that work everywhere, if you allow them: {}", keys.join(", ")));
     }
+    let names = |names: Vec<&str>| shown(&names.join(", "), 200);
+    let notices: Vec<&str> = entries.notices.iter().map(|n| n.name.0.as_str()).collect();
+    if !notices.is_empty() {
+        let kinds = names(notices);
+        lines.push(format!("Kinds of notices, each of which you can turn off: {kinds}"));
+    }
+    let pages: Vec<&str> = entries.settings.iter().map(|page| page.title.0.as_str()).collect();
+    if !pages.is_empty() {
+        lines.push(format!("Pages of its own in Settings: {}", names(pages)));
+    }
     lines
+}
+
+/// The schemes of the links that `entries` open, each once.
+fn schemes(entries: &Entries) -> Vec<&str> {
+    let mut schemes: Vec<&str> = Vec::new();
+    for scheme in entries.opens.iter().flat_map(|opens| &opens.schemes) {
+        if !schemes.contains(&scheme.0.as_str()) {
+            schemes.push(&scheme.0);
+        }
+    }
+    schemes
+}
+
+/// What a bundle adds to the system (ADR 1291), with the names that its
+/// manifest has in English.
+#[derive(Serialize)]
+struct AddsDetails {
+    /// The titles of its pages in Settings.
+    settings: Vec<String>,
+    file_actions: Vec<FileActionDetails>,
+    /// The schemes of the links it opens.
+    links: Vec<String>,
+    /// Whether it can start at sign-in.
+    start: bool,
+    /// The word after which it answers in the search.
+    search: Option<String>,
+    /// The names of its kinds of notices.
+    notices: Vec<String>,
+    shortcuts: Vec<ShortcutDetails>,
+}
+
+/// A line in the menu of files, and the types of the files that have it.
+#[derive(Serialize)]
+struct FileActionDetails {
+    name: String,
+    types: Vec<String>,
+}
+
+/// Keys that work everywhere, and what they do.
+#[derive(Serialize)]
+struct ShortcutDetails {
+    name: String,
+    keys: String,
+}
+
+/// What `m` adds to the system.
+fn adds_details(m: &Manifest) -> AddsDetails {
+    let none = Entries::default();
+    let entries = m.entries.as_ref().unwrap_or(&none);
+    let action = |action: &FileAction| FileActionDetails {
+        name: action.name.0.clone(),
+        types: action.types.iter().map(|its| its.0.clone()).collect(),
+    };
+    let shortcut = |shortcut: &Shortcut| ShortcutDetails {
+        name: shortcut.name.0.clone(),
+        keys: shortcut.keys.0.clone(),
+    };
+    AddsDetails {
+        settings: entries.settings.iter().map(|page| page.title.0.clone()).collect(),
+        file_actions: entries.file_actions.iter().map(action).collect(),
+        links: schemes(entries).into_iter().map(str::to_owned).collect(),
+        start: entries.start.is_some(),
+        search: entries.search.as_ref().map(|search| search.word.0.clone()),
+        notices: entries.notices.iter().map(|notice| notice.name.0.clone()).collect(),
+        shortcuts: entries.shortcuts.iter().map(shortcut).collect(),
+    }
 }
 
 /// Where an installed bundle is and what is known of how it got there,
@@ -445,6 +527,7 @@ pub struct Details {
     service_list: Vec<ServiceDetails>,
     provides: Vec<Offered>,
     uses: Vec<Offered>,
+    adds: AddsDetails,
     used_by: Vec<Dependent>,
     developed: Option<InFolder>,
 }
@@ -702,6 +785,7 @@ pub fn details(facts: &Facts<'_>, grants: &[Grant], installation: &Installation<
             .collect(),
         provides: provides_of(m),
         uses: uses_of(m),
+        adds: adds_details(m),
         used_by: installation.used_by.to_vec(),
         developed: installation.developed.clone().map(InFolder::of),
     }
@@ -732,6 +816,7 @@ pub struct Offer {
     service_list: Vec<ServiceDetails>,
     provides: Vec<Offered>,
     uses: Vec<Offered>,
+    adds: AddsDetails,
     /// The catalog it comes from.
     catalog: String,
     /// The SHA-256 of the file, in lowercase hex, which an install may
@@ -800,6 +885,7 @@ pub fn offer(facts: &Facts<'_>, download: &Download<'_>) -> Offer {
             .collect(),
         provides: provides_of(m),
         uses: uses_of(m),
+        adds: adds_details(m),
         catalog: download.catalog.to_string(),
         sha256: download.sha256.to_string(),
         download_bytes: download.bytes,
@@ -830,6 +916,11 @@ mod tests {
         let entries = "\"permissions\": {\"display\": {\"need\": \"required\"}},\n  \"entries\": {\
             \"file_actions\": [{\"id\": \"count\", \"name\": \"Count words\", \"types\": [\"text/*\"]}],\
             \"start\": {}, \"search\": {\"word\": \"wc\", \"query\": \"text.count\"},\
+            \"opens\": [{\"schemes\": [\"words\", \"mailto\"]}],\
+            \"notices\": [{\"id\": \"done\", \"name\": \"A count is done\"},\
+            {\"id\": \"new\", \"name\": \"A new list\"}],\
+            \"settings\": [{\"id\": \"general\", \"title\": \"General\", \"model\": \"day\", \"rows\":\
+            [{\"kind\": \"heading\", \"id\": \"day\", \"title\": \"Each day\"}]}],\
             \"shortcuts\": [{\"command\": \"text.count\", \"name\": \"Count\", \"keys\": \"Ctrl+Alt+C\"}]}";
         let text = text.replace("\"permissions\": {}", entries);
         manifest = manifest::bundle::from_json(&text).unwrap();
@@ -837,11 +928,25 @@ mod tests {
             added_lines(&manifest),
             [
                 "A line in the menu of files (text/*): \"Count words\"",
+                "Can open links of: words, mailto",
                 "Can start when you sign in, if you allow it",
                 "Can answer in search, after the word \"wc\"",
                 "Keys that work everywhere, if you allow them: Ctrl+Alt+C",
+                "Kinds of notices, each of which you can turn off: A count is done, A new list",
+                "Pages of its own in Settings: General",
             ]
         );
+        let said = serde_json::to_value(adds_details(&manifest)).unwrap();
+        let expected = serde_json::json!({
+            "settings": ["General"],
+            "file_actions": [{"name": "Count words", "types": ["text/*"]}],
+            "links": ["words", "mailto"],
+            "start": true,
+            "search": "wc",
+            "notices": ["A count is done", "A new list"],
+            "shortcuts": [{"name": "Count", "keys": "Ctrl+Alt+C"}],
+        });
+        assert_eq!(said, expected);
     }
 
     #[test]

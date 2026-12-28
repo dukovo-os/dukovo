@@ -106,6 +106,8 @@ mod tests {
     fn a_page_has_an_address_by_its_name() {
         assert_eq!(settings("sound").as_deref(), Some("settings://sound"));
         assert_eq!(settings("apps/documents").as_deref(), Some("settings://apps/documents"));
+        let app = "settings://apps/installed/org.example.water@2/general";
+        assert_eq!(settings(&app["settings://".len()..]).as_deref(), Some(app));
         let permissions = of_settings(SettingsPage::Permissions);
         assert_eq!(permissions.map(|url| url.host().to_owned()).as_deref(), Some("permissions"));
         assert_eq!(manual("service.toml(5)").as_deref(), Some("manual://5/service.toml"));

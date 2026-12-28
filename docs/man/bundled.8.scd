@@ -503,6 +503,11 @@ end
 In place of its *opener* lines a kind can have *as* and the kind before it that
 the same apps open, for the same reasons.
 
+*file-lines* answers in the same form with the lines that the asker's apps add
+to the menu of files (*file_actions* in *manifest.json*(5)): the *opener*s of a
+kind are the lines that its files have. Each _LAUNCHER_ has *@file-*_ID_ behind
+it, which *bundle run* takes as the _task_, and _NAME_ is what the line says.
+
 The first *opener* of a kind opens it by itself if it has a _STEP_, the one
 that chose it:
 

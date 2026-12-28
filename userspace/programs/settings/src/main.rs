@@ -11,7 +11,7 @@ use std::process::ExitCode;
 use settings::key::Files;
 use settings::pages::Page;
 
-const USAGE: &str = "usage: settings [PAGE [ID|new|APP]]\n       settings --list";
+const USAGE: &str = "usage: settings [PAGE [ID|new|APP [ITS-PAGE]]]\n       settings --list";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -61,7 +61,11 @@ fn asks(words: &[String]) -> Result<Asks, String> {
         // A launcher of the person's own, by the name of its file, or `new`
         // for an empty row; or a desktop, by its screen and its number.
         [page, its] if NAMING.contains(&&**page) && names_one(its) => Ok(Asks::Window),
-        [page, app] if page == OF_APPS && manifest::bundle::check_full_id(app).is_ok() => {
+        [page, app, its @ ..]
+            if page == OF_APPS
+                && manifest::bundle::check_full_id(app).is_ok()
+                && (its.is_empty() || its.len() == 1 && names_one(&its[0])) =>
+        {
             Ok(Asks::Window)
         }
         _ => Err("it opens on one page".to_owned()),
@@ -117,6 +121,8 @@ mod tests {
         assert_eq!(given(&["added-by-you", "new"]), Some(Asks::Window));
         assert_eq!(given(&["wallpaper", "virtio0-0-2"]), Some(Asks::Window));
         assert_eq!(given(&["installed-apps", "org.example.water"]), Some(Asks::Window));
+        let page = ["installed-apps", "org.example.water", "general"];
+        assert_eq!(given(&page), Some(Asks::Window));
         assert_eq!(given(&["nothing"]), Some(Asks::Window));
         assert_eq!(given(&["apps/documents"]), Some(Asks::Window));
         for wrong in [
@@ -129,6 +135,8 @@ mod tests {
             &["apps/--list"],
             &["added-by-you", "../x"],
             &["installed-apps", "../x"],
+            &["installed-apps", "org.example.water", "../x"],
+            &["installed-apps", "org.example.water", "a", "b"],
             &["added-by-you", "a", "b"],
         ] {
             assert_eq!(given(wrong), None, "{wrong:?}");

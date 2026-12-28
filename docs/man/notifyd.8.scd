@@ -67,6 +67,15 @@ why it refused it, *{"error":"..."}*, and closes the connection. Only
 	What it belongs to, as a conversation: those of one thread are shown
 	together.
 
+*kind*
+	Which of the kinds of notices it is that the manifest of its app names
+	(*manifest.json*(5), *notices*), by its ID: one word of lowercase
+	letters, digits and *-*, at most 32 characters. One of a kind that the
+	person turned off does not come, whatever its urgency. notifyd does not
+	read the manifest: a kind that it lacks is held by the choice for the
+	app as a whole. At most 32 kinds of an app are kept as turned off, also
+	while the app is gone.
+
 *actions*, *open*, *reply*
 	Up to 4 buttons, each *{"id":"mark","label":"Mark as read"}*, the ID
 	of the action that a press on the notification itself is, and the

@@ -182,7 +182,12 @@ lived for years, so each one is written in safe Rust or sandboxed.
   carry TLS, a megabyte and more, and read a server's bytes itself. A
   service that fetches for all apps was not taken either: it would reach
   the network with its own rights and would have to judge each app's. On a
-  developer's computer the command `dukovo` answers as web-picture. Each is
+  developer's computer the command `dukovo` answers as web-picture. It reads
+  the certificates and what a lookup needs first and then lets go of
+  everything but sending to the internet (`sysapi::walls::keep_internet`),
+  so that a server that takes it over finds no file, no window, no program
+  to start and no machine of the person's network. It keeps the control of
+  its own process, which poll(2) and the clock need. Each is
   fetched and decoded once, whole, as another size would be another request;
   past the cache's budget one on screen is made smaller, to about what it
   shows, since its size is its server's choice and not the app's.

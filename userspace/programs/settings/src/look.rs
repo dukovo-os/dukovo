@@ -45,6 +45,10 @@ const GAP: f64 = 8.0;
 const BEFORE_NAME: f64 = DOT + GAP + CHIP + 6.0;
 const AFTER_NAME: f64 = 14.0;
 
+/// How high a pill is at least, and the room around its words.
+const PILL: f64 = 26.0;
+const IN_PILL: Size = Size { width: 26.0, height: 8.0 };
+
 /// What something to press looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Face {
@@ -59,6 +63,8 @@ pub(crate) enum Face {
     Word,
     /// The sign for a drive that can be taken out, a bar under a triangle.
     Eject,
+    /// Small words in a round frame, one of several ways on from a page.
+    Pill,
 }
 
 /// What one of several to choose from looks like.
@@ -307,7 +313,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let mut lay = |width| {
+        let mut lay = |width: f64| {
             let words = cx.words(&self.press.name);
             let style = match self.press.face {
                 Face::Word => TextStyle::body(),
@@ -320,12 +326,22 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             Face::Orb { .. } => Size::new(ORB, ORB),
             Face::Link | Face::Word => lay(room.max_width()),
             Face::Eject => Size::new(SIGN, SIGN),
+            Face::Pill => {
+                let words = lay((room.max_width() - IN_PILL.width).max(0.0));
+                let high = (words.height + IN_PILL.height).max(PILL);
+                Size::new(words.width + IN_PILL.width, high)
+            }
         });
         self.size
     }
 
     fn baseline(&self) -> Option<f64> {
-        self.words.as_ref().map(Words::baseline)
+        let words = self.words.as_ref()?;
+        let above = match self.press.face {
+            Face::Pill => (self.size.height - words.size().height) / 2.0,
+            _ => 0.0,
+        };
+        Some(above + words.baseline())
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -341,6 +357,11 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                 }
             }
             Face::Eject => eject(cx, painter, bounds, look),
+            Face::Pill => {
+                if let Some(words) = &self.words {
+                    pill(cx, painter, bounds, look, words);
+                }
+            }
         });
     }
 
@@ -368,7 +389,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
         node.set_name(self.press.name.clone());
         node.set_role(match self.press.face {
-            Face::Orb { .. } | Face::Eject => Role::Button,
+            Face::Orb { .. } | Face::Eject | Face::Pill => Role::Button,
             Face::Link | Face::Word => Role::Link,
         });
         if self.acts() {
@@ -449,6 +470,19 @@ fn eject(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look) 
     sign.close();
     painter.fill(&sign, cx.color(Token::Text));
     painter.fill(&Rect::new(at(-5.5, 2.5), Size::new(11.0, 2.0)), cx.color(Token::Text));
+}
+
+/// Words in the middle of a round frame.
+fn pill(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look, words: &Words) {
+    let round = |inset: f64| RoundedRect::new(bounds.inset(inset), bounds.height() / 2.0 - inset);
+    let ground = if look.down { Token::Sunken } else { Token::Pane };
+    painter.fill(&round(0.0), cx.color(ground));
+    let line = if look.lit { Token::Focus } else { Token::Border };
+    painter.stroke(&round(0.5), cx.color(line), &StrokeStyle::new(1.0));
+    let size = words.size();
+    let (left, top) = ((bounds.width() - size.width) / 2.0, (bounds.height() - size.height) / 2.0);
+    let at = Point::new(bounds.left() + left, bounds.top() + top);
+    words.draw(cx, painter, at, cx.color(Token::Text));
 }
 
 /// The line around one of several, which is thick around the one chosen.

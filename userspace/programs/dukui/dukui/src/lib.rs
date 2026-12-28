@@ -199,7 +199,10 @@ pub mod __private {
         pub use serde;
         pub use toml::Table;
 
-        pub use crate::stored::{Fields, deserialize, migrate, next_in_place, serialize};
+        pub use crate::folder::Probe;
+        pub use crate::stored::{
+            Fields, Independent, Rest, Together, deserialize, migrate, next_in_place, serialize,
+        };
     }
     pub use crate::text::{Chosen, Named, Probe, Readable, TextArg, Unchosen, Unreadable};
 }

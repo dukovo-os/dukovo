@@ -872,7 +872,10 @@ writes it:
 	proposes it. The key the person chose in place of the proposed one
 	is written the same way, and the app is told of it as the answer.
 	The page *Shortcuts* of *settings*(1) changes a key here or leaves
-	none, and an app that runs is told of that at once.
+	none, and an app that runs is told of that at once. That page and the
+	app's own also allow a key that the app's manifest asks for before the
+	app ever ran (*manifest.json*(5), *shortcuts*). The key stays here when
+	the app is removed, for when it is installed again.
 
 A value that is not a string, or that is not a key a shortcut can be
 (one chord with Ctrl, Alt or Super), is said as a mistake (*MISTAKES*)

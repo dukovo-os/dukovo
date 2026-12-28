@@ -122,6 +122,11 @@ fn read_arguments(args: &mut Args) -> Result<Asked, Fail> {
             "replace-id" => send.replaces = Some(args.number()?),
             "key" => send.key = Some(args.text()?),
             "thread" => send.thread = Some(args.text()?),
+            "kind" => {
+                let kind = args.text()?;
+                notifications::check_kind(&kind).map_err(usage)?;
+                send.kind = Some(kind);
+            }
             "action" => {
                 let text = args.text()?;
                 send.actions.push(action(&text, send.actions.len()));
@@ -404,6 +409,9 @@ fn settings_text(settings: &Settings) -> String {
         if app.may_be_critical && *group != Group::System {
             let _ = writeln!(text, "critical {group} {}", on_off(app.critical));
         }
+        for kind in &app.kinds_off {
+            let _ = writeln!(text, "kind {group} {kind} off");
+        }
     }
     text
 }
@@ -449,9 +457,13 @@ fn change(words: &[&str]) -> Result<Change, Fail> {
             Ok(Change::Show { app: app(sender)?, show })
         }
         ["critical", sender, value] => Ok(Change::Critical { app: app(sender)?, on: on(value)? }),
+        ["kind", sender, kind, value] => {
+            notifications::check_kind(kind).map_err(usage)?;
+            Ok(Change::Kind { app: app(sender)?, kind: kind.to_owned(), on: on(value)? })
+        }
         _ => Err(usage(
             "a setting and its value are needed: do-not-disturb, schedule, full-screen, history, \
-             show or critical (see notifications(1))"
+             show, critical or kind (see notifications(1))"
                 .into(),
         )),
     }
@@ -569,8 +581,12 @@ mod tests {
         };
         let mut settings = Settings { history: History::Session, ..Settings::default() };
         settings.do_not_disturb.schedule = Some(schedule(22, 6));
-        let app =
-            notifications::App { show: Some(Show::Center), critical: false, may_be_critical: true };
+        let app = notifications::App {
+            show: Some(Show::Center),
+            critical: false,
+            may_be_critical: true,
+            kinds_off: ["joined".to_owned()].into(),
+        };
         settings.apps.insert("org.example.mail".parse().unwrap(), app);
         settings.apps.insert(Group::System, notifications::App::default());
         let text = settings_text(&settings);
@@ -578,7 +594,7 @@ mod tests {
             text,
             "do-not-disturb off\nschedule mon,fri,sun 22:00 06:30\nfull-screen on\nhistory \
              session\nshow system banner\nshow org.example.mail center\ncritical org.example.mail \
-             off\n"
+             off\nkind org.example.mail joined off\n"
         );
         for line in text.lines() {
             change(&line.split(' ').collect::<Vec<_>>()).unwrap();
@@ -595,6 +611,8 @@ mod tests {
             &["schedule", "daily", "22:00", "22:00"],
             &["schedule", "daily", "22", "06"],
             &["show", "no app", "banner"],
+            &["kind", "org.example.mail", "Joined", "off"],
+            &["kind", "org.example.mail", "joined"],
             &["history"],
             &[],
         ] {

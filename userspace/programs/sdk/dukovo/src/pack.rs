@@ -109,8 +109,8 @@ pub struct Staged {
     pub before: Option<String>,
     /// The folder of builds for Dukovo, where `dukovo` keeps what it makes.
     pub builds: PathBuf,
-    /// The program that was built, with the lines of its code; none for a
-    /// bundle of files.
+    /// The program that was built, with its symbols and the lines of its
+    /// code; none for a bundle of files.
     pub program: Option<PathBuf>,
     /// How many previews the check showed, for an app that is packed.
     pub previews: usize,
@@ -123,7 +123,8 @@ pub struct Staged {
 pub struct Built {
     /// The program; none for a bundle of files.
     program: Option<PathBuf>,
-    /// The copy of a release build that is shipped, without its lines.
+    /// The copy of a release build that is shipped, without its lines and
+    /// its symbol table.
     shipped: Option<PathBuf>,
     /// The folder of the system's icons.
     icons: PathBuf,
@@ -161,7 +162,13 @@ pub fn build(env: &Env, project: &Project, profile: Profile) -> Result<Built> {
     let took = began.elapsed().as_secs_f32();
     let (icons, builds) = (icons_of(&ready.kit.folder), ready.cargo().folder());
     let shipped = match profile {
-        Profile::Release => Some(symbols::strip(&ready.toolchain, &program)?),
+        Profile::Release => {
+            let manifest = ready.package.workspace.join("Cargo.toml");
+            let manifest = std::fs::read_to_string(&manifest)
+                .context(|| format!("reading {}", manifest.display()))?;
+            let names = symbols::ships_names(&manifest);
+            Some(symbols::strip(&ready.toolchain, &program, names)?)
+        }
         _ => None,
     };
     Ok(Built { program: Some(program), shipped, icons, builds, took, ready: Some(ready) })
@@ -204,7 +211,9 @@ impl Built {
     ) -> Result<(Vec<check::Finding>, Option<String>)> {
         let Some(project) = &read.project else { return Ok((Vec::new(), None)) };
         let before = check::last_packed(env, &self.builds, &project.bundle.id);
-        let mut findings = check::of_program(read, self.installed(), before.as_deref())?;
+        // The program as it was built: what is shipped no longer says what it
+        // is made of.
+        let mut findings = check::of_program(read, self.program.as_deref(), before.as_deref())?;
         findings.extend(check::of_icon(project, &self.icons));
         Ok((findings, before))
     }

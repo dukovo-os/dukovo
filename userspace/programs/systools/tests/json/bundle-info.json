@@ -107,6 +107,15 @@
     {"interface": "dukovo.certificates/1", "socket": null},
     {"interface": null, "socket": "org.example.mail/smtp"}
   ],
+  "adds": {
+    "settings": [],
+    "file_actions": [],
+    "links": [],
+    "start": false,
+    "search": null,
+    "notices": [],
+    "shortcuts": []
+  },
   "used_by": [
     {"id": "org.example.reader", "name": "A user", "what": "org.example.notes/api"}
   ],

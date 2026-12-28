@@ -467,8 +467,12 @@ manifest so that it is known before the install: lines in the menu of files,
 a start at sign-in, answers in the search, kinds of notices and keys that
 work everywhere (`bundle.toml`(5)), and its pages in Settings as rows of
 facts (manifest.json(5)). Settings draws those pages under Apps > Installed
-apps and has bundled write what the person changes (`bundled`(8)). Nothing
-acts on the others yet.
+apps and has bundled write what the person changes (`bundled`(8)). The page
+of the app there also has the start at sign-in and the keys, both off until
+the person turns them on, and the kinds of notices, each of which can be
+turned off by itself. Its lines stand in the menu of the files that they are
+for, in Atlas and on the desktop. The sheet before an install says all of it.
+Nothing acts on the answers in the search yet.
 
 A bundle no catalog lists can still update by itself: name a feed in
 its manifest's `update`, with the key it is rooted in, and sign the feed

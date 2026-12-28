@@ -54,6 +54,8 @@
 //! set aside, left alone or read again, and why.
 
 // - `encode.rs` and `decode.rs` are the file's form, which is TOML.
+// - `alone.rs` reads what can be read of a file of settings that does not
+//   read as a whole.
 // - `disk.rs` reads and writes one file: the digest that tells a file
 //   another program changed, the damaged file set aside, the newer one left
 //   alone, the copy of the day before.
@@ -62,6 +64,7 @@
 // - `file.rs` is a value's file without an app, `turn.rs` the lock, and
 //   `folder.rs` the two together for all that an app keeps in one place.
 
+mod alone;
 pub(crate) mod decode;
 pub(crate) mod disk;
 pub(crate) mod encode;
@@ -81,6 +84,8 @@ use toml::Table;
 
 use crate::FileError;
 
+#[doc(hidden)]
+pub use alone::{Independent, Rest, Together};
 pub(crate) use file::write_on;
 pub use file::{Found, read, write};
 pub use folder::{Folder, SetAside};
@@ -112,6 +117,12 @@ pub use turn::{NoTurn, Turn};
 /// `#[stored(check = Results::is_sound)]` names a function from `&Self` to
 /// `bool` that says whether a value that was read is one the app could have
 /// written: a person can edit the file. One that is not is damaged.
+///
+/// A file of a model that derives [`Settings`](macro@crate::Settings) too is
+/// not damaged for one setting that does not read, such as a choice that a
+/// newer version of the app no longer has: that setting is its default, with
+/// a line in the app's log, and the others are what the person set. So is a
+/// number outside its `#[setting(range = ..)]`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a value DukUI can keep between runs",
     note = "add `#[derive(Stored)]` to it, with `Clone` and `Default`"
@@ -144,6 +155,21 @@ pub trait StoredFile: Stored {
 
     /// Whether a copy of the file as it was the day before is kept.
     const YESTERDAY: bool = false;
+
+    /// What can be read of `fields`, a whole file that does not read: of a
+    /// model of settings, each of which stands by itself, and of nothing
+    /// else. `#[derive(Stored)]` writes it.
+    #[doc(hidden)]
+    fn __rest(_fields: Table) -> Option<Rest> {
+        None
+    }
+
+    /// Puts each setting that is outside its range back to its default, and
+    /// gives their names. `#[derive(Stored)]` writes it.
+    #[doc(hidden)]
+    fn __hold(&mut self) -> Vec<&'static str> {
+        Vec::new()
+    }
 }
 
 /// How the last write of a stored model went
@@ -292,6 +318,11 @@ fn read_version<T: Fields>(version: u32, fields: Table) -> Result<T, String> {
     if version < T::VERSION {
         return T::older(version, fields).and_then(sound);
     }
+    read_fields(fields).and_then(sound)
+}
+
+/// Reads the fields of a value that this version of its type wrote.
+fn read_fields<T: Fields>(fields: Table) -> Result<T, String> {
     let mut value = T::start();
     let mut map = de::value::MapDeserializer::<_, decode::Unread>::new(
         fields.into_iter().map(|(key, field)| (key, decode::Decoder(field))),
@@ -305,7 +336,7 @@ fn read_version<T: Fields>(version: u32, fields: Table) -> Result<T, String> {
             map.next_value::<de::IgnoredAny>().map_err(|error| error.to_string())?;
         }
     }
-    sound(value)
+    Ok(value)
 }
 
 /// `value`, if the app could have written it.

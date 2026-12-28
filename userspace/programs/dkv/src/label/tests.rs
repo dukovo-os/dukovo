@@ -82,6 +82,10 @@ fn a_label_says_where_each_file_lies_in_the_dkv() {
         assert_eq!(sums::sha256(&whole), file.sha256);
         assert_eq!(whole.len() as u64, file.size);
         assert_eq!(held.len() as u64, entry.packed);
+        // The signed list does not say it, and an install by the label has
+        // to know which files run.
+        assert_eq!(file.executable, entry.executable);
+        assert_eq!(file.executable, file.path == "bin/hello", "{}", file.path);
     }
     assert_eq!(label.bytes(), label.files.iter().map(|f| f.size).sum::<u64>());
 }
@@ -111,8 +115,9 @@ fn a_layout_that_could_not_be_is_refused() {
         assert!(refused(&line(0, wrong)).contains("is wrong"), "{wrong:?}");
     }
     assert!(refused(&line(3, "lzma")).contains("is wrong"));
-    assert!(refused(&line(4, "other")).contains("other files"));
-    assert!(refused(&line(4, "../../etc/passwd")).contains("other files"));
+    assert!(refused(&line(4, "folder")).contains("is wrong"));
+    assert!(refused(&line(5, "other")).contains("other files"));
+    assert!(refused(&line(5, "../../etc/passwd")).contains("other files"));
 }
 
 #[test]
@@ -131,7 +136,7 @@ fn two_files_at_one_place_are_refused() {
 #[test]
 fn a_layout_has_the_lists_files_and_no_more() {
     let label = of(&packed("count")[..]).unwrap();
-    let more = changed(&label, LAYOUT, |text| text + &"0 0 0 stored x\n".repeat(1_000_000));
+    let more = changed(&label, LAYOUT, |text| text + &"0 0 0 stored file x\n".repeat(500_000));
     assert!(refused(&more).contains("more files"));
     let fewer = changed(&label, LAYOUT, |text| {
         text.lines().take(2).flat_map(|line| [line, "\n"]).collect()

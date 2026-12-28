@@ -204,6 +204,9 @@ pub enum Request {
     /// the file's name if it is known, or with none each kind that some app
     /// opens (ADR 0760): answered as the launchers crate writes it.
     Openers { of: Option<(String, Option<String>)>, at: At },
+    /// The lines that the apps of the asker add to the menu of files, by the
+    /// kinds of the files (ADR 1291): answered as [`Request::Openers`] is.
+    FileLines,
     /// Has the app `launcher` open `kinds` by itself, or with none takes back
     /// what was chosen for them, for the asker or everyone.
     Choose { kinds: Vec<String>, launcher: Option<String>, everyone: bool },
@@ -612,6 +615,7 @@ impl Request {
                 openers::request(kind, name.as_deref(), *at)
             }
             Request::Openers { of: None, at } => openers::all_request(*at),
+            Request::FileLines => format!("{}\n", openers::LINES),
             Request::Choose { kinds, launcher, everyone } => {
                 openers::choose_request(kinds, launcher.as_deref(), *everyone)
             }
@@ -808,6 +812,7 @@ impl Request {
             ["apps"] => Ok(Request::Apps),
             [at_use::LINK] => Ok(Request::Permissions),
             ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
+            [openers::LINES] => Ok(Request::FileLines),
             ["openers", at, kind, name] => {
                 openers::check_kind(kind)?;
                 let name = (!name.is_empty()).then(|| (*name).to_owned());
@@ -1984,6 +1989,7 @@ mod tests {
                 at: At::Desktop,
             },
             Request::Openers { of: Some(("mailto".into(), None)), at: At::Console },
+            Request::FileLines,
             Request::Choose {
                 kinds: vec!["image/png".into(), "image/gif".into()],
                 launcher: Some("org.example.a/main".into()),

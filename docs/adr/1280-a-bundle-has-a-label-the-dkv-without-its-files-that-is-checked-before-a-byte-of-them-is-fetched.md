@@ -22,17 +22,26 @@ in the program that is shipped.
 - **A label is a zip of `manifest.json`, `files.sha256`, `signature` and
   `layout`.** The first three are the bundle's own, so a label is checked as
   a bundle is. `layout` says for each file of the list its place, its packed
-  length, its size and its packing in the `.dkv`, so that a file can be
-  fetched and checked by itself.
+  length, its size, its packing in the `.dkv` and whether it can be run, so
+  that a file can be fetched, checked and put in place by itself. What the
+  question before an install needs of a file, such as the icon or the links
+  of a key that took over, is fetched so before the rest.
 - **The layout is not signed**, as a wrong one can only lead to bytes that
-  do not have the listed SHA-256. It is still held to what a `.dkv` can be:
+  do not have the listed SHA-256, or to a mode, which is not signed in a
+  `.dkv` either. It is still held to what a `.dkv` can be:
   the files of the list and no other, each inside the `.dkv`, no two at one
   place, and no more bytes unpacked than a `.dkv` of that size may hold.
 - **The symbols are a second file beside the `.dkv`**, `NAME.symbols`: the
   names of the functions, packed as ADR 1359 packs them, and the lines of
-  the code. The release build has its lines, and the program that is shipped
-  is a copy without them (`rust-objcopy --strip-debug`), which keeps its
-  symbol table as before. The symbols are never in the `.dkv`.
+  the code, with the build ID by which a report names the program. The
+  release build has its lines and its symbol table whatever the project says
+  of them, and the program that is shipped is a copy without either
+  (`rust-objcopy --strip-all`). The symbols are never in the `.dkv`.
+- **The shipped program has the names of its functions packed**, in the
+  section that the system's own programs have (ADR 1359), so that a crash is
+  named, and known again, on any computer: a twentieth of the symbol table
+  that every bundle had before. A project whose `[profile.release]` says
+  `strip = true` or `"symbols"` ships none, as its maker asked.
 - Both are the same bytes each time the same project is packed.
 
 ## Alternatives not taken

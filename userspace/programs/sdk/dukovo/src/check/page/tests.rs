@@ -76,6 +76,7 @@ fn a_text_has_no_pictures_html_or_other_links() {
         ("<mailto:a@example.org>", "is not https"),
         ("[a](../x)", "is not https"),
         ("  \n", "it is empty"),
+        ("Never sends \u{202e}atad\n", "'\\u{202e}', which nobody sees"),
         (&"a".repeat(5000), "more than 4000 letters"),
         (&"a".repeat(20_000), "larger than"),
     ] {
@@ -86,11 +87,24 @@ fn a_text_has_no_pictures_html_or_other_links() {
 }
 
 #[test]
+fn what_a_text_may_not_have_is_said_once_with_its_line() {
+    let project = whole("page-lines");
+    project.write("page/en/about.md", "Keeps notes.\r\n\r\n\tTidy 👩‍💻\n\n<b>a</b>\n<i>b</i>\n");
+    let mut findings = Vec::new();
+    look(&project.0, &mut findings).unwrap();
+    let said: Vec<_> =
+        findings.iter().map(|f| (f.place.as_ref().unwrap().line, &f.message)).collect();
+    assert_eq!(said, [(5, &"page/en/about.md: a text has no HTML".to_string())]);
+}
+
+#[test]
 fn categories_words_and_pictures_have_their_bounds() {
     for (toml, words) in [
         ("categories = []", "one or 2 categories"),
         ("categories = [\"office\", \"media\", \"games\"]", "one or 2 categories"),
         ("categories = [\"best\"]", "no category"),
+        ("categories = [\"tools\", \"tools\"]", "a category twice"),
+        ("categories = [\"tools\"]\nwords = [\"a\\u202eb\"]", "that nobody sees"),
         ("categories = [\"tools\"]\nrank = 1", "page.toml"),
         ("categories = [\"tools\"]\nwords = [\"\"]", "empty or longer"),
         (

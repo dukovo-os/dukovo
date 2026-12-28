@@ -36,8 +36,8 @@ asks for. The names of the functions alone, compressed, take a twentieth.
   It is read at zstd's default window and refused where it is damaged or larger
   than what reportd keeps of a file's names.
 - **reportd reads this section where a file has it, and the symbol tables where
-  not**: a developer's own program and a bundle's keep what they were built
-  with.
+  not**: a developer's own program keeps what it was built with. `dukovo pack`
+  packs the names of an app's program the same way (ADR 1280).
 - **The crates of the programs are compiled as one unit each**
   (`codegen-units = 1`). A generic function that several units use is compiled
   in each, and so are the tables that unwind it. The Text editor's program

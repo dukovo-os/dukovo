@@ -19,7 +19,12 @@ const NOTES: &str = "org.example.notes";
 fn water() -> Value {
     json!({
         "id": WATER, "name": "Water", "version": "1.2",
-        "entries": {"settings": [
+        "entries": {"start": {}, "notices": [
+            {"id": "drink", "name": "Time to drink"}, {"id": "goal", "name": "Goal reached"}],
+         "shortcuts": [
+            {"command": "glass.drink", "name": "Drink a glass", "keys": "Ctrl+Alt+D"},
+            {"command": "glass.undo", "name": "Take it back", "keys": "Super+E"}],
+         "settings": [
             {"id": "general", "title": "General", "model": "prefs",
              "search": ["hydration"], "rows": [
                 {"kind": "heading", "id": "day", "title": "Each day"},
@@ -42,7 +47,7 @@ fn water() -> Value {
                 {"kind": "switch", "id": "all", "label": "Tell all", "default": true},
             ]},
         ]},
-        "translations": {},
+        "translations": {"en-US": {"entries": {"shortcuts.glass.undo": "Undo a glass"}}},
     })
 }
 
@@ -58,8 +63,11 @@ struct Holds {
     fixed: Option<&'static str>,
 }
 
-/// bundled with the app of [`water`] and one that adds nothing.
+/// bundled with the app of [`water`] and one that adds nothing, and what
+/// bundle(1) says of how an app came here.
 fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
+    let facts = r#"{"publisher": "Example Works", "installed": "2026-01-03T09:00:00Z"}"#;
+    program(&folder.files().computer.bundle, &format!("echo '{facts}'"));
     let holds = Arc::new(Mutex::new(holds));
     let socket = UnixListener::bind(folder.files().bundled).unwrap();
     let its = Arc::clone(&holds);
@@ -183,6 +191,147 @@ fn a_page_called_as_one_of_the_system_s_has_the_app_s_name() {
 }
 
 #[test]
+fn back_and_forward_and_the_path_go_through_the_apps_and_their_pages() {
+    let (mut stage, _) = on_general(Holds::default());
+    assert!(stage.is_on("Installed apps, Water, General"));
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    assert!(stage.is_on("Installed apps, Water"));
+    stage.app.expect(Role::Button, "General");
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    assert!(stage.is_on("Installed apps"));
+    stage.app.expect(Role::Link, "Notes");
+    stage.app.press("Alt+Right");
+    stage.app.press("Alt+Right");
+    stage.app.settle();
+    assert!(stage.is_on("Installed apps, Water, General"));
+    // From another page Back leads to the very page of the app.
+    stage.go("Taskbar");
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    stage.app.expect(Role::Switch, "Remind me");
+    // The tree leads to all of the apps.
+    stage.go("Installed apps");
+    assert!(stage.is_on("Apps, Installed apps"));
+    stage.app.expect(Role::Link, "Notes");
+}
+
+#[test]
+fn an_app_s_page_has_its_version_its_maker_and_the_day_it_came() {
+    let (mut stage, _) = on_water(Holds::default());
+    stage.app.expect(Role::Label, "Water 1.2");
+    let _ = stage.app.find_containing(Role::Label, "Example Works · installed January 3");
+}
+
+const STARTUP: Key = Key::Desktop("session.startup");
+const STARTUP_OFF: Key = Key::Desktop("session.startup_off");
+
+#[test]
+fn an_app_that_can_start_by_itself_does_once_the_person_says_so_on_its_page() {
+    let (mut stage, _) = on_water(Holds::default());
+    assert!(!stage.app.find(Role::CheckBox, "When I sign in").is_checked());
+    assert_eq!(stage.folder.has(STARTUP), None);
+    stage.app.click(Role::CheckBox, "When I sign in");
+    stage.app.settle();
+    let water = json!(["org.example.water/main"]);
+    assert_eq!(stage.folder.has(STARTUP), Some(water.clone()));
+    assert!(stage.app.find(Role::CheckBox, "When I sign in").is_checked());
+    stage.app.click(Role::CheckBox, "When I sign in");
+    stage.app.settle();
+    // It stays in the list, with its switch off.
+    assert_eq!(stage.folder.has(STARTUP_OFF), Some(water));
+    assert!(!stage.app.find(Role::CheckBox, "When I sign in").is_checked());
+    // One that says nothing of it and is not in the list has no such row.
+    stage.go("Installed apps");
+    stage.app.click(Role::Link, "Notes");
+    stage.app.settle();
+    stage.app.expect_none(Role::CheckBox, "When I sign in");
+}
+
+#[test]
+fn an_app_that_can_start_by_itself_is_in_the_list_of_startup_apps_with_its_switch_off() {
+    let folder = Folder::with("", "");
+    let _holds = plays(&folder, Holds::default());
+    let mut stage = Stage::opened(folder);
+    stage.go("Startup apps");
+    assert!(!stage.app.find(Role::Switch, "Water").is_checked());
+    stage.app.expect_none(Role::Button, "Remove Water");
+    stage.app.expect_none(Role::Switch, "Notes");
+    stage.app.snapshot("startup-can-start");
+    stage.app.click(Role::Switch, "Water");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(STARTUP), Some(json!(["org.example.water/main"])));
+    stage.app.expect(Role::Button, "Remove Water");
+}
+
+#[test]
+fn keys_of_an_app_work_everywhere_once_the_person_allows_them_and_take_none_from_others() {
+    let (mut stage, _) = on_water(Holds::default());
+    const DRINK: &str = "Ctrl+Alt+D: Drink a glass";
+    const APPS: Key = Key::Windows("global_shortcuts");
+    assert!(!stage.app.find(Role::CheckBox, DRINK).is_checked());
+    stage.app.click(Role::CheckBox, DRINK);
+    stage.app.settle();
+    let given = |keys: &str| Some(json!({"org.example.water": {"glass.drink": keys}}));
+    assert_eq!(stage.folder.has(APPS), given("Ctrl+Alt+D"));
+    assert!(stage.app.find(Role::CheckBox, DRINK).is_checked());
+    stage.app.click(Role::CheckBox, DRINK);
+    stage.app.settle();
+    // An app that was refused asks no more.
+    assert_eq!(stage.folder.has(APPS), given(""));
+    // Super+E is the desktop's, which keeps it.
+    stage.app.click(Role::CheckBox, "Super+E: Undo a glass");
+    stage.app.settle();
+    let _ = stage.app.find_containing(Role::Alert, "Super+E is ");
+    assert_eq!(stage.folder.has(APPS), given(""));
+    // The page of all shortcuts has them too, by the names that the app gives.
+    stage.go("Shortcuts");
+    stage.app.click(Role::SearchField, "Find a shortcut");
+    stage.app.type_text("glass");
+    stage.app.settle();
+    let _ = stage.app.find_containing(Role::Label, "Drink a glass");
+    let _ = stage.app.find_containing(Role::Label, "Undo a glass");
+}
+
+#[test]
+fn how_an_app_s_notices_show_and_which_kinds_come_is_chosen_on_its_page() {
+    let folder = Folder::with("", "");
+    let _holds = plays(&folder, Holds::default());
+    let held = notifyd(&folder, Settings::default());
+    let mut stage = Stage::opened(folder);
+    stage.go("Installed apps");
+    stage.app.click(Role::Link, "Water");
+    stage.app.settle();
+    assert!(stage.app.find(Role::CheckBox, "Time to drink").is_checked());
+    stage.app.click(Role::CheckBox, "Time to drink");
+    stage.app.settle();
+    let app = || Sender::App(WATER.into());
+    let off = Change::Kind { app: app(), kind: "drink".into(), on: false };
+    assert_eq!(held.lock().unwrap().1, [off]);
+    assert!(!stage.app.find(Role::CheckBox, "Time to drink").is_checked());
+    assert!(stage.app.find(Role::CheckBox, "Goal reached").is_checked());
+    stage.app.snapshot("installed-app-notices");
+    // The page of all notifications has the same.
+    stage.go("Notifications");
+    stage.app.settle();
+    assert!(!stage.app.find(Role::CheckBox, "Time to drink").is_checked());
+    stage.app.click(Role::CheckBox, "Time to drink");
+    stage.app.settle();
+    stage.app.expect(Role::CheckBox, "Goal reached");
+    assert!(held.lock().unwrap().0.apps[&app()].kinds_off.is_empty());
+    // One that is off altogether has no kinds to choose.
+    stage.go("Installed apps");
+    stage.app.click(Role::Link, "Water");
+    stage.app.settle();
+    stage.app.click(Role::ComboBox, "Notifications");
+    stage.app.click(Role::ListItem, "Not at all");
+    stage.app.settle();
+    assert_eq!(held.lock().unwrap().0.apps[&app()].show, Some(Show::Off));
+    stage.app.expect_none(Role::CheckBox, "Goal reached");
+}
+
+#[test]
 fn an_app_without_settings_says_so() {
     let (mut stage, _) = on_installed(Holds::default());
     stage.app.click(Role::Link, "Notes");
@@ -260,18 +409,23 @@ fn a_search_finds_an_app_s_setting_with_the_app_s_name_and_goes_to_it() {
     stage.app.expect(Role::ListItem, "Remind me - Water");
     stage.app.press("Enter");
     stage.app.settle();
-    assert!(stage.is_on("Installed apps"));
+    assert!(stage.is_on("Installed apps, Water, General"));
     assert_eq!(stage.focused(), "Remind me");
 }
 
 #[test]
-fn settings_opens_on_the_app_it_is_started_with() {
+fn settings_opens_on_the_app_or_the_page_of_it_that_it_is_started_with() {
     let folder = Folder::with("", "");
     let _holds = plays(&folder, Holds::default());
     let mut stage = Stage::opened(folder);
     let files = stage.app.test_folder();
-    let (page, its) = (files.file("installed-apps", ""), files.file(WATER, ""));
-    stage.app.open_files([&page, &its]);
+    let [page, app, its] = ["installed-apps", WATER, "general"].map(|name| files.file(name, ""));
+    stage.app.open_files([&page, &app]);
     stage.app.settle();
+    assert!(stage.is_on("Installed apps, Water"));
     stage.app.expect(Role::Button, "General");
+    stage.app.open_files([&page, &app, &its]);
+    stage.app.settle();
+    assert!(stage.is_on("Installed apps, Water, General"));
+    stage.app.expect(Role::Switch, "Remind me");
 }

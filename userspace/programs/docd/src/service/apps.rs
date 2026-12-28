@@ -693,7 +693,7 @@ impl Service {
         let &desktop = self.apps.desktops.last().ok_or(Refused::NoDesktop)?;
         self.apps.starts_another(who.app().map(|app| &app.key), self.now.tick)?;
         let start = apps::Start {
-            with: apps::With { app: app.to_owned(), launcher: None },
+            with: apps::With { app: app.to_owned(), launcher: None, way: None },
             name: app.to_owned(),
             terminal: false,
             files: words,

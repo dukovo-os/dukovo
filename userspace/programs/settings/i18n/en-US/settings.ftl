@@ -904,7 +904,21 @@ installed-apps-words = programs applications software app settings preferences o
 installed-note = The apps you installed. Settings that an app has of its own are on its page.
 installed-none = No app is installed.
 installed-version = Version { $version }
+installed-of = { $name } { $version }
+installed-by-since = { $maker } · installed { $day }
+installed-since = Installed { $day }
 installed-open-app = Open
+# What an app adds to the system, on its page. The person has a say in each.
+installed-also = Also
+installed-notices-banner = With a banner
+installed-notices-quiet = Quietly, in the center only
+installed-notices-off = Not at all
+installed-starts = Starts by itself
+installed-at-sign-in = When I sign in
+installed-keys = Keys that work everywhere
+installed-key = { $keys }: { $does }
+# $why says what has the keys, or why no app can have them.
+installed-key-taken = { $why } The page Shortcuts gives this other keys.
 installed-settings = Its own settings
 installed-no-settings = This app has no settings here. It may have some in its own window.
 installed-fixed = Its settings cannot be changed here now. Open the app, or open Settings from the desktop.
@@ -916,7 +930,7 @@ found-of-app = { $what } - { $app }
 
 startup-apps = Startup apps
 startup-apps-words = autostart sign in log on boot launch open again
-startup-apps-note = These start when you sign in. An app cannot add itself.
+startup-apps-note = These start when you sign in. No app can turn itself on.
 startup-none = No app starts when you sign in.
 startup-add = Add an app...
 startup-search = Search apps

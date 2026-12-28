@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use dukui::prelude::Image;
+use dukui::prelude::{Date, DateTime, Image};
 use launchers::adds::{self, Adds};
 use manifest::bundle::settings::value::SettingValue;
+use serde_json::Value;
 use sysapi::deadline::Deadline;
 
+use crate::computer;
 use crate::start::Starter;
 use crate::store::Store;
 
@@ -32,6 +34,27 @@ pub(super) struct Asked {
     socket: PathBuf,
     bundle: PathBuf,
     starter: Starter,
+}
+
+/// The most characters of a maker's name.
+const MAKER_MOST: usize = 200;
+
+/// What bundle(1) says of how an app came to the computer, as far as it does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Facts {
+    /// Who made it.
+    pub maker: Option<String>,
+    /// The day it was installed.
+    pub since: Option<Date>,
+}
+
+/// What the document of `bundle info --json` says of that.
+fn facts_of(said: &Value) -> Facts {
+    let maker = said["publisher"].as_str().unwrap_or_default();
+    let maker: String =
+        maker.chars().filter(|letter| !letter.is_control()).take(MAKER_MOST).collect();
+    let since = said["installed"].as_str().and_then(|time| time.parse::<DateTime>().ok());
+    Facts { maker: Some(maker).filter(|maker| !maker.is_empty()), since: since.map(DateTime::date) }
 }
 
 /// The connection to bundled at `socket`, on which `request` was said.
@@ -96,6 +119,14 @@ impl Asked {
             Image::decode_within(&bytes, PIXELS, PIXELS).ok()
         };
         apps.into_iter().map(|(id, launcher, file)| (id, picture(&launcher, &file))).collect()
+    }
+
+    /// How the app `id` came to the computer. What is not known is left out:
+    /// the page is of use without it.
+    pub(super) fn facts(&self, id: &str) -> Facts {
+        let said = computer::ask(&self.bundle, &["info", id, "--json"]).ok();
+        let said = said.and_then(|said| serde_json::from_str(&said).ok());
+        said.as_ref().map_or_else(Facts::default, facts_of)
     }
 
     /// Opens the app `id`.

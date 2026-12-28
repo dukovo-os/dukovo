@@ -16,6 +16,7 @@
 //! setting waits and only the last goes on. The app changes its settings as
 //! well, so bundled is asked again every few seconds while a page shows.
 
+mod also;
 mod asks;
 mod drawn;
 
@@ -26,16 +27,19 @@ use std::time::Duration;
 use dukui::prelude::*;
 use dukui::subscription::{at, every};
 use dukui::{Attributes, SetsValue};
-use launchers::Launcher;
 use launchers::adds::Adds;
+use launchers::{DEVELOPING, Launcher};
 use manifest::bundle::settings::value::SettingValue;
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
+use notifications::{Change, Group as Sender, Settings as Noticed};
 
-use super::{Group, PAGES, Page};
-use crate::rows::{Leaves, Row, note, own_that_leaves};
-use crate::store::Store;
-use asks::Asked;
+use super::{Group, PAGES, Page, notifications as notices, shortcuts, startup};
+use crate::rows::{Leaves, Row, own_that_leaves};
+use crate::store::{Store, StoreCommand};
+use also::KeyOf;
+pub(crate) use also::starter;
 pub(crate) use asks::all;
+use asks::{Asked, Facts};
 use drawn::counted;
 
 /// The page's ID, by which a search leads to an app's.
@@ -51,10 +55,7 @@ pub(super) const PAGE: Page = Page {
 };
 
 fn rows() -> Vec<Row> {
-    vec![
-        note(t!("installed-note")),
-        own_that_leaves(ID, [], Installed::new).words(t!("installed-apps")),
-    ]
+    vec![own_that_leaves(ID, [], Installed::new).words(t!("installed-apps"))]
 }
 
 /// How often bundled is asked again while an app's settings show.
@@ -91,14 +92,14 @@ type Doing = Arc<Mutex<Option<(Place, SettingValue)>>>;
 enum InstalledCommand {
     /// The settings of the window changed: a search may lead somewhere.
     Look,
-    /// Goes to the list of the apps.
-    List,
     /// Goes to the app of this ID.
     Open(String),
     /// Goes to a page of the app that shows.
     Page(String),
     /// bundled said what the app is, or not, after this many changes.
     Heard(u64, Box<Result<Adds, String>>),
+    /// How the app of this ID came to the computer.
+    Facts(String, Facts),
     /// It is time to ask it again.
     Again,
     /// The pictures of these apps, or none of one that has none.
@@ -114,6 +115,18 @@ enum InstalledCommand {
     Rests,
     /// A setting was written, or not, and why.
     Wrote(Result<(), String>),
+    /// The launcher of this ID starts when the person signs in, or not.
+    Starts(String, bool),
+    /// Keys of the app that shows work everywhere, or not.
+    Key(KeyOf, bool),
+    /// What notifyd keeps of every sender, or why that is not known.
+    Notices(Result<Noticed, Text>),
+    /// The app's notifications show as this word says.
+    Show(String),
+    /// Its notices of this kind come, or not.
+    Kind(notices::Notices, bool),
+    /// notifyd made a change, or not, and why.
+    Noticed(Result<(), Text>),
     /// Opens the app that shows.
     Start,
     /// Why the app did not start.
@@ -124,10 +137,10 @@ impl Commands for InstalledCommand {
     fn id(&self) -> &'static str {
         match self {
             InstalledCommand::Look => "installed.look",
-            InstalledCommand::List => "installed.list",
             InstalledCommand::Open(_) => "installed.open",
             InstalledCommand::Page(_) => "installed.page",
             InstalledCommand::Heard(..) => "installed.heard",
+            InstalledCommand::Facts(..) => "installed.facts",
             InstalledCommand::Again => "installed.again",
             InstalledCommand::Pictures(_) => "installed.pictures",
             InstalledCommand::Set(..) => "installed.set",
@@ -135,6 +148,12 @@ impl Commands for InstalledCommand {
             InstalledCommand::Typed(..) => "installed.typed",
             InstalledCommand::Rests => "installed.rests",
             InstalledCommand::Wrote(_) => "installed.wrote",
+            InstalledCommand::Starts(..) => "installed.starts",
+            InstalledCommand::Key(..) => "installed.key",
+            InstalledCommand::Notices(_) => "installed.notices",
+            InstalledCommand::Show(_) => "installed.show",
+            InstalledCommand::Kind(..) => "installed.kind",
+            InstalledCommand::Noticed(_) => "installed.noticed",
             InstalledCommand::Start => "installed.start",
             InstalledCommand::Started(_) => "installed.started",
         }
@@ -142,12 +161,15 @@ impl Commands for InstalledCommand {
 
     fn attributes(&self) -> Attributes {
         match self {
-            InstalledCommand::List
-            | InstalledCommand::Open(_)
+            InstalledCommand::Open(_)
             | InstalledCommand::Page(_)
             | InstalledCommand::Set(..)
             | InstalledCommand::Count(..)
             | InstalledCommand::Typed(..)
+            | InstalledCommand::Starts(..)
+            | InstalledCommand::Key(..)
+            | InstalledCommand::Show(_)
+            | InstalledCommand::Kind(..)
             | InstalledCommand::Start => Attributes::new(),
             _ => Attributes::new().internal(),
         }
@@ -155,11 +177,16 @@ impl Commands for InstalledCommand {
 
     fn message(&self) -> Option<Text> {
         Some(match self {
-            InstalledCommand::List => t!("installed-apps"),
             // The setting's name stands beside its control.
             InstalledCommand::Set(..)
             | InstalledCommand::Count(..)
             | InstalledCommand::Typed(..) => Text::verbatim(""),
+            InstalledCommand::Show(_) => t!("notifications"),
+            InstalledCommand::Kind(kind, _) => Text::data(&kind.name),
+            InstalledCommand::Starts(..) => t!("installed-at-sign-in"),
+            InstalledCommand::Key(KeyOf { shows, does, .. }, _) => {
+                t!("installed-key", keys = Text::data(shows), does = Text::data(does))
+            }
             InstalledCommand::Start => t!("installed-open-app"),
             _ => return None,
         })
@@ -172,6 +199,9 @@ impl SetsValue<bool> for InstalledCommand {
             InstalledCommand::Set(place, _) => {
                 InstalledCommand::Set(place, SettingValue::Switch(on))
             }
+            InstalledCommand::Starts(id, _) => InstalledCommand::Starts(id, on),
+            InstalledCommand::Key(key, _) => InstalledCommand::Key(key, on),
+            InstalledCommand::Kind(kind, _) => InstalledCommand::Kind(kind, on),
             other => other,
         }
     }
@@ -195,6 +225,7 @@ impl SetsValue<String> for InstalledCommand {
                 InstalledCommand::Set(place, SettingValue::Choice(text))
             }
             InstalledCommand::Typed(place, _) => InstalledCommand::Typed(place, text),
+            InstalledCommand::Show(_) => InstalledCommand::Show(text),
             other => other,
         }
     }
@@ -223,6 +254,10 @@ struct Installed {
     at: At,
     /// The app that shows, as bundled said last, with its values.
     app: Option<Adds>,
+    /// Who made it, and since when it is here.
+    facts: Facts,
+    /// What notifyd keeps, as it said last.
+    notices: Option<Result<Noticed, Text>>,
     /// What the person changed and is not written yet, which shows already.
     changed: BTreeMap<Place, SettingValue>,
     /// Whether a change is being written, and which.
@@ -240,6 +275,46 @@ struct Installed {
     /// How often something was pointed at when this looked last: a search
     /// leads somewhere once.
     led: u64,
+}
+
+/// Where on the page `its`, words that lead to an app, leads the window: the
+/// app, or a page of its settings, as `APP` or `APP/PAGE`. `None` for words
+/// that lead to neither.
+pub(crate) fn spot(its: &str) -> Option<String> {
+    let (id, rest) = its.split_once('/').unwrap_or((its, ""));
+    manifest::bundle::check_full_id(id).ok()?;
+    let page = rest.split('/').next().filter(|page| !page.is_empty());
+    Some(page.map_or_else(|| id.to_owned(), |page| format!("{id}/{page}")))
+}
+
+/// What the spots on the way to `spot`, one of [`spot`]'s, are called, below
+/// "Installed apps": the app and, if that is known, the page of its settings.
+pub(crate) fn steps(store: &Store, spot: &str) -> Vec<String> {
+    let (id, page) = spot.split_once('/').map_or((spot, None), |(id, page)| (id, Some(page)));
+    let name = called(store, id);
+    let adds = page.and_then(|page| Some((page, store.adds().iter().find(|adds| adds.id == id)?)));
+    let page = adds.and_then(|(page, adds)| {
+        let pages = pages_of(adds);
+        pages.iter().find(|its| its.id == *page).map(|its| title_of(its, &name))
+    });
+    [Some(name), page].into_iter().flatten().collect()
+}
+
+/// What the app `id` is called, with what says that it is in the making, or
+/// its ID while its name is not known.
+fn called(store: &Store, id: &str) -> String {
+    let known = launcher_of(store, id).map(|launcher| launcher.name.clone());
+    let added = || store.adds().iter().find(|adds| adds.id == id).map(|adds| adds.name.clone());
+    let mut name = known.or_else(added).unwrap_or_else(|| id.to_owned());
+    if manifest::bundle::is_developed(id) {
+        name += DEVELOPING;
+    }
+    name
+}
+
+/// The first launcher of the app `id`, by which the menus know it.
+fn launcher_of<'a>(store: &'a Store, id: &str) -> Option<&'a Launcher> {
+    store.bundles().iter().find(|launcher| app_id(launcher) == id)
 }
 
 /// `name` as two titles are compared: in whatever case, with one space
@@ -292,6 +367,8 @@ impl Installed {
             asked,
             at: At::List,
             app: None,
+            facts: Facts::default(),
+            notices: None,
             changed: BTreeMap::new(),
             writing: false,
             doing: Doing::default(),
@@ -321,15 +398,25 @@ impl Installed {
             At::App(id) | At::Page(id, _) => self.open() != Some(id),
         };
         if other {
-            (self.app, self.why) = (None, None);
+            (self.app, self.facts, self.why) = (None, Facts::default(), None);
         }
         self.at = to;
         self.ask(cx);
+        if let Some(id) = self.open().map(str::to_owned).filter(|_| other) {
+            let (asked, of) = (self.asked.clone(), id.clone());
+            cx.spawn_blocking(
+                move || asked.facts(&of),
+                move |facts| InstalledCommand::Facts(id, facts),
+            );
+        }
     }
 
-    /// Asks bundled what the app that shows is.
+    /// Asks bundled what the app that shows is, and notifyd what the person
+    /// chose about its notifications.
     fn ask(&self, cx: &mut Cx<Installed>) {
         let Some(id) = self.open().map(str::to_owned) else { return };
+        let notifyd = self.store.get().computer().notifyd.clone();
+        cx.spawn_blocking(move || notices::hear(&notifyd), InstalledCommand::Notices);
         let (asked, changes) = (self.asked.clone(), self.changes);
         cx.spawn_blocking(
             move || Box::new(asked.app(&id)),
@@ -422,6 +509,37 @@ impl Installed {
         }))
     }
 
+    /// Has notifyd make `change`.
+    fn notify(&self, change: Change, cx: &mut Cx<Installed>) {
+        let notifyd = self.store.get().computer().notifyd.clone();
+        cx.spawn_blocking(move || notices::make(&notifyd, vec![change]), InstalledCommand::Noticed);
+    }
+
+    /// Has the keys of `key`, one of the app's that shows, work everywhere or
+    /// not. Those that something has already are left to it, which the page
+    /// says.
+    fn key(&mut self, key: &KeyOf, on: bool, cx: &mut Cx<Installed>) {
+        let Some(id) = self.open().map(str::to_owned) else { return };
+        let store = self.store.get();
+        let change = if on {
+            shortcuts::allow(&store, &id, &key.command, &key.asks)
+        } else {
+            Ok(shortcuts::take(&store, &id, &key.command))
+        };
+        drop(store);
+        self.why = None;
+        match change {
+            Ok(change) => {
+                cx.send(&self.store, change);
+            }
+            Err(why) => {
+                let why = t!("installed-key-taken", why = why);
+                cx.announce(why.clone());
+                self.why = Some(why);
+            }
+        }
+    }
+
     /// Asks for the pictures of the apps that have none yet.
     fn look(&mut self, cx: &mut Cx<Installed>) {
         let store = self.store.get();
@@ -451,8 +569,8 @@ impl Installed {
         }
     }
 
-    /// Goes where a search or the command line leads: `APP`, `APP/PAGE`, or
-    /// `APP/PAGE/ROW`, whose control the keyboard goes to.
+    /// Goes where the person, a search or the command line leads: `APP`,
+    /// `APP/PAGE`, or `APP/PAGE/ROW`, whose control the keyboard goes to.
     fn lead(&mut self, cx: &mut Cx<Installed>) {
         let store = self.store.get();
         let (to, led) = (store.show().map(str::to_owned), store.pointed());
@@ -461,7 +579,7 @@ impl Installed {
             return;
         }
         self.led = led;
-        let Some(to) = to else { return };
+        let Some(to) = to else { return self.go(At::List, cx) };
         let mut parts = to.splitn(3, '/');
         let id = parts.next().unwrap_or_default().to_owned();
         if manifest::bundle::check_full_id(&id).is_err() {
@@ -486,6 +604,19 @@ impl Component for Installed {
     }
 
     fn command_state(&self, command: &InstalledCommand) -> CommandState {
+        if let InstalledCommand::Starts(id, _) = command {
+            return startup::state(&self.store.get(), id);
+        }
+        if matches!(command, InstalledCommand::Show(_) | InstalledCommand::Kind(..)) {
+            return match &self.notices {
+                Some(Ok(_)) => CommandState::available(),
+                Some(Err(why)) => CommandState::unavailable(why.clone()),
+                None => CommandState::unavailable(t!("asking")),
+            };
+        }
+        if matches!(command, InstalledCommand::Key(..)) && shortcuts::is_fixed(&self.store.get()) {
+            return CommandState::unavailable(t!("fixed")).managed();
+        }
         let fixed = self.app.as_ref().and_then(|app| app.fixed.as_ref());
         let changes = matches!(
             command,
@@ -514,15 +645,19 @@ impl Component for Installed {
                 self.lead(cx);
             }
             InstalledCommand::Pictures(Pictures(its)) => self.pictures.extend(its),
-            InstalledCommand::List => self.go(At::List, cx),
+            // The window hears of it too, whose way Back leads here.
             InstalledCommand::Open(id) => {
-                let name = self.name_of(&id);
-                self.go(At::App(id), cx);
-                cx.announce(Text::data(&name));
+                cx.send(&self.store, StoreCommand::Point(Some(id)));
             }
             InstalledCommand::Page(page) => {
-                if let Some(id) = self.open().map(str::to_owned) {
-                    self.go(At::Page(id, page), cx);
+                if let Some(id) = self.open() {
+                    let to = Some(format!("{id}/{page}"));
+                    cx.send(&self.store, StoreCommand::Point(to));
+                }
+            }
+            InstalledCommand::Facts(id, facts) => {
+                if self.open() == Some(&id) {
+                    self.facts = facts;
                 }
             }
             InstalledCommand::Heard(changes, heard) => {
@@ -567,6 +702,32 @@ impl Component for Installed {
                 } else {
                     self.write(cx);
                 }
+            }
+            InstalledCommand::Starts(id, on) => {
+                let changes = startup::have_start(&self.store.get(), &id, on);
+                for change in changes {
+                    cx.send(&self.store, change);
+                }
+            }
+            InstalledCommand::Key(key, on) => self.key(&key, on, cx),
+            InstalledCommand::Notices(heard) => self.notices = Some(heard),
+            InstalledCommand::Show(word) => {
+                if let Some(app) = self.open().map(|id| Sender::App(id.to_owned())) {
+                    self.notify(Change::Show { app, show: notices::show_of(&word) }, cx);
+                }
+            }
+            InstalledCommand::Kind(kind, on) => {
+                if let Some(app) = self.open().map(|id| Sender::App(id.to_owned())) {
+                    self.notify(Change::Kind { app, kind: kind.id, on }, cx);
+                }
+            }
+            InstalledCommand::Noticed(done) => {
+                if let Err(why) = done {
+                    let why = t!("not-changed", why = why);
+                    cx.announce(why.clone());
+                    self.why = Some(why);
+                }
+                self.ask(cx);
             }
             InstalledCommand::Start => {
                 if let Some(id) = self.open().map(str::to_owned) {

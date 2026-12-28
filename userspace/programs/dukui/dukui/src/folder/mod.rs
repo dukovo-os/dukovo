@@ -26,6 +26,7 @@ mod write;
 use crate::keymap::written as shortcut;
 
 use crate::encoding::{Out, Value};
+use crate::stored::Fields;
 use crate::stored::encode::Tree;
 
 pub use check::{Environment, check_group, is_of_a_test};
@@ -214,7 +215,7 @@ pub struct StoredSchema {
 /// A stored model whose fields are settings, which `#[derive(Settings)]`
 /// says of one that names its file.
 #[doc(hidden)]
-pub trait SettingsFile: crate::StoredFile {
+pub trait SettingsFile: crate::StoredFile + crate::Model {
     /// Whether it has a `check` of its own.
     const CHECKED: bool;
 }
@@ -523,7 +524,7 @@ impl<T: SettingsFile> KeptSettings for Probe<T> {
         let table = |value: &T| Tree::of(value).ok().and_then(Tree::into_table).unwrap_or_default();
         // A file that lacks a key and one that is not there give a field of
         // `#[stored(default)]` two values: such a setting is not said.
-        let (missing, first) = (table(&T::start()), table(&T::default()));
+        let (missing, first) = (table(&Fields::start()), table(&T::default()));
         let defaults = first.into_iter().filter(|(key, value)| {
             key != crate::stored::VERSION_KEY && missing.get(key) == Some(value)
         });

@@ -20,6 +20,7 @@ use settings_file::windows::{OWN_MOST, OwnKey};
 
 use crate::change::Edit;
 use crate::key::Key::{self, Windows};
+use crate::pages::installed::languages;
 use crate::pages::{PAGES, Page, startup};
 use crate::store::{App, Store, StoreCommand};
 
@@ -74,6 +75,15 @@ struct AppKey {
     keys: String,
 }
 
+/// A command that an app's manifest asks to have keys for (ADR 1291).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Asks {
+    bundle: String,
+    command: String,
+    /// What it does, in the app's words.
+    name: String,
+}
+
 /// Everything that has keys, as the settings are.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Given {
@@ -83,6 +93,7 @@ pub(super) struct Given {
     changed: Value,
     own: Vec<Option<OwnKey>>,
     of_apps: Vec<AppKey>,
+    asks: Vec<Asks>,
     apps: Vec<App>,
     /// The icons of the set that the person chose for programs of their own,
     /// by the launchers' IDs.
@@ -127,6 +138,22 @@ fn of_apps(value: &Value) -> Vec<AppKey> {
     commands.take(APPS_MOST).collect()
 }
 
+/// The commands that the installed apps ask to have keys for.
+fn asks(store: &Store) -> Vec<Asks> {
+    let languages = languages();
+    let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let all = store.adds().iter().flat_map(|adds| {
+        let languages = &languages;
+        adds.entries.shortcuts.iter().map(move |its| {
+            let (bundle, command) = (adds.id.clone(), its.command.0.clone());
+            let entry = format!("shortcuts.{command}");
+            let name = adds.called(&entry, &its.name.0, languages).to_owned();
+            Asks { bundle, command, name }
+        })
+    });
+    all.take(APPS_MOST).collect()
+}
+
 impl Given {
     /// What has keys as `store` has the settings.
     pub(super) fn of(store: &Store) -> Given {
@@ -138,6 +165,7 @@ impl Given {
             changed: store.value(CHANGED),
             own: store.windows().keys().own().to_vec(),
             of_apps: of_apps(&store.value(APPS)),
+            asks: asks(store),
             apps: store.apps(),
         }
     }
@@ -153,9 +181,13 @@ impl Given {
         self.own.len() < OWN_MOST
     }
 
-    /// The commands of apps that the person gave a key once.
+    /// The commands of apps that the person gave a key once, and those that
+    /// an installed app asks to have one for.
     pub(super) fn of_apps(&self) -> impl Iterator<Item = What> {
-        self.of_apps.iter().map(|its| What::App(its.bundle.clone(), its.command.clone()))
+        let given = self.of_apps.iter().map(|its| (&its.bundle, &its.command));
+        let asks = self.asks.iter().map(|its| (&its.bundle, &its.command));
+        let asks = asks.filter(|(bundle, command)| self.app_key(bundle, command).is_none());
+        given.chain(asks).map(|(bundle, command)| What::App(bundle.clone(), command.clone()))
     }
 
     fn own_at(&self, place: u32) -> Option<&OwnKey> {
@@ -252,8 +284,13 @@ impl Given {
                 };
                 let app = self.apps.iter().find(of_bundle);
                 let app = app.map_or_else(|| shown_id(bundle), |app| app.name.clone());
-                // An app names a command by its own ID alone, as
-                // "player.toggle-pause".
+                let asks = |its: &&Asks| its.bundle == *bundle && its.command == *command;
+                if let Some(its) = self.asks.iter().find(asks) {
+                    let does = Text::data(&its.name);
+                    return t!("shortcut-of", app = Text::data(&app), does = does);
+                }
+                // An app whose manifest does not say it names a command by
+                // its own ID alone, as "player.toggle-pause".
                 let command = shown_id(command.rsplit(['.', ':']).next().unwrap_or(command));
                 let command = command.replace(['-', '_'], " ");
                 t!("shortcut-of", app = Text::data(&app), does = Text::data(&command))

@@ -1187,7 +1187,12 @@ others once it has come. An app that is uninstalled is taken from the
 startup apps.
 
 *Start it when I sign in* in an app's menu, or *Apps*, *Startup apps*
-in *settings*(1), says which apps start. An app cannot add itself.
+in *settings*(1), says which apps start. An app whose manifest says that it
+can start by itself (*manifest.json*(5), *start*) is on that page with its
+switch off, and on its own page; no app turns itself on. An installed app that
+starts here gets the arguments that *start* has, such as for one that shows no
+window at first. One that starts because it was open gets the arguments that it
+always gets.
 
 *Open my apps again* is on as built, and the dialogs that shut down and
 start again show it. When the session signs out, from the desktop, from

@@ -22,6 +22,7 @@ use super::{Does, Line, Part, Ticked, groups_words, look_words, plain_words};
 use crate::drives::Drive;
 use crate::kinds;
 use crate::list::{Item, What};
+use crate::opening::is_line;
 use crate::paste::Pasting;
 use crate::places::{NETWORK, PHONES, Places, Where, has_trash};
 use crate::settings::{Favorite, PLACES_MOST};
@@ -70,7 +71,8 @@ pub struct Around<'a> {
     /// How many rows there are.
     pub rows: usize,
     /// The apps that open what is chosen, the one that does so by itself
-    /// first.
+    /// first, and the lines that apps add for it, as
+    /// [`Table::of_menu`](crate::opening::Table::of_menu) has them.
     pub openers: &'a [Opener],
     /// What can be pasted.
     pub pasting: Pasting,
@@ -210,7 +212,7 @@ impl<'a> Around<'a> {
             Does::Details => Ticked::Tick(self.details),
             Does::PreviewPane => Ticked::Tick(self.preview),
             Does::RecentRow => Ticked::Tick(self.recent_row),
-            Does::OpenWith(app) => Ticked::Dot(self.opener(app)?.step.is_some()),
+            Does::OpenWith(app) if !is_line(app) => Ticked::Dot(self.opener(app)?.step.is_some()),
             _ => return None,
         })
     }

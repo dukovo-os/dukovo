@@ -96,6 +96,16 @@ fn heading(kind: &str) -> Text {
     }
 }
 
+/// The icon that stands for links of `kind`: what they lead to, a page of
+/// the web or a letter. No icon says what a scheme of an app's own is.
+fn icon(kind: &str) -> &'static str {
+    match kind {
+        "https" => "web-browser",
+        "mailto" => "internet-mail",
+        _ => "emblem-symbolic-link",
+    }
+}
+
 /// As much of `link` as shows. docd takes none with a character that hides.
 fn shown(link: &str) -> String {
     let mut shown: String = link.chars().take(LINK_SHOWN).collect();
@@ -130,7 +140,7 @@ impl Component for Ask {
             &desk,
             Dialog {
                 title: t!("which-title"),
-                picture: dialog::picture("emblem-symbolic-link"),
+                picture: dialog::picture(icon(&self.which.kind)),
                 heading: heading(&self.which.kind),
                 says: vec![
                     text(Text::data(&shown(&self.which.link))).caption().into_element(),

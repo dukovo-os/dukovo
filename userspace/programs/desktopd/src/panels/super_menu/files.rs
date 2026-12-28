@@ -117,7 +117,7 @@ impl SuperMenu {
             Where::Search(Arc::new(Search::from(files.places().home())))
         };
         let view = views::first(&at, files.settings().get(), files.places());
-        let openers = files.openers().of_all([item.kind]);
+        let openers = files.openers().of_menu([item.kind]);
         let chosen = [Arc::clone(item)];
         make(&Around {
             chosen: &chosen,

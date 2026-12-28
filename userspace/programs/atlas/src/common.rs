@@ -351,7 +351,7 @@ impl Common {
     /// The icon of the app `app`, if it has one.
     #[must_use]
     pub fn icon_of(&self, app: &Opener) -> Option<FileRef> {
-        let With { app: id, launcher } = With::of(&app.launcher);
+        let With { app: id, launcher, .. } = With::of(&app.launcher);
         if launcher.is_some() {
             return self.apps.by_id(&id)?.icon.clone();
         }

@@ -81,6 +81,10 @@ not everyone's.
 	Whether an app that may send critical notifications does; *on* unless
 	set.
 
+*kind* _app_ _kind_ *on*|*off*
+	Whether an app's notifications of one of the kinds that its manifest
+	names (*manifest.json*(5), *notices*) come at all; *on* unless set.
+
 ```
 notifications set schedule mon-fri 22:00 07:00
 notifications set show org.example.chat center

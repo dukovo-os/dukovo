@@ -16,13 +16,18 @@ fn quietly(ids: &[&str]) -> Vec<(String, How)> {
 /// which `open` had windows and which ended with a sign-out if
 /// `signed_out`.
 fn sign_in(settings: &str, open: &[&str], signed_out: bool) -> Stage {
+    sign_in_with(settings, open, signed_out, Vec::new())
+}
+
+/// The same with `apps` installed.
+fn sign_in_with(settings: &str, open: &[&str], signed_out: bool, apps: Vec<Launcher>) -> Stage {
     let note = serde_json::json!({ "open": open, "signed_out": signed_out }).to_string();
     let mut stage = Stage::made(settings, |home| {
         crate::first_time::shown(home).unwrap();
         fs::create_dir_all(home.join(".run")).unwrap();
         fs::write(home.join(crate::startup::NOTE), note).unwrap();
     });
-    stage.apps(Vec::new());
+    stage.apps(apps);
     stage
 }
 
@@ -44,6 +49,29 @@ const STARTUP: &str = r#"{"session": {"startup": ["notes", "gone", "music", "web
 fn what_was_open_starts_first_then_the_startup_apps_quietly_one_every_200_ms_none_twice() {
     let mut stage = sign_in(STARTUP, &["web", "paint"], true);
     assert_eq!(starts(&mut stage), quietly(&["web", "paint", "notes"]));
+}
+
+#[test]
+fn an_installed_app_that_starts_by_itself_is_started_as_its_manifest_says() {
+    let id = |name: &str| format!("org.example.{name}/main");
+    let settings = serde_json::json!({"session": {"startup": [id("zed"), id("yak"), "notes"]}});
+    let app = |name: &str| Launcher { id: id(name), listed: true, ..Launcher::default() };
+    let apps = vec![app("zed"), app("yak")];
+    let mut stage = sign_in_with(&settings.to_string(), &[&id("yak")], true, apps);
+    let mut asked = Vec::new();
+    for _ in 0..5 {
+        stage.app.advance(Duration::from_millis(200));
+        stage.app.settle();
+        asked.extend(stage.asked());
+    }
+    let ways = asked.into_iter().filter_map(|request| match request {
+        ShellRequest::Launch { launcher, task, .. } => Some((launcher, task)),
+        _ => None,
+    });
+    let by_itself = Some("@sign-in".to_owned());
+    // One that was open comes back as it was, and a program has no manifest.
+    let expected = [(id("yak"), None), (id("zed"), by_itself), ("notes".to_owned(), None)];
+    assert_eq!(ways.collect::<Vec<_>>(), expected);
 }
 
 #[test]

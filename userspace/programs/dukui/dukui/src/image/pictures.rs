@@ -676,7 +676,8 @@ impl Pictures {
     /// Takes back the queued work of widgets for which `alive` is false,
     /// before it starts: rows scrolled out of reach. Work that started is
     /// kept until it answers, so a widget that comes back waits on it
-    /// rather than starting it again.
+    /// rather than starting it again. A fetch from the web ends at once: it
+    /// takes the network, and tells a server, for a picture nobody sees.
     pub(crate) fn withdraw_unless(&self, alive: impl Fn(u64) -> bool) {
         let mut state = self.state.borrow_mut();
         let mut gone = Vec::new();

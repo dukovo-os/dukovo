@@ -10,13 +10,16 @@
 //!
 //! ```text
 //! dukovo-layout 1 BYTES-OF-THE-DKV
-//! PLACE PACKED SIZE PACKING PATH
+//! PLACE PACKED SIZE PACKING KIND PATH
 //! ```
 //!
-//! with a line for each file of the list, in the list's order. The layout is
-//! not signed. A wrong one can only lead to bytes that do not have the
-//! SHA-256 the signed list has, but it is held to what a `.dkv` can be, so
-//! that nobody is made to fetch or hold more than that.
+//! with a line for each file of the list, in the list's order. KIND is
+//! `program` for a file that can be run and `file` for any other, which the
+//! `.dkv` says of it and the signed list does not. The layout is not signed.
+//! A wrong one can only lead to bytes that do not have the SHA-256 the signed
+//! list has, or to a file with another mode, as a `.dkv` that somebody
+//! changed can; and it is held to what a `.dkv` can be, so that nobody is
+//! made to fetch or hold more than that.
 //!
 //! A label comes from a catalog or a web server and is taken for hostile.
 //! [`read`] says what it refuses.
@@ -76,6 +79,8 @@ pub struct Placed {
     pub size: u64,
     /// How it is packed.
     pub packing: Packing,
+    /// Whether the `.dkv` has it as one that can be run.
+    pub executable: bool,
 }
 
 /// A label that was read and checked: it is signed by `key`, and is
@@ -100,6 +105,11 @@ impl Label {
         // The sum is bounded as the label is read.
         self.files.iter().map(|file| file.size).sum()
     }
+}
+
+/// The word for a file that can be run, and for any other.
+fn kind(executable: bool) -> &'static str {
+    if executable { "program" } else { "file" }
 }
 
 /// The label of the `.dkv` in `dkv`, which is one that was checked
@@ -129,8 +139,9 @@ pub fn of<S: Source + ?Sized>(dkv: &S) -> Result<Vec<u8>, String> {
             _ => Packing::Zstd,
         };
         let (place, packed, size) = (entry.place(), entry.packed, entry.size);
+        let (packing, kind) = (packing.word(), kind(entry.executable));
         // Writing to a string cannot fail.
-        let _ = writeln!(layout, "{place} {packed} {size} {} {}", packing.word(), file.path);
+        let _ = writeln!(layout, "{place} {packed} {size} {packing} {kind} {}", file.path);
     }
     let mut writer = zip::Writer::new(Vec::new());
     let parts = [
@@ -206,7 +217,7 @@ fn read_layout(bytes: &[u8], listed: &[sums::Entry]) -> Result<(u64, Vec<Placed>
     for file in listed {
         let line = lines.next().ok_or_else(|| wrong("it has fewer files than the list"))?;
         let other = || wrong(&format!("its line for {} is wrong", file.path.escape_debug()));
-        let mut words = line.splitn(5, ' ');
+        let mut words = line.splitn(6, ' ');
         let mut next = || words.next().ok_or_else(other);
         let place = number(next()?).ok_or_else(other)?;
         let packed = number(next()?).ok_or_else(other)?;
@@ -217,6 +228,11 @@ fn read_layout(bytes: &[u8], listed: &[sums::Entry]) -> Result<(u64, Vec<Placed>
             "zstd" => Packing::Zstd,
             _ => return Err(other()),
         };
+        let word = next()?;
+        let executable = word == kind(true);
+        if word != kind(executable) {
+            return Err(other());
+        }
         if next()? != file.path {
             return Err(wrong("it names other files than the list"));
         }
@@ -225,7 +241,7 @@ fn read_layout(bytes: &[u8], listed: &[sums::Entry]) -> Result<(u64, Vec<Placed>
         }
         whole = whole.checked_add(size).ok_or_else(|| wrong("the sizes are too large"))?;
         let (path, sha256) = (file.path.clone(), file.sha256);
-        files.push(Placed { path, sha256, place, packed, size, packing });
+        files.push(Placed { path, sha256, place, packed, size, packing, executable });
     }
     if lines.next().is_some() {
         return Err(wrong("it has more files than the list"));

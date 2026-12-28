@@ -225,6 +225,18 @@ fn every_page_of_settings_is_opened_from_the_desktop() {
 }
 
 #[test]
+fn an_installed_app_starts_as_at_sign_in_and_a_program_of_the_system_s_does_not() {
+    let (mut world, desktopd) = with_launchers();
+    let mut why =
+        |launcher: &str, task: &str| why(&mut world, &desktopd, launcher, task, How::Quiet);
+    assert_eq!(why(NOTES, "@sign-in"), None);
+    for (launcher, task) in [("logs", "@sign-in"), (NOTES, "@sign-out"), (NOTES, "@")] {
+        let why = why(launcher, task);
+        assert_eq!(why.as_deref(), Some("The app has no such task."), "{launcher} {task}");
+    }
+}
+
+#[test]
 fn what_cannot_be_started_is_refused_at_once_with_words() {
     let (mut world, desktopd) = with_launchers();
     let why = |world: &mut World, launcher: &str, task: &str, how| {

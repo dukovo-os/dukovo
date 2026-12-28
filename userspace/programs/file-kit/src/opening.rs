@@ -17,7 +17,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use file_types::system;
-use file_work::apps::{Start, With};
+use file_work::apps::Start;
 use file_work::links::{ACTIVATION_TOKEN, SENT_BY};
 use launchers::Launcher;
 use launchers::openers::{Opener, Openers, ask};
@@ -41,6 +41,49 @@ pub struct Table {
     kinds: HashMap<Cow<'static, str>, Arc<[Opener]>>,
     /// The programs of the system's among them, by their IDs.
     own: HashMap<String, Launcher>,
+    /// The lines that apps add to the menu of files of each kind.
+    lines: HashMap<Cow<'static, str>, Arc<[Opener]>>,
+}
+
+/// The kind called `name`, by the system's own word if it has one.
+fn named(name: String) -> Cow<'static, str> {
+    match system().by_type(&name) {
+        Some(kind) if kind.name() == name => Cow::Borrowed(kind.name()),
+        _ => Cow::Owned(name),
+    }
+}
+
+/// Whether `launcher` is of a line that an app adds to the menu of files, and
+/// not of an app that opens them.
+#[must_use]
+pub fn is_line(launcher: &str) -> bool {
+    launchers::ways::split(launcher).1.is_some()
+}
+
+/// Those of `apps` that are among the apps of each other kind of `kinds`
+/// too, by what `of` has for one.
+fn of_each<'a>(
+    kinds: impl IntoIterator<Item = Kind>,
+    of: impl Fn(Kind) -> &'a [Opener],
+) -> Vec<Opener> {
+    let mut kinds = kinds.into_iter();
+    let Some(first) = kinds.next() else { return Vec::new() };
+    let mut apps = of(first).to_vec();
+    for kind in kinds {
+        if apps.is_empty() {
+            break;
+        }
+        if kind != first {
+            let others = of(kind);
+            apps.retain_mut(|app| {
+                let there = others.iter().find(|other| other.launcher == app.launcher);
+                // It is the first for some of them alone.
+                app.step = app.step.filter(|_| there.is_some_and(|there| there.step.is_some()));
+                there.is_some()
+            });
+        }
+    }
+    apps
 }
 
 impl Table {
@@ -53,19 +96,25 @@ impl Table {
         let kinds = ask::all(Path::new(ask::SOCKET))?;
         // bundled says what is wrong with the system's files.
         let (own, _) = launchers::system(Path::new(launchers::DIR));
-        Ok(Table::of(kinds, own.into_iter().map(|own| own.launcher)))
+        // Without them a menu is whole but for what apps add.
+        let lines = ask::lines(Path::new(ask::SOCKET)).unwrap_or_default();
+        Ok(Table::of(kinds, own.into_iter().map(|own| own.launcher)).with_lines(lines))
+    }
+
+    /// The table with `lines`, what apps add to the menu of files.
+    #[must_use]
+    pub fn with_lines(mut self, lines: Vec<Openers>) -> Table {
+        self.lines = lines.into_iter().map(|kind| (named(kind.kind), kind.apps)).collect();
+        self
     }
 
     /// The table of `kinds`, where `own` are the programs of the system's.
     #[must_use]
     pub fn of(kinds: Vec<Openers>, own: impl IntoIterator<Item = Launcher>) -> Table {
-        let named = |name: String| match system().by_type(&name) {
-            Some(kind) if kind.name() == name => Cow::Borrowed(kind.name()),
-            _ => Cow::Owned(name),
-        };
         Table {
             kinds: kinds.into_iter().map(|kind| (named(kind.kind), kind.apps)).collect(),
             own: own.into_iter().map(|own| (own.id.clone(), own)).collect(),
+            lines: HashMap::new(),
         }
     }
 
@@ -110,23 +159,25 @@ impl Table {
     /// them all by itself if its [`Opener::step`] says so.
     #[must_use]
     pub fn of_all(&self, kinds: impl IntoIterator<Item = Kind>) -> Vec<Opener> {
-        let mut kinds = kinds.into_iter();
-        let Some(first) = kinds.next() else { return Vec::new() };
-        let mut apps = self.of_kind(first).to_vec();
-        for kind in kinds {
-            if apps.is_empty() {
-                break;
-            }
-            if kind != first {
-                let others = self.of_kind(kind);
-                apps.retain_mut(|app| {
-                    let there = others.iter().find(|other| other.launcher == app.launcher);
-                    // It is the first for some of them alone.
-                    app.step = app.step.filter(|_| there.is_some_and(|there| there.step.is_some()));
-                    there.is_some()
-                });
-            }
-        }
+        of_each(kinds, |kind| self.of_kind(kind))
+    }
+
+    /// The lines that apps add to the menu of files of the kind `kind`.
+    fn lines_of(&self, kind: Kind) -> &[Opener] {
+        let Kind::Known(kind) = kind else { return &[] };
+        let names = system().opened_as(kind.name());
+        let lines = names.iter().find_map(|name| self.lines.get(&**name));
+        lines.map_or(&[], |lines| lines)
+    }
+
+    /// What the menu of files of `kinds` has of apps: those that open them
+    /// all, as [`Table::of_all`] has them, and after these the lines that apps
+    /// add for all of them, which [`is_line`] tells from the others.
+    #[must_use]
+    pub fn of_menu(&self, kinds: impl IntoIterator<Item = Kind>) -> Vec<Opener> {
+        let kinds: Vec<Kind> = kinds.into_iter().collect();
+        let mut apps = self.of_all(kinds.iter().copied());
+        apps.extend(of_each(kinds, |kind| self.lines_of(kind)));
         apps
     }
 
@@ -160,15 +211,13 @@ pub fn command(start: &Start) -> Result<Command, String> {
     if start.terminal {
         words.push(TERMINAL.into());
     }
-    match &start.with {
-        With { app, launcher: Some(launcher) } => {
-            words.extend([BUNDLE, "run", "--launcher", launcher, app].map(str::to_owned));
-        }
-        With { app, launcher: None } => {
-            let own = launchers::system_launcher(Path::new(launchers::DIR), app)?;
-            words.push(own.program);
-            words.extend(own.arguments);
-        }
+    if let Some(run) = start.with.run_words() {
+        words.push(BUNDLE.into());
+        words.extend(run);
+    } else {
+        let own = launchers::system_launcher(Path::new(launchers::DIR), &start.with.app)?;
+        words.push(own.program);
+        words.extend(own.arguments);
     }
     let mut command = Command::new(&words[0]);
     command.args(&words[1..]).args(&start.files);
@@ -222,7 +271,7 @@ pub fn leave(mut program: Command) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use file_work::apps::Asker;
+    use file_work::apps::{Asker, With};
     use launchers::openers::Step;
 
     use super::*;
@@ -284,6 +333,28 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_of_files_has_the_lines_that_apps_add_for_all_of_them() {
+        let line = |launcher: &str| Opener { change: false, ..app(launcher, None) };
+        let kind_of = |name| kinds::of(name, What::File, None);
+        let kind = |kind: &str, lines: Vec<Opener>| Openers {
+            kind: kind.into(),
+            words: String::new(),
+            apps: lines.into(),
+        };
+        let (count, print) = ("org.pen/main@file-count", "org.pen/main@file-print");
+        let lines = vec![
+            kind("text/plain", vec![line(count), line(print)]),
+            kind("image/png", vec![line(print)]),
+        ];
+        let table = table().with_lines(lines);
+        let (text, picture) = (kind_of("a.txt"), kind_of("a.png"));
+        assert_eq!(names(&table.of_menu([text])), ["org.pen/main", "nano", count, print]);
+        assert_eq!(names(&table.of_menu([text, picture])), [print]);
+        assert_eq!(names(&table.of_all([text, picture])), Vec::<&str>::new());
+        assert!(is_line(count) && !is_line("org.pen/main"));
+    }
+
+    #[test]
     fn every_app_is_listed_once() {
         let table = table();
         assert_eq!(names(&table.every()), ["nano", "org.draw/main", "org.pen/main"]);
@@ -295,7 +366,8 @@ mod tests {
     #[test]
     fn an_app_is_started_by_its_bundle_and_a_terminals_in_a_terminal() {
         let start = |app: &str, launcher: Option<&str>, terminal| {
-            let with = With { app: app.into(), launcher: launcher.map(str::to_owned) };
+            let launcher = launcher.map(|launcher| format!("{app}/{launcher}"));
+            let with = With::of(launcher.as_deref().unwrap_or(app));
             command(&Start {
                 with,
                 name: "A".into(),
@@ -316,6 +388,9 @@ mod tests {
             [BUNDLE, "run", "--launcher", "main", "org.pen", "/documents/1/a"]
         );
         assert_eq!(words(start("org.pen", Some("main"), true).unwrap())[..2], [TERMINAL, BUNDLE]);
+        let line = words(start("org.pen", Some("main@file-count"), false).unwrap());
+        let way = ["--task", "@file-count", "org.pen", "/documents/1/a"];
+        assert_eq!(line[4..], way, "a line of the menu of files");
         assert!(start("org-none", None, false).is_err());
     }
 

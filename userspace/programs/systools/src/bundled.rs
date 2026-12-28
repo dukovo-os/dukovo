@@ -6268,6 +6268,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
             }
             Err(why) => Err(why),
         },
+        Ok(Request::FileLines) => {
+            let _ = connection.stream.write_all(&openers::lines(shared, asker));
+            return None;
+        }
         Ok(Request::Choose { kinds, launcher, everyone }) => {
             let what = (kinds.as_slice(), launcher.as_deref());
             openers::choose(shared, &connection.stream, asker, what, everyone)

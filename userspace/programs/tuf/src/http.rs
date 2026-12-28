@@ -398,6 +398,13 @@ fn tls_config() -> Arc<ClientConfig> {
         .clone()
 }
 
+/// Reads the certificates that are trusted, which the first request over TLS
+/// does otherwise: for a program that lets go of the right to open files
+/// before it sends one.
+pub fn read_certificates() {
+    let _ = tls_config();
+}
+
 /// The port `url` names, or its scheme's.
 #[must_use]
 pub fn port_of(url: &Url) -> u16 {

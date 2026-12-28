@@ -20,6 +20,19 @@ remains after the app is gone.
   app. Nothing is added while an app runs.
 - **None of it gives a right.** A start at sign-in and a key that works everywhere are off
   until the person says so.
+- **What the person said is kept by the app's ID, apart from the app**: in the settings of the
+  desktop, of the window server and of the notices. An ID belongs to one key, so no other maker's
+  app comes by what was said of this one. An update takes its entries from its own
+  manifest and finds the person's word again, and an app that is gone has no entries, so its
+  word does nothing.
+- **Whoever starts an app names a way and never the arguments.** `@sign-in` stands where the ID
+  of a task does, and the arguments come from the manifest of the version that runs, as it
+  starts. So neither a settings file nor a program can say what an app is started with. A line of
+  the menu of files is `@file-ID` in the same way, and only the person chooses one: docd refuses
+  an app that asks for another's, and hands over no file that the line is not for.
+- **A kind of notices is turned off beside the app's own choice, never in its place.** Settings
+  lists the kinds of the manifest. A notice of a kind that is not there is held by the app's own
+  choice alone, so the person can always turn it off.
 - **Links of an app's own scheme are items of `opens`**, which holds schemes already. A
   second `links` would say the same twice.
 - **What the code says is not written twice.** A command whose code asks for a key everywhere

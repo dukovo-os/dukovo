@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use sysapi::deadline::Deadline;
 
-use super::{At, CHOSEN_MAX, Openers, all_request, choose_request, read};
+use super::{At, CHOSEN_MAX, LINES, Openers, all_request, choose_request, read, read_lines};
 
 /// Where bundled answers.
 pub const SOCKET: &str = "/system/live/bundled/socket";
@@ -32,6 +32,17 @@ const LINE_MOST: u64 = 4096;
 pub fn all(socket: &Path) -> io::Result<Vec<Openers>> {
     let stream = UnixStream::connect(socket)?;
     read(&mut asked(&stream, &all_request(At::Desktop))?)
+}
+
+/// The lines that apps add to the menu of files, by the kinds of the files,
+/// from bundled at `socket`.
+///
+/// # Errors
+///
+/// As [`all`].
+pub fn lines(socket: &Path) -> io::Result<Vec<Openers>> {
+    let stream = UnixStream::connect(socket)?;
+    read_lines(&mut asked(&stream, &format!("{LINES}\n"))?)
 }
 
 /// Has bundled at `socket` keep that the app `launcher` opens `kinds` by

@@ -24,13 +24,18 @@ use std::sync::Arc;
 use file_types::{ANYTHING, Kind, Kinds};
 use launchers::openers::{At, Opener, Openers, Step, check_kind};
 use manifest::bundle::Manifest;
+use manifest::bundle::adds::FileAction;
 use manifest::bundle::opens::{Opens, OwnType, Role};
+use manifest::bundle::ways::of_file_action;
 
 use super::minisign::PublicKey;
 use super::registry::base_id;
 
 /// The most choices kept for one person.
 pub const CHOICES_MAX: usize = 4096;
+
+/// The most lines that apps add to the menu of one file.
+const FILE_LINES_MAX: usize = 32;
 
 /// What stands for a kind in the line of an app that asked to be chosen.
 const ASKED: &str = "-";
@@ -108,10 +113,30 @@ fn one_scheme(scheme: &str) -> &str {
     if scheme == "http" { WEB } else { scheme }
 }
 
+/// A line that an app adds to the menu of files (ADR 1291).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileLine {
+    /// The launcher that it starts.
+    app: App,
+    /// The way that it starts it.
+    way: String,
+    /// Its words.
+    name: String,
+    /// The types and the groups of types of the files that have it.
+    types: BTreeSet<String>,
+}
+
+impl FileLine {
+    fn is_for(&self, types: &[Cow<'_, str>]) -> bool {
+        types.iter().any(|kind| self.types.contains(&**kind))
+    }
+}
+
 /// What a bundle's manifest declares of what it opens.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Declared {
     apps: Vec<App>,
+    lines: Vec<FileLine>,
     types: Vec<OwnType>,
 }
 
@@ -125,14 +150,32 @@ impl Declared {
             let called = (format!("{id}/{}", launcher.id), name, launcher.terminal);
             App::new(called, Some(key), its, kinds)
         };
-        let apps = manifest.launchers().into_iter().map(app);
+        let launchers = manifest.launchers();
+        let apps: Vec<App> = launchers.iter().cloned().map(app).collect();
+        let actions = manifest.entries.iter().flat_map(|entries| &entries.file_actions);
+        let line = |action: &FileAction| {
+            let its = action.launcher.as_ref().or_else(|| launchers.first().map(|l| &l.id))?;
+            let at = launchers.iter().position(|launcher| launcher.id == *its)?;
+            let types = action.types.iter().filter_map(|name| match kinds.by_type(&name.0) {
+                Some(kind) => kind.has_apps().then(|| kind.name().to_owned()),
+                None => Some(name.0.clone()),
+            });
+            Some(FileLine {
+                app: apps[at].clone(),
+                way: of_file_action(&action.id.0),
+                name: action.name.0.clone(),
+                types: types.collect(),
+            })
+        };
+        let lines = actions.filter_map(line).collect();
         let types = manifest.entries.as_ref().map_or_else(Vec::new, |e| e.types.clone());
-        Declared { apps: apps.filter(|app| !app.opens.is_empty()).collect(), types }
+        Declared { lines, types, apps: apps.into_iter().filter(|a| !a.opens.is_empty()).collect() }
     }
 
-    /// Whether it opens nothing and brings no types.
+    /// Whether it opens nothing, adds no line to the menu of files and brings
+    /// no types.
     pub fn is_empty(&self) -> bool {
-        self.apps.is_empty() && self.types.is_empty()
+        self.apps.is_empty() && self.lines.is_empty() && self.types.is_empty()
     }
 }
 
@@ -223,6 +266,7 @@ pub struct ToOpen<'a> {
 pub struct Apps<'a> {
     kinds: &'a Kinds,
     apps: Vec<&'a App>,
+    lines: Vec<&'a FileLine>,
     brought: Vec<Brought<'a>>,
 }
 
@@ -247,7 +291,60 @@ impl<'a> Apps<'a> {
             brought.push(Brought { own, endings: endings.collect() });
         }
         let apps = system.iter().chain(bundles.iter().flat_map(|bundle| &bundle.as_ref().apps));
-        Apps { kinds, apps: apps.collect(), brought }
+        let lines = bundles.iter().flat_map(|bundle| &bundle.as_ref().lines).collect();
+        Apps { kinds, apps: apps.collect(), lines, brought }
+    }
+
+    /// Every kind of files that some app has a line of the menu of files for
+    /// (ADR 1291), with those lines: the apps by their names, and what one
+    /// adds in its own order.
+    pub fn file_lines(&self) -> Vec<Openers> {
+        let named: BTreeSet<&str> =
+            self.lines.iter().flat_map(|line| &line.types).map(String::as_str).collect();
+        if named.is_empty() {
+            return Vec::new();
+        }
+        // Most kinds are of a few groups, which have the same lines.
+        let mut known: HashMap<Vec<Cow<'_, str>>, Arc<[Opener]>> = HashMap::new();
+        let brought = self.brought.iter().map(|brought| brought.own.name.0.as_str());
+        let kinds = self.kinds.iter().map(|kind| self.listed(kind));
+        kinds
+            .chain(brought.filter_map(|kind| self.asked(kind, None).ok()))
+            .filter(|asked| asked.types.iter().any(|kind| named.contains(&**kind)))
+            .map(|asked| {
+                let lines = known.entry(asked.types);
+                let lines = lines.or_insert_with_key(|types| self.lines_for(types).into());
+                Openers { kind: asked.name, words: asked.words, apps: Arc::clone(lines) }
+            })
+            .collect()
+    }
+
+    /// The lines for a file that is of all of `types`, at most
+    /// [`FILE_LINES_MAX`]. One that is called as another has its app's name
+    /// behind.
+    fn lines_for(&self, types: &[Cow<'_, str>]) -> Vec<Opener> {
+        let mut lines: Vec<&FileLine> =
+            self.lines.iter().copied().filter(|line| line.is_for(types)).collect();
+        lines.sort_by_cached_key(|line| (line.app.name.to_lowercase(), line.app.launcher.clone()));
+        lines.truncate(FILE_LINES_MAX);
+        let plain = |name: &str| name.trim().to_lowercase();
+        let called = |line: &FileLine| {
+            let alike = lines.iter().filter(|other| plain(&other.name) == plain(&line.name));
+            if alike.count() > 1 {
+                format!("{} ({})", line.name, line.app.name)
+            } else {
+                line.name.clone()
+            }
+        };
+        let opener = |line: &&FileLine| Opener {
+            launcher: format!("{}{}", line.app.launcher, line.way),
+            name: called(line),
+            // It may change the file if its app opens such files to do so.
+            change: line.app.handles(types).is_some_and(|handles| handles.change),
+            related: Vec::new(),
+            ..line.app.opener(&Handles { change: false, related: Vec::new() }, None)
+        };
+        lines.iter().map(opener).collect()
     }
 
     /// The type an app brings under this name.

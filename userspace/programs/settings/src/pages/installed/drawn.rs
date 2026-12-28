@@ -5,15 +5,18 @@
 //! texts of an app are a stranger's: each stands by itself, so that none
 //! changes how the words around it read.
 
+use dukui::format::{self, DateStyle};
 use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::{TextAlign, Weight};
-use launchers::DEVELOPING;
 use manifest::bundle::settings::value::{SettingValue, shown};
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
 
-use super::{At, Installed, InstalledCommand, Place, Typing, app_id, pages_of, title_of};
-use crate::look::{Face, Ground, Step, press, title};
+use super::{
+    At, Facts, Installed, InstalledCommand, Place, Typing, app_id, called, launcher_of, pages_of,
+    title_of,
+};
+use crate::look::{Face, Ground, press};
 use crate::pages::power::heading;
 use crate::rows::{COMBO, NUMBER, TARGET, TRACK, labeled};
 
@@ -58,19 +61,6 @@ impl Installed {
         col![why, what].spacing(10.0).max_width(WIDE)
     }
 
-    /// What the app `id` is called, with what says that it is in the making.
-    pub(super) fn name_of(&self, id: &str) -> String {
-        let store = self.store.get();
-        let known = store.bundles().iter().find(|launcher| app_id(launcher) == id);
-        let added = || store.adds().iter().find(|adds| adds.id == id).map(|adds| adds.name.clone());
-        let name = known.map(|launcher| launcher.name.clone()).or_else(added);
-        let mut name = name.unwrap_or_else(|| id.to_owned());
-        if manifest::bundle::is_developed(id) {
-            name += DEVELOPING;
-        }
-        name
-    }
-
     /// The app's own picture, or the plain one until it is there, with the
     /// wrench on that of an app in the making.
     fn picture(&self, id: &str, size: f64) -> Element<InstalledCommand> {
@@ -89,12 +79,12 @@ impl Installed {
         for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
             let id = app_id(launcher);
             if apps.iter().all(|(known, ..)| known != id) {
-                apps.push((id.to_owned(), self.name_of(id), launcher.version.clone()));
+                apps.push((id.to_owned(), called(&store, id), launcher.version.clone()));
             }
         }
         for adds in store.adds() {
             if apps.iter().all(|(known, ..)| *known != adds.id) {
-                apps.push((adds.id.clone(), self.name_of(&adds.id), adds.version.clone()));
+                apps.push((adds.id.clone(), called(&store, &adds.id), adds.version.clone()));
             }
         }
         apps.sort_by(|a, b| collate::compare(&a.1, &b.1));
@@ -117,48 +107,58 @@ impl Installed {
             let line = if at == last { line } else { Ground::Line.under(line) };
             line.key(id)
         });
-        Ground::Edge.under(dukui::col(rows).spacing(0.0).width(Length::Fill))
+        let rows = Ground::Edge.under(dukui::col(rows).spacing(0.0).width(Length::Fill));
+        col![text(t!("installed-note")).caption(), rows].spacing(10.0)
     }
 
-    /// The app `id`, or its page of the ID `page`: the way back, its icon and
-    /// its name over whatever the page is called.
-    fn app(&self, id: &str, page: Option<&str>) -> Element<InstalledCommand> {
-        let name = self.name_of(id);
-        let list = press(Face::Word, t!("installed-apps"), InstalledCommand::List);
-        let app = page.map(|_| {
-            let app = press(Face::Word, Text::data(&name), InstalledCommand::Open(id.to_owned()));
-            row![Step, app].spacing(8.0).align(Align::Center).key("app")
+    /// The version, the maker and the day of the app `id`, as far as they are
+    /// known, under the app's name and beside its picture.
+    fn head(&self, id: &str, name: &str) -> Element<InstalledCommand> {
+        let store = self.store.get();
+        let launcher = launcher_of(&store, id);
+        let version = self.app.as_ref().map(|app| app.version.clone());
+        let version = version.or_else(|| launcher.map(|launcher| launcher.version.clone()));
+        let name = match version.filter(|version| !version.is_empty()) {
+            Some(version) => {
+                t!("installed-of", name = Text::data(name), version = Text::data(&version))
+            }
+            None => Text::data(name),
+        };
+        let Facts { maker, since } = &self.facts;
+        let known = || launcher.map(|launcher| &launcher.publisher).filter(|its| !its.is_empty());
+        let maker = maker.as_ref().or_else(known).map(|maker| Text::data(maker));
+        let since = since.map(|day| {
+            let this_year = day.year() == dukui::system::today().year();
+            if this_year { format::long_month_day(day) } else { format::date(day, DateStyle::Long) }
         });
-        let way = std::iter::once(list.into_element().key("list")).chain(app);
-        let version = self
-            .app
-            .as_ref()
-            .map(|app| text(t!("installed-version", version = Text::data(&app.version))).caption());
-        let style = TextStyle::body().size(16.0).weight(Weight::Semibold);
-        let head = row![
-            self.picture(id, HEAD),
-            col![title(Text::data(&name), style, 2), version].spacing(1.0).width(Length::Fill),
-            button(InstalledCommand::Start),
-        ];
-        let head = head.spacing(12.0).align(Align::Center);
+        let said = match (maker, since) {
+            (Some(maker), Some(day)) => Some(t!("installed-by-since", maker = maker, day = day)),
+            (Some(maker), None) => Some(maker),
+            (None, Some(day)) => Some(t!("installed-since", day = day)),
+            (None, None) => None,
+        };
+        let style = TextStyle::body().weight(Weight::Semibold);
+        let words = col![text(name).style(style), said.map(|said| text(said).caption())];
+        row![self.picture(id, HEAD), words.spacing(1.0).width(Length::Fill)]
+            .spacing(12.0)
+            .align(Align::Center)
+    }
+
+    /// The app `id`, or its page of the ID `page`, under the app's own name
+    /// and picture whatever the page is called.
+    fn app(&self, id: &str, page: Option<&str>) -> Element<InstalledCommand> {
+        let name = called(&self.store.get(), id);
         let body = match &self.app {
             None => Element::empty(),
             Some(app) => {
                 let pages = pages_of(app);
-                let one = match page {
-                    Some(id) => pages.iter().find(|page| page.id == *id),
-                    // The only page needs no press more.
-                    None => pages.first().filter(|_| pages.len() == 1),
-                };
-                match one {
+                match pages.iter().find(|its| page.is_some_and(|page| its.id == *page)) {
                     Some(page) => self.page(page, &name),
-                    None => Self::pages(&pages, &name),
+                    None => col![self.also(app), Self::pages(&pages, &name)].spacing(12.0),
                 }
             }
         };
-        col![wrap(way).spacing(8.0), head, body]
-            .spacing(12.0)
-            .key((id.to_owned(), page.map(str::to_owned)))
+        col![self.head(id, &name), body].spacing(12.0).key((id.to_owned(), page.map(str::to_owned)))
     }
 
     /// The ways to the pages of an app's settings.
@@ -168,11 +168,8 @@ impl Installed {
         }
         let ways = pages.iter().map(|page| {
             let name = Text::data(&title_of(page, app));
-            button(InstalledCommand::Page(page.id.0.clone()))
-                .content(text(name.clone()).single_line())
-                .accessible_name(name)
-                .into_element()
-                .key(page.id.0.clone())
+            let way = press(Face::Pill, name, InstalledCommand::Page(page.id.0.clone()));
+            way.into_element().key(page.id.0.clone())
         });
         col![heading(t!("installed-settings"), false), wrap(ways).spacing(8.0)].spacing(8.0)
     }

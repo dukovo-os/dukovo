@@ -86,6 +86,10 @@ press: a window says what the program is and where it came from, and has it
 started. A file that ends in _.dkv_ is an app, and opens the window that
 installs it.
 
+An app can add lines to the menu of files, such as _Count words_ (*file_actions*
+in *manifest.json*(5)). One is there where it is for every file chosen, and
+hands the app those files and nothing else.
+
 Files can be dragged, or copied and pasted, between Atlas, the desktop and the
 windows of apps. A drag within a drive moves, one to another drive or another
 program copies; _Ctrl_ copies, _Shift_ moves, _Ctrl+Shift_ makes links, and with

@@ -46,6 +46,7 @@ file-kit-line-edit-path = Edit the path
 file-kit-line-search = Search
 file-kit-line-open = Open
 file-kit-line-open-with = Open with
+file-kit-line-from-apps = Lines of your apps
 file-kit-line-open-with-other = Choose another app...
 file-kit-line-install = Install...
 file-kit-line-open-in-tab = Open in a new tab

@@ -196,8 +196,9 @@ pub enum Choice {
     Launcher {
         /// The launcher's ID.
         id: String,
-        /// The ID of the launcher's task, whose arguments the program gets
-        /// in place of the launcher's.
+        /// The ID of the launcher's task, or another way to start it that the
+        /// manifest adds ([`ways`](manifest::bundle::ways)), whose arguments
+        /// the program gets in place of the launcher's.
         task: Option<String>,
     },
 }
@@ -791,9 +792,8 @@ pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
             let mut found = found.ok_or_else(|| format!("{id} has no launcher {launcher}"))?;
             let its = match task {
                 Some(task) => {
-                    let of_task = found.tasks.into_iter().find(|t| t.id.0 == *task);
                     let none = || format!("the launcher {launcher} of {id} has no task {task}");
-                    of_task.ok_or_else(none)?.arguments
+                    manifest.arguments_of(&found, task).ok_or_else(none)?
                 }
                 None => std::mem::take(&mut found.arguments),
             };

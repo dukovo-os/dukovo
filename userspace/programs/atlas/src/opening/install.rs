@@ -19,7 +19,7 @@ use dukui::format;
 use dukui::prelude::*;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
-use uninstall::install::{self, May, Offer, Question, Trust};
+use uninstall::install::{self, Adds, May, Offer, Question, Trust};
 
 use super::OnOpening;
 use crate::commands::AtlasCommand;
@@ -275,7 +275,39 @@ fn may(offer: &Offer) -> Vec<(&'static str, Text, Option<Text>)> {
     let keeps = ("dialog-success", t!("atlas-install-may-keep"), None);
     let blind = ("dialog-blocked", t!("atlas-install-may-not-see"), None);
     let blind = (!offer.may.iter().any(sees)).then_some(blind);
-    [keeps].into_iter().chain(offer.may.iter().map(line)).chain(blind).collect()
+    let may = [keeps].into_iter().chain(offer.may.iter().map(line));
+    may.chain(blind).chain(added(&offer.adds)).collect()
+}
+
+/// What the app adds to the system, a line each as [`may`]'s are. What waits
+/// for the person's word says so.
+fn added(adds: &Adds) -> Vec<(&'static str, Text, Option<Text>)> {
+    const ICON: &str = "list-add";
+    let names = |names: &[String]| {
+        let names: Vec<String> = names.iter().map(|name| shown(name)).collect();
+        (!names.is_empty()).then(|| Text::data(&names.join(", ")))
+    };
+    let mut lines = Vec::new();
+    let actions = adds.file_actions.iter();
+    lines.extend(
+        actions.map(|name| (ICON, t!("atlas-install-adds-line", name = shown(name)), None)),
+    );
+    let links = names(&adds.links);
+    lines.extend(links.map(|its| ("web-browser", t!("atlas-install-adds-links"), Some(its))));
+    lines.extend(adds.start.then(|| (ICON, t!("atlas-install-adds-start"), None)));
+    let search = adds.search.as_ref();
+    lines.extend(
+        search.map(|word| (ICON, t!("atlas-install-adds-search", word = shown(word)), None)),
+    );
+    lines.extend(adds.shortcuts.iter().map(|(keys, does)| {
+        let does = Text::data(&shown(does));
+        (ICON, t!("atlas-install-adds-keys", keys = shown(keys)), Some(does))
+    }));
+    let notices = names(&adds.notices);
+    lines.extend(notices.map(|its| (ICON, t!("atlas-install-adds-notices"), Some(its))));
+    let pages = names(&adds.settings);
+    lines.extend(pages.map(|its| (ICON, t!("atlas-install-adds-settings"), Some(its))));
+    lines
 }
 
 impl Atlas {

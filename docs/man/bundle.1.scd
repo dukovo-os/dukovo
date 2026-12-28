@@ -1508,6 +1508,16 @@ sign such apps of yours, this computer's own first:
 	provider's ID and the name, *ID/NAME*, for *uses*; each is *null*
 	where the entry names the other.
 
+*adds*
+	What it adds to the system (*manifest.json*(5), WHAT AN APP ADDS), by
+	the names that its manifest has in English: *settings*, the titles of
+	its pages in Settings; *file_actions*, its lines in the menu of files,
+	each an object of *name* and *types*; *links*, the schemes of the links
+	it opens; *start*, whether it can start when the person signs in;
+	*search*, the word after which it answers in the search, or *null*;
+	*notices*, its kinds of notices; and *shortcuts*, the keys it asks to
+	have everywhere, each an object of *name* and *keys*.
+
 *used_by*
 	The bundles installed in the same place whose *uses* name an
 	interface or a socket this bundle *provides*, each an object of *id*,
@@ -1572,7 +1582,7 @@ bundle is an object of:
 them before an install: *id*, *name*, *version*, *publisher*, *summary*,
 *key*, *trust*, *files*, *bytes*, *support*, *update_feed*, *flaws*,
 *permissions*, *commands*, *commands_with_your_access*, *services*,
-*service_list*, *license*, *provides* and *uses* as there, and, which *info* has not,
+*service_list*, *license*, *provides*, *uses* and *adds* as there, and, which *info* has not,
 *catalog*, *sha256*, *download_bytes*, *services_need_everyone*, *data*,
 *installed* and *refusal*. It has none of *used_by*, *grants*, *folder*,
 *data_size*, *previous*, *held* and *running*, which only an installed

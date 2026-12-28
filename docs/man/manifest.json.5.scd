@@ -488,24 +488,37 @@ below), and *plugins* (1.10).
 
 Each of these stands in the signed manifest, is known before the install and is
 gone with the app; an app adds nothing while it runs (ADR 1291). An app's links of
-a scheme of its own are items of *entries.opens*. *bundle sheet* and *bundle info* say them, all but the
-notices. Nothing acts on these five yet.
+a scheme of its own are items of *entries.opens*. *bundle sheet* and *bundle
+info* say them all, and so does the sheet that Atlas shows before an install.
+Nothing acts on *search* yet.
 
 *file_actions*, at most 4, are lines in the menu of files: *id*, *name*,
 *types* (1 to 32 types or groups such as _image/\*_), and if wanted the
-*launcher* it starts (else the first) and *arguments* before the files.
+*launcher* it starts (else the first) and *arguments* before the files. Atlas
+and the desktop show those that are for every file chosen, and a line that is
+called as another app's has its app's name behind. The app gets the files that
+the line is for, as it gets one that it opens, and may change them if its
+*opens* says *edit* for their type.
 
 *start* = { *launcher*, *arguments* } says that the app can start when the
-person signs in. It is off until the person says so.
+person signs in. It is off until the person turns it on, on the app's page in
+Settings or under Startup apps. The desktop then starts *launcher* (else the
+first) with *arguments* in place of its own. What the person said stays when
+the app is updated, or removed and installed again.
 
 *search* = { *word*, *query* }: the app answers in the search when the person
 types _word_ (at least two characters) first, by its query _query_.
 
-*notices*, at most 32, are kinds of notices with *id* and *name*, so that each
-can be turned off.
+*notices*, at most 32, are kinds of notices with *id* and *name*, so that the
+person can turn off each by itself, on the app's page in Settings or under
+Notifications. The app names the kind of each notification by its *id*
+(*notifyd*(8), *kind*). One of a kind that is off does not come; one without a
+kind, or of a kind that the manifest does not name, is held by what the person
+chose for the app as a whole.
 
 *shortcuts*, at most 8, are keys that work everywhere once the person allows
-them: the *command*'s ID, its *name* and *keys*, _Ctrl_, _Alt_ or _Super_, if wanted
+them, on the app's page in Settings, under Shortcuts, or on the card that asks
+as the app proposes the command: the *command*'s ID, its *name* and *keys*, _Ctrl_, _Alt_ or _Super_, if wanted
 _Shift_, and a letter, a digit, _F1_ to _F24_, _Space_ or _Print_, such as
 _Ctrl+Alt+N_.
 

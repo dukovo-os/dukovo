@@ -31,26 +31,34 @@ const ICON_MOST: u64 = 1 << 20;
 const TEXT_MOST: u64 = 16 << 10;
 const PICTURE_MOST: u64 = 2 << 20;
 
+/// The colors are those of the app's own page. A heading of the developer's
+/// text is smaller than the Store's and has the text's color, so that it does
+/// not pass for one of the Store's.
 const STYLE: &str = "\
-body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: #777; }
-h2 { margin: 24px 24px 0; font-size: 14px; color: #fff; }
-.store { margin: 8px 24px; padding: 24px; border-radius: 8px; max-width: 1100px; }
-.light { background: #f5f7fa; color: #16202c; }
-.dark { background: #101a29; color: #e8edf4; }
+body { margin: 0; font: 15px/1.5 'Noto Sans', system-ui, sans-serif; background: #4A5568; }
+body > h2 { margin: 24px 24px 0; font-size: 14px; color: #fff; }
+.store { margin: 8px 24px; padding: 24px; border-radius: 8px; max-width: 1100px;
+  background: var(--back); color: var(--text); overflow-wrap: break-word; }
+.light { --back: #F4F8FD; --text: #16253A; --soft: #53647A; --act: #1F5FA8; --line: #D3DEEC; }
+.dark { --back: #0F151E; --text: #E6EDF6; --soft: #A3B2C5; --act: #8CC4FF; --line: #2C3A4C; }
 header { display: flex; gap: 16px; align-items: center; }
-header img { width: 90px; height: 90px; }
-header h1 { margin: 0; }
-header p { margin: 0; }
-.install { margin-left: auto; padding: 8px 32px; border: 1px solid #4c8fd6; border-radius: 4px; }
+header img { width: 90px; height: 90px; flex: none; }
+header h1, header p { margin: 0; }
+header div { min-width: 0; }
+.install { margin-left: auto; padding: 8px 32px; border: 1px solid var(--act); border-radius: 4px; }
 .pictures { display: flex; gap: 16px; overflow-x: auto; margin: 16px 0; }
-.pictures img { height: 275px; border-radius: 4px; }
-.columns { display: grid; grid-template-columns: 1fr 300px; gap: 16px; }
-h3 { color: #3b82d0; margin: 16px 0 4px; font-size: 16px; }
-.about h1, .about h2 { font-size: 15px; margin: 8px 0; color: inherit; }
-dt { opacity: .7; float: left; clear: left; width: 110px; }
-dd { margin-left: 110px; }
-ul.may { padding-left: 18px; }
-a { color: #3b82d0; }
+.pictures img { height: 275px; border: 1px solid var(--line); border-radius: 4px; }
+.columns { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px; }
+.store h2, .store h3 { color: var(--act); margin: 16px 0 4px; font-size: 16px; }
+.store .about h3 { color: inherit; font-size: 15px; margin: 8px 0; }
+.about pre { overflow-x: auto; }
+.about td, .about th { border: 1px solid var(--line); padding: 4px 8px; }
+dl { display: grid; grid-template-columns: 100px minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+dt { color: var(--soft); }
+dd { margin: 0; }
+.may { list-style: none; padding: 0; }
+.may li { background: 0 2px/20px no-repeat; padding-left: 32px; margin-top: 8px; }
+a { color: var(--act); }
 ";
 
 /// Writes the page of the app at hand and opens it in the browser.
@@ -113,8 +121,9 @@ fn html(project: &Project, manifest: Option<&Manifest>) -> Result<String> {
     let mut out = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta http-equiv=\"Content-Security-Policy\" content=\"{}\">\n\
-         <title>Store preview</title>\n<style>\n{STYLE}</style>\n</head>\n<body>\n",
-        super::POLICY
+         <title>Store preview</title>\n<style>\n{STYLE}{}</style>\n</head>\n<body>\n",
+        super::POLICY,
+        super::icons()
     );
     for language in &languages {
         for theme in ["light", "dark"] {
@@ -126,9 +135,17 @@ fn html(project: &Project, manifest: Option<&Manifest>) -> Result<String> {
             pictures(&mut out, &page, theme)?;
             out.push_str("<div class=\"columns\">\n<div>\n");
             for (file, heading) in [("about.md", "About"), ("new.md", "What's new")] {
-                if let Some(said) = text(&page.join(language).join(file))? {
+                let own = text(&page.join(language).join(file))?;
+                // The language the words are in, which a browser hyphenates
+                // and reads out by.
+                let (said, of) = match own {
+                    Some(own) => (Some(own), language_text.as_str()),
+                    None => (text(&page.join("en").join(file))?, "en"),
+                };
+                if let Some(said) = said {
                     let said = words::html(&said);
-                    let _ = writeln!(out, "<h3>{heading}</h3>\n<div class=\"about\">{said}</div>");
+                    let _ = writeln!(out, "<h3 lang=\"en\">{heading}</h3>");
+                    let _ = writeln!(out, "<div class=\"about\" lang=\"{of}\">{said}</div>");
                 }
             }
             if let Some(manifest) = manifest {
@@ -241,5 +258,22 @@ mod tests {
         let light = &page[page.find("en, light").unwrap()..page.find("en, dark").unwrap()];
         assert!(light.contains(&super::held("image/png", b"light picture")));
         assert!(!light.contains(&super::held("image/png", b"dark picture")));
+    }
+
+    #[test]
+    fn a_language_without_a_text_shows_the_english_one() {
+        let scratch = Scratch::new("store-page-english");
+        let toml = "id = \"org.example.notes\"\nname = \"Notes\"\nkind = \"files\"\n\
+                    version = \"1.2.0\"\nsdk = \"1.0\"\n";
+        scratch.write("bundle.toml", toml);
+        scratch.write("page/en/about.md", "Keeps notes.\n");
+        scratch.write("page/en/new.md", "Faster.\n");
+        scratch.write("page/de/about.md", "Hält Notizen.\n");
+        let project = Project::of(&scratch.0, Bundle::parse(toml).unwrap()).unwrap();
+        let page = html(&project, None).unwrap();
+        let german = &page[page.find("de, light").unwrap()..page.find("de, dark").unwrap()];
+        assert!(german.contains("<div class=\"about\" lang=\"de\"><p>Hält Notizen.</p>"));
+        assert!(german.contains("<div class=\"about\" lang=\"en\"><p>Faster.</p>"), "{german}");
+        assert!(!german.contains("Keeps notes."), "{german}");
     }
 }

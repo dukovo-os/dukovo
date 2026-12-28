@@ -339,6 +339,40 @@ fn a_picture_from_the_web_is_fetched_once_whatever_the_boxes() {
 }
 
 #[test]
+fn a_fetch_ends_with_the_last_box_that_waits_for_it() {
+    let pictures = Pictures::new(None, DEFAULT_BUDGET);
+    let address = "https://a.example/a.gif";
+    pictures.give(address, gif(30));
+    let Web::Given(given) = pictures.web.clone() else { panic!("no stand-in") };
+    // The server answers nothing until this is let go of.
+    let server = given.lock().unwrap();
+    let source = ImageSource::url(address);
+    for serial in [1, 2] {
+        pictures.image(&source, (30, 30), serial, Nearness::InView);
+    }
+    let start = Instant::now();
+    let (stage, stop) = {
+        let state = pictures.state.borrow();
+        let pending = state.pending.values().next().unwrap();
+        (Arc::clone(&pending.stage), Arc::clone(&pending.stop))
+    };
+    while stage.load(Ordering::Acquire) == QUEUED {
+        assert!(start.elapsed() < Duration::from_secs(10), "the fetch never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pictures.withdraw_unless(|serial| serial == 2);
+    assert!(!stop.load(Ordering::Relaxed), "a box still waits for it");
+    pictures.withdraw_unless(|_| false);
+    assert!(stop.load(Ordering::Relaxed), "the fetch goes on for nobody");
+    assert_eq!(pictures.pending(), 0);
+    // A box that comes back asks again, and gets what it asked for.
+    drop(server);
+    pictures.image(&source, (30, 30), 3, Nearness::InView);
+    assert_eq!(settle(&pictures), [3]);
+    assert!(pictures.ready(&source, (30, 30)));
+}
+
+#[test]
 fn pictures_from_the_web_take_no_more_memory_than_they_show() {
     // Each holds 8 MB once drawn, in a box of a few pixels.
     let pictures = Pictures::new(None, 10 << 20);

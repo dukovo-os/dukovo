@@ -71,6 +71,9 @@ pub struct Notification {
     /// What it belongs to: those of one thread are shown together.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Which of the kinds of notices it is that the app's manifest names.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Its buttons.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,

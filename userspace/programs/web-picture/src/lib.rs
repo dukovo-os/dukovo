@@ -10,7 +10,9 @@
 //! at each redirect again, with bounds on bytes and time, and with nothing
 //! that names the person or the computer. The process has the sandbox of
 //! the app that started it, so the kernel holds it to the app's own right
-//! to the network.
+//! to the network. As a program of its own it keeps less than that: what it
+//! needs from files is in [`Web`] before it reads the address, and then it
+//! lets go of all but the internet (`main.rs`).
 //!
 //! One line with the address comes in. One line goes out, `ok LENGTH` with
 //! that many bytes after it, or a [`Failure`]'s word. DukUI reads it in
@@ -24,6 +26,8 @@ use std::time::{Duration, Instant};
 
 use tuf::http;
 use tuf::url::Url;
+
+mod lookup;
 
 /// The longest address that is asked for.
 const ADDRESS_MAX: usize = 2048;
@@ -77,6 +81,31 @@ pub fn answer(from: impl BufRead, to: impl Write) -> io::Result<()> {
     answer_with(from, to, &|address| fetch(address, &resolve, &ask))
 }
 
+/// What a fetch needs from this computer's files: the certificates that are
+/// trusted and where the resolver is.
+pub struct Web {
+    resolvers: lookup::Resolvers,
+}
+
+impl Web {
+    /// Reads the files.
+    #[must_use]
+    pub fn of_system() -> Web {
+        http::read_certificates();
+        Web { resolvers: lookup::Resolvers::of_system() }
+    }
+
+    /// [`answer`], opening no file.
+    ///
+    /// # Errors
+    ///
+    /// As [`answer`].
+    pub fn answer(&self, from: impl BufRead, to: impl Write) -> io::Result<()> {
+        let resolve = |host: &str, port, until| self.resolvers.addresses(host, port, until);
+        answer_with(from, to, &|address| fetch(address, &resolve, &ask))
+    }
+}
+
 /// [`answer`], fetching as `fetch` does.
 fn answer_with(
     from: impl BufRead,
@@ -111,8 +140,8 @@ fn checked(address: &str) -> Result<Url, Failure> {
     if url.scheme() == "https" { Ok(url) } else { Err(refused) }
 }
 
-/// Looks a name's addresses up.
-type Resolve<'a> = &'a dyn Fn(&str, u16) -> io::Result<Vec<SocketAddr>>;
+/// Looks a name's addresses up, until the moment given.
+type Resolve<'a> = &'a dyn Fn(&str, u16, Instant) -> io::Result<Vec<SocketAddr>>;
 
 /// Sends one request to one of the addresses, and follows nothing. The answer
 /// ends at the moment given, whole or not.
@@ -125,7 +154,9 @@ struct Answer {
     body: Box<dyn Read>,
 }
 
-fn resolve(host: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+/// Asks the C library, which takes no end: whoever waits for the picture
+/// gives up on it by themselves.
+fn resolve(host: &str, port: u16, _: Instant) -> io::Result<Vec<SocketAddr>> {
     Ok((host, port).to_socket_addrs()?.collect())
 }
 
@@ -149,7 +180,7 @@ fn fetch(address: &str, resolve: Resolve<'_>, ask: Ask<'_>) -> Result<Vec<u8>, F
     let until = Instant::now() + WHOLE;
     for _ in 0..=REDIRECTS {
         let mut addresses =
-            resolve(http::bare_host(&url), http::port_of(&url)).map_err(|_| unreachable)?;
+            resolve(http::bare_host(&url), http::port_of(&url), until).map_err(|_| unreachable)?;
         // One address of this network among them refuses the name: which
         // of them a connection takes is not the server's to choose.
         if !addresses.iter().all(|address| is_public(address.ip())) {

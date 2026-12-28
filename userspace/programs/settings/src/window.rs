@@ -212,13 +212,34 @@ impl SetsValue<f64> for WindowCommand {
     }
 }
 
+/// Where the window is, or was.
+#[derive(Clone, Debug, PartialEq)]
+struct Spot {
+    /// The page, by its ID.
+    page: &'static str,
+    /// Which app's, or which page of an app's settings, on the page that has
+    /// these ([`installed::spot`]).
+    its: Option<String>,
+}
+
+impl Spot {
+    /// The page `page` itself.
+    fn of(page: &'static str) -> Spot {
+        Spot { page, its: None }
+    }
+}
+
 /// The window's content, around whichever page it is on.
 pub struct Frame {
     store: Shared<Store>,
     last: Shared<Last>,
     page: &'static Page,
-    back: Vec<&'static str>,
-    forward: Vec<&'static str>,
+    /// What of the apps' the page shows, if it shows one ([`Spot::its`]).
+    its: Option<String>,
+    /// How often something was pointed at when this looked last.
+    pointed: u64,
+    back: Vec<Spot>,
+    forward: Vec<Spot>,
     asked: String,
     /// The row that a search found, and until when it is lit.
     lit: Option<(&'static str, DateTime)>,
@@ -323,6 +344,8 @@ impl Frame {
             store,
             last,
             page,
+            its: None,
+            pointed: 0,
             back: Vec::new(),
             forward: Vec::new(),
             asked: String::new(),
@@ -343,25 +366,42 @@ impl Frame {
         &mut self.owns
     }
 
-    /// Shows the page `id`, and what goes with leaving the one before.
-    fn show(&mut self, id: &'static str, cx: &mut Cx<Frame>) {
+    /// Where the window is.
+    fn spot(&self) -> Spot {
+        Spot { page: self.page.id, its: self.its.clone() }
+    }
+
+    /// Shows what is at `to`, and what goes with leaving the page before.
+    fn show(&mut self, to: Spot, cx: &mut Cx<Frame>) {
         self.tree = false;
         self.lit = None;
         self.asks = None;
         self.missing = None;
-        let Some(page) = Page::named(id).filter(|page| page.id != self.page.id) else { return };
-        self.page = page;
-        self.owns.leave();
-        (self.undoes, self.refused) = (None, None);
-        cx.send(&self.store, StoreCommand::Settle);
-        cx.send(&self.last, Remember::WentTo(id));
+        let Some(page) = Page::named(to.page) else { return };
+        if page.id != self.page.id {
+            self.page = page;
+            self.its = None;
+            self.owns.leave();
+            (self.undoes, self.refused) = (None, None);
+            cx.send(&self.store, StoreCommand::Settle);
+            cx.send(&self.last, Remember::WentTo(page.id));
+        }
+        if page.id == installed::ID {
+            self.its.clone_from(&to.its);
+            cx.send(&self.store, StoreCommand::Point(to.its));
+        }
     }
 
-    /// Goes to the page `id`, from which Back leads here.
-    fn go(&mut self, id: &'static str, cx: &mut Cx<Frame>) {
-        let from = self.page.id;
-        self.show(id, cx);
-        if self.page.id != from {
+    /// Goes to `to`, from which Back leads here.
+    fn go(&mut self, to: Spot, cx: &mut Cx<Frame>) {
+        let from = self.spot();
+        self.show(to, cx);
+        self.came(from);
+    }
+
+    /// The person was at `from`: Back leads there, if they went anywhere.
+    fn came(&mut self, from: Spot) {
+        if self.spot() != from {
             self.forward.clear();
             self.back.push(from);
             if self.back.len() > BACK_MOST {
@@ -370,17 +410,49 @@ impl Frame {
         }
     }
 
+    /// Takes in where the page of the apps went by itself, as the person
+    /// opened one there.
+    fn follow(&mut self, cx: &mut Cx<Frame>) {
+        let store = self.store.get();
+        let (to, pointed) = (store.show().and_then(installed::spot), store.pointed());
+        drop(store);
+        if pointed == std::mem::replace(&mut self.pointed, pointed)
+            || self.page.id != installed::ID
+            || to == self.its
+        {
+            return;
+        }
+        let from = self.spot();
+        self.its = to;
+        self.came(from);
+        self.say_page(cx);
+    }
+
+    /// Goes to what of an app's `its` names: the app, a page of its settings,
+    /// or a row of one, which the keyboard goes to.
+    fn go_to_its(&mut self, its: String, cx: &mut Cx<Frame>) {
+        self.go(Spot { page: installed::ID, its: installed::spot(&its) }, cx);
+        cx.send(&self.store, StoreCommand::Point(Some(its)));
+    }
+
+    /// What the page is called: an app's by the app's name.
+    fn title(&self) -> Text {
+        let app =
+            self.its.as_ref().map(|its| installed::steps(&self.store.get(), its).swap_remove(0));
+        app.map_or_else(self.page.title, |app| Text::data(&app))
+    }
+
     /// Has the screen reader say which page shows, after a way there that
     /// leaves the keyboard where it was.
     fn say_page(&self, cx: &mut Cx<Frame>) {
-        cx.announce((self.page.title)());
+        cx.announce(self.title());
     }
 
     /// Goes to the row `row` of the page `id`: the keyboard goes to the
     /// row's first control, and the row is lit for a moment.
     fn find(&mut self, id: &'static str, row: Option<&'static str>, cx: &mut Cx<Frame>) {
         self.asked.clear();
-        self.go(id, cx);
+        self.go(Spot::of(id), cx);
         // A row may have gone since the search found it.
         let there = |name: &&str| {
             let store = self.store.get();
@@ -469,7 +541,7 @@ impl Frame {
 
     /// What is on the window's glass.
     fn bar(&self, narrow: bool) -> Element<WindowCommand> {
-        let way = |forward, name, command, pages: &Vec<&'static str>| {
+        let way = |forward, name, command, pages: &Vec<Spot>| {
             let nowhere = pages.is_empty().then(|| t!("no-page"));
             press(Face::Orb { forward }, name, command).dimmed(nowhere)
         };
@@ -500,8 +572,10 @@ impl Frame {
     fn path(&self) -> Element<WindowCommand> {
         let group = (!self.page.group.is_page()).then(|| self.page.group.title());
         let steps = [Some(t!("settings")), group, Some((self.page.title)())];
+        let its = self.its.as_ref().map(|its| installed::steps(&self.store.get(), its));
+        let its = its.into_iter().flatten().map(|name| Some(Text::data(&name)));
         let step = |step| row![Step, text(step).single_line()].spacing(8.0).align(Align::Center);
-        let steps = steps.into_iter().enumerate();
+        let steps = steps.into_iter().chain(its).enumerate();
         let steps = steps.filter_map(|(at, its)| Some(step(its?).key(at)));
         let steps = layout(Trail, steps.collect::<Vec<_>>()).width(Length::Fill);
         let path = row![decorative("preferences-system"), steps]
@@ -516,8 +590,12 @@ impl Frame {
     fn tree(&self, height: f64) -> Element<WindowCommand> {
         let groups = Group::ALL.into_iter().flat_map(|group| {
             let its = PAGES.iter().filter(move |page| page.group == group);
-            let items: Vec<_> =
-                its.map(|page| nav_item(group.icon(), (page.title)(), page.id)).collect();
+            // From an app's page the row leads back to all of the apps.
+            let row = |page: &Page| {
+                let is_deeper = page.id == installed::ID && self.its.is_some();
+                nav_item(group.icon(), (page.title)(), page.id).deeper(is_deeper)
+            };
+            let items: Vec<_> = its.map(row).collect();
             if group.is_page() || items.is_empty() {
                 return items;
             }
@@ -533,11 +611,11 @@ impl Frame {
         let rows = (self.page.rows)();
         let rows = rows.iter().enumerate().filter(|(_, row)| row.is_there(&store));
         let rows = rows.map(|(at, row)| self.row(row, &store).key((self.page.id, at)));
-        let heading = title((self.page.title)(), TextStyle::heading().size(18.0), 1);
+        let heading = title(self.title(), TextStyle::heading().size(18.0), 1);
         let head = std::iter::once(heading.key("title"));
         let page = scroll(col(head.chain(rows)).spacing(APART).padding(AROUND)).id(self.page.id);
         // A page opens at its top, wherever the one before it was scrolled to.
-        let page = page.height(Length::Fill).into_element().key(self.page.id);
+        let page = page.height(Length::Fill).into_element().key((self.page.id, self.its.clone()));
         let trouble = store.trouble().map(|why| {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
@@ -619,7 +697,7 @@ impl Component for Frame {
     }
 
     fn command_state(&self, command: &WindowCommand) -> CommandState {
-        let goes = |pages: &[&'static str]| {
+        let goes = |pages: &[Spot]| {
             if pages.is_empty() {
                 return CommandState::unavailable(t!("no-page"));
             }
@@ -650,23 +728,24 @@ impl Component for Frame {
                 let command = self.keeping_theme(command);
                 cx.send(&self.store, command);
             }
-            WindowCommand::Go(id) => self.go(id, cx),
+            WindowCommand::Go(id) => self.go(Spot::of(id), cx),
             WindowCommand::Find(id, row) => self.find(id, row, cx),
             WindowCommand::FindIts(its) => {
-                self.find(installed::ID, None, cx);
-                cx.send(&self.store, StoreCommand::Point(Some(its)));
+                self.asked.clear();
+                self.go_to_its(its, cx);
+                self.say_page(cx);
             }
             WindowCommand::Back => {
-                if let Some(id) = self.back.pop() {
-                    self.forward.push(self.page.id);
-                    self.show(id, cx);
+                if let Some(to) = self.back.pop() {
+                    self.forward.push(self.spot());
+                    self.show(to, cx);
                     self.say_page(cx);
                 }
             }
             WindowCommand::Forward => {
-                if let Some(id) = self.forward.pop() {
-                    self.back.push(self.page.id);
-                    self.show(id, cx);
+                if let Some(to) = self.forward.pop() {
+                    self.back.push(self.spot());
+                    self.show(to, cx);
                     self.say_page(cx);
                 }
             }
@@ -719,16 +798,24 @@ impl Component for Frame {
                     self.said = put_backs;
                     cx.announce(t!("put-back"));
                 }
+                self.follow(cx);
             }
             WindowCommand::NoPage(name) => {
-                self.go(FIRST, cx);
+                self.go(Spot::of(FIRST), cx);
                 let name: String = name.chars().take(64).collect();
                 cx.announce(t!("no-such-page", page = Text::data(&name)));
                 self.missing = Some(name);
             }
             WindowCommand::Opened(id, its) => {
+                if id == Some(installed::ID)
+                    && let Some(its) = its
+                {
+                    self.go_to_its(its, cx);
+                    self.say_page(cx);
+                    return;
+                }
                 if let Some(id) = id {
-                    self.go(id, cx);
+                    self.go(Spot::of(id), cx);
                     self.say_page(cx);
                 }
                 if its.is_some() {

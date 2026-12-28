@@ -1782,6 +1782,7 @@ pub mod opens;
 pub mod settings;
 pub mod skill;
 pub mod tested;
+pub mod ways;
 
 words!(
     /// An architecture a bundle carries programs for.

@@ -164,6 +164,15 @@ impl Adds {
         let words = translations_for(&self.translations, languages);
         self.entries.settings.iter().map(|page| page.said_in(&words)).collect()
     }
+
+    /// What its entry `entry`, such as `notices.done`, is called for a person
+    /// who reads `languages`, the one they like best first: `name`, which the
+    /// manifest has in English, where no translation says it.
+    #[must_use]
+    pub fn called<'a>(&'a self, entry: &str, name: &'a str, languages: &[&str]) -> &'a str {
+        let words = translations_for(&self.translations, languages);
+        words.iter().find_map(|its| its.entries.get(entry)).map_or(name, |line| &line.0)
+    }
 }
 
 /// Reads bundled's answer to a [`request`], to its end.

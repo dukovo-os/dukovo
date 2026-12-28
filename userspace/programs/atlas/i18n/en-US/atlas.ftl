@@ -801,6 +801,14 @@ atlas-install-update = Version { $now } is installed now, and this one takes its
 atlas-install-may = It may
 atlas-install-may-keep = Keep its own settings and data
 atlas-install-may-not-see = Not see your files, unless you hand it one
+# What an app adds to the system, each a line under "It may".
+atlas-install-adds-line = Put “{ $name }” in the menu of files
+atlas-install-adds-links = Open links of these kinds
+atlas-install-adds-start = Start when you sign in, once you allow it
+atlas-install-adds-search = Answer in the search after the word “{ $word }”
+atlas-install-adds-keys = Have { $keys } work everywhere, once you allow it
+atlas-install-adds-notices = Send notifications of kinds that you can turn off
+atlas-install-adds-settings = Have pages in Settings
 atlas-install-whose = Who can use it
 install-for-me = For me
 install-for-everyone = For everyone on this computer

@@ -4,10 +4,11 @@
 use std::cell::Cell;
 use std::io::{self, Cursor};
 use std::net::{IpAddr, SocketAddr};
+use std::time::Instant;
 
 use super::{Answer, BYTES_MAX, Failure, answer_with, checked, fetch, is_public};
 
-fn here(_: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+fn here(_: &str, port: u16, _: Instant) -> io::Result<Vec<SocketAddr>> {
     Ok(vec![SocketAddr::new("93.184.216.34".parse().unwrap(), port)])
 }
 
@@ -92,7 +93,7 @@ fn a_name_that_answers_with_this_network_is_never_connected_to() {
         answered(200, "", b"x")
     };
     for found in [&["127.0.0.1"][..], &["93.184.216.34", "192.168.0.1"]] {
-        let resolve = |_: &str, port| {
+        let resolve = |_: &str, port, _| {
             Ok(found.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), port)).collect())
         };
         assert_eq!(fetch("https://sly.example/a", &resolve, &ask), Err(LOCAL));
@@ -111,7 +112,7 @@ fn a_redirect_is_checked_as_the_first_address_was() {
     assert_eq!(to("/b", &here), Ok(b"ok".to_vec()));
     assert_eq!(to("http://example.org/b", &here), Err(ADDRESS));
     assert_eq!(to("file:///etc/passwd", &here).ok(), None);
-    let router = |host: &str, port| {
+    let router = |host: &str, port, _| {
         let ip = if host == "router" { "192.168.1.1" } else { "93.184.216.34" };
         Ok(vec![SocketAddr::new(ip.parse().unwrap(), port)])
     };

@@ -20,6 +20,7 @@
 use std::path::Path;
 
 use app_build::Result;
+use manifest::unseen;
 use pulldown_cmark::{Event, Options, Parser, Tag};
 use serde::Deserialize;
 
@@ -101,6 +102,17 @@ fn is_language(name: &str) -> bool {
         && region.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
+/// The first character of `text` that a reader does not see and that has no
+/// use where it stands, and its place: with one that turns the direction of
+/// text, a sentence can read as another. A line's end and a tab are Markdown.
+fn first_hidden(text: &str) -> Option<(usize, char)> {
+    text.char_indices().find(|&(at, character)| {
+        !matches!(character, '\n' | '\r' | '\t')
+            && !unseen::shown_as_is(character)
+            && !unseen::has_use(&text[..at], character, &text[at + character.len_utf8()..])
+    })
+}
+
 struct Page<'a> {
     folder: &'a Path,
     findings: &'a mut Vec<Finding>,
@@ -108,7 +120,17 @@ struct Page<'a> {
 
 impl Page<'_> {
     fn say(&mut self, level: Level, file: &str, what: impl Into<String>, fix: impl Into<String>) {
-        let place = Place::new(&Path::new(FOLDER).join(file), 1);
+        self.say_at(level, (file, 1), what, fix);
+    }
+
+    fn say_at(
+        &mut self,
+        level: Level,
+        (file, line): (&str, usize),
+        what: impl Into<String>,
+        fix: impl Into<String>,
+    ) {
+        let place = Place::new(&Path::new(FOLDER).join(file), line);
         let what = format!("{}: {}", place.file, what.into());
         self.findings.push(Finding::new(level, "page", what).at(place).fixed_by(fix));
     }
@@ -186,6 +208,11 @@ impl Page<'_> {
                 self.wrong(FILE, what, format!("Take one of: {list}."));
             }
         }
+        if let [one, other] = &about.categories[..]
+            && one == other
+        {
+            self.wrong(FILE, "it names a category twice", "Name it once.");
+        }
         if about.words.is_empty() {
             let fix = "Add words = [..]: what people type who do not know its name.";
             self.say(Level::Advice, FILE, "there are no words to find it by", fix);
@@ -198,6 +225,9 @@ impl Page<'_> {
         if about.words.iter().any(|word| long(&word)) {
             let what = format!("a word is empty or longer than {WORD_MOST} letters");
             self.wrong(FILE, what, "Give short words.");
+        }
+        if about.words.iter().any(|word| unseen::hides_characters(word)) {
+            self.wrong(FILE, "a word holds a character that nobody sees", "Type the word again.");
         }
         Ok(())
     }
@@ -243,23 +273,36 @@ impl Page<'_> {
         Ok(())
     }
 
-    /// Says what in `text` the Store does not show.
+    /// Says what in `text` the Store does not show, each once, where it is
+    /// first.
     fn markdown(&mut self, file: &str, text: &str) {
         let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
-        for event in Parser::new_ext(text, options) {
-            match event {
+        let mut found = Vec::new();
+        for (event, at) in Parser::new_ext(text, options).into_offset_iter() {
+            let (what, fix) = match event {
                 Event::Start(Tag::Image { .. }) => {
-                    let fix = "Put pictures in page/pictures/.";
-                    self.wrong(file, "a text has no pictures", fix);
+                    ("a text has no pictures".into(), "Put pictures in page/pictures/.")
                 }
                 Event::Html(_) | Event::InlineHtml(_) => {
-                    self.wrong(file, "a text has no HTML", "Write it in Markdown.");
+                    ("a text has no HTML".into(), "Write it in Markdown.")
                 }
-                Event::Start(Tag::Link { dest_url, .. }) if !dest_url.starts_with("https://") => {
-                    let what = format!("the link to {:?} is not https", &*dest_url);
-                    self.wrong(file, what, "Link to an https:// address, or write it as words.");
-                }
-                _ => {}
+                Event::Start(Tag::Link { dest_url, .. }) if !dest_url.starts_with("https://") => (
+                    format!("the link to {:?} is not https", &*dest_url),
+                    "Link to an https:// address, or write it as words.",
+                ),
+                _ => continue,
+            };
+            found.push((at.start, what, fix));
+        }
+        if let Some((at, hidden)) = first_hidden(text) {
+            let what = format!("it holds the character {hidden:?}, which nobody sees");
+            found.push((at, what, "Delete it: it can turn or hide the words around it."));
+        }
+        let mut said = std::collections::BTreeSet::new();
+        for (at, what, fix) in found {
+            if said.insert(what.clone()) {
+                let line = 1 + text[..at].matches('\n').count();
+                self.say_at(Level::Error, (file, line), what, fix);
             }
         }
     }

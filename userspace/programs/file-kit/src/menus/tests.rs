@@ -15,6 +15,7 @@ use file_work::phones::{self, Phone};
 use file_work::plan::{Act, Moment};
 use file_work::shared::Off;
 use finding::order::{Rank, Why};
+use launchers::openers::Opener;
 use settings_file::desktop::Hidden;
 use settings_file::files::Look;
 
@@ -72,6 +73,18 @@ fn line(menu: &Menu, does: &Does) -> Line {
 
 fn has(menu: &Menu, does: &Does) -> bool {
     menu.lines().any(|line| line.does == *does)
+}
+
+fn app(launcher: &str, name: &str) -> Opener {
+    Opener {
+        launcher: launcher.into(),
+        key: Some("0a".into()),
+        name: name.into(),
+        change: false,
+        terminal: false,
+        step: None,
+        related: Vec::new(),
+    }
 }
 
 fn drive(name: &str, kind: Kind, state: State) -> Drive {
@@ -564,7 +577,13 @@ fn the_view_that_is_shown_has_its_dot() {
 
 /// The menus that can be edited, each as it is on one thing and another.
 fn menus_to_edit() -> Vec<Menu> {
-    let chosen = |chosen: Vec<Item>| Window::in_folder("/users/dana", chosen).around().menu();
+    let lines = [app("org.pen/main@file-count", "Count words")];
+    let chosen = |chosen: Vec<Item>| {
+        let window = Window::in_folder("/users/dana", chosen);
+        let is_file = window.chosen.iter().any(|item| item.what == What::File);
+        let openers = if is_file { &lines[..] } else { &[] };
+        Around { openers, ..window.around() }.menu()
+    };
     let link = |there| {
         let leads = Some(Leads { to: "b".into(), there });
         item("a", What::Link).with_facts(Facts { leads, ..facts(0, 0) })
@@ -649,6 +668,40 @@ fn only_archives_are_extracted_and_what_is_in_one_folder_is_compressed() {
     assert_eq!(found(["/users/dana/a", "/users/dana/b"]), None);
     let why = found(["/users/dana/a", "/users/dana/work/a"]);
     assert_eq!(why.as_deref(), Some("These are in several folders. Choose those of one"));
+}
+
+#[test]
+fn the_lines_of_apps_stand_by_themselves_and_not_under_open_with() {
+    let openers = [
+        app("org.pen/main", "Pen"),
+        app("org.pen/main@file-count", "Count words"),
+        app("org.pen/main@file-print", "Print"),
+    ];
+    for chosen in [vec![file("a.txt")], vec![file("a.txt"), file("b.txt")]] {
+        let window = Window::in_folder("/users/dana", chosen);
+        let menu = Around { openers: &openers, ..window.around() }.menu();
+        let at = menu.parts.iter().position(|part| match part {
+            Part::Line(line) => line.does.id() == "from-apps",
+            _ => false,
+        });
+        let at = at.unwrap();
+        let [before, Part::Line(count), Part::Line(print), after] = &menu.parts[at - 1..at + 3]
+        else {
+            panic!("{menu:?}")
+        };
+        assert_eq!((before, after), (&Part::Rule, &Part::Rule));
+        assert_eq!([&count.words, &print.words].map(said), ["Count words", "Print"]);
+        assert_eq!((count.ticked, &count.refusal), (None, &None));
+        assert_eq!(count.does, Does::OpenWith("org.pen/main@file-count".into()));
+        let under = menu.parts.iter().find_map(|part| match part {
+            Part::More { id: "open-with", parts, .. } => Some(parts),
+            _ => None,
+        });
+        let under = under.unwrap().iter().filter(|part| matches!(part, Part::Line(_)));
+        assert_eq!(under.count(), 2, "Pen, and another app");
+        let hidden = Hidden::from([(menu.name.to_owned(), vec!["from-apps".to_owned()])]);
+        assert!(!ids(&menu.without(&hidden)).contains(&"from-apps"));
+    }
 }
 
 #[test]

@@ -52,6 +52,7 @@ use accounts::User;
 use accounts::request::{Answer, Launched, Opens, StartedFor};
 use display::apps::Noted;
 use manifest::bundle::launchers::check_launcher_id;
+use manifest::bundle::ways::check_way;
 use radix_abi::process::LoginKind;
 
 use super::run_notes::{self, Note};
@@ -451,8 +452,8 @@ fn to_notifyd(socket: &Path, account: u32, session: u64) -> Result<OwnedFd, Stri
 
 /// Checks the IDs of `launched`, which become arguments of a program.
 fn check_launched(launched: &Launched) -> Result<(), String> {
-    let ids = [Some(&launched.launcher), launched.task.as_ref()];
-    ids.into_iter().flatten().try_for_each(|id| check_launcher_id(id))
+    check_launcher_id(&launched.launcher)?;
+    launched.task.as_deref().map_or(Ok(()), check_way)
 }
 
 /// What a runner runs.
@@ -648,7 +649,10 @@ mod tests {
         };
         assert_eq!(launched("list", None), Ok(()));
         assert_eq!(launched("list", Some("new-2")), Ok(()));
-        for (launcher, task) in [("--help", None), ("", None), ("list", Some("a b"))] {
+        // The ways that a manifest adds beside the tasks.
+        assert_eq!(launched("list", Some("@sign-in")), Ok(()));
+        let wrong = [("--help", None), ("", None), ("@sign-in", None), ("list", Some("a b"))];
+        for (launcher, task) in wrong.into_iter().chain([("list", Some("@file-../x"))]) {
             assert!(launched(launcher, task).is_err(), "{launcher:?} {task:?}");
         }
     }

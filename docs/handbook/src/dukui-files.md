@@ -194,6 +194,21 @@ that only shows them. A kind of file that only this app has goes into
 bundle.toml(5). An app can be tried with any file, whatever it says here, and
 it needs no permission for a file that a person opens with it.
 
+An app can also have up to four lines of its own in the menu of files, for one thing that it does
+with them:
+
+```toml
+[[file_actions]]
+id = "count"
+name = "Count words"
+types = ["text/*"]
+arguments = ["--count"]
+```
+
+Atlas and the desktop show the line where it is for every file chosen. The app starts with
+`arguments` before the files, and gets them as it gets those that it opens. The person can take the
+lines out of their menu.
+
 An app is one process: a second launch hands its files and links to the one that runs, and ends.
 With neither, it opens a new window, or brings forward the one window of a `.single_window()` app.
 `.launch_and_wait()` instead of `.launch()` returns only once the windows of its files are closed,

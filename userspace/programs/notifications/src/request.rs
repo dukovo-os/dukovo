@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::note::Notification;
 use crate::settings::{Change, Settings};
-use crate::{ACTIONS_MAX, KEY_MAX, PICTURE_MAX};
+use crate::{ACTIONS_MAX, KEY_MAX, KIND_MAX, PICTURE_MAX};
 
 /// A request to notifyd: a line of JSON with what it asks as `ask`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,6 +170,11 @@ pub struct Send {
     /// shown together.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// Which of the kinds of notices it is that the app's manifest names, by
+    /// its ID there: the person turns each off by itself. One without a kind
+    /// is held by what they chose for the app as a whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     /// Its buttons, [`ACTIONS_MAX`] at most.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
@@ -208,6 +213,7 @@ impl Send {
         for (what, name) in names.into_iter().chain(ids).chain([("`open`", self.open.as_ref())]) {
             check_name(what, name)?;
         }
+        self.kind.as_deref().map_or(Ok(()), check_kind)?;
         if self.actions.len() > ACTIONS_MAX {
             return Err(format!("a notification has {ACTIONS_MAX} buttons at most"));
         }
@@ -233,6 +239,23 @@ impl Send {
             None => Ok(()),
         }
     }
+}
+
+/// Holds the ID of a kind of notices to what a manifest has for one.
+///
+/// # Errors
+///
+/// What such an ID is.
+pub fn check_kind(kind: &str) -> Result<(), String> {
+    let first = kind.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit());
+    let word = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if first && kind.len() <= KIND_MAX && kind.chars().all(word) {
+        return Ok(());
+    }
+    Err(format!(
+        "a kind of notices is one word of lowercase letters, digits and '-', {KIND_MAX} \
+         characters at most, that starts with a letter or a digit"
+    ))
 }
 
 /// Holds a name a program gave to what notifyd takes.

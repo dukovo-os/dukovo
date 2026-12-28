@@ -58,7 +58,9 @@ pub fn app(files: Files, follows: bool) -> App {
         .window(|| Frame::window(Shared::of_app(), Shared::of_app()))
         .single_window()
         .on_open(|opened| {
-            let its = opened.files().get(1).map(dukui::prelude::FileRef::name);
+            // Of an app's settings a page may be named after the app.
+            let its = opened.files().iter().skip(1).take(2).map(dukui::prelude::FileRef::name);
+            let its = Some(its.collect::<Vec<_>>().join("/")).filter(|its| !its.is_empty());
             let page = page_of(&opened);
             match opened.files().first() {
                 Some(named) if page.is_none() => WindowCommand::NoPage(named.name()),

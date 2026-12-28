@@ -20,7 +20,11 @@ picture. It is not started by hand.
 
 It runs in the app's own sandbox, so it may connect only where the app's
 *network.outbound* permission lets the app. It takes no arguments, reads no
-environment and opens no file of the person's.
+environment and opens no file of the person's. Before it reads the address it
+reads the system's trusted certificates, _/etc/hosts_ and _/etc/resolv.conf_,
+and then it lets go of every right but that to send to the internet: it can
+open no file, start no other program and reach no machine on the network this
+computer is on. A name that is not in _/etc/hosts_ is asked of *resolved*(8).
 
 One line with an address comes on standard input. It is fetched only over
 *https*, from addresses on the internet alone: not from this computer, the
@@ -57,4 +61,4 @@ written, with the reason on standard error.
 
 # SEE ALSO
 
-*file-worker*(8)
+*file-worker*(8), *resolved*(8)

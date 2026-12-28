@@ -34,7 +34,8 @@ pub use client::{Client, Heard, send};
 pub use lines::{Item, Lines};
 pub use note::{Group, Notification};
 pub use request::{
-    Action, Answer, Does, Kind, List, Picture, Progress, Repeat, Request, Send, Told, Urgency, When,
+    Action, Answer, Does, Kind, List, Picture, Progress, Repeat, Request, Send, Told, Urgency,
+    When, check_kind,
 };
 pub use settings::{
     App, Change, DoNotDisturb, History, Minute, Quiet, Schedule, Settings, Show, Switch, Why,
@@ -70,6 +71,11 @@ pub const KEY_MAX: usize = 128;
 
 /// The most buttons.
 pub const ACTIONS_MAX: usize = 4;
+/// The most characters of the ID of a kind of notices, as an app's manifest
+/// has it (manifest.json(5)).
+pub const KIND_MAX: usize = 32;
+/// The most kinds of one app that a person turns off: a manifest has no more.
+pub const KINDS_MAX: usize = 32;
 /// The most characters of a button's words and of an empty reply field's.
 pub const LABEL_MAX: usize = 40;
 

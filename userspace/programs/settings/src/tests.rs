@@ -2997,6 +2997,14 @@ fn notifyd(folder: &Folder, settings: Settings) -> Arc<Mutex<(Settings, Vec<Chan
                     Change::Critical { app, on } => {
                         settings.apps.entry(app).or_default().critical = on;
                     }
+                    Change::Kind { app, kind, on } => {
+                        let off = &mut settings.apps.entry(app).or_default().kinds_off;
+                        if on {
+                            off.remove(&kind)
+                        } else {
+                            off.insert(kind)
+                        };
+                    }
                 }
                 Told::Done
             }

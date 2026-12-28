@@ -326,6 +326,12 @@ fn bundles(shared: &Shared, uid: Option<u32>) -> Vec<Arc<Declared>> {
     declared.filter(|declared| !declared.is_empty()).collect()
 }
 
+/// `file-lines`: what the apps of the account `uid` add to the menu of files.
+pub(super) fn lines(shared: &Shared, uid: u32) -> Vec<u8> {
+    let bundles = bundles(shared, Some(uid));
+    write(&Apps::new(file_types::system(), &[], &bundles).file_lines())
+}
+
 /// `openers`: the lines that say which apps of the account `uid` open `of`,
 /// a kind and the file's name if that is known, or with none every kind.
 ///

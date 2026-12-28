@@ -10554,6 +10554,8 @@ dependencies = [
 name = "web-picture"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "netproto",
+ "sysapi",
  "tuf",
 ]
 

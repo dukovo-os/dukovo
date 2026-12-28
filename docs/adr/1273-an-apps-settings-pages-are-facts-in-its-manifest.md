@@ -64,8 +64,11 @@ read by an AI client.
   in Settings; any other change of the file stays one of the app's own. The attribute gives nothing
   to a program that could write it: it is in the app's folder already.
 
-- **A value outside its range is the default**, in the app as on the page, each with a line in the
-  log: an update may take less than the version before.
+- **A value that a setting does not take is the default**, in the app as on the page, each with a
+  line in the log: an update may take less than the version before, a smaller range or one choice
+  fewer. The settings beside it are what the person chose. Only of a type that derives `Settings`
+  is that so: the parts of another stored value may belong together, and one that does not read
+  sets its whole file aside.
 
 - **Settings shows an app's page under Apps > Installed apps, never beside its own pages.** The
   app's name and icon stand over it, a search names the app beside what it found, and a title

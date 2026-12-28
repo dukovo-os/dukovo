@@ -143,6 +143,8 @@ pub struct NavItem<V> {
     children: Vec<NavItem<V>>,
     /// What draws the icon, where it is a picture of the app's own.
     drawn: Option<Drawn>,
+    /// What is shown lies deeper than its own page.
+    deeper: bool,
 }
 
 /// Makes a row of a navigation pane that shows the icon `icon` of the system's set and `label`, and
@@ -155,6 +157,7 @@ pub fn nav_item<V>(icon: &'static str, label: impl Into<Text>, value: V) -> NavI
         group: false,
         children: Vec::new(),
         drawn: None,
+        deeper: false,
     }
 }
 
@@ -170,6 +173,7 @@ pub fn nav_section<V>(
         group: false,
         children: items.into_iter().collect(),
         drawn: None,
+        deeper: false,
     }
 }
 
@@ -187,6 +191,7 @@ pub fn nav_group<V>(
         group: true,
         children: items.into_iter().collect(),
         drawn: None,
+        deeper: false,
     }
 }
 
@@ -210,6 +215,15 @@ impl<V> NavItem<V> {
         draw: impl Fn(&mut Painter<'_>, &CanvasCx<'_, '_>) + 'static,
     ) -> NavItem<V> {
         self.drawn = Some(Drawn::new(key, draw));
+        self
+    }
+
+    /// Whether the window shows a page that this row's page led to, as one
+    /// thing of a list. The row stays marked, and a press on it goes back to
+    /// its own page, where a press on a marked row does nothing else.
+    #[must_use]
+    pub fn deeper(mut self, is_deeper: bool) -> NavItem<V> {
+        self.deeper = is_deeper;
         self
     }
 }
@@ -424,6 +438,7 @@ fn flatten<V: PartialEq>(
         label: item.label,
         act: item.value.as_ref().map(act_of),
         selected: item.value.as_ref().is_some_and(|own| own == current),
+        deeper: item.deeper,
         opens: !item.children.is_empty() && (item.value.is_some() || item.group),
         group: item.group,
         holds_shown: false,
@@ -449,6 +464,8 @@ struct Meta {
     /// What choosing the row sends; none for a header.
     act: Option<Act>,
     selected: bool,
+    /// Choosing it goes somewhere though it is marked.
+    deeper: bool,
     /// The row has rows inside it that the person opens and closes.
     opens: bool,
     /// It is a group's heading.
@@ -1164,7 +1181,7 @@ impl AnyWidget for RowWidget {
         }
         if touched.activated
             && self.shown.available
-            && !self.kind.meta.selected
+            && (!self.kind.meta.selected || self.kind.meta.deeper)
             && let Some(act) = &self.kind.meta.act
         {
             cx.send(act.clone());

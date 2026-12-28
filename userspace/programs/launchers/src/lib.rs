@@ -49,6 +49,8 @@ use manifest::bundle::launchers::{
 /// What stands behind the name of an app that runs from its developer's
 /// folder.
 pub use manifest::bundle::DEVELOPING;
+/// The ways to start an app that are asked for in the place of a task.
+pub use manifest::bundle::ways;
 
 pub use crate::system::{
     DIR, FILE_MAX, FILES_MAX, System, system, system_launcher, system_openers,

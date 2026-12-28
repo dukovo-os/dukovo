@@ -14,6 +14,11 @@
 //! has the person say yes to unless Settings or Atlas asks. It is answered
 //! with an `ok` or an `error` line. [`ask`] sends both to bundled for a
 //! program of the desktop.
+//!
+//! [`LINES`] asks for the lines that apps add to the menu of files
+//! (ADR 1291), which [`read_lines`] reads: an answer of the same form, where
+//! the `opener` lines of a kind are the lines that its files have, each by
+//! its launcher and its way ([`ways`](crate::ways)).
 
 pub mod ask;
 
@@ -23,7 +28,11 @@ use std::sync::Arc;
 use manifest::bundle::launchers::NAME_MAX;
 use manifest::bundle::opens::{RELATED_MAX, TYPE_MAX, check_related, check_scheme, check_type};
 
+use crate::ways::{self, check_way};
 use crate::{LINE_MAX, bad, check_id, either, field, line, text};
+
+/// The request for the lines that apps add to the menu of files.
+pub const LINES: &str = "file-lines";
 
 /// The most characters of what a kind is called.
 const WORDS_MAX: usize = 80;
@@ -228,6 +237,29 @@ pub fn write(kinds: &[Openers]) -> Vec<u8> {
 /// When `input` fails or ends, when the answer is an `error` line, with what
 /// it says, and when a line is not of an answer.
 pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
+    read_with(input, check_id)
+}
+
+/// Reads the answer to [`LINES`] from `input`: for each kind of files that
+/// some app has a line for, those lines, each as an [`Opener`] that is called
+/// as the line and whose launcher ends in the line's way.
+///
+/// # Errors
+///
+/// As [`read`].
+pub fn read_lines(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
+    read_with(input, |id| {
+        let (launcher, way) = ways::split(id);
+        check_id(launcher)?;
+        way.map_or_else(|| Err("a line of the menu of files without its way".into()), check_way)
+    })
+}
+
+/// Reads an answer whose launchers `check` takes.
+fn read_with(
+    input: &mut impl BufRead,
+    check: impl Fn(&str) -> Result<(), String>,
+) -> io::Result<Vec<Openers>> {
     let mut kinds: Vec<Openers> = Vec::new();
     // The apps of the last kind, until all are there, and the places of the
     // kinds that came with apps of their own.
@@ -264,7 +296,7 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
                 if kinds.last().is_some_and(|kind| kind.apps.is_empty())
                     && apps.len() < OPENERS_MAX =>
             {
-                apps.push(opener(rest)?);
+                apps.push(opener(rest, &check)?);
             }
             _ => return Err(bad("a line that is not of the apps that open a kind")),
         }
@@ -273,11 +305,11 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
 }
 
 /// The app that the fields after `opener` say.
-fn opener(fields: &[&str]) -> io::Result<Opener> {
+fn opener(fields: &[&str], check: &impl Fn(&str) -> Result<(), String>) -> io::Result<Opener> {
     let [launcher, key, role, place, step, name, related @ ..] = fields else {
         return Err(bad("an opener line with too few fields"));
     };
-    check_id(launcher).map_err(bad)?;
+    check(launcher).map_err(bad)?;
     let key = if *key == "-" { None } else { Some(text(key, KEY_MAX)?) };
     if key.is_some() != launcher.contains('/') || key.as_deref() == Some("") {
         return Err(bad("a bundle's app has a key, and no other"));
@@ -311,6 +343,23 @@ fn opener(fields: &[&str]) -> io::Result<Opener> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_of_the_menu_of_files_has_its_way_and_an_app_that_opens_files_has_none() {
+        let of = |launcher: &str| {
+            let app = Opener { launcher: launcher.into(), step: None, ..player() };
+            let kind = "text/plain".to_owned();
+            write(&[Openers { kind, words: String::new(), apps: [app].into() }])
+        };
+        let line = of("org.example.player/main@file-count");
+        assert_eq!(read_lines(&mut &line[..]).unwrap()[0].apps.len(), 1);
+        assert!(read(&mut &line[..]).is_err());
+        for wrong in
+            ["org.example.player/main", "a/b/c@file-x", "org.example.player/main@file-../x"]
+        {
+            assert!(read_lines(&mut &of(wrong)[..]).is_err(), "{wrong}");
+        }
+    }
 
     fn player() -> Opener {
         Opener {

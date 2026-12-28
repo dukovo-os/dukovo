@@ -265,7 +265,11 @@ impl Desktopd {
         let known = known.ok_or("There is no app of that name.")?;
         // A page of the system's launcher is asked for as a task is.
         let page = || self.owners.launchers.command_of(launcher, Some(task)).is_some();
-        if !task.is_empty() && !known.tasks.iter().any(|its| its.id == task) && !page() {
+        // At sign-in the manifest of an app says how it starts, which only
+        // its runner reads.
+        let by_itself = || launcher.contains('/') && task == launchers::ways::AT_SIGN_IN;
+        let is_known = || known.tasks.iter().any(|its| its.id == task) || page() || by_itself();
+        if !task.is_empty() && !is_known() {
             return Err("The app has no such task.");
         }
         let how = How::of(how).ok_or("An app cannot be started that way.")?;

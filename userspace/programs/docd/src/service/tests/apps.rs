@@ -479,7 +479,7 @@ fn an_app_opens_its_files_with_others_by_the_desktop() {
     let task = Task::Open { files: files_named, with: None, read_only: false, desktop };
     assert_eq!(world.tasks(), [(DRAW, 2, task)]);
     let start = Start {
-        with: With { app: "org.text".into(), launcher: None },
+        with: With::of("org.text"),
         name: "Text".into(),
         terminal: false,
         files: files(&["/documents/1/a.txt"]),
@@ -693,7 +693,7 @@ fn an_app_sends_no_link_of_the_systems_no_broken_one_and_one_a_second() {
     world.asks_app(DRAW, 1_000, link("mailto:ana@example.org"));
     assert_eq!(world.tasks().len(), 1);
     let start = Start {
-        with: With { app: "org.mail".into(), launcher: None },
+        with: With::of("org.mail"),
         name: "Mail".into(),
         terminal: false,
         files: vec!["mailto:ana@example.org".into()],
@@ -816,7 +816,7 @@ fn an_app_has_a_page_shown_by_its_words_alone_and_one_a_second() {
     world.asks_app(DRAW, 10, settings("sound"));
     assert_eq!(world.told_app(DRAW, 10), [apps::Answer::Ok]);
     let start = Start {
-        with: With { app: "settings".into(), launcher: None },
+        with: With::of("settings"),
         name: "settings".into(),
         terminal: false,
         files: vec!["sound".into()],

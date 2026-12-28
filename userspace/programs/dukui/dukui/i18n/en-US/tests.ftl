@@ -78,6 +78,12 @@ write-prefs-wrap-lines = Wrap lines
 write-prefs-font-size = Font size
 write-prefs-wide-page = Wide page
 write-prefs-preview = Preview
+
+page-prefs-ground = Ground
+page-prefs-wide = Wide
+page-prefs-columns = Columns
+ground-paper = Paper
+ground-sand = Sand
 write-window-another = Another
 
 # A command whose words say which lid it is about.

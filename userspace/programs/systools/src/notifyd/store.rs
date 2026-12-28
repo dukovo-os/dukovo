@@ -64,6 +64,10 @@ const GROUPS_MAX: usize = 256;
 /// [`notifications::LINE_MAX`].
 const NAMES_MAX: usize = 7 * 1024;
 
+/// What the line of the settings has of a kind that is off beside its ID,
+/// with its part of the list that it stands in.
+const KIND_MORE: usize = 8;
+
 /// A sender's notifications beyond this many in [`CROWD_TIME`] show no
 /// banner.
 const CROWD: usize = 4;
@@ -438,7 +442,7 @@ impl Store {
     }
 
     /// How `note` of `owner`'s shows to the account, or none if the person
-    /// wants none of the sender's; counts it.
+    /// wants none of the sender's or none of its kind; counts it.
     pub fn shows(
         &mut self,
         note: &Notification,
@@ -448,10 +452,12 @@ impl Store {
     ) -> Option<Showing> {
         let group = note.group();
         let (now, critical) = (clock.now, note.urgency == Urgency::Critical);
-        let show = self.app(&group, clock).show;
+        let chosen = self.app(&group, clock);
+        let show = chosen.show;
         // The system's critical ones show whatever is chosen.
         let show = if critical && group == Group::System { Some(Show::Banner) } else { show };
-        if show == Some(Show::Off) {
+        let is_off = note.kind.as_ref().is_some_and(|kind| chosen.kinds_off.contains(kind));
+        if show == Some(Show::Off) || is_off {
             return None;
         }
         let asks = show.is_none() && matches!(group, Group::App(_)) && self.asks(&group, clock);
@@ -497,7 +503,7 @@ impl Store {
         }
         while !self.has_room_for(group) {
             let idle = |(group, app): (&Group, &App)| {
-                let chosen = app.show.is_some() || !app.critical;
+                let chosen = app.show.is_some() || !app.critical || !app.kinds_off.is_empty();
                 let kept = self.kept.iter().any(|kept| kept.note.group() == *group);
                 (!chosen && !kept && *group != Group::System).then(|| group.clone())
             };
@@ -514,9 +520,16 @@ impl Store {
 
     /// Whether the settings can name `group` as well.
     fn has_room_for(&self, group: &Group) -> bool {
-        let bytes = |group: &Group| group.to_string().len();
-        let names: usize = self.settings.apps.keys().map(bytes).sum();
-        self.settings.apps.len() < GROUPS_MAX && names + bytes(group) <= NAMES_MAX
+        let names = self.names() + group.to_string().len();
+        self.settings.apps.len() < GROUPS_MAX && names <= NAMES_MAX
+    }
+
+    /// How many bytes the settings have of names, of senders and of their
+    /// kinds that are off.
+    fn names(&self) -> usize {
+        let apps = &self.settings.apps;
+        let kinds = apps.values().flat_map(|app| &app.kinds_off).map(|kind| kind.len() + KIND_MORE);
+        apps.keys().map(|group| group.to_string().len()).chain(kinds).sum()
     }
 
     /// Whether another one of the app `group` asks the person about it.
@@ -592,9 +605,35 @@ impl Store {
                 return Err("the system's critical notifications always count as such".into());
             }
             Change::Critical { app, on } => self.chosen(&app, clock)?.critical = on,
+            Change::Kind { app, kind, on } => self.set_kind(&app, kind, on, clock)?,
         }
         self.changed(clock).settings = true;
         Ok(gone)
+    }
+
+    /// Has the notices of `group` that are of `kind` come, or not.
+    fn set_kind(
+        &mut self,
+        group: &Group,
+        kind: String,
+        on: bool,
+        clock: Clock,
+    ) -> Result<(), String> {
+        notifications::check_kind(&kind)?;
+        if !matches!(group, Group::App(_)) {
+            return Err("only an app has kinds of notices".into());
+        }
+        let has_room = self.names() + kind.len() + KIND_MORE <= NAMES_MAX;
+        let app = self.chosen(group, clock)?;
+        if on {
+            app.kinds_off.remove(&kind);
+        } else if !app.kinds_off.contains(&kind) {
+            if !has_room || app.kinds_off.len() >= notifications::KINDS_MAX {
+                return Err("the settings have no room for another kind of notices".into());
+            }
+            app.kinds_off.insert(kind);
+        }
+        Ok(())
     }
 
     /// The settings of `group`, for the person to change.

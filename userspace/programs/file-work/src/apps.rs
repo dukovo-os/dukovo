@@ -598,7 +598,8 @@ pub struct Open {
 #[serde(rename_all = "kebab-case")]
 pub enum Page {
     /// A page of Settings, by the word it lists it by, or by two with a `/`
-    /// between them for a page in a page.
+    /// between them for a page in a page. `apps/installed/ID` is that of an
+    /// installed app, and one more word a page of the app's own settings.
     Settings(String),
     /// A page of the manual.
     Manual {
@@ -609,8 +610,14 @@ pub enum Page {
     },
 }
 
-/// The most bytes of each word of a [`Page`].
+/// The most bytes of each word of a [`Page`], and of an app's ID there.
 const PAGE_MAX: usize = 64;
+const APP_MAX: usize = 128;
+
+/// What the names of the installed apps' pages of Settings begin with, and
+/// the page there that shows one.
+const OF_APPS: &str = "apps/installed/";
+const APPS_PAGE: &str = "installed-apps";
 
 impl Page {
     /// The program of the system's that shows the page and what it is
@@ -618,14 +625,22 @@ impl Page {
     /// for an option or a path.
     #[must_use]
     pub fn shown_by(&self) -> Option<(&'static str, Vec<String>)> {
-        let word = |text: &str, more: &str| {
-            text.len() <= PAGE_MAX
+        let of = |text: &str, most: usize, more: &str| {
+            text.len() <= most
                 && text.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
                 && text.chars().all(|c| c.is_ascii_alphanumeric() || more.contains(c))
         };
+        let word = |text: &str, more: &str| of(text, PAGE_MAX, more);
         match self {
             Page::Settings(page) => {
                 let is_small = !page.bytes().any(|b| b.is_ascii_uppercase());
+                if let Some(its) = page.strip_prefix(OF_APPS) {
+                    let (app, its) = its.split_once('/').map_or((its, None), |(a, b)| (a, Some(b)));
+                    let is_one = of(app, APP_MAX, "-.@") && its.is_none_or(|its| word(its, "-"));
+                    let words = [Some(APPS_PAGE), Some(app), its].into_iter().flatten();
+                    return (is_small && is_one)
+                        .then(|| ("settings", words.map(str::to_owned).collect()));
+                }
                 let mut words = page.splitn(2, '/');
                 (is_small && words.all(|text| word(text, "-")))
                     .then(|| ("settings", vec![page.clone()]))
@@ -650,17 +665,38 @@ pub struct With {
     /// The ID of the launcher.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launcher: Option<String>,
+    /// The way that the launcher starts, for a line that the app adds to the
+    /// menu of files (ADR 1291): `@file-ID`. docd looks up whether the app
+    /// has that line for the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<String>,
 }
 
 impl With {
     /// The app and the launcher in `BUNDLE/LAUNCHER`, as bundled(8) names
-    /// one, or a program of the system's.
+    /// one, or a program of the system's. A line of the menu of files has its
+    /// way behind the launcher.
     #[must_use]
     pub fn of(launcher: &str) -> With {
-        let (app, launcher) = launcher
-            .split_once('/')
-            .map_or((launcher, None), |(app, launcher)| (app, Some(launcher.to_owned())));
-        With { app: app.to_owned(), launcher }
+        let Some((app, launcher)) = launcher.split_once('/') else {
+            return With { app: launcher.to_owned(), launcher: None, way: None };
+        };
+        // The ID of a bundle can have an `@` of its own.
+        let (launcher, way) = launcher.split_at(launcher.find('@').unwrap_or(launcher.len()));
+        With {
+            app: app.to_owned(),
+            launcher: Some(launcher.to_owned()),
+            way: Some(way.to_owned()).filter(|way| !way.is_empty()),
+        }
+    }
+
+    /// The words after `bundle` that start it, for an app of a bundle.
+    #[must_use]
+    pub fn run_words(&self) -> Option<Vec<String>> {
+        let launcher = self.launcher.as_deref()?;
+        let way = self.way.iter().flat_map(|way| ["--task", way]);
+        let words = ["run", "--launcher", launcher].into_iter().chain(way).chain([&*self.app]);
+        Some(words.map(str::to_owned).collect())
     }
 }
 
@@ -1032,7 +1068,7 @@ pub struct Choosing {
 mod tests {
     use super::{
         Answer, Ask, Beside, Choose, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
-        Offered, Paper, Refused, Reply, Saves, Settings,
+        Offered, Paper, Refused, Reply, Saves, Settings, With,
     };
     use crate::ask;
     use crate::plan::Moment;
@@ -1044,6 +1080,17 @@ mod tests {
 
     fn line(ask: ask::Ask) -> String {
         serde_json::to_string(&ask::Asked { id: 7, ask }).unwrap()
+    }
+
+    #[test]
+    fn a_line_of_the_menu_of_files_names_its_app_its_launcher_and_its_way() {
+        let line = With::of("org.example.write@2/main@file-count");
+        assert_eq!(line.app, "org.example.write@2");
+        assert_eq!(line.launcher.as_deref(), Some("main"));
+        let words = ["run", "--launcher", "main", "--task", "@file-count", "org.example.write@2"];
+        assert_eq!(line.run_words().unwrap(), words);
+        assert_eq!(With::of("org.example.write@2/main").way, None);
+        assert_eq!(With::of("nano").run_words(), None);
     }
 
     #[test]
@@ -1304,6 +1351,18 @@ mod page_tests {
         // A page in a page, as DukUI's `cx.open_settings` names one.
         let shown = Page::Settings("apps/documents".into()).shown_by();
         assert_eq!(shown, Some(("settings", vec!["apps/documents".into()])));
+        // An installed app, and a page of its own settings.
+        for (of, its) in [("org.example.water", ""), ("org.example.water@2", "/general")] {
+            let shown = Page::Settings(format!("apps/installed/{of}{its}")).shown_by();
+            let words = ["installed-apps", of, its.trim_start_matches('/')];
+            let words = words.into_iter().filter(|word| !word.is_empty()).map(str::to_owned);
+            assert_eq!(shown, Some(("settings", words.collect())));
+        }
+        let long = format!("a.{}", "b".repeat(128));
+        for its in ["", "../x", "-x", "A.b", "a.b/", "a.b/../c", "a.b/c/d", "a.b/--c", &long] {
+            let page = Page::Settings(format!("apps/installed/{its}"));
+            assert_eq!(page.shown_by(), None, "{its:?}");
+        }
         let words = manual("File::Find", "3pm").map(|(_, words)| words.join(" "));
         assert_eq!(words.as_deref(), Some("--stay man 3pm File::Find"));
     }

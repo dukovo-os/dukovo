@@ -35,7 +35,7 @@ impl Desktop {
         let first = views::first(&at, files.settings().get(), files.places());
         let view = View { order: files.order(desk.icon_settings().sort), ..first };
         let goals = files.goals();
-        let openers = files.openers().of_all(chosen.iter().map(|item| kinds_of(item)));
+        let openers = files.openers().of_menu(chosen.iter().map(|item| kinds_of(item)));
         make(&Around {
             chosen,
             openers: &openers,

@@ -64,7 +64,7 @@ impl Atlas {
         let Some(pane) = self.pane(id) else { return dukui::menu::Menu::untitled(|_| {}) };
         let chosen = pane.chosen_items();
         let goals = common.drives().goals();
-        let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
+        let openers = common.openers().of_menu(chosen.iter().map(|item| item.kind));
         let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
         let menu = if chosen.is_empty() { around.empty_part() } else { around.menu() };
         self.context(&common, menu, &About::Chosen)

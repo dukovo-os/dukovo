@@ -11,8 +11,8 @@ use super::{TestApp, run};
 use crate::access::Role;
 use crate::element::Element;
 use crate::{
-    App, Commands, Component, Cx, Model, Settings, Shared, Stored, Window, button, col, stepper,
-    stored, toggle,
+    App, CommandArg, Commands, Component, Cx, Model, Settings, Shared, Stored, Window, button, col,
+    stepper, stored, toggle,
 };
 
 #[derive(Stored, Settings, Clone, Debug, Default, PartialEq)]
@@ -117,6 +117,9 @@ fn a_stored_value_outside_the_range_is_the_default_and_the_others_stay() {
     let mut app = TestApp::new(write_app());
     let file = "font-size = 99\nwrap-lines = true\n";
     fs::write(app.data_folder().join("write-prefs.toml"), file).unwrap();
+    // A command of the app's in a terminal reads what the app does.
+    let read = stored::read::<WritePrefs>(&app.data_folder()).unwrap().value;
+    assert_eq!(read, Some(WritePrefs { wrap_lines: true, ..WritePrefs::default() }));
     let size = |app: &mut TestApp| app.find(Role::SpinButton, "Font size").value();
     assert_eq!(size(&mut app), "0");
     assert!(app.find(Role::CheckBox, "Wrap lines").is_checked());
@@ -128,6 +131,103 @@ fn a_stored_value_outside_the_range_is_the_default_and_the_others_stay() {
         assert_eq!(size(&mut app), shown);
         assert!(!app.find(Role::CheckBox, "Wrap lines").is_checked());
     }
+}
+
+/// The ground of a page, of which an older version had others.
+#[derive(CommandArg, Clone, Copy, Debug, Default, PartialEq)]
+enum Ground {
+    #[default]
+    Paper,
+    Sand,
+}
+
+#[derive(Stored, Clone, Debug, Default, PartialEq)]
+struct OldPage {
+    ground: Ground,
+    wide: bool,
+}
+
+#[derive(Stored, Settings, Clone, Debug, Default, PartialEq)]
+#[stored(name = "page-prefs", version = 2, migrate = PagePrefs::from_v1)]
+struct PagePrefs {
+    ground: Ground,
+    wide: bool,
+    columns: u8,
+}
+
+impl PagePrefs {
+    fn from_v1(OldPage { ground, wide }: OldPage) -> PagePrefs {
+        PagePrefs { ground, wide, columns: 0 }
+    }
+}
+
+#[test]
+fn a_setting_that_does_not_read_is_the_default_and_the_others_stay() {
+    let app = TestApp::new(App::new("org.dukovo.test").window(|| Hidden));
+    let folder = app.data_folder();
+    let file = folder.join("page-prefs.toml");
+    let of = |ground, wide, columns| PagePrefs { ground, wide, columns };
+    for (text, held) in [
+        // A choice that is gone, a number that no longer fits, both, and
+        // what an older version of the form had.
+        ("stored-version = 2\nground = \"marble\"\nwide = true\n", of(Ground::Paper, true, 0)),
+        ("stored-version = 2\nground = \"sand\"\ncolumns = 700\n", of(Ground::Sand, false, 0)),
+        (
+            "stored-version = 2\nground = 1\nwide = true\ncolumns = \"2\"\n",
+            of(Ground::Paper, true, 0),
+        ),
+        ("ground = \"marble\"\nwide = true\n", of(Ground::Paper, true, 0)),
+    ] {
+        fs::write(&file, text).unwrap();
+        let found = stored::read::<PagePrefs>(&folder).unwrap();
+        assert_eq!((found.value, found.set_aside), (Some(held), None), "{text}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), text, "nothing is written by reading");
+    }
+
+    // The next write has the default in its place, and what nobody knows
+    // stays.
+    fs::write(&file, "stored-version = 2\nground = \"marble\"\nlater = 3\n").unwrap();
+    stored::write(&folder, &of(Ground::Sand, false, 1)).unwrap();
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(text.contains("ground = \"sand\"") && text.contains("later = 3"), "{text}");
+
+    // A file that is no table of settings at all is damaged as ever.
+    fs::write(&file, "ground = \n").unwrap();
+    assert!(stored::read::<PagePrefs>(&folder).unwrap().set_aside.is_some());
+}
+
+/// A window with nothing in it.
+struct Hidden;
+
+impl Component for Hidden {
+    type Command = WriteWindowCommand;
+
+    fn view(&self) -> Element<WriteWindowCommand> {
+        col![]
+    }
+
+    fn run(&mut self, _command: WriteWindowCommand, _cx: &mut Cx<Hidden>) {}
+}
+
+#[test]
+fn a_running_app_keeps_its_other_settings_as_one_is_written_that_does_not_read() {
+    let mut app = TestApp::new(write_app());
+    app.click(Role::CheckBox, "Wide page");
+    app.settle();
+    let file = app.data_folder().join("write-prefs.toml");
+    fs::write(&file, "font-size = \"large\"\nwrap-lines = true\nwide-page = true\n").unwrap();
+    app.go_and_come_back();
+    let kept = WritePrefs { wrap_lines: true, wide_page: true, ..WritePrefs::default() };
+    assert_eq!(app.stored::<WritePrefs>(), kept);
+    assert_eq!(
+        fs::read_dir(app.data_folder())
+            .unwrap()
+            .filter(|entry| {
+                entry.as_ref().unwrap().file_name().to_string_lossy().contains("damaged")
+            })
+            .count(),
+        0
+    );
 }
 
 #[test]

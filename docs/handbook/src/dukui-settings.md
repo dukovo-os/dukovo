@@ -88,8 +88,9 @@ check refuses: give the fields ranges and types that say it. `bundle.toml`(5) ha
 
 What a person changes there is in the app's file at once, and a running app hears it as any change
 of the model: views show it, and `changes(&prefs, ..)` runs with `cx.origin()` as the person. An app
-that does not run finds it as it starts. A number in the file that is outside its `range`, as after
-an update that takes less, is the default again, with a line in the app's log.
+that does not run finds it as it starts. A value in the file that its setting does not take, as
+after an update with a smaller `range` or one choice fewer, is the default again, with a line in the
+app's log. The other settings stay as they are.
 
 ## A page that has grown
 

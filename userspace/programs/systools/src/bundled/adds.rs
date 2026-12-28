@@ -236,6 +236,19 @@ pub(super) fn set(
     if !is_settings(stream, asker) {
         return Err(not_settings("changes"));
     }
+    let written = set_checked(shared, asker, (id, model, key, line));
+    if let Err(why) = &written {
+        eprintln!("bundled: {id}: a change that Settings made is not written: {why}");
+    }
+    written
+}
+
+/// [`set`], for a program that is Settings.
+fn set_checked(
+    shared: &Shared,
+    asker: u32,
+    (id, model, key, line): (&str, &str, &str, &str),
+) -> Result<String, String> {
     let user = account(asker)?;
     let name = data_name(shared, &shared.lock(), asker, id);
     // A removal waits for what is done here, and what comes after one finds

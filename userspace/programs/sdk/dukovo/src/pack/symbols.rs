@@ -4,12 +4,19 @@
 //! The symbols that `dukovo pack` keeps beside an app: the names and lines
 //! by which an address in a crash report is read (ADR 1280).
 //!
-//! The release build has the lines of its code. The program that is shipped
-//! is a copy without them ([`strip`]), with the same code at the same
-//! addresses, and `NAME.symbols` keeps what was taken out: a zip of
+//! The release build has the lines of its code and its symbol table, whatever
+//! the project's own profile says of them. The program that is shipped is a
+//! copy without either ([`strip`]), with the same code at the same addresses.
+//! It has the names of its functions as the system's own programs have them,
+//! packed in a section, so that reportd(8) names a crash on any computer and
+//! knows it again: a twentieth of the table. A project whose
+//! `[profile.release]` says `strip = true` ships no name at all
+//! ([`ships_names`]).
+//!
+//! `NAME.symbols` keeps what was taken out: a zip of
 //! `program` (the program's path in the bundle and the SHA-256 of what is
-//! shipped), `names` (packed as `function-names` packs them, which is how
-//! reportd(8) reads a program's own) and `lines`
+//! shipped, and its build ID, by which a report names it), `names` (packed as
+//! `function-names` packs them, which is how reportd reads them) and `lines`
 //! ([`function_names::lines`]). The paths in it are those of the build,
 //! which name no folder of this computer. It is never in the `.dkv`.
 
@@ -19,36 +26,83 @@ use std::process::Command;
 
 use app_build::{Context, Error, Result};
 use dkv::zip;
-use function_names::Function;
 use function_names::lines::{Lines, Row};
+use function_names::{Function, SECTION};
 use gimli::{Dwarf, EndianSlice, LittleEndian, SectionId};
 use object::{Object, ObjectSection, ObjectSymbol, SymbolKind};
 
 /// The extension of the file of the symbols.
 pub const EXTENSION: &str = "symbols";
 
-/// A copy of `program` beside it without the lines of its code, made by the
+/// Whether the project whose workspace has the `Cargo.toml` `manifest` ships
+/// the names of its functions: not if its `[profile.release]` takes the
+/// symbols out of a program.
+#[must_use]
+pub fn ships_names(manifest: &str) -> bool {
+    let table: toml::Table = manifest.parse().unwrap_or_default();
+    let release = table.get("profile").and_then(|profiles| profiles.get("release"));
+    match release.and_then(|release| release.get("strip")) {
+        Some(toml::Value::Boolean(strips)) => !strips,
+        Some(toml::Value::String(what)) => what != "symbols",
+        _ => true,
+    }
+}
+
+/// A copy of `program` beside it without its lines and its symbol table, and
+/// with `names` the names of its functions packed, made by the
 /// `rust-objcopy` of `toolchain`: what is shipped.
 ///
 /// # Errors
 ///
-/// If the toolchain has no `rust-objcopy`, or it fails.
-pub fn strip(toolchain: &Path, program: &Path) -> Result<PathBuf> {
+/// If the program cannot be read, the toolchain has no `rust-objcopy`, or it
+/// fails.
+pub fn strip(toolchain: &Path, program: &Path, names: bool) -> Result<PathBuf> {
     let objcopy = objcopy(toolchain).ok_or_else(|| {
         Error::new(format!("{} has no rust-objcopy", toolchain.display()))
             .hint("It comes with Rust: `rustup update` and pack again.")
     })?;
     let shipped = program.with_extension("shipped");
-    let said = Command::new(&objcopy)
-        .arg("--strip-debug")
+    let packed = program.with_extension("names");
+    let mut command = Command::new(&objcopy);
+    command.arg("--strip-all");
+    if names {
+        let bytes = read(program)?;
+        let section = names_of(&parsed(&bytes, program)?, program)?;
+        std::fs::write(&packed, section).context(|| format!("writing {}", packed.display()))?;
+        let mut adds = std::ffi::OsString::from(format!("--add-section={SECTION}="));
+        adds.push(&packed);
+        command.arg(adds);
+    }
+    let said = command
         .args([program, shipped.as_path()])
         .output()
         .context(|| format!("running {}", objcopy.display()))?;
+    if names {
+        std::fs::remove_file(&packed).context(|| format!("removing {}", packed.display()))?;
+    }
     if !said.status.success() {
         let why = String::from_utf8_lossy(&said.stderr);
-        return Err(Error::new(format!("taking the lines out of the program: {why}")));
+        return Err(Error::new(format!("taking the symbols out of the program: {why}")));
     }
     Ok(shipped)
+}
+
+fn read(file: &Path) -> Result<Vec<u8>> {
+    std::fs::read(file).context(|| format!("reading {}", file.display()))
+}
+
+/// The error of a `program` that is none.
+fn wrong(program: &Path) -> Error {
+    Error::new(format!("{} cannot be read as a program", program.display()))
+}
+
+fn parsed<'a>(bytes: &'a [u8], program: &Path) -> Result<object::File<'a>> {
+    object::File::parse(bytes).map_err(|_| wrong(program))
+}
+
+/// The names of the functions of `elf`, which is `program`, packed.
+fn names_of(elf: &object::File<'_>, program: &Path) -> Result<Vec<u8>> {
+    function_names::pack(functions(elf)).map_err(|_| wrong(program))
 }
 
 /// The toolchain's `rust-objcopy`, in the folder of the computer it is for.
@@ -65,15 +119,18 @@ fn objcopy(toolchain: &Path) -> Option<PathBuf> {
 ///
 /// If a file cannot be read, or the program is not one.
 pub fn of(program: &Path, installed: &Path, path: &str) -> Result<Vec<u8>> {
-    let read = |file: &Path| std::fs::read(file).context(|| format!("reading {}", file.display()));
     let bytes = read(program)?;
-    let wrong = || Error::new(format!("{} cannot be read as a program", program.display()));
-    let elf = object::File::parse(&*bytes).map_err(|_| wrong())?;
+    let elf = parsed(&bytes, program)?;
     let shipped = dkv::sums::hex(&dkv::sums::sha256(&read(installed)?));
-    let about = format!("{shipped}  {path}\n");
-    let names = function_names::pack(functions(&elf)).map_err(|_| wrong())?;
-    let lines =
-        function_names::lines::pack(lines(&elf).map_err(|_| wrong())?).map_err(|_| wrong())?;
+    let mut about = format!("{shipped}  {path}\n");
+    if let Some(id) = elf.build_id().ok().flatten() {
+        about.push_str("build ");
+        id.iter().for_each(|byte| about.push_str(&format!("{byte:02x}")));
+        about.push('\n');
+    }
+    let names = names_of(&elf, program)?;
+    let lines = lines(&elf).map_err(|_| wrong(program))?;
+    let lines = function_names::lines::pack(lines).map_err(|_| wrong(program))?;
     let mut writer = zip::Writer::new(Vec::new());
     for (path, data) in [("program", about.as_bytes()), ("names", &names), ("lines", &lines)] {
         writer
