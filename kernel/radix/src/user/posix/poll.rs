@@ -243,7 +243,9 @@ impl Polled {
     /// no_memory when there is no room for one more.
     pub fn watch(&self, watch: &WatchRef) -> Result<()> {
         let tidy = |watches: &mut Vec<WatchRef, Kmalloc>| watches.retain(|held| !held.is_deleted());
-        self.push(|lists| &mut lists.watches, Polled::count_watches, watch.clone(), tidy)
+        self.push(|lists| &mut lists.watches, Polled::count_watches, watch.clone(), tidy)?;
+        self.give_room_back();
+        Ok(())
     }
 
     /// Lets go of its watches, for good: what they watch has gone.
@@ -269,6 +271,38 @@ impl Polled {
             taken
         };
         drop(taken);
+        self.give_room_back();
+    }
+
+    /// Gives back most of the room for its watches, if they were many and
+    /// few are left: nobody pays for room that no watch is in.
+    fn give_room_back(&self) {
+        let is_wide = |held: &Vec<WatchRef, Kmalloc>| {
+            held.capacity() > 64 && held.len() < held.capacity() / 4
+        };
+        let want = {
+            let lists = self.lists.lock_irq();
+            if !is_wide(&lists.watches) {
+                return;
+            }
+            lists.watches.len() * 2
+        };
+        let mut room = Vec::new_in(kmalloc());
+        if room.try_reserve_exact(want).is_err() {
+            return;
+        }
+        {
+            let mut lists = self.lists.lock_irq();
+            if !is_wide(&lists.watches) || lists.watches.len() > room.capacity() {
+                return;
+            }
+            while let Some(kept) = lists.watches.pop() {
+                // There is room for all, as was just looked at.
+                let _ = room.push_within_capacity(kept);
+            }
+            core::mem::swap(&mut lists.watches, &mut room);
+        }
+        drop(room);
     }
 
     /// Adds `thread`, about to wait in `poll`, to its pollers, which its

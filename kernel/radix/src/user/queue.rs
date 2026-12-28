@@ -119,17 +119,18 @@ const DELETED: u8 = 2;
 const POLLED_MAX: usize = 3;
 
 /// What a watch costs the account of the process that adds it: itself,
-/// its counts, its place on the ring and its place in the registry.
-const WATCH_BYTES: u64 = (size_of::<Watch>() + 5 * size_of::<usize>()) as u64;
+/// its counts and its place in a `Polled`. Its places in the registry and on
+/// the ring stay when it goes, so those are charged apart ([`grow`]).
+const WATCH_BYTES: u64 = (size_of::<Watch>() + 3 * size_of::<usize>()) as u64;
 
 /// How many queues may stand one above the other, each watching the next,
 /// as many as Linux allows.
 const NEST_MAX: u8 = 5;
 
 /// How many watches of other queues one queue may have on it. A change goes
-/// to each with interrupts masked, once for each watch that it finds
-/// ready below, so what one costs is bounded by this and not by what the
-/// program that holds the queues can pay for.
+/// to each with interrupts masked, and again for each watch below that it
+/// puts on a ring just looked at. Without a limit that would be the product
+/// of the watches that a program can pay for, not their sum.
 const WATCHERS_MAX: usize = 32;
 
 /// As [`WATCHERS_MAX`], for a queue that watches another: the numbers of
@@ -195,14 +196,19 @@ impl Ready {
     }
 
     /// A change was made to what a watch on the ring watches, which put it
-    /// there if `is_first`, as the only one: its waiters look again, and so
-    /// do its pollers and the queues that watch it, unless they were told
-    /// of a change and have not looked since.
+    /// there if `is_first`, as the only one: its waiters look again then, as
+    /// none sleeps while a watch is on it. So do its pollers and the queues
+    /// that watch it, unless they were told of a change and have not looked
+    /// since.
     fn wake(&self, is_first: bool) {
-        // Takes a full barrier: `peeked` is read after the change was made
-        // and the watch was put on the ring, and a look sets it before it
-        // reads either, so one of the two sees the other.
-        self.waits.wake_all(self.key());
+        // Either way a full barrier: `peeked` is read after the change was
+        // made and the watch was put on the ring, and a look sets it before
+        // it reads either, so one of the two sees the other.
+        if is_first {
+            self.waits.wake_all(self.key());
+        } else {
+            barrier::full();
+        }
         let is_seen =
             self.peeked.load(Ordering::SeqCst) && self.peeked.swap(false, Ordering::SeqCst);
         if !is_first && !is_seen {
@@ -260,10 +266,11 @@ impl Ready {
         self.height.store(height, Ordering::Relaxed);
     }
 
-    /// The first watch on the ring, which stays there.
-    fn first(&self) -> Option<WatchRef> {
+    /// The watch that `after` others on the ring are before, which stays
+    /// there.
+    fn at(&self, after: usize) -> Option<WatchRef> {
         let ring = self.ring.lock_irq();
-        if ring.len == 0 { None } else { ring.slots[ring.head].clone() }
+        if after < ring.len { ring.slots[ring.wrap(ring.head + after)].clone() } else { None }
     }
 
     /// Takes the first watch off the ring.
@@ -551,8 +558,8 @@ struct Registry {
     /// Descriptors' watches, by descriptor: `read`'s, `write`'s and
     /// `poll`'s.
     descriptors: Vec<[Option<WatchRef>; 3], Kmalloc>,
-    /// What `descriptors` costs the accounts of the processes whose watches
-    /// made it grow, which it does by doubling.
+    /// What the tables here and the ring cost the accounts of the processes
+    /// whose watches made them grow. They stay as large as they were.
     charges: Vec<Charge, Kmalloc>,
     /// User events' watches, in order of `ident`.
     users: Vec<WatchRef, Kmalloc>,
@@ -561,6 +568,30 @@ struct Registry {
     on_ring_max: usize,
     /// How many of the watches held are of other queues.
     queues: usize,
+}
+
+/// Makes `table` have room for `wanted` items at the least, twice as many as
+/// the `paid` that are charged already, at the cost of `user`'s process,
+/// which `charges` keeps.
+fn grow<T>(
+    table: &mut Vec<T, Kmalloc>,
+    paid: usize,
+    wanted: usize,
+    user: &UserRef,
+    charges: &mut Vec<Charge, Kmalloc>,
+) -> Result<()> {
+    let no_memory = |_| error(Kernel::NoMemory);
+    if wanted <= table.capacity() {
+        return Ok(());
+    }
+    let size = wanted.max(paid.saturating_mul(2));
+    charges.try_reserve(1).map_err(no_memory)?;
+    let bytes = (size - paid).saturating_mul(size_of::<T>()) as u64;
+    let charge = Account::charge_from(user.process.account(), &user.stock, bytes)?;
+    table.try_reserve_exact(size - table.len()).map_err(no_memory)?;
+    // Room was reserved above.
+    let _ = charges.push_within_capacity(charge);
+    Ok(())
 }
 
 /// A descriptor watch's place in its descriptor's watches.
@@ -611,24 +642,15 @@ impl Registry {
     ///
     /// [`put`]: Registry::put
     fn make_room(&mut self, user: &UserRef, ident: u64, filter: QueueFilter) -> Result<()> {
-        let no_memory = |_| error(Kernel::NoMemory);
         if filter == QueueFilter::User {
-            return self.users.try_reserve(1).map_err(no_memory);
+            let (paid, wanted) = (self.users.capacity(), self.users.len() + 1);
+            return grow(&mut self.users, paid, wanted, user, &mut self.charges);
         }
         // The descriptor was open, so its number is a slot's.
         let index = usize::try_from(ident).map_err(|_| error(Kernel::NoSuchSlot))?;
         if index >= self.descriptors.len() {
-            let (len, room) = (self.descriptors.len(), self.descriptors.capacity());
-            if index >= room {
-                let wanted = (index + 1).max(room.saturating_mul(2));
-                self.charges.try_reserve(1).map_err(no_memory)?;
-                let bytes = (wanted - room) * size_of::<[Option<WatchRef>; 3]>();
-                let account = user.process.account();
-                let charge = Account::charge_from(account, &user.stock, bytes as u64)?;
-                self.descriptors.try_reserve_exact(wanted - len).map_err(no_memory)?;
-                // Room was reserved above.
-                let _ = self.charges.push_within_capacity(charge);
-            }
+            let paid = self.descriptors.capacity();
+            grow(&mut self.descriptors, paid, index + 1, user, &mut self.charges)?;
             while self.descriptors.len() <= index {
                 // Room was reserved above.
                 let _ = self.descriptors.push_within_capacity([None, None, None]);
@@ -813,12 +835,12 @@ impl EventQueue {
         }
         let mut registry = self.registry();
         // Before the look, for the changes that it misses ([`changed`]).
-        self.ready.peeked.store(true, Ordering::SeqCst);
+        self.note_look(&registry);
         barrier::full();
         // At most those that are on the ring now: one put there later tells
         // whoever asks.
         for _ in 0..self.ready.queued.load(Ordering::Acquire) {
-            let Some(first) = self.ready.first() else { break };
+            let Some(first) = self.ready.at(0) else { break };
             if !first.is_deleted() && registry.is_ready(&first) {
                 return true;
             }
@@ -831,6 +853,32 @@ impl EventQueue {
             }
         }
         false
+    }
+
+    /// Notes that the queue is looked at, `registry` being its own, for the
+    /// queues on its ring too: a look that finds another watch ready goes no
+    /// further, and whoever it tells has to hear of what they get next.
+    fn note_look(&self, registry: &Registry) {
+        // Its own first: a change that finds only a lower one noted would
+        // end here, with that note gone.
+        self.ready.peeked.store(true, Ordering::SeqCst);
+        if registry.queues == 0 {
+            return;
+        }
+        for after in 0..self.ready.queued.load(Ordering::Acquire) {
+            let Some(watch) = self.ready.at(after) else { break };
+            // One that was deleted may stand above this queue by now.
+            if let Watched::Queue(inner) = &watch.watched
+                && !watch.is_deleted()
+                && let Some(inner) = inner.upgrade()
+            {
+                let registry = inner.registry();
+                // While it has the note, those on its ring have it too.
+                if !inner.ready.peeked.load(Ordering::SeqCst) {
+                    inner.note_look(&registry);
+                }
+            }
+        }
     }
 
     /// `wait`, for `user`'s thread: its changes, then its events.
@@ -1103,10 +1151,9 @@ impl EventQueue {
         let want = registry.on_ring_max + 1;
         let size = self.ready.ring.lock_irq().slots.len();
         if want > size {
-            let size = want.max(size.saturating_mul(2));
             let mut slots = Vec::new_in(kmalloc());
-            slots.try_reserve_exact(size).map_err(|_| error(Kernel::NoMemory))?;
-            while slots.len() < size {
+            grow(&mut slots, size, want, user, &mut registry.charges)?;
+            while slots.len() < slots.capacity() {
                 // Room was reserved above.
                 let _ = slots.push_within_capacity(None);
             }

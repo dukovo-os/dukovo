@@ -525,6 +525,41 @@ static void nested_edge_unread(void) {
 	close(outer);
 }
 
+// Edge-triggered over two levels: what the lowest gets is told, though the
+// one between has been reported for another file of its own, and nobody has
+// looked further down since.
+static void nested_edge_behind(void) {
+	int top = epoll_create1(0), middle = epoll_create1(0), low = epoll_create1(0);
+	int first[2], second[2], third[2];
+	CHECK(pipe(first) == 0 && pipe(second) == 0 && pipe(third) == 0);
+	CHECK(add(top, middle, EPOLLIN | EPOLLET, 1) == 0);
+	CHECK(add(middle, first[0], EPOLLIN, 2) == 0);
+	CHECK(add(middle, low, EPOLLIN, 3) == 0);
+	CHECK(add(low, second[0], EPOLLIN, 4) == 0);
+	CHECK(add(low, third[0], EPOLLIN, 5) == 0);
+	struct epoll_event event;
+	CHECK(look(top, &event) == 0);
+	CHECK(write(first[1], "a", 1) == 1 && write(second[1], "a", 1) == 1);
+	CHECK(look(top, &event) == 1 && event.data.u64 == 1);
+	CHECK(look(top, &event) == 0);
+	for(int i = 0; i < 2; i++) {
+		CHECK(write(third[1], "a", 1) == 1);
+		CHECK(look(top, &event) == 1);
+		CHECK(look(top, &event) == 0);
+		CHECK(write(second[1], "a", 1) == 1);
+		CHECK(look(top, &event) == 1);
+		CHECK(look(top, &event) == 0);
+	}
+	int *pipes[] = {first, second, third};
+	for(int i = 0; i < 3; i++) {
+		close(pipes[i][0]);
+		close(pipes[i][1]);
+	}
+	close(top);
+	close(middle);
+	close(low);
+}
+
 // Instances closed while another is watched by them, each of which was
 // watched itself: however many went so, the last one's end is a short work.
 static void nested_closed(void) {
@@ -659,6 +694,7 @@ int main(void) {
 	RUN(nested);
 	RUN(nested_edge);
 	RUN(nested_edge_unread);
+	RUN(nested_edge_behind);
 	RUN(nested_closed);
 	RUN(nested_by_turns);
 	RUN(nested_errors);
