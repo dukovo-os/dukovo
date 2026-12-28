@@ -19,6 +19,7 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use accounts::managed::Preset;
 use accounts::policy::{self, Common, Policy};
@@ -29,8 +30,8 @@ use file_work::places::SHARED;
 use crate::account_errors;
 use crate::args::{Arg, Args};
 use crate::authd;
-use crate::prompt;
 use crate::util::{self, Fail, fail, usage};
+use crate::{proc, prompt};
 
 mod ends;
 pub(crate) mod keys;
@@ -41,6 +42,10 @@ mod rules;
 mod second;
 pub(crate) mod session;
 mod steps_json;
+
+/// How long `user remove` waits for what ran for the account to end before
+/// it goes on to the account's home.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
 /// Asks authd `request`; its answer.
 pub fn ask(request: &Request) -> Result<Answer, Fail> {
@@ -512,17 +517,39 @@ fn remove(args: &mut Args) -> Result<i32, Fail> {
             user.uid
         ),
         Home::Archive => {
+            wait_for_end(user.uid);
             let archive = archive_home(&user)?;
             delete_home(&user)?;
             format!("its home is archived in {archive}, for administrators only")
         }
         Home::Delete => {
+            wait_for_end(user.uid);
             delete_home(&user)?;
             format!("its home, {home_path}, is deleted")
         }
     };
     let _ = writeln!(io::stdout(), "{name} is removed: {said}.");
     Ok(0)
+}
+
+/// Waits until nothing runs for the user `uid` any more, for
+/// [`ENDS_WITHIN`] at most. authd has the kernel end the processes of an
+/// account it removes, and answers while they still end; one that does has
+/// files of the home open, which keeps a subvolume there, such as a layer of
+/// a container's image, from being deleted.
+fn wait_for_end(uid: u32) {
+    let start = Instant::now();
+    while start.elapsed() < ENDS_WITHIN
+        && proc::processes().is_ok_and(|all| all.iter().any(|process| runs_for(process, uid)))
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether `process` acts for the user `uid` and has not ended: what has
+/// holds nothing, and is only there for its parent to ask for.
+fn runs_for(process: &proc::Process, uid: u32) -> bool {
+    process.user == uid && process.state != "exited"
 }
 
 /// The folder of what the apps of the account `uid` kept (ADR 1099), from
@@ -917,6 +944,18 @@ mod tests {
         assert_eq!(state(Some(true), false), "disabled");
         // Disabled shows first.
         assert_eq!(state(Some(true), true), "disabled");
+    }
+
+    #[test]
+    fn a_process_that_has_ended_runs_for_no_one() {
+        let process = |user, state: &str| proc::Process {
+            user,
+            state: state.into(),
+            ..proc::Process::default()
+        };
+        assert!(runs_for(&process(1001, "running"), 1001));
+        assert!(!runs_for(&process(1001, "exited"), 1001));
+        assert!(!runs_for(&process(1002, "running"), 1001));
     }
 
     #[test]
