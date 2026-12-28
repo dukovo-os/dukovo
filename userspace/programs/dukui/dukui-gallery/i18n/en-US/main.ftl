@@ -296,7 +296,6 @@ lists-read = Go on each second
 lists-programs = Programs
 lists-program = Program
 lists-load = Load
-lists-percent = { $load } %
 caption-wide = Table wider than its view
 lists-hours = Load by the hour
 lists-hour = { $hour }:00

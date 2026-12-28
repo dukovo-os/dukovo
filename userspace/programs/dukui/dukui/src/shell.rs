@@ -25,9 +25,9 @@ pub use dukui_platform::clipboard::Bytes;
 pub use dukui_platform::shell::{
     BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, Handed, How, Layer, Panel, PanelKeyboard,
     PanelManner, PanelPlace, Pasted, Picture, PictureOf, Pictured, Progress, SceneKind, SceneStep,
-    SceneTarget, SceneTold, Screen, ScreenId, ShellCaret, ShellCopy, ShellDesktops, ShellEvent,
-    ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook, ShellRequest, ShellSession,
-    ShellWindow, Shot, WHOLE, WindowLayout, copied, edge, state,
+    SceneTarget, SceneTold, Screen, ScreenId, ShellCapturing, ShellCaret, ShellCopy, ShellDesktops,
+    ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook, ShellRequest,
+    ShellSees, ShellSession, ShellWindow, Shot, WHOLE, WindowLayout, copied, edge, state,
 };
 pub use dukui_platform::{Content, Offer, Size};
 

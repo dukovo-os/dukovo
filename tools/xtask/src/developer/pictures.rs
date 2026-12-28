@@ -22,7 +22,14 @@ use crate::process::{self, step};
 use crate::{Context, Ctx, Error, Result, image, ports, userspace};
 
 /// The ports whose fonts DukUI writes with.
-const FONTS: [&str; 2] = ["jetbrains-mono", "noto-sans"];
+const FONTS: [&str; 6] = [
+    "jetbrains-mono",
+    "noto-color-emoji",
+    "noto-sans",
+    "noto-sans-math",
+    "noto-sans-symbols",
+    "noto-sans-symbols-2",
+];
 
 /// The looks a picture is taken in, with the end of its file's name.
 const LOOKS: [(&str, &str, f64); 4] = [

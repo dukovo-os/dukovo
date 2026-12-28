@@ -92,6 +92,19 @@ fn locale_line() -> Text {
 }
 // ANCHOR_END: locale
 
+// ANCHOR: fonts
+// ANCHOR: SystemFonts
+// ANCHOR: SystemFont
+/// The names for an app's own menu of fonts: those with Latin letters.
+fn font_menu() -> Vec<FontFamily> {
+    let fonts = system::fonts();
+    let latin = fonts.families().iter().filter(|font| font.scripts().contains(b"Latn"));
+    latin.map(|font| font.family().clone()).collect()
+}
+// ANCHOR_END: SystemFont
+// ANCHOR_END: SystemFonts
+// ANCHOR_END: fonts
+
 // ANCHOR: size_class
 // ANCHOR: SizeClass
 /// Whether the controls go beside the picture or under it.
@@ -142,5 +155,6 @@ fn a_metered_network_waits_with_the_upload() {
     // What a view reads, read outside one.
     assert!(!big_controls());
     assert!(fade_time() > Duration::ZERO);
+    assert!(font_menu().contains(&FontFamily::mono()));
     let _ = (beside, inspector_open);
 }

@@ -163,7 +163,9 @@ impl<C, G: Commands> Editor<C, G> {
     }
 
     /// Shows the document for reading: the person can move the cursor,
-    /// select, copy and find, and nothing they type changes it.
+    /// select, copy and find, and nothing they type changes it. An editor
+    /// that is not read-only and whose command cannot run is dimmed instead,
+    /// and takes no focus.
     #[must_use]
     pub fn read_only(mut self, read_only: bool) -> Editor<C, G> {
         self.read_only = read_only;
@@ -269,8 +271,11 @@ impl ElementKind for EditorKind {
         self.name.clone()
     }
 
+    /// The command made for what shows, which the window asks whether it can
+    /// run. A text that is only read sends none, and is not locked where its
+    /// edits are: the person still selects, copies and finds in it.
     fn command(&self) -> Option<&Act> {
-        Some(&self.shown)
+        (!self.read_only).then_some(&self.shown)
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {

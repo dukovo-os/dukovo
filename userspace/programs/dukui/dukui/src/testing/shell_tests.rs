@@ -242,6 +242,7 @@ fn bar_on(screen: ScreenId) -> Panel {
         backdrop: Backdrop::Glass,
         dismiss: false,
         lent: true,
+        unshared: false,
     }
 }
 

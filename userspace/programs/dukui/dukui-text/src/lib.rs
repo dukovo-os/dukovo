@@ -41,12 +41,13 @@ mod laid;
 pub mod measure;
 mod setting;
 mod shaper;
+mod signs;
 mod style;
 mod trim;
 #[cfg(feature = "testing")]
 mod words;
 
-pub use fonts::{Family, Fonts, IndexProblem, scripts};
+pub use fonts::{Family, Fonts, IndexProblem, LeftOut, scripts};
 pub use laid::{Laid, Line};
 pub use shaper::{Request, Shaper};
 pub use style::{
@@ -54,5 +55,7 @@ pub use style::{
     UI_FAMILY, Weight,
 };
 
+#[cfg(test)]
+mod emoji_tests;
 #[cfg(test)]
 mod tests;

@@ -339,7 +339,13 @@ tab = "Guides"
 title = "Permissions"
 at = "guides/permissions"
 from = "docs/handbook/src/dukui-permissions.md"
-words = "Asking for the camera or the location, and what to do after a no."
+words = "Asking for the screen, for control or for the fonts, and what each answer means."
+
+[[tree.group.page]]
+title = "Capturing the screen"
+at = "guides/capture"
+from = "docs/handbook/src/dukui-capture.md"
+words = "Frames or a picture of the window that a person picks, and when they end."
 
 [[tree.group.page]]
 title = "Notifications"

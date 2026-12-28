@@ -50,6 +50,7 @@ pub(super) fn menu_of(off: &[&str], on: &[&str], bar: bool) -> Vec<Entry<'static
         plain("Keep on top"),
         plain("Show on all desktops"),
         plain("Hide contents in previews"),
+        plain("Keep out of recordings and sharing"),
     ];
     if bar {
         entries.push(plain("Full title bar for this app"));
@@ -592,6 +593,29 @@ fn the_contents_of_an_app_s_windows_are_hidden_in_previews_and_that_is_kept() {
     world.settle();
     world.has_menu_do("Show on all desktops");
     assert_eq!(private(&mut world), [true, true]);
+}
+
+#[test]
+fn an_app_s_windows_are_kept_out_of_captures_and_that_is_kept() {
+    let mut world = World::one_screen();
+    let _program = titled(&mut world, "Letter");
+    let line = "Keep out of recordings and sharing";
+    for on in [true, false] {
+        world.has_menu_do(line);
+        let kept = world.desktop.chose();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].name(), "capture.kept_out.org.dukovo.window-test");
+        assert_eq!(kept[0].value, serde_json::Value::Bool(on));
+        world.opens_menu();
+        assert_eq!(world.menu_line(line).check, if on { Check::On } else { Check::None });
+        world.tap(KEY_ESC);
+        world.settle();
+    }
+    // One that hides its contents is in no picture whatever the line says.
+    world.has_menu_do("Hide contents in previews");
+    world.opens_menu();
+    let row = world.menu_line(line);
+    assert!(row.off && row.check == Check::On);
 }
 
 #[test]

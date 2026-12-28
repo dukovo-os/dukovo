@@ -97,6 +97,11 @@ Give back caches and previews, never anything the person made or chose.
 {{#include ../../../userspace/programs/sdk/examples/src/guides/tasks.rs:trim}}
 ```
 
+The app learns that memory is short, or that the machine runs hot, when it is awake anyway, at most
+once in ten seconds, so an idle app is not woken for it. Heat is `system::power().thermal()`:
+`Nominal`, `Fair`, `Serious` or `Critical`. From `Serious` on, slow down what you do for show, such
+as a preview's frame rate. A test sets it with `set_power`.
+
 ## Network
 
 Talk to a server with `std::net`, or with a crate that builds on it, in a

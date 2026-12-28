@@ -63,6 +63,7 @@ impl Shared {
     /// names.
     pub(crate) fn new(shaper: Shaper, catalog: Catalog) -> Shared {
         i18n::carry(&catalog);
+        crate::system_fonts::hold(&shaper);
         let icons = IconSet::system().unwrap_or_else(|_| IconSet::empty(SYSTEM_ICONS));
         let catalog = Arc::new(catalog);
         let translations = Rc::new(Translations::english());
@@ -90,8 +91,10 @@ impl Shared {
     /// The tests' fonts, English, and the icon set of the source tree.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn for_tests() -> Shared {
+        let shaper = Shaper::new(dukui_text::Fonts::for_tests());
+        crate::system_fonts::hold(&shaper);
         Shared {
-            shaper: Shaper::new(dukui_text::Fonts::for_tests()),
+            shaper,
             catalog: Arc::new(Catalog::new()),
             translations: Rc::new(Translations::english()),
             icons: Rc::new(IconSet::for_tests()),

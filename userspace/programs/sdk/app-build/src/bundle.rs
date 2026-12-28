@@ -50,6 +50,7 @@ pub const KEYS: &[&str] = &[
     "commands",
     "service",
     "files",
+    "fonts",
     "opens",
     "types",
     "actions",
@@ -74,6 +75,9 @@ pub const GITHUB: &str = "github";
 
 /// The keys of `[files]`.
 pub const FILES_KEYS: &[&str] = &["folders"];
+
+/// The keys of `[fonts]`.
+pub const FONTS_KEYS: &[&str] = &["folder"];
 
 /// The keys of `[app]`.
 pub const APP_KEYS: &[&str] = &["keywords", "terminal"];
@@ -107,7 +111,7 @@ pub const SERVICE_KEYS: &[&str] = &[
 ];
 
 /// What of a bundle `dukovo` and the signing make themselves, which `[files]`
-/// may not name, and `target`, where the bundle is made.
+/// and `[fonts]` may not name, and `target`, where the bundle is made.
 const OWN_FOLDERS: &[&str] = &[
     "bin",
     "resources",
@@ -234,6 +238,9 @@ pub struct Bundle {
     pub service: Option<serde_json::Map<String, Json>>,
     /// The folders of the project to carry along.
     pub folders: Vec<String>,
+    /// The folder of the project with the fonts that a bundle of files
+    /// brings for every program, `folder` of `[fonts]` (ADR 1313).
+    pub fonts: Option<String>,
     /// The files and links it opens, as `manifest.json` has them in
     /// `entries`.
     pub opens: Option<Json>,
@@ -580,6 +587,7 @@ impl Reader<'_> {
             commands,
             service,
             folders: self.folders(table)?,
+            fonts: self.fonts(table, kind)?,
             opens: json("opens")?,
             types: json("types")?,
             actions,
@@ -889,19 +897,60 @@ impl Reader<'_> {
         let folders = folders
             .ok_or_else(|| self.wrong("files.folders", "`folders` is a list of folder names"))?;
         for (i, folder) in folders.iter().enumerate() {
-            let path = format!("files.folders.{i}");
-            check_bundle_path(folder).map_err(|why| self.wrong(&path, why))?;
-            let top = folder.split('/').next().unwrap_or_default();
-            // Two names that differ in case alone are one folder on macOS and
-            // Windows.
-            if OWN_FOLDERS.iter().any(|own| own.eq_ignore_ascii_case(top)) {
-                return Err(self.wrong(
-                    &path,
-                    format!("`dukovo` makes `{top}` itself, so it is none to carry along"),
-                ));
-            }
+            self.carried(&format!("files.folders.{i}"), folder)?;
         }
         Ok(folders)
+    }
+
+    /// The folder of `[fonts]`, which only a bundle without a program has:
+    /// what every program reads comes with nothing beside it.
+    fn fonts(&self, table: &toml::Table, kind: Kind) -> Result<Option<String>, Problem> {
+        let Some(fonts) = self.table(table, "fonts")? else { return Ok(None) };
+        self.only("fonts", fonts, FONTS_KEYS)?;
+        if kind != Kind::Files {
+            return Err(self.wrong(
+                "fonts",
+                "`[fonts]` brings fonts for every program, which a bundle of its own does, of \
+                 kind = \"files\"; fonts for this app alone go into `[files]`",
+            ));
+        }
+        if table.contains_key("files") {
+            return Err(self.wrong(
+                "files",
+                "a bundle that brings fonts holds nothing else: put the folders of `[files]` \
+                 into a bundle of their own",
+            ));
+        }
+        let folder = match fonts.get("folder") {
+            Some(toml::Value::String(folder)) => folder,
+            Some(_) => {
+                return Err(self.wrong("fonts.folder", "`folder` is text in double quotes"));
+            }
+            None => {
+                return Err(self.wrong(
+                    "fonts",
+                    "`[fonts]` names the project's folder of fonts: folder = \"fonts\"",
+                ));
+            }
+        };
+        self.carried("fonts.folder", folder)?;
+        Ok(Some(folder.clone()))
+    }
+
+    /// Holds that `folder`, the value of the key `path`, is one of the project
+    /// that can go into the bundle as it is.
+    fn carried(&self, path: &str, folder: &str) -> Result<(), Problem> {
+        check_bundle_path(folder).map_err(|why| self.wrong(path, why))?;
+        let top = folder.split('/').next().unwrap_or_default();
+        // Two names that differ in case alone are one folder on macOS and
+        // Windows.
+        if OWN_FOLDERS.iter().any(|own| own.eq_ignore_ascii_case(top)) {
+            return Err(self.wrong(
+                path,
+                format!("`dukovo` makes `{top}` itself, so it is none to carry along"),
+            ));
+        }
+        Ok(())
     }
 
     /// `value` as JSON, which has no dates.
@@ -963,6 +1012,7 @@ mod tests {
             DATA_KEYS,
             PUBLISH_KEYS,
             FILES_KEYS,
+            FONTS_KEYS,
             COMMAND_KEYS,
             SERVICE_KEYS,
         ];
@@ -1034,6 +1084,32 @@ mod tests {
         assert_eq!(problem.at.line, 2, "a file that is no TOML names the line");
         let big = "#".repeat(FILE_MAX + 1);
         assert!(Bundle::parse(&big).unwrap_err().message.contains("bigger"));
+    }
+
+    #[test]
+    fn only_a_bundle_of_files_alone_brings_fonts_and_it_brings_nothing_beside() {
+        let fonts = |more: &str| {
+            Bundle::parse(&format!(
+                "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\n{more}"
+            ))
+        };
+        let good = fonts("[fonts]\nfolder = \"share/fonts\"\n").unwrap();
+        assert_eq!(good.fonts.as_deref(), Some("share/fonts"));
+        assert_eq!(fonts("").unwrap().fonts, None);
+        for (more, line, words) in [
+            ("[fonts]\n", 4, "folder = "),
+            ("[fonts]\nfolder = 1\n", 5, "double quotes"),
+            ("[fonts]\nfolder = \"../fonts\"\n", 5, "not a path"),
+            ("[fonts]\nfolder = \"licenses\"\n", 5, "none to carry along"),
+            ("[fonts]\nfolders = [\"fonts\"]\n", 5, "not a key"),
+            ("[files]\nfolders = [\"a\"]\n[fonts]\nfolder = \"b\"\n", 4, "nothing else"),
+        ] {
+            let problem = fonts(more).unwrap_err();
+            assert_eq!(problem.at.line, line, "{more}: {}", problem.message);
+            assert!(problem.message.contains(words), "{more}: {}", problem.message);
+        }
+        let app = wrong("[fonts]\nfolder = \"fonts\"\n");
+        assert!(app.message.contains("kind = \"files\""), "{}", app.message);
     }
 
     #[test]

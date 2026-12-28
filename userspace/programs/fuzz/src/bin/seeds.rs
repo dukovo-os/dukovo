@@ -66,7 +66,7 @@ const ALLOW_LIST: &[u8] =
 
 /// The fonts dukui-text's tests set text in, each with the path an index
 /// gives it.
-const TEST_FONTS: [(&str, &[u8]); 3] = [
+const TEST_FONTS: [(&str, &[u8]); 5] = [
     (
         "noto-sans/NotoSans-Ascii.ttf",
         include_bytes!("../../../dukui/dukui-render/testdata/NotoSans-Ascii.ttf"),
@@ -79,7 +79,17 @@ const TEST_FONTS: [(&str, &[u8]); 3] = [
         "jetbrains-mono/JetBrainsMono-Subset.ttf",
         include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
     ),
+    ("noto-color-emoji/NotoColorEmoji-Subset.ttf", EMOJI_FONT),
+    ("noto-sans-math/NotoSansMath-Subset.ttf", SIGNS_FONT),
 ];
+
+/// A font whose glyphs are painted in colors.
+const EMOJI_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-text/testdata/NotoColorEmoji-Subset.ttf");
+
+/// A font of arrows and signs of mathematics.
+const SIGNS_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-text/testdata/NotoSansMath-Subset.ttf");
 
 /// A 16-by-8 JPEG, red on the left and blue on the right, whose Exif says
 /// to turn it a quarter clockwise, as dukui-render's tests have it.
@@ -885,6 +895,9 @@ fn main() {
     put("dukui-value", "skipped-tag", b"\x00\xa1\x61x\xda\x54\x74\x00\x01\x07");
     put("dukui-value", "needed-tag", b"\x00\xa1\x61x\xda\x54\x75\x01\x04\x07");
     put("dukui-value", "long-list", b"\x01\xa1\x65value\x9b\xff\xff\xff\xff\xff\xff\xff\xff\x01");
+
+    put("font-file", "emoji", EMOJI_FONT);
+    put("font-file", "signs", SIGNS_FONT);
 
     put("font-index", "empty", &Index::default().write());
     let faces = TEST_FONTS

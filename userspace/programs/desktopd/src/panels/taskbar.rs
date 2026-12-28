@@ -24,8 +24,8 @@ use std::sync::{MutexGuard, PoisonError};
 use dukui::clipboard::ClipboardData;
 use dukui::prelude::*;
 use dukui::shell::{
-    self, Backdrop, Layer, Panel, PanelKeyboard, PanelManner, ScreenId, ShellEvent, ShellKey,
-    ShellKeyKind, ShellRequest,
+    self, Backdrop, Layer, Panel, PanelKeyboard, PanelManner, ScreenId, ShellCapturing, ShellEvent,
+    ShellKey, ShellKeyKind, ShellRequest,
 };
 use dukui::{Attributes, CommandState, Commands, WindowId};
 use settings_file::desktop::{self, Edge};
@@ -35,8 +35,8 @@ use self::grip::{Grip, Pull, grip};
 use super::previews::{self, Buttons};
 use super::super_menu::{self, At};
 use super::{
-    Dragged, FILES, acts, banners, center, copies, dropped_on_app, edit, lay, lines, lists, notice,
-    own_picture, views,
+    Dragged, FILES, acts, banners, captures, center, copies, dropped_on_app, edit, lay, lines,
+    lists, notice, own_picture, views,
 };
 use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
 use crate::desktop_files::DesktopFiles;
@@ -126,6 +126,8 @@ pub(super) enum TaskbarCommand {
     Nothing(Text),
     /// The AI clients' mark was pressed.
     Clients,
+    /// The mark of the apps that see the screen was pressed.
+    Captures,
     /// The newest AI client's name has shown long enough.
     Named,
     /// The system told of a change.
@@ -165,6 +167,7 @@ impl Commands for TaskbarCommand {
             TaskbarCommand::Eject(_) => "taskbar.eject",
             TaskbarCommand::Nothing(_) => "taskbar.nothing",
             TaskbarCommand::Clients => "taskbar.clients",
+            TaskbarCommand::Captures => "taskbar.captures",
             TaskbarCommand::Named => "taskbar.named",
             TaskbarCommand::System(_) => "taskbar.system",
         }
@@ -253,6 +256,8 @@ pub(super) struct Taskbar {
     /// Whether the signs the person hid show for now.
     hidden_show: bool,
     acting: Acting,
+    /// The apps that see the screen, or something of it.
+    captures: Vec<ShellCapturing>,
     notes: Shared<Notes>,
     /// The banners' panel, if this is the main screen's and it opened one.
     banners: Option<WindowId>,
@@ -290,6 +295,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         quick: Shared::of_app(),
         hidden_show: false,
         acting: Acting::default(),
+        captures: Vec::new(),
         notes: Shared::of_app(),
         banners: None,
     };
@@ -304,6 +310,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Taskbar> {
         backdrop: Backdrop::Glass,
         dismiss: false,
         lent: true,
+        unshared: false,
     })
 }
 
@@ -783,6 +790,7 @@ impl Component for Taskbar {
                 }
                 (self.acting.names, self.acting.more) = (names, more);
             }
+            TaskbarCommand::Told(ShellEvent::Captures(apps)) => self.captures = apps,
             TaskbarCommand::Told(_) => {}
             TaskbarCommand::Named => (self.acting.named, self.acting.until) = (false, None),
             // A span that runs as the clock is set begins again, as its
@@ -817,6 +825,7 @@ impl Component for Taskbar {
             }
             TaskbarCommand::Nothing(_) => {}
             TaskbarCommand::Clients => cx.ask_shell(ShellRequest::ShowClients),
+            TaskbarCommand::Captures => captures::open(&self.captures, screen, &self.desk, cx),
             TaskbarCommand::Tick(now) => self.now = now,
             TaskbarCommand::Look => {
                 self.say(cx);

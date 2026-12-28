@@ -274,7 +274,9 @@ Set for what runs in a tab: _TERM_ and _COLORTERM_.
 _/system/resources/fonts/jetbrains-mono/_
 	The typeface the text is drawn in, JetBrains Mono, which comes with
 	Dukovo. A character it does not have is taken from another font
-	beside it if one has it, and otherwise shows as an empty box.
+	beside it if one has it, then from a font that an installed bundle
+	brings (*dukovo-font-index*(5), FOLDERS), and otherwise shows as an
+	empty box.
 	Lines and blocks (U+2500 to U+259F) are drawn by terminal itself,
 	so that they meet from cell to cell.
 

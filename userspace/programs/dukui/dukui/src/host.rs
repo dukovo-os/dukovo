@@ -35,6 +35,7 @@
 //! render thread's frame timeline beside `plan`.
 
 pub(crate) mod beside;
+mod capture;
 mod chooser;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "host/elsewhere/clock.rs")]
 mod clock;
@@ -78,6 +79,7 @@ mod other_way;
 mod palette;
 mod pan;
 mod past;
+mod permissions;
 #[cfg(any(test, feature = "shell"))]
 mod pictures;
 mod plan;
@@ -100,6 +102,7 @@ mod shortcuts;
 mod showing;
 mod sizes;
 mod spots;
+mod strain;
 mod surfaces;
 mod tabs;
 mod taskbar;
@@ -108,6 +111,9 @@ mod tests;
 mod text_input;
 mod tips;
 mod title_bar;
+mod verify;
+#[cfg(all(test, feature = "testing"))]
+mod verify_tests;
 mod waits;
 mod windows;
 
@@ -262,6 +268,8 @@ pub(crate) struct AppHost<P: Platform> {
     unseen: memory::Unseen,
     /// The battery's charge, once the app runs.
     charge: power::ChargeWatch,
+    /// The machine's heat and memory, looked at when the app is awake.
+    strain: strain::Strain,
     /// The machine's network, for the app to hear of.
     network: network::NetworkWatch,
     /// The session's end, and a restart.
@@ -929,9 +937,12 @@ impl WindowHost {
             | Event::Drag { .. }
             | Event::DragEnded(_)
             | Event::Shortcut(_)
+            | Event::Permission(_)
             | Event::SigningOut { .. }
             | Event::SignOutCanceled { .. }
             | Event::Updated { .. }
+            | Event::Verified { .. }
+            | Event::Capture { .. }
             | Event::Power { .. }
             | Event::Sleep
             | Event::Wake
@@ -1093,6 +1104,8 @@ impl WindowHost {
         {
             drag.session = given;
         }
+        app.runtime.drop_verify_asks(self.root);
+        app.runtime.drop_capture_asks(self.root);
         app.runtime.close_root(self.root);
         app.platform.close(self.id);
         app.render.note(Note::Closed(self.id));
@@ -1116,6 +1129,9 @@ impl WindowHost {
         }
         self.edit_rows(app);
         self.open_emoji_asks(app);
+        self.send_verify_asks(app);
+        self.send_capture_asks(app);
+        self.ask_permission(app);
         self.deliver_chosen(app);
     }
 
@@ -1272,6 +1288,10 @@ impl WindowHost {
         // Menus that wait for the window's answer to their standard
         // commands, or for a component's method, get it.
         if self.answer_menus(app) {
+            relaid |= self.tree.layout(size);
+        }
+        // The palette that waits for a query's choices gets them.
+        if self.choices_arrived(app) {
             relaid |= self.tree.layout(size);
         }
         // Fields that list suggestions get the component's method's answer.

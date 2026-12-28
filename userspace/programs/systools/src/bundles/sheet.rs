@@ -222,6 +222,9 @@ pub fn write(facts: &Facts<'_>) -> String {
         }
     }
     let _ = writeln!(o, "  {} files, {}", facts.files, size(facts.bytes));
+    if m.fonts().is_some() {
+        let _ = writeln!(o, "  It brings fonts, which every program on this computer can use.");
+    }
     if let Some(support) = &m.support {
         let _ = writeln!(o, "  Its publisher takes problem reports at {}", shown(&support.0, 100));
     }
@@ -804,6 +807,34 @@ mod tests {
         let mut manifest = manifest::bundle::from_json(&required).unwrap();
         manifest.terminal = true;
         assert_eq!(said(&manifest), "Show windows");
+    }
+
+    #[test]
+    fn the_sheet_says_that_a_bundle_brings_fonts_for_every_program() {
+        let manifest = manifest::bundle::from_json(
+            r#"{"manifest_version": 2, "id": "org.example.fonts", "name": "Fonts",
+                "summary": "Letters", "version": "1.0.0", "publisher": {"name": "Example"},
+                "license": "OFL-1.1", "requires_os": "1.0", "architectures": ["x86_64"],
+                "programs": {}, "commands": [], "permissions": {},
+                "entries": {"fonts": {"folder": "fonts"}}}"#,
+        )
+        .unwrap();
+        let mut random = [3u8; 40];
+        random[0] = 4;
+        let sheet = write(&Facts {
+            manifest: &manifest,
+            key: &SecretKey::generate(&random).unwrap().public(),
+            trust: &Trust::Unknown,
+            place: Place::Everyone,
+            files: 3,
+            bytes: 12_345,
+            replaces: None,
+            flaws: None,
+            all_flaws: false,
+        });
+        let line = "\n  It brings fonts, which every program on this computer can use.\n";
+        assert!(sheet.contains(line), "{sheet}");
+        assert!(!sheet.contains("Commands:"), "{sheet}");
     }
 
     #[test]

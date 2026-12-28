@@ -9,6 +9,7 @@
 //! in what was drawn: a button is where the person sees it, at every zoom.
 
 use smithay::utils::{Logical, Point, Rectangle, Size};
+use window_frame::Rect;
 use window_frame::consent::{self, Laid, Lit, Placed, Spot, State};
 
 use super::sheet::{Made, Sheet, Shows};
@@ -86,7 +87,7 @@ impl Showing {
             around_stale: false,
             picture: Picture::default(),
             look,
-            made: Made::default(),
+            made: sheet.untouched(),
             scrolled: 0,
             shown: 0,
             lit: Lit::default(),
@@ -170,7 +171,7 @@ impl Showing {
     }
 
     /// The card is on a screen as it was last drawn. Returns whether every
-    /// part has been there from now on. A part that was jumped over has
+    /// part that there is to read has been there from now on. A part that was jumped over has
     /// not, nor what is below it: what shows counts once it goes on where
     /// what was shown ends.
     pub fn drawn(&mut self) -> bool {
@@ -182,7 +183,7 @@ impl Showing {
         let cut = scrolled < placed.most_scrolled();
         let to = scrolled + placed.view.h - if cut { placed.fade } else { 0 };
         self.shown = self.shown.max(to);
-        self.made.seen = self.shown >= placed.whole;
+        self.made.seen = self.shown >= placed.read;
         self.made.seen
     }
 
@@ -280,6 +281,12 @@ impl Showing {
         let from = Point::from((points(rect.x), points(rect.y)));
         let size = Size::from((points(rect.w), points(rect.h)));
         Some(Rectangle::new(self.at.to_f64() + from, size))
+    }
+
+    /// The place of each tile's picture and what of that shows, in the pixels
+    /// that the card is drawn in from its corner.
+    pub fn pictures(&self) -> impl Iterator<Item = (Rect, Rect)> + '_ {
+        self.placed().pictures_at(self.scrolled)
     }
 
     /// What of the card is at the place `at` of the desktop.

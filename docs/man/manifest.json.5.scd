@@ -456,18 +456,39 @@ below), and *plugins* (1.10).
 	*bundle feed* makes and signs one (*bundle*(1), OWN FEEDS). It lists
 	each bundle as a catalog does.
 
-*entries* = { *launchers* = [...], *opens* = [...], *types* = [...] }
+*entries* = { *launchers* = [...], *opens* = [...], *types* = [...],
+*fonts* = {...} }
 	How its apps show on the desktop, from manifest version 2, a preview
 	until Dukovo 1.0.0 (ADR 1203). Each of at most 16 *launchers* has an
 	*id*, unique in the bundle, a *program* of *programs*, and if wanted
 	a *name*, *summary*, *arguments*, *icon*, *keywords*, *terminal* and
 	at most 8 *tasks*; *launchers*(5) says each. A bundle that asks for
 	*display* and names none has one made from its first program.
-	*opens* and *types* say what they open (OPENING FILES AND LINKS).
+	*opens* and *types* say what they open (OPENING FILES AND LINKS), and
+	*fonts* that the bundle brings fonts for every program (FONTS).
 
 *translations* = { _"language"_: { *name*, *summary*, *description*, *why* } }
 	Its texts in other languages, by BCP 47 tag such as *"de"* or
 	*"pt-BR"*; *why* gives the reason for each permission it asks for.
+
+# FONTS
+
+A bundle whose *entries.fonts* names a *folder* brings the fonts in it for every
+program of the computer (ADR 1313):
+
+```
+"entries": { "fonts": { "folder": "fonts" } }
+```
+
+Every program reads them, so such a bundle holds nothing else. It has no
+*programs*, *commands*, *services*, *permissions*, *data*, *provides*, *uses*,
+*actions*, *add_ons* or *line*, and no other *entries*. The folder holds
+_.ttf_, _.otf_ and _.ttc_ files, their licenses as _.txt_ files, and _index_,
+which is dukovo-font-index(5); *bundle.toml*(5) has the bounds. Signing the
+bundle writes the index. *bundled*(8) has it made anew from the fonts as it
+unpacks the bundle, by a process that holds nothing but the bundle, and
+refuses one that is not the same bytes. The bundle is installed for everyone
+and not for one person.
 
 # OPENING FILES AND LINKS
 
@@ -548,9 +569,10 @@ breaks these rules is passed over where the bundle is installed.
 Each permission has the words the system shows for it and a way it is
 given: at install, with the bundle; on first use, asked the first time
 it runs wanting it, on the console's trusted prompt; with a warning, the
-same way, in red; by an administrator; or always, unless the person
-turns it off with *bundle revoke* (*bundle*(1), PERMISSIONS). Version 1
-defines these:
+same way, in red; by an administrator; always, unless the person turns
+it off with *bundle revoke* (*bundle*(1), PERMISSIONS); or at use, while
+the app runs, once the person does what needs it (*AT USE* below).
+Version 1 defines these:
 
 [[ *Permission*
 :- *What the system says*
@@ -609,6 +631,12 @@ defines these:
 |  *clipboard.read*
 :  Read the clipboard while not in front
 :  on first use
+|  *screen.capture*
+:  Ask you to share a window or the screen, which you pick each time
+:  at use
+|  *input.control*
+:  Ask to use your mouse and keys, each time anew
+:  at use
 |  *processes.debug*
 :  Trace or debug your other programs
 :  with a warning
@@ -636,12 +664,33 @@ as a clipboard manager does.
 These are reserved, each until the release that brings it: *devices.usb*
 (1.6), *devices.camera* (1.6.6), *devices.microphone* (1.7),
 *devices.bluetooth* (1.6.5), *devices.scanner* (1.7.1),
-*devices.gpu-compute* (1.6), *devices.hardware* (1.8), *screen.capture*
-(1.5.2), *input.control* (1.5), *shortcuts.global* (1.5), *background*
-(1.6), *location* (1.6), *contacts*, *calendar*, *reminders* and *mail*
-(1.5.6) and *ai.ask* (1.10). A release defines a
+*devices.gpu-compute* (1.6), *devices.hardware* (1.8), *fonts* (1.5.2),
+*shortcuts.global* (1.5), *background* (1.6), *location* (1.6),
+*contacts*, *calendar*, *reminders* and *mail* (1.5.6) and *ai.ask*
+(1.10). A release defines a
 permission in the manifest version there is then: a Dukovo that lacks
 it refuses the bundle and names the permission and its release.
+
+## AT USE
+
+An app starts without being asked about a permission that is given at
+use, whether its manifest says that it requires it or not. It asks while
+it runs, and only what the person does themselves in one of its windows
+brings the question up (ADR 1270). What they answer lasts as the
+permission says:
+
+[[ *Permission*
+:- *Answers*
+|  *screen.capture*
+:  Allow; only this time; don't allow. An app that runs from a folder in
+   development is asked about anew each time it runs
+|  *input.control*
+:  Allow until it is stopped; don't allow. Never kept
+
+"Only this time" ends when the app does, or as the session locks. After
+a "don't allow" the app is not asked about again, and is told no, until
+the person changes that. An app that names none of these in its manifest
+is refused without a question.
 
 Dukovo may later narrow what a permission gives, or ask again, when that
 protects people: a bundle keeps installing and running, perhaps with

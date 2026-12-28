@@ -77,7 +77,7 @@ impl Away {
 }
 
 /// A share of a whole drawn at random, from 0 to 1.
-fn a_share() -> f64 {
+pub(super) fn a_share() -> f64 {
     let mut bytes = [0; 4];
     match sysapi::random::fill(&mut bytes) {
         Ok(()) => f64::from(u32::from_ne_bytes(bytes)) / f64::from(u32::MAX),
@@ -152,6 +152,9 @@ impl<P: Platform> AppHost<P> {
         }
         self.app.runtime.clipboard_changed(Vec::new());
         self.app.runtime.names_are_gone();
+        self.app.runtime.permission_put_off();
+        self.app.runtime.verifications_ended();
+        self.app.runtime.captures_ended();
         for window in self.windows.iter_mut().filter(|window| window.open) {
             window.enter();
             window.let_go(&mut self.app);
@@ -213,6 +216,8 @@ impl<P: Platform> AppHost<P> {
         system::report(Feature::PointerLock, app.platform.holds_pointers());
         app.runtime.attach_clipboard(app.platform.clipboard());
         app.runtime.shortcuts.propose_again();
+        // What was asked while there was none went nowhere.
+        app.runtime.permission_put_off();
         // It was told nothing of the taskbar button either.
         self.told_taskbar = taskbar::Told::default();
         for index in 0..self.windows.len() {

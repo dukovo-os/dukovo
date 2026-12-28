@@ -41,7 +41,7 @@ use crate::app::{App, Begin, Folders};
 use crate::game::{bar, replay};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
-use crate::permission::{PermissionKind, PermissionState};
+use crate::permission::PermissionState;
 use crate::recording::play::GoesOn;
 use crate::recording::{Played, Recording};
 use crate::rng::Rng;
@@ -316,7 +316,7 @@ impl Alive {
         {
             self.question += 1;
             self.asked = true;
-            let permission = name_of(permission).to_owned();
+            let permission = permission.name().to_owned();
             self.voice.say(Say::Asks { question: self.question, permission, reason });
         }
         !self.ended
@@ -425,19 +425,4 @@ impl Alive {
 fn direction(shown: &Shown) -> Option<Direction> {
     let right_to_left = shown.right_to_left?;
     Some(if right_to_left { Direction::RightToLeft } else { Direction::LeftToRight })
-}
-
-/// The name of a permission in the manifest.
-fn name_of(kind: PermissionKind) -> &'static str {
-    match kind {
-        PermissionKind::Camera => "devices.camera",
-        PermissionKind::Microphone => "devices.microphone",
-        PermissionKind::ScreenCapture => "screen.capture",
-        PermissionKind::Location => "location",
-        PermissionKind::Contacts => "contacts",
-        PermissionKind::Calendar => "calendar",
-        PermissionKind::Notifications => "notifications",
-        PermissionKind::Background => "background",
-        PermissionKind::Fonts => "fonts",
-    }
 }

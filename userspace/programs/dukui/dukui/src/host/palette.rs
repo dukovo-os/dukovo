@@ -21,6 +21,7 @@
 //! When an entry is missing, compare the query with the entry's words and
 //! keywords in the person's language and in English (`Entry::haystack`).
 
+mod asked;
 pub(in crate::host) mod layer;
 
 use std::rc::Rc;
@@ -112,6 +113,8 @@ struct Entry {
     /// Why it cannot run.
     reason: Option<String>,
     group: Group,
+    /// Whether a query of its owner listed it, and no control holds it.
+    asked: bool,
     /// What `reach()` runs; none once it was taken.
     reached: Option<Reached>,
 }
@@ -140,6 +143,8 @@ struct Open {
     visible: Vec<Line>,
     /// The widget that had the focus.
     restore: Option<NodeRef>,
+    /// The queries of choices that have not answered.
+    waiting: Vec<asked::Waiting>,
 }
 
 /// What a window keeps of its palette.
@@ -218,6 +223,14 @@ impl Open {
     }
 }
 
+/// Where the menus put the command `id`.
+fn group_of(id: &str) -> Group {
+    match Standard::from_id(id) {
+        Some(standard) => Group::Standard(standard.group()),
+        None => Group::App(id.split('.').next().unwrap_or_default().to_owned()),
+    }
+}
+
 /// How far `haystack`, which begins with the label, is from what the person
 /// typed: 0 where it begins with that, 1 where a word in it does, else 2.
 fn how_far(haystack: &str, query: &str) -> u8 {
@@ -286,7 +299,8 @@ impl WindowHost {
         }
         let Some(view) = self.view.clone() else { return };
         let restore = self.tree.focused_ref();
-        let entries = self.overlay_entries(app, &view, mode);
+        let mut entries = self.overlay_entries(app, &view, mode);
+        let waiting = self.ask_choices(app, &view, mode, &mut entries);
         let mut open = Open {
             mode,
             query: String::new(),
@@ -296,6 +310,7 @@ impl WindowHost {
             top: 0,
             visible: Vec::new(),
             restore,
+            waiting,
         };
         open.filter(&self.palette.recent);
         self.palette.open = Some(open);
@@ -368,6 +383,10 @@ impl WindowHost {
     /// Closes the overlay and gives the focus back to where it was.
     fn close_overlay<P: Platform>(&mut self, app: &mut Common<P>) {
         let Some(open) = self.palette.open.take() else { return };
+        // Nobody would read what their queries answer.
+        for waiting in &open.waiting {
+            app.runtime.give_up_call(&waiting.chain);
+        }
         self.overlay_closed(app, open.restore.as_ref());
     }
 
@@ -495,6 +514,7 @@ impl WindowHost {
         let Some(&index) = open.shown.get(open.chosen) else { return };
         let entry = &mut open.entries[index];
         let (id, label) = (entry.id, entry.label.clone());
+        let asked = entry.asked;
         let reached = entry.reached.take();
         self.palette.recent.retain(|(kept, words)| !(*kept == id && *words == label));
         self.palette.recent.insert(0, (id, label));
@@ -502,7 +522,12 @@ impl WindowHost {
         let (Some(reached), Some(view)) = (reached, self.view.clone()) else { return };
         // The view may have changed while the palette was open: the entry
         // runs as the view offers its command now, or not at all.
-        match self.reached_again(app, &view, &reached) {
+        let now = if asked {
+            self.asked_again(app, &view, reached)
+        } else {
+            self.reached_again(app, &view, &reached)
+        };
+        match now {
             Some(now) => {
                 app.runtime.arrives_by(Via::Palette);
                 self.reach(app, &view, now);
@@ -644,6 +669,45 @@ impl WindowHost {
         reachable
     }
 
+    /// What the query is looked for in, lowercase: the label and the
+    /// keywords in the person's language and in English.
+    fn haystack(
+        &self,
+        english: &Translations,
+        command: &dyn AnyCommand,
+        label: &str,
+        english_choice: Option<String>,
+    ) -> String {
+        let env = self.tree.env();
+        let message = label_message(command);
+        let keywords = |translations: &Translations| {
+            command.message().and_then(|text| translations.attribute(&text, "keywords"))
+        };
+        [
+            Some(label.to_owned()),
+            keywords(&env.translations),
+            Some(english.format(&message)),
+            keywords(english),
+            english_choice,
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        // The marks that keep a value's direction apart are not typed.
+        .replace(['\u{2068}', '\u{2069}'], "")
+    }
+
+    /// Why a command in `state` cannot run, in the person's words.
+    fn reason_of(&self, state: &CommandState) -> Option<String> {
+        (!state.is_available()).then(|| {
+            let why = state.reason().cloned();
+            let why = why.unwrap_or_else(|| Text::message("dukui-palette-unavailable"));
+            self.tree.env().text(&why)
+        })
+    }
+
     /// The commands the overlay lists, from what a key may reach now.
     fn overlay_entries<P: Platform>(
         &mut self,
@@ -713,34 +777,10 @@ impl WindowHost {
                 }
                 None => env.label(command),
             });
-            let message = label_message(command);
-            let keywords = |translations: &Translations| {
-                command.message().and_then(|text| translations.attribute(&text, "keywords"))
-            };
-            let haystack = [
-                Some(label.clone()),
-                keywords(&env.translations),
-                Some(english.format(&message)),
-                keywords(&english),
-                choice.as_ref().map(|choice| english.format(choice)),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-            // The marks that keep a value's direction apart are not typed.
-            .replace(['\u{2068}', '\u{2069}'], "");
-            let reason = if state.is_available() {
-                None
-            } else {
-                let why = state.reason().cloned();
-                Some(env.text(&why.unwrap_or_else(|| Text::message("dukui-palette-unavailable"))))
-            };
-            let group = match Standard::from_id(command.id()) {
-                Some(standard) => Group::Standard(standard.group()),
-                None => Group::App(command.id().split('.').next().unwrap_or_default().to_owned()),
-            };
+            let english_choice = choice.as_ref().map(|choice| english.format(choice));
+            let haystack = self.haystack(&english, command, &label, english_choice);
+            let reason = self.reason_of(&state);
+            let group = group_of(command.id());
             entries.push(Entry {
                 id: command.id(),
                 label,
@@ -752,6 +792,7 @@ impl WindowHost {
                 waits,
                 reason,
                 group,
+                asked: false,
                 reached: Some(reached),
             });
         }
@@ -776,6 +817,8 @@ impl WindowHost {
     }
 }
 
+#[cfg(all(test, feature = "testing"))]
+mod asked_tests;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 /// The values the element `node` offers for the command `id`: its own, or

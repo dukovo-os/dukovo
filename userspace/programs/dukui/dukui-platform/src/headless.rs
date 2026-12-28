@@ -62,12 +62,14 @@ use crate::{
     WindowAnswer, WindowId, WindowOptions, WindowState,
 };
 
+mod capture;
 mod drag;
 mod panels;
 mod pointer_lock;
 mod popups;
 mod tabs;
 
+pub use capture::Capturing;
 pub use drag::Brought;
 
 /// A frame the platform was handed, as the screen would have it.
@@ -283,6 +285,9 @@ pub struct Headless {
     spots: BTreeMap<WindowId, Spots>,
     /// How many times an app told where its spots are, in any window.
     spots_told: usize,
+    /// What the person was asked for, each by its name in the manifest with
+    /// the app's reason, in order.
+    permissions_asked: Vec<(String, String)>,
     /// The keys the commands were given, by command ID.
     shortcuts: BTreeMap<String, String>,
     /// The proposals not yet answered: a window server answers when the
@@ -317,6 +322,9 @@ pub struct Headless {
     /// The app's `unsaved`, in order: each sign-out's serial and the
     /// window it named.
     unsaved: Vec<(u32, WindowId)>,
+    verifications: Vec<(u32, WindowId, String, u32)>,
+    /// The captures of the screen the app asked for.
+    captures: Vec<Capturing>,
     /// The serials of the sign-outs the app said it was done with.
     signed_out: Vec<u32>,
     /// How often the app asked for the service that answers AI clients.
@@ -371,6 +379,7 @@ impl Headless {
             pointer_lock: pointer_lock::PointerLock::default(),
             spots: BTreeMap::new(),
             spots_told: 0,
+            permissions_asked: Vec::new(),
             shortcuts: BTreeMap::new(),
             proposed: Vec::new(),
             labels: BTreeMap::new(),
@@ -384,6 +393,8 @@ impl Headless {
             active: None,
             claims: BTreeMap::new(),
             unsaved: Vec::new(),
+            verifications: Vec::new(),
+            captures: Vec::new(),
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
@@ -402,10 +413,11 @@ impl Headless {
     }
 
     /// The window server is there again: the app's next
-    /// [`Platform::reconnect`] succeeds. It knows no windows, and its
-    /// clipboard is empty.
+    /// [`Platform::reconnect`] succeeds. It knows no windows and no
+    /// captures, and its clipboard is empty.
     pub fn start_server(&mut self) {
         self.server = Server::Back;
+        self.captures.clear();
     }
 
     /// Has the app be told `event`, after what it was told already.
@@ -431,6 +443,24 @@ impl Headless {
     /// serial, in the order it said so.
     pub fn unsaved_told(&self) -> &[(u32, WindowId)] {
         &self.unsaved
+    }
+
+    /// The requests to confirm the person that nobody answered yet, each
+    /// with its number, window, reason and the milliseconds a yes may be
+    /// old.
+    pub fn verifications(&self) -> &[(u32, WindowId, String, u32)] {
+        &self.verifications
+    }
+
+    /// What the person was asked for, each by its name in the manifest with
+    /// the app's reason, in order.
+    pub fn permissions_asked(&self) -> &[(String, String)] {
+        &self.permissions_asked
+    }
+
+    /// The oldest request to confirm the person, taken to be answered.
+    pub fn take_verification(&mut self) -> Option<u32> {
+        (!self.verifications.is_empty()).then(|| self.verifications.remove(0).0)
     }
 
     /// The serials of the sign-outs the app said it was done with.
@@ -878,6 +908,30 @@ impl Platform for Headless {
             self.events.clear();
         }
         self.events.drain(..).collect()
+    }
+
+    fn verify_person(
+        &mut self,
+        window: WindowId,
+        id: u32,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), PlatformError> {
+        self.verifications.push((id, window, reason.to_owned(), within_ms));
+        Ok(())
+    }
+
+    fn capture(
+        &mut self,
+        id: u32,
+        wants: &crate::capture::Wants,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        self.asked_capture(id, wants)
+    }
+
+    fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
+        self.permissions_asked.push((permission.to_owned(), reason.to_owned()));
+        Ok(())
     }
 
     fn unsaved(&mut self, serial: u32, window: WindowId) {

@@ -16,9 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub use window_protocols::shell::held::{
-    Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops, Lies as PanelPlace,
-    List as ShellList, PictureOf, Pictured, SceneTold, Session as ShellSession,
-    Target as SceneTarget, Window as ShellWindow,
+    Capturing as ShellCapturing, Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops,
+    Lies as PanelPlace, List as ShellList, PictureOf, Pictured, SceneTold, Sees as ShellSees,
+    Session as ShellSession, Target as SceneTarget, Window as ShellWindow,
 };
 pub use window_protocols::shell::{
     BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
@@ -77,6 +77,11 @@ pub struct Panel {
     /// the window the person works in once the buttons are up, nothing that
     /// the press opened takes input and no field in the panel is typed in.
     pub lent: bool,
+    /// Whether it is left out of what apps capture, for what it says is the
+    /// person's alone, as a notification is: from its first frame on a plate
+    /// stands there in its place (ADR 1274). The person's own pictures of
+    /// the screen have it.
+    pub unshared: bool,
 }
 
 /// What a panel can change of itself while it shows, beside its place.
@@ -157,6 +162,9 @@ pub enum ShellEvent {
         /// How many more there are than fit.
         more: u32,
     },
+    /// The apps that stream what is on the screen, the one that began first
+    /// first, at each change: none once nothing is captured any more.
+    Captures(Vec<ShellCapturing>),
 }
 
 /// What a program and the window server hand each other open: a memory file,
@@ -345,6 +353,9 @@ pub enum ShellRequest {
     Mark(Option<&'static str>),
     /// Opens the window server's list of what the AI clients do.
     ShowClients,
+    /// Ends all that the app of this ID streams
+    /// ([`ShellCapturing::app`]).
+    StopCapture(String),
     /// Has a picture of the screen taken, which the window server saves and
     /// says so in a notification.
     TakePicture(Shot),
@@ -393,6 +404,7 @@ impl ShellRequest {
             }
             ShellRequest::OpenMenu(..) => Some("only the person opens a window's menu"),
             ShellRequest::ShowClients => Some("only the person opens the list of the AI clients"),
+            ShellRequest::StopCapture(_) => Some("only the person stops what an app captures"),
             ShellRequest::TakePicture(_) => Some("only the person takes pictures of the screen"),
             _ => None,
         }

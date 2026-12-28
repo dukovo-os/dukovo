@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! A test's permissions (section 23.2 of the design): their states, the
-//! question the person is asked and their answer, and the Settings pages
+//! questions the person is asked and their answers, and the Settings pages
 //! the app opened.
 
 use dukui_platform::Platform;
 
 use super::TestApp;
+use crate::SettingsPage;
 use crate::host::AppHost;
-use crate::permission::{PermissionKind, PermissionService, PermissionState, Permissions};
+use crate::permission::{Asker, PermissionKind, PermissionService, PermissionState, Permissions};
 use crate::runtime::Runtime;
-use crate::{SettingsPage, Text};
 
 /// The service of a test: every permission reads as for an app that never
 /// asked, and each question waits for [`TestApp::answer_permission`].
@@ -22,8 +22,8 @@ impl PermissionService for TestService {
         PermissionState::NotAsked
     }
 
-    fn ask(&mut self, _kind: PermissionKind, _reason: &Text) -> bool {
-        true
+    fn asker(&self, _kind: PermissionKind) -> Asker {
+        Asker::Test
     }
 }
 
@@ -42,14 +42,53 @@ impl<P: Platform> AppHost<P> {
         let reason = reason.clone();
         Some((kind, self.shown().tree().env().text(&reason)))
     }
+
+    /// Every question the person was asked, each with the app's reason as
+    /// they read it.
+    fn permissions_asked(&mut self) -> Vec<(PermissionKind, String)> {
+        let asked = self.runtime_mut().permissions.questions().to_vec();
+        let env = self.shown().tree().env();
+        asked.into_iter().map(|(kind, reason)| (kind, env.text(&reason))).collect()
+    }
 }
 
 impl TestApp {
+    /// The person answers every question for `kind` with `state` as it
+    /// comes, so that a test of what follows needs no more than this line:
+    /// [`PermissionState::Granted`], [`PermissionState::GrantedOnce`],
+    /// [`PermissionState::Denied`], or [`PermissionState::NotAsked`] for one
+    /// they do not answer now. The app is asked nothing until it asks.
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # use dukui::testing::TestApp;
+    /// # fn test(app: &mut TestApp) {
+    /// app.when_asked(PermissionKind::ScreenCapture, PermissionState::GrantedOnce);
+    /// # }
+    /// ```
+    pub fn when_asked(&mut self, kind: PermissionKind, state: PermissionState) {
+        self.start();
+        self.engine_mut().host.runtime_mut().permissions.answer_with(kind, state);
+    }
+
+    /// Every permission question the person was asked so far, answered or
+    /// not: its kind, and the app's reason as they read it.
+    #[must_use]
+    pub fn permissions_asked(&mut self) -> Vec<(PermissionKind, String)> {
+        self.start();
+        self.engine_mut().host.permissions_asked()
+    }
+
     /// Puts the permission `kind` at `state`, as the person does in
-    /// Settings. A permission reads [`PermissionState::NotAsked`] until the
-    /// app asks or a test sets it.
+    /// Settings, also while the app uses it: [`PermissionState::Denied`] is
+    /// what they took back. A permission reads [`PermissionState::NotAsked`]
+    /// until the app asks or a test sets it.
     pub fn set_permission(&mut self, kind: PermissionKind, state: PermissionState) {
         self.start();
+        let has = matches!(state, PermissionState::Granted | PermissionState::GrantedOnce);
+        if kind == PermissionKind::ScreenCapture && !has {
+            self.take_captures_back();
+        }
         self.engine_mut().host.runtime_mut().permission_changed(kind, state);
         self.settle();
     }

@@ -73,8 +73,9 @@ where
     fn keep_pictures(&mut self) {
         for (screen, area, zoom) in self.shell.windows.wanting_before() {
             let desktopd = &self.shell.desktopd;
-            let behind = Behind { panels: &desktopd.surfaces, wallpapers: &desktopd.wallpapers };
-            let desk = Desk { windows: &self.shell.windows, preview: None, behind, plates: &[] };
+            let (panels, wallpapers) = (&desktopd.surfaces, &desktopd.wallpapers);
+            let behind = Behind { panels, wallpapers, leaves: None };
+            let desk = Desk { windows: &self.shell.windows, preview: None, behind };
             // As the screen's own frames have it, or its windows would look
             // otherwise as the picture fades.
             let filter = desk.smoothing(&screen.name(), glaze::smoothing(zoom));

@@ -229,6 +229,12 @@ impl Font {
         self.inner.id
     }
 
+    /// Whether it has a glyph for `character`.
+    #[must_use]
+    pub fn has(&self, character: char) -> bool {
+        self.face().charmap().map(character).is_some_and(|glyph| glyph != GlyphId::NOTDEF)
+    }
+
     /// Whether `glyph` is painted in colors of its own.
     pub(crate) fn in_colors(&self, glyph: u32) -> bool {
         matches!(self.paint(glyph), Paint::Color { .. })

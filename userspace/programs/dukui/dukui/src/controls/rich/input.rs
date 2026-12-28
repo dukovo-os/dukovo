@@ -376,6 +376,7 @@ impl RichWidget {
         }
         let words = self.page.joined.clone();
         // Nothing here types, so there are no changes to make.
+        self.editing.set_movement(crate::system::cursor_movement());
         self.editing.act(intent, &*words, &mut self.page, cx.now());
         self.fill();
         self.moved(cx);

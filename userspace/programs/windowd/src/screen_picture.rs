@@ -25,6 +25,7 @@ pub mod taking;
 
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::{Rect, Theme, Zoom};
 use window_protocols::shell::Shot;
@@ -226,11 +227,15 @@ pub struct Picturing {
     pub stage: Option<Stage>,
     /// What was taken, until `main` hands it on to be saved.
     pub taken: Vec<Taken>,
+    /// The capture of an app that the person marks a part of a screen for, if
+    /// it is for one: nothing is kept for the person then.
+    pub for_app: Option<ObjectId>,
     /// Where a program held the pointer when the marking began, to put it
     /// back there.
     pub held_at: Option<Point<f64, Logical>>,
-    /// Whether the key that is being dealt with is a test's and not the
-    /// person's: such a key takes no picture.
+    /// Whether the input that is being dealt with is a test's and not the
+    /// person's: such a key takes no picture, and nothing of it marks what an
+    /// app gets.
     pub driven: bool,
     /// Whether the pointer is in a picture (`picture_pointer`).
     pub pointer: bool,
@@ -244,6 +249,7 @@ impl Picturing {
         Picturing {
             stage: None,
             taken: Vec::new(),
+            for_app: None,
             held_at: None,
             driven: false,
             pointer: false,

@@ -24,6 +24,7 @@ use dukui_tokens::Token;
 use super::picker::COLUMNS;
 use crate::Text;
 use crate::access::{self, Role, State};
+use crate::controls::look::from_start;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
 use crate::render::Painter;
 use crate::widget::{
@@ -217,9 +218,10 @@ impl AnyWidget for PieceWidget {
                     _ => (Token::Muted, TITLE_DOWN),
                 };
                 let Some(line) = self.lines.first() else { return };
+                let left = from_start(bounds, cx.direction(), 0.0, line.size().width);
                 line.paint(
                     painter,
-                    Point::new(bounds.left(), bounds.top() + down),
+                    Point::new(left, bounds.top() + down),
                     cx.color(color),
                     Antialias::Gray,
                 );

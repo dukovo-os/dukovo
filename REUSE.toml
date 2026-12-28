@@ -77,6 +77,15 @@ path = "userspace/programs/fuzz/corpus/**"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# Its two fonts, which are those of DukUI's text tests (below).
+[[annotations]]
+path = "userspace/programs/fuzz/corpus/font-file/*"
+SPDX-FileCopyrightText = [
+    "2022 Google Inc.",
+    "2022 The Noto Project Authors (https://github.com/notofonts/)",
+]
+SPDX-License-Identifier = "OFL-1.1"
+
 # The public test suites the Text editor's checks are held to, byte for
 # byte: nst/JSONTestSuite, toml-lang/toml-test and yaml/yaml-test-suite, each
 # under the MIT license beside it.
@@ -216,6 +225,24 @@ SPDX-License-Identifier = "Apache-2.0"
 [[annotations]]
 path = "userspace/programs/dukui/dukui-text/testdata/NotoSansArabic-Subset.ttf"
 SPDX-FileCopyrightText = "2022 The Noto Project Authors (https://github.com/notofonts/arabic)"
+SPDX-License-Identifier = "OFL-1.1"
+
+# Noto Color Emoji 2.047 in its COLRv1 form (fonts/Noto-COLRv1.ttf of the
+# project's v2.047), cut with fontTools' subsetter (every layout feature
+# kept) to some faces, signs, people with one color of skin, a family, two
+# flags and four keycaps: the face DukUI's tests set emoji in.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-text/testdata/NotoColorEmoji-Subset.ttf"
+SPDX-FileCopyrightText = "2022 Google Inc."
+SPDX-License-Identifier = "OFL-1.1"
+
+# Noto Sans Math Regular 3.000, the hinted file of the notofonts.github.io
+# repository at the commit that ports/noto-sans takes, cut with fontTools'
+# subsetter (hinting kept, no layout features) to common arrows, signs of
+# mathematics, shapes and marks: the face DukUI's tests set symbols in.
+[[annotations]]
+path = "userspace/programs/dukui/dukui-text/testdata/NotoSansMath-Subset.ttf"
+SPDX-FileCopyrightText = "2022 Google LLC (https://github.com/notofonts/math)"
 SPDX-License-Identifier = "OFL-1.1"
 
 # JetBrains Mono Regular 2.304, from the project's v2.304 release, cut with
@@ -678,7 +705,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # The pictures DukUI's controls are expected to draw at each scale
 # (userspace/programs/dukui/dukui/src/controls/golden.rs).
 [[annotations]]
-path = "userspace/programs/dukui/dukui/tests/golden/*.png"
+path = ["userspace/programs/dukui/dukui/tests/golden/*.png", "userspace/programs/dukui/dukui/tests/golden/*.sums"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -744,6 +771,13 @@ path = "userspace/programs/desktopd/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The cards that ask for a permission as they are expected to look, drawn by
+# their own test (userspace/programs/windowd/src/permissions/pictures.rs).
+[[annotations]]
+path = "userspace/programs/windowd/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The pages of Settings as they are expected to look, drawn by its own
 # tests (userspace/programs/settings/src/tests.rs), and the list that
 # `settings --search-list` prints for the desktop's search.
@@ -761,7 +795,8 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The emoji and symbols of DukUI's picker, which tools/dukui/emoji.py writes
 # from Unicode 16.0's emoji-test.txt and UnicodeData.txt and from the
-# English annotations of CLDR 47. The names, keywords and sequences are
+# English annotations of CLDR 47, and their German names and keywords from
+# CLDR 47's German ones. The names, keywords and sequences are
 # Unicode's data files under the Unicode License v3.
 [[annotations]]
 path = "userspace/programs/dukui/dukui/data/emoji/*.txt"

@@ -56,6 +56,10 @@ pub(super) fn hold(look: &Look, shared: &mut Shared) {
     let formats = formats.or(look.languages.first()).map_or("", String::as_str);
     settings::report(formats, look.measurement, look.temperature);
     crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency, text_size(look));
+    // The window server's own bounds: a factor past ten would hold a
+    // message up for good.
+    crate::system::set_more_time(f64::from(look.reading_time.clamp(100, 1000)) / 100.0);
+    crate::system::set_logical_cursor(look.logical_cursor);
 }
 
 /// How many times its own size text is in `look`, which has no size before

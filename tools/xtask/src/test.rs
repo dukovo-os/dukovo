@@ -698,6 +698,10 @@ const ATLAS_APPS_FILES: u8 = 83;
 /// test ([`cases::text_system_file::make_disk`]).
 const TEXT_SYSTEM_FILES: u8 = 87;
 
+/// [`Disk::fat`] for the bundle of the app `asks` of the `dukui-permissions`
+/// test ([`cases::dukui_permissions::make_disk`]).
+const DUKUI_PERMISSIONS_FILES: u8 = 88;
+
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
 const DESKTOP_RESTART_FILES: u8 = 75;
@@ -6502,6 +6506,11 @@ fn make_disks(
         }
         if disk.fat == TEXT_SYSTEM_FILES {
             cases::text_system_file::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_PERMISSIONS_FILES {
+            cases::dukui_permissions::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

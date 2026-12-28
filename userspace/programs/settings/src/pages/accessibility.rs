@@ -72,6 +72,8 @@ fn seeing() -> Vec<Row> {
             (Windows("look.theme"), t!("theme-high-contrast"), "high-contrast", "dark"),
             (Windows("look.transparency"), t!("less-transparency"), "reduced", "full"),
             (Windows("look.motion"), t!("less-motion"), "reduced", "full"),
+            (Windows("look.time"), t!("more-time"), "longer", "usual"),
+            (Windows("look.cursor"), t!("logical-cursor"), "logical", "visual"),
         ])
         .dimmed_some(&[Windows("look.transparency")], in_contrast),
         choice(

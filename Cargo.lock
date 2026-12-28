@@ -388,6 +388,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "blake2",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -1900,6 +1901,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "font-index",
  "radix-fbcon",
  "serde",
  "toml",

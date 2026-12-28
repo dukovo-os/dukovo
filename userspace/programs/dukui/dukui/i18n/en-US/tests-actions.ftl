@@ -138,3 +138,14 @@ outbox-query-read = Read a draft
 outbox-query-all = Read the drafts
     .card = what every draft says
 outbox-help = Help
+
+# The stage of src/testing/client_told_tests.rs, whose client is told why
+# nothing opens.
+
+stage-show = Show the screen
+stage-insist = Show the screen in any case
+stage-try = Try the screen
+stage-settings = Open settings
+stage-manual = Open the manual
+stage-recording = Show the recording
+stage-settings-and-count = Open settings and count

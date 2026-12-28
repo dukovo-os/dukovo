@@ -31,9 +31,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     Version 2 adds the subpixel order of each output, for a program
     that draws text for the panel's stripes. A program that binds
     version 1 is sent every event of version 1 and no more.
+    Version 3 adds how long the person wants what goes away by itself
+    to stay, and how the cursor moves through text that reads in both
+    directions.
   </description>
 
-  <interface name="dukovo_look_v1" version="2">
+  <interface name="dukovo_look_v1" version="3">
     <description summary="the person's look">
       The global every program of the desktop may bind.
     </description>
@@ -236,6 +239,20 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="output" type="object" interface="wl_output"/>
       <arg name="order" type="uint" enum="subpixel"/>
+    </event>
+    <event name="reading_time" since="3">
+      <description summary="how long the person wants things to stay">
+        The percent of its usual time that what goes away by itself is
+        to stay: 100, or more where the person asked for more time.
+      </description>
+      <arg name="percent" type="uint"/>
+    </event>
+    <event name="cursor_movement" since="3">
+      <description summary="how Left and Right move the text cursor">
+        In text that reads in both directions: 0 the way the arrow
+        points, 1 through the text's order.
+      </description>
+      <arg name="logical" type="uint"/>
     </event>
   </interface>
 </protocol>

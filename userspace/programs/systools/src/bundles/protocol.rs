@@ -13,6 +13,8 @@
 use std::io::{self, BufRead, Read};
 use std::path::PathBuf;
 
+use manifest::bundle::permissions::at_use;
+
 use super::catalogs::Kind;
 use super::developed::check_from;
 use super::developed::folder::check_path;
@@ -193,6 +195,10 @@ pub enum Request {
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
+    /// Has the rest of this connection be the link on which windowd(8) hears
+    /// what the person's apps may while they run, and says what the person
+    /// answered (ADR 1270). bundled looks at who connects.
+    Permissions,
     /// Which apps open a kind of files or links, `of` being the kind and
     /// the file's name if it is known, or with none each kind that some app
     /// opens (ADR 0760): answered as the launchers crate writes it.
@@ -593,6 +599,7 @@ impl Request {
             Request::Reach { id } => format!("reach\t{id}\n"),
             Request::TakesCalls { id } => format!("takes-calls\t{id}\n"),
             Request::Apps => "apps\n".into(),
+            Request::Permissions => format!("{}\n", at_use::LINK),
             Request::Openers { of: Some((kind, name)), at } => {
                 openers::request(kind, name.as_deref(), *at)
             }
@@ -781,6 +788,7 @@ impl Request {
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["takes-calls", id] => Ok(Request::TakesCalls { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
+            [at_use::LINK] => Ok(Request::Permissions),
             ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
             ["openers", at, kind, name] => {
                 openers::check_kind(kind)?;
@@ -1943,6 +1951,7 @@ mod tests {
             Request::Reach { id: "org.example.a".into() },
             Request::TakesCalls { id: "org.example.a".into() },
             Request::Apps,
+            Request::Permissions,
             Request::Openers { of: None, at: At::Desktop },
             Request::Openers {
                 of: Some(("text/plain".into(), Some("notes.odd".into()))),

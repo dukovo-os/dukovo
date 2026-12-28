@@ -105,6 +105,19 @@ pub struct Row<'a> {
     pub says: &'a str,
 }
 
+/// Something to pick by its picture: a window or a screen. The card has a
+/// place for the picture ([`Placed::pictures_at`]), and whoever shows the
+/// card draws it there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tile<'a> {
+    /// Its name.
+    pub name: &'a str,
+    /// What more there is to say of it, on a smaller line.
+    pub says: &'a str,
+    /// Whether it cannot be picked any more.
+    pub off: bool,
+}
+
 /// A part of what a card says, each below the one before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part<'a> {
@@ -163,6 +176,14 @@ pub enum Part<'a> {
         /// The apps, and a last row for none of them.
         rows: &'a [Row<'a>],
         /// The one picked.
+        picked: usize,
+    },
+    /// Windows and screens to pick one of, side by side in rows. A card
+    /// with them is wider than others.
+    Tiles {
+        /// What there is.
+        tiles: &'a [Tile<'a>],
+        /// The one picked: none, if there are no more than that.
         picked: usize,
     },
     /// A box to tick.
@@ -233,7 +254,7 @@ pub struct Card<'a> {
 pub enum Spot {
     /// The button of this place.
     Button(usize),
-    /// The row of this place in the list of apps.
+    /// The row of this place in the list of apps, or the tile of it.
     Row(usize),
     /// The box to tick.
     Tick,
@@ -268,6 +289,11 @@ pub struct Placed {
     /// How many rows of the view the parts fade over where it cuts them: a
     /// quarter of it at the most, so that a low one stays clear.
     pub fade: i32,
+    /// How many rows of the parts there are to read before a yes counts:
+    /// all of them, or those above the tiles to pick one of.
+    pub read: i32,
+    /// The place of each tile's picture, as if the view showed them all.
+    pictures: Vec<Rect>,
     /// The spots among the parts, as if the view showed them all.
     inside: Vec<(Spot, Rect)>,
     /// The buttons.
@@ -295,6 +321,21 @@ impl Placed {
             (!rect.is_empty()).then_some((*spot, rect))
         });
         shown.chain(self.buttons.iter().copied()).collect()
+    }
+
+    /// The place of each tile's picture while the parts are scrolled
+    /// `scrolled` rows, and what of the view shows it clear. A picture is
+    /// drawn over the card, so it ends where the parts begin to fade.
+    pub fn pictures_at(&self, scrolled: i32) -> impl Iterator<Item = (Rect, Rect)> + '_ {
+        let scrolled = scrolled.clamp(0, self.most_scrolled());
+        let above = if scrolled > 0 { self.fade } else { 0 };
+        let below = if scrolled < self.most_scrolled() { self.fade } else { 0 };
+        let view = self.view;
+        let clear = Rect::new(view.x, view.y + above, view.w, view.h - above - below);
+        self.pictures.iter().map(move |rect| {
+            let rect = rect.moved(0, -scrolled);
+            (rect, rect.shared(&clear))
+        })
     }
 
     /// How far the parts are to be scrolled, from `scrolled`, for
@@ -341,6 +382,10 @@ pub struct Laid {
     items: Vec<Item>,
     spots: Vec<(Spot, Rect)>,
     height: i32,
+    /// The places of the tiles' pictures in the column, and where the tiles
+    /// begin.
+    pictures: Vec<Rect>,
+    tiles_from: Option<i32>,
     /// How many edges of waiting cards have room below the card.
     edges: usize,
     /// The rectangle of each part in the column.
@@ -384,15 +429,18 @@ pub(crate) fn button_rows(
     (rects, all)
 }
 
-/// The card's width: 33 em, or as much more as its widest button needs, and
-/// never more than the `room` the screen has for it.
-fn width_of(set: Set<'_>, buttons: &[Button<'_>], room: i32) -> i32 {
-    let widest = buttons
+/// The card's width: 33 em, or 46 with tiles to pick one of, or as much more
+/// as its widest button needs, and never more than the `room` the screen has
+/// for it.
+fn width_of(set: Set<'_>, card: &Card<'_>, room: i32) -> i32 {
+    let tiles = card.parts.iter().any(|part| matches!(part, Part::Tiles { .. }));
+    let widest = card
+        .buttons
         .iter()
         .map(|button| set.letters.width(set.body(), button.words) + 2 * set.em(95))
         .max()
         .unwrap_or(0);
-    set.em(3300).max(widest + 2 * (set.em(60) + set.frame(1))).min(room)
+    set.em(if tiles { 4600 } else { 3300 }).max(widest + 2 * (set.em(60) + set.frame(1))).min(room)
 }
 
 /// The room around the card's parts and its big icon, at their sides.
@@ -413,13 +461,15 @@ fn column_x(set: Set<'_>) -> i32 {
 /// and its buttons stay.
 pub fn lay(theme: &Theme, letters: &dyn Letters, card: &Card<'_>, room: (i32, i32)) -> Laid {
     let set = Set { theme, letters };
-    let width = width_of(set, card.buttons, room.0);
+    let width = width_of(set, card, room.0);
     let parts_width = width - column_x(set) - set.frame(1) - sides(set).0;
     let column = Column::of(set, parts_width, card.parts);
     let mut laid = Laid {
         height: column.height(),
         items: column.items,
         spots: column.spots,
+        pictures: column.pictures,
+        tiles_from: column.tiles_from,
         #[cfg(test)]
         parts: column.parts,
         ..Laid::default()
@@ -448,7 +498,7 @@ impl Laid {
     ) {
         let set = Set { theme, letters };
         let (hairline, frame) = (theme.hairline, set.frame(1));
-        let width = width_of(set, card.buttons, across);
+        let width = width_of(set, card, across);
         let (pad, side) = sides(set);
 
         let row = set.letters.rows(set.small()).max(theme.icon_side);
@@ -507,6 +557,8 @@ impl Laid {
             view,
             whole,
             fade: set.em(120).min(view.h / 4),
+            read: self.tiles_from.map_or(whole, |from| set.em(100) + from),
+            pictures: self.pictures.iter().map(|it| it.moved(column_at.0, column_at.1)).collect(),
             inside: inside.collect(),
             buttons: buttons.collect(),
         };
@@ -783,6 +835,18 @@ pub(crate) fn draw_button(
     if held && !colors.contrast {
         canvas.round(rect, all_round(radius), |_| colors.area.covering(110));
     }
+}
+
+/// Draws a button that says `said` in `rect`, as the cards have theirs, for
+/// a box beside them.
+pub fn button(
+    theme: &Theme,
+    letters: &dyn Letters,
+    rect: Rect,
+    said: &str,
+    canvas: &mut Canvas<'_>,
+) {
+    draw_button(Set { theme, letters }, rect, said, (false, false, false), canvas);
 }
 
 /// Draws the band of the buttons and the foot below it.

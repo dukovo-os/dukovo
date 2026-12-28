@@ -63,8 +63,11 @@ A test also answers what the system would ask or tell, in a line each:
 | What | How a test says it |
 | --- | --- |
 | A permission the person gave or refused | `set_permission(kind, state)` |
-| The permission question the app asked | `permission_question()`, `answer_permission(state)` |
+| What the person answers when the app asks | `when_asked(kind, state)` |
+| The questions the app asked, with their reasons | `permissions_asked()` |
+| A question that waits for its answer | `permission_question()`, `answer_permission(state)` |
 | The network | `set_network(TestNetwork::metered())` |
+| Confirming the person | `answer_verify(Verified::Yes)` |
 | Mains, battery and heat | `set_power(TestPower::battery(0.2).thermal(Thermal::Serious))` |
 | The clock and its time zone | `set_now(when)`, `set_time_zone(zone)` |
 | Units | `set_units(measurement, temperature)` |

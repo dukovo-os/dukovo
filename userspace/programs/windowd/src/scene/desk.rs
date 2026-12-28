@@ -22,12 +22,12 @@ use smithay::utils::{Logical, Physical, Point, Rectangle};
 use window_frame::{Colour, Rect, Shape, Theme, Zoom};
 use window_protocols::shell::Layer;
 
-use super::{Behind, Onto, Piece, Preview, solid, window};
+use super::leave_out::{Has, Thing, has};
+use super::{Behind, Onto, Piece, Preview, Scene, solid, window};
 use crate::copies::{Asked, Of};
 use crate::motion::Pose;
 use crate::picture::Picture;
 use crate::plates;
-use crate::screen_picture::taking::Plate;
 use crate::windows::views::{Placed, Stack};
 use crate::windows::zones::Fills;
 use crate::windows::{Framed, Windows, glaze};
@@ -85,8 +85,6 @@ pub struct Desk<'a> {
     pub preview: Option<Preview<'a>>,
     /// What lies behind them all.
     pub behind: Behind<'a>,
-    /// What stands in the place of the windows that are left out.
-    pub plates: &'a [Plate],
 }
 
 impl Desk<'_> {
@@ -132,10 +130,16 @@ impl Desk<'_> {
     ) -> Result<(), PixmanError> {
         let (framed, theme) = (placed.framed, self.windows.theme());
         let there = onto.posed(framed.frame(), placed.pose);
-        if let Some(plate) = self.plates.iter().find(|plate| plate.window == framed.window) {
+        let left_out = self.behind.leaves.and_then(|leaves| leaves.plate_of(&framed.window));
+        if let Some(left_out) = left_out {
             let on = (there.place(framed.at()), there.zoom);
-            pieces.push(Piece::Own(plate.picture.laid_faint(renderer, on, there.strength)?));
+            pieces.push(Piece::Own(left_out.laid_faint(renderer, on, there.strength)?));
             return Ok(());
+        }
+        // For the person alone: what an app is given has no line in it.
+        let shared = self.windows.shared.iter().find(|(window, _)| *window == framed.window);
+        if let Some((_, ids)) = shared.filter(|_| onto.pictured.is_none()) {
+            pieces.extend(shared_line(ids, theme, there.rect(framed.frame()), (onto, there)));
         }
         if placed.plate && !placed.private {
             title(renderer, framed, (onto, there), pieces)?;
@@ -187,7 +191,7 @@ impl Desk<'_> {
         (screen, onto): (Rectangle<i32, Logical>, Onto),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        let before = stack.before.filter(|_| !stack.over.is_empty());
+        let before = stack.before.filter(|_| !stack.over.is_empty() && still(onto));
         pieces.extend(over_all(renderer, before, (screen, onto))?);
         self.stack(renderer, &stack.over, (screen, onto), pieces)
     }
@@ -207,8 +211,7 @@ impl Desk<'_> {
         onto: Onto,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        // How the screen was shows the windows that a picture leaves out.
-        let before = stack.before.filter(|_| stack.over.is_empty() && !onto.pictured);
+        let before = stack.before.filter(|_| stack.over.is_empty() && still(onto));
         pieces.extend(over_all(renderer, before, (screen, onto))?);
         self.stack(renderer, &stack.peeked, (screen, onto), pieces)?;
         pieces.extend(over_all(renderer, stack.outlines, (screen, onto))?);
@@ -243,6 +246,12 @@ impl Desk<'_> {
         let rect = Rect::new(0, 0, seen.size.w, seen.size.h);
         Ok(Picture::of_pixels(zoom, rect, &pixels))
     }
+}
+
+/// Whether how a screen was a moment ago shows in what `onto` is for: a
+/// frame, or a picture that has it.
+fn still(onto: Onto) -> bool {
+    onto.pictured.is_none_or(|whom| has(Thing::Still, whom) == Has::Itself)
 }
 
 /// The picture `shown` of all of the screen `onto`, whose area of the
@@ -337,7 +346,31 @@ fn outline(
     })
 }
 
-impl super::Scene<'_> {
+/// The line around a window that an app captures, which lies at `on` of the
+/// screen `onto`, where `there` has its frame: inside of that, so that a window
+/// that fills the screen has it too.
+fn shared_line(
+    ids: &[Id; 4],
+    theme: &Theme,
+    on: Rectangle<i32, Physical>,
+    (onto, there): (Onto, Onto),
+) -> impl Iterator<Item = Piece> {
+    let wide = 2 * line_width(onto);
+    let ((left, top), (across, down)) = (on.loc.into(), on.size.into());
+    let sides = [
+        ((left, top), (across, wide)),
+        ((left, top + down - wide), (across, wide)),
+        ((left, top + wide), (wide, down - 2 * wide)),
+        ((left + across - wide, top + wide), (wide, down - 2 * wide)),
+    ];
+    let color = theme.consent.warn;
+    let sides = ids.iter().zip(sides).filter(|(_, (_, (wide, high)))| *wide > 0 && *high > 0);
+    sides.map(move |(id, (corner, size))| {
+        filled(id, Rectangle::new(corner.into(), size.into()), color, there)
+    })
+}
+
+impl Scene<'_> {
     /// How pixels that show at another size are filled in on the screen named
     /// `screen`, as [`Desk::smoothing`] says.
     pub fn smoothing(&self, screen: &str, own: TextureFilter) -> TextureFilter {
@@ -346,9 +379,9 @@ impl super::Scene<'_> {
 
     /// The windows, and what lies behind them.
     pub(super) fn desk(&self) -> Desk<'_> {
-        let behind = Behind { panels: self.panels, wallpapers: self.wallpapers };
-        let plates = self.plates.unwrap_or_default();
-        Desk { windows: self.windows, preview: self.preview, behind, plates }
+        let Scene { panels, wallpapers, leaves, .. } = *self;
+        let behind = Behind { panels, wallpapers, leaves };
+        Desk { windows: self.windows, preview: self.preview, behind }
     }
 
     /// Adds to `pieces` what lies under the panels of `layer` on
@@ -376,7 +409,8 @@ impl super::Scene<'_> {
         let stack = self.windows.stack_on(&output.name());
         if layer == Layer::Top {
             desk.over(renderer, &stack, (screen, onto), pieces)?;
-            self.panels.pieces(renderer, Layer::Panel, (output, onto), pieces)?;
+            let on = (self.windows.theme(), output);
+            self.panels.pieces(renderer, Layer::Panel, on, (onto, self.leaves), pieces)?;
         }
         if let Some(help) = self.help {
             pieces.push(onto.own(renderer, help)?);

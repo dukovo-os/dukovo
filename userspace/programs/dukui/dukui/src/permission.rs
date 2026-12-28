@@ -14,22 +14,27 @@
 //! chain begun by a client or a web page asks: it is answered with the
 //! present state at once.
 //!
-//! What asks the person is a `PermissionService`. No service of the system
-//! asks yet, so [`NoService`] stands in: `Notifications` reads
-//! [`PermissionState::Granted`] and every other kind
-//! [`PermissionState::NotAsked`], which a request is answered with, with a
-//! line in the app's log. A test has a service that does ask. When a
-//! request is not answered, look for that line.
+//! What asks the person is a `PermissionService`. The system's puts the
+//! question for the screen and for the mouse and keys to the window server
+//! (ADR 1270, `host/permissions.rs`), which shows it for the person's own
+//! press alone. Nothing asks for the other kinds yet: `Notifications` reads
+//! [`PermissionState::Granted`], the rest
+//! [`PermissionState::NotAsked`], which a request is answered with. A test
+//! has a service that asks for each. When no question shows, the app's log
+//! has a line that says why.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
+use std::panic::Location;
 use std::sync::Arc;
 
+use dukui_platform::permissions::{Outcome, State};
+
+use crate::capture::CaptureAsk;
 use crate::chain::Chain;
 use crate::command::AnyCommand;
-use crate::ids::Address;
+use crate::ids::{Address, InstanceId};
 use crate::runtime::Runtime;
-#[cfg(feature = "testing")]
 use crate::system_event::SystemEvent;
 use crate::{Component, Cx, Model, ModelCx, Text, log};
 
@@ -51,6 +56,8 @@ pub enum PermissionKind {
     Microphone,
     /// To capture what the screen shows.
     ScreenCapture,
+    /// To use the person's mouse and keys.
+    InputControl,
     /// To know where the machine is.
     Location,
     /// To read the person's contacts.
@@ -61,16 +68,18 @@ pub enum PermissionKind {
     Notifications,
     /// To keep running with no window open.
     Background,
-    /// To list every font the person installed.
+    /// To list every font the person installed. Nobody is asked for it yet,
+    /// as a Dukovo has no way to install one.
     Fonts,
 }
 
 impl PermissionKind {
     /// Every kind.
-    pub(crate) const ALL: [PermissionKind; 9] = [
+    pub(crate) const ALL: [PermissionKind; 10] = [
         PermissionKind::Camera,
         PermissionKind::Microphone,
         PermissionKind::ScreenCapture,
+        PermissionKind::InputControl,
         PermissionKind::Location,
         PermissionKind::Contacts,
         PermissionKind::Calendar,
@@ -78,6 +87,27 @@ impl PermissionKind {
         PermissionKind::Background,
         PermissionKind::Fonts,
     ];
+
+    /// Its name in an app's manifest.
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            PermissionKind::Camera => "devices.camera",
+            PermissionKind::Microphone => "devices.microphone",
+            PermissionKind::ScreenCapture => "screen.capture",
+            PermissionKind::InputControl => "input.control",
+            PermissionKind::Location => "location",
+            PermissionKind::Contacts => "contacts",
+            PermissionKind::Calendar => "calendar",
+            PermissionKind::Notifications => "notifications",
+            PermissionKind::Background => "background",
+            PermissionKind::Fonts => "fonts",
+        }
+    }
+
+    /// The kind that a manifest names `name`.
+    pub(crate) fn of_name(name: &str) -> Option<PermissionKind> {
+        PermissionKind::ALL.into_iter().find(|kind| kind.name() == name)
+    }
 }
 
 /// Where a permission stands. A `match` on it ends with an arm for the
@@ -95,7 +125,8 @@ pub enum PermissionState {
     GrantedOnce,
     /// The person refused, and changes their mind in Settings.
     Denied,
-    /// The person cannot change it, which the app learns only once it asks.
+    /// The person cannot change it, as where the app's manifest does not
+    /// name the permission. The app learns it only once it asks.
     Restricted,
 }
 
@@ -164,6 +195,11 @@ impl PermissionRequest {
         PermissionRequest { kind: PermissionKind::ScreenCapture }
     }
 
+    /// To use the person's mouse and keys, for this run of the app at most.
+    pub fn input_control() -> PermissionRequest {
+        PermissionRequest { kind: PermissionKind::InputControl }
+    }
+
     /// To know where the machine is.
     pub fn location() -> PermissionRequest {
         PermissionRequest { kind: PermissionKind::Location }
@@ -189,7 +225,8 @@ impl PermissionRequest {
         PermissionRequest { kind: PermissionKind::Background }
     }
 
-    /// To list every font the person installed.
+    /// To list every font the person installed
+    /// ([`PermissionKind::Fonts`]).
     pub fn fonts() -> PermissionRequest {
         PermissionRequest { kind: PermissionKind::Fonts }
     }
@@ -231,16 +268,27 @@ pub(crate) trait PermissionService {
     /// Where `kind` stands as the app starts.
     fn state(&self, kind: PermissionKind) -> PermissionState;
 
-    /// Asks the person for `kind`, showing the app's `reason`, and says
-    /// whether it did. The answer comes to
+    /// Who asks the person for `kind`. The answer comes to
     /// [`Runtime::permission_answered`].
-    fn ask(&mut self, kind: PermissionKind, reason: &Text) -> bool;
+    fn asker(&self, kind: PermissionKind) -> Asker;
 }
 
-/// The system with no service that asks.
-pub(crate) struct NoService;
+/// Who puts a question to the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Asker {
+    /// The window server, which the question is sent to.
+    WindowServer,
+    /// A test or a preview, which looks for the question itself.
+    #[cfg(feature = "testing")]
+    Test,
+    /// Nobody asks for this kind.
+    Nobody,
+}
 
-impl PermissionService for NoService {
+/// The system's.
+pub(crate) struct SystemService;
+
+impl PermissionService for SystemService {
     fn state(&self, kind: PermissionKind) -> PermissionState {
         match kind {
             // Until the notification center asks (section 20.7).
@@ -249,8 +297,11 @@ impl PermissionService for NoService {
         }
     }
 
-    fn ask(&mut self, _kind: PermissionKind, _reason: &Text) -> bool {
-        false
+    fn asker(&self, kind: PermissionKind) -> Asker {
+        match kind {
+            PermissionKind::ScreenCapture | PermissionKind::InputControl => Asker::WindowServer,
+            _ => Asker::Nobody,
+        }
     }
 }
 
@@ -287,7 +338,17 @@ pub(crate) struct PermissionAsk {
     chain: Arc<Chain>,
     kind: PermissionKind,
     reason: Text,
-    make: Box<dyn FnOnce(PermissionState) -> Box<dyn AnyCommand>>,
+    /// Where the app asks, for what the app's author is told.
+    place: &'static Location<'static>,
+    then: Then,
+}
+
+/// What a request goes on with once the permission stands somewhere.
+enum Then {
+    /// The command that the app makes of the state.
+    Command(Box<dyn FnOnce(PermissionState) -> Box<dyn AnyCommand>>),
+    /// The capture that asked, of this window.
+    Capture(InstanceId, Box<CaptureAsk>),
 }
 
 /// What the runtime keeps of the permissions.
@@ -295,12 +356,20 @@ pub(crate) struct Permissions {
     service: Box<dyn PermissionService>,
     /// The requests, the first of them the one the person is asked.
     waiting: VecDeque<PermissionAsk>,
+    /// Whether the first of them is still to be sent to the window server.
+    unsent: bool,
     /// While a recording is played: a question is put to nobody, and waits
     /// for the answer it had then.
     held: bool,
     /// The Settings pages asked for, for a test.
     #[cfg(feature = "testing")]
     opened: Vec<SettingsPage>,
+    /// Each question that was put to the person, for a test, and what they
+    /// answer a kind of question with as it comes.
+    #[cfg(feature = "testing")]
+    put: Vec<(PermissionKind, Text)>,
+    #[cfg(feature = "testing")]
+    answers: BTreeMap<PermissionKind, PermissionState>,
 }
 
 impl Permissions {
@@ -312,9 +381,14 @@ impl Permissions {
         Permissions {
             service,
             waiting: VecDeque::new(),
+            unsent: false,
             held: false,
             #[cfg(feature = "testing")]
             opened: Vec::new(),
+            #[cfg(feature = "testing")]
+            put: Vec::new(),
+            #[cfg(feature = "testing")]
+            answers: BTreeMap::new(),
         }
     }
 
@@ -326,7 +400,8 @@ impl Permissions {
     /// Who asked for `kind` first of those that wait, and in which chain,
     /// which waits no more.
     pub(crate) fn take_waiting(&mut self, kind: PermissionKind) -> Option<(Address, Arc<Chain>)> {
-        let at = self.waiting.iter().position(|ask| ask.kind == kind)?;
+        let asks = |ask: &PermissionAsk| ask.kind == kind && matches!(ask.then, Then::Command(_));
+        let at = self.waiting.iter().position(asks)?;
         self.waiting.remove(at).map(|ask| (ask.to, ask.chain))
     }
 
@@ -334,6 +409,18 @@ impl Permissions {
     #[cfg(feature = "testing")]
     pub(crate) fn question(&self) -> Option<(PermissionKind, &Text)> {
         self.waiting.front().map(|ask| (ask.kind, &ask.reason))
+    }
+
+    /// Every question the person was asked, in order.
+    #[cfg(feature = "testing")]
+    pub(crate) fn questions(&self) -> &[(PermissionKind, Text)] {
+        &self.put
+    }
+
+    /// The person answers each question for `kind` with `state` from now on.
+    #[cfg(feature = "testing")]
+    pub(crate) fn answer_with(&mut self, kind: PermissionKind, state: PermissionState) {
+        self.answers.insert(kind, state);
     }
 
     /// The Settings pages asked for, in order.
@@ -367,15 +454,15 @@ impl Runtime {
         }
     }
 
-    /// Asks the person, or has `ask` wait while they are asked another.
-    /// Only the runtime knows the marks its chain met, so a chain of the
-    /// app's own that read a client's or a page's change is refused here.
+    /// Asks the person, or has `ask` wait while they are asked another. Only
+    /// a chain that they began asks: the app's own work, as at its start or
+    /// from a timer, follows no press.
     fn permission_asked(&mut self, ask: PermissionAsk) {
-        if self.is_from_outside(&ask.chain) {
+        if !ask.chain.origin().is_person() || self.is_from_outside(&ask.chain) {
             log::info(format_args!(
-                "a permission ({:?}) is not asked for in a chain of the app's own that met a \
-                 mark of a client or a page; it is answered with its present state",
-                ask.kind
+                "a permission ({:?}) is asked for only in answer to what the person does, and \
+                 {} asks in the app's own work; it is answered with its present state",
+                ask.kind, ask.place
             ));
             self.answer_in_chain(ask);
             return;
@@ -397,8 +484,44 @@ impl Runtime {
     /// Answers `ask`, which asked the person nothing, with the present
     /// state, in its own chain, which keeps what it met.
     fn answer_in_chain(&mut self, ask: PermissionAsk) {
-        let command = ask.chain.making(|| (ask.make)(current(ask.kind)));
-        self.send_in(ask.to, command, ask.chain);
+        let state = current(ask.kind);
+        match ask.then {
+            Then::Command(make) => {
+                let command = ask.chain.making(|| make(state));
+                self.send_in(ask.to, command, ask.chain);
+            }
+            Then::Capture(window, capture) => self.capture_decided(window, *capture, state),
+        }
+    }
+
+    /// Goes on with `ask`, whose permission the person put at `state`: with
+    /// the answer to it, if `answered`, which a recording keeps.
+    fn go_on_with(&mut self, ask: PermissionAsk, state: PermissionState, answered: bool) {
+        match ask.then {
+            Then::Command(make) => {
+                let command = ask.chain.making(|| make(state));
+                if answered {
+                    let asking = crate::runtime::Asking::Permission(ask.kind);
+                    self.note_answer(asking, ask.to, &*command);
+                }
+                self.send_answer(ask.to, command, ask.chain);
+            }
+            Then::Capture(window, capture) => self.capture_decided(window, *capture, state),
+        }
+    }
+
+    /// Asks the person whether the app may capture, for `capture` of the
+    /// window `window` and the app's `reason`.
+    pub(crate) fn ask_to_capture(&mut self, window: InstanceId, capture: CaptureAsk, reason: Text) {
+        let ask = PermissionAsk {
+            to: capture.to,
+            chain: Arc::clone(&capture.chain),
+            kind: PermissionKind::ScreenCapture,
+            reason,
+            place: capture.place,
+            then: Then::Capture(window, Box::new(capture)),
+        };
+        self.permission_asked(ask);
     }
 
     /// Puts the question of the first request that waits, once the app has
@@ -411,16 +534,22 @@ impl Runtime {
     fn ask_next(&mut self) {
         while let Some(ask) = self.permissions.waiting.front() {
             let (kind, settled) = (ask.kind, current(ask.kind) != PermissionState::NotAsked);
-            if !settled
-                && (self.permissions.held || self.permissions.service.ask(kind, &ask.reason))
-            {
-                return;
+            if !settled {
+                let asker = self.permissions.service.asker(kind);
+                self.permissions.unsent = asker == Asker::WindowServer && !self.permissions.held;
+                if self.permissions.held {
+                    return;
+                }
+                if asker != Asker::Nobody {
+                    #[cfg(feature = "testing")]
+                    self.question_put();
+                    return;
+                }
             }
             let Some(ask) = self.permissions.waiting.pop_front() else { return };
             if settled {
                 // The person answered it while it waited.
-                let command = ask.chain.making(|| (ask.make)(current(kind)));
-                self.send_answer(ask.to, command, ask.chain);
+                self.go_on_with(ask, current(kind), false);
             } else {
                 log::info(format_args!(
                     "nothing of this system asks for a permission ({kind:?}) yet; it is \
@@ -431,10 +560,21 @@ impl Runtime {
         }
     }
 
+    /// The first question that waits was put to the person: a test reads it
+    /// back, and may have said what they answer.
+    #[cfg(feature = "testing")]
+    fn question_put(&mut self) {
+        let Some(ask) = self.permissions.waiting.front() else { return };
+        let kind = ask.kind;
+        self.permissions.put.push((kind, ask.reason.clone()));
+        if let Some(state) = self.permissions.answers.get(&kind).copied() {
+            self.permission_answered(state);
+        }
+    }
+
     /// The person, or whoever set their permissions, put `kind` at
     /// `state`: what read it is read again, who listens for it hears, and
     /// the requests that waited for it are answered.
-    #[cfg(feature = "testing")]
     pub(crate) fn permission_changed(&mut self, kind: PermissionKind, state: PermissionState) {
         self.hold_permission(kind, state);
         if state != PermissionState::NotAsked {
@@ -445,7 +585,6 @@ impl Runtime {
     /// The person answered the question open with `state`, which may be
     /// [`PermissionState::NotAsked`] for one they put off. Returns false
     /// when no question is open.
-    #[cfg(feature = "testing")]
     pub(crate) fn permission_answered(&mut self, state: PermissionState) -> bool {
         let Some(kind) = self.permissions.waiting.front().map(|ask| ask.kind) else {
             return false;
@@ -455,7 +594,65 @@ impl Runtime {
         true
     }
 
-    #[cfg(feature = "testing")]
+    /// The question that the window server is to put to the person, once.
+    pub(crate) fn permission_to_ask(&mut self) -> Option<(PermissionKind, Text)> {
+        let asked = self.permissions.waiting.front()?;
+        std::mem::take(&mut self.permissions.unsent).then(|| (asked.kind, asked.reason.clone()))
+    }
+
+    /// The question open is not put to the person, or nobody will say what
+    /// became of it, as when the window server ends. It is answered with the
+    /// present state.
+    pub(crate) fn permission_put_off(&mut self) {
+        if let Some(kind) = self.permissions.waiting.front().map(|ask| ask.kind) {
+            self.answer_waiting(kind, current(kind));
+        }
+    }
+
+    /// The window server says that `kind` stands at `state`.
+    pub(crate) fn permission_stands(&mut self, kind: PermissionKind, state: State) {
+        let state = match state {
+            State::Granted => PermissionState::Granted,
+            State::GrantedOnce => PermissionState::GrantedOnce,
+            State::Denied => PermissionState::Denied,
+            State::NotAsked => PermissionState::NotAsked,
+            // What the app learned as it asked stays so.
+            State::Undeclared if current(kind) == PermissionState::Restricted => return,
+            State::Undeclared => PermissionState::NotAsked,
+        };
+        self.permission_changed(kind, state);
+    }
+
+    /// The window server says that the question for `kind` came to
+    /// `outcome`. One that a new state answered is no longer open.
+    pub(crate) fn permission_came_to(&mut self, kind: PermissionKind, outcome: Outcome) {
+        let Some(ask) = self.permissions.waiting.front().filter(|ask| ask.kind == kind) else {
+            return;
+        };
+        let (name, place) = (kind.name(), ask.place);
+        match outcome {
+            // The state came before it.
+            Outcome::Decided => {}
+            Outcome::NotNow => log::info(format_args!(
+                "the person was not asked for {name}, or did not answer: the window server asks \
+                 only just after they pressed something in the app"
+            )),
+            Outcome::NoApp => log::info(format_args!(
+                "the person was not asked for {name}: only the first process of an app that \
+                 runs from its bundle may ask"
+            )),
+            Outcome::Undeclared => {
+                self.permission_answered(PermissionState::Restricted);
+                log::bug(format_args!(
+                    "{place} asks for {name}, which the app's manifest does not name: put it in \
+                     its `permissions`"
+                ));
+                return;
+            }
+        }
+        self.answer_waiting(kind, current(kind));
+    }
+
     fn hold_permission(&mut self, kind: PermissionKind, state: PermissionState) {
         if hold(kind, state) {
             self.system_changed(crate::inspector::record::SystemValue::Permission);
@@ -465,7 +662,6 @@ impl Runtime {
 
     /// Answers every request for `kind` with `state`, the person's answer,
     /// and puts the next question.
-    #[cfg(feature = "testing")]
     fn answer_waiting(&mut self, kind: PermissionKind, state: PermissionState) {
         let asked = self.permissions.waiting.front().is_some_and(|ask| ask.kind == kind);
         let (answered, kept): (VecDeque<_>, VecDeque<_>) =
@@ -474,9 +670,7 @@ impl Runtime {
                 .partition(|ask| ask.kind == kind);
         self.permissions.waiting = kept;
         for ask in answered {
-            let command = ask.chain.making(|| (ask.make)(state));
-            self.note_answer(crate::runtime::Asking::Permission(kind), ask.to, &*command);
-            self.send_answer(ask.to, command, ask.chain);
+            self.go_on_with(ask, state, true);
         }
         // The question of another kind that is open stays the open one.
         if asked {
@@ -496,40 +690,47 @@ macro_rules! permission_calls {
             /// with the present state, so an app cannot nag. Questions are
             /// asked one at a time.
             ///
-            /// In a chain begun by a client or a web page nothing is asked,
-            /// and `make` runs at once with the present state.
+            /// Only what the person does leads to a question: ask from the
+            /// command of the button or key that needs the permission. In a
+            /// chain that a client, a web page or the app itself began, as
+            /// from a timer, nothing is asked, and `make` runs at once with
+            /// the present state; a client whose call it was is told that
+            /// only the person can be asked. The same comes of a question that the
+            /// person did not answer, or that the system did not put to them
+            /// now.
             ///
-            /// The answer to a request of the person's own chain begins a
-            /// new chain of theirs, so the command `make` builds names in
-            /// its `uses` what it uses. The answer to any other goes on in
-            /// the chain that asked, which keeps the marks it met.
+            /// The answer begins a new chain of the person's, so the command
+            /// `make` builds names in its `uses` what it uses.
+            ///
+            /// # Panics
+            ///
+            /// In a debug build, once the system says that the app's manifest
+            /// does not name the permission.
+            #[track_caller]
             pub fn request_permission(
                 &mut self,
                 request: ReasonedRequest,
                 make: impl FnOnce(PermissionState) -> T::Command + 'static,
             ) {
+                let place = Location::caller();
                 let ReasonedRequest { kind, reason } = request;
                 let chain = &self.core.chain;
                 let state = current(kind);
                 #[cfg(feature = "testing")]
                 self.core.permissions_asked.push(kind);
-                if chain.is_outside() {
-                    log::info(format_args!(
-                        "a permission ({kind:?}) is not asked for in a chain begun by {:?}; it \
-                         is answered with its present state",
-                        chain.origin()
-                    ));
-                    if state == PermissionState::NotAsked {
-                        chain.note_unopened("permission");
-                    }
+                let has = matches!(state, PermissionState::Granted | PermissionState::GrantedOnce);
+                if chain.is_outside() && !has {
+                    self.core.for_the_person("permission", "dukui-refused-permission");
                 }
+                let chain = &self.core.chain;
                 if chain.is_outside() || state != PermissionState::NotAsked {
                     self.run_next(make(state));
                     return;
                 }
                 let (to, chain) = (self.core.me, Arc::clone(chain));
                 let make = Box::new(move |state| Box::new(make(state)) as Box<dyn AnyCommand>);
-                let ask = PermissionAsk { to, chain, kind, reason, make };
+                let then = Then::Command(make);
+                let ask = PermissionAsk { to, chain, kind, reason, place, then };
                 self.core.permission_calls.push(PermissionCall::Request(ask));
             }
 
@@ -540,10 +741,10 @@ macro_rules! permission_calls {
             ///
             /// It opens as a link does, by the system, so an app in a bundle
             /// may ask for it as well. In a client's or a page's chain
-            /// nothing opens.
+            /// nothing opens, and the client is told so.
             pub fn open_settings(&mut self, page: impl Into<SettingsPage>) {
                 if self.core.chain.is_outside() {
-                    self.core.chain.note_unopened("settings");
+                    self.core.for_the_person("settings", "dukui-refused-open-settings");
                 } else {
                     self.core.permission_calls.push(PermissionCall::Settings(page.into()));
                 }
@@ -557,7 +758,7 @@ macro_rules! permission_calls {
             /// nothing, and the window says so.
             pub fn open_manual(&mut self, page: impl Into<String>) {
                 if self.core.chain.is_outside() {
-                    self.core.chain.note_unopened("manual");
+                    self.core.for_the_person("manual", "dukui-refused-open-manual");
                 } else {
                     self.core.permission_calls.push(PermissionCall::Manual(page.into()));
                 }
@@ -581,6 +782,7 @@ crate::recording::kept::own_variants!(PermissionKind {
     Camera,
     Microphone,
     ScreenCapture,
+    InputControl,
     Location,
     Contacts,
     Calendar,

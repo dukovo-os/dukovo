@@ -165,6 +165,24 @@
       },
       "additionalProperties": false
     },
+    "capture": {
+      "title": "Recordings and sharing",
+      "description": "What apps have of the screen when they record or share it.",
+      "type": "object",
+      "properties": {
+        "kept_out": {
+          "title": "Applications kept out",
+          "description": "Applications whose windows are in nothing that an app records or shares: true keeps them out.",
+          "type": "object",
+          "additionalProperties": {
+            "title": "Kept out",
+            "description": "true keeps the application's windows out, false shows them.",
+            "type": "boolean"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
     "look": {
       "title": "Look",
       "description": "How the desktop draws frames, menus, notifications and tips.",
@@ -231,6 +249,18 @@
           "description": "reduced draws frames basic and tells programs not to show what is behind them.",
           "type": "string",
           "enum": ["full", "reduced"]
+        },
+        "time": {
+          "title": "Time to read",
+          "description": "longer keeps what goes away by itself three times as long.",
+          "type": "string",
+          "enum": ["usual", "longer"]
+        },
+        "cursor": {
+          "title": "Text cursor",
+          "description": "logical moves Left and Right through the order of mixed-direction text.",
+          "type": "string",
+          "enum": ["visual", "logical"]
         },
         "style": {
           "title": "Style",
@@ -817,6 +847,8 @@
           "windows.keep_desktops",
           "previews",
           "previews.hidden",
+          "capture",
+          "capture.kept_out",
           "look",
           "look.name",
           "look.theme",

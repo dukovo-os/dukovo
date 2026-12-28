@@ -70,6 +70,7 @@ fn part(part: &Part) -> Vec<String> {
         Part::Pick(apps) => {
             return apps.iter().map(|app| format!("( ) {}, {}", app.name, app.says)).collect();
         }
+        Part::Tiles(_) => unreachable!("an AI client's card has no tiles"),
         Part::Tick(words) => format!("[ ] {words}"),
         Part::Details(details) => {
             return details.iter().map(|(label, value)| format!("> {label}: {value}")).collect();
@@ -708,6 +709,7 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
                 | Part::Line { .. }
                 | Part::Address { .. }
                 | Part::Pick(_)
+                | Part::Tiles(_)
                 | Part::Tick(_) => String::new(),
             };
             assert!(!own.contains("MINE"), "{own} in {part:?}");

@@ -109,7 +109,7 @@ pub(super) fn stage() -> Stage {
 }
 
 /// Opens the center with the key that does, for the test to go on in it.
-fn center(stage: &mut Stage) {
+pub(super) fn center(stage: &mut Stage) {
     stage.key(ShellKeyKind::Center, 0);
     stage.app.settle();
     stage.app.window(2);

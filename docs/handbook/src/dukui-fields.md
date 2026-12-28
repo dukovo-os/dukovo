@@ -68,6 +68,16 @@ text in it shows in the system's font. Give the name to `TextStyle::font`.
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:font_field}}
 ```
 
+For a menu of fonts of your own, `system::fonts()` gives the same families, each with its scripts
+and its faces (a weight and whether it is italic). It holds the system's fonts and those your app
+added. A person cannot install a font on a Dukovo yet, and nobody asks them for
+`PermissionKind::Fonts`. `may_be_more()` is true until an app has that permission: say under
+your menu that there may be other fonts.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/system/machine.rs:fonts}}
+```
+
 ## Files and folders
 
 A `file_field` shows the icon and the name of a file with a button after it, and a `folder_field`

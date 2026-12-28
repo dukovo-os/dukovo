@@ -15,36 +15,61 @@
 //! first: a layout depends on its text, style and the index, never on the
 //! order texts came in.
 //!
+//! What is of no script (`crate::signs`) and the faces so far lack is taken
+//! from a face that the index lists for symbols, and an emoji from one for
+//! emoji (ADR 1314). These are tried after all others, but an emoji that a face of
+//! letters has too, such as ❤ or a digit on a key, has an order of its own
+//! ([`Among`]). What no face has is drawn as the box of the text's own.
+//!
 //! Fontique's own scan of the system's fonts is off; the index is the
 //! source. An index that is missing, damaged or of a newer version gives
 //! way to font-index's own scan of the fonts folder, and the app's log
 //! says once why ([`Fonts::index_problem`]); a scan that fails too leaves
-//! no fonts, and the line says that. A file that cannot be read is skipped
-//! from then on and its family's next best face is used: when text shows
-//! in the wrong font, look for a face of the index whose file is gone.
+//! no fonts, and the line says that. A file that cannot be read, or that is
+//! no longer the font the index lists, is skipped from then on and its
+//! family's next best face is used: when text shows in the wrong font, look
+//! for a face of the index whose file is gone.
+//!
+//! The image's folder is the first of the folders that
+//! `font_index::folders` gives, and those of installed bundles follow it.
+//! A family that two of them have is the earlier one's, and a script that
+//! several families write is set in one of the earliest folder; a face for
+//! symbols comes last, as those of mathematics have Arabic letters that never
+//! join. A bundle's folder without a good index is left out, never scanned, and the log says
+//! so ([`Fonts::left_out`]).
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use dukui_render::glyph::Font;
-use font_index::{Face, Index, IndexError, Style};
+use font_index::folders::INDEX;
+use font_index::more::{HAN_SCRIPTS, han_variant};
+use font_index::{EMOJI, Face, Index, IndexError, SYMBOLS, Style};
 use fontique::{Blob, Collection, CollectionOptions, SourceCache};
 use icu_properties::props::Script;
 use icu_properties::{CodePointMapData, PropertyNamesShort};
 use parley::FontContext;
 
+use crate::signs::Signs;
 use crate::style::{MONO_FAMILY, Options, TextStyle, UI_FAMILY};
+
+/// The most families for symbols, and for emoji, that are looked through for
+/// a sign: each may be a large file to read.
+const SIGN_FAMILIES_MAX: usize = 8;
+
+/// The most stretches of a text with an order of families of their own, which
+/// cost Parley more the more there are. An emoji after them is drawn by the
+/// first family that has it.
+const STRETCHES_MAX: usize = 512;
 
 /// A font file's bytes, shared by fontique and the glyph cache.
 type Data = Arc<dyn AsRef<[u8]> + Send + Sync>;
-
-/// The scripts whose fallback font follows the language: Chinese,
-/// Japanese and Korean share Han characters but draw them differently.
-const HAN_SCRIPTS: [[u8; 4]; 5] = [*b"Hani", *b"Hira", *b"Kana", *b"Hang", *b"Bopo"];
 
 /// The fonts text is set in: the system's, from its font index, and an
 /// app's own. Clones share one set, and a face read for one is read for
@@ -60,6 +85,22 @@ struct Shared {
     /// are not used after it: a style may name a family that was missing.
     generation: AtomicU64,
     problem: Option<IndexProblem>,
+    left_out: Vec<LeftOut>,
+}
+
+/// A folder of a bundle's fonts that is not used, for the app's log.
+#[derive(Debug)]
+pub struct LeftOut {
+    /// The folder.
+    pub folder: PathBuf,
+    /// Why its index is not used.
+    pub why: IndexError,
+}
+
+impl fmt::Display for LeftOut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the fonts in {} are left out: {}", self.folder.display(), self.why)
+    }
 }
 
 /// Why the system's font index went unused, for the app's log: the index
@@ -92,10 +133,8 @@ impl fmt::Display for IndexProblem {
 }
 
 struct State {
-    /// The folder the index's file paths are relative to.
-    folder: PathBuf,
-    /// The system's faces in the index's order, then an app's in the
-    /// order of its calls of `Fonts::add`.
+    /// The system's faces, by the folders they are in and each index's
+    /// order, then an app's in the order of its calls of `Fonts::add`.
     faces: Vec<Entry>,
     files: Vec<File>,
     collection: Collection,
@@ -110,8 +149,18 @@ struct Entry {
     face: Face,
     /// Its file, in `State::files`.
     file: usize,
+    /// The number of its folder: the image's is 0.
+    folder: usize,
     /// One of an app's own, which no other style falls back to.
     app: bool,
+}
+
+impl Entry {
+    /// Whether it writes no script, and is taken for signs of a text alone.
+    fn is_for_signs_alone(&self) -> bool {
+        !self.face.scripts.is_empty()
+            && self.face.scripts.iter().all(|script| [EMOJI, SYMBOLS].contains(script))
+    }
 }
 
 struct File {
@@ -120,7 +169,7 @@ struct File {
 }
 
 enum Source {
-    /// A path relative to the fonts folder.
+    /// The file's whole path.
     Path(PathBuf),
     /// Bytes already in memory: an app's font, or a test's.
     Bytes(Data),
@@ -129,7 +178,8 @@ enum Source {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Read {
     Not,
-    Done,
+    /// Into fontique's blob of this number.
+    Done(u64),
     Failed,
 }
 
@@ -149,6 +199,10 @@ pub struct Family {
     /// The scripts that its faces write, as ISO 15924 tags, in the index's
     /// order.
     pub scripts: Vec<[u8; 4]>,
+    /// The weight of each of its faces and whether it is italic or oblique,
+    /// each pair once, the lightest first and the upright before the
+    /// slanted.
+    pub faces: Vec<(u16, bool)>,
 }
 
 impl Family {
@@ -160,12 +214,12 @@ impl Family {
 }
 
 impl Fonts {
-    /// The system's fonts, from the index at [`font_index::PATH`], each
-    /// file read the first time text needs it, as
-    /// [`Fonts::from_index_file`] reads them.
+    /// The system's fonts: those of the image, and those that installed
+    /// bundles bring, in the order `font_index::folders` gives. Each file
+    /// is read the first time text needs it.
     #[must_use]
     pub fn system() -> Fonts {
-        Fonts::from_index_file(Path::new(font_index::PATH))
+        Fonts::from_folders(&font_index::folders::folders())
     }
 
     /// The fonts of the index file at `path`, whose files are relative to
@@ -175,25 +229,35 @@ impl Fonts {
     #[must_use]
     pub fn from_index_file(path: &Path) -> Fonts {
         let folder = path.parent().unwrap_or(Path::new("/"));
-        let refused = match fs::read(path) {
-            Ok(bytes) => match Index::read(&bytes) {
-                Ok(index) => return Fonts::from_index(&index, folder),
-                Err(refused) => refused,
-            },
-            Err(error) => IndexError::Io(path.to_path_buf(), error),
+        let (index, problem) = index_or_scan(path, folder);
+        Fonts::new(&[(folder, index)], (problem, Vec::new()), Source::Path)
+    }
+
+    /// The fonts of `folders`, each with its own index, the first taken as
+    /// [`Fonts::from_index_file`] takes one. A later folder adds no face to
+    /// a family that an earlier one has, and is left out when its index does
+    /// not read ([`Fonts::left_out`]).
+    #[must_use]
+    pub fn from_folders(folders: &[PathBuf]) -> Fonts {
+        let Some((first, later)) = folders.split_first() else {
+            return Fonts::new(&[], (None, Vec::new()), Source::Path);
         };
-        let (index, scan) = match Index::scan(folder) {
-            Ok(index) => (index, None),
-            Err(error) => (Index::default(), Some(error)),
-        };
-        let problem = IndexProblem { index: refused, folder: folder.to_path_buf(), scan };
-        Fonts::new(folder, &index, Some(problem), |face| Source::Path(face.file.clone()))
+        let (index, problem) = index_or_scan(&first.join(INDEX), first);
+        let mut indexes = vec![(first.as_path(), index)];
+        let mut left_out = Vec::new();
+        for folder in later {
+            match read_index(&folder.join(INDEX)) {
+                Ok(index) => indexes.push((folder, index)),
+                Err(why) => left_out.push(LeftOut { folder: folder.clone(), why }),
+            }
+        }
+        Fonts::new(&indexes, (problem, left_out), Source::Path)
     }
 
     /// The faces of `index`, whose files are relative to `folder`.
     #[must_use]
     pub fn from_index(index: &Index, folder: &Path) -> Fonts {
-        Fonts::new(folder, index, None, |face| Source::Path(face.file.clone()))
+        Fonts::new(&[(folder, index.clone())], (None, Vec::new()), Source::Path)
     }
 
     /// Why the font index went unused when these fonts were read from it,
@@ -204,12 +268,22 @@ impl Fonts {
         self.shared.problem.as_ref()
     }
 
+    /// The folders of bundles' fonts whose index does not read, for the
+    /// app's log.
+    #[must_use]
+    pub fn left_out(&self) -> &[LeftOut] {
+        &self.shared.left_out
+    }
+
     /// Noto Sans with what plain English is written in (the printable ASCII
     /// letters, those of words such as “café”, the marks ‘ ’ “ ” ‹ › – — … · •
     /// × ÷ ± − ° ² ▸ © ® ™, the fractions ¼ ½ ¾ ⅒, the signs £ € ¢ and the
-    /// narrow spaces), Noto Sans Arabic with the Arabic letters and digits, and
-    /// JetBrains Mono with ASCII, three combining marks and the ellipsis,
-    /// built into the program, so text lays out the same on every machine.
+    /// narrow spaces), Noto Sans Arabic with the Arabic letters and digits,
+    /// JetBrains Mono with ASCII, three combining marks and the ellipsis, Noto
+    /// Color Emoji with 😀 😂 😍 👍 👋 🎉 🔥 🚀 ❤ 🌈 ☺ 👩 👨 👧, one color of skin,
+    /// the flags of Germany and Japan and the keys 1 to 3 and #, and Noto Sans
+    /// Math with the common arrows, signs and shapes, built into the program,
+    /// so text lays out the same on every machine.
     ///
     /// # Panics
     ///
@@ -218,13 +292,15 @@ impl Fonts {
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn for_tests() -> Fonts {
-        const FONTS: [(&str, &[u8]); 3] = [
+        const FONTS: [(&str, &[u8]); 5] = [
             (
                 "NotoSans-Ascii.ttf",
                 include_bytes!("../../dukui-render/testdata/NotoSans-Ascii.ttf"),
             ),
             ("NotoSansArabic-Subset.ttf", include_bytes!("../testdata/NotoSansArabic-Subset.ttf")),
             ("JetBrainsMono-Subset.ttf", include_bytes!("../testdata/JetBrainsMono-Subset.ttf")),
+            ("NotoColorEmoji-Subset.ttf", include_bytes!("../testdata/NotoColorEmoji-Subset.ttf")),
+            ("NotoSansMath-Subset.ttf", include_bytes!("../testdata/NotoSansMath-Subset.ttf")),
         ];
         let faces = FONTS
             .iter()
@@ -232,38 +308,50 @@ impl Fonts {
                 font_index::describe(bytes, Path::new(name)).expect("the test fonts read")
             })
             .collect();
-        Fonts::new(Path::new(""), &Index::new(faces), None, |face| {
+        Fonts::new(&[(Path::new(""), Index::new(faces))], (None, Vec::new()), |file| {
             let (_, bytes) = FONTS
                 .iter()
-                .find(|(name, _)| face.file == Path::new(name))
+                .find(|(name, _)| file == Path::new(name))
                 .expect("each face is in a font built in");
             Source::Bytes(Arc::new(*bytes))
         })
     }
 
+    /// The faces of `indexes`, each with the folder its files are in, whose
+    /// bytes `source` gives by their whole paths.
     fn new(
-        folder: &Path,
-        index: &Index,
-        problem: Option<IndexProblem>,
-        source: impl Fn(&Face) -> Source,
+        indexes: &[(&Path, Index)],
+        (problem, left_out): (Option<IndexProblem>, Vec<LeftOut>),
+        source: impl Fn(PathBuf) -> Source,
     ) -> Fonts {
         let mut state = State {
-            folder: folder.to_path_buf(),
-            faces: Vec::with_capacity(index.faces().len()),
+            faces: Vec::with_capacity(indexes.iter().map(|(_, index)| index.faces().len()).sum()),
             files: Vec::new(),
             collection: Collection::new(CollectionOptions { shared: true, system_fonts: false }),
             painted: HashMap::new(),
             leaning: HashMap::new(),
         };
-        let mut files: HashMap<&Path, usize> = HashMap::new();
-        for face in index.faces() {
-            let file = *files.entry(&face.file).or_insert_with(|| {
-                state.files.push(File { source: source(face), read: Read::Not });
-                state.files.len() - 1
-            });
-            state.faces.push(Entry { face: face.clone(), file, app: false });
+        let mut earlier: HashSet<String> = HashSet::new();
+        for (number, (folder, index)) in indexes.iter().enumerate() {
+            let mut files: HashMap<&Path, usize> = HashMap::new();
+            let mut own: HashSet<String> = HashSet::new();
+            for face in index.faces() {
+                let family = face.family.to_ascii_lowercase();
+                if earlier.contains(&family) {
+                    continue;
+                }
+                own.insert(family);
+                let file = *files.entry(&face.file).or_insert_with(|| {
+                    let source = source(folder.join(&face.file));
+                    state.files.push(File { source, read: Read::Not });
+                    state.files.len() - 1
+                });
+                state.faces.push(Entry { face: face.clone(), file, folder: number, app: false });
+            }
+            earlier.extend(own);
         }
-        let shared = Shared { state: Mutex::new(state), generation: AtomicU64::new(0), problem };
+        let shared =
+            Shared { state: Mutex::new(state), generation: AtomicU64::new(0), problem, left_out };
         Fonts { shared: Arc::new(shared) }
     }
 
@@ -283,25 +371,32 @@ impl Fonts {
             if !families.contains(&face.family) {
                 families.push(face.family.clone());
             }
-            state.faces.push(Entry { face, file, app: true });
+            state.faces.push(Entry { face, file, folder: 0, app: true });
         }
         self.shared.generation.fetch_add(1, Ordering::Relaxed);
         families
     }
 
     /// The families there are, the system's and an app's own, each once, in
-    /// the order of their first faces.
+    /// the order of their first faces. One for emoji or symbols alone is not
+    /// among them, as no text is written in it.
     #[must_use]
     pub fn families(&self) -> Vec<Family> {
         let state = self.state();
         let mut places: HashMap<&str, usize> = HashMap::new();
         let mut families: Vec<Family> = Vec::new();
-        for entry in state.faces.iter().filter(|entry| !state.failed(entry)) {
+        let listed = |entry: &&Entry| !state.failed(entry) && !entry.is_for_signs_alone();
+        for entry in state.faces.iter().filter(listed) {
             let face = &entry.face;
             let place = *places.entry(&face.family).or_insert_with(|| {
-                families.push(Family { name: face.family.as_str().into(), scripts: Vec::new() });
+                let name = face.family.as_str().into();
+                families.push(Family { name, scripts: Vec::new(), faces: Vec::new() });
                 families.len() - 1
             });
+            let of = (face.weight, face.style != Style::Normal);
+            if let Err(at) = families[place].faces.binary_search(&of) {
+                families[place].faces.insert(at, of);
+            }
             for script in &face.scripts {
                 if !families[place].scripts.contains(script) {
                     families[place].scripts.push(*script);
@@ -346,7 +441,9 @@ impl Fonts {
         let primary = state.read_best(|state| {
             state.best(style.family(), weight).or_else(|| state.best(UI_FAMILY, weight)).or_else(
                 || {
-                    let first = state.faces.iter().find(|entry| !state.failed(entry))?;
+                    let writes =
+                        |entry: &&Entry| !state.failed(entry) && !entry.is_for_signs_alone();
+                    let first = state.faces.iter().find(writes)?;
                     state.best(&first.face.family, weight)
                 },
             )
@@ -355,6 +452,7 @@ impl Fonts {
             return Stack::default();
         };
         let mut families = vec![Arc::<str>::from(&*state.faces[primary].face.family)];
+        let mut faces = vec![primary];
         let scripts = scripts(text);
         for &script in &scripts {
             if state.faces[primary].face.scripts.contains(&script) {
@@ -368,6 +466,7 @@ impl Fonts {
                 let family = &*state.faces[face].face.family;
                 if !families.iter().any(|known| &**known == family) {
                     families.push(family.into());
+                    faces.push(face);
                 }
             }
         }
@@ -375,7 +474,12 @@ impl Fonts {
         if !options.parts.mono.is_empty() {
             let face = state.read_best(|state| state.best(MONO_FAMILY, weight));
             mono = face.map(|face| Arc::<str>::from(&*state.faces[face].face.family));
+            faces.extend(face);
         }
+        let for_signs = state.for_signs(text, &faces, weight);
+        families.extend(for_signs.symbols);
+        let emoji = families.len()..families.len() + for_signs.emoji.len();
+        families.extend(for_signs.emoji);
         let own = std::iter::once(weight);
         let weights = own.chain(options.weights.iter().map(|(_, weight)| weight.value()));
         for weight in weights {
@@ -386,7 +490,7 @@ impl Fonts {
                 }
             }
         }
-        Stack { families, mono }
+        Stack { families, emoji, stretches: for_signs.stretches, mono }
     }
 
     /// The renderer's font for the face fontique holds in blob `blob` at
@@ -414,8 +518,31 @@ impl Fonts {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Stack {
     pub(crate) families: Vec<Arc<str>>,
+    /// Which of them are for emoji: the last, if any.
+    pub(crate) emoji: Range<usize>,
+    /// The stretches of the text that try the families otherwise.
+    pub(crate) stretches: Vec<(Range<usize>, Among)>,
     /// The family of what is set as code, for a text that has some.
     pub(crate) mono: Option<Arc<str>>,
+}
+
+/// The order in which a stretch of a text tries its families.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Among {
+    /// Those for emoji first: an emoji whose first character a face of letters
+    /// or symbols has as well.
+    EmojiFirst,
+    /// None for emoji: one that they lack, though they have a part of it, such
+    /// as its skin's color.
+    NoEmoji,
+}
+
+/// What the signs of a text are set in besides the faces of its letters.
+#[derive(Default)]
+struct ForSigns {
+    symbols: Vec<Arc<str>>,
+    emoji: Vec<Arc<str>>,
+    stretches: Vec<(Range<usize>, Among)>,
 }
 
 impl State {
@@ -434,25 +561,54 @@ impl State {
         }
     }
 
+    /// Whether `blob` has faces, and each is of a family that is listed for
+    /// `file`, as the collection reads their names. It takes another of a
+    /// font's names than the index in some cases, and a bundle's file may
+    /// have a face besides those listed that calls itself what the image's
+    /// family is called: either would have the desktop's own words set in it.
+    fn is_as_listed(&self, file: usize, blob: &Blob<u8>) -> bool {
+        let mut apart = Collection::new(CollectionOptions { shared: false, system_fonts: false });
+        let families = apart.register_fonts(blob.clone(), None);
+        let listed: Vec<&str> = self
+            .faces
+            .iter()
+            .filter(|entry| entry.file == file)
+            .map(|entry| &*entry.face.family)
+            .collect();
+        !families.is_empty()
+            && families.iter().all(|(family, _)| {
+                apart.family_name(*family).is_some_and(|name| listed.contains(&name))
+            })
+    }
+
     /// Reads `file` and registers its faces, once; false if it cannot be
-    /// read.
+    /// read, or holds faces of other families than the index lists.
     fn read(&mut self, file: usize) -> bool {
         match self.files[file].read {
-            Read::Done => return true,
+            Read::Done(_) => return true,
             Read::Failed => return false,
             Read::Not => {}
         }
         let data: Option<Data> = match &self.files[file].source {
-            Source::Path(path) => {
-                fs::read(self.folder.join(path)).ok().map(|bytes| Arc::new(bytes) as Data)
-            }
+            Source::Path(path) => fs::read(path).ok().map(|bytes| Arc::new(bytes) as Data),
             Source::Bytes(data) => Some(Arc::clone(data)),
         };
         let Some(data) = data else {
             self.files[file].read = Read::Failed;
             return false;
         };
+        // A face of a family the index does not list it for would join that
+        // family and take its text.
+        let mut listed = self.faces.iter().filter(|entry| entry.file == file);
+        if !listed.all(|entry| font_index::holds((*data).as_ref(), &entry.face)) {
+            self.files[file].read = Read::Failed;
+            return false;
+        }
         let blob = Blob::new(Arc::clone(&data));
+        if !self.is_as_listed(file, &blob) {
+            self.files[file].read = Read::Failed;
+            return false;
+        }
         self.collection.register_fonts(blob.clone(), None);
         for entry in self.faces.iter().filter(|entry| entry.file == file) {
             // The index checked the face reads; a file that differs from
@@ -467,7 +623,7 @@ impl State {
                 self.painted.insert((blob.id(), entry.face.index), painted);
             }
         }
-        self.files[file].read = Read::Done;
+        self.files[file].read = Read::Done(blob.id());
         true
     }
 
@@ -495,9 +651,9 @@ impl State {
     /// The face of the system family that sets `script` in place of the
     /// face `primary`: one whose name carries the language's variant of
     /// Chinese, Japanese and Korean (`JP`, `KR`, `SC`, `TC`, `HK`) first,
-    /// then one that shares the most leading words with the primary
-    /// family's name (Noto Sans Arabic for Noto Sans), then the first by
-    /// name.
+    /// then one that is not for symbols, then one of the earliest folder, then
+    /// one that shares the most leading words with the primary family's name
+    /// (Noto Sans Arabic for Noto Sans), then the first by name.
     fn fallback(
         &self,
         script: [u8; 4],
@@ -506,22 +662,158 @@ impl State {
         weight: u16,
     ) -> Option<usize> {
         let primary = &self.faces[primary].face.family;
-        let rank = |family: &str| {
+        // A face for symbols has letters of scripts that it cannot write with,
+        // as those of mathematics have Arabic ones that never join.
+        let rank = |&(folder, family, signs): &(usize, &str, bool)| {
             let variant = han.is_some_and(|han| family.split(' ').any(|word| word == han));
-            let shared =
-                family.split(' ').zip(primary.split(' ')).take_while(|(a, b)| a == b).count();
-            (std::cmp::Reverse(variant), std::cmp::Reverse(shared))
+            let shared = shared_words(family, primary);
+            (Reverse(variant), signs, folder, Reverse(shared))
         };
-        let family = self
+        let (_, family, _) = self
             .faces
             .iter()
             .filter(|entry| {
                 !entry.app && !self.failed(entry) && entry.face.scripts.contains(&script)
             })
-            .map(|entry| &*entry.face.family)
-            .min_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)))?;
+            .map(|entry| (entry.folder, &*entry.face.family, entry.face.scripts.contains(&SYMBOLS)))
+            .min_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.1.cmp(b.1)))?;
         self.best(family, weight)
     }
+
+    /// The families that draw the signs of `text` which `faces`, those of its
+    /// letters, lack, and the stretches that try them in another order. The
+    /// same text has the same ones whatever was set before it.
+    fn for_signs(&mut self, text: &str, faces: &[usize], weight: u16) -> ForSigns {
+        let signs = Signs::of(text);
+        let first = |at: &Range<usize>| text[at.clone()].chars().next();
+        let in_faces = |state: &State, c| faces.iter().any(|&face| state.draws(face, c));
+        let mut missing = signs.plain;
+        missing.retain(|&sign| !in_faces(self, sign));
+        if missing.is_empty() && signs.emoji.is_empty() {
+            return ForSigns::default();
+        }
+        let emoji = self.families_for(EMOJI, faces[0]);
+        let mut in_emoji = BTreeSet::new();
+        // The first characters of the emoji, and whether a family has them.
+        let mut pictures: BTreeMap<char, bool> = BTreeMap::new();
+        for c in signs.emoji.iter().filter_map(first) {
+            pictures.entry(c).or_insert_with(|| {
+                let family = self.having(&emoji, c, weight);
+                in_emoji.extend(family);
+                if family.is_none() && !in_faces(self, c) {
+                    missing.insert(c);
+                }
+                family.is_some()
+            });
+        }
+        let mut symbols = Vec::new();
+        let mut in_symbols = BTreeSet::new();
+        if !missing.is_empty() {
+            symbols = self.families_for(SYMBOLS, faces[0]);
+        }
+        for sign in missing {
+            match self.having(&symbols, sign, weight) {
+                Some(family) => _ = in_symbols.insert(family),
+                // In colors rather than as a box.
+                None => in_emoji.extend(self.having(&emoji, sign, weight)),
+            }
+        }
+        // In the order they were looked through, so that each sign is drawn by
+        // the first that has it.
+        let taken = |families: &[Arc<str>], of: BTreeSet<usize>| {
+            of.into_iter().map(|at| Arc::clone(&families[at])).collect::<Vec<_>>()
+        };
+        let (symbols, emoji) = (taken(&symbols, in_symbols), taken(&emoji, in_emoji));
+        let mut stretches: Vec<(Range<usize>, Among)> = Vec::new();
+        for at in signs.emoji.into_iter().filter(|_| !emoji.is_empty()) {
+            let Some(c) = first(&at) else { continue };
+            let among = match pictures[&c] {
+                true if in_faces(self, c) || self.having(&symbols, c, weight).is_some() => {
+                    Among::EmojiFirst
+                }
+                false if at.len() > c.len_utf8() => Among::NoEmoji,
+                _ => continue,
+            };
+            if let Some((last, same)) = stretches.last_mut()
+                && last.end == at.start
+                && *same == among
+            {
+                last.end = at.end;
+            } else if stretches.len() < STRETCHES_MAX {
+                stretches.push((at, among));
+            } else {
+                break;
+            }
+        }
+        ForSigns { symbols, emoji, stretches }
+    }
+
+    /// The place in `families` of the first whose face for `weight` has a glyph
+    /// for `character`. The files of those before it are read as well.
+    fn having(&mut self, families: &[Arc<str>], character: char, weight: u16) -> Option<usize> {
+        families.iter().position(|family| {
+            let face = self.read_best(|state| state.best(family, weight));
+            face.is_some_and(|face| self.draws(face, character))
+        })
+    }
+
+    /// Whether the face `face`, whose file was read, has a glyph for
+    /// `character`.
+    fn draws(&self, face: usize, character: char) -> bool {
+        let entry = &self.faces[face];
+        let Read::Done(blob) = self.files[entry.file].read else { return false };
+        let painted = self.painted.get(&(blob, entry.face.index));
+        painted.is_some_and(|painted| painted.font.has(character))
+    }
+
+    /// The families of the system that the index lists for `signs`, in the
+    /// order they are looked through beside the face `primary`: the earliest
+    /// folder's, then those that are monospaced where it is, and not where it is not,
+    /// then those that share the most leading words with its name, then by
+    /// name.
+    fn families_for(&self, signs: [u8; 4], primary: usize) -> Vec<Arc<str>> {
+        let primary = &self.faces[primary].face;
+        let mut families: Vec<_> = self
+            .faces
+            .iter()
+            .filter(|entry| {
+                !entry.app && !self.failed(entry) && entry.face.scripts.contains(&signs)
+            })
+            .map(|entry| {
+                let shared = shared_words(&entry.face.family, &primary.family);
+                let monospace = entry.face.monospace != primary.monospace;
+                (entry.folder, monospace, Reverse(shared), &*entry.face.family)
+            })
+            .collect();
+        families.sort_unstable();
+        families.dedup();
+        families.into_iter().take(SIGN_FAMILIES_MAX).map(|(.., family)| family.into()).collect()
+    }
+}
+
+/// How many words `a` and `b` have in common at their start.
+fn shared_words(a: &str, b: &str) -> usize {
+    a.split(' ').zip(b.split(' ')).take_while(|(a, b)| a == b).count()
+}
+
+/// The index in the file at `path`.
+fn read_index(path: &Path) -> Result<Index, IndexError> {
+    let bytes = fs::read(path).map_err(|error| IndexError::Io(path.to_path_buf(), error))?;
+    Index::read(&bytes)
+}
+
+/// The index in the file at `path`, or else one of a scan of `folder`, with
+/// why.
+fn index_or_scan(path: &Path, folder: &Path) -> (Index, Option<IndexProblem>) {
+    let refused = match read_index(path) {
+        Ok(index) => return (index, None),
+        Err(refused) => refused,
+    };
+    let (index, scan) = match Index::scan(folder) {
+        Ok(index) => (index, None),
+        Err(error) => (Index::default(), Some(error)),
+    };
+    (index, Some(IndexProblem { index: refused, folder: folder.to_path_buf(), scan }))
 }
 
 /// CSS's font matching (CSS Fonts 4, section 5.2) among `candidates` for
@@ -604,33 +896,6 @@ pub fn scripts(text: &str) -> Vec<[u8; 4]> {
         }
     }
     found
-}
-
-/// The variant of the Han characters for `language`, as font names carry
-/// it, or, with no language, the one the text's kana or hangul point to.
-fn han_variant(language: Option<&str>, scripts: &[[u8; 4]]) -> &'static str {
-    if let Some(language) = language {
-        let lower = language.to_ascii_lowercase();
-        let mut parts = lower.split(['-', '_']);
-        let rest: Vec<&str> = parts.clone().skip(1).collect();
-        match parts.next() {
-            Some("ja") => return "JP",
-            Some("ko") => return "KR",
-            Some("zh") if rest.iter().any(|part| matches!(*part, "hk" | "mo")) => return "HK",
-            Some("zh") if rest.iter().any(|part| matches!(*part, "hant" | "tw")) => return "TC",
-            Some("zh") => return "SC",
-            _ => {}
-        }
-    }
-    if scripts.iter().any(|script| matches!(script, b"Hira" | b"Kana")) {
-        "JP"
-    } else if scripts.contains(b"Hang") {
-        "KR"
-    } else if scripts.contains(b"Bopo") {
-        "TC"
-    } else {
-        "SC"
-    }
 }
 
 #[cfg(test)]

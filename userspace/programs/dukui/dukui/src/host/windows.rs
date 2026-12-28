@@ -22,10 +22,12 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::{
     Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look,
-    Modifiers, Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
+    Modifiers, Named, PicturePlace, Platform, PlatformError, Presenter, VerifyResult, WindowId,
+    WindowOptions,
 };
 
 use super::clock::ClockWatch;
+use super::connection::a_share;
 use super::drag::{AppDrag, Whose};
 use super::inspecting::Machine;
 use super::memory::Unseen;
@@ -35,8 +37,10 @@ use super::power::ChargeWatch;
 use super::saving::{Returning, Saving};
 use super::service::Service;
 use super::session::Session;
+use super::strain::{self, Strain};
 use super::taskbar;
 use super::{AppHost, Common, WindowHost, lock, look};
+use crate::Text;
 use crate::context;
 use crate::find_window::WindowAsk;
 use crate::ids::{Address, InstanceId};
@@ -55,6 +59,7 @@ use crate::system_event::SystemEvent;
 #[cfg(feature = "testing")]
 use crate::time::FrameTime;
 use crate::time::settings::LOCALTIME;
+use crate::verify::Verified;
 use crate::window::{WindowCall, WindowId as PublicId, WindowKind, WindowSpec, claim_of};
 use crate::window_tree::env::Shared;
 use crate::window_tree::window_mods::window_mods;
@@ -198,6 +203,7 @@ impl<P: Platform> AppHost<P> {
             away: None,
             clock: ClockWatch::default(),
             charge: ChargeWatch::default(),
+            strain: Strain::default(),
             network: NetworkWatch::default(),
             unseen: Unseen::default(),
             session: Session::default(),
@@ -376,8 +382,20 @@ impl<P: Platform> AppHost<P> {
         self.clock = ClockWatch::new(Path::new(LOCALTIME));
         self.charge = ChargeWatch::new(supplies::POWER_SUPPLY, supplies::CHANGES);
         self.tell_charge();
+        self.strain = Strain::new(strain::ZONES, strain::MEMINFO);
         self.network = NetworkWatch::new(Path::new(network::STATE));
         self.network_is(self.network.network());
+    }
+
+    /// Gives memory back when the machine runs short of it, and has the app
+    /// hear how hot it runs.
+    fn look_at_strain(&mut self, now: u64) {
+        if let Some(level) = self.strain.look(now, a_share) {
+            self.trim(level);
+        }
+        if let Some(heat) = self.strain.turn(now) {
+            self.power_is(self.app.machine.power.heated(heat));
+        }
     }
 
     /// Has the app hear the battery's charge as its watch tells it.
@@ -460,6 +478,7 @@ impl<P: Platform> AppHost<P> {
         let timer = self.app.runtime.timer_in();
         let own = self.saving_due().into_iter().chain(self.connection_due());
         let own = own.chain(self.charge.due()).chain(self.trim_due());
+        let own = own.chain(self.strain.due());
         let own = own.chain(self.leaving_due()).chain(self.inspector_due());
         let own = own.chain(self.service_due());
         let own = own.map(|due| Duration::from_nanos(due.saturating_sub(now)));
@@ -498,9 +517,11 @@ impl<P: Platform> AppHost<P> {
         self.answer_launches();
         self.hear_service();
         self.hear_notifications();
+        self.app.runtime.answer_captured();
         if self.charge.turn(woke) {
             self.tell_charge();
         }
+        self.look_at_strain(woke);
         self.read_reports()?;
         for window in &mut self.windows {
             window.enter();
@@ -700,8 +721,21 @@ impl<P: Platform> AppHost<P> {
                 }
             }
             Event::Shortcut(told) => self.global_shortcut(told),
+            Event::Permission(told) => self.permission_told(told),
             Event::SigningOut { serial, forced } => self.signing_out(serial, forced),
             Event::SignOutCanceled { serial } => self.sign_out_canceled(serial),
+            Event::Verified { id, result } => {
+                let said = match result {
+                    VerifyResult::Yes => Verified::Yes,
+                    VerifyResult::Canceled => Verified::Canceled,
+                    VerifyResult::Unavailable(why) => Verified::Unavailable(Text::data(&why)),
+                };
+                self.app.runtime.verified(id, said);
+            }
+            Event::Capture { id, told } => {
+                let waker = self.app.shared.pictures.waker();
+                self.app.runtime.capture_told(id, told, waker);
+            }
             Event::Updated { version } => {
                 if self.app.notices.updated(version.clone()) {
                     self.app.runtime.tell_of_system(SystemEvent::Updated(version));
@@ -1374,10 +1408,13 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::KeyPrints(_)
         | Event::Clipboard(_)
         | Event::Shortcut(_)
+        | Event::Permission(_)
         | Event::DragEnded(_)
         | Event::SigningOut { .. }
         | Event::SignOutCanceled { .. }
         | Event::Updated { .. }
+        | Event::Verified { .. }
+        | Event::Capture { .. }
         | Event::Power { .. }
         | Event::Sleep
         | Event::Wake

@@ -30,7 +30,7 @@ pub(super) struct Columns {
 /// The columns `shaping`'s text is set in.
 pub(super) fn of(cx: &mut Context, shaping: Shaping<'_>) -> Columns {
     let plain = Options { tab_stops: None, weights: Vec::new(), ..shaping.options.clone() };
-    let shaping = Shaping { text: "", options: &plain, weights: &[], ..shaping };
+    let shaping = Shaping { text: "", signs: None, options: &plain, weights: &[], ..shaping };
     kept::columns(cx, shaping, |cx| {
         let mut advance = |text| {
             let mut layout = build(cx, Shaping { text, ..shaping });

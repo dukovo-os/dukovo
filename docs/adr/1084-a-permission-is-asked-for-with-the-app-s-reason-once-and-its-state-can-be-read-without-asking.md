@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1084. A permission is asked for with the app's reason, once, and its state can be read without asking
 
-- Status: Accepted; built in part: the API, its rules and its tests (Phase 23a, 5a); the service that asks the person comes with the first permission that has something to grant
+- Status: Accepted; built in part: the API, its rules and its tests (Phase 23a, 5a), and the question on a Dukovo for the screen and for control (Phase 27, ADR 1270); each other kind is asked for once it has something to grant
 - Date: 2026-12-22
 
 ## Context
@@ -43,10 +43,16 @@ question must never come from someone who is not at the screen.
 
 - **Phase 23a, PR 5a.** All of the API, with a service in the test driver
   that asks (`app.answer_permission`, `app.set_permission`,
-  `permission_question`). On Dukovo nothing asks yet: notifications read
-  `Granted`, everything else `NotAsked`, and a request logs a line and
-  answers with that. `SystemEvent::Permission` comes with the
+  `permission_question`). `SystemEvent::Permission` comes with the
   subscriptions to system events.
+- **Phase 27.** On a Dukovo, `ScreenCapture` and `InputControl` are asked for
+  by the service of ADR 1270. Only a chain that the person began
+  asks: the app's own work, a client and a page get the present state, and a
+  client is told why. `Restricted` answers a kind that the app's manifest does
+  not name, which ends a debug build. A question that was put off leaves
+  `NotAsked`. Notifications read `Granted` and every other kind `NotAsked`,
+  which a request is answered with. A test says the answer beforehand with
+  `app.when_asked`.
 
 ## Consequences
 

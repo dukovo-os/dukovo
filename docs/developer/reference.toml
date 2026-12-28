@@ -53,6 +53,8 @@ unwritten = [
     "Record",
     # tasks
     "Connects", "Owned",
+    # system: what `cx.capture` can give, and what `capture_view` makes
+    "Captured", "CaptureView",
     # testing
     "Preview",
     # words
@@ -763,6 +765,7 @@ words = "What an app asks of the computer it runs on: permissions, notifications
 from = [
     "dukui/dukui/src/system",
     "dukui/dukui/src/permission.rs",
+    "dukui/dukui/src/capture",
     "dukui/dukui/src/power.rs",
     "dukui/dukui/src/network.rs",
     "dukui/dukui/src/notification.rs",
@@ -781,13 +784,20 @@ names = [
 
 [[group.topic]]
 title = "Permissions"
-names = ["permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState"]
+names = ["permission", "PermissionKind", "PermissionRequest", "ReasonedRequest", "PermissionState", "VerifyRequest", "Verified"]
+
+[[group.topic]]
+title = "Capturing the screen"
+names = [
+    "CaptureRequest", "CaptureSources", "CaptureCursor", "CaptureStream", "CaptureFrames",
+    "CaptureFrame", "CaptureArea", "capture_view", "CaptureToken", "CaptureEnded", "CaptureError",
+]
 
 [[group.topic]]
 title = "The computer"
 names = [
     "supports", "Feature", "power", "PowerSource", "Thermal", "network", "Connectivity",
-    "idiom", "Idiom", "SystemEvent",
+    "idiom", "Idiom", "SystemEvent", "fonts", "SystemFonts", "SystemFont",
 ]
 
 [[group.topic]]
@@ -865,7 +875,7 @@ names = [
 [[group.topic]]
 title = "What the app did"
 names = [
-    "PostedNotification", "OpenedLink", "Announcement", "ShownCard", "ShownNote",
+    "PostedNotification", "CaptureChoice", "OpenedLink", "Announcement", "ShownCard", "ShownNote",
     "PrintDialog", "PendingAuthentication", "SignOut",
 ]
 

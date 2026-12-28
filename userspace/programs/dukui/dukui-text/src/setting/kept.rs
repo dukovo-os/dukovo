@@ -17,6 +17,7 @@ use parley::Layout;
 
 use super::columns::Columns;
 use super::{Context, Ellipsis, build};
+use crate::fonts::Stack;
 use crate::style::{Direction, Options, Parts, TextStyle, Weight};
 
 /// What a text is shaped with: all that changes its glyphs, and nothing of
@@ -25,6 +26,10 @@ use crate::style::{Direction, Options, Parts, TextStyle, Weight};
 pub(super) struct Shaping<'a> {
     pub(super) text: &'a str,
     pub(super) families: &'a [Arc<str>],
+    /// The families with the stretches of the text that try them otherwise,
+    /// for a text that is not a piece of another. They follow from the text
+    /// and the families, so a kept text is not compared by them.
+    pub(super) signs: Option<&'a Stack>,
     pub(super) style: &'a TextStyle,
     pub(super) options: &'a Options,
     /// The ranges of `text` with a weight of their own.

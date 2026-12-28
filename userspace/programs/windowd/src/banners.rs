@@ -34,6 +34,7 @@ use std::collections::VecDeque;
 use window_frame::banner::{self, Banner, Kind, Run};
 use window_frame::{Theme, Zoom};
 
+use crate::appearance::LONGER;
 use crate::look::Dress;
 use crate::notices::Notice;
 use crate::picture::{On, Picture};
@@ -112,6 +113,8 @@ fn banner_of<'a>(notice: &'a Notice, body: &'a [Run<'a>; 1]) -> Banner<'a> {
 pub struct Banners {
     /// What the person has set of notifications.
     set: Notifications,
+    /// Whether the person asked for more time to read them.
+    longer: bool,
     /// The area of the screen the banners stack on, and its zoom.
     screen: Rectangle<i32, Logical>,
     zoom: Zoom,
@@ -216,7 +219,9 @@ impl Banners {
     /// When a banner of `notice` that shows from `now_ns` goes.
     fn until(&self, notice: &Notice, now_ns: u64) -> Option<u64> {
         let seconds = notice.seconds.unwrap_or(self.set.timeout_seconds);
-        (!notice.critical && seconds > 0).then(|| now_ns + u64::from(seconds) * 1_000_000_000)
+        let percent = if self.longer { LONGER } else { 100 };
+        let stays = u64::from(seconds) * u64::from(percent) * 10_000_000;
+        (!notice.critical && seconds > 0).then(|| now_ns.saturating_add(stays))
     }
 
     /// Shows the notifications that wait and have room now, a critical
@@ -402,6 +407,12 @@ impl Banners {
         went
     }
 
+    /// Whether the person asked for more time to read what goes away by
+    /// itself, which holds for the banners that come from now on.
+    pub fn stay_longer(&mut self, longer: bool) {
+        self.longer = longer;
+    }
+
     /// Has the banners be as `set`, the person's settings, say, from
     /// `now_ns` on. Returns whether what shows changed.
     pub fn set(&mut self, dress: &Dress, set: Notifications, now_ns: u64) -> bool {
@@ -499,6 +510,20 @@ mod tests {
         }
         assert_eq!(banners.waiting.len(), WAITING_MOST);
         assert_eq!(banners.waiting[0].title, "5");
+    }
+
+    #[test]
+    fn a_banner_stays_three_times_as_long_for_a_person_who_asked_for_more_time() {
+        const SECOND: u64 = 1_000_000_000;
+        let mut banners = Banners::default();
+        banners.set.timeout_seconds = 5;
+        let of = |seconds| Notice { seconds, ..notice("One", false) };
+        let until = |banners: &Banners, seconds| banners.until(&of(seconds), SECOND);
+        assert_eq!(until(&banners, None), Some(6 * SECOND));
+        banners.stay_longer(true);
+        assert_eq!(until(&banners, None), Some(16 * SECOND));
+        assert_eq!(until(&banners, Some(10)), Some(31 * SECOND));
+        assert_eq!(until(&banners, Some(0)), None, "it stays until it is closed");
     }
 
     #[test]

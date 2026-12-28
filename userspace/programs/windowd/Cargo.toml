@@ -33,6 +33,8 @@ display = { path = "../display" }
 # The tokens every app draws with, which windowd resolves and tells
 # every program (ADR 1024).
 dukui-tokens = { path = "../dukui/dukui-tokens" }
+# The folders of the fonts, the image's and those of bundles (ADR 1313).
+font-index = { path = "../font-index" }
 input = { path = "../input" }
 keymap = { path = "../keymap" }
 # The launchers a window belongs to one of, and that the desktop has

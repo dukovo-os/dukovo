@@ -51,6 +51,10 @@ impl Way {
     /// All of them, in the bar's order.
     pub const ALL: [Way; 5] = [Way::Part, Way::Window, Way::Screen, Way::Later, Way::Leave];
 
+    /// Those of a person who marks the part that an app gets a picture of:
+    /// the windows and the screens were on the card before.
+    pub const OF_AREA: [Way; 2] = [Way::Part, Way::Leave];
+
     /// What the bar says of it: its name, and how it is done.
     pub fn words(self) -> (&'static str, &'static str) {
         match self {
@@ -90,7 +94,7 @@ impl Way {
 pub struct Bar {
     /// Its box.
     pub around: Rect,
-    /// Where each of [`Way::ALL`] is.
+    /// Where each of [`Way::ALL`] is: nowhere, if it is not offered.
     pub ways: [Rect; Way::ALL.len()],
 }
 
@@ -178,6 +182,8 @@ pub struct Marking {
     screens: Vec<Screen>,
     /// The windows that show, from the front to the back.
     windows: Vec<Seen>,
+    /// What the bar offers, of [`Way::ALL`].
+    ways: &'static [Way],
     way: Way,
     /// The screen the pointer or the arrow keys are on.
     on: usize,
@@ -198,6 +204,7 @@ impl Marking {
         let mut marking = Marking {
             screens,
             windows,
+            ways: &Way::ALL,
             way: Way::Part,
             on: 0,
             window: None,
@@ -207,6 +214,12 @@ impl Marking {
         };
         marking.moved(at);
         marking
+    }
+
+    /// The marking of a part of one of `screens` and of nothing else, with
+    /// the pointer at `at`. Their bars offer [`Way::OF_AREA`].
+    pub fn of_area(screens: Vec<Screen>, at: Point<f64, Logical>) -> Marking {
+        Marking { ways: &Way::OF_AREA, ..Marking::new(screens, Vec::new(), at) }
     }
 
     /// The screens, in their order.
@@ -230,7 +243,8 @@ impl Marking {
     }
 
     /// What is lit: what a press or Enter takes, but that Enter takes the
-    /// whole screen while a part is chosen and none is marked.
+    /// whole screen, if that is offered, while a part is chosen and none is
+    /// marked.
     pub fn lit(&self) -> Option<Thing> {
         let part = self.part.map(|(screen, part)| Thing::Part(screen, part));
         let window = self.window.map(Thing::Window);
@@ -316,9 +330,9 @@ impl Marking {
             KEY_ESC => Does::Leaves,
             KEY_ENTER | KEY_KPENTER => self.taken(),
             KEY_TAB => {
-                let count = Way::ALL.len();
-                let at = Way::ALL.iter().position(|way| *way == self.way).unwrap_or(0);
-                self.way = Way::ALL[(at + if shift { count - 1 } else { 1 }) % count];
+                let count = self.ways.len();
+                let at = self.ways.iter().position(|way| *way == self.way).unwrap_or(0);
+                self.way = self.ways[(at + if shift { count - 1 } else { 1 }) % count];
                 Does::Changed
             }
             KEY_LEFT => self.arrow((-step, 0), shift),
@@ -334,7 +348,8 @@ impl Marking {
         let screen = Thing::Screen(self.on);
         let part = self.part.map(|(on, part)| Thing::Part(on, part));
         match self.way {
-            Way::Part => Does::Takes(part.unwrap_or(screen)),
+            Way::Part if self.ways.contains(&Way::Screen) => Does::Takes(part.unwrap_or(screen)),
+            Way::Part => part.map_or(Does::Nothing, Does::Takes),
             Way::Window => {
                 self.window.map_or(Does::Nothing, |window| Does::Takes(Thing::Window(window)))
             }

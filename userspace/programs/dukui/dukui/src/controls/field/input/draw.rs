@@ -18,6 +18,7 @@ use super::super::super::look::underline;
 use super::{CARET, Input};
 use crate::access::{self, TextRun};
 use crate::render::Painter;
+use crate::style::Token;
 use crate::widget::{AccessCx, PaintCx};
 
 /// What a control draws on its text besides the text itself, asked for each
@@ -46,6 +47,29 @@ pub(in super::super) struct Plain;
 
 impl Dress for Plain {}
 
+/// Gives `range` the color `color` in `colors`, ranges in order and apart.
+pub(in super::super) fn cover(
+    colors: &mut Vec<(Range<usize>, Color)>,
+    range: Range<usize>,
+    color: Color,
+) {
+    let first = colors.partition_point(|(one, _)| one.end <= range.start);
+    let after = colors.partition_point(|(one, _)| one.start < range.end);
+    let mut parts = Vec::with_capacity(3);
+    if let Some((one, own)) = colors[first..after].first()
+        && one.start < range.start
+    {
+        parts.push((one.start..range.start, *own));
+    }
+    parts.push((range.clone(), color));
+    if let Some((one, own)) = colors[first..after].last()
+        && one.end > range.end
+    {
+        parts.push((range.end..one.end, *own));
+    }
+    colors.splice(first..after, parts);
+}
+
 impl Input {
     /// Draws the highlights, the text and its composition, and the caret
     /// when `focused`, clipped to the text's box, with what `dress` draws on
@@ -73,11 +97,14 @@ impl Input {
             }
             for block in self.seen() {
                 let corner = corner(block.at);
-                let colors: Vec<(Range<usize>, Color)> = dress
+                let mut colors: Vec<(Range<usize>, Color)> = dress
                     .colors(block)
                     .into_iter()
                     .map(|(range, color)| (block.local(range.start)..block.local(range.end), color))
                     .collect();
+                if cx.high_contrast() && dress.selection().is_none() {
+                    self.cover_selected(&mut colors, block, cx.color(Token::OnAccent));
+                }
                 if colors.is_empty() {
                     block.laid.paint(painter, corner, ink, Antialias::Gray);
                 } else {
@@ -94,6 +121,24 @@ impl Input {
                 painter.fill(&line, ink);
             }
         });
+    }
+
+    /// Gives the selected letters of `block` in `colors` the color `ink`, but
+    /// for those that a dress hides: the selection's own color in high contrast
+    /// is as light as the letters are.
+    fn cover_selected(&self, colors: &mut Vec<(Range<usize>, Color)>, block: &Block, ink: Color) {
+        let hidden: Vec<_> =
+            colors.iter().filter(|(_, color)| color.alpha() <= 0.0).cloned().collect();
+        for selection in self.editing.selections() {
+            let selected = selection.range();
+            let range = block.local(selected.start)..block.local(selected.end);
+            if !range.is_empty() {
+                cover(colors, range, ink);
+            }
+        }
+        for (range, color) in hidden {
+            cover(colors, range, color);
+        }
     }
 
     /// The blocks in view, of those laid out for the reader a screen past

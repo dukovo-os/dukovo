@@ -211,6 +211,10 @@ pub struct Looks {
     /// Whether the frames are never of glass, and the programs are
     /// told that translucent surfaces are solid (ADR 1024).
     pub opaque: bool,
+    /// Whether what goes away by itself stays longer.
+    pub longer: bool,
+    /// Whether Left and Right move the cursor through the text's order.
+    pub logical_cursor: bool,
     /// The person's desktop style.
     pub style: Style,
 }
@@ -258,6 +262,8 @@ impl Default for Looks {
             glass: false,
             size: theme::Size::Normal,
             opaque: false,
+            longer: false,
+            logical_cursor: false,
             style: Style::Horizon,
         }
     }
@@ -770,6 +776,9 @@ pub struct Settings {
     pub switcher: Switcher,
     /// The applications whose windows' contents show in no preview.
     pub hidden_previews: BTreeSet<String>,
+    /// The applications whose windows are in nothing that an app records or
+    /// shares.
+    pub kept_out: BTreeSet<String>,
     /// Whether the desktop has its shell: the program that shows the
     /// taskbar, the Super menu and the wallpaper.
     pub shell: bool,
@@ -819,6 +828,7 @@ impl Default for Settings {
             keep_desktops: true,
             switcher: Switcher::default(),
             hidden_previews: BTreeSet::new(),
+            kept_out: BTreeSet::new(),
             shell: true,
             pads: Pads::default(),
             global_shortcuts: Kept::new(),
@@ -909,17 +919,16 @@ fn app_languages(
 }
 
 /// `value`, which is to be an object of applications' IDs and, for each,
-/// whether the contents of its windows are hidden in previews, which is
-/// laid over `hidden`.
-fn hidden_apps(reading: &mut Reading<'_>, key: &str, value: &Value, hidden: &mut BTreeSet<String>) {
+/// whether something holds of its windows, which is laid over `apps`.
+fn apps_that(reading: &mut Reading<'_>, key: &str, value: &Value, apps: &mut BTreeSet<String>) {
     let Some(chosen) = reading.object(key, value) else { return };
     for (app, hides) in chosen {
         match reading.flag(&format!("{key}.{app}"), hides) {
             Some(true) => {
-                hidden.insert(app.clone());
+                apps.insert(app.clone());
             }
             Some(false) => {
-                hidden.remove(app);
+                apps.remove(app);
             }
             None => {}
         }
@@ -1107,7 +1116,10 @@ impl Settings {
                         self.keep_desktops = keeps.unwrap_or(self.keep_desktops);
                     }
                     "previews.hidden" => {
-                        hidden_apps(&mut reading, &key, value, &mut self.hidden_previews);
+                        apps_that(&mut reading, &key, value, &mut self.hidden_previews);
+                    }
+                    "capture.kept_out" => {
+                        apps_that(&mut reading, &key, value, &mut self.kept_out);
                     }
                     "title_bars.apps" => match value.as_str() {
                         Some("decide") => self.title_bars.all_full = false,
@@ -1438,6 +1450,22 @@ impl Settings {
                         _ => reading.complain(
                             &key,
                             format_args!("is {value}, not \"full\" or \"reduced\""),
+                        ),
+                    },
+                    "look.time" => match value.as_str() {
+                        Some("usual") => self.look.longer = false,
+                        Some("longer") => self.look.longer = true,
+                        _ => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"usual\" or \"longer\""),
+                        ),
+                    },
+                    "look.cursor" => match value.as_str() {
+                        Some("visual") => self.look.logical_cursor = false,
+                        Some("logical") => self.look.logical_cursor = true,
+                        _ => reading.complain(
+                            &key,
+                            format_args!("is {value}, not \"visual\" or \"logical\""),
                         ),
                     },
                     "look.style" => {
@@ -2491,6 +2519,20 @@ mod tests {
     }
 
     #[test]
+    fn an_application_is_kept_out_of_captures_as_its_menu_says() {
+        let choice = |keeps: bool| {
+            let entry = Some("kept_out".to_owned());
+            let key = "org.example.bank".to_owned();
+            Choice { group: "capture", entry, key, value: keeps.into(), layout: None }
+        };
+        let kept = with_choice(None, &choice(true)).unwrap();
+        let (settings, wrong) = laid(&["{}", &kept]);
+        assert!(settings.kept_out.contains("org.example.bank") && wrong.is_empty());
+        let shown = with_choice(Some(&kept), &choice(false)).unwrap();
+        assert!(laid(&["{}", &shown]).0.kept_out.is_empty());
+    }
+
+    #[test]
     fn the_snap_bar_is_on_until_it_is_turned_off() {
         let (settings, _) = laid(&["{}"]);
         assert!(settings.snap_bar);
@@ -2617,6 +2659,16 @@ mod tests {
             ..Looks::default()
         };
         assert_eq!(settings.look, kept);
+    }
+
+    #[test]
+    fn more_time_and_the_cursors_way_are_words_and_another_is_refused() {
+        let (settings, wrong) = laid(&[r#"{"look": {"time": "longer", "cursor": "logical"}}"#]);
+        assert_eq!((settings.look.longer, settings.look.logical_cursor), (true, true));
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let (settings, wrong) = laid(&[r#"{"look": {"time": 900, "cursor": "both"}}"#]);
+        assert_eq!((settings.look.longer, settings.look.logical_cursor), (false, false));
+        assert_eq!(wrong.len(), 2, "{wrong:?}");
     }
 
     #[test]

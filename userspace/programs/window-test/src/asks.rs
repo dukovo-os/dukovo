@@ -4,11 +4,13 @@
 //! What a program has the window server ask the person: a test program in
 //! the place of actionsd(8) asks for their AI clients
 //! (`dukovo_consent_v1`, ADR 1048), an app for actionsd to come to it
-//! (`dukovo_app_actions_v1`), and for a shortcut that works
-//! in every window (`dukovo_global_shortcuts_v1`, ADR 1087).
+//! (`dukovo_app_actions_v1`), for a shortcut that works in every window
+//! (`dukovo_global_shortcuts_v1`, ADR 1087), for a permission
+//! (`dukovo_permissions_v1`, ADR 1270), and for a picture of a screen or a
+//! window (`dukovo_capture_v1`, ADR 1274).
 
 use wayland_client::Proxy;
-use window_protocols::client::{AppActions, Consent, GlobalShortcuts};
+use window_protocols::client::{AppActions, Captures, Consent, GlobalShortcuts, Permissions};
 
 use super::{Client, Outcome};
 
@@ -60,5 +62,35 @@ impl Client {
         let shortcuts = GlobalShortcuts::bind(&backend, &registry.id(), global)?;
         self.caught_up()?;
         Ok(shortcuts)
+    }
+    /// Binds the object an app asks for permissions through.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer `dukovo_permissions_v1`, or it
+    /// is gone.
+    pub fn asks_for_permissions(&mut self) -> Outcome<Permissions> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.permissions) else {
+            return Err("the window server offers no dukovo_permissions_v1".to_owned());
+        };
+        let backend = self.connection.backend();
+        let permissions = Permissions::bind(&backend, &registry.id(), global)?;
+        self.caught_up()?;
+        Ok(permissions)
+    }
+
+    /// Binds the object an app captures through.
+    ///
+    /// # Errors
+    ///
+    /// When the window server does not offer `dukovo_capture_v1`, or it is
+    /// gone.
+    pub fn captures(&mut self) -> Outcome<Captures> {
+        let (Some(registry), Some(global)) = (&self.told.registry, self.told.captures) else {
+            return Err("the window server offers no dukovo_capture_v1".to_owned());
+        };
+        let captures = Captures::bind(&self.connection.backend(), &registry.id(), global)?;
+        self.caught_up()?;
+        Ok(captures)
     }
 }

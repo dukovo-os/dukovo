@@ -2363,6 +2363,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "blake2 0.10.6",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -8518,6 +8519,7 @@ dependencies = [
  "aids",
  "display",
  "file-work",
+ "font-index",
  "input",
  "keymap",
  "launchers",
@@ -9369,6 +9371,7 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "font-index",
  "function-names",
  "getrandom 0.4.3",
  "gimli",
@@ -9466,6 +9469,7 @@ version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "cosmic-text",
+ "font-index",
  "keymap",
  "libc",
  "reading",
@@ -10666,6 +10670,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "font-index",
  "radix-fbcon",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -10730,6 +10735,7 @@ dependencies = [
  "dukui-driver",
  "dukui-platform",
  "dukui-tokens",
+ "font-index",
  "input",
  "keymap",
  "launchers",

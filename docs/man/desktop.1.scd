@@ -105,6 +105,9 @@ cannot be done now is dimmed, and a key that does the same is at its right.
 - *Show on all desktops* shows the window on every desktop of its screen.
 - *Hide contents in previews* shows no contents of the app's windows in the
   pictures of windows, from then on.
+- *Keep out of recordings and sharing* shows a plain plate in the place of the
+  app's windows in what other apps record or share of the screen, from then
+  on. The pictures that the person takes themselves have them.
 - *Take a picture of it* saves a picture of the window (*windowd*(1),
   *PICTURES OF THE SCREEN*). An administrator's window does not have the
   line.
@@ -305,7 +308,9 @@ smaller, and then a button with an arrow lists those that do not show.
 
 The notification area is on one screen, the main one (*desktop.json*(5),
 _main_screen_). It shows, where there is something to show, the mark of
-the AI clients that act (*windowd*(1), *AI CLIENTS*), a sign for the
+the apps that see the screen or a window of it, which opens a list of them
+with *Stop* for each (*dukovo-capture*(7), *THE SIGN*); the mark of the AI
+clients that act (*windowd*(1), *AI CLIENTS*), a sign for the
 sticks, cards and discs that can be pulled out (*STICKS, CARDS AND
 DISCS*), a mark for the network, one for the volume on a machine with a
 sound output, and one for the battery on a machine that has one; and

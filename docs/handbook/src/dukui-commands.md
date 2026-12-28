@@ -61,6 +61,11 @@ without any code of yours. The palette lists a command that a choice or a steppe
 once for each value, as "Text size: 125 percent", and choosing one sets it. Where a command has
 more than a few values, they show once the person searches for them.
 
+A command whose one field names a query, `#[arg(choices = recent_files)]`, is listed the same
+way with no control at all: once for each value the query answers with, named through `Names`.
+The palette asks when it opens. An answer that comes later adds its lines then; a query that
+fails, answers with nothing, is sensitive or answers with more than 1,000 values adds none.
+
 ## When a command cannot be used
 
 `command_state` answers whether a command can run now, so that its button, menu item and key

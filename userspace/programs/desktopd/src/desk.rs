@@ -1167,7 +1167,7 @@ impl Desk {
             ShellEvent::Pasted(how) => self.copy_pasted(how),
             ShellEvent::Caret(caret) => self.copies.caret = caret,
             // The notifications' model and the taskbar have these.
-            ShellEvent::Notifications(_) | ShellEvent::Acting { .. } => {}
+            ShellEvent::Notifications(_) | ShellEvent::Acting { .. } | ShellEvent::Captures(_) => {}
             ShellEvent::Launched { token, refused } => {
                 if self.ran(token, refused.as_deref(), cx) {
                     return;

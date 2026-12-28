@@ -27,6 +27,7 @@ use futures_core::Stream;
 use serde::Serialize;
 
 use crate::bar::{BASE, BarAsk};
+use crate::capture::CaptureAsk;
 use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
@@ -55,6 +56,7 @@ use crate::sign_in::SignInCall;
 use crate::stored::{self, StoredFile, Turn};
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
+use crate::verify::{Verified, VerifyAsk, VerifyRequest};
 use crate::window::{IntoWindow, MakeRoot, UniqueKey, WindowCall, WindowId};
 use crate::{
     Commands, Component, DateTime, FileError, NewId, Origin, Priority, Reason, Report, Text, Url,
@@ -110,6 +112,9 @@ pub(crate) struct CxCore {
     pub(crate) administrator_asks: Vec<crate::runtime::administrator::Asks>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
+    /// Why something that a client or a page asked for does not come: it is
+    /// the person's alone to ask for.
+    pub(crate) unopened: Option<Text>,
     /// The kinds of permission asked for, those answered at once included,
     /// for a test to read.
     #[cfg(feature = "testing")]
@@ -172,12 +177,21 @@ impl CxCore {
             window_asks: Vec::new(),
             administrator_asks: Vec::new(),
             permission_calls: Vec::new(),
+            unopened: None,
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
             notices: Vec::new(),
             sign_ins: Vec::new(),
             handing: OnceCell::new(),
         }
+    }
+
+    /// The command asked for what only the person may, in a chain that a
+    /// client or a page began. The log that the actions service keeps calls
+    /// it `dialog`, and the client is answered with the message `why`.
+    pub(crate) fn for_the_person(&mut self, dialog: &str, why: &'static str) {
+        self.chain.note_unopened(dialog);
+        self.unopened.get_or_insert_with(|| Text::message(why));
     }
 
     fn spawn<C: Commands>(&mut self, task: TaskRecord) -> Spawning<'_, C> {
@@ -286,6 +300,8 @@ pub(crate) enum UiCall {
     Picture(ElementKey, picture::Take),
     Announce(Text),
     PickEmoji(Pick),
+    Verify(Box<VerifyAsk>),
+    Capture(Box<CaptureAsk>),
     Choose(Box<Ask>, By),
     Chosen(Vec<FileRef>, Option<PathBuf>),
     Print(Box<PrintAsk>),
@@ -314,6 +330,8 @@ impl UiCall {
             | UiCall::PrintDone(_)
             | UiCall::ShowInFolder(_)
             | UiCall::PickEmoji(_)
+            | UiCall::Verify(_)
+            | UiCall::Capture(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
         }
@@ -1223,6 +1241,23 @@ impl<T: Component> Cx<T> {
         }
         let pick = Pick::new(self.core.me, Arc::clone(chain), make);
         self.core.ui.push(UiCall::PickEmoji(pick));
+    }
+
+    /// Has the system confirm that the person at the machine is the one
+    /// signed in, on its own screen, and sends the command `make` builds
+    /// from what came of it. The app never sees what they typed.
+    ///
+    /// The prompt shows only for a command of the person's own, sent from
+    /// a window that has the keyboard just after a key or a button they
+    /// pressed. In a chain begun by a client, a web page or the app itself
+    /// it never shows and `make(Verified::Canceled)` runs at once.
+    pub fn verify_person(
+        &mut self,
+        request: VerifyRequest,
+        make: impl FnOnce(Verified) -> T::Command + 'static,
+    ) {
+        let ask = VerifyAsk::new(self.core.me, Arc::clone(&self.core.chain), request, make);
+        self.core.ui.push(UiCall::Verify(Box::new(ask)));
     }
 
     /// Scrolls the list named `list` to the row of `key`, in the rebuilt

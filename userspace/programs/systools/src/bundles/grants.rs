@@ -14,6 +14,10 @@
 //! later version that asks for more is asked again, and one that asks for
 //! the same or less is not.
 //!
+//! One that is asked while the app runs, such as its screen (ADR 1270), is
+//! kept here as the others are, and is nothing to the runner:
+//! `bundled::at_use` holds the app to it.
+//!
 //! bundled(8) keeps the grants in [`FOLDER`], a file for each person by
 //! user number, with the publisher's key of the app each was said of: a
 //! bundle signed by another key gets none of them. Only bundled writes
@@ -158,6 +162,10 @@ pub enum Step {
     Ask,
     /// Runs without it, as it is optional.
     Without,
+    /// Nothing as the program starts, whether it requires it or not: the
+    /// person is asked while it runs, and what holds it to the answer is
+    /// not its sandbox (ADR 1270).
+    AtUse,
 }
 
 /// Whether a permission can be given by this Dukovo at all, and why not.
@@ -186,6 +194,9 @@ pub fn step(id: &str, name: &str, request: &Asked, grant: Option<&Grant>) -> Res
     };
     if let Err(why) = givable(permission) {
         return stop(why);
+    }
+    if permission.tier == Tier::AtUse {
+        return Ok(Step::AtUse);
     }
     let asked = words(request);
     let said = grant.filter(|g| covers(&g.asked, &asked));
@@ -532,6 +543,17 @@ mod tests {
         assert!(step(id, "admin.logs", &net, None).unwrap_err().contains("administrator"));
         let optional = asked(Need::Optional, &[]);
         assert_eq!(step(id, "admin.logs", &optional, None).unwrap(), Step::Without);
+    }
+
+    #[test]
+    fn what_is_asked_at_use_neither_asks_nor_stops_a_program_as_it_starts() {
+        let never = grant("screen.capture", Said::Never, &[], &[]);
+        for need in [Need::Required, Need::Optional] {
+            for said in [None, Some(&never)] {
+                let step = step("org.lantern.meeting", "screen.capture", &asked(need, &[]), said);
+                assert_eq!(step, Ok(Step::AtUse), "{need:?} {said:?}");
+            }
+        }
     }
 
     #[test]

@@ -20,6 +20,7 @@ fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
     let shaping = Shaping {
         text,
         families: &stack.families,
+        signs: Some(&stack),
         style,
         options: &Options::default(),
         weights: &[],
@@ -137,6 +138,7 @@ fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
         let shaping = Shaping {
             text,
             families: &stack.families,
+            signs: Some(&stack),
             style: &style,
             options: &options,
             weights: &options.weights,

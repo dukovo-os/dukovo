@@ -26,6 +26,7 @@ use crate::person::{Person, Places};
 use crate::steady::Steady;
 
 mod bar;
+mod captures;
 mod copies;
 mod desktop;
 mod developed;

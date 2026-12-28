@@ -32,7 +32,7 @@ use futures_core::Stream;
 pub(crate) use making::Making;
 pub(crate) use shared::{
     CurrentWork, Event, Handing, Inbox, MadeIn, Sent, TaskId, TaskShared, current_inbox,
-    current_work,
+    current_work, listens,
 };
 pub(crate) use tasks::TaskLook;
 

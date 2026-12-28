@@ -398,7 +398,11 @@ impl Project {
             let origin = Origin::Bundle("app.keywords".into());
             ("launchers".to_owned(), json!([launcher]), origin)
         });
-        let entries: Vec<_> = launcher.into_iter().chain(opening).collect();
+        let fonts = bundle.fonts.as_ref().map(|folder| {
+            let origin = Origin::Bundle("fonts".into());
+            ("fonts".to_owned(), json!({ "folder": folder }), origin)
+        });
+        let entries: Vec<_> = launcher.into_iter().chain(opening).chain(fonts).collect();
         if !entries.is_empty() {
             out.members("entries", entries);
         }

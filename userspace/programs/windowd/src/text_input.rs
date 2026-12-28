@@ -57,7 +57,7 @@ use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text
     self, ZwpTextInputManagerV3,
 };
 use smithay::reexports::wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{
-    self, ContentHint, ZwpTextInputV3,
+    self, ContentHint, ContentPurpose, ZwpTextInputV3,
 };
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -98,6 +98,13 @@ impl Field {
     fn is_secret(&self) -> bool {
         let secret = ContentHint::HiddenText | ContentHint::SensitiveData;
         self.hints & secret.bits() != 0
+    }
+
+    /// Whether what is typed into it is nobody else's to see: a password, a
+    /// PIN or what the hints call hidden or sensitive.
+    fn is_for_secrets(&self) -> bool {
+        let secret = [ContentPurpose::Password, ContentPurpose::Pin];
+        self.is_secret() || secret.iter().any(|purpose| self.purpose == u32::from(*purpose))
     }
 
     /// Takes in the text around the cursor, `text`, with the cursor at
@@ -284,6 +291,13 @@ impl TextInput {
     /// input it enabled, or none if it enabled none.
     pub fn focused(&self) -> Option<Field> {
         self.enabled().and_then(|(_, kept)| kept.locked().field.clone())
+    }
+
+    /// Whether what the person types is nobody else's to see, or may be:
+    /// windowd cannot tell where the program with the keyboard says nothing
+    /// of its field.
+    pub fn takes_secrets(&self) -> bool {
+        self.focused().is_none_or(|field| field.is_for_secrets())
     }
 
     /// The surface with the keyboard, and where on it the text cursor is,

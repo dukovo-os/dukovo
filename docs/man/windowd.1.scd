@@ -133,6 +133,9 @@ windowd offers these Wayland globals:
 :  Keys that run an app's command while another program is in front,
    which the person allowed (*GLOBAL SHORTCUTS*,
    *dukovo-global-shortcuts*(7)).
+|  *dukovo_permissions_v1*
+:  What an app asks the person for while it runs, such as their screen
+   (*PERMISSIONS*, *dukovo-permissions*(7)).
 |  *zwp_keyboard_shortcuts_inhibit_manager_v1*
 :  Every key pressed at the program's own window, the desktop's with
    them, offered to programs outside a sandbox alone (*A PROGRAM THAT
@@ -604,8 +607,10 @@ scheme has no glass.
 
 The words are set in the theme's fonts, the files under
 _/system/resources/fonts_: Noto Sans for the built-in theme, with any
-other installed font for a letter it lacks (ADR 0873). A title too
-wide for its bar ends in an ellipsis. Without the theme's family
+other font there for a letter it lacks (ADR 0873). For a script that none
+of them writes, windowd reads the font of an installed bundle that brings
+one, when a title first needs it (*dukovo-font-index*(5), FOLDERS). A
+title too wide for its bar ends in an ellipsis. Without the theme's family
 windowd writes in the consoles' letters and says so once.
 
 A button of a frame under the pointer changes its fill over 96
@@ -711,6 +716,9 @@ its lines do. A line that cannot be done now is dimmed:
   of the desktop it is on, which has a dot.
 - *Hide contents in previews* for one whose program hides it itself, where
   it is also checked, and for one with no application ID.
+- *Keep out of recordings and sharing* for one that hides its contents, where
+  it is also checked, and for one with no application ID. An elevated window
+  has no such line: it is always kept out.
 
 *Put it in a layout*, *Move to desktop* and *Move to screen*, which only
 shows with two screens or more, open a menu of their own beside the line,
@@ -891,6 +899,19 @@ pointer in one of the program's own. What it asks for before that is granted
 then, so asking again at once keeps nobody in its window. Super+Esc turns the magnifier off as well, as it
 does in any window. A program in a sandbox is not offered the protocol.
 
+# PERMISSIONS
+
+An app asks for the screen and for the mouse and keys while it runs
+(*dukovo-permissions*(7), ADR 1270). windowd
+asks the person on a card: only after a press or an act of theirs in one of
+the app's windows, one question for each, and never twice for what they
+answered. It says what is asked for in its own words and quotes the app's
+under them. *bundled*(8) keeps the answers and says which app a program is,
+over a link that only the window server of a screen session has; while there
+is none, no app is asked for or given anything. "Only this time" ends as the
+app closes and as the session locks. When nobody was asked, the log has a
+line that begins with *permissions:* and says why.
+
 # GLOBAL SHORTCUTS
 
 An app that is a bundle's may propose a key for a command that is to
@@ -962,13 +983,48 @@ the person's eyes alone: the color filter, the tint, the magnifier, the
 box around what the screen reader reads, and the pointer unless
 *picture_pointer* is set (*windowd.json*(5)). A window whose program says
 that its contents are private (*KEPT ABOVE, SHAPE AND HINTS*) and an
-elevated one are a plain plate with an icon in it, wherever a view of the
-desktop's has them. The small picture of an elevated window, as in its
+elevated one are a plain plate with an icon and the words *Not shown* in
+it, wherever a view of the desktop's has them. The small picture of an elevated window, as in its
 preview, is left empty, and so is that of a desktop it is on. A private
 window's own menu takes it with its contents; an elevated window has no
 such line. No
 picture is taken while the session is locked, at the sign-in screen or
 while a card shows (*CARDS*).
+
+One function says for every picture that leaves windowd what is not in it
+(ADR 1274). What an app has of the screen, which it may show to others, has
+less than what the person keeps for themselves:
+
+[[ *What*
+:- *The person's own*
+:- *What an app shows to others*
+|  An elevated window, one that hides its contents
+:  a plate
+:  a plate
+|  A window that the person keeps out of recordings and sharing
+:  as it is
+:  a plate
+|  A card that asks the person
+:  a plate
+:  a plate
+|  A notification, the center of them, the list of what was copied before, the
+   list of which app sees what
+:  as it is
+:  a plate
+|  What else *desktopd*(8) leaves out of a panel
+:  a plate
+:  a plate
+|  The keys of a keyboard on the screen, while a password or another secret
+   is typed or windowd cannot tell
+:  a plate
+:  a plate
+|  What the person drags, the pointer's rings
+:  nothing
+:  nothing
+
+The trusted prompt, the lock screen and the shield over a paused session are
+not windowd's to draw. While one of them is in front there is no picture at
+all.
 
 The picture is on the clipboard as *image/png* and in the folder
 *picture_folder* as _2026-12-23 14.05.09.png_, by the time of its taking;
@@ -992,9 +1048,10 @@ text around it, is written as its number, as *\\u{202e}*.
 
 One card shows at a time. Those that wait show in turns, one of each app
 or client, and one that has waited five minutes goes unanswered. A card
-shows for a minute at the most, and no answer is a no. None shows while
-the session is locked or this desktop is not in front: one that showed
-shows again later, with its whole minute.
+shows for a minute at the most, or for three with *look.time* at *longer*
+(*windowd.json*(5)), and no answer is a no. None shows while the session is
+locked or this desktop is not in front: one that showed shows again later,
+with its whole time.
 
 A press on a button answers when all of this holds; any other press on a
 card does nothing, and no window hears of it:
@@ -2133,6 +2190,10 @@ _~/.config/windowd/pointers/_, _/system/resources/pointers/_
 _/system/resources/fonts/_
 	The fonts of the desktop's words.
 
+_/applications/.fonts/_
+	Links to the fonts that bundles bring, for the scripts that the
+	fonts above do not write.
+
 _~/.config/windowd-session.json_
 	Where the named windows were, and what a window server that is
 	started again puts back (*WINDOWS' PLACES*). The file is windowd's
@@ -2147,6 +2208,12 @@ _~/.local/state/windowd/screens.json_
 	person's alone to read, and an app in a sandbox does not change it
 	(*bundle*(1), *files.home*).
 
+_~/.local/state/windowd/fonts-tried_
+	There while windowd draws words with the fonts of installed bundles.
+	When it was not removed twice in a row, windowd draws with the
+	image's fonts alone and says so in the log, until bundles of fonts are
+	installed or removed, or the file is.
+
 _/system/resources/xkb_
 	The XKB layouts, of xkeyboard-config.
 
@@ -2160,6 +2227,7 @@ _~/pictures/screenshots/_
 *bundle*(1), *elevate*(8), *desktopd*(8), *desktop.json*(5),
 *launchers*(5), *desktop-reader*(8), *dukovo-accessibility*(7),
 *dukovo-look*(7), *dukovo-frame-clock*(7), *dukovo-global-shortcuts*(7),
+*dukovo-permissions*(7), *bundled*(8),
 *consoled*(8), *authd*(8), *inputd*(8),
 *notifyd*(8), *keymap*(1), *reader*(1),
 *radix-display*(2), *radix-input*(2)

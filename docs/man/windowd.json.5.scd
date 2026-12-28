@@ -83,6 +83,9 @@ SYSTEM FIXES*). It is JSON alone, which has no comments:
   "previews": {
     "hidden": {"org.example.bank": true}
   },
+  "capture": {
+    "kept_out": {"org.example.mail": true}
+  },
   "keyboard": {
     "repeat_delay_ms": 250,
     "repeat_rate": 30,
@@ -167,10 +170,11 @@ by key (ADR 0725).
 
 A change of a screen's *mode*, *use* or *turn* that a file comes to hold
 while the desktop runs is tried: a card on every screen asks whether to
-keep it, and after 15 seconds without *Keep them* the screens go back.
+keep it, and after 15 seconds without *Keep them*, or 45 with *look.time* at
+*longer*, the screens go back.
 *Put them back* and *Esc* do that at once. What goes back is *screens* and
 *layouts*, on the screens and in the person's file, and no other key. A
-further change while the card shows starts the 15 seconds again, and what
+further change while the card shows starts that time again, and what
 goes back is what was before the first. A change of a *scale*, of
 *layouts* or of the main screen is not tried, nor is what the files hold
 when the desktop starts. *Ctrl+Alt+Shift+R* puts the screens back as they
@@ -304,6 +308,18 @@ The desktop writes the person's entries itself, when *Hide contents in
 previews* is chosen in the window's menu (*windowd*(1), *THE WINDOW'S
 MENU*).
 
+# CAPTURE
+
+*capture.kept_out*
+	The applications whose windows are in nothing that an app records or
+	shares (*windowd*(1), *PICTURES OF THE SCREEN*): an object as
+	*previews.hidden* is, with *true* to keep an application's windows out
+	and *false* to show them. As built there is none. A window that hides
+	its contents in previews is kept out whatever is said here.
+
+The desktop writes the person's entries itself, when *Keep out of
+recordings and sharing* is chosen in the window's menu.
+
 # LOOK
 
 How the desktop draws what is its own: the frames of the windows, the
@@ -373,6 +389,18 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	*"reduced"*, every window is in its place at once, how the screen was
 	fades out over that within 100 milliseconds, and the fill changes at
 	once. *"full"* as built.
+
+*look.time*
+	How long what goes away by itself stays, such as a message that
+	closes itself: *usual*, the default, or *longer*, three times as
+	long. Notifications, cards that ask, the levels of the volume and
+	the screen, the numbers of the windows, the trial of a screen's
+	change and apps of *dukui*(7) follow it.
+
+*look.cursor*
+	How Left and Right move the text cursor where text reads in both
+	directions: *visual*, the default, the way the arrow points, or
+	*logical*, through the text's order.
 
 *look.transparency*
 	*"full"*, or *"reduced"*, which has the desktop draw its frames

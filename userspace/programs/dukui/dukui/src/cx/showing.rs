@@ -21,11 +21,14 @@ impl<T: Component> Cx<T> {
     /// says why.
     ///
     /// Atlas opens over the person's work, so it is theirs to ask for: a
-    /// timer's command, or an AI client's, shows nothing. An app in a sandbox
-    /// shows one file at a time: another right after it is refused.
+    /// timer's command, or an AI client's, shows nothing, and the client is
+    /// told so. An app in a sandbox shows one file at a time: another right
+    /// after it is refused.
     pub fn show_in_folder(&mut self, file: &FileRef) {
         if self.core.chain.origin().is_person() {
             self.core.ui.push(UiCall::ShowInFolder(file.clone()));
+        } else if self.core.chain.is_outside() {
+            self.core.for_the_person("show in folder", "dukui-refused-show-in-folder");
         } else {
             log::info(format_args!(
                 "cx.show_in_folder shows nothing in a chain that the person did not begin"

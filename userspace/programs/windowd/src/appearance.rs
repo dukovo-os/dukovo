@@ -46,6 +46,10 @@ use crate::look::Dress;
 use crate::settings::{LANGUAGE_BUILT, Locale, Settings};
 use crate::shell::Shell;
 
+/// The percent of its usual time that what goes away by itself stays for a
+/// person who asked for more.
+pub const LONGER: u32 = 300;
+
 /// What every program is told of the look, which is what the events
 /// say: the same for all but their languages.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,6 +59,8 @@ struct Told {
     window: (String, u32, u32),
     text_size: u32,
     reduce: u32,
+    reading_time: u32,
+    logical_cursor: bool,
     renderer: Renderer,
     style: String,
     languages: String,
@@ -84,6 +90,9 @@ pub struct Appearance {
     /// The settings' side: what is reduced, the desktop style, and the
     /// person's languages, formats and units.
     reduce: u32,
+    /// How long things are to stay, in percent, and how the cursor moves.
+    reading_time: u32,
+    logical_cursor: bool,
     style: &'static str,
     locale: Locale,
     /// The subpixel order of each output that shows, from its
@@ -166,6 +175,8 @@ impl Appearance {
             tokens: dress.tokens.write().into(),
             dress,
             reduce: 0,
+            reading_time: 100,
+            logical_cursor: false,
             style: settings.look.style.word(),
             locale: settings.locale,
             subpixels: Vec::new(),
@@ -186,6 +197,8 @@ impl Appearance {
         let look = &settings.look;
         self.reduce = if look.still { reduce::MOTION } else { 0 };
         self.reduce |= if look.opaque { reduce::TRANSPARENCY } else { 0 };
+        self.reading_time = if look.longer { LONGER } else { 100 };
+        self.logical_cursor = look.logical_cursor;
         self.style = look.style.word();
         self.locale = settings.locale.clone();
         self.stale = true;
@@ -232,6 +245,12 @@ impl Appearance {
         }
     }
 
+    /// How long what goes away by itself after `usual_ns` as built stays for
+    /// this person: what windowd shows, and what they have to answer in time.
+    pub fn stays(&self, usual_ns: u64) -> u64 {
+        usual_ns.saturating_mul(u64::from(self.reading_time)) / 100
+    }
+
     /// The person's languages, for what is of no one application.
     pub fn languages(&self) -> Vec<String> {
         self.locale.languages_of(None)
@@ -262,6 +281,8 @@ impl Appearance {
             window: (dress.color_name.clone(), rgb, intensity),
             text_size: percent_of(dress.size),
             reduce: self.reduce,
+            reading_time: self.reading_time,
+            logical_cursor: self.logical_cursor,
             renderer: if glass { Renderer::Glass } else { Renderer::Basic },
             style: self.style.to_owned(),
             languages: listed(&languages),
@@ -354,6 +375,17 @@ impl Appearance {
             let (measurement, temperature) = now.units;
             let args = vec![Argument::Uint(measurement as u32), Argument::Uint(temperature as u32)];
             self.send(object, object::UNITS, args);
+        }
+        let info = self.display.backend_handle().object_info(object.clone());
+        if info.is_ok_and(|info| info.version >= look::ACCESS_SINCE) {
+            if changed(&|before| before.reading_time == now.reading_time) {
+                let args = vec![Argument::Uint(now.reading_time)];
+                self.send(object, object::READING_TIME, args);
+            }
+            if changed(&|before| before.logical_cursor == now.logical_cursor) {
+                let args = vec![Argument::Uint(u32::from(now.logical_cursor))];
+                self.send(object, object::CURSOR_MOVEMENT, args);
+            }
         }
         self.tell_subpixels(object, before, now);
         self.send(object, object::DONE, []);

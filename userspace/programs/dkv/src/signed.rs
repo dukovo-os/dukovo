@@ -22,7 +22,7 @@ use manifest::bundle::{self, Manifest};
 use crate::minisign::{PublicKey, SecretKey, Signature};
 use crate::sums::{self, Entry, Hasher, LIST, SIGNATURE};
 use crate::zip::{self, Archive, Source};
-use crate::{MANIFEST, portable, sbom};
+use crate::{MANIFEST, fonts, portable, sbom};
 
 /// The prefix of the signature's first line, before the key that made it.
 pub const SIGNED_BY: &str = "signed by key ";
@@ -203,8 +203,8 @@ fn hash_file(path: &Path) -> Result<[u8; 32], String> {
 }
 
 /// Signs the bundle in `folder` with `key`: writes its SBOM if it has none
-/// (made at `created`), its list and its signature. Returns its manifest
-/// and how many files the list holds.
+/// (made at `created`), the index of the fonts it brings, its list and its
+/// signature. Returns its manifest and how many files the list holds.
 pub fn sign_folder(
     folder: &Path,
     key: &SecretKey,
@@ -225,6 +225,17 @@ pub fn sign_folder(
                 .map_err(|e| format!("{}: {e}", sbom_path.display()))?;
         }
         Err(e) => return Err(format!("{}: {e}", sbom_path.display())),
+    }
+    if let Some(into) = manifest.fonts() {
+        let files = folder_files(folder)?;
+        let read = |path: &str| fs::read(folder.join(path)).map_err(|e| e.to_string());
+        let index = fonts::index_of(&manifest, &files, &read).map_err(|flaws| {
+            let shown: Vec<String> = flaws.iter().take(3).map(ToString::to_string).collect();
+            shown.join("; ")
+        })?;
+        let path = folder.join(into).join(fonts::INDEX);
+        fs::write(&path, index.unwrap_or_default())
+            .map_err(|e| format!("{}: {e}", path.display()))?;
     }
     let mut entries = Vec::new();
     let files = folder_files(folder)?;
@@ -252,7 +263,9 @@ pub fn sign_folder(
 }
 
 /// Checks the bundle in `folder`: its signature, its list against its
-/// files, and its manifest.
+/// files, and its manifest. Of the fonts it brings it opens none: that they
+/// are what their index says is checked as the bundle is packed and as it is
+/// unpacked.
 pub fn check_folder(folder: &Path) -> Result<Checked, String> {
     let read = |name: &str, max: u64| -> Result<Vec<u8>, String> {
         let path = folder.join(name);
@@ -296,6 +309,7 @@ pub fn check_folder(folder: &Path) -> Result<Checked, String> {
         }
     }
     check_skills(&manifest, &listed, |path| size_in(&files, path))?;
+    fonts::Check::new(&manifest, files.iter().map(|(path, size, runs)| (&**path, *size, *runs)))?;
     Ok(Checked { key, trusted, manifest, files: listed.len(), bytes })
 }
 
@@ -385,6 +399,8 @@ pub fn unpack<S: Source + ?Sized>(
         return Err(format!("{path}: in its signed list, but not in the archive"));
     }
     check_skills(&manifest, &listed, |path| archive.file(path).map(|entry| entry.size))?;
+    let held = archive.entries.iter().filter(|e| !e.folder);
+    let mut fonts = fonts::Check::new(&manifest, held.map(|e| (&*e.path, e.size, e.executable)))?;
     let bytes: u64 = archive.entries.iter().map(|e| e.size).sum();
     if let Some(free) = target.as_ref().and_then(|t| t.free())
         && bytes > free
@@ -401,6 +417,13 @@ pub fn unpack<S: Source + ?Sized>(
     for listed in &listed {
         let Some(entry) = archive.file(&listed.path) else { continue };
         let mut hasher = Hasher::default();
+        let mut whole = fonts.wants(&listed.path).then(Vec::new);
+        let mut read = |chunk: &[u8]| {
+            hasher.update(chunk);
+            if let Some(whole) = &mut whole {
+                whole.extend_from_slice(chunk);
+            }
+        };
         match target.as_deref_mut() {
             Some(target) => {
                 let mut parent = String::new();
@@ -418,21 +441,25 @@ pub fn unpack<S: Source + ?Sized>(
                 let executable = entry.executable || programs.contains(listed.path.as_str());
                 target.write_file(&listed.path, executable, &mut |write| {
                     archive.unpack(entry, &mut |chunk| {
-                        hasher.update(chunk);
+                        read(chunk);
                         write(chunk)
                     })
                 })?;
             }
             None => archive.unpack(entry, &mut |chunk| {
-                hasher.update(chunk);
+                read(chunk);
                 Ok(())
             })?,
         }
         if hasher.finish() != listed.sha256 {
             return Err(format!("{}: changed since it was signed", listed.path));
         }
+        if let Some(whole) = whole {
+            fonts.take(&listed.path, whole)?;
+        }
         files += 1;
     }
+    fonts.finish()?;
     if let Some(target) = target {
         for (name, bytes) in [(LIST, &list), (SIGNATURE, &signature)] {
             target.write_file(name, false, &mut |write| write(bytes))?;

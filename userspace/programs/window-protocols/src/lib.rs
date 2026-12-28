@@ -28,6 +28,7 @@ extern crate self as wayland_backend;
 use wayland_backend::protocol::Interface;
 
 pub mod accessibility;
+pub mod capture;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod client;
 pub mod consent;
@@ -36,6 +37,7 @@ pub mod find_window;
 pub mod frame_clock;
 pub mod global_shortcuts;
 pub mod look;
+pub mod permissions;
 pub mod power;
 #[cfg(not(any(target_os = "linux", target_os = "radix")))]
 pub mod protocol;

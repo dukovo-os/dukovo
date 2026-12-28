@@ -16,6 +16,7 @@
 pub use std::time::Duration;
 
 pub use crate::access::Politeness;
+pub use crate::capture::{CaptureRequest, CaptureStream, capture_view};
 pub use crate::chart;
 pub use crate::chart::{
     Axis, Legend, Rows, Ticks, area_mark, band_x, band_y, bar_mark, line_mark, point_mark,
@@ -77,3 +78,4 @@ pub use crate::{
     Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks, Indent,
     Severity, code_editor,
 };
+pub use crate::{Verified, VerifyRequest};

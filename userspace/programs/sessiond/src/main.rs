@@ -114,9 +114,6 @@ use crate::volume::{Asker, Audiod};
 /// A second, in nanoseconds.
 const SECOND: u64 = 1_000_000_000;
 
-/// Where the theme's fonts are.
-const FONTS: &str = "/system/resources/fonts";
-
 /// The display layer's control file, opened once for each session's
 /// holder of the screens.
 const CONTROL: &str = "/devices/display/control";
@@ -142,6 +139,10 @@ const ASK_MINUTES: u32 = 30;
 
 const STOPPED: &str = "Your desktop stopped and could not start again. Sign in again, or use a \
                        text console with Ctrl+Alt+F2.";
+
+/// The file that says whether sessiond lived through drawing names with the
+/// fonts of bundles (`window_frame::letters::tried`).
+const FONTS_TRIED: &str = "/system/state/sessiond/fonts-tried";
 
 /// What a request that needs consoled answers while it is away.
 const CONSOLED_AWAY: &str = "consoled is not reachable now";
@@ -375,8 +376,9 @@ impl Sessiond {
         let ui =
             Ui::new(settings.show_people, settings.secure_key_required, devices.layout_short());
         let source = Source::built_in();
-        let letters: Box<dyn Letters> = match Fonts::load(Path::new(FONTS), &source.fonts()) {
-            Ok(fonts) => Box::new(fonts),
+        let folders = font_index::folders::folders();
+        let letters: Box<dyn Letters> = match Fonts::load(&folders, &source.fonts()) {
+            Ok(fonts) => Box::new(fonts.minding(Path::new(FONTS_TRIED), &folders)),
             Err(why) => {
                 eprintln!("sessiond: {why}; words are written in the consoles' letters");
                 Box::new(Fixed::new())

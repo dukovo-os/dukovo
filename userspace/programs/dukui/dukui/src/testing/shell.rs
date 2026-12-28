@@ -13,8 +13,8 @@ use dukui_platform::Size;
 use dukui_platform::shell::{Screen, ScreenId};
 #[cfg(any(test, feature = "shell"))]
 use dukui_platform::{
-    Claim, Platform as _,
-    shell::{PanelManner, PanelPlace, Pictured, ShellEvent, ShellRequest},
+    Claim, Platform as _, Role,
+    shell::{Panel, PanelManner, PanelPlace, Pictured, ShellEvent, ShellRequest},
 };
 
 #[cfg(any(test, feature = "shell"))]
@@ -102,6 +102,15 @@ impl TestApp {
         self.show();
         let engine = self.engine();
         engine.host.platform().panel(engine.window()).expect("a panel is driven")
+    }
+
+    /// Whether the panel that the test drives is left out of what apps
+    /// capture ([`shell::Panel::unshared`](crate::shell::Panel::unshared)).
+    pub fn panel_is_unshared(&mut self) -> bool {
+        self.show();
+        let engine = self.engine();
+        let role = engine.host.platform().role(engine.window());
+        matches!(role, Some(Role::Panel(Panel { unshared: true, .. })))
     }
 
     /// Gives the panel that the test drives the keyboard, as a press on one

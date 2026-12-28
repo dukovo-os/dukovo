@@ -5,7 +5,7 @@
 //! the window server last said it. It is plain data, so a program that
 //! speaks to no window server has it too.
 
-use super::{CopyState, Layout, Progress, ScreenId, state};
+use super::{CopyState, Layout, Progress, ScreenId, area, state};
 
 /// How the session is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,6 +34,57 @@ pub struct Copy {
     pub app: String,
     /// What it can be read as, the bits of [`copied`](super::copied).
     pub kinds: u32,
+}
+
+/// An app that streams what is on the screen (ADR 1274).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capturing {
+    /// The ID of the app, which a request to stop it names it by.
+    pub app: String,
+    /// Its name.
+    pub name: String,
+    /// What it sees.
+    pub sees: Sees,
+}
+
+/// What an app that captures sees. The words for the person are whose who
+/// shows them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sees {
+    /// The window of this title, which is empty where it has none.
+    Window(String),
+    /// The only screen there is.
+    WholeScreen,
+    /// One of several screens, by its place among them from 1 on.
+    Screen(u32),
+    /// So many windows and screens.
+    Things(u32),
+}
+
+impl Sees {
+    /// Its kind and its number in the event `capture`, and its title.
+    #[must_use]
+    pub fn told(&self) -> (u32, u32, &str) {
+        match self {
+            Sees::Window(title) => (area::SEES_WINDOW, 0, title),
+            Sees::WholeScreen => (area::SEES_SCREEN, 0, ""),
+            Sees::Screen(place) => (area::SEES_SCREEN, *place, ""),
+            Sees::Things(count) => (area::SEES_THINGS, *count, ""),
+        }
+    }
+
+    /// What [`Sees::told`] says of, or none for a kind that the protocol does
+    /// not name.
+    #[must_use]
+    pub fn of(kind: u32, number: u32, title: String) -> Option<Sees> {
+        match (kind, number) {
+            (area::SEES_WINDOW, _) => Some(Sees::Window(title)),
+            (area::SEES_SCREEN, 0) => Some(Sees::WholeScreen),
+            (area::SEES_SCREEN, place) => Some(Sees::Screen(place)),
+            (area::SEES_THINGS, count) => Some(Sees::Things(count)),
+            _ => None,
+        }
+    }
 }
 
 /// The place of the text cursor on a screen.

@@ -14,12 +14,14 @@
 //! ([`crate::manager`]): what it does not keep reaches the program
 //! whose surface is under the pointer, or which has the keyboard.
 
+mod capturing;
 mod corner;
 mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
 mod driving;
 mod panels;
+mod picking;
 mod picturing;
 mod trial;
 mod views;
@@ -64,7 +66,11 @@ use window_protocols::shell::{Key, Shot};
 
 use crate::access::Accessible;
 use crate::banners::Banners;
-use crate::cards::Id;
+#[cfg(test)]
+use crate::capture::Captures;
+use crate::capture::picker::Picker;
+use crate::capture::sign::Sign;
+use crate::cards::{ASK_WITHIN_NS, Id};
 use crate::clients::{Clients, Serves, Who};
 use crate::consent::Status;
 use crate::constraints::{self, Held, Kind};
@@ -86,7 +92,8 @@ use crate::magnify::{self, PERCENT_LEAST};
 use crate::manager::Manager;
 use crate::mouse_keys::{Button, Does, MouseKeys, Pace};
 use crate::notices::Notice;
-use crate::osd::OnScreen;
+use crate::osd::{OnScreen, SHOWS_FOR};
+use crate::permissions::Permissions;
 use crate::picture::On;
 use crate::places::Places;
 use crate::pointer::{Pointers, Shape, Shown};
@@ -107,7 +114,7 @@ use crate::test_input;
 use crate::tips::{self, Help};
 #[cfg(test)]
 use crate::typed::Typed;
-use crate::windows::{Framed, Under};
+use crate::windows::{Framed, Under, Windows};
 use dukui_tokens::script::reads_from_the_right;
 use screen_colors::filter::{self, Filter};
 use screen_colors::tint;
@@ -300,6 +307,8 @@ where
     /// windowd's own marks of the AI clients that act, one for each screen
     /// that is to have one while one does.
     status: Vec<Status>,
+    /// What says on each screen which app captures what.
+    signs: Vec<Sign>,
     /// The card that showed when the desktop last settled.
     looked_card: Option<Id>,
     /// The buttons whose press was on a banner or on such a mark: their
@@ -387,6 +396,24 @@ where
     drag_edge: DragEdge,
     /// The picture of the screen that is under way ([`crate::screen_picture`]).
     picturing: Picturing,
+    /// The card that the person picks what an app captures with, if one waits
+    /// or shows.
+    picker: Option<Picker>,
+}
+
+/// What of the `screen` the person sees that is free for a sign of windowd's
+/// own, and the zoom to draw it at: its work area, or the part of that which
+/// the magnifier shows, as `viewed` says.
+fn seen_of(
+    windows: &Windows,
+    viewed: Option<(Rectangle<i32, Logical>, Rectangle<i32, Logical>)>,
+    screen: Rectangle<i32, Logical>,
+) -> On {
+    let mut on = windows.on_at(screen.loc.to_f64());
+    if let Some((_, seen)) = viewed.filter(|(of, _)| *of == screen) {
+        on.0 = seen.intersection(on.0).unwrap_or(seen);
+    }
+    on
 }
 
 /// A notice of the desktop's own, with the title `title` over `body`.
@@ -485,6 +512,7 @@ where
             help: None,
             keys_from: None,
             status: Vec::new(),
+            signs: Vec::new(),
             looked_card: None,
             locked: false,
             on_banner: Vec::new(),
@@ -521,6 +549,7 @@ where
             locator: None,
             drag_edge: DragEdge::default(),
             picturing: Picturing::new(),
+            picker: None,
         };
         desktop.centre();
         Ok(desktop)
@@ -560,12 +589,14 @@ where
         // A view shows a window's contents, or no more, from the next frame on.
         self.shell.changed.windows |= self.shell.windows.hidden != settings.hidden_previews;
         self.shell.windows.hidden.clone_from(&settings.hidden_previews);
+        self.shell.windows.kept_out.clone_from(&settings.kept_out);
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.locate = settings.locate_pointer;
         self.picturing.pointer = settings.picture_pointer;
         self.picturing.folder.clone_from(&settings.picture_folder);
         self.shell.appearance.set(settings);
+        self.shell.cards.show_for(self.shell.appearance.stays(ASK_WITHIN_NS));
         self.shell.changed.windows |= self.marks != settings.reader_mark;
         self.marks = settings.reader_mark;
         self.colors = settings.colors;
@@ -585,6 +616,7 @@ where
             self.arrange()?;
         }
         let dress = self.shell.windows.dress().clone();
+        self.banners.stay_longer(settings.look.longer);
         self.shell.changed.windows |=
             self.banners.set(&dress, settings.notifications, monotonic_ns());
         self.settle();
@@ -634,12 +666,32 @@ where
         self.shell.appearance.dressed(&dress);
         self.help = None;
         self.status.clear();
+        self.signs.clear();
         self.shell.windows.dress_in(dress);
         // The programs that draw in a title bar hear its new tone.
         self.shell.settle_bars();
         // A tip is drawn once, as the look was.
         self.manager.hush(&mut self.shell);
         self.shell.changed.windows = true;
+    }
+
+    /// What apps may while they run, for the link to bundled.
+    pub fn permissions(&mut self) -> &mut Permissions {
+        &mut self.shell.permissions
+    }
+
+    /// The same, with what the person did.
+    #[cfg(test)]
+    pub fn permissions_and_inputs(
+        &mut self,
+    ) -> (&mut Permissions, &crate::clipboard::input::Inputs) {
+        (&mut self.shell.permissions, &self.shell.clipboard.inputs)
+    }
+
+    /// What apps capture.
+    #[cfg(test)]
+    pub fn captures(&mut self) -> &mut Captures {
+        &mut self.shell.captures
     }
 
     /// Has the desktop serve a screen session (ADR 1120), where Super+L
@@ -888,6 +940,7 @@ where
     /// and are none themselves.
     fn under_at(&self, at: Point<f64, Logical>) -> Under {
         let marked = self.status.iter().any(|status| status.holds(at));
+        let marked = marked || self.signs.iter().any(|sign| sign.holds(at));
         let covered = marked || self.shell.cards.holds(at) || self.banners.holds(at);
         if covered { Under::Nothing } else { self.shell.under(at) }
     }
@@ -1095,7 +1148,8 @@ where
     /// say `spoken`.
     pub fn show_level(&mut self, now_ns: u64, level: Level, spoken: &str) {
         let (dress, screen) = (self.shell.windows.dress().clone(), self.pointer_screen());
-        self.level = Some(OnScreen::new(&dress, level, screen, now_ns));
+        let until = now_ns.saturating_add(self.shell.appearance.stays(SHOWS_FOR));
+        self.level = Some(OnScreen::new(&dress, level, screen, until));
         self.shell.reader.did(spoken);
         self.shell.changed.windows = true;
         self.settle();
@@ -1494,6 +1548,7 @@ where
             let own = Own::of(self.manager.showing(), &self.banners, &self.shell.windows)
                 .with_tabs(&self.shell.windows)
                 .with_clients(consents, self.status.first(), self.locked, keys)
+                .with_sign(self.signs.first(), keys)
                 .with_card(self.shell.cards.reads(), keys);
             if listens {
                 // The screen reader hears what the desktop is like now.
@@ -1503,6 +1558,7 @@ where
                 self.show_spots(&own);
                 // The marks stay in the corner of what shows.
                 self.settle_status();
+                self.settle_signs();
             }
         }
         if !listens {
@@ -1561,7 +1617,8 @@ where
             return;
         }
         let mirrored = self.languages().first().is_some_and(|first| reads_from_the_right(first));
-        if self.shell.numbers.step(&self.shell.windows, mirrored, now_ns) {
+        let until = now_ns.saturating_add(self.shell.appearance.stays(crate::numbers::SHOWS_FOR));
+        if self.shell.numbers.step(&self.shell.windows, mirrored, (now_ns, until)) {
             self.shell.changed.windows = true;
             self.settle();
         }
@@ -2419,29 +2476,39 @@ where
             self.set_every_screen();
         }
         let mut tried = None;
-        let Shell { windows, cards, shortcuts, consents, sessions, changed, .. } = &mut self.shell;
-        // Asked for a new card alone, as this runs at every turn.
-        let on = || windows.on_at(pointer);
-        shortcuts.set_session(locked, front);
-        cards.set_away(locked || !front || self.picturing.marks());
-        let mut told = cards.take_told();
+        self.settle_captures();
+        self.settle_picker(now_ns);
+        self.shell.shortcuts.set_session(locked, front);
+        self.shell.permissions.set_session(locked, front);
+        self.shell.cards.set_away(locked || !front || self.picturing.marks());
+        let mut told = self.shell.cards.take_told();
         // An answer can have the next card asked for, which shows before
         // the others that wait.
         loop {
+            told.retain(|(id, told)| !self.picker_told(*id, *told));
+            let Shell {
+                windows, cards, shortcuts, permissions, consents, sessions, changed, ..
+            } = &mut self.shell;
+            // Asked for a new card alone, as this runs at every turn.
+            let on = || windows.on_at(pointer);
             for (id, told) in told {
                 if trial.as_ref().is_some_and(|trial| *trial == id) {
                     tried = Some((id, told));
-                } else if !shortcuts.told(now_ns, &dress, cards, id, told) {
+                } else if !shortcuts.told(now_ns, &dress, cards, id, told)
+                    && !permissions.told(now_ns, id, told)
+                {
                     consents.told(sessions, now_ns, id, told);
                 }
             }
             shortcuts.settle(now_ns, &dress, cards);
+            permissions.settle(now_ns, &dress, cards);
             changed.windows |= cards.settle(now_ns, &dress, on, self.banners.areas());
             told = cards.take_told();
             if told.is_empty() {
                 break;
             }
         }
+        let Shell { shortcuts, sessions, .. } = &mut self.shell;
         self.chose.extend(shortcuts.take_chose());
         shortcuts.start_apps(|app| sessions.start_app(app, Opens::InFront));
         if let Some((id, told)) = tried {
@@ -2475,6 +2542,7 @@ where
         }
         desktopd.tell_acting(consents);
         self.settle_status();
+        self.settle_signs();
     }
 
     /// The areas of the screens that windowd's own mark is for: those where
@@ -2503,14 +2571,8 @@ where
         // The banners' corner is the banners'.
         let left = self.banners.take_bottom_right();
         let viewed = self.screens.viewed();
-        let on = screens.into_iter().map(|screen| {
-            let mut on = windows.on_at(screen.loc.to_f64());
-            if let Some((_, seen)) = viewed.filter(|(of, _)| *of == screen) {
-                on.0 = seen.intersection(on.0).unwrap_or(seen);
-            }
-            on
-        });
-        let on: Vec<On> = on.collect();
+        let on: Vec<On> =
+            screens.into_iter().map(|screen| seen_of(windows, viewed, screen)).collect();
         let mut are = self.status.iter().zip(&on);
         if self.status.len() != on.len() || !are.all(|(mark, on)| mark.is_for(&who, left, *on)) {
             let mark = |on| Status::new(windows.dress(), who.clone(), left, on);
@@ -2568,7 +2630,9 @@ where
             return false;
         }
         let dress = self.shell.windows.dress().clone();
-        if self.status.iter().any(|status| status.holds(at)) || self.on_title_mark(at) {
+        if self.signs.iter().any(|sign| sign.holds(at)) {
+            self.sign_pressed(at, code);
+        } else if self.status.iter().any(|status| status.holds(at)) || self.on_title_mark(at) {
             self.list_clients();
         } else if !self.banners.pressed(&dress, at, time_ns) {
             return false;
@@ -3169,6 +3233,7 @@ where
             self.shell.desktopd.key_due(),
             self.area_due(),
             self.picturing.due(),
+            self.shell.captures.due(self.shell.pointer_at()),
         ];
         due.into_iter().flatten().min()
     }
@@ -3245,15 +3310,17 @@ where
         }
         // The frames of glass are drawn over what lies beneath them
         // now, before any screen is drawn that shows them (ADR 0879).
+        let drew = self.screens.due(now_ns).is_some_and(|due| due <= now_ns);
         let glazed = if self.screens.due(now_ns).is_some_and(|due| due <= now_ns) {
             let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
-            let behind = Behind { panels, wallpapers };
-            self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind, &[])
+            let behind = Behind { panels, wallpapers, leaves: None };
+            self.shell.windows.glaze(&mut self.renderer, self.manager.preview(), behind)
         } else {
             Ok(false)
         };
         let offered = self.manager.picture_places();
-        let copied = self.renew_copies(&offered, now_ns);
+        let live = self.live();
+        let copied = self.renew_copies(&offered, live.as_ref(), now_ns);
         // The rings are drawn for this frame before what it is drawn from
         // is gathered.
         let locating = self.locate_step(now_ns, pointer.current_location());
@@ -3275,9 +3342,12 @@ where
             card: self.shell.cards.over(),
             card_elsewhere: &elsewhere,
             acting: &self.status,
+            signs: &self.signs,
             over: &overs,
+            over_is: self.manager.overs_are(),
             over_on: self.manager.overs_on(),
             offered: &offered,
+            live: live.as_ref(),
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
@@ -3287,7 +3357,7 @@ where
             mark: marked.map(|area| Mark { area, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
             drag_edge: self.drag_edge.over(),
-            plates: None,
+            leaves: None,
             picturing: self.picturing.stage.as_ref(),
         };
         let glazed = glazed.and_then(|_| {
@@ -3307,6 +3377,7 @@ where
         if fades || locating || edging {
             self.screens.stale();
         }
+        self.capture_step(now_ns, drew);
         match drawn {
             Err(Failed::Renderer(_)) if self.spoiled < SPOILED_MOST => {
                 self.spoiled += 1;

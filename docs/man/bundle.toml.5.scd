@@ -155,7 +155,11 @@ terminal = true
 	they are, such as _"sounds"_. A folder of the bundle that *dukovo*
 	fills itself (_bin_, _resources_, _i18n_, _skills_ and _licenses_) is
 	not one of them. A bundle of the kind *files* needs one with a file in
-	it, or skills.
+	it, or skills, or *fonts*.
+
+*fonts* = _table_
+	Fonts that a bundle of the kind *files* brings for every program of the
+	computer. Its *folder* is the project's folder of them. See FONTS.
 
 *opens* = _list_
 	The kinds of files and links the app opens, as *manifest.json*(5)
@@ -222,6 +226,45 @@ network.listen = { why = "Shares a page.", ports = [8080] }
 
 An app of windows is given *display* without asking for it. Adding a
 permission in a new version asks the person again at the update.
+
+# FONTS
+
+A bundle of the kind *files* with a *[fonts]* table brings fonts that every
+program sets text in (ADR 1313), for scripts or families that Dukovo has no
+fonts of. The fonts of one app alone go into *[files]* instead, and the app
+gives them to DukUI itself.
+
+```
+id = "org.example.fonts"
+name = "Example Fonts"
+summary = "Fonts for Arabic and Hebrew."
+kind = "files"
+version = "1.0.0"
+license = "OFL-1.1"
+sdk = "1.1"
+
+[fonts]
+folder = "fonts"
+```
+
+The folder, and the folders in it, hold font files that end in _.ttf_, _.otf_
+or _.ttc_, and their licenses as files that end in _.txt_. *dukovo pack* writes
+their index, _index_ in the folder (*dukovo-font-index*(5)); one that is there
+already is left out. The bundle holds nothing else but its icon, _i18n_ and
+_licenses_: no program, no permission, no data and no *[files]*.
+
+The bounds are 2048 font files of at most 64 MiB each and 512 MiB together,
+128 faces in one file and 4096 in all, and 100 characters for the name of a
+family. A face has outlines (*glyf*, *CFF* or *CFF2*) and a character map for
+Unicode, and no pictures of glyphs (*CBDT*, *sbix*). A glyph that is made of others
+is at most 16 deep, has at most 65,535 points with all it is made of, and
+reaches at most 64 ems from its origin. A color glyph has at most 16,384
+paints. *dukovo check* says of each file what is wrong with it.
+
+Such a bundle is installed for everyone on the computer, by an administrator:
+*bundle install --for-everyone*. Bundles of fonts lie side by side. Where two have
+a family of the same name, the image's comes first, and then that of the bundle
+whose ID comes first.
 
 # FILES THE APP OPENS
 

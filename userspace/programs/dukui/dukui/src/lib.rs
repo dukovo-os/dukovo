@@ -51,6 +51,7 @@ mod actions;
 pub mod app;
 mod arg;
 mod bar;
+pub mod capture;
 mod carried;
 mod chain;
 mod changed;
@@ -151,6 +152,7 @@ pub mod style;
 pub mod subscription;
 pub mod system;
 mod system_event;
+mod system_fonts;
 pub mod task;
 #[cfg(test)]
 mod test_gate;
@@ -159,6 +161,7 @@ pub mod testing;
 pub mod text;
 pub mod time;
 mod url;
+mod verify;
 pub mod widget;
 mod window;
 mod window_tree;
@@ -176,7 +179,7 @@ macro_rules! __preview_test {
 pub mod __private {
     pub use crate::actions::Answer;
     pub use crate::command::{
-        BridgeArg, CommandField, Keyed, KeyedMake, Number, OfHolder, OfModel, Route, Used,
+        Asked, BridgeArg, CommandField, Keyed, KeyedMake, Number, OfHolder, OfModel, Route, Used,
         clone_field, debug_field, eq_field, fill_value, float_range, in_range, no_args,
         no_value_field,
     };
@@ -203,6 +206,7 @@ pub mod __private {
 pub use actions::ActsOn;
 pub use app::App;
 pub use arg::{Choices, CommandArg};
+pub use capture::{CaptureRequest, CaptureStream, capture_view};
 pub use carried::Carried;
 pub use changed::Changed;
 pub use chooser::{FileRequest, FolderRequest, OpenAnswer, OpenMany, OpenOne, SaveAs};
@@ -323,9 +327,11 @@ pub use subscription::{
     frames, service, watch,
 };
 pub use system_event::SystemEvent;
+pub use system_fonts::{SystemFont, SystemFonts};
 pub use task::{Priority, Progress, Report, Sender, Spawning, TaskEnd};
 pub use text::{Arg, Reason, Text};
 pub use time::{DateTime, DateTimeError, Frame, FrameTime};
 pub use url::{Url, UrlError};
+pub use verify::{Verified, VerifyRequest};
 pub use widget::{Capitalize, Content, KeyCode, KeySet, SubmitLabel};
 pub use window::{FirstClick, IntoWindow, Tabbing, Window, WindowId, WindowKey, WindowKind};

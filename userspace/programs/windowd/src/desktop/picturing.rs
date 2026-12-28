@@ -13,23 +13,29 @@ use input::abi::BTN_LEFT;
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::desktop::Window;
+use smithay::reexports::wayland_server::backend::ObjectId;
+#[cfg(test)]
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle};
 use sysapi::time::monotonic_ns;
 use window_frame::Rect;
+use window_protocols::capture::Reason;
 use window_protocols::shell::{Layer, Shot};
 
 use super::{Desktop, own_notice, shown};
+use crate::capture::sign::Sign;
 use crate::consent::Status;
 use crate::constraints::{Held, Kind};
 use crate::link::Link;
 use crate::osd::OnScreen;
 use crate::picture::Picture;
 use crate::pointer::Shape;
+use crate::scene::leave_out::{self, For, Has, Hides, LeaveOut, has, hides, places};
 use crate::scene::{Behind, Scene};
 use crate::screen_picture::marking::look::bar;
-use crate::screen_picture::marking::{Does, Marking, Screen, Seen, Thing};
+use crate::screen_picture::marking::{Does, Marking, Screen, Seen, Thing, Way};
 use crate::screen_picture::saving::Png;
-use crate::screen_picture::taking::{self, Hides, On, Pixels, Plate};
+use crate::screen_picture::taking::{self, On, Pixels};
 use crate::screen_picture::{Asked, Counting, Shown, Stage, Taken, WAITING_MOST};
 use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
@@ -65,10 +71,39 @@ where
 
     /// Whether a picture may be taken now.
     fn lets_picture(&self) -> bool {
-        !self.locked
-            && self.screens.front()
-            && self.shell.cards.area().is_none()
-            && self.picturing.stage.is_none()
+        self.shows_here() && self.shell.cards.area().is_none() && self.picturing.stage.is_none()
+    }
+
+    /// Whether the screens show this desktop, and not what windowd does not
+    /// draw and has no picture of: the trusted prompt, the lock screen, the
+    /// shield over a paused session, or another person's desktop.
+    fn shows_here(&self) -> bool {
+        !self.locked && self.screens.front()
+    }
+
+    /// The pictures of all screens as an app may have them, which shows them
+    /// to others, or none while something else is in front.
+    ///
+    /// # Errors
+    ///
+    /// What the renderer fails with, as when a program cut its pixels short.
+    #[cfg_attr(not(test), expect(dead_code, reason = "the tests of captures ask it"))]
+    pub fn as_shared(&mut self) -> Result<Vec<Pixels>, PixmanError> {
+        if !self.shows_here() {
+            return Ok(Vec::new());
+        }
+        let on = self.screens.as_pictured();
+        self.stills(&on, For::Others)
+    }
+
+    /// The window of `surface` as an app that captures it has it, drawn at
+    /// once and whole.
+    #[cfg(test)]
+    pub fn window_alone(&mut self, surface: &WlSurface) -> Result<Pixels, PixmanError> {
+        self.glaze_over_plates(For::Others)?;
+        let windows = &self.shell.windows;
+        let framed = windows.of_surface(surface).and_then(|window| windows.framed(window));
+        taking::window(&mut self.renderer, windows, framed.unwrap())
     }
 
     /// Takes the picture `asked` for, or has the person mark one. One that
@@ -79,16 +114,16 @@ where
         }
         let at = self.shell.pointer_at();
         let done = match asked {
-            Asked::Shot(Shot::Part) => self.mark(at),
+            Asked::Shot(Shot::Part) => self.mark(at, None),
             Asked::Shot(Shot::Screen) => self.picture_screen(at),
             Asked::Shot(Shot::Window) => match self.shell.active().cloned() {
-                Some(window) => self.picture_window(&window, None),
+                Some(window) => self.picture_window(&window, For::Person, None),
                 None => {
                     self.tell("No picture", "No window is worked in.");
                     Ok(())
                 }
             },
-            Asked::Window(window) => self.picture_own(&window, None),
+            Asked::Window(window) => self.picture_window(&window, For::PersonOfOne, None),
         };
         self.say_failed(done);
     }
@@ -106,43 +141,63 @@ where
         self.notified(monotonic_ns(), own_notice(title, body));
     }
 
-    /// The pictures of the screens `on` as they are now, with the pointer
-    /// if the person wants it. What a frame shows for a moment is not in
-    /// them: the pointer's rings, the box around what the screen reader
-    /// reads, and what the magnifier makes larger.
-    fn stills(&mut self, on: &[On]) -> Result<Vec<Pixels>, PixmanError> {
+    /// The pictures of the screens `on` for `whom` as they are now, with the
+    /// pointer if the person wants it in theirs. What a frame shows for a moment is not in
+    /// them ([`crate::scene::leave_out`]), nor is what the magnifier makes
+    /// larger.
+    fn stills(&mut self, on: &[On], whom: For) -> Result<Vec<Pixels>, PixmanError> {
         if self.shell.windows.draw_for(None) {
             // The frames are drawn for the magnifier, and are again once
             // the desktop settles.
             let active = self.shell.active().cloned();
             self.shell.windows.redraw(active.as_ref(), None, None);
         }
-        let plates = self.glaze_over_plates()?;
+        let leaves = self.glaze_over_plates(whom)?;
+        let own = whom == For::Person && self.picturing.pointer;
+        self.with_scene(&leaves, |renderer, scene, pointing| {
+            let pointing = own.then_some(pointing);
+            on.iter().map(|on| taking::screen(renderer, scene, on, pointing)).collect()
+        })
+    }
+
+    /// What `draw` makes of what the screens show, without what `leaves`
+    /// leaves out, and of the pointer. The frames of glass are drawn over the plates by then
+    /// ([`Desktop::glaze_over`]).
+    pub(super) fn with_scene<T>(
+        &mut self,
+        leaves: &LeaveOut,
+        draw: impl FnOnce(&mut PixmanRenderer, &Scene<'_>, &Pointing<'_>) -> Result<T, PixmanError>,
+    ) -> Result<T, PixmanError> {
         let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
         let (offered, overs) = (self.manager.picture_places(), self.manager.overs());
+        let elsewhere: Vec<_> = self.shell.cards.over_elsewhere().collect();
+        let live = self.live();
         let scene = Scene {
             windows: &self.shell.windows,
             panels,
             wallpapers,
-            card: None,
-            card_elsewhere: &[],
+            card: self.shell.cards.over(),
+            card_elsewhere: &elsewhere,
             acting: &self.status,
+            signs: &self.signs,
             over: &overs,
+            over_is: self.manager.overs_are(),
             over_on: self.manager.overs_on(),
             offered: &offered,
+            live: live.as_ref(),
             help: self.help.as_ref().map(Help::over),
             preview: self.manager.preview(),
             banners: &self.banners,
-            // It may be of a window that the picture leaves out.
-            dragged: None,
+            dragged: self.shell.dragged(),
             level: self.level.as_ref().map(OnScreen::over),
             numbers: &self.shell.numbers,
             mark: None,
             locator: None,
             drag_edge: None,
-            plates: Some(&plates),
-            picturing: None,
+            leaves: None,
+            picturing: self.picturing.stage.as_ref(),
         };
+        let scene = scene.pictured(leaves);
         scene.glaze_panels(&mut self.renderer)?;
         let pointing = Pointing {
             at: self.shell.pointer_at(),
@@ -151,20 +206,25 @@ where
             turn: self.turn,
             own: &self.pictures,
         };
-        let pointing = self.picturing.pointer.then_some(&pointing);
-        on.iter().map(|on| taking::screen(&mut self.renderer, &scene, on, pointing)).collect()
+        draw(&mut self.renderer, &scene, &pointing)
     }
 
-    /// Has the glass of the frames show what a picture has beneath them:
-    /// the plates that it is given, and none of the windows they stand for.
-    /// The next frame looks beneath them again.
-    fn glaze_over_plates(&mut self) -> Result<Vec<Plate>, PixmanError> {
-        let plates = taking::plates(&self.shell.windows);
+    /// What a picture for `whom` leaves out. The glass of the frames shows
+    /// the plates of that beneath it then, and none of the windows they stand
+    /// for: the next frame looks beneath it again.
+    fn glaze_over_plates(&mut self, whom: For) -> Result<LeaveOut, PixmanError> {
+        let leaves =
+            LeaveOut::new(&self.shell.windows, whom, self.shell.text_input.takes_secrets());
+        self.glaze_over(&leaves)?;
+        Ok(leaves)
+    }
+
+    /// Has the glass of the frames show the plates of `leaves`.
+    pub(super) fn glaze_over(&mut self, leaves: &LeaveOut) -> Result<(), PixmanError> {
         let Desktopd { surfaces: panels, wallpapers, .. } = &self.shell.desktopd;
-        let behind = Behind { panels, wallpapers };
+        let behind = Behind { panels, wallpapers, leaves: Some(leaves) };
         let preview = self.manager.preview();
-        self.shell.windows.glaze(&mut self.renderer, preview, behind, &plates)?;
-        Ok(plates)
+        self.shell.windows.glaze(&mut self.renderer, preview, behind).map(|_| ())
     }
 
     /// Where something lies over the windows: the desktop's own panels, and
@@ -181,7 +241,7 @@ where
         }
         let level = self.level.as_ref().map(OnScreen::over);
         let own = self.status.iter().map(Status::over).chain(level).chain(self.banners.overs());
-        let own = own.chain(self.shell.numbers.overs());
+        let own = own.chain(self.shell.numbers.overs()).chain(self.signs.iter().map(Sign::over));
         over.extend(own.map(|own| own.picture.lies(own.at)));
         over
     }
@@ -191,8 +251,8 @@ where
         let screens = self.screens.as_pictured();
         let on = screens.iter().find(|on| on.area.to_f64().contains(at)).or(screens.first());
         let Some(on) = on.copied() else { return Ok(()) };
-        let stills = self.stills(&[on])?;
-        let left_out = taking::left_out(&self.shell.windows);
+        let stills = self.stills(&[on], For::Person)?;
+        let left_out = places(&self.shell.windows, For::Person);
         let left_out = left_out.iter().filter(|place| place.overlaps(on.area)).count();
         for pixels in stills {
             self.keep_picture(pixels, left_out);
@@ -200,30 +260,28 @@ where
         Ok(())
     }
 
-    /// Takes `window`, unless it is one that is left out: the person is
-    /// told why then. `stood` is as [`Desktop::picture_own`] has it.
+    /// Takes `window` for `whom`, unless it is one that such a picture leaves
+    /// out: the person is told why then. With `stood`, the screens as they
+    /// stood when the person marked it, it is as it was then wherever nothing
+    /// covered it.
     fn picture_window(
         &mut self,
         window: &Window,
+        whom: For,
         stood: Option<&Shown>,
     ) -> Result<(), PixmanError> {
-        let why = match taking::hides(&self.shell.windows, window) {
-            None => return self.picture_own(window, stood),
-            Some(Hides::Private) => {
+        let why = hides(&self.shell.windows, window);
+        if has(leave_out::Thing::Window(why), whom) != Has::Itself {
+            let why = if why == Some(Hides::Elevated) {
+                "This window is an administrator's, and is in no picture."
+            } else {
                 "This window hides its contents. Its own menu has \
                  \u{201c}Take a picture of it\u{201d}."
-            }
-            Some(Hides::Elevated) => "This window is an administrator's, and is in no picture.",
-        };
-        self.tell("No picture", why);
-        Ok(())
-    }
-
-    /// Takes `window` with its contents. With `stood`, the screens as they
-    /// stood when the person marked it, it is as it was then wherever
-    /// nothing covered it.
-    fn picture_own(&mut self, window: &Window, stood: Option<&Shown>) -> Result<(), PixmanError> {
-        self.glaze_over_plates()?;
+            };
+            self.tell("No picture", why);
+            return Ok(());
+        }
+        self.glaze_over_plates(whom)?;
         let windows = &self.shell.windows;
         let Some(framed) = windows.framed(window) else {
             self.tell("No picture", "The window is gone.");
@@ -259,14 +317,32 @@ where
         self.tell("No picture", "The pictures before it are still being saved.");
     }
 
+    /// Has the person mark the part of a screen that the app of the capture
+    /// `object` gets a picture of. The screens stand still as the app may
+    /// have them, and the picture is of what they show once it is marked.
+    pub(super) fn mark_for(&mut self, object: &ObjectId) {
+        let done = self.mark(self.shell.pointer_at(), Some(object.clone()));
+        if !self.picturing.marks() {
+            self.shell.captures.end(object, Reason::Failed);
+        }
+        self.say_failed(done);
+    }
+
     /// Has the screens stand still for the person, whose pointer is at
-    /// `at`, to mark what they want.
-    fn mark(&mut self, at: Point<f64, Logical>) -> Result<(), PixmanError> {
+    /// `at`, to mark what they want: for the capture `for_app`, if it is for
+    /// one, a part of a screen.
+    fn mark(
+        &mut self,
+        at: Point<f64, Logical>,
+        for_app: Option<ObjectId>,
+    ) -> Result<(), PixmanError> {
         let on = self.screens.as_pictured();
         if on.is_empty() {
             return Ok(());
         }
-        let stills = self.stills(&on)?;
+        let whom = if for_app.is_some() { For::Others } else { For::Person };
+        let ways = if for_app.is_some() { &Way::OF_AREA[..] } else { &Way::ALL };
+        let stills = self.stills(&on, whom)?;
         let dress = self.shell.windows.dress().clone();
         let screens: Vec<Screen> = on
             .iter()
@@ -274,7 +350,7 @@ where
                 area,
                 zoom,
                 size,
-                bar: bar(&dress, zoom, size.0),
+                bar: bar(&dress, zoom, size.0, ways),
             })
             .collect();
         let still =
@@ -287,11 +363,16 @@ where
             (Seen { frame, title: framed.title().to_owned(), covered }, framed.window.clone())
         });
         let (seen, windows) = seen.unzip();
-        let left_out = taking::left_out(&self.shell.windows);
-        let marking = Marking::new(screens, seen, at);
+        let left_out = places(&self.shell.windows, whom);
+        let marking = match for_app {
+            Some(_) => Marking::of_area(screens, at),
+            None => Marking::new(screens, seen, at),
+        };
         let holds = matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }));
         self.picturing.held_at = holds.then_some(at);
-        self.shell.reader.did("Take a picture");
+        let does = if for_app.is_some() { "Mark what it gets" } else { "Take a picture" };
+        self.shell.reader.did(does);
+        self.picturing.for_app = for_app;
         self.shell.reader.did(&marking.says());
         let shown = Shown::new(&dress, marking, stills, windows, left_out);
         self.picturing.stage = Some(Stage::Marking(Box::new(shown)));
@@ -352,6 +433,9 @@ where
     /// Does what follows from `input` to the marking. With `says` the
     /// screen reader says what is lit then, as after a key.
     fn marks_on(&mut self, time_ns: u64, input: impl FnOnce(&mut Marking) -> Does, says: bool) {
+        if self.picturing.driven && self.picturing.for_app.is_some() {
+            return;
+        }
         let Some(Stage::Marking(shown)) = &mut self.picturing.stage else { return };
         match input(&mut shown.marking) {
             Does::Nothing => {}
@@ -364,8 +448,16 @@ where
             }
             Does::Takes(thing) => {
                 let Some(Stage::Marking(shown)) = self.picturing.stage.take() else { return };
-                let done = self.taken(&shown, thing);
-                self.say_failed(done);
+                if let Some(object) = self.picturing.for_app.take() {
+                    let marked = match thing {
+                        Thing::Part(on, part) => Some((shown.marking.screens()[on].area, part)),
+                        Thing::Window(_) | Thing::Screen(_) => None,
+                    };
+                    self.marked_for(&object, marked);
+                } else {
+                    let done = self.taken(&shown, thing);
+                    self.say_failed(done);
+                }
                 self.end_marking(time_ns);
             }
             Does::Later => {
@@ -378,6 +470,9 @@ where
             }
             Does::Leaves => {
                 self.picturing.stage = None;
+                if let Some(object) = self.picturing.for_app.take() {
+                    self.marked_for(&object, None);
+                }
                 self.shell.reader.did("No picture taken");
                 self.end_marking(time_ns);
             }
@@ -388,7 +483,7 @@ where
     /// Takes `thing` of what `shown` has.
     fn taken(&mut self, shown: &Shown, thing: Thing) -> Result<(), PixmanError> {
         if let Thing::Window(at) = thing {
-            return self.picture_window(&shown.windows[at], Some(shown));
+            return self.picture_window(&shown.windows[at], For::Person, Some(shown));
         }
         if let Some((pixels, left_out)) = shown.taken(thing) {
             self.keep_picture(pixels, left_out);
@@ -408,6 +503,11 @@ where
     /// locks, the desktop goes to the back or its screens are others.
     pub(super) fn drop_marking(&mut self) {
         self.picturing.held_at = None;
+        if let Some(object) = self.picturing.for_app.take() {
+            // The app hears of the lock, if it is that.
+            self.settle_captures();
+            self.marked_for(&object, None);
+        }
         if self.picturing.stage.take().is_some() {
             self.shell.changed.windows = true;
         }

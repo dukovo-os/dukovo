@@ -29,7 +29,7 @@ use parley::{
 
 use self::kept::{Kept, Shaping};
 use crate::cache::Key;
-use crate::fonts::{Fonts, Stack};
+use crate::fonts::{Among, Fonts, Stack};
 use crate::laid::{Cell, Laid, Line, Spelling};
 use crate::style::{Direction, Parts, TextAlign, Truncate};
 use crate::trim::{self, Atom};
@@ -151,6 +151,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
     let shaping = Shaping {
         text: &text,
         families: &stack.families,
+        signs: Some(stack),
         style: &key.style,
         options,
         weights: &options.weights,
@@ -259,7 +260,8 @@ fn to_stops(layout: &mut Layout<()>, text: &str, scale: f64) -> Vec<(usize, f32)
 /// The text of `shaping` as Parley shapes it, with each letter at a place in
 /// `gaps` longer by its gap, in logical pixels.
 fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layout<()> {
-    let Shaping { text, families, style, options, weights, parts, mono, scale, .. } = shaping;
+    let Shaping { text, families, signs, style, options, weights, parts, mono, scale, .. } =
+        shaping;
     let names = |first: Option<&'_ Arc<str>>| -> Vec<FontFamilyName<'_>> {
         let families = first.into_iter().chain(families);
         families.map(|family| FontFamilyName::Named(Cow::Owned(family.to_string()))).collect()
@@ -294,6 +296,15 @@ fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layou
         // Digits of code are as the font has them.
         let digits = FontFeatures::List(Cow::Borrowed(&[]));
         builder.push(StyleProperty::FontFeatures(digits), range.clone());
+    }
+    for (range, among) in signs.iter().flat_map(|stack| &stack.stretches) {
+        let emoji = signs.map_or(0..0, |stack| stack.emoji.clone());
+        let others = families.iter().take(emoji.start);
+        let first = (*among == Among::EmojiFirst).then(|| &families[emoji]);
+        let families = first.into_iter().flatten().chain(others);
+        let names = families.map(|family| FontFamilyName::Named(Cow::Owned(family.to_string())));
+        let family = FontFamily::List(Cow::Owned(names.collect()));
+        builder.push(StyleProperty::FontFamily(family), range.clone());
     }
     for &(at, room) in &parts.room {
         if let Some(character) = text.get(at..).and_then(|rest| rest.chars().next()) {
@@ -509,7 +520,7 @@ fn ellipsis_place(keeps: &[bool], truncate: Truncate, direction: Direction) -> u
 /// three full stops where the font has no U+2026, or U+2026 in the first
 /// of the text's families that has it.
 fn ellipsis(cx: &mut Context, family: Option<&str>, line: Shaping<'_>) -> Option<Ellipsis> {
-    let line = Shaping { text: ELLIPSIS, weights: &[], parts: &PLAIN, ..line };
+    let line = Shaping { text: ELLIPSIS, signs: None, weights: &[], parts: &PLAIN, ..line };
     kept::ellipsis(cx, line, family, |cx| {
         let own: Vec<Arc<str>> = family.map(Arc::from).into_iter().collect();
         let tries = [(ELLIPSIS, &own[..]), ("...", &own[..]), (ELLIPSIS, line.families)];

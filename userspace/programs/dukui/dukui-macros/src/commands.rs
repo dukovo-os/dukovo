@@ -1228,6 +1228,7 @@ impl Group {
         let has_args = self.write_has_args();
         let kept = self.write_kept();
         let keyed = self.write_keyed();
+        let asked = self.write_asked();
         let same_but_value = self.write_same_but_value();
         quote! {
             impl ::dukui::Commands for #name {
@@ -1247,6 +1248,8 @@ impl Group {
                 #has_args
                 #kept
                 #keyed
+
+                #asked
                 #same_but_value
             }
         }
@@ -1305,6 +1308,39 @@ impl Group {
         }
         quote! {
             fn keyed() -> ::std::vec::Vec<::dukui::__private::Keyed<#name>> {
+                ::std::vec![#(#entries),*]
+            }
+        }
+    }
+
+    /// The commands whose one field a query lists, which the command palette offers with each value.
+    fn write_asked(&self) -> TokenStream {
+        let Some((_, owner)) = &self.owner else { return TokenStream::new() };
+        let folder = quote!(::dukui::__private::folder);
+        let entries: Vec<TokenStream> = self
+            .commands
+            .iter()
+            .filter(|command| !command.attrs.has("internal"))
+            .filter_map(|command| {
+                let [field] = command.fields.as_slice() else { return None };
+                let query = choices_name(owner, field.choices.as_ref()?);
+                let id = format!("{}.{}", self.prefix, command.name);
+                let (arg, ty) = (&field.arg, &field.ty);
+                Some(quote! {
+                    ::dukui::__private::Asked {
+                        id: #id,
+                        arg: #arg,
+                        query: #query,
+                        kind: <#ty as #folder::FolderType>::folder_type,
+                    }
+                })
+            })
+            .collect();
+        if entries.is_empty() {
+            return TokenStream::new();
+        }
+        quote! {
+            fn asked() -> ::std::vec::Vec<::dukui::__private::Asked> {
                 ::std::vec![#(#entries),*]
             }
         }

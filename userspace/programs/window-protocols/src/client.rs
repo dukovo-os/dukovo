@@ -10,8 +10,9 @@
 //! are hearing the person's look (`dukovo_look_v1`, ADR 1024) and when
 //! a window's frames must arrive (`dukovo_frame_clock_v1`, ADR 1078),
 //! proposing shortcuts that work from anywhere
-//! (`dukovo_global_shortcuts_v1`, ADR 1087), a terminal's word of the
-//! shell each Enter went to (`dukovo_typed_v1`), hearing of the
+//! (`dukovo_global_shortcuts_v1`, ADR 1087), the permissions an app asks
+//! for while it runs (`dukovo_permissions_v1`, ADR 1270), a terminal's
+//! word of the shell each Enter went to (`dukovo_typed_v1`), hearing of the
 //! machine's power (`dukovo_power_v1`, ADR 1183), saying what a
 //! program's taskbar button shows (`dukovo_taskbar_v1`), having the
 //! screens show their numbers (`dukovo_screens_v1`), showing the window
@@ -49,10 +50,12 @@ use crate::reader::{self, HELD_SHIFT, HOW_AFTER, HOW_NOW, Kind, Typed, event, re
 use crate::session;
 use crate::title_bar::{self, Mode, Scheme, bar};
 
+mod capture;
 mod consent;
 mod drag;
 mod find_window;
 mod global_shortcuts;
+mod permissions;
 mod power;
 mod screens;
 mod session_object;
@@ -62,20 +65,22 @@ mod taskbar;
 mod test_input;
 mod typed;
 
+pub use capture::{Capture, Captures, Frame as CaptureFrame, Told as CaptureTold};
 pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use drag::{Drag, Told as DragTold};
 pub use find_window::{FindWindow, Found};
 pub use global_shortcuts::{GlobalShortcuts, Told as ShortcutTold};
+pub use permissions::{Permissions, Told as PermissionTold};
 pub use power::{Power, Told as PowerTold};
 pub use screens::ScreenNumbers;
 pub use session_object::{Session, Told as SessionTold};
 pub use shell::{
-    Area as ShellArea, AreaTold as ShellAreaTold, Caret as ShellCaret, Copy as ShellCopy,
-    Desktops as ShellDesktops, IconWanted, Keys as ShellKeys, Lies, List as ShellList,
-    Picture as Wallpaper, PictureOf, Pictured, Pressed as ShellPressed, Run as ShellRun,
-    Scene as ShellScene, SceneTold, Session as ShellSession, Shell, Surface as ShellSurface,
-    SurfaceAcks, SurfaceTold, Target as SceneTarget, Told as ShellTold, Window as ShellWindow,
-    Windows as ShellWindows,
+    Area as ShellArea, AreaTold as ShellAreaTold, Boxed, Capturing as ShellCapturing,
+    Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops, IconWanted,
+    Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper, PictureOf, Pictured,
+    Pressed as ShellPressed, Run as ShellRun, Scene as ShellScene, SceneTold, Sees as ShellSees,
+    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
+    Target as SceneTarget, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
 };
 pub use tabs::{Among, Tabs, Told as TabsTold};
 pub use taskbar::Taskbar;
@@ -1038,6 +1043,10 @@ pub struct LookSaid {
     pub text_size: u32,
     /// What is reduced: the bits of [`look::reduce`].
     pub reduce: u32,
+    /// The percent of its usual time that what goes away by itself stays.
+    pub reading_time: u32,
+    /// Whether Left and Right move the cursor through the text's order.
+    pub logical_cursor: bool,
     /// How frames are drawn.
     pub renderer: Renderer,
     /// The desktop style's name.
@@ -1065,6 +1074,8 @@ impl Default for LookSaid {
             window_color: WindowColor::default(),
             text_size: 100,
             reduce: 0,
+            reading_time: 100,
+            logical_cursor: false,
             renderer: Renderer::Glass,
             desktop_style: String::new(),
             languages: Vec::new(),
@@ -1086,6 +1097,8 @@ enum Change {
     WindowColor(WindowColor),
     TextSize(u32),
     Reduce(u32),
+    ReadingTime(u32),
+    CursorMovement(u32),
     Renderer(Renderer),
     DesktopStyle(String),
     Languages(Vec<String>),
@@ -1120,6 +1133,8 @@ impl Seen {
                 Change::WindowColor(color) => self.said.window_color = color,
                 Change::TextSize(percent) => self.said.text_size = percent,
                 Change::Reduce(bits) => self.said.reduce = bits,
+                Change::ReadingTime(percent) => self.said.reading_time = percent,
+                Change::CursorMovement(logical) => self.said.logical_cursor = logical != 0,
                 Change::Renderer(renderer) => self.said.renderer = renderer,
                 Change::DesktopStyle(style) => self.said.desktop_style = style,
                 Change::Languages(tags) => self.said.languages = tags,
@@ -1169,6 +1184,12 @@ impl ObjectData for Sees {
                 Some(Change::TextSize(*percent))
             }
             (look::object::REDUCE, [Argument::Uint(bits)]) => Some(Change::Reduce(*bits)),
+            (look::object::READING_TIME, [Argument::Uint(percent)]) => {
+                Some(Change::ReadingTime(*percent))
+            }
+            (look::object::CURSOR_MOVEMENT, [Argument::Uint(logical)]) => {
+                Some(Change::CursorMovement(*logical))
+            }
             (look::object::RENDERER, [Argument::Uint(renderer)]) => {
                 Some(Change::Renderer(Renderer::of(*renderer)))
             }

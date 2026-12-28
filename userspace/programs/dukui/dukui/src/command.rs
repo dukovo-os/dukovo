@@ -28,6 +28,7 @@ use serde::{Deserializer, Serializer, ser};
 use crate::Text;
 use crate::actions::{Node, Treed};
 use crate::encoding::{Out, Value};
+use crate::folder::{TypeRef, Types};
 use crate::recording::kept::{self, Unfit, Unkept};
 
 /// A group of commands: an enum whose variants are a component's or a
@@ -151,6 +152,18 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
         None
     }
 
+    /// The group's commands that take nothing but one of the values a query
+    /// of their owner lists (`#[arg(choices = ..)]`), which the command
+    /// palette offers with no control to hold them. `#[derive(Commands)]`
+    /// writes it.
+    #[doc(hidden)]
+    fn asked() -> Vec<Asked>
+    where
+        Self: Sized,
+    {
+        Vec::new()
+    }
+
     /// The group's commands a key reaches with no control or offer to take
     /// their arguments from (section 9.9): each one without arguments
     /// that has keys, and each `bind`, whole when it fixes every field and
@@ -163,6 +176,36 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     {
         Vec::new()
     }
+}
+
+/// A command whose one field a query of its owner lists, as
+/// [`Commands::asked`] gives it.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct Asked {
+    /// The command's ID.
+    pub id: &'static str,
+    /// The field's name.
+    pub arg: &'static str,
+    /// The query's name, the part of its ID after the prefix.
+    pub query: String,
+    /// The field's type, as the commands folder has it.
+    pub kind: fn(&mut Types) -> TypeRef,
+}
+
+/// [`Asked`] with the group's type hidden.
+pub(crate) struct ErasedAsked {
+    pub(crate) asked: Asked,
+    pub(crate) read: Called,
+}
+
+/// Reads a command of one group by its ID and a client's arguments.
+pub(crate) type Called =
+    fn(&str, &dukui_actions_protocol::Arguments) -> Option<Result<Box<dyn AnyCommand>, String>>;
+
+/// What [`Commands::asked`] gives for the group `C`.
+pub(crate) fn erased_asked<C: Commands>() -> Vec<ErasedAsked> {
+    C::asked().into_iter().map(|asked| ErasedAsked { asked, read: read_called::<C> }).collect()
 }
 
 /// A command a key reaches, as [`Commands::keyed`] gives it.

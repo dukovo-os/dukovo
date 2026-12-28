@@ -12,8 +12,9 @@
 //! programs (ADR 0625), `actions`, `short_name` and
 //! `arguments_reach_data`, what an app offers AI clients and what reaches
 //! its data (ADR 1044, [`actions`]), and `entries`, how its apps show on the
-//! desktop (ADR 1203, [`launchers`]) and what they open (ADR 0760,
-//! [`opens`]); a version 1 manifest reads as a version 2 one without them.
+//! desktop (ADR 1203, [`launchers`]), what they open (ADR 0760, [`opens`])
+//! and the fonts a bundle brings for every program (ADR 1313, [`fonts`]); a
+//! version 1 manifest reads as a version 2 one without them.
 //! Each is a preview until 1.0.0, when it freezes, and then only grows: a
 //! later version adds fields and never changes what one means.
 //!
@@ -354,6 +355,7 @@ impl Manifest {
         }
         self.launcher_problems(&mut fail);
         self.opens_problems(&mut fail);
+        self.fonts_problems(&mut fail);
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
                 &[Key("services")],
@@ -1741,6 +1743,7 @@ macro_rules! words {
 
 // After the two macros above, which it defines its fields' types with.
 pub mod actions;
+pub mod fonts;
 pub mod launchers;
 pub mod opens;
 pub mod skill;

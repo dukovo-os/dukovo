@@ -128,6 +128,24 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/devices/memory", true),
 ];
 
+/// The folders that a sandboxed program's view holds for the fonts of other
+/// bundles (ADR 1313), read-only and besides [`ALWAYS`]: bundled's links, and
+/// the folder of fonts that each leads to, with nothing else of its bundle.
+/// None on a computer that has no such bundle.
+#[must_use]
+pub fn fonts() -> Vec<String> {
+    let folders = font_index::folders::of_bundles(Path::new(font_index::folders::BUNDLES));
+    fonts_in(&folders)
+}
+
+fn fonts_in(folders: &[PathBuf]) -> Vec<String> {
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let folders = folders.iter().filter_map(|folder| folder.to_str());
+    std::iter::once(font_index::folders::BUNDLES).chain(folders).map(String::from).collect()
+}
+
 /// What a bundle that connects out also gets: resolved's folder, which
 /// holds the resolver's settings that `/system/settings/resolv.conf`
 /// leads to (ADR 0193), and netd's, which an older one leads to.
@@ -922,6 +940,7 @@ pub fn given(
         match step {
             Step::Give(words) => give(&mut given, name, request, &words),
             Step::Without | Step::Ask => given.without.push(name.into()),
+            Step::AtUse => {}
         }
     }
     Ok(given)
@@ -1779,6 +1798,7 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
+        let fonts = super::fonts();
         let mut documents = files(plan);
         let tracing = Tracing::of(plan)?;
         // A process has one trace.
@@ -1787,7 +1807,8 @@ pub(crate) mod sandbox {
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number = build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
+        let number =
+            build_and_start(plan, &slots, (&links, &fonts), &mut documents, tracing.as_ref())?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
@@ -2018,7 +2039,7 @@ pub(crate) mod sandbox {
     fn build_and_start(
         plan: &Plan<'_>,
         s: &Slots,
-        links: &[(String, Vec<u8>)],
+        (links, fonts): (&[(String, Vec<u8>)], &[String]),
         documents: &mut Option<(Handed, OwnedFd)>,
         tracing: Option<&Tracing>,
     ) -> Result<u64, String> {
@@ -2050,6 +2071,13 @@ pub(crate) mod sandbox {
         for &(path, write) in ALWAYS {
             if std::fs::symlink_metadata(path).is_ok() {
                 attach(path, write)?;
+            }
+        }
+        // A bundle of fonts may go or change just now, and an app starts
+        // without its fonts as well.
+        for path in fonts {
+            if let Err(why) = attach(path, false) {
+                eprintln!("bundle: starting without some fonts: {why}");
             }
         }
         for path in NETWORK.iter().filter(|_| plan.given.outbound || plan.given.local) {
@@ -2312,6 +2340,21 @@ mod tests {
 
     use super::*;
     use crate::bundles::grants::Said;
+
+    #[test]
+    fn every_apps_view_holds_where_its_heat_and_memory_are_read_and_no_app_may_change_them() {
+        for path in ["/kernel", "/processes"] {
+            assert!(ALWAYS.contains(&(path, false)), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_apps_view_holds_the_folders_of_fonts_and_nothing_else_of_their_bundles() {
+        assert_eq!(fonts_in(&[]), Vec::<String>::new());
+        let folders = ["/applications/fonts/fonts", "/applications/more/share/fonts"];
+        let held = fonts_in(&folders.map(PathBuf::from));
+        assert_eq!(held, ["/applications/.fonts", folders[0], folders[1]]);
+    }
 
     #[test]
     fn a_word_that_is_no_id_is_left_to_bundled_to_turn_into_one() {

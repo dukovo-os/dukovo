@@ -308,8 +308,17 @@ pub fn of_project(folder: &Path) -> Result<Read> {
             findings.extend(wrongs.iter().map(|wrong| of_wrong(folder, "manifest", wrong)));
         }
     }
-    if let Err(wrong) = stage::own_files(&project) {
-        findings.push(of_wrong(folder, "files", &wrong));
+    match stage::own_files(&project) {
+        Ok(files) => {
+            let manifest = read.manifest.as_ref().filter(|_| project.bundle.fonts.is_some());
+            if let Some(manifest) = manifest {
+                let manifest =
+                    dkv::signed::parse_manifest(manifest.as_bytes()).map_err(Error::new)?;
+                let wrongs = stage::wrong_fonts(&project, &manifest, &files);
+                findings.extend(wrongs.iter().map(|wrong| of_wrong(folder, "fonts", wrong)));
+            }
+        }
+        Err(wrong) => findings.push(of_wrong(folder, "files", &wrong)),
     }
     findings.extend(unanswered(&project)?);
     words(&project, findings)?;

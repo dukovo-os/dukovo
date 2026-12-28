@@ -74,6 +74,11 @@ What you draw yourself uses the theme's colors and reads
 {{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:motion}}
 ```
 
+Two more choices need nothing from an app that uses the widgets. A person who asks for more time
+gets three times as long with tips and notes that go by themselves; `timeout(base)` gives yours the
+same. A person who has the arrow keys follow the order of mixed-direction text gets that in every
+text field.
+
 ## The check
 
 `check_accessibility()` in a test, and the Accessibility panel of the

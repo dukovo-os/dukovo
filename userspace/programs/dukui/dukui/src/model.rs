@@ -269,6 +269,9 @@ pub(crate) trait AnyModel: 'static {
     fn trim(&self, level: TrimLevel);
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
+
+    /// The group's commands that take a value a query lists.
+    fn asked(&self) -> Vec<crate::command::ErasedAsked>;
     /// The type of its command group, which a test's `run` is sent by.
     fn group(&self) -> std::any::TypeId;
     /// Whether it can take a client's call ([`Model::ready`]).
@@ -361,6 +364,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
 
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed> {
         crate::command::erased_keyed::<T::Command>()
+    }
+
+    fn asked(&self) -> Vec<crate::command::ErasedAsked> {
+        crate::command::erased_asked::<T::Command>()
     }
 
     fn start(&self, core: CxCore) -> CxCore {

@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The permissions guide, by a scanner of codes.
+//! The permissions guide, by a teacher's app that shows its screen to a
+//! class.
 
 use dukui::access::Role;
 use dukui::prelude::*;
@@ -11,80 +12,108 @@ use crate::shown;
 
 // ANCHOR: app
 #[derive(Default)]
-struct Scanner {
-    scanning: bool,
+struct Lesson {
+    sharing: bool,
 }
 
 #[derive(Commands)]
-enum ScanCommand {
-    /// Starts to read codes.
-    #[command(uses("device.camera"))]
-    Start,
+enum LessonCommand {
+    /// Shows the class what is on the teacher's screen.
+    #[command(uses("screen.capture"))]
+    Share,
     /// Goes on once the person answered.
-    #[command(internal, uses("device.camera"))]
+    #[command(internal, uses("screen.capture"))]
     Answered(PermissionState),
-    /// Opens Scanner's permissions in Settings.
+    /// Opens Lesson's permissions in Settings.
     OpenSettings,
 }
 
-impl Component for Scanner {
-    type Command = ScanCommand;
+impl Component for Lesson {
+    type Command = LessonCommand;
 
-    fn view(&self) -> Element<ScanCommand> {
-        if system::permission(PermissionKind::Camera) == PermissionState::Denied {
-            return col![text(t!("scan-off")), button(ScanCommand::OpenSettings)]
+    fn view(&self) -> Element<LessonCommand> {
+        if system::permission(PermissionKind::ScreenCapture) == PermissionState::Denied {
+            return col![text(t!("lesson-off")), button(LessonCommand::OpenSettings)]
                 .padding(Space::Margin);
         }
-        col![button(ScanCommand::Start), self.scanning.then(|| text(t!("scan-looking")))]
+        col![button(LessonCommand::Share), self.sharing.then(|| text(t!("lesson-sharing")))]
             .padding(Space::Margin)
     }
 
-    fn run(&mut self, command: ScanCommand, cx: &mut Cx<Self>) {
+    fn run(&mut self, command: LessonCommand, cx: &mut Cx<Self>) {
         match command {
-            ScanCommand::Start => match system::permission(PermissionKind::Camera) {
-                PermissionState::Granted | PermissionState::GrantedOnce => self.scanning = true,
-                PermissionState::Denied => {} // the view says why and offers Settings
-                _ => ask(cx),
-            },
-            ScanCommand::Answered(PermissionState::Granted | PermissionState::GrantedOnce) => {
-                self.scanning = true;
+            LessonCommand::Share => ask(cx),
+            LessonCommand::Answered(PermissionState::Granted | PermissionState::GrantedOnce) => {
+                self.sharing = true;
             }
-            ScanCommand::Answered(_) => {}
-            ScanCommand::OpenSettings => cx.open_settings(SettingsPage::Permissions),
+            // After a no, the view says so and offers Settings. After "not
+            // now", the button is there for the next press.
+            LessonCommand::Answered(_) => {}
+            LessonCommand::OpenSettings => cx.open_settings(SettingsPage::Permissions),
         }
     }
 }
 // ANCHOR_END: app
 
 // ANCHOR: ask
-fn ask(cx: &mut Cx<Scanner>) {
-    let request = PermissionRequest::camera().reason(t!("scan-why"));
-    cx.request_permission(request, ScanCommand::Answered);
+fn ask(cx: &mut Cx<Lesson>) {
+    let request = PermissionRequest::screen_capture().reason(t!("lesson-why"));
+    cx.request_permission(request, LessonCommand::Answered);
 }
 // ANCHOR_END: ask
 
+// ANCHOR: verify
+#[allow(dead_code, reason = "the guide shows how to ask; the lesson keeps nothing secret")]
+fn confirm(cx: &mut Cx<Lesson>) {
+    let request =
+        VerifyRequest::new(t!("lesson-confirm")).within(std::time::Duration::from_secs(60));
+    cx.verify_person(request, |said| match said {
+        Verified::Yes => LessonCommand::Share,
+        Verified::Canceled | Verified::Unavailable(_) => LessonCommand::OpenSettings,
+    });
+}
+// ANCHOR_END: verify
+
 #[dukui::preview]
 fn app_picture() -> App {
-    shown(Scanner::default, 300.0, 120.0)
+    shown(Lesson::default, 300.0, 120.0)
 }
 
 // ANCHOR: test
 #[test]
-fn a_refusal_offers_settings() {
-    let mut app = TestApp::showing(Scanner::default());
-    app.click(Role::Button, "Start");
-    assert_eq!(app.permission_question().map(|(kind, _)| kind), Some(PermissionKind::Camera));
-    app.answer_permission(PermissionState::Denied);
+fn a_yes_shares_the_screen() {
+    let mut app = TestApp::showing(Lesson::default());
+    app.when_asked(PermissionKind::ScreenCapture, PermissionState::GrantedOnce);
+    app.click(Role::Button, "Show my screen");
+    app.expect(Role::Label, "The class sees your screen.");
+}
+
+#[test]
+fn a_no_offers_settings() {
+    let mut app = TestApp::showing(Lesson::default());
+    app.when_asked(PermissionKind::ScreenCapture, PermissionState::Denied);
+    app.click(Role::Button, "Show my screen");
     app.click(Role::Button, "Open settings");
     assert_eq!(app.opened_settings(), [SettingsPage::Permissions]);
+}
+
+#[test]
+fn a_question_put_off_is_asked_again_at_the_next_press() {
+    let mut app = TestApp::showing(Lesson::default());
+    app.when_asked(PermissionKind::ScreenCapture, PermissionState::NotAsked);
+    app.click(Role::Button, "Show my screen");
+    app.click(Role::Button, "Show my screen");
+    let why = "Your class sees the window that you pick.".to_owned();
+    let asked = (PermissionKind::ScreenCapture, why);
+    assert_eq!(app.permissions_asked(), [asked.clone(), asked]);
 }
 // ANCHOR_END: test
 
 #[test]
 fn a_permission_already_given_is_not_asked_for() {
-    let mut app = TestApp::showing(Scanner::default());
-    app.set_permission(PermissionKind::Camera, PermissionState::Granted);
-    app.click(Role::Button, "Start");
-    assert_eq!(app.permission_question(), None);
-    app.expect(Role::Label, "Looking for a code");
+    let mut app = TestApp::showing(Lesson::default());
+    app.set_permission(PermissionKind::ScreenCapture, PermissionState::Granted);
+    app.click(Role::Button, "Show my screen");
+    assert_eq!(app.permissions_asked(), []);
+    app.expect(Role::Label, "The class sees your screen.");
 }

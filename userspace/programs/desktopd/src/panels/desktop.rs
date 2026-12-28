@@ -248,6 +248,7 @@ pub(super) fn on(screen: ScreenId) -> Window<Desktop> {
         backdrop: Backdrop::None,
         dismiss: false,
         lent: false,
+        unshared: false,
     })
 }
 

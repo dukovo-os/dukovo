@@ -109,13 +109,14 @@ const WORKS_WITHIN: Duration = Duration::from_mins(10);
 const TELLS_WITHIN: Duration = Duration::from_secs(10);
 
 /// How long the window server may take to answer a card. It gives up on
-/// one itself, after five minutes in line, five away and one that it shows,
-/// so this ends only a card it forgot.
-const CARD_WITHIN: Duration = Duration::from_mins(12);
+/// one itself, after five minutes in line, five away and the three that it
+/// shows to a person who asked for more time, so this ends only a card it
+/// forgot.
+const CARD_WITHIN: Duration = Duration::from_mins(14);
 
-/// The same for a card that shows: five minutes away and one that it
+/// The same for a card that shows: five minutes away, the three that it
 /// shows, and a little.
-const SHOWN_WITHIN: Duration = Duration::from_mins(7);
+const SHOWN_WITHIN: Duration = Duration::from_mins(9);
 
 /// How many calls of one connection are open at once: more than a client
 /// waits for, and few enough that all connections together stay small.

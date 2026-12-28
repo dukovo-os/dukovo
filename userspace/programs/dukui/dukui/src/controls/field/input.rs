@@ -42,7 +42,7 @@ use super::frame::free_before;
 use crate::keep::{ScrollPlace, TextPlace};
 use crate::widget::{Content, LayoutCx, TextInputState};
 
-pub(super) use draw::{Dress, Plain};
+pub(super) use draw::{Dress, Plain, cover};
 
 /// How long after a press a second one on the same place is a double
 /// click, in the microseconds of a pointer event's time.

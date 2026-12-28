@@ -211,6 +211,9 @@ thread_local! {
     /// Whether the parts read are noted. A view reads its parts at every
     /// turn and none of that is noted, so it finds out here at no cost.
     static PARTS_NOTED: Cell<bool> = const { Cell::new(false) };
+
+    /// Whether a command is cloned for the history to name a step by.
+    static NAMING: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Calls `f` with the context, when an app runs on this thread and the
@@ -301,6 +304,22 @@ pub(crate) fn reads_of<T>(work: impl FnOnce() -> T) -> (T, Reads) {
     PARTS_NOTED.set(parts);
     let reads = with(|context| std::mem::replace(&mut context.reads, around)).flatten();
     (made, reads.unwrap_or_default())
+}
+
+/// `command` for the history to name a step by, which keeps it for as long as
+/// a task of that step runs. What it carries that ends with its last clone,
+/// as a [`CaptureStream`](crate::CaptureStream) does, is not kept so: else a
+/// task that waits for that end would wait for itself.
+pub(crate) fn name_of(command: &dyn AnyCommand) -> Box<dyn AnyCommand> {
+    let around = NAMING.replace(true);
+    let name = command.clone_command();
+    NAMING.set(around);
+    name
+}
+
+/// Whether what is cloned now is of a [`name_of`] a command.
+pub(crate) fn is_naming() -> bool {
+    NAMING.get()
 }
 
 /// Calls `work`, the runtime's own way to a part, which reads none of the

@@ -17,6 +17,7 @@ pub mod develop;
 pub mod developer;
 pub mod dpkg;
 pub mod flaws;
+pub mod fonts;
 pub mod minisign;
 pub mod packages;
 pub mod portable;

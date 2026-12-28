@@ -12,6 +12,7 @@
 
 mod code;
 mod editor;
+mod emoji;
 mod line;
 mod number;
 mod password;

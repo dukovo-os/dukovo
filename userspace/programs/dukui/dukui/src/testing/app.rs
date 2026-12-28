@@ -45,6 +45,7 @@ use dukui_platform::{
 };
 use dukui_render::scene::Scene;
 
+use crate::Verified;
 use crate::app::{Begin, Folders};
 use crate::document::Keep;
 use crate::feedback::{Feedback, Haptic, Sound};
@@ -67,7 +68,9 @@ use crate::{
     dynamic::{self, SendError},
     ids::Address,
 };
+use dukui_platform::VerifyResult;
 
+use super::capture::Captures;
 use super::documents::TestVersions;
 use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
@@ -228,13 +231,15 @@ impl Engine {
 /// The running app.
 pub(super) struct Engine {
     pub(super) host: AppHost<Headless>,
+    /// What the app captures of the screen.
+    pub(super) captures: Captures,
     /// How far the frames' clock is ahead of the monotonic clock.
     ahead: u64,
     /// The frames' clock as the app started, which the times of the person's
     /// input are counted from.
     began: u64,
     /// How far the test has moved this app's clock since then.
-    advanced: u64,
+    pub(super) advanced: u64,
     /// The scene of the last frame built, by which a new one is counted.
     seen: Option<Arc<Scene>>,
     /// The refresh at which the screen last showed what it was handed.
@@ -316,6 +321,39 @@ impl TestApp {
     pub fn frames(mut self) -> TestApp {
         self.real_frames = true;
         self
+    }
+
+    /// The `cx.verify_person` requests that wait, each with the reason the
+    /// prompt shows and the milliseconds a yes may be old.
+    pub fn verifications(&mut self) -> Vec<(String, u32)> {
+        let waiting = self.engine_mut().host.platform_mut().verifications();
+        waiting.iter().map(|(_, _, why, within)| (why.clone(), *within)).collect()
+    }
+
+    /// Answers the oldest `cx.verify_person` that waits, as the person at
+    /// the system's prompt does.
+    ///
+    /// # Panics
+    ///
+    /// If the app asked nothing.
+    #[track_caller]
+    #[allow(clippy::needless_pass_by_value, reason = "the design passes the answer itself")]
+    pub fn answer_verify(&mut self, said: Verified) {
+        let result = match said {
+            Verified::Yes => VerifyResult::Yes,
+            Verified::Canceled => VerifyResult::Canceled,
+            Verified::Unavailable(_) => VerifyResult::Unavailable(String::new()),
+        };
+        let platform = self.engine_mut().host.platform_mut();
+        let id = platform.take_verification().expect("the app asked to confirm nothing");
+        if matches!(said, Verified::Unavailable(_)) {
+            // The window server tells a reason as words of its own, and a
+            // test's reason reaches the app as the test made it.
+            self.engine_mut().host.runtime_mut().verified(id, said);
+        } else {
+            platform.push(Event::Verified { id, result });
+        }
+        self.settle();
     }
 
     /// Runs the app until nothing is left to do: the commands its input
@@ -411,7 +449,7 @@ impl TestApp {
                 continue;
             }
             if tasks == 0 {
-                if self.pass_to_call() {
+                if self.pass_to_call() || self.restore_captures() {
                     continue;
                 }
                 self.check_chains();
@@ -567,6 +605,7 @@ impl TestApp {
     /// When the clock would pass the last instant it can hold, or stops
     /// more than 100,000 times.
     pub fn advance(&mut self, by: Duration) {
+        self.move_captures();
         let end = self.clock.get().checked_add(by);
         let end = end.expect("the test's clock moves on within the instants it holds");
         for _ in 0..STOPS_MOST {
@@ -677,7 +716,17 @@ impl TestApp {
     /// Has the person ask for `factor` times the time DukUI gives what goes
     /// by itself (`system::accessibility().timeout(..)`); 1 is no asking.
     pub fn set_more_time(&mut self, factor: f64) {
-        crate::system::set_more_time(factor);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "a percent")]
+        let percent = (factor * 100.0).round() as u32;
+        self.look.reading_time = percent;
+        self.apply_look();
+    }
+
+    /// Has Left and Right move the text cursor through the text's order,
+    /// as the person may choose, or the way the arrow points.
+    pub fn set_logical_cursor(&mut self, logical: bool) {
+        self.look.logical_cursor = logical;
+        self.apply_look();
     }
 
     /// Sets the person's text size, in percent: 100, 125, 150 or 200.
@@ -1095,6 +1144,7 @@ impl TestApp {
         self.stand.connect(host.play_service());
         self.engine = Some(Engine {
             host,
+            captures: Captures::default(),
             ahead: 0,
             began: frames_clock(),
             advanced: 0,

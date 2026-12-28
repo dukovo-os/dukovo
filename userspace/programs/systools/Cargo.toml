@@ -73,6 +73,9 @@ spark-api = { path = "../spark-api" }
 # the SHA-256 of each file, and the zip a .dkv file is, in the dkv crate
 # that ob shares (ADR 0370).
 dkv = { path = "../dkv" }
+# Where the fonts are that bundles bring, for the links bundled(8) keeps to
+# them and the sandbox (ADR 1313).
+font-index = { path = "../font-index" }
 # bundled(8) reads the catalogs with Dukovo's TUF client (ADRs 0380 and
 # 0383).
 tuf = { path = "../tuf" }

@@ -215,6 +215,9 @@ pub(crate) struct TaskShared {
     canceled: AtomicBool,
     /// What its future or stream does: [`AT_WORK`], [`WOKEN`] or [`IDLE`].
     activity: AtomicU8,
+    /// Whether what it waits for is told by the system whenever it comes, as
+    /// a frame of a capture is, and not work that ends by itself.
+    listens: AtomicBool,
     waker: Mutex<Option<Waker>>,
     report: Mutex<Option<Report>>,
     /// The part done by the newest report, and what the newest with words
@@ -275,6 +278,7 @@ impl TaskShared {
             inbox,
             canceled: AtomicBool::new(false),
             activity: AtomicU8::new(AT_WORK),
+            listens: AtomicBool::new(false),
             waker: Mutex::new(None),
             report: Mutex::new(None),
             said: Mutex::new(Report::new(None, None)),
@@ -290,6 +294,11 @@ impl TaskShared {
     /// Whether it waits for something that has not come.
     pub(crate) fn is_idle(&self) -> bool {
         self.activity.load(Ordering::Acquire) == IDLE
+    }
+
+    /// Whether it waits for what may never come ([`listens`]).
+    pub(crate) fn is_listening(&self) -> bool {
+        self.is_idle() && self.listens.load(Ordering::Acquire)
     }
 
     /// Cancels the task: a closure sees it through `is_canceled`, and a
@@ -434,6 +443,17 @@ pub(crate) fn current_inbox() -> Option<Arc<Inbox>> {
     CURRENT.with(|current| current.borrow().as_ref().map(|task| Arc::clone(&task.inbox)))
 }
 
+/// The work polled on this thread waits for what the system tells whenever
+/// it comes: a task of it is at rest until then, and a test does not wait
+/// for its end.
+pub(crate) fn listens() {
+    CURRENT.with(|current| {
+        if let Some(task) = current.borrow().as_ref() {
+            task.listens.store(true, Ordering::Release);
+        }
+    });
+}
+
 enum Polled {
     Future(Pin<Box<dyn Future<Output = Box<dyn Any + Send>> + Send>>),
     Stream(Pin<Box<dyn Stream<Item = Box<dyn Any + Send>> + Send>>),
@@ -487,6 +507,7 @@ impl Future for Watched {
         let Some(work) = this.work.as_mut() else { return Poll::Ready(()) };
         let task = Arc::clone(&this.task);
         task.activity.store(AT_WORK, Ordering::Release);
+        task.listens.store(false, Ordering::Release);
         let polled = pool::with_role(Role::Async, task.priority, || {
             task.within(|| {
                 panic::catch_unwind(AssertUnwindSafe(|| poll_work(work, &task, context)))

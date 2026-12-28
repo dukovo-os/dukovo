@@ -34,6 +34,7 @@
 
 mod access;
 mod activation;
+mod acts;
 mod answers;
 mod app_list;
 mod appearance;
@@ -41,6 +42,7 @@ mod apps;
 mod banners;
 mod by_time;
 mod came_up;
+mod capture;
 mod cards;
 mod clients;
 mod clipboard;
@@ -80,6 +82,7 @@ mod offers;
 mod osd;
 mod outlines;
 mod panel;
+mod permissions;
 mod picker;
 mod picture;
 mod places;
@@ -441,6 +444,8 @@ fn serve_on(
             .or_else(test_desktopd)
             .map(Program::new),
         app_list: None,
+        // bundled takes the link of a screen session's window server alone.
+        permissions: screen.is_some().then(permissions::link::Link::new),
         says_shown: None,
         up,
         screen,

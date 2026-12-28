@@ -193,6 +193,7 @@ Git.
 
 In a test, `app.open_files([&file])` and `app.open_link(address, Origin::Person)` play the person,
 and start the app where nothing did before. `app.launch_again()` is a launch with neither.
+A document is read while its window shows already: `app.settle()` waits until it is there.
 
 ## Documents
 

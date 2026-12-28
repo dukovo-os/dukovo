@@ -538,7 +538,7 @@ mod tests {
     /// with the light on `chosen`.
     fn long(chosen: &str) -> Open {
         let entry = |name: String, group: &str| {
-            let family = Family { name: name.into(), scripts: Vec::new() };
+            let family = Family { name: name.into(), scripts: Vec::new(), faces: Vec::new() };
             Entry::new(family, group.to_owned(), "".into())
         };
         let latin = (0..30).map(|number| entry(format!("Latin {number:02}"), "Latin"));
@@ -600,7 +600,11 @@ mod tests {
 
     #[test]
     fn a_name_with_marks_of_direction_is_found_as_it_reads() {
-        let family = Family { name: "\u{202A}Al\u{200E}ef\u{202C}".into(), scripts: Vec::new() };
+        let family = Family {
+            name: "\u{202A}Al\u{200E}ef\u{202C}".into(),
+            scripts: Vec::new(),
+            faces: Vec::new(),
+        };
         let entries = vec![Entry::new(family, "Hebrew".to_owned(), "".into())];
         let mut open = Open::new(entries, "");
         open.query = "alef".to_owned();

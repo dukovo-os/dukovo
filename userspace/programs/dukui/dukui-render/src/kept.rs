@@ -25,6 +25,11 @@ pub const PICTURES: &str = "DUKUI_PICTURES";
 /// The value of [`PICTURES`].
 pub const KEEP: &str = "keep";
 
+/// The value of [`PICTURES`] that has every picture left that a test draws,
+/// one that matches too: to see a picture of which only a checksum is kept.
+/// A test fails as it does without it.
+pub const ALL: &str = "all";
+
 /// The variable with a folder where each test that uses its app at random
 /// says so ([`Explored`]).
 pub const EXPLORED: &str = "DUKUI_EXPLORED";

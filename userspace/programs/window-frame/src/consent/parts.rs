@@ -7,9 +7,9 @@
 //! scrolled.
 
 use super::flow::{self, Piece};
-use super::{Icon, Kind, Part, Row, Span, Spot};
+use super::{Icon, Kind, Part, Row, Span, Spot, Tile};
 use crate::canvas::{Colour, Rect};
-use crate::letters::{Face, Letters};
+use crate::letters::{Face, Letters, fitted};
 use crate::theme::Theme;
 
 /// The weight of a name and of an address's host.
@@ -110,6 +110,9 @@ pub(super) struct Column<'s> {
     y: i32,
     pub items: Vec<Item>,
     pub spots: Vec<(Spot, Rect)>,
+    /// The place of each tile's picture, and where the tiles begin.
+    pub pictures: Vec<Rect>,
+    pub tiles_from: Option<i32>,
     /// The rectangle of each part.
     pub parts: Vec<Rect>,
 }
@@ -140,8 +143,16 @@ pub(super) fn plain(text: &str, face: Face, color: Colour) -> Piece<'_> {
 impl<'s> Column<'s> {
     /// The parts `parts` in a column `width` wide.
     pub fn of(set: Set<'s>, width: i32, parts: &[Part<'_>]) -> Column<'s> {
-        let mut column =
-            Column { set, width, y: 0, items: Vec::new(), spots: Vec::new(), parts: Vec::new() };
+        let mut column = Column {
+            set,
+            width,
+            y: 0,
+            items: Vec::new(),
+            spots: Vec::new(),
+            pictures: Vec::new(),
+            tiles_from: None,
+            parts: Vec::new(),
+        };
         for part in parts {
             if column.y > 0 {
                 column.y += set.em(60);
@@ -241,6 +252,7 @@ impl<'s> Column<'s> {
             Part::Flag { warns, words } => self.flag(warns, words),
             Part::Address { before, host, after } => self.address(before, host, after),
             Part::Pick { rows, picked } => self.pick(rows, picked),
+            Part::Tiles { tiles, picked } => self.tiles(tiles, picked),
             Part::Tick { words, on } => self.tick(words, on),
             Part::Details { open, lines } => self.details(open, lines),
         }
@@ -428,6 +440,80 @@ impl<'s> Column<'s> {
             Item::Lit { spot: Spot::Row(place), on: Box::new(hover), off: None }
         };
         self.items.insert(under, ground);
+        self.spots.push((Spot::Row(place), rect));
+    }
+
+    /// What there is to pick by its picture, as many side by side as have
+    /// the room, and three at the most.
+    fn tiles(&mut self, tiles: &[Tile<'_>], picked: usize) {
+        let (gap, least) = (self.set.em(50), self.set.em(900));
+        let across = ((self.width + gap) / (least + gap)).clamp(1, 3);
+        let wide = (self.width - (across - 1) * gap) / across;
+        self.tiles_from.get_or_insert(self.y);
+        let top = self.y;
+        for (place, tile) in tiles.iter().enumerate() {
+            let (row, column) = (place as i32 / across, place as i32 % across);
+            let high = self.tile_rows(wide);
+            let at = (column * (wide + gap), top + row * (high + gap));
+            self.tile(Rect::new(at.0, at.1, wide, high), place, tile, place == picked);
+            self.y = at.1 + high;
+        }
+    }
+
+    /// The width and the height of a picture in a tile `wide` wide: as a
+    /// screen is.
+    fn tile_picture(&self, wide: i32) -> (i32, i32) {
+        let width = wide - 2 * self.set.em(45);
+        (width, width * 10 / 16)
+    }
+
+    fn tile_rows(&self, wide: i32) -> i32 {
+        let set = self.set;
+        let words = set.letters.rows(set.body()) + set.letters.rows(set.small());
+        2 * set.em(45) + self.tile_picture(wide).1 + set.em(35) + words
+    }
+
+    /// A tile in `rect`: the place of its picture, and below it a round
+    /// button, its name and what more there is to say, each on a line.
+    fn tile(&mut self, rect: Rect, place: usize, tile: &Tile<'_>, on: bool) {
+        let set = self.set;
+        let colors = set.theme.consent;
+        let (words, quiet) = match (on, colors.contrast) {
+            (true, true) => (colors.on_accent, colors.on_accent),
+            _ if tile.off => (colors.muted, colors.muted),
+            _ => (colors.text, colors.muted),
+        };
+        let boxed = |line, fill| {
+            let (radius, width) = (3 * set.theme.hairline, set.theme.hairline);
+            Item::Box { rect, radius, width, line, fill }
+        };
+        self.items.push(if on {
+            boxed(colors.picked_border, colors.picked)
+        } else {
+            let hover = boxed(colors.row_hover_border, colors.row_hover);
+            let still = boxed(colors.border, [colors.background; 2]);
+            Item::Lit { spot: Spot::Row(place), on: Box::new(hover), off: Some(Box::new(still)) }
+        });
+        let pad = set.em(45);
+        let (wide, high) = self.tile_picture(rect.w);
+        let picture = Rect::new(rect.x + pad, rect.y + pad, wide, high);
+        let fill = [colors.sunken; 2];
+        self.items.push(Item::Box { rect: picture, radius: 0, width: 0, line: fill[0], fill });
+        self.pictures.push(picture);
+        let (dot, y) = (set.em(95), picture.bottom() + set.em(35));
+        let rows = set.letters.rows(set.body());
+        let radio = Rect::new(picture.x, y + (rows - dot) / 2, dot, dot);
+        let radio_line = if on && colors.contrast { words } else { colors.control };
+        self.items.push(Item::Radio { rect: radio, on, line: radio_line });
+        let x = radio.right() + set.em(40);
+        for (y, said, face, color) in
+            [(y, tile.name, set.body(), words), (y + rows, tile.says, set.small(), quiet)]
+        {
+            if let Some(said) = fitted(set.letters, face, picture.right() - x, said) {
+                let text = said.into_owned();
+                self.items.push(Item::Text { at: (x, y), text, face, color });
+            }
+        }
         self.spots.push((Spot::Row(place), rect));
     }
 

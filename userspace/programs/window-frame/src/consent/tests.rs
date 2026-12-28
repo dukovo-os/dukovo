@@ -435,6 +435,38 @@ fn the_buttons_stay_where_they_are_as_other_cards_come_and_go() {
 }
 
 #[test]
+fn tiles_stand_in_rows_and_a_yes_waits_for_what_is_above_them_alone() {
+    let tile = Tile { name: "Holiday pictures", says: "org.dukovo.atlas", off: false };
+    let tiles = [tile; 20];
+    let parts =
+        [Part::Text(&[words("It sees what you pick.")]), Part::Tiles { tiles: &tiles, picked: 20 }];
+    let theme = Theme::basic();
+    let laid = lay(&theme, &Fixed::new(), &card(&parts, &BUTTONS[..2]), (WIDE, 600));
+    let placed = &laid.placed;
+    let place = |at: usize| placed.inside[at].1;
+    assert_eq!(placed.inside.len(), 20);
+    assert_eq!((place(0).y, place(0).w), (place(2).y, place(2).w));
+    assert!(place(3).y > place(0).bottom() && place(3).x == place(0).x);
+    // The words are read long before the last of the tiles.
+    assert!(
+        placed.most_scrolled() > 0 && placed.read < placed.view.h && placed.read < placed.whole
+    );
+    // Each picture lies in its tile, and what shows of it ends at the fade.
+    for scrolled in [0, 100, placed.most_scrolled()] {
+        let above = if scrolled > 0 { placed.fade } else { 0 };
+        for (at, (picture, shows)) in placed.pictures_at(scrolled).enumerate() {
+            let tile = place(at).moved(0, -scrolled);
+            assert_eq!(tile.shared(&picture), picture);
+            assert!(shows.is_empty() || shows.y >= placed.view.y + above);
+            assert!(shows.is_empty() || shows.bottom() <= placed.view.bottom());
+        }
+    }
+    // A screen with few columns has fewer side by side.
+    let narrow = lay(&theme, &Fixed::new(), &card(&parts, &BUTTONS[..2]), (300, 600)).placed;
+    assert!(narrow.inside[1].1.y > narrow.inside[0].1.y);
+}
+
+#[test]
 fn a_button_that_is_off_by_itself_looks_held_and_leaves_the_others() {
     let theme = Theme::basic();
     let some = [Button { words: "Allow", off: true }, on("Cancel")];
@@ -560,7 +592,7 @@ fn shaping_fonts() -> Fonts {
     fs::write(folder.join("latin.ttf"), latin).unwrap();
     fs::write(folder.join("arabic.ttf"), arabic).unwrap();
     let named = theme::Fonts { family: "Noto Sans".into(), fallback: Vec::new() };
-    let fonts = Fonts::load(&folder, &named);
+    let fonts = Fonts::load(std::slice::from_ref(&folder), &named);
     fs::remove_dir_all(&folder).unwrap();
     fonts.unwrap()
 }

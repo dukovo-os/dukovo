@@ -765,6 +765,7 @@ _target/userspace/_).
 	SVG), *dukui-value* (a command sent by its ID, with its arguments
 	encoded), *dukui-clipboard* (what another program put on the
 	clipboard),
+	*font-file* (a font that a bundle brings for every program),
 	*font-index* (the index of the system's fonts that text is set in),
 	*fluent-args* (a Fluent file and the arguments a DukUI message is
 	formatted with), *shortcut-parse* (a command's shortcut or two-chord

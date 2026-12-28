@@ -637,7 +637,7 @@ fn a_card_the_window_server_forgot_counts_as_one_nobody_answered() {
     world.app_words(link, &words("Pin Plans"));
     let (card, _) = world.card();
     world.calls.shown(&mut world.state, card, world.now);
-    world.wait(7 * MINUTE);
+    world.wait(9 * MINUTE);
     assert_eq!(world.withdrawn(), [card]);
     assert!(world.waits(asker) > 0);
     world.told(asker, Told::NotAnswered);

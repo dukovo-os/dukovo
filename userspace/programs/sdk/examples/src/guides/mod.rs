@@ -11,6 +11,7 @@
 )]
 
 mod accessibility;
+mod capture;
 mod charts;
 mod coming_from;
 mod commands;

@@ -19,13 +19,14 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind_with, request, string, text};
 pub use crate::shell::held::{
-    Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Session, Target, Window,
+    Capturing, Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Sees, Session,
+    Target, Window,
 };
 use crate::shell::{
-    Backdrop, Belongs, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST, ID_MOST, Key,
-    Keyboard, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Pasted, Phase,
-    Progress, SAID_MOST, SceneKind, ScreenId, Shot, TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys,
-    manager, scene, session, surface, window, windows,
+    Backdrop, Belongs, CAPTURING_MOST, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST,
+    ID_MOST, Key, Keyboard, LEFT_OUT_MOST, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST,
+    PICTURES_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot, TITLE_MOST,
+    WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, surface, window, windows,
 };
 
 /// An argument of a request.
@@ -266,7 +267,8 @@ impl Shell {
     pub fn area(&self) -> Result<Area, NotSent> {
         let heard = Arc::new(Heard::default());
         let args = [Argument::NewId(ObjectId::null())];
-        let makes = Some(Arc::new(AreaData(heard.clone())) as Arc<dyn ObjectData>);
+        let makes =
+            Some(Arc::new(AreaData(heard.clone(), Mutex::default())) as Arc<dyn ObjectData>);
         let object = request(&self.backend, &self.object, manager::GET_AREA, args, makes, None)?;
         Ok(Area { backend: self.backend.clone(), object, heard })
     }
@@ -605,6 +607,24 @@ impl Surface {
         Ok(())
     }
 
+    /// Leaves `boxes` of the surface out of pictures from its next commit, in
+    /// place of those that were: each a place of the surface, and when. All
+    /// of them are sent, as a surface with more than there may be is left
+    /// out whole.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn leave_out(&self, boxes: &[(Boxed, When)]) -> Result<(), NotSent> {
+        self.send(surface::CLEAR_LEFT_OUT, [])?;
+        for ((x, y, width, height), when) in boxes.iter().take(LEFT_OUT_MOST + 1) {
+            let (at, size) = ([*x, *y].map(Argument::Int), [*width, *height].map(Argument::Uint));
+            let when = [Argument::Uint(*when as u32)];
+            self.send(surface::LEAVE_OUT, at.into_iter().chain(size).chain(when))?;
+        }
+        Ok(())
+    }
+
     /// What answers the surface's configure events, for a thread that draws
     /// it beside the one that has it.
     pub fn acks(&self) -> SurfaceAcks {
@@ -612,9 +632,12 @@ impl Surface {
     }
 }
 
+/// A box of a surface: its place, and its width and height.
+pub type Boxed = (i32, i32, u32, u32);
+
 /// The box `place` and a `strength`, as the requests that take both have
 /// them.
-fn boxed((x, y, width, height): (i32, i32, u32, u32), strength: u32) -> [Arg; 5] {
+fn boxed((x, y, width, height): Boxed, strength: u32) -> [Arg; 5] {
     let uint = Argument::Uint;
     let strength = strength.min(WHOLE);
     [Argument::Int(x), Argument::Int(y), uint(width), uint(height), uint(strength)]
@@ -662,10 +685,14 @@ pub enum AreaTold {
         /// How many more do.
         more: u32,
     },
+    /// These apps see a screen or a window, the one that began first first.
+    Captures(Vec<Capturing>),
 }
 
-/// What hears an [`Area`]'s events: one of them hands over a descriptor.
-struct AreaData(Arc<Heard<AreaTold>>);
+/// What hears an [`Area`]'s events: one of them hands over a descriptor. The
+/// apps that capture are gathered until the window server said that those are
+/// all.
+struct AreaData(Arc<Heard<AreaTold>>, Mutex<Vec<Capturing>>);
 
 impl ObjectData for AreaData {
     fn event(
@@ -681,6 +708,24 @@ impl ObjectData for AreaData {
             (area::NO_NOTIFICATIONS, None, None) => AreaTold::NoNotifications,
             (area::ACTING, Some(Argument::Str(Some(names))), Some(Argument::Uint(more))) => {
                 AreaTold::Acting { names: string(&names).lines().map(Into::into).collect(), more }
+            }
+            (area::CAPTURE, Some(Argument::Str(Some(app))), Some(Argument::Str(Some(name)))) => {
+                if let (
+                    Some(Argument::Uint(kind)),
+                    Some(Argument::Uint(number)),
+                    Some(Argument::Str(Some(title))),
+                ) = (args.next(), args.next(), args.next())
+                    && let Some(sees) = Sees::of(kind, number, string(&title))
+                {
+                    let mut apps = locked(&self.1);
+                    if apps.len() < CAPTURING_MOST {
+                        apps.push(Capturing { app: string(&app), name: string(&name), sees });
+                    }
+                }
+                return None;
+            }
+            (area::CAPTURES, None, None) => {
+                AreaTold::Captures(core::mem::take(&mut *locked(&self.1)))
             }
             _ => return None,
         };
@@ -738,6 +783,20 @@ impl Area {
     /// When the connection is gone.
     pub fn show_clients(&self, serial: u32) -> Result<(), NotSent> {
         self.send(area::SHOW_CLIENTS, [Argument::Uint(serial)])
+    }
+
+    /// Ends all that the app `app` captures, for the input event of
+    /// `serial`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the ID is over [`ID_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn stop_capture(&self, app: &str, serial: u32) -> Result<(), NotSent> {
+        if app.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        self.send(area::STOP_CAPTURE, [text(app), Argument::Uint(serial)])
     }
 
     fn send<const N: usize>(&self, opcode: u16, args: [Arg; N]) -> Result<(), NotSent> {

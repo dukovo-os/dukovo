@@ -13,7 +13,7 @@ use dukui_render::geometry::{Path, Point, Rect, RoundedRect, Size};
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_text::edit::Block;
 
-use super::super::input::Dress;
+use super::super::input::{Dress, cover};
 use super::decorations::{Look, Severity};
 use super::marks::flat;
 use super::widget::EditorWidget;
@@ -94,25 +94,6 @@ impl Dressed<'_, '_> {
             under(painter, from, line.width(), shape, color);
         }
     }
-}
-
-/// Gives `range` the color `color` in `colors`, ranges in order and apart.
-fn cover(colors: &mut Vec<(Range<usize>, Color)>, range: Range<usize>, color: Color) {
-    let first = colors.partition_point(|(one, _)| one.end <= range.start);
-    let after = colors.partition_point(|(one, _)| one.start < range.end);
-    let mut parts = Vec::with_capacity(3);
-    if let Some((one, own)) = colors[first..after].first()
-        && one.start < range.start
-    {
-        parts.push((one.start..range.start, *own));
-    }
-    parts.push((range.clone(), color));
-    if let Some((one, own)) = colors[first..after].last()
-        && one.end > range.end
-    {
-        parts.push((range.end..one.end, *own));
-    }
-    colors.splice(first..after, parts);
 }
 
 impl Dress for Dressed<'_, '_> {

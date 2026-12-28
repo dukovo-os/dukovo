@@ -20,6 +20,10 @@ pub const TEXT_MOST: usize = 1024;
 /// The version that has the `subpixel` event.
 pub const SUBPIXEL_SINCE: u32 = 2;
 
+/// The version of the look global that tells how long things are to stay
+/// and how the cursor moves.
+pub const ACCESS_SINCE: u32 = 3;
+
 const fn event(name: &'static str, signature: &'static [ArgumentType]) -> MessageDesc {
     MessageDesc {
         name,
@@ -34,7 +38,7 @@ const fn event(name: &'static str, signature: &'static [ArgumentType]) -> Messag
 /// `dukovo_look_v1`: the global every program may bind.
 pub static LOOK: Interface = Interface {
     name: "dukovo_look_v1",
-    version: 2,
+    version: 3,
     requests: &[MessageDesc {
         name: "destroy",
         signature: &[],
@@ -65,6 +69,22 @@ pub static LOOK: Interface = Interface {
             is_destructor: false,
             child_interface: None,
             arg_interfaces: &[&WL_OUTPUT],
+        },
+        MessageDesc {
+            name: "reading_time",
+            signature: &[ArgumentType::Uint],
+            since: ACCESS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
+        MessageDesc {
+            name: "cursor_movement",
+            signature: &[ArgumentType::Uint],
+            since: ACCESS_SINCE,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
         },
     ],
     c_ptr: None,
@@ -98,6 +118,10 @@ pub mod object {
     pub const DONE: u16 = 10;
     /// The event `subpixel`, of version 2: the output, then its order.
     pub const SUBPIXEL: u16 = 11;
+    /// The event `reading_time`, of version 3: percent.
+    pub const READING_TIME: u16 = 12;
+    /// The event `cursor_movement`, of version 3: 1 for logical.
+    pub const CURSOR_MOVEMENT: u16 = 13;
 }
 
 /// The bits of the `reduce` event.
@@ -272,6 +296,8 @@ mod tests {
             (object::WINDOW_COLOR, "window_color"),
             (object::TEXT_SIZE, "text_size"),
             (object::REDUCE, "reduce"),
+            (object::READING_TIME, "reading_time"),
+            (object::CURSOR_MOVEMENT, "cursor_movement"),
             (object::RENDERER, "renderer"),
             (object::DESKTOP_STYLE, "desktop_style"),
             (object::LANGUAGES, "languages"),

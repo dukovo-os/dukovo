@@ -436,6 +436,7 @@ mod tests {
             backdrop: Backdrop::None,
             dismiss: true,
             lent: false,
+            unshared: false,
         }
     }
 

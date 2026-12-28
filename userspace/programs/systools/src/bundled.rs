@@ -145,7 +145,9 @@ macro_rules! audit {
 // After `audit`, which app_data says its moves with.
 mod app_data;
 mod asks;
+mod at_use;
 pub(crate) mod develop;
+mod fonts;
 mod menus;
 mod openers;
 mod programs;
@@ -225,6 +227,10 @@ struct Shared {
     asks: Asks,
     /// The programs of the system that AI clients use (ADR 1266).
     programs: programs::Programs,
+    /// The window servers that ask people what apps may (ADR 1270).
+    links: at_use::Links,
+    /// When people last opened and used what.
+    uses: at_use::AllUses,
 }
 
 /// The one download bundled keeps beyond the install it was fetched for:
@@ -287,6 +293,8 @@ impl Shared {
             asks: Asks::default(),
             programs: programs::Programs::default(),
             openers: openers::Kept::default(),
+            links: at_use::Links::default(),
+            uses: at_use::AllUses::default(),
         }
     }
 
@@ -390,6 +398,8 @@ fn forget_person(shared: &Shared, asker: u32, uid: u32) -> Result<String, String
     let forgotten = grants.0.remove(&uid).map_or(0, |records| records.len());
     save_grants(&grants, uid)?;
     drop(grants);
+    shared.uses.forget_person(uid);
+    at_use::changed(shared, uid, None);
     shared.openers.forget_person(uid)?;
     audit!("forgot the {forgotten} grants of user {uid}, as authd asked");
     Ok(format!("forgot the {forgotten} grants of user {uid}"))
@@ -983,6 +993,9 @@ fn install_in(
     if let Some(why) = installs_nowhere(&id, checked.manifest.requires_os, &running) {
         stop(&how, &mut refused, why)?;
     }
+    if let Some(why) = fonts::refusal(&checked.manifest, place) {
+        stop(&how, &mut refused, why)?;
+    }
     // A version a catalog or feed withdrew installs nowhere (ADR 0593).
     let withdrawn =
         withdrawn_refusal(&shared.lock(), place, &id, &checked.manifest.version.0, &sha256);
@@ -1280,9 +1293,9 @@ fn install_in(
         note,
     });
     let whose = if place == Place::Everyone { "everyone" } else { "you" };
-    let linked = link_commands(&shared.lock(), place)
+    let linked = make_links(&shared.lock(), place)
         .err()
-        .map_or_default(|why| format!("; its commands are not linked: {why}"));
+        .map_or_default(|why| format!("; what it adds is not linked: {why}"));
     let ran = run_services((&checked.manifest, &at), old.as_ref(), &services::reaches(&wanted));
     let aside = if aside.is_empty() {
         String::new()
@@ -2045,6 +2058,15 @@ fn commands_of(registry: &Registry, place: Place, of: impl Fn(&Manifest) -> bool
     commands.sort();
     commands.dedup();
     commands
+}
+
+/// Links what the bundles of `place` add: their commands, and in the place
+/// for everyone the fonts they bring. Where one fails the other is
+/// linked all the same.
+fn make_links(registry: &Registry, place: Place) -> Result<(), String> {
+    let commands = link_commands(registry, place);
+    let fonts = if place == Place::Everyone { fonts::link(registry) } else { Ok(()) };
+    commands.and(fonts)
 }
 
 /// Makes the `commands` folder of `place` hold a link to [`LAUNCHER`] by
@@ -3045,7 +3067,7 @@ fn remove(
     remove_folders(&places, &path, (id, &named))?;
     registry.forget(place, id);
     save(&registry)?;
-    let _ = link_commands(&registry, place);
+    let _ = make_links(&registry, place);
     drop(registry);
     runs::changed(shared, place);
     let mut data = String::new();
@@ -3067,6 +3089,7 @@ fn remove(
             save_grants(&grants, uid)?;
         }
         drop(grants);
+        shared.uses.forget(uid, id);
         shared.openers.change(|who| who == uid, false, |choices| choices.forget(id))?;
     }
     audit!(
@@ -3574,11 +3597,15 @@ fn ask_person(
     }
 }
 
-/// Keeps what `uid` said of app `id`, signed by `key`, and writes it.
+/// Keeps what `uid` said of app `id`, signed by `key`, writes it, and tells
+/// the window server that asks for the app. The caller holds no lock.
 fn record(shared: &Shared, uid: u32, id: &str, key: PublicKey, grant: Grant) -> Result<(), String> {
     let mut grants = shared.grants();
     grants.set(uid, id, key, grant)?;
-    save_grants(&grants, uid)
+    let saved = save_grants(&grants, uid);
+    drop(grants);
+    at_use::changed(shared, uid, Some(id));
+    saved
 }
 
 /// The words of a grant, for the audit log.
@@ -3713,6 +3740,10 @@ fn grant(
         }
         None => return Err(elsewhere.into()),
     }
+    if at_use::may_ask_again(shared, asker, id, permission)? {
+        audit!("{} lets {id} ask for {permission} again, on {terminal}", user.name);
+        return Ok(format!("{id} may ask for {permission} again: it is not given for good"));
+    }
     let shown = shown_words(&given);
     let grant =
         Grant { permission: permission.into(), said: Said::Allow, since: now(), given, asked };
@@ -3745,9 +3776,15 @@ fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<Str
         given: Vec::new(),
         asked,
     };
+    // First, so that no run has it for the moment between the two.
+    at_use::end_here(shared, asker, id, permission);
     record(shared, asker, id, installed.key, grant)?;
     let user = account(asker).map_or_else(|_| format!("user {asker}"), |u| u.name);
     audit!("{user} took {permission} away from {id}");
+    if found.tier == Tier::AtUse {
+        // It goes on without it, and its runner has nothing to do with that.
+        return Ok(format!("took {permission} away from {id}"));
+    }
     let told = tell_watchers(shared, asker, id, permission);
     let running = if told > 0 { format!("; {told} running told at once") } else { String::new() };
     Ok(format!("took {permission} away from {id}{running}"))
@@ -5806,9 +5843,9 @@ fn go_back(shared: &Shared, place: Place, id: &str, back: &Back<'_>) -> Result<S
     // Held, so that no update, by itself or not, undoes it unasked.
     let held = hold && registry.set_held(place, id, true, now());
     save(&registry)?;
-    let linked = link_commands(&registry, place)
+    let linked = make_links(&registry, place)
         .err()
-        .map_or_default(|why| format!("; its commands are not linked: {why}"));
+        .map_or_default(|why| format!("; what it adds is not linked: {why}"));
     // A rollback goes forward again, to a version not withdrawn.
     let forward = match registry.withdrawal(place, id, &current.version) {
         Some(_) => String::new(),
@@ -6036,10 +6073,19 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
     })
 }
 
+/// A connection that goes on once its request is answered.
+enum Lasts {
+    /// It hears of a person's launchers.
+    Menus(menus::Following),
+    /// It is a window server's link for permissions, with what it said after
+    /// its first line.
+    Permissions(Arc<at_use::Link>, UnixStream, Vec<u8>),
+}
+
 /// Answers the request that comes on `stream` from a program of the account
 /// `asker`. A connection that follows the launchers is handed back, to be
 /// run once it is not counted among the requests.
-fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Following> {
+fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
     let deadline = Instant::now() + REQUEST_TIME;
     let mut fds = Vec::new();
     let mut bytes = Vec::new();
@@ -6063,7 +6109,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
     let request = request.and_then(|line| Request::read(&line));
     let goes_on = matches!(
         request,
-        Ok(Request::Account { .. } | Request::Started { .. } | Request::Lend { .. })
+        Ok(Request::Account { .. }
+            | Request::Started { .. }
+            | Request::Lend { .. }
+            | Request::Permissions)
     );
     if !rest.is_empty() && !goes_on {
         // Nothing comes after a request but an answer to a question, or
@@ -6189,7 +6238,7 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         }
         Ok(Request::Launchers { uid, follow: true }) => {
             match menus::follow(shared, asker, uid, &connection.stream) {
-                Ok(following) => return Some(following),
+                Ok(following) => return Some(Lasts::Menus(following)),
                 Err(why) => Err(why),
             }
         }
@@ -6199,6 +6248,10 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
                 Err(why) => Err(why),
             }
         }
+        Ok(Request::Permissions) => match at_use::open(shared, asker, &connection.stream) {
+            Ok(link) => return Some(Lasts::Permissions(link, connection.stream, rest)),
+            Err(why) => Err(why),
+        },
         Ok(Request::LauncherIcon { id, file }) => {
             let sent = menus::icon(shared, asker, &id, &file)
                 .and_then(|icon| menus::send_icon(&connection.stream, &id, icon));
@@ -6510,8 +6563,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     places.sort();
     places.dedup();
     for place in places {
-        if let Err(why) = link_commands(&registry, place) {
-            eprintln!("bundled: the commands of {}: {why}", whom(place));
+        if let Err(why) = make_links(&registry, place) {
+            eprintln!("bundled: the commands and fonts of {}: {why}", whom(place));
         }
     }
     let socket = protocol::SOCKET;
@@ -6535,6 +6588,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
              of the system: {}",
             util::strip_os_error(&e)
         );
+    }
+    if let Err(why) = at_use::make_folder() {
+        eprintln!("bundled: when apps are used is not kept: {why}");
     }
     // Anyone may ask: it tells who asks by the connection.
     fs::set_permissions(socket, fs::Permissions::from_mode(0o666))
@@ -6570,6 +6626,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         asks: Asks::default(),
         programs: programs::Programs::default(),
         openers,
+        links: at_use::Links::default(),
+        uses: at_use::AllUses::default(),
     });
     // Beside the answers: a home on a disk of its own may take long, and an
     // app that starts meanwhile has its own data moved first.
@@ -6601,12 +6659,14 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         }
         let answering = Arc::clone(&shared);
         let started = std::thread::Builder::new().name("answer".into()).spawn(move || {
-            let following = serve(&answering, stream, asker);
+            let lasts = serve(&answering, stream, asker);
             answering.connections.fetch_sub(counted, Ordering::SeqCst);
             // It lasts as long as its reader, so it holds no request's
             // place, and has a bound of its own.
-            if let Some(following) = following {
-                following.run(&answering);
+            match lasts {
+                Some(Lasts::Menus(following)) => following.run(&answering),
+                Some(Lasts::Permissions(link, stream, said)) => link.run(&answering, stream, said),
+                None => {}
             }
         });
         if started.is_err() {

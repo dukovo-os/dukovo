@@ -475,6 +475,26 @@ usb = Sticks and cards
 eject = Eject
 volume-room = { $free } free of { $all }
 
+## The mark of the apps that see the screen
+
+captures = { $count ->
+    [one] An app sees your screen
+   *[other] { $count } apps see your screen
+}
+# One app in the list that the mark opens. The title is a window's.
+capture-window = { $app } sees “{ $title }”
+capture-untitled = { $app } sees a window
+capture-whole-screen = { $app } sees the whole screen
+# Of several screens, by its number.
+capture-screen = { $app } sees screen { $place }
+# Several windows or screens.
+capture-things = { $count ->
+    [one] { $app } sees one thing
+   *[other] { $app } sees { $count } things
+}
+capture-stop = Stop
+capture-stop-of = Stop: { $says }
+
 ## The AI clients' mark
 
 ai-acting = { $count ->

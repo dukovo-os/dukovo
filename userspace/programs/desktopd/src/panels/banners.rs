@@ -50,7 +50,9 @@ pub(super) fn open<T: Component>(
     cx: &mut Cx<T>,
 ) -> WindowId {
     let place = place(&desk.get(), screen);
-    let panel = Panel { lent: true, ..over(screen, "banners", place) };
+    // What a notification says is for the person, and not for a call that
+    // the screen is shared in.
+    let panel = Panel { lent: true, unshared: true, ..over(screen, "banners", place) };
     let banners = Banners {
         notes: notes.clone(),
         quick: quick.clone(),

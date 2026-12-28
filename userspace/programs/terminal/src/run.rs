@@ -22,7 +22,6 @@
 use std::io;
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::OsStringExt;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::grid::Scroll;
@@ -38,7 +37,7 @@ use crate::seat::{Keyboard, Pressed};
 use crate::select;
 use crate::shell::{self, Launch};
 use crate::tab::{self, Tab, Took};
-use crate::text::{self, Fonts};
+use crate::text::Fonts;
 use crate::window::{self, Window, Wish};
 
 /// A child ended.
@@ -149,7 +148,7 @@ impl Terminal {
     /// When the terminal's typeface is not there, there is no window
     /// server to connect to, or the tab's program cannot be started.
     pub fn start(launch: &Launch) -> io::Result<Terminal> {
-        let mut letters = Fonts::load(Path::new(text::FONTS))?;
+        let mut letters = Fonts::load(&font_index::folders::folders())?;
         let desktop = Desktop::connect()?;
         let (children, wake) = fd::pipe()?;
         fd::set_nonblocking(&children, true)?;

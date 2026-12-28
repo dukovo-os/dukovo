@@ -847,6 +847,10 @@ dukui-time userspace/programs/patches/smithay-0.7.0.patch userspace/programs/pat
 dukui-time tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-time.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-time userspace/programs/sysapi/src/clock.rs userspace/programs/sysapi/src/watch.rs userspace/programs/supplies/ userspace/programs/systools/src/netd.rs userspace/programs/systools/src/timedatectl.rs
 dukui-time kernel/radix/src/fs/timer_file.rs kernel/radix/src/fs/watch_file.rs kernel/radix/src/fs/notify.rs kernel/net/
+dukui-permissions userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-test/
+dukui-permissions userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/manifest/
+dukui-permissions userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/systools/src/started_by.rs
+dukui-permissions userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/sessiond/
 dukui-reconnect userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-reconnect userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-reconnect kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -1497,6 +1501,9 @@ sched-mutex kernel/lib/sync/ kernel/sched/
 sched-pi kernel/sched/
 sched-rt kernel/sched/
 screen kernel/lib/fbcon/ tools/xtask/src/screen.rs userspace/hello/
+screen-capture userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-test/ userspace/programs/window-frame/ userspace/programs/manifest/
+screen-capture userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/systools/src/started_by.rs
+screen-capture userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/sessiond/
 screen-reader kernel/drivers/virtio/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
 screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs userspace/programs/reading/
 sd-card-change kernel/drivers/sdhci/ kernel/radix/src/fs/disk/sdhci.rs kernel/radix/src/fs/disk/removable.rs

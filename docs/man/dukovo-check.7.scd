@@ -213,6 +213,12 @@ the function calls.
 	and takes away a *version* that _Cargo.toml_ has already.
 	*bundle.toml*(5) has every key.
 
+*fonts*
+	A font that the bundle brings for every program is damaged, too big or
+	of a kind that Dukovo does not read, or there is something in the bundle
+	that is no font: an install would refuse it. The finding names the file
+	and says what to do. *bundle.toml*(5) has the bounds under FONTS.
+
 *permissions*
 	The code uses what _bundle.toml_ does not ask for, so the app would be
 	refused it. *dukovo permissions add* writes it with the reason people

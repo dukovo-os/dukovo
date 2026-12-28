@@ -108,6 +108,7 @@ use crate::access;
 use crate::activation::Forward;
 use crate::answers::Answers;
 use crate::appearance::{self, Appearance};
+use crate::capture::{self, Captures};
 use crate::cards::Cards;
 use crate::clients::{self, Kind, Peer};
 use crate::clipboard::Clipboard;
@@ -121,6 +122,7 @@ use crate::global_shortcuts::{self, Shortcuts};
 use crate::keys;
 use crate::manager::Asked;
 use crate::numbers::{self, Numbers};
+use crate::permissions::{self, Permissions};
 use crate::places::{self, Key, Places};
 use crate::power::{self, Power};
 use crate::reader::{self, Reader};
@@ -215,6 +217,9 @@ pub struct Shell {
     /// must arrive.
     _frame_clocks: GlobalId,
     _global_shortcuts: GlobalId,
+    _permissions: GlobalId,
+    /// Kept for as long as apps may capture a screen or a window.
+    _capture: GlobalId,
     /// Kept for as long as actionsd may have the person asked.
     _consent: GlobalId,
     /// Kept for as long as desktopd may put its panels on the screens.
@@ -306,6 +311,10 @@ pub struct Shell {
     pub cards: Cards,
     /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
+    /// What apps may while they run, and the questions for it.
+    pub permissions: Permissions,
+    /// What apps capture.
+    pub captures: Captures,
     /// Which shells the Enter the person pressed went to.
     pub typed: Typed,
     /// What finds the window that a process shows itself in.
@@ -363,6 +372,8 @@ impl Shell {
             _screen_numbers: numbers::offer(display),
             _frame_clocks: frame_clock::offer(display),
             _global_shortcuts: global_shortcuts::offer(display),
+            _permissions: permissions::offer(display),
+            _capture: capture::offer(display),
             _consent: consent::offer(display),
             _shell: shell_protocol::offer(display),
             _app_actions: consent::wanted::offer(display),
@@ -390,6 +401,8 @@ impl Shell {
             drives: Drives::default(),
             cards: Cards::new(0),
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
+            permissions: Permissions::new(display),
+            captures: Captures::new(display),
             typed: Typed::new(display),
             finder: Finder::default(),
             display: display.clone(),
@@ -1268,6 +1281,9 @@ impl CompositorHandler for Shell {
         if let Some(window) = self.window_of(surface) {
             window.on_commit();
             self.windows.committed(&window);
+            if let Some(own) = window.wl_surface() {
+                self.captures.committed(&own.id());
+            }
         }
         self.show(surface);
         self.panel_committed(surface);

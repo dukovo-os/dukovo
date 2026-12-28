@@ -83,6 +83,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   - [Documents](dukui-documents.md)
   - [Printing and PDF](dukui-printing.md)
   - [Permissions in DukUI apps](dukui-permissions.md)
+  - [Capturing the screen](dukui-capture.md)
   - [Settings pages](dukui-settings.md)
   - [What a DukUI app keeps](dukui-stored.md)
   - [Notifications in DukUI apps](dukui-notifications.md)

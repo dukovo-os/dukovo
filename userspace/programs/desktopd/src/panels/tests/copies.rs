@@ -430,3 +430,9 @@ fn ctrl_enter_on_a_copy_without_text_does_nothing() {
     stage.app.press("Enter");
     assert!(pasted(&mut stage).bytes("image/png").is_some());
 }
+
+#[test]
+fn no_app_that_captures_the_screen_is_given_what_was_copied_before() {
+    let mut stage = opened();
+    assert!(stage.app.panel_is_unshared());
+}

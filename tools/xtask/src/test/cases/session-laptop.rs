@@ -203,10 +203,11 @@ fn level_shows(vm: &mut Vm, before: &Image, percent: u8) -> Result<(), String> {
     let theme = Theme::basic();
     // The image's fonts, or the consoles' letters where it has not the
     // theme's family, as windowd chooses.
-    let letters: Box<dyn Letters> = match Fonts::load(vm.fonts(), &Source::built_in().fonts()) {
-        Ok(fonts) => Box::new(fonts),
-        Err(_) => Box::new(Fixed::new()),
-    };
+    let letters: Box<dyn Letters> =
+        match Fonts::load(&[vm.fonts().into()], &Source::built_in().fonts()) {
+            Ok(fonts) => Box::new(fonts),
+            Err(_) => Box::new(Fixed::new()),
+        };
     let shown = Level { icon: Icon::Brightness, shows: Shows::Percent(percent) };
     let screen = window_frame::Rect::new(0, 0, before.width as i32, before.height as i32);
     let corner = level::place(&theme, level::size(&theme, letters.as_ref()), screen);

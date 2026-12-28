@@ -19,7 +19,8 @@
 //! **The parts.** [`keyboard`] has which panel the keys go to and when
 //! one is told that the person is done with it, [`shown`] what a frame
 //! and the pointer meet of a panel, [`glass`] what shows blurred behind
-//! one, [`hiding`] how one slides away and back, [`pictures`] the small
+//! one, [`hiding`] how one slides away and back, [`left_out`] what of one no
+//! picture has, [`pictures`] the small
 //! pictures of windows in one, and [`spoken`] what the screen reader is told
 //! of one.
 //!
@@ -59,6 +60,7 @@ use place::{Edges, Wanted};
 pub mod glass;
 pub mod hiding;
 pub mod keyboard;
+pub mod left_out;
 pub mod pictures;
 pub mod place;
 pub mod shown;
@@ -120,6 +122,8 @@ pub struct Panel {
     hiding: hiding::Hiding,
     /// The small pictures of windows in it.
     pictures: pictures::Pictures,
+    /// The parts of it that pictures leave out.
+    left_out: left_out::LeftOut,
     /// What desktopd says it holds.
     says: PanelSays,
 }
@@ -237,6 +241,7 @@ pub fn get(
         switches: false,
         hiding: hiding::Hiding::default(),
         pictures: pictures::Pictures::default(),
+        left_out: left_out::LeftOut::default(),
         says: PanelSays::default(),
     });
     Ok(data)
@@ -393,6 +398,7 @@ impl Shell {
         let before = (panel.now, panel.mapped, panel.committed);
         (panel.now, panel.mapped, panel.committed) = (panel.pending, mapped, true);
         panel.pictures.committed();
+        panel.left_out.committed();
         if mapped && !before.1 {
             panel.dismissed = false;
         }
@@ -567,6 +573,11 @@ impl Object {
             }
             (surface::CLEAR_PICTURES | surface::ADD_PICTURE | surface::ADD_DESKTOP_PICTURE, _) => {
                 shell.set_pictures(&self.surface, opcode, args);
+            }
+            (surface::CLEAR_LEFT_OUT | surface::LEAVE_OUT, _) => {
+                let mut gone = left_out::LeftOut::default();
+                let panel = shell.desktopd.surfaces.of_mut(&self.surface);
+                return panel.map_or(&mut gone, |panel| &mut panel.left_out).set(opcode, args);
             }
             _ => {
                 // The arguments are held to the protocol for a panel that

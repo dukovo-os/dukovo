@@ -114,7 +114,7 @@ impl Told {
 /// What the reader says of the desktop's own things after `told`, which
 /// it applies to `tree`: the words of each update, and after them what
 /// it says of the thing that has the keys, if one has.
-fn says_of_own(tree: &mut Tree, told: Vec<Told>) -> Vec<String> {
+pub(super) fn says_of_own(tree: &mut Tree, told: Vec<Told>) -> Vec<String> {
     let mut said = Vec::new();
     for told in told {
         let Told::Tree(0, _, update) = told else { continue };
@@ -546,7 +546,7 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     // Down chooses the first line that can be chosen: a window that is
     // neither maximized nor minimized has nothing to restore.
     world.tap(KEY_DOWN);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 12"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Move, 2 of 13"]);
     // The menu a line opens is read as one of its own, and so is the way
     // back.
     for _ in 0..5 {
@@ -558,10 +558,10 @@ fn the_list_of_windows_and_the_window_menu_are_read_as_the_desktop_s_own() {
     world.tap(KEY_LEFT);
     assert_eq!(
         says_of_own(&mut own, world.reader_told(&reader)),
-        ["Move to desktop, 7 of 12, collapsed"]
+        ["Move to desktop, 7 of 13, collapsed"]
     );
     world.tap(KEY_K);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 12"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Keep on top, 8 of 13"]);
 }
 
 /// Takes what the reader was told of the desktop's own things into `own`,
@@ -609,7 +609,7 @@ fn the_layouts_beside_a_window_s_menu_are_read_while_the_keys_are_among_them() {
     }
     says(&mut world, &reader, &mut own);
     world.tap(KEY_DOWN);
-    let line = "Put it in a layout, 6 of 12";
+    let line = "Put it in a layout, 6 of 13";
     assert_eq!(says(&mut world, &reader, &mut own), [format!("{line}, collapsed")]);
     world.tap(KEY_RIGHT);
     assert_eq!(says(&mut world, &reader, &mut own), ["two halves, left, 1 of 11, 1"]);

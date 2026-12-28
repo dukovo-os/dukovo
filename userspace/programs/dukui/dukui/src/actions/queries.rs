@@ -254,7 +254,40 @@ impl Runtime {
             return Vec::new();
         }
         // A completion answers at once, so a list that comes later gives none.
-        let Ok(Answer::Now(Ok(Value::Array(items)))) = self.ask(owner, id, &Map::new()) else {
+        let Ok(Answer::Now(Ok(answer))) = self.ask(owner, id, &Map::new()) else {
+            return Vec::new();
+        };
+        self.named(owner, id, ty, answer)
+            .into_iter()
+            .filter_map(|(value, name)| {
+                let value = match value {
+                    Value::String(value) => value,
+                    value @ (Value::Number(_) | Value::Bool(_)) => value.to_string(),
+                    _ => return None,
+                };
+                let name = name.unwrap_or_else(|| value.clone());
+                Some((value, name))
+            })
+            .collect()
+    }
+
+    /// Whether the query `id` of `owner` may be read for a list of choices:
+    /// one the app has, that no card has to allow first.
+    pub(crate) fn lists_choices(&mut self, owner: Address, id: &str) -> bool {
+        self.query_of(owner, id).is_some_and(|found| is_read(&found.schema))
+    }
+
+    /// The values of the type `ty` in `answer`, the answer of the query `id`
+    /// of `owner`: each with the name a person reads for it, as a card words
+    /// it, or none where no owner names it.
+    pub(crate) fn named(
+        &mut self,
+        owner: Address,
+        id: &str,
+        ty: &TypeRef,
+        answer: Value,
+    ) -> Vec<(Value, Option<String>)> {
+        let (Some(found), Value::Array(items)) = (self.query_of(owner, id), answer) else {
             return Vec::new();
         };
         let kind = match ty {
@@ -273,14 +306,8 @@ impl Runtime {
                     }
                     item => item,
                 };
-                let name = self.name_of_id(owner, kind, &item);
-                let value = match item {
-                    Value::String(value) => value,
-                    value @ (Value::Number(_) | Value::Bool(_)) => value.to_string(),
-                    _ => return None,
-                };
-                let name = name.map_or_else(|| value.clone(), |name| words.format(&name));
-                Some((value, name))
+                let name = self.name_of_id(owner, kind, &item).map(|name| words.format(&name));
+                Some((item, name))
             })
             .collect()
     }

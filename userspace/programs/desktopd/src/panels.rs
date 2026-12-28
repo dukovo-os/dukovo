@@ -12,6 +12,7 @@
 
 mod acts;
 mod banners;
+mod captures;
 mod center;
 mod copies;
 mod desktop;
@@ -95,6 +96,7 @@ fn over(screen: ScreenId, name: &'static str, place: PanelPlace) -> Panel {
         backdrop: Backdrop::None,
         dismiss: false,
         lent: false,
+        unshared: false,
     }
 }
 

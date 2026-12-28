@@ -160,6 +160,36 @@ The old key signs that the new one takes its place. Commit the file
 it, and computers follow it. When the old key is gone for good, there is no
 way to do this, and the app has to begin again with a new ID.
 
+## Fonts for every program
+
+An app that only wants a font for itself carries it in its own `[files]`. A
+bundle that brings fonts for the whole computer, such as the letters of a script
+that Dukovo has no font of, or signs of mathematics, is a project of its own with
+no code:
+
+```
+id = "org.example.fonts"
+name = "Example Fonts"
+summary = "Fonts for Arabic and Hebrew."
+kind = "files"
+version = "1.0.0"
+license = "OFL-1.1"
+sdk = "1.1"
+
+[fonts]
+folder = "fonts"
+```
+
+Put the font files (`.ttf`, `.otf`, `.ttc`) and their licenses (`.txt`) in the
+folder. `dukovo check` says of each file what is wrong with it, and
+`dukovo pack` writes the index that programs find the fonts by. Give each
+weight a file of its own: a variable font counts as its plain weight alone.
+Arrows and signs need no word from you: a program takes those that its letters'
+font lacks from a font that has the common ones. Dukovo has a font for emoji.
+Try it with `elevate bundle install --for-everyone FILE.dkv` on a Dukovo of your
+own, and start a program again to see the fonts in it. bundle.toml(5) has the
+bounds.
+
 ## Troubleshooting
 
 - **"… is older than the one this computer signed last".** The

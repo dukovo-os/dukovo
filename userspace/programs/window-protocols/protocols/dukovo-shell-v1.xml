@@ -467,6 +467,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="what lies behind shows blurred"/>
     </enum>
 
+    <enum name="when">
+      <description summary="when a part of a surface is in no picture"/>
+      <entry name="always" value="0" summary="in none that is taken"/>
+      <entry name="secret" value="1"
+             summary="in none that is taken while what is typed is secret,
+                      or may be"/>
+      <entry name="shared" value="2"
+             summary="in none that a program is given"/>
+    </enum>
+
     <request name="destroy" type="destructor">
       <description summary="take the surface away">
         The wl_surface keeps the role and can be given it again.
@@ -633,6 +643,37 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         says, and while it is away it is `suspended`.
       </description>
       <arg name="hide" type="uint"/>
+    </request>
+
+    <request name="clear_left_out">
+      <description summary="leave nothing out of pictures">
+        Takes away the boxes that `leave_out` gave the surface.
+      </description>
+    </request>
+
+    <request name="leave_out">
+      <description summary="leave a part out of pictures">
+        A plain plate stands in the box at that place of the surface in
+        every picture that is taken of the screen or that a program
+        captures. The screen itself shows the surface as it is. A box as
+        large as the surface leaves all of it out.
+
+        With `always` that holds for as long as the box is there, as for
+        a notification that names the managers of the account. With
+        `secret` it holds while the field that is typed into is a
+        password's, or while the window server cannot tell what it is:
+        the desktop says so of the keys of its keyboard on the screen.
+        With `shared` it holds in what a program captures, which it may show
+        to anybody, and not in the pictures the person takes for themselves,
+        as for what a notification says.
+
+        A surface has at most 64 boxes. One with more is left out whole.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="when" type="uint" enum="when"/>
     </request>
 
     <event name="configure">
@@ -1046,6 +1087,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       clients as `set_mark` says.
     </description>
 
+    <enum name="sees">
+      <description summary="what an app captures"/>
+      <entry name="window" value="1" summary="a window"/>
+      <entry name="screen" value="2" summary="a screen"/>
+      <entry name="things" value="3" summary="more than one of them"/>
+    </enum>
+
     <request name="destroy" type="destructor">
       <description summary="have the window server show them again"/>
     </request>
@@ -1078,6 +1126,16 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="stop_capture">
+      <description summary="end what an app captures">
+        Ends all that the app of this ID streams, as the button Stop of the
+        window server's own sign does. Passed over without a person's
+        serial, and for an app that streams nothing.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="notifications">
       <description summary="a connection to the notifications service">
         A connection to notifyd(8) that speaks for the account and its
@@ -1102,6 +1160,30 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       </description>
       <arg name="names" type="string"/>
       <arg name="more" type="uint"/>
+    </event>
+
+    <event name="capture">
+      <description summary="an app sees a screen or a window">
+        One of the apps that stream what is on the screen, by its ID and
+        its name, and what it sees. The number is a screen's place among the
+        screens, from 1 on, or 0 where it is the only one, and of things how
+        many they are. The title is a window's, of at most 1024 bytes, and
+        empty for one without a title and for all else. The words for the person are the desktop's.
+        All of the apps are told anew at each change, the one that began
+        first first, and `captures` ends them. There are at most 16.
+      </description>
+      <arg name="app" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="sees" type="uint" enum="sees"/>
+      <arg name="number" type="uint"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="captures">
+      <description summary="those were all that capture">
+        Every app that streams was named by a `capture` since the last one
+        of these: none was when nothing is captured any more.
+      </description>
     </event>
   </interface>
 

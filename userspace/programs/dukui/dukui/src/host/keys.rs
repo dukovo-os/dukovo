@@ -1256,7 +1256,7 @@ pub(super) fn held_by(node: &Node, path: &[usize], into: &mut Vec<(Vec<usize>, A
 
 /// The components and the models that answer to keys from the elements
 /// on the focus path `focus` within the root's child `scope` of `view`.
-fn answering_within(view: &Node, focus: &[usize], scope: usize) -> Vec<Address> {
+pub(super) fn answering_within(view: &Node, focus: &[usize], scope: usize) -> Vec<Address> {
     let mut found = Vec::new();
     if focus.first() != Some(&scope) {
         return found;

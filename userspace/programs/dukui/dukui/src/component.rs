@@ -292,6 +292,9 @@ pub(crate) trait AnyComponent: 'static {
     fn trim(&mut self, level: TrimLevel);
     /// The commands of its group a key reaches without an offer.
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed>;
+
+    /// The group's commands that take a value a query lists.
+    fn asked(&self) -> Vec<crate::command::ErasedAsked>;
     /// The type of its command group, which a test's `run` and a
     /// notification's button are sent by.
     fn group(&self) -> std::any::TypeId;
@@ -369,6 +372,10 @@ impl<T: Component> AnyComponent for T {
 
     fn keyed(&self) -> Vec<crate::command::ErasedKeyed> {
         crate::command::erased_keyed::<T::Command>()
+    }
+
+    fn asked(&self) -> Vec<crate::command::ErasedAsked> {
+        crate::command::erased_asked::<T::Command>()
     }
 
     fn start(&self, core: CxCore) -> CxCore {

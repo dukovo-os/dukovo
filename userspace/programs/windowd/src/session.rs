@@ -72,6 +72,7 @@ use crate::link::Card;
 use crate::log;
 use crate::look::Places;
 use crate::notices::{News, Notice, Notices};
+use crate::permissions::link::Link;
 use crate::pointer::Pointers;
 use crate::reader::child::Child;
 use crate::screen_link::{Said, Says, ScreenLink, Step, VolumeKey};
@@ -149,6 +150,8 @@ struct Woke {
     settings: bool,
     /// bundled wrote.
     app_list: bool,
+    /// bundled wrote of what apps may.
+    permissions: bool,
     /// The clock was set.
     clock: bool,
     inputd: bool,
@@ -195,6 +198,8 @@ pub struct Session {
     pub desktopd: Option<Program>,
     /// The launchers of the person's bundles, once desktopd was started.
     pub app_list: Option<AppList>,
+    /// The link to bundled for what apps may, in a screen session.
+    pub permissions: Option<Link>,
     /// The word to sessiond that the desktop is up, until it is said.
     pub up: Option<Up>,
     /// The pipe to the `desktop` that keeps this window server, until
@@ -416,6 +421,9 @@ impl Session {
             }
             self.say_up(now);
             self.bring_notifications();
+            if let Some(link) = &mut self.permissions {
+                link.tick(now, self.desktop.permissions());
+            }
             if let Some(service) = &mut self.service {
                 service.look_after();
             }
@@ -428,6 +436,7 @@ impl Session {
                 self.service.as_ref().and_then(Service::due),
                 self.desktopd_due(),
                 self.app_list.as_ref().and_then(AppList::due),
+                self.permissions.as_ref().and_then(Link::due),
                 self.up.as_ref().and_then(Up::due),
                 self.screen.as_ref().and_then(Screen::due),
                 self.desktop.sign_out_due(),
@@ -825,6 +834,7 @@ impl Session {
             // The next turn of the loop settles what was written.
             PollFd::optional(self.files.writer_waited_on(), heard),
             PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard),
+            PollFd::optional(self.permissions.as_ref().and_then(Link::waited_on), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -854,6 +864,7 @@ impl Session {
             client_waits: spoke(&fds[7]),
             settings: spoke(&fds[8]),
             app_list: spoke(&fds[9]),
+            permissions: spoke(&fds[13]),
             clock: spoke(&fds[10]),
             pictured: spoke(&fds[12]),
             devices: places(&fds[fixed..fixed + devices]),
@@ -1071,6 +1082,9 @@ impl Session {
         }
         if woke.app_list {
             self.hear_launchers(time::monotonic_ns());
+        }
+        if let Some(link) = self.permissions.as_mut().filter(|_| woke.permissions) {
+            link.hear(time::monotonic_ns(), self.desktop.permissions());
         }
         if woke.client_waits {
             self.ask_for_service();

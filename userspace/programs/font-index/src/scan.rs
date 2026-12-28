@@ -14,7 +14,7 @@ use read_fonts::tables::os2::SelectionFlags;
 use read_fonts::types::NameId;
 use read_fonts::{FileRef, FontRef, ReadError, TableProvider as _};
 
-use crate::scripts::{SCRIPTS, script_of};
+use crate::scripts::{EMOJI, SCRIPTS, is_for_emoji, script_of};
 use crate::{Face, IndexError, Style};
 
 /// The kinds of font file the index lists.
@@ -47,7 +47,7 @@ pub(crate) fn scan(fonts: &Path) -> Result<Vec<Face>, IndexError> {
     Ok(faces)
 }
 
-fn is_font_file(path: &Path) -> bool {
+pub(crate) fn is_font_file(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| EXTENSIONS.iter().any(|kind| kind.eq_ignore_ascii_case(extension)))
@@ -93,6 +93,16 @@ pub fn describe(bytes: &[u8], file: &Path) -> Result<Vec<Face>, IndexError> {
         });
     }
     Ok(faces)
+}
+
+/// Whether the font file in `bytes` has a face of `face`'s family at its
+/// number. A program asks it before it takes a file that an index lists, as
+/// the file may have changed since, and a face of another family would take
+/// that family's text.
+#[must_use]
+pub fn holds(bytes: &[u8], face: &Face) -> bool {
+    let font = FileRef::new(bytes).ok().and_then(|file| file.fonts().nth(face.index as usize));
+    font.and_then(Result::ok).and_then(|font| family(&font)).as_ref() == Some(&face.family)
 }
 
 /// The typographic family (name ID 16), or the family (ID 1) where the
@@ -158,15 +168,26 @@ fn scripts(font: &FontRef<'_>) -> Result<Option<Vec<[u8; 4]>>, ReadError> {
             seen[place] = true;
         }
     }
-    let has = |code_point: u32| {
-        subtable.map_codepoint(code_point).is_some_and(|glyph| glyph.to_u32() != 0)
-    };
+    let glyph =
+        |code_point: u32| subtable.map_codepoint(code_point).filter(|glyph| glyph.to_u32() != 0);
+    let has = |code_point: u32| glyph(code_point).is_some();
     let mut covered: Vec<[u8; 4]> = SCRIPTS
         .iter()
         .zip(seen)
         .filter(|(script, seen)| *seen && script.covered(has))
         .map(|(script, _)| script.tag)
         .collect();
+    // Bitmaps and SVG pictures are colors too, and nothing here draws them.
+    if let Ok(colr) = font.colr() {
+        let paints = |glyph| {
+            colr.v1_base_glyph(glyph).is_some()
+                || colr.v0_base_glyph(glyph).is_some_and(|layers| !layers.is_empty())
+        };
+        if is_for_emoji(|code_point| glyph(code_point).is_some_and(paints)) {
+            covered.push(EMOJI);
+        }
+    }
     covered.sort_unstable();
+    covered.dedup();
     Ok(Some(covered))
 }

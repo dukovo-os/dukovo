@@ -30,19 +30,22 @@
 //! render thread takes them), `access` (its tree for the screen reader),
 //! `seat` (the keyboard), `pointer`, `pointer_lock` (the pointer held for a
 //! game), `clipboard`, `primary` (the
-//! primary selection beside it), `text_input` (the input method) and `desk`
+//! primary selection beside it), `text_input` (the input method), `person`
+//! (what the person did last, and what is asked of them) and `desk`
 //! (the desktop's panels, screens and windows, for desktopd alone). When
 //! a window shows nothing or the wrong thing, look at the protocol
 //! messages first: `WAYLAND_DEBUG=1` prints them.
 
 mod access;
 mod activation;
+mod capture;
 mod clipboard;
 mod desk;
 mod drag;
 mod every_key;
 mod find_window;
 mod foreign;
+mod person;
 mod pointer;
 mod pointer_lock;
 mod popup;
@@ -81,12 +84,14 @@ use wayland_protocols::xdg::dialog::v1::client::{xdg_dialog_v1, xdg_wm_dialog_v1
 use wayland_protocols::xdg::foreign::zv2::client::{zxdg_exporter_v2, zxdg_importer_v2};
 use wayland_protocols::xdg::shell::client::{xdg_positioner, xdg_wm_base};
 use window_protocols::client::{
-    AppActions, Drag as Hands, FindWindow, Global, GlobalShortcuts, Look as LookObject, NotSent,
-    Power as PowerObject, PowerTold, Session as SessionObject, SessionTold, ShortcutTold, Taskbar,
+    AppActions, Captures, Drag as Hands, FindWindow, Global, GlobalShortcuts, Look as LookObject,
+    NotSent, Permissions, Power as PowerObject, PowerTold, Session as SessionObject, SessionTold,
+    ShortcutTold, Taskbar,
 };
 use window_protocols::frame_clock::clock;
 use window_protocols::global_shortcuts::Reason;
 use window_protocols::look::{self, reduce};
+use window_protocols::session::object as session;
 
 use self::pointer::Pointer;
 use self::present::{Doors, Offered, WaylandPresenter};
@@ -96,8 +101,8 @@ use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
-    Shortcut, Size, Spots, Subpixel, TabAct, TextInputState, Wait, Why, WindowAnswer, WindowColor,
-    WindowId, WindowOptions,
+    Shortcut, Size, Spots, Subpixel, TabAct, TextInputState, VerifyResult, Wait, Why, WindowAnswer,
+    WindowColor, WindowId, WindowOptions,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -195,6 +200,15 @@ struct Told {
     looked: u32,
     /// The global shortcuts, bound when the window server offered them.
     shortcuts: Option<GlobalShortcuts>,
+    /// The permissions the app asks for while it runs, bound when the window
+    /// server offered them.
+    permissions: Option<Permissions>,
+    /// What the app asks for captures of the screen through, bound when the
+    /// window server offered it, and the captures that go on.
+    captures: Option<Captures>,
+    captured: Vec<(u32, Arc<capture::Link>)>,
+    /// What the person did last that was no event of the app's windows.
+    did: person::Did,
     /// The machine's power, bound when the window server offered it.
     power: Option<PowerObject>,
     /// What says what the app's taskbar button shows, bound when the window
@@ -482,8 +496,16 @@ impl Link {
             }
         }
         if let Some(object) = &told.shortcuts {
-            told.events.extend(object.told().into_iter().map(shortcut_of).map(Event::Shortcut));
+            let heard = object.told();
+            // The key went to no window of the app's.
+            let pressed = heard.iter().any(|told| matches!(told, ShortcutTold::Pressed(_)));
+            told.events.extend(heard.into_iter().map(shortcut_of).map(Event::Shortcut));
+            if pressed {
+                told.person_acted();
+            }
         }
+        told.hear_permissions();
+        told.hear_captures();
         if let Some(object) = &told.power {
             told.events.extend(object.told().into_iter().map(power_event));
         }
@@ -586,6 +608,14 @@ fn session_event(told: SessionTold) -> Event {
         SessionTold::SigningOut { serial, forced } => Event::SigningOut { serial, forced },
         SessionTold::SignOutCanceled { serial } => Event::SignOutCanceled { serial },
         SessionTold::Updated { version } => Event::Updated { version },
+        SessionTold::Verified { id, result, reason } => Event::Verified {
+            id,
+            result: match result {
+                session::YES => VerifyResult::Yes,
+                session::CANCELED => VerifyResult::Canceled,
+                _ => VerifyResult::Unavailable(reason),
+            },
+        },
     }
 }
 
@@ -621,6 +651,8 @@ fn look_of(said: &window_protocols::client::LookSaid, tokens: Vec<u8>) -> Look {
         text_size: said.text_size,
         reduce_motion: said.reduce & reduce::MOTION != 0,
         reduce_transparency: said.reduce & reduce::TRANSPARENCY != 0,
+        reading_time: said.reading_time,
+        logical_cursor: said.logical_cursor,
         languages: said.languages.clone(),
         formats: said.formats.clone(),
         measurement: said.measurement,
@@ -718,6 +750,37 @@ impl Platform for Wayland {
             }
             Ok(())
         });
+    }
+
+    fn verify_person(
+        &mut self,
+        window: WindowId,
+        id: u32,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let surface = link.told.windows.get(&window).map(|shown| shown.surface.id());
+            let Some((session, surface)) = link.told.session.as_ref().zip(surface) else {
+                return Err(PlatformError::Gone);
+            };
+            session.verify_person(id, &surface, reason, within_ms).map_err(access::not_sent)?;
+            link.flush().map(drop)
+        })
+    }
+
+    fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
+        self.ask(|link| link.told.ask_permission(permission, reason))
+    }
+
+    fn capture(
+        &mut self,
+        id: u32,
+        wants: &crate::capture::Wants,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
+        let backend = link.connection.backend();
+        link.told.capture(id, wants, backend)
     }
 
     fn signed_out(&mut self, serial: u32) {
@@ -1122,6 +1185,15 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 let global = (name, version);
                 told.shortcuts =
                     GlobalShortcuts::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_permissions_v1" => {
+                let global = (name, version);
+                told.permissions =
+                    Permissions::bind(&connection.backend(), &registry.id(), global).ok();
+            }
+            "dukovo_capture_v1" => {
+                let global = (name, version);
+                told.captures = Captures::bind(&connection.backend(), &registry.id(), global).ok();
             }
             "dukovo_power_v1" => {
                 let global = (name, version);

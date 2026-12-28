@@ -868,7 +868,7 @@ fn outcome(runtime: &mut Runtime, running: &Running) -> Option<End> {
     }
     let held = runtime.holds_work_of(&running.chain) || runtime.sends_in(&running.chain);
     let works = runtime.goes_on(&running.chain);
-    let Some(Work { first, fell, stopped, .. }) = runtime.work_of(&running.chain) else {
+    let Some(Work { first, fell, unopened, stopped, .. }) = runtime.work_of(&running.chain) else {
         return Some(End::Stopped { why: None });
     };
     let reply = match first {
@@ -898,6 +898,9 @@ fn outcome(runtime: &mut Runtime, running: &Running) -> Option<End> {
     }
     if let Some(value) = reply {
         return Some(End::Value { value });
+    }
+    if let Some(why) = unopened {
+        return Some(End::Refused { why: why.in_english() });
     }
     if let Some(returns) = running.returns {
         // The service reads an end without a value as no answer.

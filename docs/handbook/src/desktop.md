@@ -958,6 +958,11 @@ reply in. Its ✕ puts it into the center, where it waits for you. The first
 notifications of an app ask whether to keep them: *Keep*, *Quietly* (in the
 center only) or *Turn off*.
 
+While an app sees your screen or one of your windows, as in a call, a sign at
+the bottom of the screen says which app and what it sees, and has *Stop*. The
+notification area has a mark for it as well: press it for the list. What an
+app is given never has your notifications in it, nor the center.
+
 Without the taskbar, or while it has stopped, a banner shows in the top
 right corner of the screen the pointer is on: an
 icon, the program's name, the title and a few lines of the text.
@@ -1041,8 +1046,9 @@ which key.
   the button that says no; Tab goes on and Enter presses.
 - For the first half second a click does nothing, so a card that comes up
   under your pointer is not answered by accident.
-- If you do nothing for a minute, the answer is no. Nothing is asked while
-  the screen is locked.
+- If you do nothing for a minute, the answer is no. With *More time to read
+  messages that go away* on in Settings, you have three minutes. Nothing is
+  asked while the screen is locked.
 
 With the screen reader on, a card is read out as it appears. With the
 magnifier on, the view goes to the card as it appears.

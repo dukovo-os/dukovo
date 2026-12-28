@@ -1,0 +1,215 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_capture_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="pictures of a screen or a window for an app">
+    An app asks for a picture of a screen, a window or an area, or for the
+    pictures of a screen or a window as it changes. The person chooses
+    which, in a picker that the window server draws: the app never hears
+    what there was to choose from, nor what the chosen window is called.
+
+    Only a bundle's program that may use screen.capture gets a picker, and
+    only for something that the person did: the request names the serial of
+    the key or button event that led to it.
+
+    The window server makes the memory that the frames are in, and the app
+    can only read it. A frame is drawn once the app has given back the one
+    before: an app that takes none holds nothing up.
+  </description>
+
+  <interface name="dukovo_capture_v1" version="1">
+    <description summary="an app's way to ask for pictures">
+      The global a program binds to capture. Where screen.capture stands,
+      and how the app asks for it, is dukovo_permissions_v1's. The program
+      keeps its object of that for as long as it captures.
+    </description>
+
+    <enum name="error">
+      <entry name="bad_value" value="0"
+             summary="an argument is none that the protocol names"/>
+      <entry name="bad_token" value="1"
+             summary="a token is none that the window server makes"/>
+    </enum>
+
+    <enum name="sources" bitfield="true">
+      <description summary="what a capture may be of"/>
+      <entry name="screen" value="1" summary="a whole screen"/>
+      <entry name="window" value="2" summary="one window"/>
+      <entry name="area" value="4"
+             summary="a part of a screen, for a picture alone"/>
+    </enum>
+
+    <enum name="how">
+      <entry name="picture" value="0" summary="one frame"/>
+      <entry name="stream" value="1" summary="a frame each time it changes"/>
+    </enum>
+
+    <enum name="pointer">
+      <description summary="where the pointer is"/>
+      <entry name="drawn" value="0" summary="in the frames"/>
+      <entry name="hidden" value="1" summary="nowhere"/>
+      <entry name="beside" value="2" summary="in the event pointer"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the object">
+        What it made goes on.
+      </description>
+    </request>
+
+    <request name="pick">
+      <description summary="have the person pick what is captured">
+        The person picks one of sources, which names at least one. An area
+        is for a picture alone. max_rate is how many frames a second the
+        program wants at the most, or 0 for as many as the screen shows;
+        more than 240 are 240. serial is that of the key or button event
+        that the person made in a window of the program and that led to
+        this, or 0 after an act of theirs that reached it as neither, or
+        after they allowed it screen.capture in the last five seconds. Each
+        counts once.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_capture_stream_v1"/>
+      <arg name="sources" type="uint" enum="sources"/>
+      <arg name="how" type="uint" enum="how"/>
+      <arg name="pointer" type="uint" enum="pointer"/>
+      <arg name="max_rate" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="restore">
+      <description summary="stream again what the person picked before">
+        Streams what token stands for, without the picker. A token is the
+        one that chosen told a program of the same app. It counts once: the
+        stream is told another. max_rate and serial are as for pick.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_capture_stream_v1"/>
+      <arg name="token" type="string"/>
+      <arg name="pointer" type="uint" enum="pointer"/>
+      <arg name="max_rate" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_capture_stream_v1" version="1">
+    <description summary="one capture">
+      It hears chosen and then its frames, or ended.
+    </description>
+
+    <enum name="color">
+      <description summary="what the numbers of a pixel mean"/>
+      <entry name="srgb" value="0" summary="sRGB, as IEC 61966-2-1 has it"/>
+    </enum>
+
+    <enum name="reason">
+      <description summary="why there are no more frames">
+        A program reads a number it does not know as failed.
+      </description>
+      <entry name="done" value="0" summary="the one picture was sent"/>
+      <entry name="canceled" value="1" summary="the person picked nothing"/>
+      <entry name="not_now" value="2"
+             summary="the person was not asked; the app may try again when they next do what needs it"/>
+      <entry name="not_allowed" value="3"
+             summary="the app may not use screen.capture"/>
+      <entry name="stopped" value="4" summary="the person pressed Stop"/>
+      <entry name="gone" value="5"
+             summary="the window or the screen is gone, or the token stands for nothing"/>
+      <entry name="taken_back" value="6"
+             summary="the app may use screen.capture no more"/>
+      <entry name="away" value="7"
+             summary="the session was locked or is not in front"/>
+      <entry name="failed" value="8"
+             summary="the window server could not make the frames"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="end the capture">
+        A picker that waits for the person goes away.
+      </description>
+    </request>
+
+    <request name="release">
+      <description summary="give a frame back">
+        The program reads the frame number no more. One that it does not
+        have is passed over.
+      </description>
+      <arg name="number" type="uint"/>
+    </request>
+
+    <event name="chosen">
+      <description summary="the person picked">
+        source is what kind they picked. token has the same streamed again
+        with restore; it is empty for a picture.
+      </description>
+      <arg name="source" type="uint" enum="dukovo_capture_v1.sources"/>
+      <arg name="token" type="string"/>
+    </event>
+
+    <event name="memory">
+      <description summary="where the frames are from now on">
+        memory has size bytes, which the program maps to read and which
+        nobody but the window server can write. It holds the frames told of
+        until the next such event, which comes before a frame that is
+        larger than this has room for. The frames before stay in the memory
+        they were told in.
+      </description>
+      <arg name="memory" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="changed">
+      <description summary="an area that the next frame has changed">
+        In pixels of the frame, since the last frame that was sent. A frame
+        before which none comes has the pointer elsewhere, and nothing else.
+      </description>
+      <arg name="x" type="uint"/>
+      <arg name="y" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+
+    <event name="pointer">
+      <description summary="where the pointer is in the next frame">
+        In pixels of the frame, for a capture that has it beside. shown is 0
+        while it is elsewhere.
+      </description>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="shown" type="uint"/>
+    </event>
+
+    <event name="frame">
+      <description summary="a frame">
+        It begins offset bytes into the memory and has height rows of stride
+        bytes. A pixel is four bytes: blue, green, red and how much it
+        covers, by which the three are multiplied. time_hi and time_lo are
+        the halves of the time it shows, in nanoseconds of the clock that
+        wp_presentation names. The program gives it back with release. At
+        most two are with the program at a time.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="offset" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="stride" type="uint"/>
+      <arg name="time_hi" type="uint"/>
+      <arg name="time_lo" type="uint"/>
+      <arg name="color" type="uint" enum="color"/>
+    </event>
+
+    <event name="ended">
+      <description summary="there are no more frames">
+        The last event. The program destroys the object.
+      </description>
+      <arg name="reason" type="uint" enum="reason"/>
+    </event>
+  </interface>
+</protocol>

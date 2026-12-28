@@ -70,10 +70,10 @@ for page in $($D/dukui-gallery --pages); do
   shot page-$page
 done
 retried click item Buttons
-try click button More; over menu
-try click button Print Options; over entries
+try click popup-button More; over menu
+try click popup-button Print Options; over entries
 retried click item Bars and overlays
-try click button Details; over popover
+try click popup-button Details; over popover
 try click button Delete Item; over question
 try click button Rename Item…; over rename
 try click button Copy Link; shot toast

@@ -45,6 +45,7 @@ macro_rules! measure {
 }
 
 mod access;
+pub mod capture;
 pub mod clipboard;
 pub mod drag;
 pub mod event_loop;
@@ -55,6 +56,7 @@ pub mod keys;
 mod ledger;
 #[cfg(feature = "measure")]
 pub mod measure;
+pub mod permissions;
 pub mod placement;
 mod pointer_lock;
 pub mod present;
@@ -79,6 +81,7 @@ pub use event_loop::{Descriptor, EventLoop, Source, Timer, Wait, Waker, Woke};
 pub use global_shortcuts::{Shortcut, Why};
 pub use headless::Headless;
 pub use keys::{Key, KeyEvent, KeyPrints, Modifiers, Named};
+use permissions::Permission;
 pub use placement::{Area, Around, Edge, Placement};
 pub use pointer_lock::{PointerHold, PointerMotion};
 pub use present::{Canvas, Commit, Held, Presenter};
@@ -650,6 +653,10 @@ pub struct Look {
     pub reduce_motion: bool,
     /// Translucent surfaces are solid.
     pub reduce_transparency: bool,
+    /// The percent of its usual time that what goes away by itself stays.
+    pub reading_time: u32,
+    /// Whether Left and Right move the cursor through the text's order.
+    pub logical_cursor: bool,
     /// The person's languages, as BCP 47 tags, the first preferred.
     pub languages: Vec<String>,
     /// The locale numbers and dates are written in, as a BCP 47 tag. Its
@@ -674,13 +681,25 @@ impl Look {
     }
 }
 
+/// What came of [`Platform::verify_person`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VerifyResult {
+    /// The person confirmed it is them.
+    Yes,
+    /// They closed the prompt.
+    Canceled,
+    /// Nobody could be asked, for this reason in a sentence.
+    Unavailable(String),
+}
+
 /// What the platform tells the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// The app is connected to a window server again, as it asked
     /// ([`Platform::reconnect`]). None of its windows is open there: it
     /// opens each again, takes the presenter and the clipboard's handles
-    /// anew, and proposes its global shortcuts again.
+    /// anew, and proposes its global shortcuts again. Nobody answers what it
+    /// asked before.
     Connected,
     /// The person's look, when the app starts and whenever it changes:
     /// the whole of it each time.
@@ -807,6 +826,16 @@ pub enum Event {
     /// A command's global shortcut was decided, or its key was pressed
     /// or let go, in whatever program has the keyboard.
     Shortcut(Shortcut),
+    /// Where a permission stands that the app asks for while it runs, or
+    /// what became of its question ([`Platform::ask_permission`]).
+    Permission(Permission),
+    /// What came of a capture that the app asked for ([`Platform::capture`]).
+    Capture {
+        /// The number the app gave it.
+        id: u32,
+        /// What is told of it.
+        told: capture::Told,
+    },
     /// How the window's frames are timed changed, or was first told.
     Timing {
         /// The window.
@@ -887,6 +916,14 @@ pub enum Event {
     SignOutCanceled {
         /// The sign-out's.
         serial: u32,
+    },
+    /// The answer to [`Platform::verify_person`] `id`
+    /// (`dukovo_session_v1`).
+    Verified {
+        /// The number the request was sent with.
+        id: u32,
+        /// What came of it.
+        result: VerifyResult,
     },
     /// A newer version of the app is installed.
     Updated {
@@ -1016,6 +1053,54 @@ pub trait Platform {
     /// When there is no window server to connect to.
     fn reconnect(&mut self) -> Result<(), PlatformError> {
         Err(PlatformError::Gone)
+    }
+
+    /// Asks the window server to have the person confirm it is them, for
+    /// the toplevel `window`, saying `reason`; a yes at most `within_ms`
+    /// old counts. The answer comes as [`Event::Verified`] with `id`.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to ask, or the window is gone.
+    fn verify_person(
+        &mut self,
+        window: WindowId,
+        id: u32,
+        reason: &str,
+        within_ms: u32,
+    ) -> Result<(), PlatformError> {
+        let _ = (window, id, reason, within_ms);
+        Err(PlatformError::Gone)
+    }
+
+    /// Has the window server ask the person for `permission`, by its name in
+    /// the manifest, for `reason`, after the last thing they did in the app.
+    /// What became of it comes as [`Event::Permission`], once for each
+    /// question, on the connection that it was asked on.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to ask, or a text is none that it
+    /// takes.
+    fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {
+        let _ = (permission, reason);
+        Err(PlatformError::Lacks("permissions that are asked for at use"))
+    }
+
+    /// Has the window server capture what `wants` says, after the last thing
+    /// the person did in the app. What comes of it arrives as
+    /// [`Event::Capture`] with `id`, on the connection that it was asked on.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to capture, or is gone.
+    fn capture(
+        &mut self,
+        id: u32,
+        wants: &capture::Wants,
+    ) -> Result<Arc<dyn capture::Link>, PlatformError> {
+        let _ = (id, wants);
+        Err(PlatformError::Lacks("captures of the screen"))
     }
 
     /// Says that `window` has unsaved work, which holds the sign-out of

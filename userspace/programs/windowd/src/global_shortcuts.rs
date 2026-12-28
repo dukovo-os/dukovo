@@ -78,7 +78,7 @@ use crate::settings;
 use crate::shell::Shell;
 
 mod chord;
-mod pauses;
+pub mod pauses;
 #[cfg(test)]
 mod tests;
 mod waking;

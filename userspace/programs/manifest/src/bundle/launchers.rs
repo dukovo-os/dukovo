@@ -10,6 +10,7 @@
 //! and names none. The launchers crate reads the system's own files with
 //! [`Launcher`], so both take the same keys and bounds.
 
+use super::fonts::Fonts;
 use super::opens::{Opens, OwnType};
 use super::*;
 use crate::unseen::{hides_characters, seen};
@@ -134,6 +135,8 @@ pub struct Entries {
     /// The types of files it brings, at most
     /// [`TYPES_MAX`](opens::TYPES_MAX).
     pub types: Vec<OwnType>,
+    /// The fonts it brings for every program (ADR 1313).
+    pub fonts: Option<Fonts>,
 }
 
 /// An app as the desktop's menus show it.

@@ -557,7 +557,8 @@ a theme leaves out has the built-in theme's value.
 	*family*, the family the desktop's words are set in, and
 	*fallback*, a list of families tried after it, in their order, for
 	a letter it lacks, before any other installed font. The fonts are
-	the files under _/system/resources/fonts_. *"Noto Sans"* in the
+	the files under _/system/resources/fonts_, and those of installed
+	bundles for a script these do not write. *"Noto Sans"* in the
 	built-in theme (ADR 0873). Without the family the desktop writes
 	in the consoles' letters and says so.
 

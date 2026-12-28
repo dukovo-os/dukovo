@@ -4,7 +4,9 @@
 //! Fonts, and the letters drawn from them (ADR 0864).
 //!
 //! The fonts are the files beneath `/system/resources/fonts`, read once
-//! when the terminal starts. cosmic-text finds the font a piece of text
+//! when the terminal starts, and for a script that none of them writes the
+//! font of a bundle that brings one, read when a text first needs it
+//! (`font_index::more`). cosmic-text finds the font a piece of text
 //! is in and its glyphs (the typeface the terminal is set in first, and
 //! for a character it lacks, any other font that has it); swash draws
 //! each glyph once at each size, and the drawing is kept.
@@ -22,18 +24,17 @@
 //! source tree.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::{fs, io};
 
 use cosmic_text::{
     Attrs, Buffer, CacheKey, Family, FeatureTag, FontFeatures, FontSystem, Metrics, Shaping, Style,
-    SwashCache, SwashContent, Weight, fontdb,
+    SwashCache, SwashContent, Weight,
 };
+use font_index::more::More;
+use window_frame::letters::{add_unnamed, read_fonts, scripts};
 use window_frame::{Canvas, Colour, Rect};
-
-/// Where the image keeps its fonts, a directory for each typeface.
-pub const FONTS: &str = "/system/resources/fonts";
 
 /// The typeface the terminal is set in.
 pub const FAMILY: &str = "JetBrains Mono";
@@ -44,10 +45,6 @@ const ROW: f32 = 1.5;
 /// How many shaped pieces of text are kept before the kept ones are let
 /// go: more than a screen of different letters in every face.
 const KEPT_MOST: usize = 8192;
-
-/// How deep beneath [`FONTS`] font files are looked for: the typeface's
-/// directory, and one more for a typeface that sorts its files.
-const DEPTH: u32 = 3;
 
 /// Which of a typeface's faces text is in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -142,6 +139,8 @@ struct Kept {
 /// The image's fonts and what has been drawn from them.
 pub struct Fonts {
     system: FontSystem,
+    /// The fonts of bundles, for the scripts the image's do not write.
+    more: More,
     drawn: SwashCache,
     shaped: HashMap<Kept, Rc<Shaped>>,
 }
@@ -163,40 +162,18 @@ fn locale_of(lang: Option<&str>) -> String {
     }
 }
 
-/// Reads every font file beneath `folder`, no deeper than `depth`
-/// directories, into `fonts`. A file that cannot be read is an error;
-/// one that is no font is left out by the database.
-fn read_fonts(folder: &Path, depth: u32, fonts: &mut fontdb::Database) -> io::Result<()> {
-    let mut entries = fs::read_dir(folder)?.collect::<io::Result<Vec<_>>>()?;
-    entries.sort_by_key(fs::DirEntry::file_name);
-    for entry in entries {
-        let path = entry.path();
-        if path.is_dir() {
-            if depth > 1 {
-                read_fonts(&path, depth - 1, fonts)?;
-            }
-            continue;
-        }
-        let font = path.extension().is_some_and(|ext| {
-            ["ttf", "otf", "ttc"].iter().any(|known| ext.eq_ignore_ascii_case(known))
-        });
-        if font {
-            fonts.load_font_data(fs::read(&path)?);
-        }
-    }
-    Ok(())
-}
-
 impl Fonts {
-    /// The fonts beneath `folder`.
+    /// The fonts beneath the first of `folders`, and those that the others'
+    /// indexes list for the scripts it lacks, as `font_index::folders` orders
+    /// them.
     ///
     /// # Errors
     ///
-    /// If the folder cannot be read, or holds no face of [`FAMILY`]:
+    /// If the first folder cannot be read, or holds no face of [`FAMILY`]:
     /// the terminal has nothing to show text in.
-    pub fn load(folder: &Path) -> io::Result<Fonts> {
-        let mut fonts = fontdb::Database::new();
-        read_fonts(folder, DEPTH, &mut fonts)?;
+    pub fn load(folders: &[PathBuf]) -> io::Result<Fonts> {
+        let folder = folders.first().map_or(Path::new(font_index::folders::IMAGE), |f| f);
+        let mut fonts = read_fonts(folder)?;
         let found = fonts.faces().any(|face| face.families.iter().any(|(name, _)| name == FAMILY));
         if !found {
             return Err(io::Error::new(
@@ -208,6 +185,7 @@ impl Fonts {
         let locale = locale_of(std::env::var("LANG").ok().as_deref());
         Ok(Fonts {
             system: FontSystem::new_with_locale_and_db(locale, fonts),
+            more: More::after_the_first(folders),
             drawn: SwashCache::new(),
             shaped: HashMap::new(),
         })
@@ -231,6 +209,12 @@ impl Fonts {
 
     /// Shapes `text` in `face` at `size` as one line.
     fn shape(&mut self, text: &str, face: Face, size: f32) -> Shaped {
+        let more = self.more.for_text(&scripts(text), Some(self.system.locale()));
+        // Asked for the database, cosmic-text lets go of what it found in it.
+        if !more.is_empty() {
+            let fonts = self.system.db_mut();
+            more.into_iter().for_each(|font| add_unnamed(fonts, font));
+        }
         let mut features = FontFeatures::new();
         features.disable(FeatureTag::STANDARD_LIGATURES);
         features.disable(FeatureTag::CONTEXTUAL_LIGATURES);
@@ -412,6 +396,8 @@ pub(crate) mod testing {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]
@@ -428,7 +414,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("terminal-fonts-{}", std::process::id()));
         fs::create_dir_all(folder.join("other")).unwrap();
         fs::write(folder.join("other/notes.txt"), "no font").unwrap();
-        let error = Fonts::load(&folder).unwrap_err();
+        let error = Fonts::load(std::slice::from_ref(&folder)).unwrap_err();
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
         assert!(error.to_string().contains("JetBrains Mono"), "{error}");
@@ -440,7 +426,7 @@ mod tests {
     fn the_cell_at_fourteen_pixels_is_eight_by_twenty_one() {
         let built =
             concat!(env!("CARGO_MANIFEST_DIR"), "/../../../out/sysroot/system/resources/fonts");
-        let Ok(mut fonts) = Fonts::load(Path::new(built)) else {
+        let Ok(mut fonts) = Fonts::load(&[built.into()]) else {
             return;
         };
         let cell = fonts.cell(14.0);

@@ -22,6 +22,7 @@ fn panel(edges: u32, reserve: u32) -> Placed {
         backdrop: Backdrop::Glass,
         dismiss: false,
         lent: false,
+        unshared: false,
     })
 }
 

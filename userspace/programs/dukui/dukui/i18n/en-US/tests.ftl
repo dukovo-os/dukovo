@@ -114,3 +114,15 @@ copy-more = More
 # The recording of the tests of a ruler of time.
 recording-go = Go
 recording-keep = Keep
+desk-clear = Clear
+desk-open = Open
+desk-page = Page
+desk-burn = Burn
+desk-find = Find
+desk-join = Join
+desk-forget = Forget
+desk-visit = Visit
+desk-sync = Sync
+desk-move = Move
+desk-query-places =
+    .card = read where you have been

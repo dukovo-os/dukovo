@@ -37,7 +37,7 @@ const ICON: i32 = 16;
 
 /// Draws an empty box like a card's in `around`, whose edge is one line
 /// outside it.
-fn draw_box(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
+pub fn draw_box(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
     let (colors, line) = (&theme.consent, theme.hairline);
     let radius = theme.panel.radius;
     let (frame, frame_color) =
@@ -54,7 +54,7 @@ fn draw_box(theme: &Theme, around: Rect, canvas: &mut Canvas<'_>) {
 /// The rooms in the bar and in a box of words, for `theme`: at the sides
 /// of its words, above and below them, and between a way's name and how it
 /// is done.
-fn rooms(theme: &Theme) -> (i32, i32, i32) {
+pub fn rooms(theme: &Theme) -> (i32, i32, i32) {
     (theme.panel.margin, 2 * theme.panel.padding, theme.panel.margin / 2)
 }
 
@@ -70,7 +70,7 @@ fn width_of(theme: &Theme, letters: &dyn Letters, face: Face, way: Way) -> i32 {
 /// The bar on top of a screen of `width` pixels at `zoom`, in its middle.
 /// Its ways take another row where one is too narrow for them, as on a
 /// small screen with large letters.
-pub fn bar(dress: &Dress, zoom: Zoom, width: i32) -> Bar {
+pub fn bar(dress: &Dress, zoom: Zoom, width: i32, offers: &[Way]) -> Bar {
     let theme = dress.theme.zoomed(zoom);
     let face = theme.text.menu_face();
     let (padding, margin) = (theme.panel.padding, theme.banner.margin);
@@ -78,6 +78,9 @@ pub fn bar(dress: &Dress, zoom: Zoom, width: i32) -> Bar {
     let row = theme.panel.row;
     let (mut x, mut y, mut widest) = (0, 0, 0);
     let mut ways = Way::ALL.map(|way| {
+        if !offers.contains(&way) {
+            return Rect::default();
+        }
         let wide = width_of(&theme, &*dress.letters, face, way).min(room);
         if x > 0 && x + wide > room {
             (x, y) = (0, y + row);
@@ -102,7 +105,8 @@ fn draw_bar(dress: &Dress, zoom: Zoom, bar: &Bar, chosen: Way) -> Picture {
     let (aside, _, between) = rooms(theme);
     Picture::of(zoom, bar.around.grown(theme.hairline), |canvas| {
         draw_box(theme, bar.around, canvas);
-        for (way, rect) in Way::ALL.into_iter().zip(bar.ways) {
+        let offered = Way::ALL.into_iter().zip(bar.ways).filter(|(_, rect)| !rect.is_empty());
+        for (way, rect) in offered {
             let (mut said, mut aided) = (colors.text, colors.muted);
             if way == chosen {
                 // As the line of a menu that the keys are on.

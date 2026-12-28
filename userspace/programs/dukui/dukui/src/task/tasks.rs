@@ -334,11 +334,13 @@ impl Tasks {
         self.lives.get(&owner).is_some_and(|life| life.load(Ordering::Acquire))
     }
 
-    /// Tasks not yet ended, but for those held to spare power and the
-    /// subscriptions' streams that wait for something to come.
+    /// Tasks not yet ended, but for those held to spare power, the
+    /// subscriptions' streams that wait for something to come and the tasks
+    /// that listen to the system.
     pub(crate) fn len(&self) -> usize {
         let waits = |live: &&Live| match (&live.make, &live.state) {
             (Make::Flow, State::Running { task, .. }) => task.is_idle(),
+            (_, State::Running { task, .. }) => task.is_listening(),
             _ => false,
         };
         self.live.len() - self.live.values().filter(waits).count() - self.held.len()

@@ -29,7 +29,7 @@ writes a toolkit, or a program that draws its window itself.
 # THE PROTOCOL
 
 The protocol's file, with every event, is _dukovo-look-v1.xml_ of the
-window protocols. The program binds *dukovo_look_v1*, version 1 or 2. The
+window protocols. The program binds *dukovo_look_v1*, version 1, 2 or 3. The
 window server sends every event below when the program binds, and
 again whenever its value changes, each batch ending with *done*. A
 program applies what it heard at *done* and not before, so one change
@@ -98,6 +98,17 @@ The request *destroy* ends the program's part.
 	after the bind for each output and again when an output's order
 	changes, and a program that binds version 1 never hears it. The
 	firmware's framebuffer has no known order.
+
+*reading_time*(uint)
+	Version 3. The percent of its usual time that what goes away by
+	itself, such as a short message, is to stay: 100, or 300 where the
+	person asked for more time (*windowd.json*(5), _look.time_).
+
+*cursor_movement*(uint)
+	Version 3. How Left and Right move the text cursor in text that
+	reads in both directions: 0 the way the arrow points, 1 through
+	the text's order (_look.cursor_). A program that binds an earlier
+	version hears neither event.
 
 The window server sends no event a program has not bound the protocol
 to hear, and a program that sends *destroy* hears nothing more.

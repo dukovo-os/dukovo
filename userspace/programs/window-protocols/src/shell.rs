@@ -34,6 +34,10 @@ pub const TITLE_MOST: usize = 1024;
 /// How many bytes `acting` names the AI clients in at the most.
 pub const ACTING_MOST: usize = 1024;
 
+/// How many apps are told of as capturing at the most: as many captures as
+/// there may be in all.
+pub const CAPTURING_MOST: usize = 16;
+
 /// How many windows desktopd keeps in its list at the most: more than
 /// anyone finds one in, so that a program that opens them without end
 /// costs the desktop little.
@@ -52,6 +56,10 @@ pub const FADE_MOST_MS: u32 = 1000;
 /// How many pictures of windows and desktops a surface has at the most:
 /// more than anyone tells apart at once.
 pub const PICTURES_MOST: usize = 64;
+
+/// How many boxes of a surface are left out of pictures at the most: a few
+/// for each notification of a full list. One with more is left out whole.
+pub const LEFT_OUT_MOST: usize = 64;
 
 /// How long a scene moves the windows at the most, in milliseconds.
 pub const MOVE_MOST_MS: u32 = 1000;
@@ -171,6 +179,8 @@ pub static SURFACE: Interface = Interface {
         message("add_desktop_picture", &[Uint, Int, Int, Uint, Uint, Uint]),
         message("set_blur", &[Uint]),
         message("set_auto_hide", &[Uint]),
+        message("clear_left_out", &[]),
+        message("leave_out", &[Int, Int, Uint, Uint, Uint]),
     ],
     events: &[
         message("configure", &[Uint, Uint, Uint]),
@@ -252,11 +262,17 @@ pub static AREA: Interface = Interface {
         message("get_notifications", &[]),
         message("set_mark", &[Str(AllowNull::No)]),
         message("show_clients", &[Uint]),
+        message("stop_capture", &[Str(AllowNull::No), Uint]),
     ],
     events: &[
         message("notifications", &[Fd]),
         message("no_notifications", &[]),
         message("acting", &[Str(AllowNull::No), Uint]),
+        message(
+            "capture",
+            &[Str(AllowNull::No), Str(AllowNull::No), Uint, Uint, Str(AllowNull::No)],
+        ),
+        message("captures", &[]),
     ],
     c_ptr: None,
 };
@@ -379,6 +395,10 @@ pub mod surface {
     pub const SET_BLUR: u16 = 15;
     /// The request `set_auto_hide`: hide.
     pub const SET_AUTO_HIDE: u16 = 16;
+    /// The request `clear_left_out`.
+    pub const CLEAR_LEFT_OUT: u16 = 17;
+    /// The request `leave_out`: x, y, width, height, when.
+    pub const LEAVE_OUT: u16 = 18;
     /// The event `configure`: serial, width, height.
     pub const CONFIGURE: u16 = 0;
     /// The event `suspended`: suspended.
@@ -503,12 +523,25 @@ pub mod area {
     pub const SET_MARK: u16 = 2;
     /// The request `show_clients`: serial.
     pub const SHOW_CLIENTS: u16 = 3;
+    /// The request `stop_capture`: app, serial.
+    pub const STOP_CAPTURE: u16 = 4;
     /// The event `notifications`: connection.
     pub const NOTIFICATIONS: u16 = 0;
     /// The event `no_notifications`.
     pub const NO_NOTIFICATIONS: u16 = 1;
     /// The event `acting`: names, more.
     pub const ACTING: u16 = 2;
+    /// The event `capture`: app, name, sees, number, title.
+    pub const CAPTURE: u16 = 3;
+    /// The event `captures`.
+    pub const CAPTURES: u16 = 4;
+
+    /// The app sees a window.
+    pub const SEES_WINDOW: u32 = 1;
+    /// The app sees a screen.
+    pub const SEES_SCREEN: u32 = 2;
+    /// The app sees more than one of them.
+    pub const SEES_THINGS: u32 = 3;
 }
 
 /// The numbers of the requests, the events and the errors of the keys.
@@ -714,6 +747,30 @@ impl Backdrop {
         match number {
             0 => Some(Backdrop::None),
             1 => Some(Backdrop::Glass),
+            _ => None,
+        }
+    }
+}
+
+/// When a box of a surface is left out of pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum When {
+    /// In every picture.
+    Always = 0,
+    /// While what is typed is secret, or may be.
+    Secret = 1,
+    /// In what a program captures, and not in the person's own pictures.
+    Shared = 2,
+}
+
+impl When {
+    /// What `number` stands for, if anything.
+    pub const fn of(number: u32) -> Option<When> {
+        match number {
+            0 => Some(When::Always),
+            1 => Some(When::Secret),
+            2 => Some(When::Shared),
             _ => None,
         }
     }
@@ -1032,6 +1089,9 @@ mod tests {
             ("keyboard.on_demand", Keyboard::OnDemand as u32),
             ("backdrop.none", Backdrop::None as u32),
             ("backdrop.glass", Backdrop::Glass as u32),
+            ("when.always", When::Always as u32),
+            ("when.secret", When::Secret as u32),
+            ("when.shared", When::Shared as u32),
         ];
         let layouts = ["halves", "two_thirds", "columns", "quarters", "stacked", "middle"];
         let layouts = layouts.map(|name| format!("layout.{name}"));
@@ -1059,7 +1119,11 @@ mod tests {
             ("state.fixed", state::FIXED),
             ("state.behind", state::BEHIND),
         ];
-        let area_entries = [];
+        let area_entries = [
+            ("sees.window", area::SEES_WINDOW),
+            ("sees.screen", area::SEES_SCREEN),
+            ("sees.things", area::SEES_THINGS),
+        ];
         let keys_entries = [
             ("kind.menu", Key::Menu as u32),
             ("kind.orb_menu", Key::OrbMenu as u32),
@@ -1144,6 +1208,8 @@ mod tests {
         );
         assert_eq!(SURFACE.requests[usize::from(surface::SET_BLUR)].name, "set_blur");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_AUTO_HIDE)].name, "set_auto_hide");
+        assert_eq!(SURFACE.requests[usize::from(surface::CLEAR_LEFT_OUT)].name, "clear_left_out");
+        assert_eq!(SURFACE.requests[usize::from(surface::LEAVE_OUT)].name, "leave_out");
         assert_eq!(SURFACE.events[usize::from(surface::CONFIGURE)].name, "configure");
         assert_eq!(SURFACE.events[usize::from(surface::SUSPENDED)].name, "suspended");
         assert_eq!(SURFACE.events[usize::from(surface::DISMISSED)].name, "dismissed");
@@ -1189,6 +1255,9 @@ mod tests {
         assert_eq!(AREA.events[usize::from(area::NOTIFICATIONS)].name, "notifications");
         assert_eq!(AREA.events[usize::from(area::NO_NOTIFICATIONS)].name, "no_notifications");
         assert_eq!(AREA.events[usize::from(area::ACTING)].name, "acting");
+        assert_eq!(AREA.requests[usize::from(area::STOP_CAPTURE)].name, "stop_capture");
+        assert_eq!(AREA.events[usize::from(area::CAPTURE)].name, "capture");
+        assert_eq!(AREA.events[usize::from(area::CAPTURES)].name, "captures");
         assert_eq!(SCENE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SCENE.requests[usize::from(scene::SET_TARGET)].name, "set_target");
         assert_eq!(SCENE.requests[usize::from(scene::UNSET_TARGET)].name, "unset_target");
@@ -1235,6 +1304,10 @@ mod tests {
             assert_eq!(Pasted::of(number).map(|pasted| pasted as u32), Some(number));
         }
         assert_eq!((CopyState::of(4), Pasted::of(4)), (None, None));
+        for number in 0..3 {
+            assert_eq!(When::of(number).map(|when| when as u32), Some(number));
+        }
+        assert_eq!(When::of(3), None);
     }
 
     #[test]
@@ -1246,10 +1319,12 @@ mod tests {
             format!("They have at most {SAID_MOST} bytes"),
             format!("the window's title, of at most {TITLE_MOST} bytes"),
             format!("It has at most {ACTING_MOST} bytes"),
+            format!("There are at most {CAPTURING_MOST}."),
             format!("one longer than {LENGTH_MOST}"),
             format!("milliseconds, at most {FADE_MOST_MS}"),
             format!("all of them for {EVERY_DESKTOP:#x}"),
             format!("A surface has at most {PICTURES_MOST} pictures"),
+            format!("A surface has at most {LEFT_OUT_MOST} boxes"),
             format!("Over so many milliseconds, at most {MOVE_MOST_MS}"),
             format!("covers what is under it,\n        of {WHOLE}"),
         ] {

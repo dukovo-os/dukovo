@@ -23,8 +23,8 @@ use window_protocols::client::{
 };
 use window_protocols::shell::{MANAGER, manager};
 
-pub use window_protocols::client::{Lies, PictureOf, Pictured, SurfaceTold as PanelTold};
-pub use window_protocols::shell::{Backdrop, Keyboard, Layer};
+pub use window_protocols::client::{Boxed, Lies, PictureOf, Pictured, SurfaceTold as PanelTold};
+pub use window_protocols::shell::{Backdrop, Keyboard, Layer, When};
 
 use crate::{Area, Client, Outcome, Role, Told};
 
@@ -339,6 +339,17 @@ impl Client {
         let windows = self.desk.windows.as_ref().ok_or("the windows were not asked for")?;
         self.panel_object(number)?.show(pictures, windows)?;
         self.sent()
+    }
+
+    /// Leaves `boxes` of the panel `number` out of pictures, and no others,
+    /// and commits it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::commit_panel`].
+    pub fn leave_out_of_panel(&mut self, number: usize, boxes: &[(Boxed, When)]) -> Outcome {
+        self.panel_object(number)?.leave_out(boxes)?;
+        self.commit_panel(number)
     }
 
     /// Asks when to draw the panel `number` next, and commits it

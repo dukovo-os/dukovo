@@ -74,7 +74,7 @@ impl World {
 }
 
 /// Has `program` say that its window's contents are private.
-fn hide(world: &mut World, program: &Program) {
+pub(super) fn hide(world: &mut World, program: &Program) {
     world.ask(program, |client| {
         let private = window_protocols::title_bar::bar::PRIVATE;
         let kind = window_protocols::title_bar::Kind::Normal;

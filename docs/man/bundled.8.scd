@@ -126,8 +126,8 @@ asks, unless *--yes* answered. Then bundled seals the folder (each file
 root's, mode 0444, or 0555 for a program; each folder root's, 0555),
 renames it to its name in place of the same ID from the same key, records
 it, binds the ID to its key, and to its catalog if it came from one, at
-its first install there, links its commands, and writes a security event to the audit log. Anything that
-fails removes the folder it made, and nothing is recorded.
+its first install there, links its commands and its fonts, and writes a
+security event to the audit log. Anything that fails removes the folder it made, and nothing is recorded.
 
 As no one may write a sealed file, the processes that run a bundle's
 programs share one copy of their pages, and opening one of its files to
@@ -149,6 +149,29 @@ Beside the links, _.arguments-reach-data_ lists the commands of the apps
 whose manifest says *arguments_reach_data*, a name a line. *nukesh*(1) reads
 it to know which lines it tells *actionsd*(8) of as typed (APPS' DATA), and
 nothing else goes by it. There is no such file when no app says so.
+
+# FONTS
+
+A bundle whose manifest has *fonts* among its *entries*
+(*bundle.toml*(5), FONTS) brings fonts for every program. bundled
+installs one for everyone only, as each program of the computer reads the
+same list of fonts, and refuses it for a person's own place with the
+command that an administrator runs instead.
+
+bundled opens no font. The confined unpacker, which holds only the
+archive, the folder it fills and a pipe, parses each font file, makes
+the index of the folder anew from what it unpacked, and refuses the
+bundle unless the index it brought is the same, byte for byte (ADR 1313).
+As a check of an installed bundle compares each file with the hash that
+its key signed, a font or an index changed after the install is found
+as any other changed file is.
+
+_/applications/.fonts_, root's, mode 0755, holds a symbolic link by the ID
+of each such bundle to its folder of fonts. bundled keeps it as it keeps
+the commands: after each install and removal, and at its start. Programs
+read these folders in the order of the IDs
+(*dukovo-font-index*(5), FOLDERS), and a sandboxed app's view holds them
+read-only, with nothing else of those bundles.
 
 # RUNNING
 
@@ -511,6 +534,37 @@ account, in its memory and its file, the apps it ran from folders and the
 keys it added for them: *authd*(8) asks it as it removes an account (ADR
 1252), and as it erases the guest's last session (ADR 1126), so that the
 next guest, who has another number, is asked again.
+
+# PERMISSIONS AT USE
+
+*screen.capture* and *input.control* are asked for while an app runs
+(*manifest.json*(5), AT USE; ADR 1270). *windowd*(1) asks the person
+and bundled keeps what they say, over a link that windowd opens with the
+line *permissions*. bundled takes the link only from the window server of
+a screen session, by what the kernel says of the process that connects and
+of what started it. To any other program it answers *error*.
+
+Each side then says lines, tab-separated. windowd says *follow* and the
+number of a process, and bundled answers which app of the person's that
+is (*run*, with its ID and name) and where it stands with each
+permission, now and each time that changes (*state*, with the
+permission and *undeclared*, *not-asked*, *granted*, *granted-once* or
+*denied*), or *no-run* for a process that is no app that *authd*(8)
+started. It says *answer* with what the person said, *used* as an app
+uses what it may, and *locked* as the session locks. An answer counts
+while the permission stands at *not-asked* and for nothing its question
+does not offer. Each is a security event of the audit log.
+
+A yes or a no that lasts is a grant as any other. "Only this time" is kept
+in memory, with the run, and ends with the link too, as nobody would say
+then that the session locks. *bundle revoke* takes either away at once, and the
+app runs on. *bundle grant* of what is never given for good, as
+*input.control*, takes back a no, so that the app may ask again.
+
+bundled notes the hour in which each app was last opened by the person,
+and in which it last used each of these, and nothing else of it. As an app
+starts, each app that nobody has opened for 90 days loses what it was
+allowed in this way, which is in the audit log, and keeps each no.
 
 # CATALOGS
 
@@ -997,6 +1051,12 @@ _/system/state/grants/UID_
 	Each person's grants, by their user number, mode 0600. One bundled
 	cannot read is set aside as _UID.bad_, and its person is asked
 	again.
+
+_/system/state/permission-uses/UID.uses_
+	When a person's apps were last opened, and last used what they are
+	allowed at use, mode 0600: a line for each, with the app's ID, *opened*
+	or the permission, and the hour in seconds since 1970. A line that does
+	not read is passed over.
 
 _/system/state/defaults/UID_
 	What each person chose to open files and links with, by their user

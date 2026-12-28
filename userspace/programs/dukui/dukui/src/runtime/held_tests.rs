@@ -22,8 +22,6 @@ use crate::element::{Element, IntoElement};
 use crate::ids::{Address, InstanceId};
 use crate::outbound::may_use;
 use crate::part::part;
-#[cfg(feature = "testing")]
-use crate::permission::{PermissionKind, PermissionService, PermissionState, Permissions};
 use crate::task::{Sender, current_work};
 use crate::{
     App, Attributes, Changed, Commands, Component, Cx, DateTime, Declare, FileRequest, Model,
@@ -1267,36 +1265,4 @@ fn a_command_made_at_another_command_s_end_meets_what_its_closure_read() {
 #[test]
 fn a_command_made_of_the_person_s_answer_meets_what_its_closure_read() {
     sends_no_client_s_draft(&DIALOGS, Test::new);
-}
-
-/// A service that puts each question to the person.
-#[cfg(feature = "testing")]
-struct Asks;
-
-#[cfg(feature = "testing")]
-impl PermissionService for Asks {
-    fn state(&self, _kind: PermissionKind) -> PermissionState {
-        PermissionState::NotAsked
-    }
-
-    fn ask(&mut self, _kind: PermissionKind, _reason: &Text) -> bool {
-        true
-    }
-}
-
-#[cfg(feature = "testing")]
-#[test]
-fn so_does_one_made_of_a_permission_the_person_was_asked_for() {
-    const ANSWERED: Way = Way {
-        name: "a permission the person answers",
-        answer: |test| {
-            assert!(test.runtime.permission_answered(PermissionState::Granted), "one is open");
-        },
-        ..PERMISSION
-    };
-    sends_no_client_s_draft(&[ANSWERED], || {
-        let mut test = Test::new();
-        test.runtime.permissions = Permissions::new(Box::new(Asks));
-        test
-    });
 }

@@ -28,3 +28,12 @@ camera-language = Language: { $tag }
 egg-boil = Start timer
 egg-ready = The eggs are ready
 egg-enjoy = Enjoy your egg
+
+film-record = Record a window
+film-go-on = Go on recording
+film-take-picture = Take a picture
+film-why = What you pick is recorded for you.
+film-picture-why = To take a picture of what you pick.
+film-preview = What is recorded
+film-done = Recorded: { $new } new pixels
+film-cut-short = The recording ended early.

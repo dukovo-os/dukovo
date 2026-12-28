@@ -13,10 +13,10 @@
 //! system's or presses a button.
 //!
 //! **One at a time.** The cards wait in a [`queue`], whose owners take
-//! turns. A card shows for [`ASK_WITHIN_NS`] at the most, and never while
-//! the session is locked or another is in front: a card that shows then is
-//! put back, shows first once the person is there again, and has its whole
-//! minute anew. One that whoever asked takes back says so in its place for
+//! turns. A card shows for [`ASK_WITHIN_NS`] at the most, or for longer if
+//! the person asked for more time to read, and never while the session is
+//! locked or another is in front: a card that shows then is put back, shows
+//! first once the person is there again, and has its whole time anew. One that whoever asked takes back says so in its place for
 //! [`WITHDRAWN_NS`].
 //!
 //! **What answers it.** A press that counts ([`press`]) on a button, let
@@ -27,7 +27,8 @@
 //! that brings the pointer onto a card ([`Cards::point`]): what else moves
 //! the pointer does not ([`Cards::put_pointer`]). A button that says yes is
 //! off until every part of the card has been on a screen, from the first to
-//! the last. Every other press on the card is the card's and does nothing,
+//! the last: of a card with windows and screens to pick one of, every part
+//! above those, and until one is picked. Every other press on the card is the card's and does nothing,
 //! and no window hears of it.
 
 use input::abi::{
@@ -36,11 +37,14 @@ use input::abi::{
 };
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::consent::{Spot, State};
+use window_frame::{Rect, Zoom};
 
 use crate::look::Dress;
 use crate::picture::On;
 use crate::scene::Over;
 
+#[cfg(test)]
+pub mod golden;
 mod press;
 mod queue;
 mod reads;
@@ -53,10 +57,13 @@ use press::{Guard, HOLD_NS, LONG_HOLD_NS};
 pub use queue::Owner;
 use queue::{Queue, Waiting};
 pub use reads::{Reads, What};
-pub use sheet::{Button, Choice, Part, Sheet, Words};
+#[cfg(test)]
+use sheet::pictured;
+pub use sheet::{Button, Choice, Part, Sheet, Tile, Words};
 use showing::{Foot, Look, Showing};
 
-/// How long a card shows with nobody answering it, in nanoseconds.
+/// How long a card shows with nobody answering it, in nanoseconds, for a
+/// person who did not ask for more time.
 pub const ASK_WITHIN_NS: u64 = 60_000_000_000;
 
 /// How long a card that was taken back says so, in nanoseconds.
@@ -101,11 +108,11 @@ pub struct Answer {
 /// button that was chosen is one it stays for ([`Button::stays`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Told {
-    /// It shows now, and its minute begins.
+    /// It shows now, and its time begins.
     Shown,
     /// The person answered it.
     Answered(Answer),
-    /// It showed for its minute, and nobody answered.
+    /// It showed for its time, and nobody answered.
     Unanswered,
     /// It waited too long for the cards before it.
     Waited,
@@ -123,6 +130,19 @@ struct Held {
     /// What the reader is told the card says, where that is not the sheet:
     /// a card that counts is not said again at each number.
     spoken: Option<Sheet>,
+}
+
+/// Where the live pictures lie on a card with windows and screens to pick
+/// one of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pictures {
+    /// Where the card's corner is on the desktop.
+    pub at: Point<i32, Logical>,
+    /// The zoom that the card is drawn at.
+    pub zoom: Zoom,
+    /// The place of each picture, and what shows of it, in the card's pixels
+    /// from its corner.
+    pub places: Vec<(Rect, Rect)>,
 }
 
 /// The card that shows.
@@ -164,6 +184,8 @@ pub struct Cards {
     queue: Queue<Held>,
     shown: Option<Shown>,
     guard: Guard,
+    /// How long a card shows with nobody answering it, in nanoseconds.
+    shows_for: u64,
     /// The buttons of the pointer that went down on a card and are not up:
     /// a window hears of neither.
     down: Vec<u16>,
@@ -195,6 +217,7 @@ impl Cards {
             queue: Queue::new(),
             shown: None,
             guard: Guard::new(double_click_ns),
+            shows_for: ASK_WITHIN_NS,
             down: Vec::new(),
             pressed: None,
             pointer: Point::default(),
@@ -212,6 +235,12 @@ impl Cards {
     /// Two presses closer than `double_click_ns` are a double click.
     pub fn set_double_click(&mut self, double_click_ns: u64) {
         self.guard.set_double_click(double_click_ns);
+    }
+
+    /// Each card that comes up from now on shows for `shows_for` nanoseconds
+    /// with nobody answering it.
+    pub fn show_for(&mut self, shows_for: u64) {
+        self.shows_for = shows_for;
     }
 
     /// Has `sheet` shown when its turn comes, for `owner`, in the `place`
@@ -402,7 +431,7 @@ impl Cards {
         let long = just || on_banner;
         self.guard.appears(if long { LONG_HOLD_NS } else { HOLD_NS });
         self.told.push((held.id, Told::Shown));
-        let until = now_ns.saturating_add(ASK_WITHIN_NS);
+        let until = now_ns.saturating_add(self.shows_for);
         let patient = since.is_none();
         let others = if held.everywhere {
             elsewhere(dress, &self.every, on, &held.sheet, look)
@@ -525,6 +554,15 @@ impl Cards {
     pub fn over_elsewhere(&self) -> impl Iterator<Item = Over<'_>> {
         let others = self.shown.iter().flat_map(|shown| &shown.others);
         others.map(Showing::over)
+    }
+
+    /// The places of the live pictures on the card `id`, if that shows and
+    /// was not withdrawn: a place for each of its windows and screens.
+    pub fn pictures(&self, id: Id) -> Option<Pictures> {
+        let shown = self.shown.as_ref().filter(|it| it.held.id == id && !it.withdrawn)?;
+        let showing = &shown.showing;
+        let at = showing.area().loc;
+        Some(Pictures { at, zoom: showing.on().1, places: showing.pictures().collect() })
     }
 
     /// The middle of what shows of `spot` on the card that shows.

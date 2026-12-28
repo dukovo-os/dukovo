@@ -19,8 +19,8 @@
 
 use std::time::Duration;
 
-use smithay::backend::renderer::element::Kind;
 use smithay::backend::renderer::element::surface::render_elements_from_surface_tree;
+use smithay::backend::renderer::element::{Id, Kind};
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::desktop::utils::{
@@ -33,6 +33,7 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
+use window_frame::Theme;
 use window_protocols::shell::{Layer, surface};
 
 use super::super::send;
@@ -40,6 +41,7 @@ use super::place::Edge;
 use super::place::Wanted;
 use super::{Panel, Surfaces};
 use crate::copies::Copies;
+use crate::scene::leave_out::LeaveOut;
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
 use crate::windows::{self, Under, Windows};
@@ -160,10 +162,24 @@ impl Panel {
     }
 
     /// Adds to `pieces` what its popups are drawn from on the screen
-    /// `onto`.
-    fn popup_pieces(&self, renderer: &mut PixmanRenderer, onto: Onto, pieces: &mut Vec<Piece>) {
+    /// `onto`: the plate of each, when `leaves` leaves all of the panel out
+    /// of a picture, whose menus and tips say what it does.
+    fn popup_pieces(
+        &self,
+        renderer: &mut PixmanRenderer,
+        (theme, leaves): (&Theme, Option<&LeaveOut>),
+        onto: Onto,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
         let corner = onto.place(self.at());
+        let plates = leaves.filter(|leaves| self.is_left_out(leaves));
         for (popup, within) in PopupManager::popups_for_surface(&self.surface) {
+            if let Some(leaves) = plates {
+                let lies = Rectangle::new(self.at() + within, popup.geometry().size);
+                let id = Id::from_wayland_resource(popup.wl_surface());
+                leaves.stands(renderer, (theme, onto), (id, onto.rect(lies)), pieces)?;
+                continue;
+            }
             let offset: Point<i32, Physical> =
                 (within - popup.geometry().loc).to_physical_precise_round(onto.zoom());
             pieces.extend(render_elements_from_surface_tree(
@@ -175,11 +191,13 @@ impl Panel {
                 Kind::Unspecified,
             ));
         }
+        Ok(())
     }
 
     /// Adds to `pieces` what it is drawn from on the screen `onto`, from
-    /// the front to the back: its small pictures, which are of `copies`, its
-    /// surfaces, and what shows blurred behind them. Its popups are not among
+    /// the front to the back: the plates of what `leaves` leaves out of a
+    /// picture, its small pictures, which are of `copies`, its surfaces, and
+    /// what shows blurred behind them. Its popups are not among
     /// them ([`Surfaces::popup_pieces`]).
     ///
     /// # Errors
@@ -188,11 +206,14 @@ impl Panel {
     pub(super) fn pieces(
         &self,
         renderer: &mut PixmanRenderer,
-        copies: &Copies,
-        onto: Onto,
+        (theme, copies): (&Theme, &Copies),
+        (onto, leaves): (Onto, Option<&LeaveOut>),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
         let corner = onto.place(self.at());
+        if let Some(leaves) = leaves {
+            self.plate_pieces(renderer, (theme, leaves), (corner, onto), pieces)?;
+        }
         self.picture_pieces(copies, (corner, onto), pieces);
         self.own_pieces(renderer, onto, pieces);
         self.glass.pieces(renderer, corner, onto.zoom(), pieces)
@@ -285,21 +306,27 @@ impl Surfaces {
     }
 
     /// Adds to `pieces` the popups of the panels on `screen`, where a window
-    /// `covers` the panels or none does.
+    /// `covers` the panels or none does, but for what the `leaves` of `looks`
+    /// leaves out of a picture.
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in pixels of windowd's own.
     pub fn popup_pieces(
         &self,
         renderer: &mut PixmanRenderer,
+        looks: (&Theme, Option<&LeaveOut>),
         (screen, onto): (&Output, Onto),
         covers: bool,
         pieces: &mut Vec<Piece>,
-    ) {
-        for panel in self.with_popups(screen, covers) {
-            panel.popup_pieces(renderer, onto, pieces);
-        }
+    ) -> Result<(), PixmanError> {
+        let mut panels = self.with_popups(screen, covers);
+        panels.try_for_each(|panel| panel.popup_pieces(renderer, looks, onto, pieces))
     }
 
     /// Adds to `pieces` what the panels of `layer` that show on `screen`
-    /// are drawn from, from the front to the back.
+    /// are drawn from, from the front to the back, but for what `leaves`
+    /// leaves out of a picture.
     ///
     /// # Errors
     ///
@@ -308,11 +335,13 @@ impl Surfaces {
         &self,
         renderer: &mut PixmanRenderer,
         layer: Layer,
-        (screen, onto): (&Output, Onto),
+        (theme, screen): (&Theme, &Output),
+        (onto, leaves): (Onto, Option<&LeaveOut>),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
         let mut shown = self.shown(layer, screen);
-        shown.try_for_each(|panel| panel.pieces(renderer, &self.copies, onto, pieces))
+        let looks = (theme, &self.copies);
+        shown.try_for_each(|panel| panel.pieces(renderer, looks, (onto, leaves), pieces))
     }
 
     /// Whether desktopd waits for a frame of a panel that is seen on

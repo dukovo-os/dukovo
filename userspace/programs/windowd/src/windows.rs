@@ -1029,6 +1029,12 @@ pub struct Windows {
     /// The applications whose windows' contents the person hides in
     /// previews.
     pub hidden: BTreeSet<String>,
+    /// The applications whose windows they keep out of what apps record and
+    /// share.
+    pub kept_out: BTreeSet<String>,
+    /// The windows that an app captures, each with what the renderer knows
+    /// the four sides of the line around it by.
+    pub shared: Vec<(Window, [Id; 4])>,
     /// Which windows share a frame, what the person does with the bar of
     /// tabs of one, and whether such a bar goes from right to left.
     tabs: tabs::sets::Sets<Window>,
@@ -1289,6 +1295,15 @@ impl Windows {
             .any(|window| TitleBar::of(window).hints().private || hidden(window))
     }
 
+    /// Whether the person keeps `window` out of what apps record and share:
+    /// the windows of its application, or of one that it is a dialog of.
+    pub fn kept_out(&self, window: &Window) -> bool {
+        let its = |window: &Window| {
+            window.toplevel().is_some_and(|toplevel| self.kept_out.contains(&app_of(toplevel)))
+        };
+        !self.kept_out.is_empty() && self.with_parents(window).any(its)
+    }
+
     /// Whether `window`, which shows for the first time, takes the
     /// keyboard from `has`, the window that has it. A window kept above
     /// does not take it by itself from one that is not, unless it is a
@@ -1371,6 +1386,14 @@ impl Windows {
         }
     }
 
+    /// The zoom of the screen that `framed` is on, whatever the magnifier
+    /// makes of it.
+    pub fn zoom_under(&self, framed: &Framed) -> Zoom {
+        let on = most_of(&self.screens(), Windows::on(framed)).map(|(_, area)| *area);
+        let screen = on.and_then(|area| self.output_of(area));
+        screen.map_or(framed.zoom(), zoom_of)
+    }
+
     /// The zoom each screen's frames are drawn for, and its area of the
     /// desktop. This is asked for with every turn: it copies no name.
     fn zoomed(&self) -> Vec<(Zoom, Rectangle<i32, Logical>)> {
@@ -1379,7 +1402,7 @@ impl Windows {
     }
 
     /// Each screen's name and the zoom its frames are drawn for.
-    fn zooms(&self) -> Vec<(String, Zoom)> {
+    pub fn zooms(&self) -> Vec<(String, Zoom)> {
         self.space.outputs().map(|screen| (screen.name(), self.drawn_for(screen))).collect()
     }
 

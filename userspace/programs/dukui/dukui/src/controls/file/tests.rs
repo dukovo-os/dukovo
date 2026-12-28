@@ -253,7 +253,7 @@ fn a_file_that_is_gone_is_said_and_can_come_back() {
         showing(|folder| Album { picture: Some(at(folder, "river.jpg")), ..Album::default() });
     let field = app.find(PICTURE.0, PICTURE.1);
     assert_eq!(field.value(), "river.jpg (missing)");
-    assert!(field.description().starts_with("There is nothing by this name there any more."));
+    assert!(field.description().starts_with("There is nothing by this name there anymore."));
     folder.file("river.jpg", b"");
     app.drop_files(PICTURE, &[folder.path().join("river.jpg")]);
     assert_eq!(app.find(PICTURE.0, PICTURE.1).value(), "river.jpg");

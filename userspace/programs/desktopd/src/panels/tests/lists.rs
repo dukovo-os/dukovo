@@ -44,6 +44,7 @@ fn an_eject_says_nothing_itself_where_a_notification_does() {
     open(&mut stage);
     for name in ["HOLIDAY", "CAMERA"] {
         stage.app.click(Role::Button, &format!("Eject {name}"));
+        stage.app.settle();
         assert_eq!(stage.open(), 3, "{name}: the taskbar and the list");
         stage.app.window(2);
     }
@@ -82,6 +83,7 @@ fn a_volume_s_name_deceives_nobody_and_is_pulled_out_as_it_is() {
     volumes(&mut stage, &[("TRIP\u{202e}GPJ", Kind::Usb)]);
     stage.app.window(2);
     stage.app.click(Role::Button, "Eject TRIP\u{25a1}GPJ");
+    stage.app.settle();
     assert_eq!(lines(&asked), ["eject TRIP\u{202e}GPJ"]);
 }
 

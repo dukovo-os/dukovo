@@ -351,6 +351,10 @@ struct Told {
     desk: Option<client::Global>,
     /// The global an app asks for actionsd through.
     app_actions: Option<client::Global>,
+    /// The global an app asks for permissions through.
+    permissions: Option<client::Global>,
+    /// The global an app captures through.
+    captures: Option<client::Global>,
     /// The global an app proposes shortcuts through.
     shortcuts: Option<client::Global>,
     /// The global through which a program says what its windows hold,
@@ -2029,6 +2033,8 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                 "dukovo_shell_manager_v1" => told.desk = Some((name, version)),
                 "wl_subcompositor" => told.parts = Some(registry.bind(name, 1, handle, ())),
                 "dukovo_app_actions_v1" => told.app_actions = Some((name, version)),
+                "dukovo_permissions_v1" => told.permissions = Some((name, version)),
+                "dukovo_capture_v1" => told.captures = Some((name, version)),
                 "dukovo_global_shortcuts_v1" => told.shortcuts = Some((name, version)),
                 "wl_compositor" => {
                     told.compositor = Some(registry.bind(name, version.min(6), handle, ()));

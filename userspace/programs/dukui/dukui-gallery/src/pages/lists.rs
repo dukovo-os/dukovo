@@ -163,13 +163,18 @@ fn cell_of(n: u32) -> Element<ListsCommand> {
         .padding(Space::Related)
 }
 
+/// How busy a program is, from 0 to 100, as the person writes a percentage.
+fn busy(load: u32) -> Text {
+    format::percent(f64::from(load) / 100.0)
+}
+
 /// A program's name, and how busy it was in each hour of a day: more columns
 /// than a window has room for.
 fn hours() -> Vec<TableColumn<Lists, u32>> {
     let name = table_column(t!("lists-program"), |_: &Lists, n: &u32| text(program_name(*n)));
     let hour = |hour: u32| {
         table_column(t!("lists-hour", hour = hour), move |_: &Lists, n: &u32| {
-            text(t!("lists-percent", load = (hour * 37 + 17) * (n + 3) % 100))
+            text(busy((hour * 37 + 17) * (n + 3) % 100))
         })
         .cell_align(Align::End)
         .id(hour)
@@ -326,7 +331,7 @@ impl Component for Lists {
                                 text(program_name(*n))
                             }),
                             table_column(t!("lists-load"), |page: &Lists, n: &u32| {
-                                text(t!("lists-percent", load = page.load(*n)))
+                                text(busy(page.load(*n)))
                             })
                             .cell_align(Align::End),
                         ]

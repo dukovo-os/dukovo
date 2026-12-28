@@ -44,6 +44,7 @@ use std::thread::Scope;
 use std::time::{Duration, Instant};
 
 use manifest::bundle::Manifest;
+use manifest::bundle::permissions::at_use::{Kind, NAME_MAX};
 use sysapi::deadline::Deadline;
 use sysapi::net::FDS_MAX;
 use sysapi::poll::{self, PollFd};
@@ -52,8 +53,8 @@ use super::app_data::{Given, Runs, Tree};
 use super::develop::{self, Files};
 use super::programs::Unreached;
 use super::{
-    Shared, account, bundle_folder, data_name, from_folder, installed_manifest, is_named, menus,
-    new_name, openers, readable, runnable, with_manifest,
+    Shared, account, at_use, bundle_folder, data_name, from_folder, installed_manifest, is_named,
+    menus, new_name, openers, readable, runnable, with_manifest,
 };
 use crate::bundles::catalogs;
 use crate::bundles::data_ask::{ASK_MAX, Asker, DataAsk, Reach};
@@ -99,12 +100,12 @@ impl Account {
 }
 
 /// Writes all of `bytes` on `stream`, with `fds` in the first of them.
-fn send(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
+pub(super) fn send(stream: &UnixStream, bytes: &[u8], fds: &[BorrowedFd<'_>]) -> io::Result<()> {
     Deadline::new(stream, ACCOUNT_WAIT)?.send_with_fds(bytes, fds)
 }
 
 /// Reads a stream that [`send`] made non-blocking, and waits for what comes.
-struct Waits(UnixStream);
+pub(super) struct Waits(pub(super) UnixStream);
 
 impl Read for Waits {
     fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
@@ -139,6 +140,12 @@ struct App {
     critical: bool,
     /// It may reach the network ([`reaches_network`]).
     network: bool,
+    /// Its name, as a question about it shows it.
+    name: String,
+    /// What its manifest lets it ask for while it runs (ADR 1270).
+    at_use: Vec<Kind>,
+    /// What the person said of those for this run alone: whether it may.
+    here: Vec<(Kind, bool)>,
     /// Set once the run has its data, or will ask for none: until then the
     /// thread that answers that reads the connection, and nothing else does.
     handed: Arc<AtomicBool>,
@@ -225,6 +232,8 @@ pub(super) fn started(
     if asker != 0 {
         return Err("only authd, which runs as root, starts apps for people".into());
     }
+    // Before the run is followed, so that it starts with what it still may.
+    at_use::opened(shared, uid, id, how);
     let run = follow(shared, (uid, id, how), stream)?;
     // Whatever came of it, the connection is read as every other's then:
     // one that ended, or that is ended here, is a run that is over.
@@ -429,6 +438,12 @@ fn follow(
         version: installed.version.clone(),
         critical: manifest.permissions.get("notifications.critical").is_some(),
         network: reaches_network(&manifest, &said),
+        name: shown_name(&manifest),
+        at_use: Kind::ALL
+            .into_iter()
+            .filter(|kind| manifest.permissions.get(kind.name()).is_some())
+            .collect(),
+        here: Vec::new(),
         handed: Arc::clone(&handed),
     };
     keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
@@ -438,6 +453,16 @@ fn follow(
         changed(shared, Place::User(uid));
     }
     Ok(Run { installed, handed })
+}
+
+/// The name of the app of `manifest` in a question, with the word behind it
+/// that tells one that runs from a folder (ADR 1244).
+fn shown_name(manifest: &Manifest) -> String {
+    let developed = dkv::develop::is_developed(&manifest.id.0);
+    let behind = if developed { dkv::develop::DEVELOPING } else { "" };
+    let name = &manifest.name.0;
+    let end = name.floor_char_boundary(NAME_MAX - behind.len());
+    format!("{}{behind}", &name[..end])
 }
 
 /// Whether an app that starts may reach the network, so that what it saves
@@ -556,7 +581,7 @@ fn may_read(
     let given = match grants::step(id, PERMISSION, request, said)? {
         Step::Give(apps) => apps,
         Step::Ask => grants::words(request),
-        Step::Without => Vec::new(),
+        Step::Without | Step::AtUse => Vec::new(),
     };
     match others.iter().find(|other| !given.contains(other)) {
         Some(other) => Err(format!("{id} is not given the data of {other}")),
@@ -852,6 +877,55 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
 
+/// A run of an app, as far as what it may while it runs goes (ADR 1270).
+pub(super) struct Held {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) key: PublicKey,
+    /// What its manifest lets it ask for.
+    pub(super) asks: Vec<Kind>,
+    /// What the person said for this run alone.
+    pub(super) here: Vec<(Kind, bool)>,
+}
+
+/// The run of `uid`'s whose app's first process is `process`, if authd
+/// started one.
+pub(super) fn held(shared: &Shared, uid: u32, process: u64) -> Option<Held> {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    watchers.iter().filter(|w| w.uid == uid).find_map(|w| {
+        let app = w.app.as_ref().filter(|app| app.process == Some(process))?;
+        Some(Held {
+            id: w.id.clone(),
+            name: app.name.clone(),
+            key: app.key,
+            asks: app.at_use.clone(),
+            here: app.here.clone(),
+        })
+    })
+}
+
+/// Keeps what the person `said` for the run of `uid`'s whose first process
+/// is `process`, for as long as it goes on.
+pub(super) fn say_here(shared: &Shared, uid: u32, process: u64, said: (Kind, bool)) {
+    let mut watchers = shared.watchers();
+    let apps = watchers.iter_mut().filter(|w| w.uid == uid).filter_map(|w| w.app.as_mut());
+    for app in apps.filter(|app| app.process == Some(process)) {
+        app.here.retain(|(kind, _)| *kind != said.0);
+        app.here.push(said);
+    }
+}
+
+/// Forgets of what the person said for the runs of `uid`'s apps alone what
+/// `which` chooses, by the app's ID.
+pub(super) fn forget_here(shared: &Shared, uid: u32, which: impl Fn(&str, (Kind, bool)) -> bool) {
+    for watcher in shared.watchers().iter_mut().filter(|w| w.uid == uid) {
+        if let Some(app) = &mut watcher.app {
+            app.here.retain(|said| !which(&watcher.id, *said));
+        }
+    }
+}
+
 /// `reach`: a connection to the program `id` of the system, as
 /// [`Programs::reach`] makes one, or to the socket on which app `id` of
 /// `uid`'s takes what other programs hand it, in the app's own `/tmp`, which
@@ -893,6 +967,17 @@ pub(super) mod tests {
     /// A run of `id` by `uid` as authd starts one, which has its data, and
     /// its runner's end.
     pub(in crate::bundled) fn run(shared: &Shared, uid: u32, id: &str, how: Started) -> UnixStream {
+        run_that_asks(shared, uid, id, how, &[])
+    }
+
+    /// As [`run`], of an app whose manifest lets it ask for `at_use`.
+    pub(in crate::bundled) fn run_that_asks(
+        shared: &Shared,
+        uid: u32,
+        id: &str,
+        how: Started,
+        at_use: &[Kind],
+    ) -> UnixStream {
         let (ours, runner) = UnixStream::pair().unwrap();
         ours.set_nonblocking(true).unwrap();
         let key = SecretKey::generate(&[7; 40]).unwrap().public();
@@ -904,6 +989,9 @@ pub(super) mod tests {
             version: "1.2".into(),
             critical: false,
             network: false,
+            name: "Meeting".into(),
+            at_use: at_use.to_vec(),
+            here: Vec::new(),
             handed,
         };
         keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });

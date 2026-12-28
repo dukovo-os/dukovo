@@ -117,7 +117,7 @@ impl World {
     }
 
     /// The pixel in the middle of `spot` of the card that shows.
-    fn spot(&self, spot: Spot) -> (i32, i32) {
+    pub(super) fn spot(&self, spot: Spot) -> (i32, i32) {
         let at = self.desktop.cards().middle_of(spot).to_i32_floor();
         (at.x, at.y)
     }
@@ -139,13 +139,13 @@ impl World {
     }
 
     /// What of the card that shows has the keyboard, by its words.
-    fn keyed(&self) -> Option<String> {
+    pub(super) fn keyed(&self) -> Option<String> {
         let pieces = self.desktop.cards().reads()?.pieces;
         pieces.into_iter().find(|piece| piece.keyed).map(|piece| piece.words)
     }
 
     /// The person sends the keyboard to the card that shows.
-    fn super_a(&mut self) {
+    pub(super) fn super_a(&mut self) {
         chord(self, &[KEY_LEFTMETA], KEY_A);
     }
 }

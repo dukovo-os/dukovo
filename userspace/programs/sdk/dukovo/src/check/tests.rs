@@ -266,6 +266,19 @@ fn what_the_packing_would_refuse_is_an_error_at_its_place() {
 }
 
 #[test]
+fn what_is_no_font_in_a_bundle_of_fonts_is_an_error_for_each_file() {
+    let bundle = "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\n\
+                  sdk = \"1.1\"\n[fonts]\nfolder = \"fonts\"\n";
+    let files = [("fonts/Cut.ttf", "OTTO"), ("fonts/Web.woff", "wOFF"), ("fonts/OFL.txt", "OFL")];
+    let project = project("fonts", bundle, &files);
+    let mut findings = of_project(&project.0).unwrap().findings;
+    findings.sort_by(|a, b| a.message.cmp(&b.message));
+    assert_eq!(rules(&findings), [("fonts", Level::Error); 2], "{findings:?}");
+    assert!(findings[0].message.starts_with("fonts/Cut.ttf: it is no font"), "{findings:?}");
+    assert!(findings[1].message.starts_with("fonts/Web.woff: "), "{findings:?}");
+}
+
+#[test]
 fn an_error_of_a_project_is_where_a_person_can_mend_it() {
     let folder = project("places", BUNDLE, &[]);
     let found = |path: &str, text: &str| {

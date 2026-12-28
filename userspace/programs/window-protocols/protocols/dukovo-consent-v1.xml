@@ -312,7 +312,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="closed" value="6"
              summary="the person closed a card that offered no yes"/>
       <entry name="unanswered" value="7"
-             summary="nobody answered within a minute of its showing"/>
+             summary="nobody answered in the time that it showed"/>
       <entry name="waited" value="8"
              summary="it did not come to be shown within five minutes"/>
       <entry name="away" value="9"
@@ -335,7 +335,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="shown">
       <description summary="the card shows now">
-        Its minute begins. Sent again when the card shows again after the
+        Its time begins. Sent again when the card shows again after the
         session was locked.
       </description>
     </event>

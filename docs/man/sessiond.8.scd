@@ -843,6 +843,14 @@ _/system/state/sessiond/access_
 _/system/state/sessiond/backlight_
 	The backlight's name and its level, as *acpi_video0 4*.
 
+_/system/state/sessiond/fonts-tried_
+	There while sessiond draws words with the fonts of installed bundles.
+	When it was not removed twice in a row, as sessiond ended or the
+	computer was switched off, sessiond draws with the image's fonts alone
+	and says so in the log, so that a bad font locks nobody out. Installing
+	or removing a bundle of fonts, or removing the file, has them
+	tried again.
+
 _/devices/backlight/_*name*, _/kernel/class/backlight/_*name*
 	The backlight that sessiond sets, and its levels (*radix-sysfs*(5)).
 
@@ -864,12 +872,19 @@ _/system/live/disk/drives.json_
 _/system/live/authd/socket_
 	Where sessiond asks *authd* to check, open and end sessions.
 
+_/system/resources/fonts_, _/applications/.fonts_
+	The image's fonts, and links to the folders of fonts of installed
+	bundles, for names and prompts in a script that the image's lack
+	(*dukovo-font-index*(5), FOLDERS). sessiond reads the lists as it
+	starts, so a bundle of fonts that is installed later shows here after
+	the computer's next start.
+
 _/system/state/pictures/_number
 	The people's pictures (PICTURES), which *authd* keeps and anyone
 	reads.
 
 # SEE ALSO
 
-*session*(1), *power*(8), *audiod*(8), *volumed*(8), *eject*(1), *tune*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5),
+*session*(1), *power*(8), *audiod*(8), *volumed*(8), *eject*(1), *tune*(8), *brightness*(1), *battery*(1), *bundled*(8), *session.toml*(5), *prompt.toml*(5), *windowd.json*(5), *dukovo-font-index*(5),
 *windowd*(1), *desktop*(1), *consoled*(8), *authd*(8), *login*(1),
 *radix-display*(2), *radix-input*(2), SES-101, SES-102, SES-104

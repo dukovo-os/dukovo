@@ -19,9 +19,9 @@ pub mod pointer;
 use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
-use dukui::Text;
 use dukui::layout::Rect;
 use dukui::prelude::DateTime;
+use dukui::{Text, system};
 use file_kit::menus::Does;
 use file_work::names::NAME_MAX;
 use settings_file::desktop::{ICON_NAME_MOST, Item};
@@ -35,6 +35,12 @@ use pointer::Pointer;
 
 /// How long the line that offers to undo a removal stays.
 pub const UNDO_FOR: Duration = Duration::from_secs(10);
+
+/// Until when a removal of `now` can be undone, as the person asked for more
+/// time or not.
+fn undo_until(now: DateTime) -> DateTime {
+    now.plus(system::accessibility().timeout(UNDO_FOR))
+}
 
 /// An icon as a screen shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -255,7 +261,7 @@ impl Surface {
     pub fn took(&mut self, items: Vec<(usize, Item)>, others: Vec<Id>, at: Rect, now: DateTime) {
         self.chosen.clear();
         let some = !items.is_empty() || !others.is_empty();
-        self.removed = some.then(|| Removed { items, others, at, until: now.plus(UNDO_FOR) });
+        self.removed = some.then(|| Removed { items, others, at, until: undo_until(now) });
     }
 
     /// What brings back what was taken off last, and offers it no more.
@@ -267,7 +273,7 @@ impl Surface {
     /// Offers the undo for its whole time again, counted from `now`.
     pub fn restart_undo(&mut self, now: DateTime) {
         if let Some(removed) = &mut self.removed {
-            removed.until = now.plus(UNDO_FOR);
+            removed.until = undo_until(now);
         }
     }
 

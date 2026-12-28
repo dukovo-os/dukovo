@@ -15,6 +15,11 @@ dukui-refused-change = This command changes the app's data, and the one that rea
 dukui-refused-marked = The person did not allow { $identifier } for this chain.
 dukui-refused-unknown = No one can say for whom { $identifier } is used here.
 dukui-refused-out-of-range = The value is outside the range this accepts.
+dukui-refused-permission = The app has no permission for this, and only the person can give it. Ask them to do this in the app themselves: the system asks them just after they press something there. If it does not, they can allow it in Settings.
+dukui-refused-open-settings = Settings opens only for what the person does in the app.
+dukui-refused-open-manual = The manual opens only for what the person does in the app.
+dukui-refused-show-in-folder = A file is shown in its folder only for what the person does in the app.
+dukui-refused-capture = Only the person can have the screen captured. Ask them to start it in the app themselves.
 
 # The standard commands' labels (section 9.6), which an app's standard command takes.
 
@@ -1816,7 +1821,7 @@ dukui-document-keep-both = Keep both
 dukui-document-use-theirs = Use the other
 dukui-document-keep-mine = Keep mine
 dukui-document-in-trash = This file is in the Trash.
-dukui-document-gone = This file is not there any more.
+dukui-document-gone = This file is not there anymore.
 dukui-document-last-copy = You have the last copy open.
 dukui-document-put-back = Put it back
 dukui-document-not-put-back = It was not put back.
@@ -2172,7 +2177,7 @@ dukui-file-field-clear = Clear
 dukui-file-field-none = No file chosen
 dukui-file-field-no-folder = No folder chosen
 dukui-file-field-gone = { $name } (missing)
-dukui-file-field-gone-why = There is nothing by this name there any more.
+dukui-file-field-gone-why = There is nothing by this name there anymore.
 # Why what the person dropped on the field does not go in it.
 dukui-file-field-only-one = Only one can go here.
 dukui-file-field-only-file = Only a file can go here, not a folder.
@@ -2269,3 +2274,14 @@ dukui-script-chinese = Chinese
 
 # What the screen reader calls the list of a sidebar's pages.
 dukui-nav-pages = Pages
+
+dukui-verify-unavailable = This system cannot confirm who you are here.
+
+# Screen capture (section 22.12): what a picture of a shared screen says of itself, and why nothing is captured.
+
+dukui-capture-shared = Shared now
+dukui-capture-canceled = Nothing was picked to capture.
+dukui-capture-not-now = The system did not ask what to capture. Press the button again.
+dukui-capture-not-allowed = The app may not capture the screen. You can allow it in Settings.
+dukui-capture-gone = What was captured before is no longer there. Pick again.
+dukui-capture-failed = The system could not make a picture of it.

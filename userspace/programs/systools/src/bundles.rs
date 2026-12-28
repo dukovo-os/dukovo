@@ -75,6 +75,7 @@ pub(crate) mod started;
 pub(crate) mod stops;
 pub(crate) mod tonight;
 pub(crate) mod tracing;
+pub(crate) mod uses;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufReader, IsTerminal, Write};

@@ -33,8 +33,10 @@
 //! changes its components subscribe to are held, merged for each origin,
 //! and delivered before it shows or before any command reaches it.
 
+mod asked;
 mod asking;
 pub(crate) mod called;
+mod capture;
 mod chooser;
 mod flows;
 pub(crate) mod frames;
@@ -84,7 +86,7 @@ use crate::log;
 use crate::model::{AnyModel, Model, Shared};
 use crate::network::{self, Connectivity, Network};
 use crate::part::{OnCommand, PartNode, Reach};
-use crate::permission::{NoService, Permissions};
+use crate::permission::{Permissions, SystemService};
 use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
 use crate::recording::past::Holder;
@@ -172,6 +174,10 @@ pub(crate) struct Runtime {
     /// The `cx.pick_emoji` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     emoji_asks: Vec<(InstanceId, Pick)>,
+    /// The requests to confirm the person.
+    verifying: verify::Verifying,
+    /// The captures of the screen the app asked for.
+    capturing: capture::Capturing,
     /// What the models and the windows' components asked of the app's
     /// windows, each with the root of the window it came from, which the app
     /// host takes after the batch. A model's came from none.
@@ -769,6 +775,8 @@ impl Runtime {
             bars: Vec::new(),
             recorded: Vec::new(),
             emoji_asks: Vec::new(),
+            verifying: verify::Verifying::default(),
+            capturing: capture::Capturing::default(),
             window_calls: Vec::new(),
             emoji: Remembered::default(),
             choosers: chooser::Choosers::default(),
@@ -797,7 +805,7 @@ impl Runtime {
             making: Vec::new(),
             ended: Ended::default(),
             batch_age: age_now(),
-            permissions: Permissions::new(Box::new(NoService)),
+            permissions: Permissions::new(Box::new(SystemService)),
             links: Vec::new(),
             folder_asks: Vec::new(),
             shell_asks: Vec::new(),
@@ -1765,25 +1773,39 @@ impl Runtime {
         view: &Node,
         path: &[usize],
     ) -> Vec<(Address, ErasedKeyed)> {
+        let mut found = Vec::new();
+        for owner in self.answering_along(root, view, path) {
+            let keyed = match owner {
+                Address::Instance(instance) => {
+                    reach(&mut self.roots, &self.instances, instance, |component| component.keyed())
+                }
+                Address::Model(model) => self.model(model).map(|model| model.keyed()),
+            };
+            found.extend(keyed.into_iter().flatten().map(|keyed| (owner, keyed)));
+        }
+        found
+    }
+
+    /// The components along `path`, the nearest first, then the models
+    /// `.model(&handle)` names around it, then the app's own models.
+    pub(crate) fn answering_along(
+        &mut self,
+        root: InstanceId,
+        view: &Node,
+        path: &[usize],
+    ) -> Vec<Address> {
         let (holders, _) = Holders::along(root, view, path);
         let mut models = Vec::new();
         let mut found = Vec::new();
         for (owner, routes) in holders.outward() {
             models.extend(routes.iter().rev().map(|route| route.id));
-            let keyed =
-                reach(&mut self.roots, &self.instances, owner, |component| component.keyed());
-            found
-                .extend(keyed.into_iter().flatten().map(|keyed| (Address::Instance(owner), keyed)));
+            found.push(Address::Instance(owner));
         }
         let app = self.app_models.iter().map(|model| model.id());
-        let mut seen = Vec::new();
         for id in models.into_iter().chain(app.collect::<Vec<_>>()) {
-            if seen.contains(&id) {
-                continue;
-            }
-            seen.push(id);
-            if let Some(model) = self.model(id) {
-                found.extend(model.keyed().into_iter().map(|keyed| (Address::Model(id), keyed)));
+            let model = Address::Model(id);
+            if !found.contains(&model) {
+                found.push(model);
             }
         }
         found
@@ -2071,7 +2093,7 @@ impl Runtime {
         // What `record` compares the step with; an undo or what goes on in a
         // step that was held open for it records no step of its own.
         let lead = (!undo && (joins.is_none() || releases == 0))
-            .then(|| (first.to, first.command.clone_command()));
+            .then(|| (first.to, context::name_of(&*first.command)));
         // A held change runs in the middle of the group of the command that
         // reaches its window, whose step goes on after it.
         let around = std::mem::replace(&mut self.step, joins.unwrap_or_else(StepId::new));
@@ -2854,6 +2876,7 @@ impl Runtime {
             window_asks,
             administrator_asks,
             permission_calls,
+            unopened,
             notices,
             sign_ins,
             handing,
@@ -2905,6 +2928,9 @@ impl Runtime {
         };
         let step_number = counted.and_then(|counted| self.step_ended(counted, &ran, &inverses));
         self.called.ran(&chain, &ran);
+        if let Some(why) = unopened {
+            self.called.unopened(&chain, why);
+        }
         match &failed {
             None if view && !inverses.is_empty() => log::debug(format_args!(
                 "{id} is a view command, which records no undo; its inverses are dropped"
@@ -3855,6 +3881,16 @@ impl Runtime {
                 self.take_pick(window, pick);
                 continue;
             }
+            if let UiCall::Verify(ask) = call {
+                let window = found.window;
+                self.take_verify(window, *ask);
+                continue;
+            }
+            if let UiCall::Capture(ask) = call {
+                let window = found.window;
+                self.take_capture(window, *ask);
+                continue;
+            }
             if let UiCall::Choose(ask, by) = call {
                 let window = found.window;
                 self.open_chooser(window, *ask, by);
@@ -3911,6 +3947,8 @@ impl Runtime {
                     | UiCall::PrintDone(_)
                     | UiCall::ShowInFolder(_)
                     | UiCall::PickEmoji(_)
+                    | UiCall::Verify(_)
+                    | UiCall::Capture(_)
                     | UiCall::Bar(_)
                     | UiCall::Window(_) => {}
                 }
@@ -3936,6 +3974,8 @@ impl Runtime {
                 | UiCall::PrintDone(_)
                 | UiCall::ShowInFolder(_)
                 | UiCall::PickEmoji(_)
+                | UiCall::Verify(_)
+                | UiCall::Capture(_)
                 | UiCall::Bar(_)
                 | UiCall::Window(_) => {
                     continue;
@@ -4269,6 +4309,7 @@ use recording::keep_reason;
 mod sign_in;
 mod stored;
 mod under_bar;
+mod verify;
 
 use under_bar::{under_bar, without_bar};
 mod subscriptions;
