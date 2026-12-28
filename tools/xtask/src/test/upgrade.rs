@@ -624,13 +624,14 @@ fn try_broken(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
         "sysupdate: the update gives up its tries; restarting into slot A (Dukovo {old})"
     ))?;
     vm.expect("spark: the settings from before the update are back")?;
-    start(vm, 'a')?;
+    started(vm, 'a')?;
     vm.expect(&format!("sysupdate: the update in slot B (Dukovo {version}) did not prove itself"))?;
-    // It says why on the screen's bottom line until a key is pressed, which
-    // would stand below alice's prompt.
+    // It says why on the screen's bottom line until a key is pressed: below
+    // alice's prompt if she signed in first.
     vm.expect_screen(&["failed its health check: nobody can sign in"])?;
     vm.press(&["shift"])?;
-    vm.expect_screen_without("changes --failed says")
+    vm.expect_screen_without("changes --failed says")?;
+    sign_in(vm)
 }
 
 /// Turns the graphical sign-in on, as the installer's Desktop edition has
