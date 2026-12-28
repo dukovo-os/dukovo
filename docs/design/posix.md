@@ -474,7 +474,10 @@ one of each pair. The `read` and `write` filters watch the description
 in the slot `ident` names, less the call's base: a pipe, a socket, a
 terminal, a device that `poll` waits for, or a notification. A file or a
 directory, always ready, cannot be watched (`add` fails with EPERM, as
-Linux's `epoll_ctl` does), nor can another event queue (EINVAL). The
+Linux's `epoll_ctl` does). Another event queue can be watched for reading:
+it is ready while a `wait` on it would return an event, and a watch put on
+its ring is a change of it, which climbs to the queues above, five of them
+at the most (ADR 1402). The
 `user` filter watches an event of the program's own, which a change with
 `USER_TRIGGER` makes ready, and whose flags and value the changes set. A
 watch holds its description weakly, so that watching keeps nothing open:
@@ -1068,8 +1071,7 @@ ring and reporting it.
   children do not inherit it. A delete names the watch by its `ident`
   and `filter`, so one whose descriptor has closed is deleted, where BSD
   says EBADF; if its description has gone too, the delete says ENOENT,
-  as for a watch the queue does not hold. An event queue cannot watch
-  another.
+  as for a watch the queue does not hold.
 - A directory descriptor's path is the one it was opened by, and one from
   before exec has none (ADR 0089); `getcwd` is the C library's string.
 - Hard links, named pipes, device nodes and socket names work on tmpfs

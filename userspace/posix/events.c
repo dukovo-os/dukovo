@@ -181,11 +181,14 @@ static void errors(void) {
 	CHECK(directory >= 0);
 	change_fails(kq, directory, EVFILT_READ, EV_ADD, EPERM);
 	close(directory);
-	// A queue watching a queue, another or itself.
+	// A queue is watched for reading alone, by no queue that it watches and
+	// never by itself.
 	int other = kqueue();
 	CHECK(other >= 0);
-	change_fails(kq, other, EVFILT_READ, EV_ADD, EINVAL);
-	change_fails(kq, kq, EVFILT_WRITE, EV_ADD, EINVAL);
+	change_fails(kq, other, EVFILT_WRITE, EV_ADD, EINVAL);
+	change_fails(kq, kq, EVFILT_READ, EV_ADD, EINVAL);
+	CHECK(watch(kq, other, EVFILT_READ, EV_ADD, NULL) == 0);
+	change_fails(other, kq, EVFILT_READ, EV_ADD, ELOOP);
 	close(other);
 	// A watch the queue does not hold: deleted, or changed without EV_ADD.
 	change_fails(kq, fds[0], EVFILT_READ, EV_DELETE, ENOENT);
@@ -1090,11 +1093,10 @@ static void poll_queue(void) {
 	CHECK(kq >= 0);
 	struct pollfd entry = {.fd = kq, .events = POLLIN};
 	struct kevent events[4] = {{0}};
-	// A queue that has nothing to look at is not readable; one with a
-	// watch to look at is, though the look may find the watch not ready.
+	// A queue is readable while kevent would report something, and not
+	// for a watch that has yet to be looked at.
 	CHECK(poll(&entry, 1, 0) == 0);
 	CHECK(watch(kq, 1, EVFILT_USER, EV_ADD | EV_CLEAR, NULL) == 0);
-	CHECK(look(kq, events, 4) == 0);
 	CHECK(poll(&entry, 1, 0) == 0);
 	struct kevent trigger;
 	EV_SET(&trigger, 1, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
@@ -1106,7 +1108,6 @@ static void poll_queue(void) {
 	int fds[2];
 	CHECK(pipe(fds) == 0);
 	CHECK(watch(kq, fds[0], EVFILT_READ, EV_ADD | EV_CLEAR, NULL) == 0);
-	CHECK(look(kq, events, 4) == 0);
 	CHECK(poll(&entry, 1, 0) == 0);
 	CHECK(write(fds[1], "x", 1) == 1);
 	CHECK(poll(&entry, 1, 5000) == 1 && entry.revents == POLLIN);
@@ -1161,6 +1162,35 @@ static void many(void) {
 	close(kq);
 }
 
+// A queue that watches a queue: it reports it while a kevent on it would
+// report something.
+static void nested(void) {
+	int inner = kqueue();
+	int outer = kqueue();
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(watch(inner, fds[0], EVFILT_READ, EV_ADD, NULL) == 0);
+	CHECK(watch(inner, 9, EVFILT_USER, EV_ADD | EV_CLEAR, NULL) == 0);
+	CHECK(watch(outer, inner, EVFILT_READ, EV_ADD, NULL) == 0);
+	struct kevent event, change;
+	CHECK(look(outer, &event, 1) == 0);
+	CHECK(write(fds[1], "a", 1) == 1);
+	CHECK(wait_for(outer, &event, 1) == 1 && reports(&event, inner, EVFILT_READ, 0));
+	char byte;
+	CHECK(read(fds[0], &byte, 1) == 1);
+	CHECK(look(outer, &event, 1) == 0);
+	// An event of the program's own too.
+	EV_SET(&change, 9, EVFILT_USER, 0, NOTE_TRIGGER, 0, NULL);
+	CHECK(kevent(inner, &change, 1, NULL, 0, NULL) == 0);
+	CHECK(wait_for(outer, &event, 1) == 1 && reports(&event, inner, EVFILT_READ, 0));
+	CHECK(look(inner, &event, 1) == 1 && event.filter == EVFILT_USER);
+	CHECK(look(outer, &event, 1) == 0);
+	close(fds[0]);
+	close(fds[1]);
+	close(inner);
+	close(outer);
+}
+
 int main(void) {
 	check_start("events");
 	RUN(basics);
@@ -1177,6 +1207,7 @@ int main(void) {
 	RUN(timeouts);
 	RUN(lifetime);
 	RUN(poll_queue);
+	RUN(nested);
 	RUN(many);
 	return check_end();
 }

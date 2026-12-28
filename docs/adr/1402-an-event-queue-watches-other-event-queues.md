@@ -1,0 +1,62 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 1402. An event queue watches other event queues
+
+- Status: Accepted
+- Date: 2026-12-28
+
+## Context
+
+A program with two event loops puts one inside the other: a library has an
+epoll instance of its own and gives its descriptor to the program, which
+watches it in its main loop. libwayland's servers and clients do so, and with
+them Chromium. The event queue refused to watch a queue (ADR 0353, ADR 0612),
+so such a program heard nothing.
+
+`poll` found a queue readable whenever a watch waited on its ring for a look,
+though the look might find nothing ready. A loop that polls a queue then turned
+for nothing, and a queue that watches one would do the same.
+
+## Decision
+
+- **A queue can be watched for reading**, by the filters `read` and `poll`: it
+  can be read while a `wait` on it would return an event. For writing, with
+  `exclusive`, or by itself, the add fails with invalid_argument.
+- **Readable means that something is ready.** The queue looks at the watches on
+  its ring, in order, until one is ready. That one stays where it is, and those
+  before it go: the change that next makes one ready puts it back. `poll` and an
+  outer queue get the same answer. The look takes the queue's lock, so `poll`
+  looks at a queue with the capability space's lock let go, as at a socket.
+- **A change climbs.** A watch put on a queue's ring is a change of that queue,
+  which puts the watches of the queues above it on theirs, by the lists that
+  every description has. The argument that no change is lost between a look and a
+  sleep (`EventQueue.tla`) is about any description, a queue among them: its
+  ring is written before the lists are read, with a full barrier between.
+- **At most five queues stand one above the other,** as on Linux, and none
+  watches itself through others: such an add fails with too_many_links (ELOOP).
+  One lock is held while an add looks at the queues above and is made, so two
+  adds make no loop between them. A look goes down and a change climbs by nested
+  calls, which the limit bounds. Each queue above is looked at once, however many
+  ways lead to it.
+- **A queue remembers the most queues that ever stood under it.** An add takes
+  that number for the depth below, which would otherwise need the locks of the
+  queues below in the wrong order. A program that takes a tall stack apart and
+  puts its upper queue under others can be refused where Linux allows it.
+- **The locks of two queues are taken from the outer to the inner for a look,
+  and the lists' from the inner to the outer for a change.** The lock checker
+  tells them apart by the number of queues below.
+
+## Consequences
+
+- libwayland's event loops work inside another loop, and so do those of other
+  libraries that hand out an epoll descriptor.
+- An edge-triggered watch of a queue may be reported once more than on Linux,
+  when a level-triggered watch in the inner queue is reported and stays: the
+  inner queue is looked at again and found as it is.
+- A checkpoint refuses a queue that watches a queue (not_supported), as it does
+  one that watches a notification.
+- The `posix` test runs `epoll.c`, which passes on Linux first, and `events.c`;
+  `linux-programs` runs `epoll.c` as a Linux program.

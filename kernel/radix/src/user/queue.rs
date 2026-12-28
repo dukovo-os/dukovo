@@ -35,6 +35,17 @@
 //! [`wait_given`], with the records in the kernel's memory, and with the
 //! same checks as `wait`.
 //!
+//! A queue may watch other queues ([`Watched::Queue`], ADR 1402): one is
+//! readable while a wait on it would report something
+//! ([`EventQueue::is_ready`]), and a watch put on its ring is a change of
+//! it, as of any other description, which queues the watches of the queues
+//! that watch it. So a change climbs from queue to queue, and a look goes
+//! down, each by calls that nest as deep as the queues do: an add that
+//! would make a queue watch itself, or nest more than [`NEST_MAX`] of
+//! them, is refused ([`nest`]). A queue's `height` is how many can be
+//! under it, so that locks of two queues held at once are of two classes
+//! to the lock checker, the outer queue's the higher.
+//!
 //! A watch holds its description weakly, so that watching keeps nothing
 //! open: once the description goes, its watches go at their next look, or
 //! when their key is used again. A watch a change deletes is marked, never
@@ -44,16 +55,17 @@
 //!
 //! Locks, outermost first: the queue's `registry` (a mutex), which every
 //! change and look holds, so that a change that deletes a watch is never
-//! overtaken by a report of it; a watch's `held`; a `Polled`'s list of
-//! watches; the queue's ready ring; the wait table. A description's change
-//! queues its watches with only the last three, in whatever context it
-//! runs, and allocates nothing: the ring has room for every watch that may
-//! be on it. The posix boot test's `events` program covers this file
+//! overtaken by a report of it, and an outer queue's before one's that it
+//! watches; `NESTING`; a watch's `held`; a `Polled`'s list of watches, and
+//! an inner queue's before one's that watches it; the queue's ready ring;
+//! the wait table. A description's change queues its watches with only the
+//! last three, in whatever context it runs, and allocates nothing: the
+//! ring has room for every watch that may be on it. The posix boot test's `events` program covers this file
 //! (userspace/posix/events.c).
 
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 
 use radix_abi::capability::SlotFlags;
 use radix_abi::errors::{File, Kernel};
@@ -66,7 +78,7 @@ use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
 use radix_mm::{Flags, HEAP, Kmalloc};
 use radix_posix::watch::{self, Asks, State, Then};
-use radix_sync::{Mutex, SpinLock, barrier, nospec};
+use radix_sync::{Mutex, MutexGuard, SpinLock, barrier, nospec};
 
 use super::account::{Account, Charge};
 use super::methods::{Answer, answer};
@@ -107,6 +119,15 @@ const POLLED_MAX: usize = 3;
 /// its counts, its place on the ring and its place in the registry.
 const WATCH_BYTES: u64 = (size_of::<Watch>() + 5 * size_of::<usize>()) as u64;
 
+/// How many queues may stand one above the other, each watching the next,
+/// as many as Linux allows.
+const NEST_MAX: u8 = 5;
+
+/// How many adds have looked at the queues above another. Held while a
+/// queue is made to watch another, so that no two adds make a loop between
+/// them that neither sees.
+static NESTING: Mutex<u64> = Mutex::new(0);
+
 /// How many changes `wait` copies in at a time, on the kernel stack.
 const CHANGES_AT_ONCE: usize = 8;
 
@@ -137,9 +158,16 @@ struct Ready {
     /// Its waiters (`EventQueue::wait_ready`), whom a watch put on the
     /// ring wakes.
     waits: WaitCount,
-    /// The pollers of the queue itself, for which it is readable while a
-    /// watch is on its ring.
+    /// The pollers of the queue itself and the queues that watch it, for
+    /// which it is readable while a wait would report something.
     polled: Polled,
+    /// The most queues that have stood one above the other under it. It
+    /// only grows, before the watch that makes it does.
+    height: AtomicU8,
+    /// The add that looked at it last, by [`NESTING`]'s count, and how many
+    /// queues stand one above the other over it, as that add found.
+    seen: AtomicU64,
+    above: AtomicU8,
 }
 
 impl Ready {
@@ -153,10 +181,54 @@ impl Ready {
         self.waits.wake_all(self.key());
         // `wake_all` took the full barrier that `Polled::changed` would.
         // This may take the queue's own `Polled`'s lock under a watched
-        // object's: it holds pollers but no watches, as no queue watches
-        // another (`Watched::of`), so nothing under it takes another
-        // `Polled`'s lock.
-        self.polled.changed_by_rmw();
+        // object's, and those of the queues above it under that.
+        self.polled.changed_over(self.height.load(Ordering::Relaxed) + 1);
+    }
+
+    /// Calls `each` with every queue that watches this one, with the lock
+    /// of its watches held.
+    fn watchers(&self, each: &mut dyn FnMut(&Ready)) {
+        self.polled.each_watch(self.height.load(Ordering::Relaxed) + 1, &mut |watch| {
+            if !watch.is_deleted() {
+                each(&watch.ready);
+            }
+        });
+    }
+
+    /// How many queues stand one above the other over this one, for the add
+    /// numbered `add`, or None if `inner` is one of them or this one. Each
+    /// queue is looked at once, however many ways lead to it.
+    fn count_above(&self, inner: &Ready, add: u64) -> Option<u8> {
+        if core::ptr::eq(self, inner) {
+            return None;
+        }
+        if self.seen.swap(add, Ordering::Relaxed) == add {
+            return Some(self.above.load(Ordering::Relaxed));
+        }
+        let mut above = Some(0);
+        self.watchers(&mut |outer| {
+            above = above.and_then(|most: u8| Some(most.max(outer.count_above(inner, add)? + 1)));
+        });
+        self.above.store(above?, Ordering::Relaxed);
+        above
+    }
+
+    /// Notes that `height` queues are to stand under this one, and one more
+    /// under each that watches it.
+    fn raise(&self, height: u8) {
+        if self.height.load(Ordering::Relaxed) >= height {
+            return;
+        }
+        // Those above first, so that each stays higher than those it
+        // watches.
+        self.watchers(&mut |outer| outer.raise(height + 1));
+        self.height.store(height, Ordering::Relaxed);
+    }
+
+    /// The first watch on the ring, which stays there.
+    fn first(&self) -> Option<WatchRef> {
+        let ring = self.ring.lock_irq();
+        if ring.len == 0 { None } else { ring.slots[ring.head].clone() }
     }
 
     /// Takes the first watch off the ring.
@@ -230,6 +302,8 @@ impl Ring {
 enum Watched {
     File(Weak<FileObject, Kmalloc>),
     Notification(Weak<Notification, Kmalloc>),
+    /// Another queue.
+    Queue(Weak<EventQueue, Kmalloc>),
     /// An event of the program's own.
     User,
 }
@@ -239,15 +313,14 @@ impl Watched {
     ///
     /// # Errors
     ///
-    /// invalid_argument for an event queue, which watching would let wait
-    /// for itself, and not_permitted for what has no `Polled`: files and
-    /// directories, always ready, and other kinds, never ready, as Linux's
-    /// `epoll_ctl` refuses what does not poll.
+    /// not_permitted for what has no `Polled`: files and directories, always
+    /// ready, and other kinds, never ready, as Linux's `epoll_ctl` refuses
+    /// what does not poll.
     fn of(object: &Object) -> Result<Watched> {
         let mut polled = 0;
         poll::polled_by(object, &mut |_| polled += 1);
         match object {
-            Object::EventQueue(_) => Err(error(Kernel::InvalidArgument)),
+            Object::EventQueue(queue) => Ok(Watched::Queue(Arc::downgrade(queue))),
             Object::File(file) if polled > 0 => Ok(Watched::File(Arc::downgrade(file))),
             Object::Notification(notification) => {
                 Ok(Watched::Notification(Arc::downgrade(notification)))
@@ -261,6 +334,7 @@ impl Watched {
         match self {
             Watched::File(file) => file.upgrade().map(Object::File),
             Watched::Notification(notification) => notification.upgrade().map(Object::Notification),
+            Watched::Queue(queue) => queue.upgrade().map(Object::EventQueue),
             Watched::User => None,
         }
     }
@@ -274,6 +348,9 @@ impl Watched {
             (Watched::Notification(notification), Object::Notification(other)) => {
                 core::ptr::eq(notification.as_ptr(), Arc::as_ptr(other))
             }
+            (Watched::Queue(queue), Object::EventQueue(other)) => {
+                core::ptr::eq(queue.as_ptr(), Arc::as_ptr(other))
+            }
             _ => false,
         }
     }
@@ -283,6 +360,7 @@ impl Watched {
         match self {
             Watched::File(file) => file.strong_count() == 0,
             Watched::Notification(notification) => notification.strong_count() == 0,
+            Watched::Queue(queue) => queue.strong_count() == 0,
             Watched::User => false,
         }
     }
@@ -327,7 +405,7 @@ impl EventQueue {
     /// How many watches it has: room for what [`EventQueue::saved`]
     /// copies.
     pub fn count(&self) -> usize {
-        let registry = self.registry.lock();
+        let registry = self.registry();
         let watching = registry.descriptors.iter().flatten().filter(|watch| watch.is_some());
         watching.count() + registry.users.len()
     }
@@ -335,9 +413,9 @@ impl EventQueue {
     /// Copies what a checkpoint keeps of each of its watches to `out`,
     /// which was given room for them all: busy if it was not, and
     /// not_supported for a watch of a notification, a native object no
-    /// file record carries.
+    /// file record carries, or of another queue.
     pub fn saved(&self, out: &mut Vec<SavedWatch, Kmalloc>) -> Result<()> {
-        let registry = self.registry.lock();
+        let registry = self.registry();
         let descriptors = registry.descriptors.iter().flatten().flatten();
         let all = descriptors.chain(registry.users.iter());
         if all.clone().count() > out.capacity() - out.len() {
@@ -346,7 +424,9 @@ impl EventQueue {
         for watch in all {
             let target = match &watch.watched {
                 Watched::File(file) => file.upgrade(),
-                Watched::Notification(_) => return Err(error(Kernel::NotSupported)),
+                Watched::Notification(_) | Watched::Queue(_) => {
+                    return Err(error(Kernel::NotSupported));
+                }
                 Watched::User => None,
             };
             let state = watch.held.lock().state.saved();
@@ -561,6 +641,33 @@ impl Registry {
         }
     }
 
+    /// Clears the mark of `watch`, just taken off the ring, for a look at
+    /// it: a change that the look misses queues it again. Returns whether
+    /// it is still the queue's; the slot of one that is not is given back.
+    fn unqueue(&mut self, watch: &WatchRef) -> bool {
+        let marks = watch.marks.fetch_and(!QUEUED, Ordering::SeqCst);
+        barrier::after_rmw();
+        let is_held = marks & DELETED == 0;
+        if !is_held {
+            self.on_ring_max -= 1;
+        }
+        is_held
+    }
+
+    /// Whether a look at `watch` would report it now. One whose description
+    /// has gone goes too.
+    fn is_ready(&mut self, watch: &WatchRef) -> bool {
+        if let Watched::User = watch.watched {
+            return watch.held.lock().state.ready(watch.filter, PollEvents::NONE);
+        }
+        if watch.watched.has_gone() {
+            self.take(watch.ident, watch.filter);
+            self.delete(watch);
+            return false;
+        }
+        ready_now(watch)
+    }
+
     /// Looks at what `watch` watches: its event, if it is ready, and what
     /// becomes of it then.
     fn look_at(&mut self, watch: &WatchRef) -> Option<(QueueEvent, Then)> {
@@ -600,6 +707,9 @@ impl EventQueue {
             closed: AtomicBool::new(false),
             waits: WaitCount::new(),
             polled: Polled::new(),
+            height: AtomicU8::new(0),
+            seen: AtomicU64::new(0),
+            above: AtomicU8::new(0),
         };
         let registry = Registry {
             descriptors: Vec::new_in(kmalloc()),
@@ -615,10 +725,42 @@ impl EventQueue {
         &self.ready.polled
     }
 
-    /// Whether a watch waits for a look, which makes it readable to
-    /// `poll`.
-    pub fn has_queued(&self) -> bool {
+    /// Whether a watch waits for a look.
+    fn has_queued(&self) -> bool {
         self.ready.queued.load(Ordering::Acquire) > 0
+    }
+
+    /// Its watches, locked: a queue's after those of the queues above it.
+    fn registry(&self) -> MutexGuard<'_, Registry> {
+        self.registry.lock_nested(self.ready.height.load(Ordering::Relaxed))
+    }
+
+    /// Whether a wait would report something now, which makes the queue
+    /// readable to `poll` and to the queues that watch it. A watch that is
+    /// ready stays where it is on the ring, and those before it, which are
+    /// not, go: the change that next makes one ready queues it again. May
+    /// wait for the queue's lock.
+    pub fn is_ready(&self) -> bool {
+        if !self.has_queued() {
+            return false;
+        }
+        let mut registry = self.registry();
+        // At most those that are on the ring now: one put there later tells
+        // whoever asks.
+        for _ in 0..self.ready.queued.load(Ordering::Acquire) {
+            let Some(first) = self.ready.first() else { break };
+            if !first.is_deleted() && registry.is_ready(&first) {
+                return true;
+            }
+            // Only a holder of the registry takes a watch off.
+            let Some(watch) = self.ready.pop() else { break };
+            if registry.unqueue(&watch) && registry.is_ready(&watch) {
+                // It became ready since the first look.
+                changed(&watch);
+                return true;
+            }
+        }
+        false
     }
 
     /// `wait`, for `user`'s thread: its changes, then its events.
@@ -687,7 +829,7 @@ impl EventQueue {
         }
         let mut reported = 0;
         let mut bytes = [0u8; CHANGES_AT_ONCE * QueueEvent::SIZE];
-        let mut registry = self.registry.lock();
+        let mut registry = self.registry();
         for first in (0..a.count as usize).step_by(CHANGES_AT_ONCE) {
             let count = (a.count as usize - first).min(CHANGES_AT_ONCE);
             let bytes = &mut bytes[..count * QueueEvent::SIZE];
@@ -791,6 +933,14 @@ impl EventQueue {
             .ok_or(error(Kernel::NoSuchSlot))?;
         let object =
             objects::find_object(user.process.cspace(), slot).ok_or(error(Kernel::EmptySlot))?;
+        if let Object::EventQueue(inner) = &object {
+            // It is never written, and an exclusive watch is of one thing
+            // that several queues share.
+            let is_itself = core::ptr::eq(Arc::as_ptr(inner), self);
+            if is_itself || filter == QueueFilter::Write || watch::exclusive(change) {
+                return Err(error(Kernel::InvalidArgument));
+            }
+        }
         let watched = Watched::of(&object)?;
         if let Some(held) = registry.live(change.ident, filter)
             && held.watched.is(&object)
@@ -821,7 +971,11 @@ impl EventQueue {
                 return Err(status);
             }
         };
-        if let Err(status) = attach(&watch, &object) {
+        let attached = match &object {
+            Object::EventQueue(inner) => nest(&self.ready, &watch, inner, &object),
+            _ => attach(&watch, &object),
+        };
+        if let Err(status) = attached {
             registry.delete(&watch);
             return Err(status);
         }
@@ -896,18 +1050,13 @@ impl EventQueue {
             // ring after this load wakes a waiter counted before it.
             return Ok(0);
         }
-        let mut registry = self.registry.lock();
+        let mut registry = self.registry();
         let mut left = self.ready.queued.load(Ordering::Acquire);
         let mut found = 0;
         while found < capacity && left > 0 {
             let Some(watch) = self.ready.pop() else { break };
             left -= 1;
-            // Cleared before the look, with a barrier between, so that a
-            // change the look misses queues the watch again.
-            let marks = watch.marks.fetch_and(!QUEUED, Ordering::SeqCst);
-            barrier::after_rmw();
-            if marks & DELETED != 0 {
-                registry.on_ring_max -= 1;
+            if !registry.unqueue(&watch) {
                 continue;
             }
             let Some((event, then)) = registry.look_at(&watch) else { continue };
@@ -1086,6 +1235,29 @@ fn attach(watch: &WatchRef, object: &Object) -> Result<()> {
     attached
 }
 
+/// Counts `watch`, a new watch of the queue `inner`, which is `object`, by
+/// the queue of `outer`, in `inner`'s `Polled`, if the queues may stand so.
+///
+/// # Errors
+///
+/// too_many_links if `inner` watches `outer`, itself or through others, or
+/// if more than [`NEST_MAX`] queues would stand one above the other;
+/// no_memory.
+fn nest(outer: &Ready, watch: &WatchRef, inner: &QueueRef, object: &Object) -> Result<()> {
+    let mut adds = NESTING.lock();
+    *adds += 1;
+    let too_deep = || File::TooManyLinks.status(0);
+    let above = outer.count_above(&inner.ready, *adds).ok_or_else(too_deep)?;
+    // With what `inner` once had under it, if that has gone: a program
+    // hardly ever takes queues apart to put them together another way.
+    let under = inner.ready.height.load(Ordering::Relaxed);
+    if above + under + 2 > NEST_MAX {
+        return Err(too_deep());
+    }
+    outer.raise(under + 1);
+    attach(watch, object)
+}
+
 /// Whether `watch`, just added and counted in its description's
 /// `Polled`s, is ready now; also when that takes a look to tell, because
 /// the description has gone or its new parts could not count the watch.
@@ -1143,7 +1315,7 @@ pub fn change_given(user: &UserRef, found: &Found, change: &QueueEvent, base: u3
     let queue = queue_of(found, Rights::WRITE)?;
     let asked = watch::asks(change).map_err(|watch::Invalid| error(Kernel::InvalidArgument))?;
     let Some((filter, asks)) = asked else { return Ok(()) };
-    let mut registry = queue.registry.lock();
+    let mut registry = queue.registry();
     queue.make(user, &mut registry, base, change, filter, asks)
 }
 

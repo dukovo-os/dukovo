@@ -158,10 +158,17 @@ impl Polled {
     /// full barrier after (`WaitCount::wake_all`'s, for a pipe and an
     /// event queue). Only two loads while nobody polls or watches it.
     pub fn changed_by_rmw(&self) {
+        self.changed_over(0);
+    }
+
+    /// As [`Polled::changed_by_rmw`], for an event queue, over as many
+    /// others as `depth` says at the most, whose own change may be what
+    /// changed it: their `Polled`s' locks are then held (ADR 1402).
+    pub fn changed_over(&self, depth: u8) {
         if self.pollers.load(Ordering::SeqCst) == 0 && self.watched.load(Ordering::SeqCst) == 0 {
             return;
         }
-        let lists = self.lists.lock_irq();
+        let lists = self.lists.lock_irq_nested(depth);
         for poller in &lists.pollers {
             wake_poller(&poller.thread);
         }
@@ -218,6 +225,12 @@ impl Polled {
         for watch in lists.watches.iter().filter(|watch| !watch.watches_reads()) {
             queue::changed(watch);
         }
+    }
+
+    /// Calls `each` with each of its watches, with their lock held, over
+    /// `depth` others' as in [`Polled::changed_over`].
+    pub fn each_watch(&self, depth: u8, each: &mut dyn FnMut(&WatchRef)) {
+        self.lists.lock_irq_nested(depth).watches.iter().for_each(each);
     }
 
     /// Adds `watch` to its watches, which its changes queue from then on,
@@ -577,10 +590,10 @@ fn notification_events(notification: &Notification) -> u16 {
     (if set { READABLE } else { 0 }) | (if closed { HANG_UP } else { 0 })
 }
 
-/// What `queue` is ready for: readable while a watch waits for a look,
-/// though the look may find it no longer ready.
+/// What `queue` is ready for: readable while a wait on it would report
+/// something. The look may wait for the queue's lock.
 fn queue_events(queue: &EventQueue) -> u16 {
-    if queue.has_queued() { READABLE } else { 0 }
+    if queue.is_ready() { READABLE } else { 0 }
 }
 
 /// What an object borrowed from a locked space is ready for, if a look
@@ -591,7 +604,6 @@ fn peeked_events(peeked: Peeked<'_>) -> Option<u16> {
         Peeked::Ready => READABLE | WRITABLE,
         Peeked::File(file) => return file.at.node.poll_events(),
         Peeked::Notification(notification) => notification_events(notification),
-        Peeked::EventQueue(queue) => queue_events(queue),
         Peeked::Later => return None,
         Peeked::Other => 0,
     })
