@@ -141,8 +141,8 @@ with no row.
 	of the kinds that its manifest names come, and whether its critical
 	ones come through; and the tiles of the quick
 	settings. All but the tiles is kept by notifyd (*notifyd*(8)), which
-	the page asks again every few seconds. While it does not answer, that
-	part is dimmed and says why. Putting the page back turns the schedule
+	tells the page of each change that is made elsewhere. While it does not
+	answer, that part is dimmed and says why. Putting the page back turns the schedule
 	off, keeps notifications for two weeks again and leaves do not disturb
 	as it is; the apps' choices stay unless you tick _And the apps' choices
 	too_.

@@ -148,6 +148,7 @@ impl Component for Scanner {
             Scan::Pages => {
                 cx.open_settings("apps/documents");
                 cx.open_manual("service.toml(5)");
+                cx.open_tool("monitor");
             }
             Scan::Answered(state) => note("camera", state, &cx.origin().clone()),
             Scan::Listened(state) => note("microphone", state, &cx.origin().clone()),
@@ -297,17 +298,17 @@ fn settings_is_asked_for_at_the_page_named() {
 }
 
 #[test]
-fn a_page_of_settings_and_one_of_the_manual_open_as_links_do_but_not_for_a_client() {
+fn a_page_of_settings_one_of_the_manual_and_a_tool_open_as_links_do_but_not_for_a_client() {
     let mut test = scanner();
     test.run(Scan::Pages);
     let pages = |test: &mut TestApp| -> Vec<String> {
         test.opened_links().iter().map(|link| link.url().as_str().to_owned()).collect()
     };
-    let both = ["settings://apps/documents", "manual://5/service.toml"];
-    assert_eq!(pages(&mut test), both);
+    let all = ["settings://apps/documents", "manual://5/service.toml", "tool://monitor"];
+    assert_eq!(pages(&mut test), all);
     test.send_as(Scan::Pages, Origin::client("Terminal"));
     test.settle();
-    assert_eq!(pages(&mut test), both, "a client opens none");
+    assert_eq!(pages(&mut test), all, "a client opens none");
 }
 
 #[test]

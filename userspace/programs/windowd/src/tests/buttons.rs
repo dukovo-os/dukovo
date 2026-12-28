@@ -12,6 +12,7 @@ use sysapi::time::monotonic_ns;
 use window_protocols::client::{GlobalShortcuts, ShortcutTold as Told};
 
 use super::desktopd::shows;
+use super::presses::waits;
 use super::typed::program;
 use super::who::app;
 use super::{Program, World};
@@ -29,6 +30,7 @@ fn with_settings() -> (World, Program) {
     let mut world = World::one_screen();
     let settings = program(&mut world, SETTINGS, Kind::Own);
     shows(&mut world, &settings, "Settings");
+    waits();
     (world, settings)
 }
 
@@ -149,6 +151,7 @@ fn a_command_goes_to_its_own_app_whose_window_comes_in_front() {
     shows(&mut world, &notes.0, "Notes");
     let settings = program(&mut world, SETTINGS, Kind::Own);
     shows(&mut world, &settings, "Settings");
+    waits();
     let serial = press(&mut world, &settings);
     assert!(runs(&mut world, SETTINGS, serial, WATER));
     assert_eq!(told(&mut world, &water), [run()]);

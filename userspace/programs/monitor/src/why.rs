@@ -1,0 +1,290 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Why the computer is slow, hot or loud: the one sentence of the window,
+//! from the seconds that were measured. It is pure, and never names a cause
+//! that was not measured.
+//!
+//! Each part has a strain for each second: 1 is where it holds other work up.
+//! That is where work waited for it for a fifth of the time, once the kernel
+//! counts that, and until then where the part was busy for nine tenths of it.
+//! A part is the cause when its strain over the last half minute is 1 or more.
+//! One that is the cause already stays it a little longer, so that the
+//! sentence does not come and go with each second.
+//!
+//! The program named is the one that used most of the part, if it used over a
+//! third. If none did, the sentence names the part alone.
+//!
+//! When the sentence is wrong, write the seconds down as a test here and look
+//! at `strain`.
+
+use std::time::Duration;
+
+use crate::programs::ProgramId;
+use crate::second::{Second, Used, mean, middle};
+
+/// How long a part holds work up before it is a cause, and how many seconds
+/// are measured before anything is said.
+const OVER: Duration = Duration::from_secs(30);
+const FEWEST: usize = 3;
+
+/// The share of the time that work waits for a part that holds it up, and the
+/// share that a part is busy where the waiting is not known.
+const WAITED: f64 = 0.2;
+const BUSY: f64 = 0.9;
+
+/// The share of the memory that programs can still have, below which it is
+/// short, and the bytes a second to swap and back that show it.
+const LEFT: f64 = 0.05;
+const SWAPPING: f64 = 8e6;
+
+/// The share of a drive that is in use when it is full, as metricsd(8) warns
+/// of it, and the degrees below a sensor's limit where it is hot.
+const FULL: f64 = 0.97;
+const NEAR: f64 = 5.0;
+
+/// The share of a part that a program used over which it is named.
+const MOST: f64 = 1.0 / 3.0;
+
+/// How far one second counts, so that a single wild one is no cause.
+const STRAIN_MOST: f64 = 1.25;
+
+/// The strain at which what is the cause already is it no more, and the
+/// seconds without it that do not end it.
+const STAYS: f64 = 0.85;
+const PAUSE: Duration = Duration::from_secs(5);
+
+/// A part of the computer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Part {
+    Processor,
+    Memory,
+    Disk,
+    Network,
+    Heat,
+}
+
+/// What a sentence says besides the part and the program.
+#[derive(Clone, Debug, PartialEq)]
+pub enum What {
+    /// The bytes a second to and from the disk, and whether work was measured
+    /// to wait.
+    Disk {
+        rate: f64,
+        waits: bool,
+    },
+    /// The share of all processors in use.
+    Processor {
+        share: f64,
+    },
+    /// A program that has this many processors' whole time, while others are
+    /// free.
+    Core {
+        cores: f64,
+    },
+    /// The bytes that programs can still have.
+    Memory {
+        left: u64,
+    },
+    /// Bytes a second, both ways.
+    Network {
+        rate: f64,
+    },
+    Heat {
+        celsius: f64,
+        limit: f64,
+    },
+    /// The bytes that are left on the drive at this place.
+    Full {
+        place: String,
+        left: u64,
+    },
+}
+
+/// Why the computer is slow.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cause {
+    pub what: What,
+    /// The program that used most of it.
+    pub by: Option<ProgramId>,
+    /// How long it has been so, as far as it was measured.
+    pub lasts: Duration,
+}
+
+impl Cause {
+    /// The part whose tile shows it.
+    pub fn part(&self) -> Part {
+        match self.what {
+            What::Disk { .. } | What::Full { .. } => Part::Disk,
+            What::Processor { .. } | What::Core { .. } => Part::Processor,
+            What::Memory { .. } => Part::Memory,
+            What::Network { .. } => Part::Network,
+            What::Heat { .. } => Part::Heat,
+        }
+    }
+}
+
+/// What the window says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Why {
+    /// Too little was measured.
+    #[default]
+    Looking,
+    /// Nothing slows the computer, as far as was measured.
+    Fine,
+    Because(Cause),
+    /// No part gives a number.
+    Unknown,
+}
+
+/// The strain of `part` in `second`; none when it was not measured.
+fn strain(second: &Second, part: Part) -> Option<f64> {
+    let waited = |waited: Option<f64>| waited.map(|share| share / WAITED);
+    let strain = match part {
+        Part::Processor => {
+            waited(second.waited.processor).or_else(|| second.processor.map(|busy| busy / BUSY))?
+        }
+        Part::Disk => waited(second.waited.disk)
+            .or_else(|| second.disk.as_ref().map(|disk| disk.busy / BUSY))?,
+        Part::Memory => waited(second.waited.memory).or_else(|| {
+            let memory = second.memory?;
+            let left = memory.available as f64 / memory.total as f64;
+            let swapping = second.swapping.unwrap_or(0.0) / SWAPPING;
+            Some(swapping.max(LEFT / left.max(LEFT / STRAIN_MOST)))
+        })?,
+        Part::Network => {
+            let network = second.network?;
+            network.down.max(network.up) / network.speed.filter(|&speed| speed > 0.0)? / BUSY
+        }
+        Part::Heat => {
+            let heat = second.heat?;
+            heat.celsius / (heat.limit? - NEAR).max(1.0)
+        }
+    };
+    Some(strain.min(STRAIN_MOST))
+}
+
+/// The program that used most of what `share` tells, if that is over a third.
+fn who(used: &[Used], share: impl Fn(&Used) -> f64) -> Option<ProgramId> {
+    let most = used.iter().max_by(|a, b| share(a).total_cmp(&share(b)))?;
+    (share(most) > MOST).then_some(most.program)
+}
+
+/// How long it has held up to the last of `seconds`, for which `holds` says
+/// whether it did: a pause of some seconds does not end it.
+fn lasts(seconds: &[Second], holds: impl Fn(&Second) -> bool) -> Duration {
+    let Some(last) = seconds.last() else { return Duration::ZERO };
+    let mut from = last.at;
+    for second in seconds.iter().rev() {
+        if from.saturating_sub(second.at) > PAUSE {
+            break;
+        }
+        if holds(second) {
+            from = second.at;
+        }
+    }
+    last.at.saturating_sub(from)
+}
+
+/// Why the computer is slow, from `seconds`, the oldest first, for a window
+/// that said `before`.
+pub fn why(seconds: &[Second], before: &Why) -> Why {
+    if seconds.len() < FEWEST {
+        return Why::Looking;
+    }
+    let from = seconds.last().map_or(Duration::ZERO, |last| last.at.saturating_sub(OVER));
+    let lately = &seconds[seconds.partition_point(|second| second.at <= from)..];
+    let lately = if lately.len() < FEWEST { &seconds[seconds.len() - FEWEST..] } else { lately };
+    let Some(last) = lately.last() else { return Why::Looking };
+    let was = match before {
+        Why::Because(cause) => Some(cause),
+        _ => None,
+    };
+    let used = middle(lately);
+
+    let mut measured = false;
+    // What holds up the most else comes first: memory that runs short has
+    // the disk busy too, and what waits for a disk leaves the processor free.
+    for part in [Part::Memory, Part::Disk, Part::Processor, Part::Heat, Part::Network] {
+        let Some(mean) = mean(lately.iter().filter_map(|second| strain(second, part))) else {
+            continue;
+        };
+        measured = true;
+        let stays = was.is_some_and(|cause| {
+            cause.part() == part && !matches!(cause.what, What::Core { .. } | What::Full { .. })
+        });
+        if mean < if stays { STAYS } else { 1.0 } {
+            continue;
+        }
+        let Some((what, by)) = told(lately, part, &used) else { continue };
+        let holds = |second: &Second| strain(second, part).is_some_and(|strain| strain >= STAYS);
+        return Why::Because(Cause { what, by, lasts: lasts(seconds, holds) });
+    }
+    if let Some(full) = last.volumes.iter().find(|v| v.free as f64 <= (1.0 - FULL) * v.size as f64)
+    {
+        let what = What::Full { place: full.place.clone(), left: full.free };
+        return Why::Because(Cause { what, by: None, lasts: Duration::ZERO });
+    }
+    if let Some(cause) = core(seconds, last.cores, &used, was) {
+        return Why::Because(cause);
+    }
+    if measured { Why::Fine } else { Why::Unknown }
+}
+
+/// What the sentence about `part` says of `lately`, and who used most of it.
+fn told(lately: &[Second], part: Part, used: &[Used]) -> Option<(What, Option<ProgramId>)> {
+    let last = lately.last()?;
+    Some(match part {
+        Part::Disk => {
+            let rate = |second: &Second| second.disk.as_ref().map(|disk| disk.rate);
+            let rate = mean(lately.iter().filter_map(rate)).unwrap_or(0.0);
+            // What the kernel writes back later is no program's.
+            let by = used.iter().map(|used| used.disk).sum::<f64>().max(rate).max(1.0);
+            let waits = last.waited.disk.is_some();
+            (What::Disk { rate, waits }, who(used, |used| used.disk / by))
+        }
+        Part::Processor => {
+            let share = mean(lately.iter().filter_map(|second| second.processor))?;
+            (What::Processor { share }, who(used, |used| used.processor / share.max(0.01)))
+        }
+        Part::Memory => {
+            let memory = last.memory?;
+            let taken = memory.total.saturating_sub(memory.available).max(1) as f64;
+            let by = who(used, |used| used.memory as f64 / taken);
+            (What::Memory { left: memory.available }, by)
+        }
+        Part::Network => {
+            let rate = |second: &Second| second.network.map(|network| network.down + network.up);
+            (What::Network { rate: mean(lately.iter().filter_map(rate))? }, None)
+        }
+        Part::Heat => {
+            let heat = last.heat?;
+            let share = mean(lately.iter().filter_map(|second| second.processor)).unwrap_or(1.0);
+            let what = What::Heat { celsius: heat.celsius, limit: heat.limit? };
+            (what, who(used, |used| used.processor / share.max(0.01)))
+        }
+    })
+}
+
+/// A program that has the whole time of a processor or more: it can go no
+/// faster though the computer has room, and it makes it warm.
+fn core(seconds: &[Second], cores: u32, used: &[Used], was: Option<&Cause>) -> Option<Cause> {
+    let all = f64::from(cores.max(1));
+    let most = used.iter().max_by(|a, b| a.processor.total_cmp(&b.processor))?;
+    let is = was.is_some_and(|cause| {
+        cause.by == Some(most.program) && matches!(cause.what, What::Core { .. })
+    });
+    let needs = if is { BUSY * STAYS } else { BUSY };
+    if most.processor * all < needs {
+        return None;
+    }
+    let holds = |second: &Second| {
+        let of = second.used.iter().find(|used| used.program == most.program);
+        of.is_some_and(|used| used.processor * all >= BUSY * STAYS)
+    };
+    let what = What::Core { cores: most.processor * all };
+    Some(Cause { what, by: Some(most.program), lasts: lasts(seconds, holds) })
+}
+
+#[cfg(test)]
+mod tests;

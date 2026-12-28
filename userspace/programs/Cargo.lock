@@ -3997,6 +3997,7 @@ dependencies = [
 name = "help-pack"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "serde",
  "serde_json",
 ]
@@ -5554,6 +5555,18 @@ dependencies = [
  "ctutils",
  "hybrid-array",
  "num-traits",
+]
+
+[[package]]
+name = "monitor"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "launchers",
+ "libc",
+ "manifest",
+ "serde_json",
+ "sysapi",
 ]
 
 [[package]]

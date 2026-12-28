@@ -370,9 +370,9 @@ impl Planner<'_, '_, '_> {
     /// `size`, from the chart's top, and its height.
     fn legend(&self, size: Size) -> (Vec<Entry>, f64) {
         let width = size.width;
-        let named = self.model.series.iter().filter(|series| series.name.is_some()).count();
+        let named = self.model.in_legend();
         let shaded = self.model.shades.is_some();
-        if self.kind.legend == Legend::Hidden || (named < 2 && !shaded) {
+        if self.kind.legend == Legend::Hidden || (named.len() < 2 && !shaded) {
             return (Vec::new(), 0.0);
         }
         let style = TextStyle::body();
@@ -416,9 +416,9 @@ impl Planner<'_, '_, '_> {
             });
             start += whole + TO_NEXT;
         };
-        if named >= 2 {
-            for (index, series) in self.model.series.iter().enumerate() {
-                if let Some(name) = &series.name {
+        if named.len() >= 2 {
+            for index in named {
+                if let Some(name) = &self.model.series[index].name {
                     put(Sample::Series(index), lay(name), None);
                 }
             }

@@ -5,21 +5,24 @@
 //! the tiles of the quick settings.
 //!
 //! All but the tiles is notifyd(8)'s, which keeps it and not a settings
-//! file: the page asks it over its socket, and asks again every few seconds,
-//! since the quick settings and notifications(1) change it too. While it
-//! does not answer, its part is dimmed and says why. The tiles are
+//! file. The page asks it over its socket and is told of what the quick settings
+//! and notifications(1) change ([`crate::followed`]), and asks again every few
+//! seconds while it is not told. While notifyd does not answer, its part is
+//! dimmed and says why. The tiles are
 //! `center.tiles` of desktop.json(5).
 //!
 //! An app's manifest names the kinds of notices it sends (ADR 1291), each of
 //! which is turned off by itself, here and on the page of the app.
 
-use std::path::Path;
+use std::io;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dukui::Attributes;
 use dukui::icon::decorative;
 use dukui::prelude::*;
-use dukui::subscription::every;
+use dukui::subscription::at;
 use dukui::time::Weekday;
 use launchers::adds::Adds;
 use manifest::bundle::id_said;
@@ -37,6 +40,7 @@ use super::power::{heading, labeled};
 use super::startup::icon;
 use super::{Elsewhere, Group, Page, PutBack, Undoes};
 use crate::change::Edit;
+use crate::followed::{self, Followed};
 use crate::key::Files;
 use crate::key::Key::{self, Desktop};
 use crate::rows::{Row, TARGET, own};
@@ -44,7 +48,7 @@ use crate::store::{App, Store, StoreCommand};
 
 const CENTER: Key = Desktop("center.tiles");
 
-/// How often notifyd is asked again while the page shows.
+/// How long after notifyd told no more it is asked again, while the page shows.
 const OFTEN: Duration = Duration::from_secs(3);
 
 /// How long notifyd has to answer.
@@ -106,6 +110,25 @@ pub(super) fn hear(socket: &Path) -> Result<Settings, Text> {
         Told::Settings(settings) => Ok(*settings),
         _ => Err(t!("notifications-unread")),
     }
+}
+
+/// Has `heard` get the settings that notifyd at `socket` keeps, and again each
+/// time that they change ([`followed::follow`]).
+pub(super) fn follow(
+    socket: PathBuf,
+    heard: impl FnMut(Option<Settings>) -> bool + Send + 'static,
+) -> io::Result<Followed> {
+    let connect = move || {
+        let stream = UnixStream::connect(&socket)?;
+        let client = Client::new(stream.try_clone()?)?;
+        client.ask(&Request::FollowSettings, &[])?;
+        Ok((client, stream))
+    };
+    let next = |client: &mut Client| match client.read(None)?.map(|heard| heard.told) {
+        Some(Told::Settings(settings)) => Ok(*settings),
+        _ => Err(io::Error::other("notifyd tells of no settings")),
+    };
+    followed::follow(connect, next, heard)
 }
 
 /// Has notifyd make `changes`, one after the other.
@@ -180,6 +203,10 @@ fn listen_to(notifyd: &Path, sessiond: &Path) -> Heard {
 #[derive(Clone, Debug, PartialEq)]
 enum NotifiedCommand {
     Heard(Heard),
+    /// notifyd told its settings, as they changed.
+    Told(Box<Settings>),
+    /// It tells no more.
+    Untold,
     /// The time to ask again.
     Tick,
     /// A change was made, or why not.
@@ -202,6 +229,8 @@ impl Commands for NotifiedCommand {
     fn id(&self) -> &'static str {
         match self {
             NotifiedCommand::Heard(_) => "notifications.heard",
+            NotifiedCommand::Told(_) => "notifications.told",
+            NotifiedCommand::Untold => "notifications.untold",
             NotifiedCommand::Tick => "notifications.tick",
             NotifiedCommand::Changed(_) => "notifications.changed",
             NotifiedCommand::Quiet(_) => "notifications.quiet",
@@ -296,6 +325,11 @@ pub(super) fn kinds(adds: &Adds) -> Vec<Notices> {
 struct Notified {
     store: Shared<Store>,
     heard: Option<Heard>,
+    /// How notifyd tells what changes, while it does.
+    told: Option<Followed>,
+    /// When it is asked again, while it does not tell. A time, since a timer
+    /// that began anew each time that it ends would ask it without a pause.
+    again: Option<DateTime>,
     /// The schedule that was on last, which turning it on again gives back.
     hours: Schedule,
 }
@@ -406,7 +440,7 @@ fn tiles(value: &Value, tile: &str, shown: bool) -> Value {
 
 impl Notified {
     fn new(store: Shared<Store>) -> Notified {
-        Notified { store, heard: None, hours: Schedule::nights() }
+        Notified { store, heard: None, told: None, again: None, hours: Schedule::nights() }
     }
 
     fn listen(&self, cx: &mut Cx<Notified>) {
@@ -415,6 +449,26 @@ impl Notified {
             move || listen_to(&computer.notifyd, &computer.sessiond),
             NotifiedCommand::Heard,
         );
+    }
+
+    /// Has notifyd tell what changes elsewhere, unless it does.
+    fn follow(&mut self, cx: &mut Cx<Notified>) {
+        if self.told.is_none() {
+            let (sender, notifyd) = (cx.sender(), self.store.get().computer().notifyd.clone());
+            let heard = move |settings: Option<Settings>| {
+                let told = settings.map(|settings| NotifiedCommand::Told(Box::new(settings)));
+                sender.send(told.unwrap_or(NotifiedCommand::Untold))
+            };
+            self.told = follow(notifyd, heard).ok();
+            self.again = self.told.is_none().then(|| cx.now().plus(OFTEN));
+        }
+    }
+
+    /// The hours that the page has, by `settings` if they have any.
+    fn hours_of(&mut self, settings: &Settings) {
+        if let Some(hours) = &settings.do_not_disturb.schedule {
+            self.hours = hours.clone();
+        }
     }
 
     fn settings(&self) -> Option<&Settings> {
@@ -618,9 +672,11 @@ impl Component for Notified {
 
     fn command_state(&self, command: &NotifiedCommand) -> CommandState {
         match command {
-            NotifiedCommand::Heard(_) | NotifiedCommand::Tick | NotifiedCommand::Changed(_) => {
-                CommandState::available()
-            }
+            NotifiedCommand::Heard(_)
+            | NotifiedCommand::Told(_)
+            | NotifiedCommand::Untold
+            | NotifiedCommand::Tick
+            | NotifiedCommand::Changed(_) => CommandState::available(),
             NotifiedCommand::Tile(..) if self.store.get().is_fixed(CENTER) => {
                 CommandState::unavailable(t!("fixed")).managed()
             }
@@ -643,19 +699,27 @@ impl Component for Notified {
     }
 
     fn subscriptions(&self) -> Subscriptions<NotifiedCommand> {
-        subscriptions![Some(every(OFTEN, |_| NotifiedCommand::Tick))]
+        subscriptions![self.again.map(|then| at(then, |_| NotifiedCommand::Tick))]
     }
 
     fn run(&mut self, command: NotifiedCommand, cx: &mut Cx<Notified>) {
         let schedule = self.settings().and_then(|its| its.do_not_disturb.schedule.clone());
         let change = match command {
             NotifiedCommand::Heard(heard) => {
-                if let Ok(Settings { do_not_disturb, .. }) = &heard.settings
-                    && let Some(hours) = &do_not_disturb.schedule
-                {
-                    self.hours = hours.clone();
+                if let Ok(settings) = &heard.settings {
+                    self.hours_of(settings);
                 }
                 self.heard = Some(heard);
+                return self.follow(cx);
+            }
+            NotifiedCommand::Told(settings) => {
+                self.hours_of(&settings);
+                let modes = self.heard.as_ref().is_some_and(|heard| heard.modes);
+                self.heard = Some(Heard { settings: Ok(*settings), modes });
+                return;
+            }
+            NotifiedCommand::Untold => {
+                (self.told, self.again) = (None, Some(cx.now().plus(OFTEN)));
                 return;
             }
             NotifiedCommand::Tick => return self.listen(cx),

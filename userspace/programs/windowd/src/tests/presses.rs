@@ -4,6 +4,8 @@
 //! What windowd tells authd of a press that a program asks for an
 //! administrator's work by (ADR 1272). authd is this test.
 
+use std::time::Duration;
+
 use accounts::request::PressAsked;
 use input::abi::KEY_A;
 use sysapi::time::monotonic_ns;
@@ -28,6 +30,7 @@ fn with_settings(kind: Kind) -> (World, Program) {
     shows(&mut world, &other, "Other");
     let settings = program(&mut world, SETTINGS, kind);
     shows(&mut world, &settings, "Settings");
+    waits();
     (world, settings)
 }
 
@@ -47,6 +50,11 @@ fn window(world: &mut World, process: u64, serial: u32) -> Option<u64> {
 
 fn did(world: &mut World, process: u64, serial: u32) -> bool {
     window(world, process, serial).is_some()
+}
+
+/// The person waits longer than between the presses of a double click.
+pub(super) fn waits() {
+    std::thread::sleep(Duration::from_millis(600));
 }
 
 /// The person clicks at `at`: the serial of the release, by which a button of
@@ -111,6 +119,7 @@ fn authd_hears_which_window_a_press_was_in_by_a_number_that_no_other_gets() {
     assert_eq!(world.desktop.take_ended(), [Ended::Window(first)]);
     assert_eq!(world.desktop.take_ended(), [], "it is said once");
     shows(&mut world, &settings, "Settings");
+    waits();
     let serial = press(&mut world, &settings);
     let next = window(&mut world, SETTINGS, serial).unwrap();
     assert!(next != 0 && next != first, "{next}");
@@ -141,6 +150,7 @@ fn a_click_through_what_another_program_shows_over_the_window_is_in_none() {
     shows(&mut world, &settings, "Settings");
     let (left, top) = middle((320, 200));
     let at = (left as i32 + 160, top as i32 + 100);
+    waits();
     let serial = clicks(&mut world, &settings, at);
     let first = window(&mut world, SETTINGS, serial).unwrap();
     assert_ne!(first, 0);
@@ -165,6 +175,7 @@ fn a_click_through_what_another_program_shows_over_the_window_is_in_none() {
     let serial = clicks(&mut world, &settings, at);
     assert_eq!(window(&mut world, SETTINGS, serial), Some(0));
     // The page lies in front now, for the person to see.
+    waits();
     let serial = clicks(&mut world, &settings, at);
     assert_eq!(window(&mut world, SETTINGS, serial), Some(first));
 }
@@ -194,8 +205,70 @@ fn a_key_counts_for_no_window_that_another_programs_window_lies_over() {
     });
     assert_eq!(window(&mut world, SETTINGS, serial), Some(0));
     // The page lies open to the person.
+    waits();
     let serial = press(&mut world, &settings);
     assert_ne!(window(&mut world, SETTINGS, serial), Some(0));
+}
+
+#[test]
+fn a_double_press_on_a_window_that_goes_at_the_first_counts_for_none_under_it() {
+    let mut world = World::one_screen();
+    let settings = program(&mut world, SETTINGS, Kind::Own);
+    shows(&mut world, &settings, "Settings");
+    let (left, top) = middle((320, 200));
+    let at = (left as i32 + 160, top as i32 + 100);
+    let over = program(&mut world, OTHER, Kind::Own);
+    // "Click twice to go on", where the page has its button.
+    for by_key in [false, true] {
+        waits();
+        shows(&mut world, &over, "Other");
+        if by_key {
+            press(&mut world, &over);
+        } else {
+            clicks(&mut world, &over, at);
+        }
+        closes(&mut world, &over);
+        // Nor does a third count that comes as fast.
+        for _ in 0..2 {
+            let serial = if by_key {
+                press(&mut world, &settings)
+            } else {
+                clicks(&mut world, &settings, at)
+            };
+            assert_eq!(window(&mut world, SETTINGS, serial), Some(0), "by key: {by_key}");
+        }
+        waits();
+        let serial = clicks(&mut world, &settings, at);
+        assert_ne!(window(&mut world, SETTINGS, serial), Some(0), "by key: {by_key}");
+        let serial = clicks(&mut world, &settings, at);
+        assert_ne!(window(&mut world, SETTINGS, serial), Some(0), "its own double click");
+    }
+}
+
+#[test]
+fn a_press_where_another_window_lay_until_just_now_counts_for_none() {
+    let mut world = World::one_screen();
+    let settings = program(&mut world, SETTINGS, Kind::Own);
+    shows(&mut world, &settings, "Settings");
+    let (left, top) = middle((320, 200));
+    let at = (left as i32 + 160, top as i32 + 100);
+    let over = program(&mut world, OTHER, Kind::Own);
+    for by_key in [false, true] {
+        let does = |world: &mut World| {
+            let serial =
+                if by_key { press(world, &settings) } else { clicks(world, &settings, at) };
+            window(world, SETTINGS, serial)
+        };
+        waits();
+        // The person's pointer is on its button, and it goes.
+        shows(&mut world, &over, "Other");
+        world.point(at.0, at.1);
+        waits();
+        closes(&mut world, &over);
+        assert_eq!(does(&mut world), Some(0), "by key: {by_key}");
+        waits();
+        assert_ne!(does(&mut world), Some(0), "by key: {by_key}");
+    }
 }
 
 #[test]

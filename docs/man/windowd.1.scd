@@ -979,8 +979,8 @@ one the pointer is on, until the person has marked what they want:
 *A part*
 	A drag marks it, with its size in pixels at its corner, and letting
 	go takes it. The arrow keys move a part by 16 pixels, with Ctrl by
-	one, and with Shift they change its size. *Enter* takes it, or the
-	whole screen where none is marked.
+	one, and with Shift they change its size, and one that is held goes
+	on. *Enter* takes the part, or the whole screen where none is marked.
 
 *A window*
 	The window under the pointer is lit, or the one the arrow keys are
@@ -2004,7 +2004,10 @@ and as the session locks, which lock the page. The number is 0, which unlocks no
 and is good for no change of a page, where the window did not lie open to the person:
 for a click where another window lay over the pointer, for a key where a window of
 another program lay over any part of it, and for what was done before the session
-locked.
+locked. It is 0 also for a press that comes as soon after one on another program's
+window as the second of a double click does (_double_click_ms_), and for one where
+another program's window lay that short a time before: it may have gone away under
+the pointer, and the person meant the press for it.
 When windowd cannot tell authd so, it ends the connection, and authd locks every
 page of the session.
 

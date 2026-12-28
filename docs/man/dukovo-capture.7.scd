@@ -64,10 +64,16 @@ The screens stand still. A box beside the pointer shows the pixels around it
 large, with the code of the one in the middle and its name. A box on top says
 which app wants the color and what for, in the app's words. The person clicks
 the color, or goes there with the arrow keys, a pixel each, or ten with Shift,
-and presses Enter or the space bar. The screen reader says the color's name
-after each step. A press in the first 0.3 seconds gives nothing, so that nobody
-gives a color with the second press of a double click. Neither does a program
-that drives the desktop.
+and presses Enter or the space bar. An arrow key that is held goes on, after the
+delay and as often as the person set for a held key. The screen reader says the
+color's name after each step, and once a held key comes up. A press in the first
+0.3 seconds gives nothing, so that nobody gives a color with the second press of
+a double click. Neither does a program that drives the desktop.
+
+The color is the one that the screen shows without what is for the person's eyes
+alone: the night tint, the color filters and the magnifier. With the night tint
+on it looks warmer to the person, in the box as well, than the code that the app
+gets.
 
 What is never in a frame has no color: a plate stands there, and the box says
 "Hidden". It ends with Escape, with the app's window or the app's request, and

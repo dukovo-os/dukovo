@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The addresses of the pages of Settings and of the manual, which open as
-//! links do: `settings://apps/documents` and `manual://5/service.toml`. The
+//! The addresses of the pages of Settings, of the manual and of the system's
+//! tools, which open as links do: `settings://apps/documents`,
+//! `manual://5/service.toml` and `tool://monitor`. The
 //! system starts the program that shows them, so an app needs no right to
 //! start one. When no page opens, the log says whether the system has a
 //! program for such links.
@@ -50,11 +51,20 @@ pub(crate) fn help_address(page: &str) -> Option<Url> {
     })
 }
 
+/// The address of the system's tool `name`, if it is one that apps open.
+pub(super) fn of_tool(name: &str) -> Option<Url> {
+    let is_tool = apps::TOOLS.contains(&name);
+    Url::parse(&format!("tool://{name}")).ok().filter(|_| is_tool)
+}
+
 /// The page that `link` is the address of, as docd is asked for it; `None`
 /// for a link that is an app's to open.
 pub(crate) fn page_of(link: &str) -> Option<apps::Page> {
     if let Some(name) = link.strip_prefix("settings://") {
         return Some(apps::Page::Settings(name.to_owned()));
+    }
+    if let Some(name) = link.strip_prefix("tool://") {
+        return Some(apps::Page::Tool(name.to_owned()));
     }
     let (section, name) = link.strip_prefix("manual://")?.split_once('/')?;
     Some(apps::Page::Manual { name: name.to_owned(), section: section.to_owned() })
@@ -65,6 +75,7 @@ pub(crate) fn unopened(link: &Url) -> Text {
     match link.scheme() {
         "settings" => Text::message("dukui-link-no-settings"),
         "manual" => Text::message("dukui-link-no-manual"),
+        "tool" => Text::message("dukui-link-no-tool"),
         _ => Text::message("dukui-link-no-app").arg("site", link.host().to_owned()),
     }
 }
@@ -95,7 +106,9 @@ fn is_plain(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SettingsPage, no_manual, of_manual, of_settings, unopened};
+    use file_work::apps;
+
+    use super::{SettingsPage, no_manual, of_manual, of_settings, of_tool, page_of, unopened};
     use crate::{Text, Url};
 
     fn settings(name: &'static str) -> Option<String> {
@@ -133,10 +146,20 @@ mod tests {
     }
 
     #[test]
+    fn a_tool_has_an_address_when_it_is_one_that_apps_open() {
+        let monitor = of_tool("monitor").expect("a tool");
+        assert_eq!(monitor.as_str(), "tool://monitor");
+        assert_eq!(page_of("tool://monitor"), Some(apps::Page::Tool("monitor".into())));
+        assert_eq!(of_tool("terminal"), None);
+        assert_eq!(of_tool("monitor/x"), None);
+    }
+
+    #[test]
     fn a_page_that_nothing_opens_is_not_called_a_site() {
         let said = |link: &str| unopened(&Url::parse(link).expect("an address"));
         assert_eq!(said("settings://apps/documents"), Text::message("dukui-link-no-settings"));
         assert_eq!(said("manual://5/service.toml"), Text::message("dukui-link-no-manual"));
+        assert_eq!(said("tool://monitor"), Text::message("dukui-link-no-tool"));
         let site = Text::message("dukui-link-no-app").arg("site", "example.org".to_owned());
         assert_eq!(said("https://example.org/a"), site);
     }

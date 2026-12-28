@@ -29,6 +29,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Keyboards and mice](input.md)
 - [The desktop](desktop.md)
 - [Help](help.md)
+- [When the computer is slow](monitor.md)
 - [Your files](your-files.md)
 - [Text editor](text-editor.md)
   - [Edit a system file](edit-a-system-file.md)

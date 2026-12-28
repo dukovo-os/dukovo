@@ -155,20 +155,23 @@ person or client sends it. It lists what it goes on to use too, because the
 person's answer begins a new chain of commands. `input.control` has no name in
 `uses`.
 
-## Pages of Settings and of the manual
+## Pages of Settings, the manual and the system's tools
 
 `cx.open_settings(SettingsPage::Permissions)` opens Settings where the person
 changes their mind. It takes the name of another page too, as Settings lists
-it, and `cx.open_manual` opens a page of the manual:
+it. `cx.open_manual` opens a page of the manual, and `cx.open_tool` one of the
+system's tools by its launcher's name, as System monitor:
 
 ```rust
 cx.open_settings("date-and-time");
 cx.open_manual("service.toml(5)");
+cx.open_tool("monitor");
 ```
 
-A page of the manual opens in a terminal. The system opens either, as it opens a link, so your app needs no right to
-start a program. Where nothing opens it, the window says so. In a chain that a
-client or a web page began, no page opens. In a test, `opened_settings()` and
+A page of the manual opens in Help. The system opens each of them, as it opens
+a link, so your app needs no right to start a program. A tool starts with
+nothing said to it, and `monitor` is the one that apps open. Where nothing opens it, the window says so. In a chain that a
+client or a web page began, none opens. In a test, `opened_settings()` and
 `opened_links()` tell what was asked for.
 
 ## Trying it

@@ -237,7 +237,9 @@ a line in the log, and the account goes on without it.
 # SETTINGS
 
 *{"ask":"settings"}* gives the account's settings and *{"ask":"set",...}*
-changes one; *notifications*(1) does both and says what each is. A
+changes one; *notifications*(1) does both and says what each is.
+*{"ask":"follow-settings"}* gives them and keeps the connection open, on which
+they come again each time that they change, and nothing else. A
 program of the account's may, but none in a bundle's sandbox, so an app
 that was turned off cannot turn itself on again.
 

@@ -60,6 +60,7 @@ pub const SCHEMES_KEPT: &[&str] = &[
     "manual",
     "settings",
     "skill",
+    "tool",
     "ui",
     "vbscript",
 ];

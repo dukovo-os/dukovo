@@ -365,9 +365,10 @@ where
     /// What the person has set of the keyboard's aids, and turned on
     /// or off with their keys since.
     keys_set: Keys,
-    /// How long a held key waits before it repeats, which is how long
-    /// mouse keys wait before the pointer moves on by itself.
-    repeat_delay_ms: u32,
+    /// How many milliseconds a held key waits before it repeats, which is how
+    /// long mouse keys wait before the pointer moves on by itself, and how
+    /// often a second it repeats then.
+    repeat: (u32, u32),
     /// Mouse keys, while they are on (ADR 0893), and the keys of the
     /// number pad whose press was theirs: the release is too.
     mouse: Option<MouseKeys>,
@@ -538,7 +539,7 @@ where
             rescaled: false,
             aids: KeyAids::default(),
             keys_set: Keys::default(),
-            repeat_delay_ms: as_built.repeat_delay_ms,
+            repeat: (as_built.repeat_delay_ms, as_built.repeat_rate),
             mouse: None,
             pad: Vec::new(),
             stick_curve: Curve::default(),
@@ -610,8 +611,9 @@ where
             self.magnifying = settings.magnifier;
             self.magnify();
         }
-        if (self.keys_set, self.repeat_delay_ms) != (settings.keys, settings.repeat_delay_ms) {
-            (self.keys_set, self.repeat_delay_ms) = (settings.keys, settings.repeat_delay_ms);
+        let repeat = (settings.repeat_delay_ms, settings.repeat_rate);
+        if (self.keys_set, self.repeat) != (settings.keys, repeat) {
+            (self.keys_set, self.repeat) = (settings.keys, repeat);
             self.aid_keys(monotonic_ns());
         }
         if self.screens_set != settings.screens && !self.trial.refuses(&settings.screens) {
@@ -1333,11 +1335,8 @@ where
             self.told(now_ns, code, pressed);
         }
         self.aids.set_slow(keys.slow());
-        let pace = Pace {
-            speed: keys.mouse_speed,
-            ramp_ms: keys.mouse_ramp_ms,
-            delay_ms: self.repeat_delay_ms,
-        };
+        let pace =
+            Pace { speed: keys.mouse_speed, ramp_ms: keys.mouse_ramp_ms, delay_ms: self.repeat.0 };
         match (&mut self.mouse, keys.mouse) {
             (Some(mouse), true) => mouse.set_pace(pace),
             (None, true) => self.mouse = Some(MouseKeys::new(pace)),
@@ -2294,6 +2293,8 @@ where
         self.settle_card_keys();
         if pressed {
             self.manager.hush(&mut self.shell);
+        } else {
+            self.marking_key_up(code);
         }
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         let desktopd = self.desktop_takes_keys(time_ns);
@@ -2647,7 +2648,8 @@ where
             let now_ns = monotonic_ns();
             let (presses::Sent::Key { pressed } | presses::Sent::Button { pressed, .. }) = sent;
             self.shell.clipboard.inputs.sent(&client.id(), serial, pressed, now_ns);
-            self.shell.sent_in(surface, serial, sent, now_ns);
+            let clock = (now_ns, self.manager.double_click_ns);
+            self.shell.sent_in(surface, serial, sent, clock);
         }
     }
 
@@ -2757,7 +2759,7 @@ where
             on.iter().for_each(|on| self.shell.given_keys.pressed_in(on));
         }
         let focus = pointer.current_focus();
-        let sent = presses::Sent::Button { pressed, over: over.as_ref() };
+        let sent = presses::Sent::Button { pressed, over: over.as_ref(), at };
         self.sent_input(focus.as_ref(), serial.into(), sent);
         pointer.button(&mut self.shell, &event);
         pointer.frame(&mut self.shell);
@@ -3321,6 +3323,8 @@ where
             self.settle();
         }
         self.picture_step(now_ns);
+        let quick_ns = self.manager.double_click_ns;
+        self.shell.acts.look(&self.shell.windows, monotonic_ns(), quick_ns);
         if self.tint_due.is_some_and(|due| due <= now_ns) {
             self.color();
         }

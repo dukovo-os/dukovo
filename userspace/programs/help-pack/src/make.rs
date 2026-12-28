@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+use miniz_oxide::deflate::compress_to_vec;
+
 use crate::{DoIt, Index, Kind, MAGIC, Page, Topic, html, scd, words};
 
 /// Where the pages lie.
@@ -135,15 +137,21 @@ fn answer(made: &mut Made, file: &Path) -> io::Result<()> {
 /// How much a word of an answer's `asks` says about it.
 const ASKED: u16 = 60;
 
+/// How hard the pages are pressed together, of 10: it takes the build a
+/// second.
+const LEVEL: u8 = 9;
+
+/// A pack that is being made.
 #[derive(Default)]
-struct Made {
+pub(crate) struct Made {
     index: Index,
-    text: String,
+    /// The pages' Markdown, each compressed on its own.
+    texts: Vec<u8>,
 }
 
 impl Made {
     #[expect(clippy::too_many_arguments, reason = "a page's parts")]
-    fn add(
+    pub(crate) fn add(
         &mut self,
         id: &str,
         title: &str,
@@ -189,8 +197,8 @@ impl Made {
         for (word, weight) in weights {
             self.index.words.entry(word).or_default().push((number, weight));
         }
-        let at = self.text.len();
-        self.text.push_str(text);
+        let at = self.texts.len();
+        self.texts.extend(compress_to_vec(text.as_bytes(), LEVEL));
         self.index.pages.push(Page {
             id: id.to_owned(),
             title: title.to_owned(),
@@ -199,7 +207,7 @@ impl Made {
             topic,
             do_it,
             at,
-            len: text.len(),
+            len: self.texts.len() - at,
         });
         Ok(())
     }
@@ -218,13 +226,14 @@ impl Made {
         }
     }
 
-    fn finish(self) -> io::Result<Vec<u8>> {
+    pub(crate) fn finish(self) -> io::Result<Vec<u8>> {
         let index = serde_json::to_vec(&self.index).map_err(io::Error::other)?;
+        let index = compress_to_vec(&index, LEVEL);
         let len = u32::try_from(index.len()).map_err(io::Error::other)?;
         let mut out = MAGIC.to_vec();
         out.extend_from_slice(&len.to_le_bytes());
         out.extend_from_slice(&index);
-        out.extend_from_slice(self.text.as_bytes());
+        out.extend_from_slice(&self.texts);
         if out.len() > crate::MOST {
             return Err(io::Error::other("the pack is larger than Help reads"));
         }

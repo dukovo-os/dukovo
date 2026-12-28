@@ -593,7 +593,7 @@ pub struct Open {
 }
 
 /// A page of the system's own to be shown, which is no link: no app sends
-/// another an address of `settings:` or `manual:`.
+/// another an address of `settings:`, `manual:` or `tool:`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Page {
@@ -608,7 +608,13 @@ pub enum Page {
         /// Its section.
         section: String,
     },
+    /// One of the [`TOOLS`], by its launcher's name.
+    Tool(String),
 }
+
+/// The tools of the system that an app may open: each only shows something,
+/// and starts with nothing said to it.
+pub const TOOLS: &[&str] = &["monitor"];
 
 /// The section of a [`Page::Manual`] that is a topic of Help, not a page of
 /// the manual.
@@ -636,6 +642,9 @@ impl Page {
         };
         let word = |text: &str, more: &str| of(text, PAGE_MAX, more);
         match self {
+            Page::Tool(name) => {
+                TOOLS.iter().find(|tool| *tool == name).map(|tool| (*tool, Vec::new()))
+            }
             Page::Settings(page) => {
                 let is_small = !page.bytes().any(|b| b.is_ascii_uppercase());
                 if let Some(its) = page.strip_prefix(OF_APPS) {
@@ -1372,6 +1381,10 @@ mod page_tests {
         for its in ["", "../x", "-x", "A.b", "a.b/", "a.b/../c", "a.b/c/d", "a.b/--c", &long] {
             let page = Page::Settings(format!("apps/installed/{its}"));
             assert_eq!(page.shown_by(), None, "{its:?}");
+        }
+        assert_eq!(Page::Tool("monitor".into()).shown_by(), Some(("monitor", vec![])));
+        for name in ["", "terminal", "monitor/x", "Monitor", "--monitor"] {
+            assert_eq!(Page::Tool(name.into()).shown_by(), None, "{name:?}");
         }
         let words = manual("File::Find", "3pm").map(|(_, words)| words.join(" "));
         assert_eq!(words.as_deref(), Some("--page=File::Find(3pm)"));

@@ -31,7 +31,7 @@ use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ClientId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{Logical, Point};
+use smithay::utils::{Logical, Point, Rectangle};
 use smithay::wayland::seat::WaylandFocus;
 use sysapi::net::connect_now;
 
@@ -188,6 +188,10 @@ pub enum Ended {
     Window(u64),
 }
 
+/// Where the windows lie on the desktop, each with its popups and its program,
+/// from the front to the back.
+type Stack = Vec<(Window, ClientId, Rectangle<i32, Logical>)>;
+
 /// In which window the person did what the programs were told of in the last
 /// second, and the windows that authd has heard of.
 #[derive(Debug, Default)]
@@ -201,6 +205,13 @@ pub struct Acts {
     /// in, and over that of the last key.
     button_under: bool,
     key_under: bool,
+    /// The program whose window the last press went to, whether that counted
+    /// for its window, and when it was.
+    last_press: Option<(ClientId, bool, u64)>,
+    /// How the windows lie, as this looked last, and how they lay a moment
+    /// before, each until when.
+    stack: Stack,
+    past: Vec<(Stack, u64)>,
     /// The windows that a question of authd's was answered with, each with a
     /// number that no other gets.
     known: Vec<(u64, Window)>,
@@ -218,6 +229,51 @@ impl Acts {
         self.last += 1;
         self.known.push((self.last, window.clone()));
         self.last
+    }
+
+    /// Whether a press at `now_ns` in a window of `client` goes on from one
+    /// that was no more than `quick_ns` before it and counted for no window of
+    /// that program: the second of a double click on a window that went away
+    /// at the first, which the person did not mean for what lay under it.
+    fn goes_on(&self, client: &ClientId, now_ns: u64, quick_ns: u64) -> bool {
+        self.last_press.as_ref().is_some_and(|(its, counted, at)| {
+            now_ns.saturating_sub(*at) <= quick_ns && !(*counted && its == client)
+        })
+    }
+
+    /// Notes at `now_ns` how `windows` lie, for as long as `quick_ns`. The
+    /// desktop has it look with each frame.
+    pub fn look(&mut self, windows: &Windows, now_ns: u64, quick_ns: u64) {
+        self.past.retain(|(_, until)| now_ns.saturating_sub(*until) <= quick_ns);
+        let place = |window: &Window| {
+            let client = window.wl_surface()?.client()?.id();
+            Some((window.clone(), client, windows.space.element_bbox(window)?))
+        };
+        let stack: Stack = windows.stacked().filter_map(|framed| place(&framed.window)).collect();
+        if stack != self.stack {
+            self.past.push((std::mem::replace(&mut self.stack, stack), now_ns));
+        }
+    }
+
+    /// Whether `window` of `client` lay open all the while to who does what
+    /// `sent` says. A program sees the pointer come to a button of its own, and
+    /// could take its window away just before the press, which then fell on what
+    /// is under it.
+    fn lay_open(&self, window: &Window, client: &ClientId, sent: Sent<'_>) -> bool {
+        let is_open = |stack: &Stack| match sent {
+            Sent::Button { at, .. } => {
+                let mut there = stack.iter().filter(|(.., place)| place.to_f64().contains(at));
+                there.next().is_some_and(|(_, its, _)| its == client)
+            }
+            Sent::Key { .. } => {
+                let Some(nth) = stack.iter().position(|(its, ..)| its == window) else {
+                    return false;
+                };
+                let place = stack[nth].2;
+                !stack[..nth].iter().any(|(_, its, other)| its != client && other.overlaps(place))
+            }
+        };
+        self.past.iter().all(|(stack, _)| is_open(stack))
     }
 
     /// In which window the event `serial`, or the act of `at_ns`, was, no more
@@ -267,27 +323,40 @@ impl Shell {
     /// `serial` at `now_ns`. What one program shows the person over the window
     /// of another is no reason to change a setting in that, so an event counts
     /// for its window only if that lies open: a button's where the pointer is,
-    /// and a key's as a whole, since a key is pressed at no place.
-    pub fn sent_in(&mut self, surface: &WlSurface, serial: u32, sent: Sent<'_>, now_ns: u64) {
-        let window = self.window_around(surface);
+    /// and a key's as a whole, since a key is pressed at no place. A press
+    /// less than `quick_ns` after one on another program's window counts for
+    /// none either, nor one where something else lay that short a time before.
+    pub fn sent_in(
+        &mut self,
+        surface: &WlSurface,
+        serial: u32,
+        sent: Sent<'_>,
+        (now_ns, quick_ns): (u64, u64),
+    ) {
+        let Some(window) = self.window_around(surface) else { return };
+        let Some(client) = surface.client().map(|client| client.id()) else { return };
+        let (mut is_under, pressed) = match sent {
+            Sent::Button { pressed, over, .. } => (over != Some(&window), pressed),
+            Sent::Key { pressed } => (is_covered(&self.windows, &window), pressed),
+        };
+        let acts = &mut self.acts;
+        if pressed {
+            acts.look(&self.windows, now_ns, quick_ns);
+            is_under |= acts.goes_on(&client, now_ns, quick_ns);
+            is_under |= !acts.lay_open(&window, &client, sent);
+            acts.last_press = Some((client, !is_under, now_ns));
+        }
         // A program may act on the release, which finds its window in front
         // once the press brought it there, or once what lay over it is gone.
-        let (is_under, pressed, was_under) = match sent {
-            Sent::Button { pressed, over } => {
-                (over != window.as_ref(), pressed, &mut self.acts.button_under)
-            }
-            Sent::Key { pressed } => {
-                let is_under =
-                    window.as_ref().is_some_and(|window| is_covered(&self.windows, window));
-                (is_under, pressed, &mut self.acts.key_under)
-            }
+        let was_under = match sent {
+            Sent::Button { .. } => &mut acts.button_under,
+            Sent::Key { .. } => &mut acts.key_under,
         };
         *was_under = is_under || (!pressed && *was_under);
         let is_open = !*was_under;
-        let events = &mut self.acts.events;
-        events.retain(|(.., at)| now_ns.saturating_sub(*at) <= PASTE_WINDOW_NS);
-        if let Some(window) = window.filter(|_| is_open) {
-            events.push((serial, window, now_ns));
+        acts.events.retain(|(.., at)| now_ns.saturating_sub(*at) <= PASTE_WINDOW_NS);
+        if is_open {
+            acts.events.push((serial, window, now_ns));
         }
     }
 
@@ -332,9 +401,10 @@ impl Shell {
 pub enum Sent<'a> {
     /// A key, which went down if it is `pressed`.
     Key { pressed: bool },
-    /// A button. `over` is the window that lies uppermost where the pointer
-    /// is, whether or not it lets the pointer through ([`uppermost`]).
-    Button { pressed: bool, over: Option<&'a Window> },
+    /// A button, with the pointer at `at`. `over` is the window that lies
+    /// uppermost there, whether or not it lets the pointer through
+    /// ([`uppermost`]).
+    Button { pressed: bool, over: Option<&'a Window>, at: Point<f64, Logical> },
 }
 
 /// Whether a window of another program lies over any part of `window`, with

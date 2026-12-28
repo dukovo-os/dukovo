@@ -67,7 +67,7 @@ the person is in that app, and once a second at the most.
 An app has a link opened by the app whose manifest names its scheme, which the
 desktop starts with it. The link is at most 8192 bytes, with no line end,
 space or invisible character, and is of no scheme that holds code or that is
-the system's own, as _file_, _settings_ and _manual_ are. An app sends one a
+the system's own, as _file_, _settings_, _manual_ and _tool_ are. An app sends one a
 second at the most, and the desktop starts nothing unless the person is in
 that app. Where no app has such links by itself and some could, docd names up to
 8 of them to the desktop, which asks the person. The app that sent the link
@@ -86,12 +86,13 @@ was sent, if any. The desktop starts the app with a number for that in the
 variable _DUKUI_SENT_BY_. A number that docd does not know says only that the
 link is not the person's.
 
-A page of Settings or of the manual is no link, and has an ask of its own. A
-page of Settings is a word of the letters a to z, digits and *-*, or two with a
-*/* between them; a page of the
+A page of Settings, a page of the manual or a tool of the system is no link,
+and has an ask of its own. A page of Settings is a word of the letters a to z,
+digits and *-*, or two with a */* between them; a page of the
 manual is a name and a section. Each is at most 64 bytes, and none can be taken
-for an option or a path. docd has the desktop start *settings*(1) on the page,
-or a terminal that stays with *man*(1) on it. The rule of links holds: an app
+for an option or a path. A tool is one of those that only show something, by
+its launcher's name: _monitor_. docd has the desktop start *settings*(1) or
+*help*(1) on the page, or the tool with nothing said to it. The rule of links holds: an app
 has one a second, and the desktop starts nothing unless the person is in it.
 
 An app may have a file or folder in its hands shown to the person in the folder

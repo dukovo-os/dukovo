@@ -18,6 +18,7 @@ dukui-refused-out-of-range = The value is outside the range this accepts.
 dukui-refused-permission = The app has no permission for this, and only the person can give it. Ask them to do this in the app themselves: the system asks them just after they press something there. If it does not, they can allow it in Settings.
 dukui-refused-open-settings = Settings opens only for what the person does in the app.
 dukui-refused-open-manual = The manual opens only for what the person does in the app.
+dukui-refused-open-tool = A tool of the system opens only for what the person does in the app.
 dukui-refused-show-in-folder = A file is shown in its folder only for what the person does in the app.
 dukui-refused-capture = Only the person can have the screen captured. Ask them to start it in the app themselves.
 
@@ -1056,6 +1057,7 @@ dukui-link-no-app = No app on this computer opens links to { $site }.
 dukui-link-no-settings = Settings cannot be opened from an app yet.
 dukui-help-none = There is no help page for this window yet.
 dukui-link-no-manual = The manual cannot be opened from an app yet.
+dukui-link-no-tool = The system’s tools cannot be opened from an app yet.
 # { $page } is what was asked for, such as "useradd" where "useradd(8)" is one.
 dukui-link-no-page = The manual has no page “{ $page }”.
 

@@ -44,7 +44,7 @@ const SCHEME_MAX: usize = 32;
 const HOLDS_CODE: &[&str] = &["about", "blob", "data", "javascript", "vbscript"];
 
 /// The schemes of the system's own, which no app sends another.
-const SYSTEM: &[&str] = &["dukovo", "file", "manual", "settings", "skill", "ui"];
+const SYSTEM: &[&str] = &["dukovo", "file", "manual", "settings", "skill", "tool", "ui"];
 
 /// The scheme of `link` in lowercase, if it is one that an app can be given:
 /// an address of at most [`LINK_MAX`] bytes with nothing in it that a person

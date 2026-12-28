@@ -466,6 +466,13 @@ the installed version does not take, as one that an older version wrote, is
 left out and counts as the row's default, with a line in the log. So is one that
 the file does not have.
 
+With *follow* after the ID the connection stays open, and the document comes
+again each time that it is another: after an update, and after a change that
+Settings or the bundle itself made. bundled watches the stored files that the
+bundle's pages show, and looks at them once a second at most, however often the
+bundle writes them. Each account can have eight such connections. A removal ends
+with *error*.
+
 *set-setting* _ID_ _MODEL_ _KEY_ _VALUE_ writes one value into the bundle's file
 _MODEL_*.toml* in its data folder: *true* or *false* for a switch, a whole number
 counted in the last of the row's places, a choice's ID, and a text as a

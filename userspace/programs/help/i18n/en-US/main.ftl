@@ -22,6 +22,7 @@ help-nothing = Nothing was found. Try other words.
 help-answers = Things you may want to do
 help-no-back = There is no page to go back to.
 help-no-forward = There is no page to go on to.
+help-page-damaged = This page of Help is damaged on the disk. The newest update puts it right.
 help-no-page = There is no page called { $name }.
 help-start-more = Or ask in your own words in the field above. Every page is on this computer, also without a network.
 help-pages = { $count ->

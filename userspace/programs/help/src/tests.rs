@@ -48,6 +48,17 @@ fn an_answer_shows_its_button_which_opens_its_page_of_settings() {
 }
 
 #[test]
+fn the_button_of_an_answer_opens_a_tool_of_the_system_too() {
+    let mut app = at(Some("find-out-why-the-computer-is-slow"));
+    app.click(Role::Button, "Do it");
+    let opened = app.opened_links();
+    assert_eq!(
+        opened.iter().map(|link| link.url().as_str()).collect::<Vec<_>>(),
+        ["tool://monitor"]
+    );
+}
+
+#[test]
 fn a_search_finds_a_page_that_opens_and_back_returns() {
     let mut app = at(None);
     assert!(!app.find(Role::Button, "Back").is_enabled());
@@ -160,7 +171,7 @@ fn a_file_of_pages_that_is_cut_short_or_missing_is_said_in_the_window() {
     let folder = std::env::temp_dir().join(format!("help-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let cut = folder.join("cut.help");
-    std::fs::write(&cut, b"DKHELP1\n\xff\xff\0\0{").unwrap();
+    std::fs::write(&cut, b"DKHELP2\n\xff\xff\0\0{").unwrap();
     for (path, why) in [(cut, "wrong size"), (folder.join("none"), "No such file")] {
         let read = super::pages(&path);
         assert!(read.as_ref().is_err_and(|told| told.contains(why)));
@@ -219,7 +230,7 @@ fn a_client_asks_for_pages_and_reads_one_and_nothing_moves_in_the_window() {
     assert!(text["text"].as_str().unwrap().starts_with("# Get a deleted file back\n"));
     assert_eq!(text["next"], json!(null));
     let pack = pages();
-    let long = pack.pages().iter().max_by_key(|page| pack.markdown(page).lines().count());
+    let long = pack.pages().iter().max_by_key(|page| pack.markdown(page).unwrap().lines().count());
     let long = &long.expect("a page").id;
     let first = read(&mut app, long, None);
     assert_eq!(first.structured().expect("a page")["next"], json!(401));

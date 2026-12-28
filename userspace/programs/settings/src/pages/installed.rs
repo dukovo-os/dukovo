@@ -17,7 +17,9 @@
 //! chooses into the app's file (ADR 1273). A change shows at once and is
 //! written after those before it; while one is written, the next of the same
 //! setting waits and only the last goes on. The app changes its settings as
-//! well, so bundled is asked again every few seconds while a page shows.
+//! well, so bundled tells of each change while a page shows, as notifyd does of
+//! what the person chose about its notifications, and each is asked again every
+//! few seconds while it does not tell ([`crate::followed`]).
 
 mod also;
 mod asks;
@@ -28,7 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use dukui::prelude::*;
-use dukui::subscription::{at, every};
+use dukui::subscription::at;
 use dukui::{Attributes, SetsValue};
 use launchers::adds::{Adds, Pressed};
 use launchers::{DEVELOPING, Launcher};
@@ -37,6 +39,7 @@ use manifest::bundle::settings::{SettingsPage, SettingsRow};
 use notifications::{Change, Group as Sender, Settings as Noticed};
 
 use super::{Group, PAGES, Page, notifications as notices, shortcuts, startup};
+use crate::followed::Followed;
 use crate::rows::{Leaves, Row, own_that_leaves};
 use crate::store::{Store, StoreCommand};
 use also::KeyOf;
@@ -61,7 +64,8 @@ fn rows() -> Vec<Row> {
     vec![own_that_leaves(ID, [], Installed::new).words(t!("installed-apps"))]
 }
 
-/// How often bundled is asked again while an app's settings show.
+/// How long after bundled or notifyd told no more it is asked again, while an
+/// app's settings show.
 const OFTEN: Duration = Duration::from_secs(3);
 
 /// How long a person has stopped typing before a text is written.
@@ -101,9 +105,13 @@ enum InstalledCommand {
     Page(String),
     /// bundled said what the app is, or not, after this many changes.
     Heard(u64, Box<Result<Adds, String>>),
+    /// bundled told what an app is that shows, as it became another.
+    Told(Box<Adds>),
+    /// bundled or notifyd tells no more what was followed with this number.
+    Untold(u64),
     /// How the app of this ID came to the computer.
     Facts(String, Facts),
-    /// It is time to ask it again.
+    /// It is time to ask again.
     Again,
     /// The pictures of these apps, or none of one that has none.
     Pictures(Pictures),
@@ -160,6 +168,8 @@ impl Commands for InstalledCommand {
             InstalledCommand::Heard(..) => "installed.heard",
             InstalledCommand::Facts(..) => "installed.facts",
             InstalledCommand::Again => "installed.again",
+            InstalledCommand::Told(..) => "installed.told",
+            InstalledCommand::Untold(_) => "installed.untold",
             InstalledCommand::Pictures(_) => "installed.pictures",
             InstalledCommand::Set(..) => "installed.set",
             InstalledCommand::Count(..) => "installed.count",
@@ -274,6 +284,15 @@ struct Installed {
     at: At,
     /// The app that shows, as bundled said last, with its values.
     app: Option<Adds>,
+    /// How bundled tells what it becomes, and notifyd what the person chooses
+    /// elsewhere, each while it does and with a number of its own, and the last
+    /// number.
+    app_told: Option<(u64, Followed)>,
+    notices_told: Option<(u64, Followed)>,
+    followed: u64,
+    /// When one that does not tell is asked again. A time, since a timer that
+    /// began anew each time that one ends would ask it without a pause.
+    again: Option<DateTime>,
     /// Who made it, and since when it is here.
     facts: Facts,
     /// What notifyd keeps, as it said last.
@@ -387,6 +406,10 @@ impl Installed {
             asked,
             at: At::List,
             app: None,
+            app_told: None,
+            notices_told: None,
+            followed: 0,
+            again: None,
             facts: Facts::default(),
             notices: None,
             changed: BTreeMap::new(),
@@ -425,9 +448,11 @@ impl Installed {
         };
         if other {
             (self.app, self.facts, self.why) = (None, Facts::default(), None);
+            self.app_told = None;
         }
         self.at = to;
         self.ask(cx);
+        self.follow(cx);
         if let Some(id) = self.open().map(str::to_owned).filter(|_| other) {
             let (asked, of) = (self.asked.clone(), id.clone());
             cx.spawn_blocking(
@@ -437,12 +462,63 @@ impl Installed {
         }
     }
 
-    /// Asks bundled what the app that shows is, and notifyd what the person
-    /// chose about its notifications.
+    /// Has bundled tell what the app that shows becomes, and notifyd what the
+    /// person chooses elsewhere about notifications, each unless it does.
+    fn follow(&mut self, cx: &mut Cx<Installed>) {
+        let Some(id) = self.open().map(str::to_owned) else {
+            (self.app_told, self.notices_told, self.again) = (None, None, None);
+            return;
+        };
+        if self.app_told.is_none() {
+            self.followed += 1;
+            let (sender, number) = (cx.sender(), self.followed);
+            let heard = move |adds: Option<Adds>| {
+                let told = adds.map(|adds| InstalledCommand::Told(Box::new(adds)));
+                sender.send(told.unwrap_or(InstalledCommand::Untold(number)))
+            };
+            self.app_told = self.asked.follow(&id, heard).ok().map(|told| (number, told));
+        }
+        if self.notices_told.is_none() {
+            self.followed += 1;
+            let (sender, number) = (cx.sender(), self.followed);
+            let heard = move |settings: Option<Noticed>| {
+                let told = settings.map(|settings| InstalledCommand::Notices(Ok(settings)));
+                sender.send(told.unwrap_or(InstalledCommand::Untold(number)))
+            };
+            let notifyd = self.store.get().computer().notifyd.clone();
+            self.notices_told = notices::follow(notifyd, heard).ok().map(|told| (number, told));
+        }
+        if self.app_told.is_none() || self.notices_told.is_none() {
+            self.again = Some(cx.now().plus(OFTEN));
+        }
+    }
+
+    /// bundled said what the app `app` is. While a change is on its way there
+    /// it may say what was before that.
+    fn heard(&mut self, app: Adds, cx: &mut Cx<Installed>) {
+        if !self.writing && Some(&*app.id) == self.open() {
+            self.app = Some(app);
+            self.go_to_row(cx);
+        }
+    }
+
+    /// Asks both.
     fn ask(&self, cx: &mut Cx<Installed>) {
-        let Some(id) = self.open().map(str::to_owned) else { return };
+        if self.open().is_some() {
+            self.ask_notifyd(cx);
+            self.ask_bundled(cx);
+        }
+    }
+
+    /// Asks notifyd what the person chose about the app's notifications.
+    fn ask_notifyd(&self, cx: &mut Cx<Installed>) {
         let notifyd = self.store.get().computer().notifyd.clone();
         cx.spawn_blocking(move || notices::hear(&notifyd), InstalledCommand::Notices);
+    }
+
+    /// Asks bundled what the app that shows is.
+    fn ask_bundled(&self, cx: &mut Cx<Installed>) {
+        let Some(id) = self.open().map(str::to_owned) else { return };
         let (asked, changes) = (self.asked.clone(), self.changes);
         cx.spawn_blocking(
             move || Box::new(asked.app(&id)),
@@ -656,10 +732,9 @@ impl Component for Installed {
     }
 
     fn subscriptions(&self) -> Subscriptions<InstalledCommand> {
-        let asks = self.open().is_some();
         subscriptions![
             changes(&self.store, InstalledCommand::Look),
-            asks.then(|| every(OFTEN, |_| InstalledCommand::Again)),
+            self.again.map(|then| at(then, |_| InstalledCommand::Again)),
             self.typing.as_ref().map(|typing| at(typing.until, |_| InstalledCommand::Rests)),
         ]
     }
@@ -692,15 +767,29 @@ impl Component for Installed {
                     return;
                 }
                 match *heard {
-                    Ok(app) if Some(&*app.id) == self.open() => {
-                        self.app = Some(app);
-                        self.go_to_row(cx);
-                    }
-                    Ok(_) => {}
+                    Ok(app) => self.heard(app, cx),
                     Err(why) => self.why = Some(t!("installed-unread", why = Text::data(&why))),
                 }
             }
-            InstalledCommand::Again => self.ask(cx),
+            InstalledCommand::Told(app) => self.heard(*app, cx),
+            InstalledCommand::Untold(number) => {
+                // One that an app was left with is told of too, and is over.
+                for told in [&mut self.app_told, &mut self.notices_told] {
+                    if told.take_if(|(its, _)| *its == number).is_some() {
+                        self.again = Some(cx.now().plus(OFTEN));
+                    }
+                }
+            }
+            InstalledCommand::Again => {
+                self.again = None;
+                if self.app_told.is_none() {
+                    self.ask_bundled(cx);
+                }
+                if self.notices_told.is_none() {
+                    self.ask_notifyd(cx);
+                }
+                self.follow(cx);
+            }
             InstalledCommand::Set(place, value) => self.set(place, value, cx),
             InstalledCommand::Count(place, _, number) => {
                 self.set(place, SettingValue::Number(number), cx);

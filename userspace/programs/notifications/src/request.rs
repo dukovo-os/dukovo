@@ -79,6 +79,9 @@ pub enum Request {
 
     /// The account's settings ([`Told::Settings`]).
     Settings,
+    /// The account's settings, and again each time that they change. The
+    /// connection stays open for that and takes no other request.
+    FollowSettings,
     /// Changes one of them. An app in a sandbox may not.
     Set {
         /// The change.

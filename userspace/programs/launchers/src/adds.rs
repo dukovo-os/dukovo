@@ -8,7 +8,9 @@
 //!
 //! `settings` asks for every app that adds something, and `settings ID` for
 //! one, with the values it stores. bundled answers with a `document` for each
-//! and `ok` at the end, or `error`. `set-setting ID MODEL KEY VALUE` has one
+//! and `ok` at the end, or `error`. With `follow` behind the ID the connection
+//! stays open, and the document comes again each time it changes ([`next`]).
+//! `set-setting ID MODEL KEY VALUE` has one
 //! value written, and `press-button ID PAGE ROW COMMAND SERIAL` has the app run
 //! the command of a button that the person pressed. The words are bundled's
 //! protocol, whose other end is here, because Settings asks and bundled answers
@@ -42,6 +44,8 @@ pub const DOCUMENT_MAX: usize = 1 << 20;
 /// The most that all documents of a list have together. An app whose
 /// document would go beyond it is left out, which bundled logs.
 pub const LIST_BYTES_MAX: usize = 16 << 20;
+
+const TOO_LONG: &str = "the list of what the apps add is too long";
 
 /// The most characters of why an app's settings cannot be changed.
 const WHY_MAX: usize = 200;
@@ -77,6 +81,13 @@ pub type Values = BTreeMap<String, BTreeMap<String, SettingValue>>;
 #[must_use]
 pub fn request(id: Option<&str>) -> String {
     id.map_or_else(|| format!("{ASK}\n"), |id| format!("{ASK}\t{id}\n"))
+}
+
+/// The request for the app `id` with its values, and again each time that they
+/// or what it adds change, with its newline.
+#[must_use]
+pub fn follow_request(id: &str) -> String {
+    format!("{ASK}\t{id}\tfollow\n")
 }
 
 /// The request that the setting `key` of `model`, of the app `id`, be
@@ -227,21 +238,42 @@ impl Adds {
 pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Adds>> {
     let (mut apps, mut bytes) = (Vec::new(), 0);
     while let Some(said) = line(input)? {
-        if let Some(length) = said.strip_prefix("document ") {
-            let length: usize = length.parse().map_err(|_| bad("a document without its length"))?;
-            bytes += length;
-            if length > DOCUMENT_MAX || bytes > LIST_BYTES_MAX || apps.len() == APPS_MAX {
-                return Err(bad("the list of what the apps add is too long"));
-            }
-            let mut text = vec![0; length];
-            input.read_exact(&mut text)?;
-            let text = String::from_utf8(text).map_err(|_| bad("a document that is not text"))?;
-            apps.extend(Adds::of(&text).ok());
-        } else {
+        let Some(length) = said.strip_prefix("document ") else {
             return ended(&said).map(|()| apps);
+        };
+        let text = text_of(input, length)?;
+        bytes += text.len();
+        if bytes > LIST_BYTES_MAX || apps.len() == APPS_MAX {
+            return Err(bad(TOO_LONG));
         }
+        apps.extend(Adds::of(&text).ok());
     }
     Err(bad("the list of what the apps add ends before its end"))
+}
+
+/// Reads what bundled says next to a [`follow_request`].
+///
+/// # Errors
+///
+/// When `input` fails or ended, when what comes is an `error`, with what it
+/// says, and when it is no document.
+pub fn next(input: &mut impl BufRead) -> io::Result<Adds> {
+    let said = line(input)?.ok_or_else(|| bad("bundled closed the connection"))?;
+    let Some(length) = said.strip_prefix("document ") else {
+        return ended(&said).and(Err(bad("an answer that ends where more was to come")));
+    };
+    Adds::of(&text_of(input, length)?).map_err(bad)
+}
+
+/// The text of a document of `length` bytes, as its line says it.
+fn text_of(input: &mut impl BufRead, length: &str) -> io::Result<String> {
+    let length: usize = length.parse().map_err(|_| bad("a document without its length"))?;
+    if length > DOCUMENT_MAX {
+        return Err(bad(TOO_LONG));
+    }
+    let mut text = vec![0; length];
+    input.read_exact(&mut text)?;
+    String::from_utf8(text).map_err(|_| bad("a document that is not text"))
 }
 
 /// Reads bundled's answer to a [`set_request`] or a [`press_request`].

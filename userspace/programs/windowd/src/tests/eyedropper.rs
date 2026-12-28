@@ -16,6 +16,7 @@ use window_protocols::client::PickedColor;
 use window_test::ObjectId;
 
 use super::capture::{Sharing, any, reason};
+use super::laid::settings;
 use super::screen_pictures::hide;
 use super::who::app;
 use super::{World, middle};
@@ -184,6 +185,8 @@ fn a_reason_that_is_too_long_ends_the_connection() {
 #[cfg(feature = "test-input")]
 #[test]
 fn no_program_that_drives_the_desktop_gives_a_color() {
+    use input::abi::{BTN_LEFT, KEY_SPACE};
+
     use super::test_input::{send, start};
 
     let mut sharing = Sharing::new();
@@ -339,6 +342,59 @@ fn an_arrow_goes_one_pixel_and_with_shift_ten_and_enter_gives_the_color() {
     assert_eq!((left.floor() as i32, top.floor() as i32), (x + 11, y - 9));
     world.tap(KEY_ENTER);
     assert_eq!(sharing.hears(&color), Some(Ok(pattern::colour(SEED, 111, 91))));
+}
+
+#[test]
+fn an_arrow_that_is_held_goes_on_until_it_comes_up() {
+    const MS: u64 = 1_000_000;
+    let mut sharing = Sharing::new();
+    let _color = sharing.wants();
+    let (x, y) = on_window(100, 100);
+    let world = &mut sharing.meeting.world;
+    let text = r#"{"keyboard": {"repeat_delay_ms": 400, "repeat_rate": 10}}"#;
+    world.desktop.set(&settings(text)).unwrap();
+    world.point(x, y);
+    let at = |world: &World| world.desktop.eyedropper().unwrap().at().1.0 - x;
+    let passes = |world: &mut World, ms: u64| {
+        world.kernel.borrow_mut().pass(ms * MS);
+        world.settle();
+    };
+    world.key(KEY_RIGHT, true);
+    // Frames take some of the time too.
+    passes(world, 300);
+    assert_eq!(at(world), 1, "it waits as long as the person set");
+    passes(world, 100);
+    assert_eq!(at(world), 2);
+    for step in 3..6 {
+        passes(world, 101);
+        assert_eq!(at(world), step);
+    }
+    // A desktop that was busy goes one step, and not all it missed.
+    passes(world, 5000);
+    assert_eq!(at(world), 6);
+    // Shift counts from when it is held.
+    world.key(KEY_LEFTSHIFT, true);
+    passes(world, 101);
+    assert_eq!(at(world), 16);
+    world.key(KEY_LEFTSHIFT, false);
+    // Another arrow goes on in its place, and its release alone ends it.
+    world.key(KEY_LEFT, true);
+    world.key(KEY_RIGHT, false);
+    passes(world, 401);
+    assert_eq!(at(world), 14);
+    world.key(KEY_LEFT, false);
+    passes(world, 1000);
+    assert_eq!(at(world), 14);
+    // One that is held as the session locks does not go on in the next.
+    world.key(KEY_LEFT, true);
+    let now = world.now();
+    world.desktop.lock(true, now);
+    world.desktop.lock(false, now);
+    let _next = sharing.wants();
+    let world = &mut sharing.meeting.world;
+    world.point(x, y);
+    passes(world, 1000);
+    assert_eq!(at(world), 0);
 }
 
 #[test]

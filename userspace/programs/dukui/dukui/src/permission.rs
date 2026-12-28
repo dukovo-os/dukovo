@@ -339,6 +339,8 @@ pub(crate) enum PermissionCall {
     Settings(SettingsPage),
     /// The page of the manual with this name.
     Manual(String),
+    /// The system's tool with this name.
+    Tool(String),
 }
 
 /// A request that waits for its answer: who gets it, and how to make it.
@@ -452,6 +454,10 @@ impl Runtime {
                     None => log::bug(format_args!("Settings has no page {page:?}: none opens")),
                 }
             }
+            PermissionCall::Tool(name) => match pages::of_tool(&name) {
+                Some(address) => self.open_for_control(address),
+                None => log::bug(format_args!("no app opens a tool {name:?}: none opens")),
+            },
             PermissionCall::Manual(page) => match pages::of_manual(&page) {
                 Some(address) => self.open_for_control(address),
                 None => {
@@ -770,6 +776,19 @@ macro_rules! permission_calls {
                     self.core.for_the_person("manual", "dukui-refused-open-manual");
                 } else {
                     self.core.permission_calls.push(PermissionCall::Manual(page.into()));
+                }
+            }
+
+            /// Opens one of the system's tools by its launcher's name, once
+            /// the batch is done: `"monitor"`, System monitor. It opens as
+            /// [`open_settings`](Self::open_settings) does, and starts with
+            /// nothing said to it. Those that an app may open only show
+            /// something: launchers(5) lists them.
+            pub fn open_tool(&mut self, name: impl Into<String>) {
+                if self.core.chain.is_outside() {
+                    self.core.for_the_person("tool", "dukui-refused-open-tool");
+                } else {
+                    self.core.permission_calls.push(PermissionCall::Tool(name.into()));
                 }
             }
         }

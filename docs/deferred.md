@@ -148,7 +148,7 @@ machine with AMT, an AMD machine and a laptop; see
 
 | Item | Why it waits | Waits on |
 | --- | --- | --- |
-| An app's settings pages (27a section 8, ADR 1273): Settings asks again every three seconds what the app changed itself; no backup reads `data.skip_in_backup` | Backups come later | Phase 27 |
+| An app's settings pages (27a section 8, ADR 1273): no backup reads `data.skip_in_backup` | Backups come later | Phase 27 |
 | What an app adds (`entries.file_actions`, `start`, `search`, `notices`, `shortcuts`, ADR 1291): nothing acts on `search` yet, the Store has no sheet that says what an app adds, and the code gives `shortcuts` alone, so that the other items are written by hand in `bundle.toml` | An answer of an app in the search needs a way to ask an app that does not run | Phase 27 |
 | USB repair, which also rewrites GRUB and the EFI system partition, and the installer's reinstall that keeps data (ADRs 0459, 0460) | Rescue covers a machine whose EFI system partition still starts | The installer's next changes |
 | Rescue resetting the settings to their defaults (ADR 0460) | Putting back the settings from before the last update covers a bad update | A need |

@@ -1717,6 +1717,8 @@ storage-uas kernel/fs/block/ userspace/storage/
 storage-usb kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 storage-usb kernel/fs/block/ userspace/storage/
 swap kernel/mm/ userspace/posix/swaptest.c userspace/programs/systools/src/swap.rs
+system-monitor userspace/programs/monitor/ userspace/launchers/monitor.toml userspace/programs/launchers/ userspace/programs/dukui/
+system-monitor userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktop-reader/ userspace/programs/reading/
 text-editor userspace/programs/text/ userspace/programs/dukui/dukui/src/controls/field/ userspace/programs/dukui/dukui-code/
 text-editor userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/file/ userspace/programs/file-kit/
 text-editor userspace/programs/launchers/ userspace/launchers/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/

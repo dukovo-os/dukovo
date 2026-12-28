@@ -37,13 +37,15 @@
 //! and tells the app or has it started ([`super::at_use::Links::press`]).
 //!
 //! When a change does not reach the app, look at `log bundled`, which names
-//! the app and why.
+//! the app and why. [`follow`] has the page in Settings hear of what changes.
 
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::fchown;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -51,9 +53,11 @@ use launchers::adds::{self, Pressed, Values};
 use manifest::bundle::Manifest;
 use manifest::bundle::settings::value::SettingValue;
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
+use sysapi::watch::Watch;
 use toml::Table;
 
 use super::app_data::Place;
+use super::menus::{self, Following, Follows, Stirs};
 use super::{
     Connection, Shared, account, bundle_folder, data_name, develop, installed_for, with_manifest,
 };
@@ -154,12 +158,7 @@ pub(super) fn list(
             return Err(not_settings("reads"));
         }
         let (text, manifest) = manifest_text(shared, asker, id)?;
-        let (values, fixed) = match values_of(shared, asker, id, &manifest) {
-            Ok(values) => (values, None),
-            Err(why) => (Values::new(), Some(why)),
-        };
-        let maker = shared.lock().maker_for(asker, id);
-        let document = adds::document(&text, (id, maker), &values, fixed.as_deref())?;
+        let document = of_one(shared, asker, id, (&text, &manifest))?;
         connection.send(&Answer::Document(document)).map_err(|e| e.to_string())?;
         return Ok("what it adds".into());
     }
@@ -196,6 +195,96 @@ pub(super) fn list(
         }
     }
     Ok(format!("{sent} apps"))
+}
+
+/// The document of the app `id` with what its settings are, for its page. Its
+/// manifest is given as text and as read.
+fn of_one(
+    shared: &Shared,
+    asker: u32,
+    id: &str,
+    (text, manifest): (&[u8], &Manifest),
+) -> Result<String, String> {
+    let (values, fixed) = match values_of(shared, asker, id, manifest) {
+        Ok(values) => (values, None),
+        Err(why) => (Values::new(), Some(why)),
+    };
+    let maker = shared.lock().maker_for(asker, id);
+    adds::document(text, (id, maker), &values, fixed.as_deref())
+}
+
+/// A page of an app in Settings that hears of what the app is.
+pub(super) struct Page {
+    following: Following,
+    uid: u32,
+    id: String,
+}
+
+/// `settings ID follow`: keeps the connection `stream` for the page of the app
+/// `id`, to be run once it no longer holds a request's place.
+///
+/// # Errors
+///
+/// When `asker` is not the person's Settings, and when too many follow already.
+pub(super) fn follow(
+    shared: &Shared,
+    stream: &UnixStream,
+    asker: u32,
+    id: String,
+) -> Result<Page, String> {
+    if !is_settings(stream, asker) {
+        return Err(not_settings("reads"));
+    }
+    let following = menus::follows(shared, asker, Follows::Page, stream)?;
+    Ok(Page { following, uid: asker, id })
+}
+
+impl Page {
+    /// Sends what the app is, and again each time that it is another, until
+    /// Settings closes its side: after an update or a removal, and after a
+    /// change that Settings or the app made in its files.
+    pub(super) fn run(self, shared: &Arc<Shared>) {
+        let Page { following, uid, id } = self;
+        following.run_with(shared, || {
+            let read = manifest_text(shared, uid, &id);
+            // The files are watched before they are read, so that a change
+            // between the two is told.
+            let manifest = read.as_ref().ok().map(|(_, manifest)| manifest);
+            let stirs = manifest.and_then(|its| stirs(shared, uid, &id, its).ok().flatten());
+            let document = read.and_then(|(text, its)| of_one(shared, uid, &id, (&text, &its)));
+            (document.map_or_else(Answer::Error, Answer::Document).bytes(), stirs)
+        });
+    }
+}
+
+/// A watch on the stored files of the app `id` that its pages show, or on the
+/// making of its folder where it has none yet; none where the person has no
+/// folder for the data of apps. The folder may be another between the look at it
+/// and the watch, if a program of the person's changes it: Settings is told to
+/// look then for nothing, and reads no other file for it.
+fn stirs(
+    shared: &Shared,
+    uid: u32,
+    id: &str,
+    manifest: &Manifest,
+) -> Result<Option<Stirs>, String> {
+    let user = account(uid)?;
+    let name = data_name(shared, &shared.lock(), uid, id);
+    shared.data.with(&user, (id, &name), |place| {
+        let failed = |e: io::Error| util::strip_os_error(&e);
+        let entry = names::entry(&place.dir, id, &name).map_err(failed)?;
+        let watch = Watch::new().map_err(failed)?;
+        let folder = Path::new(&place.path);
+        let is_there = Kept::open(place, &entry, (user.uid, user.gid), false)?.is_some();
+        let names = if is_there {
+            watch.folder_and_written_files(&folder.join(&entry)).map_err(failed)?;
+            pages(manifest).iter().map(|page| format!("{}.toml", page.model.0)).collect()
+        } else {
+            watch.folder(folder).map_err(failed)?;
+            vec![entry]
+        };
+        Ok(Stirs { watch, names })
+    })
 }
 
 /// Why a program that is not Settings is refused what it asks.

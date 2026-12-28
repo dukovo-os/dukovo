@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What bundled(8) is asked of an app: what it adds, what its settings are, to
-//! write one, and to have it run a button's command. All of it waits, so none is for the thread that draws.
+//! write one, and to have it run a button's command. All of it waits, so none
+//! is for the thread that draws.
 
 use std::io::{self, BufReader, Write as _};
 use std::os::unix::net::UnixStream;
@@ -16,6 +17,7 @@ use serde_json::Value;
 use sysapi::deadline::Deadline;
 
 use crate::computer;
+use crate::followed::{Followed, follow};
 use crate::store::Store;
 
 /// How long bundled has to answer. A write waits for the app to end one of
@@ -85,6 +87,22 @@ impl Asked {
         };
         let mut apps = ask().map_err(|why| why.to_string())?;
         apps.pop().ok_or_else(|| "bundled said nothing of it".to_owned())
+    }
+
+    /// Has `heard` get what the app `id` is, and again each time that it is
+    /// another ([`follow`]).
+    pub(super) fn follow(
+        &self,
+        id: &str,
+        heard: impl FnMut(Option<Adds>) -> bool + Send + 'static,
+    ) -> io::Result<Followed> {
+        let (socket, asks) = (self.socket.clone(), adds::follow_request(id));
+        let connect = move || {
+            let stream = said(&socket, &asks)?;
+            stream.set_nonblocking(false)?;
+            Ok((BufReader::new(stream.try_clone()?), stream))
+        };
+        follow(connect, adds::next, heard)
     }
 
     /// Has the setting `key` of `model` of the app `id` be `value`.

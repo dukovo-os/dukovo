@@ -15,6 +15,6 @@ do I get a file back" finds the answer, also with a letter wrong. Choose a
 topic at the side to see its pages. **Alt+Left** goes to the page before.
 
 An answer may have the button **Do it**: it opens the page of
-**Settings** where you do it. Nothing changes until you change it there.
+**Settings** where you do it, or the tool that shows it. Nothing changes until you change it there.
 
 See the manual page `help(1)` for the keys and for starting it at a page.

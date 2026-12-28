@@ -9,7 +9,7 @@
 //! over while the session is locked, the desktop is not in front, a card is
 //! up or another picture is being marked.
 
-use input::abi::BTN_LEFT;
+use input::abi::{BTN_LEFT, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::desktop::Window;
@@ -36,7 +36,7 @@ use crate::screen_picture::marking::look::bar;
 use crate::screen_picture::marking::{Does, Marking, Screen, Seen, Thing, Way};
 use crate::screen_picture::saving::Png;
 use crate::screen_picture::taking::{self, On, Pixels};
-use crate::screen_picture::{Asked, Counting, Shown, Stage, Taken, WAITING_MOST};
+use crate::screen_picture::{Asked, Counting, HeldArrow, Shown, Stage, Taken, WAITING_MOST};
 use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::surfaces::Panel;
@@ -386,8 +386,48 @@ where
 
     /// The key `code` went down while the person marks or points at a color.
     pub(super) fn marking_key(&mut self, time_ns: u64, code: u16, shift: bool, ctrl: bool) {
-        self.pointing_key(time_ns, code, shift);
-        self.marks_on(time_ns, |marking| marking.key(code, shift, ctrl), true);
+        let is_arrow = [KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN].contains(&code);
+        let due_ns = time_ns.saturating_add(u64::from(self.repeat.0) * 1_000_000);
+        self.picturing.arrow = is_arrow.then_some(HeldArrow { code, due_ns, again: false });
+        self.key_steps(time_ns, code, (shift, ctrl), true);
+    }
+
+    /// Does what the key `code` is for, with Shift and Ctrl held or not. With
+    /// `says` the screen reader says where that led.
+    fn key_steps(&mut self, time_ns: u64, code: u16, (shift, ctrl): (bool, bool), says: bool) {
+        self.pointing_key(time_ns, code, shift, says);
+        self.marks_on(time_ns, |marking| marking.key(code, shift, ctrl), says);
+    }
+
+    /// The arrow key that is held goes one step further, if that is due at
+    /// `now_ns`. One step also where several are: a desktop that was busy
+    /// goes no further than the person sees.
+    fn arrow_goes_on(&mut self, now_ns: u64) {
+        if self.picturing.due().is_none_or(|due| due > now_ns) {
+            return;
+        }
+        let each_ns = 1_000_000_000 / u64::from(self.repeat.1.max(1));
+        let Some(arrow) = &mut self.picturing.arrow else { return };
+        (arrow.due_ns, arrow.again) = (now_ns.saturating_add(each_ns), true);
+        let code = arrow.code;
+        let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+        let held = held.map_or((false, false), |held| (held.shift, held.ctrl));
+        self.key_steps(now_ns, code, held, false);
+    }
+
+    /// The key `code` came up: an arrow goes no further, and a screen reader
+    /// says where it went, which it does not say at each step.
+    pub(super) fn marking_key_up(&mut self, code: u16) {
+        let arrow = self.picturing.arrow.take_if(|arrow| arrow.code == code);
+        if !arrow.is_some_and(|arrow| arrow.again) {
+            return;
+        }
+        let says = match &self.picturing.stage {
+            Some(Stage::Pointing(dropper)) => dropper.says(),
+            Some(Stage::Marking(shown)) => shown.marking.says(),
+            _ => return,
+        };
+        self.shell.reader.did(&says);
     }
 
     /// The button `code` went down or up with the pointer at `at`. Returns
@@ -510,6 +550,7 @@ where
     /// locks, the desktop goes to the back or its screens are others.
     pub(super) fn drop_marking(&mut self) {
         self.picturing.held_at = None;
+        self.picturing.arrow = None;
         if let Some(object) = self.picturing.for_app.take() {
             // The app hears of the lock, if it is that.
             self.settle_captures();
@@ -522,8 +563,9 @@ where
     }
 
     /// Counts the seconds at `now_ns` until the person marks again, and has
-    /// them mark once they are over.
+    /// them mark once they are over. An arrow key that is held goes on.
     pub(super) fn picture_step(&mut self, now_ns: u64) {
+        self.arrow_goes_on(now_ns);
         if let Some(Stage::Pointing(dropper)) = &mut self.picturing.stage {
             dropper.shows(now_ns);
         }

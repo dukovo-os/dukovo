@@ -104,9 +104,10 @@ where
         }
     }
 
-    /// The key `code` went down while the person points.
-    pub(super) fn pointing_key(&mut self, time_ns: u64, code: u16, shift: bool) {
-        self.points_on(time_ns, |dropper| dropper.key(time_ns, code, shift), true);
+    /// The key `code` went down while the person points, or goes on. With
+    /// `says` the screen reader says the color that it leads to.
+    pub(super) fn pointing_key(&mut self, time_ns: u64, code: u16, shift: bool, says: bool) {
+        self.points_on(time_ns, |dropper| dropper.key(time_ns, code, shift), says);
     }
 
     /// The button `code` went down or up with the pointer where it is, while

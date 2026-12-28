@@ -396,6 +396,23 @@ struct Making<'a> {
 }
 
 impl Model {
+    /// The number of the series of another mark before `index` that has its
+    /// name.
+    fn same_before(&self, index: usize) -> Option<usize> {
+        let (before, series) = (self.series.get(..index)?, self.series.get(index)?);
+        let name = series.name.as_ref()?;
+        let same = |one: &&Series| one.name.as_ref() == Some(name) && one.layer != series.layer;
+        before.iter().find(same)?.number
+    }
+
+    /// The places of the series that a legend has: those with a name, and
+    /// one of those that share it.
+    pub(super) fn in_legend(&self) -> Vec<usize> {
+        let is_named = |index: &usize| self.series[*index].name.is_some();
+        let all = (0..self.series.len()).filter(is_named);
+        all.filter(|index| self.same_before(*index).is_none()).collect()
+    }
+
     /// The model of `layers`, whose lanes are gathered on the way.
     pub(super) fn new(layers: &[Layer], scales: &Scales) -> Model {
         let mut making = Making { layers, model: Model::default() };
@@ -616,11 +633,16 @@ impl Making<'_> {
     }
 
     /// Gives the series their numbers, and puts the stacked ones after the
-    /// eighth together.
+    /// eighth together. A mark with the name of one before it has that one's:
+    /// the points on a line are in its color and leave it without a dash.
     fn number(&mut self) {
         let mut number = 0;
         let mut beyond = Vec::new();
         for index in 0..self.model.series.len() {
+            if let Some(same) = self.model.same_before(index) {
+                self.model.series[index].number = Some(same);
+                continue;
+            }
             number += 1;
             self.model.series[index].number = Some(number);
             // The eighth stays itself when it is the last.

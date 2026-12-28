@@ -23,6 +23,7 @@
 mod arrange;
 pub mod change;
 pub mod computer;
+mod followed;
 pub mod host;
 pub mod key;
 pub mod last;

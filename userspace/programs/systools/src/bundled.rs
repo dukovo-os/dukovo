@@ -6081,6 +6081,8 @@ fn catalog_remove(shared: &Shared, asker: u32, name: &str) -> Result<String, Str
 enum Lasts {
     /// It hears of a person's launchers.
     Menus(menus::Following),
+    /// It is a page of an app in Settings, which hears of what the app is.
+    Page(adds::Page),
     /// It is a window server's link for permissions, with what it said after
     /// its first line.
     Permissions(Arc<at_use::Link>, UnixStream, Vec<u8>),
@@ -6307,6 +6309,12 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
             | Request::Allow { .. },
         ) => Err("only authd, which runs as root, asks for an account's apps".into()),
         Ok(Request::Adds { id }) => adds::list(shared, &mut connection, asker, id.as_deref()),
+        Ok(Request::AddsFollowed { id }) => {
+            match adds::follow(shared, &connection.stream, asker, id) {
+                Ok(page) => return Some(Lasts::Page(page)),
+                Err(why) => Err(why),
+            }
+        }
         Ok(Request::SetSetting { id, model, key, value }) => {
             adds::set(shared, &connection.stream, asker, (&id, &model, &key, &value))
         }
@@ -6680,6 +6688,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             // place, and has a bound of its own.
             match lasts {
                 Some(Lasts::Menus(following)) => following.run(&answering),
+                Some(Lasts::Page(page)) => page.run(&answering),
                 Some(Lasts::Permissions(link, stream, said)) => link.run(&answering, stream, said),
                 None => {}
             }

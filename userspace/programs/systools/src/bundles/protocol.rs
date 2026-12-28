@@ -251,6 +251,9 @@ pub enum Request {
     /// with what its settings are: the launchers crate says how
     /// ([`launchers::adds`]).
     Adds { id: Option<String> },
+    /// The app `id` as [`Request::Adds`] has it, and again each time that it is
+    /// another, which Settings alone asks for.
+    AddsFollowed { id: String },
     /// Writes the setting `key` of `model` of the app `id`, which Settings
     /// alone asks for. `value` is held to the row of the app's manifest.
     SetSetting { id: String, model: String, key: String, value: String },
@@ -642,6 +645,7 @@ impl Request {
                 format!("develop-allow\t{}\n", if *on { "on" } else { "off" })
             }
             Request::Adds { id } => adds::request(id.as_deref()),
+            Request::AddsFollowed { id } => adds::follow_request(id),
             Request::PressButton(pressed) => adds::press_request(pressed),
             Request::SetSetting { id, model, key, value } => {
                 format!("{}\t{id}\t{model}\t{key}\t{value}\n", adds::SET)
@@ -710,6 +714,7 @@ impl Request {
             ["add-ons"] => Ok(Request::AddOns),
             [adds::ASK] => Ok(Request::Adds { id: None }),
             [adds::ASK, id] => Ok(Request::Adds { id: Some(checked_id(id)?) }),
+            [adds::ASK, id, "follow"] => Ok(Request::AddsFollowed { id: checked_id(id)? }),
             [adds::SET, words @ ..] => {
                 let [id, model, key, value] = adds::set_words(words)?.map(str::to_owned);
                 Ok(Request::SetSetting { id, model, key, value })
@@ -1922,6 +1927,7 @@ mod tests {
             Request::Rollback { id: "org.example.notes".into(), everyone: false },
             Request::Adds { id: None },
             Request::Adds { id: Some("org.example.notes".into()) },
+            Request::AddsFollowed { id: "org.example.notes".into() },
             Request::SetSetting {
                 id: "org.example.notes".into(),
                 model: "prefs".into(),

@@ -249,8 +249,9 @@ impl Page {
         let Some(code) = self.code.take() else { return };
         self.term = None;
         let pad = "  ".repeat(self.depth);
-        // The fence is longer than any in the text.
-        let fence = if code.contains("```") { "`````" } else { "```" };
+        // Longer than any fence in the text, which would end it.
+        let longest = code.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+        let fence = "`".repeat(3.max(longest + 1));
         self.done.push_str(&format!("{pad}{fence}text\n"));
         for line in code.trim_matches('\n').lines() {
             self.done.push_str(&format!("{pad}{line}\n"));
@@ -420,10 +421,21 @@ mod tests {
     }
 
     #[test]
+    fn code_that_has_fences_of_any_length_stays_code() {
+        for ticks in [5, 1, 3, 4, 9] {
+            let inner = "`".repeat(ticks);
+            let page = markdown(&format!("<pre>{inner}\n[a](command:x)\n{inner}</pre>"));
+            let fence = "`".repeat(3.max(ticks + 1));
+            let whole = format!("{fence}text\n{inner}\n[a](command:x)\n{inner}\n{fence}\n\n");
+            assert_eq!(page, whole);
+        }
+    }
+
+    #[test]
     fn what_is_cut_short_or_not_known_leaves_its_words() {
         for whole in [MDOC, MAN] {
             for at in (0..whole.len()).filter(|&at| whole.is_char_boundary(at)) {
-                markdown(&whole[..at]);
+                assert!(markdown(&whole[..at]).len() < 4 * whole.len());
             }
         }
         assert_eq!(

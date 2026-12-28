@@ -16,7 +16,7 @@ help - find how to do things, and read the handbook and the manual in a window
 Help shows the handbook, the manual pages of every command and short answers
 to things people want to do, all for the version that is installed, with no
 network. An answer may have a button, *Do it*, which opens the page of Settings
-it speaks of.
+or the tool, as *monitor*(1), that it speaks of.
 
 The search field takes a question as well as words, and has the best answer
 first. A word that is mistyped finds what it is near.

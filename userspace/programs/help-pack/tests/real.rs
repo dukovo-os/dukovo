@@ -28,9 +28,9 @@ fn the_repository_s_pages_pack_and_read() {
     let pack = Pack::read(bytes).expect("a pack that reads");
     println!("{} pages, {size} bytes, read in {:?}", pack.pages().len(), begun.elapsed());
     assert!(pack.pages().len() > 400);
-    assert!(size < 9 << 20, "{size}");
+    assert!(size < 4 << 20, "{size}");
     for page in pack.pages() {
-        let text = pack.markdown(page);
+        let text = pack.markdown(page).expect("a page that reads");
         assert!(!text.contains("<!--") || text.contains('`'), "{}", page.id);
         assert!(text.starts_with("# "), "{}: {:?}", page.id, text.get(..40));
     }
@@ -54,6 +54,7 @@ const ASKED: &[(&str, &str)] = &[
     ("uninstall an app", "remove-an-app"),
     ("unistall a program", "remove-an-app"),
     ("disk is full", "free-room-on-a-disk"),
+    ("why is my computer so slow", "find-out-why-the-computer-is-slow"),
     ("text is too small", "make-text-larger"),
     ("eject usb stick", "take-a-drive-out"),
     ("why does this app open when I sign in", "stop-an-app-starting-by-itself"),
@@ -103,7 +104,7 @@ fn every_link_to_a_page_and_every_button_leads_somewhere() {
     let pack = Pack::read(real()).expect("a pack");
     let mut lost = Vec::new();
     for page in pack.pages().iter().filter(|page| page.kind == Kind::Answer) {
-        for link in pack.markdown(page).split("](<page:").skip(1) {
+        for link in pack.markdown(page).expect("a page that reads").split("](<page:").skip(1) {
             let id = link.split(">)").next().unwrap_or_default();
             if pack.page(id).is_none() {
                 lost.push(format!("{}: {id}", page.id));

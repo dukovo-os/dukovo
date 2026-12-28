@@ -46,7 +46,7 @@ one too.
 
 `.series(name)` names a mark's items in the legend, and `.series_by(|item| ..)` makes a series
 for each key. A series has a color, a shape and a dash of its own, up to eight; name the most
-important first. `.stacked()` puts bars or areas on one another.
+important first. Marks with the same name are one series, as a line and the dots on it. `.stacked()` puts bars or areas on one another.
 
 ## Data that changes
 

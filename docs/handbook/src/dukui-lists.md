@@ -16,7 +16,9 @@ like, and DukUI calls them only for the rows that show.
 ## The parts of a list
 
 `list(items, row)` takes the keys and the row of one key. `.row_name(..)` names a row for
-typing to find it and for a screen reader. `.letters_act()` leaves letters to the window's
+typing to find it and for a screen reader, which then reads that name and nothing else of the
+row: a button or a link in it is for the pointer, so give the row's menu the same command.
+`.letters_act()` leaves letters to the window's
 shortcuts instead, such as A to archive the chosen mail. `.selection(..)` shows the selection and sends a
 `SelectionChange`, which `self.selection.apply(change)` applies. `.on_activate(..)` is Enter or
 a double click. `.empty(..)` shows with no rows. `.id(..)` names the list, so that its scroll

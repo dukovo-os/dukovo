@@ -3183,6 +3183,41 @@ fn notifications_are_changed_at_notifyd_and_putting_back_leaves_the_apps_choices
 }
 
 #[test]
+fn what_is_chosen_elsewhere_about_notifications_shows_as_notifyd_tells_it() {
+    let line = |quiet: bool| {
+        let mut settings = Settings::default();
+        let on = Quiet { why: Why::Person, until: None };
+        settings.do_not_disturb.now = quiet.then_some(on);
+        serde_json::to_string(&Told::Settings(Box::new(settings))).unwrap() + "\n"
+    };
+    let follows = Arc::new(Mutex::new(None));
+    let kept = Arc::clone(&follows);
+    let mut stage = on_page("Notifications", "", |folder| {
+        let path = folder.files().computer.notifyd;
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let listener = UnixListener::bind(path).unwrap();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut asked = String::new();
+                BufReader::new(&stream).read_line(&mut asked).unwrap();
+                stream.write_all(line(false).as_bytes()).unwrap();
+                if asked.contains("follow-settings") {
+                    *kept.lock().unwrap() = Some(stream);
+                }
+            }
+        });
+    });
+    let is_quiet = |app: &mut TestApp| app.find(Role::Switch, "Do not disturb").is_checked();
+    stage.until(|_| follows.lock().unwrap().is_some());
+    assert!(!is_quiet(&mut stage.app));
+    let mut stream = follows.lock().unwrap().take().unwrap();
+    stream.write_all(line(true).as_bytes()).unwrap();
+    // No time goes by for the window.
+    stage.until(|app| is_quiet(app));
+}
+
+#[test]
 fn without_notifyd_its_part_is_dimmed_and_it_is_asked_again() {
     let mut stage = on_page("Notifications", "", |_| {});
     let switch = stage.app.find(Role::Switch, "Do not disturb");

@@ -131,6 +131,18 @@ fn cards_in_their_variants() {
 }
 
 #[test]
+fn a_card_that_warns_has_a_line_and_a_ground_in_that_color() {
+    let words = |words: &'static str| text(Text::verbatim(words));
+    let view: E = row![
+        card(col![words("Disk"), words("98%")].spacing(4.0)).warns(),
+        card(col![words("Network"), words("1.2 MB/s")].spacing(4.0)),
+    ]
+    .padding(10.0)
+    .spacing(12.0);
+    sheets("card-warns", Size::new(220.0, 80.0), &view);
+}
+
+#[test]
 fn a_framed_card_lies_flat_with_a_line_in_the_accent_color() {
     let view: E = col![
         text(Text::verbatim("It is in the Trash.")),

@@ -247,7 +247,8 @@ impl<D: Data, X: Place, Y> Mark<D, X, Y> {
     told!();
 
     /// Names what the mark draws, for the legend and the reader. A chart of
-    /// two series or more tells them apart by color, shape and dash.
+    /// two series or more tells them apart by color, shape and dash. Marks
+    /// with the same name are one series: points on their line.
     pub fn series(mut self, name: impl Into<Text>) -> Self {
         self.layer.name = Some(name.into());
         self

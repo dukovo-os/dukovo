@@ -5,6 +5,7 @@
 //! each request by its words, and keeps what is written.
 
 use std::collections::BTreeMap;
+use std::os::unix::net::UnixStream;
 
 use launchers::adds::{Values, document};
 use manifest::bundle::settings::value::SettingValue;
@@ -65,6 +66,24 @@ struct Holds {
     fixed: Option<&'static str>,
     /// The number of Water's maker among those that its ID had.
     maker: u32,
+    /// Whether it tells of each change, and whom.
+    tells: bool,
+    told: Vec<UnixStream>,
+}
+
+impl Holds {
+    /// What it says of Water, with `end` after it.
+    fn says(&self, values: &Values, fixed: Option<&str>, end: &str) -> String {
+        let water = water().to_string();
+        let text = document(water.as_bytes(), (WATER, self.maker), values, fixed).unwrap();
+        format!("document {}\n{text}{end}", text.len())
+    }
+
+    /// Tells whoever follows Water what it is.
+    fn tells(&mut self) {
+        let says = self.says(&self.values, self.fixed, "");
+        self.told.retain_mut(|stream| stream.write_all(says.as_bytes()).is_ok());
+    }
 }
 
 /// bundled with the app of [`water`] and one that adds nothing, and what
@@ -82,7 +101,13 @@ fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
             if BufReader::new(&stream).read_line(&mut asked).is_err() {
                 continue;
             }
-            let _ = stream.write_all(answer(&asked, &mut its.lock().unwrap()).as_bytes());
+            let holds = &mut its.lock().unwrap();
+            if holds.tells && asked.trim_end().ends_with("\tfollow") {
+                holds.told.push(stream);
+                holds.tells();
+                continue;
+            }
+            let _ = stream.write_all(answer(&asked, holds).as_bytes());
         }
     });
     holds
@@ -91,10 +116,6 @@ fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
 fn answer(asked: &str, holds: &mut Holds) -> String {
     let words: Vec<&str> = asked.trim_end_matches('\n').split('\t').collect();
     let maker = holds.maker;
-    let says = |values: &Values, fixed| {
-        let text = document(water().to_string().as_bytes(), (WATER, maker), values, fixed).unwrap();
-        format!("document {}\n{text}ok 1 apps\n", text.len())
-    };
     match words.as_slice() {
         ["launchers", ..] => {
             let app = |id: &str, name: &str| {
@@ -105,8 +126,8 @@ fn answer(asked: &str, holds: &mut Holds) -> String {
             let later = if maker == 0 { String::new() } else { format!("maker\t{maker}\n") };
             app(WATER, "Water") + &later + &app(NOTES, "Notes") + "end\n"
         }
-        ["settings"] => says(&Values::new(), None),
-        ["settings", WATER] => says(&holds.values, holds.fixed),
+        ["settings"] => holds.says(&Values::new(), None, "ok 1 apps\n"),
+        ["settings", WATER] => holds.says(&holds.values, holds.fixed, "ok 1 apps\n"),
         ["settings", NOTES] => {
             let plain = json!({"id": NOTES, "name": "Notes", "version": "1.2"}).to_string();
             let text = document(plain.as_bytes(), (NOTES, 0), &Values::new(), None).unwrap();
@@ -412,6 +433,42 @@ fn a_change_is_written_by_bundled_and_what_the_app_changes_shows() {
     stage.app.advance(Duration::from_secs(4));
     stage.app.settle();
     assert!(!stage.app.find(Role::Switch, "Remind me").is_checked());
+}
+
+#[test]
+fn what_an_app_changes_shows_as_bundled_tells_it_and_nobody_asks() {
+    let (mut stage, holds) = on_general(Holds { tells: true, ..Holds::default() });
+    let is_on = |app: &mut TestApp| app.find(Role::Switch, "Remind me").is_checked();
+    stage.until(|_| !holds.lock().unwrap().told.is_empty());
+    assert!(!is_on(&mut stage.app));
+    let on = [("remind".to_owned(), SettingValue::Switch(true))];
+    {
+        let mut holds = holds.lock().unwrap();
+        holds.values.insert("prefs".into(), on.into());
+        holds.tells();
+    }
+    // No time goes by for the window.
+    stage.until(|app| is_on(app));
+    // Once bundled is started again it is asked again, and then tells again.
+    {
+        let mut holds = holds.lock().unwrap();
+        for stream in holds.told.drain(..) {
+            stream.shutdown(std::net::Shutdown::Both).unwrap();
+        }
+        holds.values.clear();
+    }
+    stage.app.settle();
+    stage.until(|app| {
+        app.advance(Duration::from_secs(1));
+        !is_on(app) && !holds.lock().unwrap().told.is_empty()
+    });
+    // The page of another app follows this one no more.
+    stage.go("Installed apps");
+    stage.until(|_| {
+        let holds = &mut holds.lock().unwrap();
+        holds.tells();
+        holds.told.is_empty()
+    });
 }
 
 #[test]

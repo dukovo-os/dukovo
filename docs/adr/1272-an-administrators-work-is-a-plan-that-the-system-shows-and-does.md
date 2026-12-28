@@ -58,7 +58,9 @@ any program with any environment and descriptors, and draw any window.
 - **Only the person's hand uses a lease.** A change counts if its press was in the window that the
   page was unlocked in, by the word of windowd, and if that window lay open to the person: a click
   where no other window lies over it, and a key while no window of another program lies over any
-  part of it, since any program may keep a window in front and leave the keyboard where it is. An
+  part of it, since any program may keep a window in front and leave the keyboard where it is. It
+  has to have lain open for as long as a double click takes, since a program may also take its
+  window away just before the press. An
   AI client's call ends in the same program and has no press, so the trusted prompt asks about
   it. So is any change that the page's list does not name.
 

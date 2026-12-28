@@ -33,7 +33,7 @@ use window_protocols::shell::Shot;
 
 use self::eyedropper::Eyedropper;
 use self::marking::look::{Drawn, said};
-use self::marking::{Countdown, Marking, Thing};
+use self::marking::{Countdown, Marking, Thing, Way};
 use self::taking::Pixels;
 use crate::look::Dress;
 use crate::picture::Picture;
@@ -224,6 +224,17 @@ pub enum Stage {
     Pointing(Box<Eyedropper>),
 }
 
+/// An arrow key that the person holds down while they mark or point.
+#[derive(Clone, Copy, Debug)]
+pub struct HeldArrow {
+    /// Its Linux code.
+    pub code: u16,
+    /// When it goes a step further, on the monotonic clock.
+    pub due_ns: u64,
+    /// Whether it went further than by its press.
+    pub again: bool,
+}
+
 /// Pictures as the desktop has them: what is under way, what waits to be
 /// saved, and what the person has set.
 #[derive(Debug)]
@@ -239,6 +250,8 @@ pub struct Picturing {
     /// Where a program held the pointer when the marking began, to put it
     /// back there.
     pub held_at: Option<Point<f64, Logical>>,
+    /// The arrow key that is held down, if one is.
+    pub arrow: Option<HeldArrow>,
     /// Whether the input that is being dealt with is a test's and not the
     /// person's: such a key takes no picture, and nothing of it marks what an
     /// app gets.
@@ -257,6 +270,7 @@ impl Picturing {
             taken: Vec::new(),
             for_app: None,
             held_at: None,
+            arrow: None,
             driven: false,
             pointer: false,
             folder: saving::FOLDER.to_owned(),
@@ -281,7 +295,17 @@ impl Picturing {
     pub fn due(&self) -> Option<u64> {
         match &self.stage {
             Some(Stage::Counting(counting)) => Some(counting.due()),
-            _ => None,
+            _ => self.arrow.filter(|_| self.arrows_go_on()).map(|arrow| arrow.due_ns),
+        }
+    }
+
+    /// Whether an arrow key that is held goes on: where it goes by pixels, and
+    /// not where each step has another window or screen light up.
+    pub fn arrows_go_on(&self) -> bool {
+        match &self.stage {
+            Some(Stage::Pointing(_)) => true,
+            Some(Stage::Marking(shown)) => shown.marking.way() == Way::Part,
+            _ => false,
         }
     }
 }

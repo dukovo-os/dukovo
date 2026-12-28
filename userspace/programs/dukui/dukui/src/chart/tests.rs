@@ -129,6 +129,21 @@ fn a_key_splits_a_mark_into_a_series_each() {
 }
 
 #[test]
+fn marks_of_one_name_are_one_series_with_its_color_and_dash() {
+    let items = [(0, 4), (1, 5)];
+    let marks = |name: &'static str| {
+        let line = line_mark(&items, |item| (item.0, item.1));
+        let points = point_mark(&items, |item| (item.0, item.1));
+        vec![line.series(Text::verbatim("Sales")), points.series(Text::verbatim(name))]
+    };
+    let numbers = |model: &Model| model.series.iter().map(|one| one.number).collect::<Vec<_>>();
+    let model = super::tests::model(marks("Sales"));
+    assert_eq!((numbers(&model), model.in_legend()), (vec![Some(1), Some(1)], vec![0]));
+    let model = super::tests::model(marks("Costs"));
+    assert_eq!((numbers(&model), model.in_legend()), (vec![Some(1), Some(2)], vec![0, 1]));
+}
+
+#[test]
 fn stacked_bars_stand_on_one_another_and_those_below_zero_hang() {
     let items = [("a", 1, 3.0), ("a", 2, -1.0), ("a", 3, 2.0), ("a", 4, -4.0)];
     let bars = bar_mark(&items, |item| (item.0, item.2)).series_by(|item| item.1).stacked();

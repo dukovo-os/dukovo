@@ -140,7 +140,8 @@ what reads the folder names it and says why. At most 64 files of at most
 32 KiB are read. A system file needs a *name* and a *summary*.
 
 The image has *atlas*(1) as _atlas_, *terminal*(1) as _terminal_,
-*text-editor*(1) as _text_, which opens text too, the manual as _help_, and,
+*text-editor*(1) as _text_, which opens text too, the manual as _help_,
+*monitor*(1) as _monitor_, and,
 unlisted, the preview of *atlas*(1) as _preview_, which opens pictures, texts and
 archives, *nano*(1) as _nano_, which opens text, the
 system's log as _logs_, the network cards as _network_, the disks as _disks_

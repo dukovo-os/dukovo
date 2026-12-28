@@ -21,9 +21,11 @@ Markdown (`rich_text`) and lays out only what is in view.
 ## Decision
 
 - **The build makes one file** (`/system/resources/help/pages.help`,
-  `help-pack`): all pages as Markdown behind one another, with a header that
-  lists them and an index of their words. Help reads it whole as it starts, so
-  each page and each search is there at once and without a task. Pages and
+  `help-pack`): all pages as Markdown, with a header that lists them and an index of
+  their words. Help reads it as it starts, so each page and each search is there
+  at once and without a task. Header and pages are compressed, each page on its
+  own, with DEFLATE, which other programs of the system have in them. They take
+  a third of their size, in the image and in Help's memory. Pages and
   programs are of one version, since both are in one image.
 - **Every source becomes Markdown in the build**, not in the app: scdoc by a
   reader in `help-pack`, man(7) and mdoc(7) from the HTML that mandoc(1) writes.

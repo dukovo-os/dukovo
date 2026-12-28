@@ -822,11 +822,22 @@ impl Registry {
     /// first.
     fn number_makers(&mut self) {
         let bound = self.bound.iter().map(|b| (b.since, b.id.clone(), b.key));
-        let apps = self.installed.iter().chain(&self.previous);
-        let mut all: Vec<_> = bound.chain(apps.map(|i| (i.when, i.id.clone(), i.key))).collect();
+        let apps = self.installed.iter().map(|app| (app.when, app.id.clone(), app.key));
+        let mut all: Vec<_> = bound.chain(apps).collect();
         all.sort_by_key(|(since, ..)| *since);
         for (_, id, key) in all {
             self.number_maker(&id, key);
+        }
+        // An app is replaced in its place by one of another key only where the
+        // old key vouched for the new, since any other is removed first. So
+        // what the person said of the version before holds for this one.
+        for old in self.previous.clone() {
+            match self.installed(old.place, &old.id).map(|app| app.key) {
+                Some(key) if self.maker_of(&old.id, &old.key) == u32::MAX => {
+                    self.same_maker(&old.id, &key, &old.key);
+                }
+                _ => self.number_maker(&old.id, old.key),
+            }
         }
     }
 
@@ -1616,6 +1627,27 @@ mod tests {
         assert_eq!((again.maker_of(id, &key(2)), again.maker_of(id, &key(1))), (0, 1));
         texts[11] = format!("{id}\t0\t{0}\n{id}\t1\t{0}\n", key(1).encoded());
         assert!(Registry::read(&texts).unwrap_err().contains("twice"));
+    }
+
+    #[test]
+    fn a_maker_whose_key_changed_before_the_numbers_is_one_maker() {
+        let (me, id) = (Place::User(1000), "org.example.chat");
+        let mut registry = Registry::default();
+        registry.record(Installed { when: 4, ..installed(me, id, 1) }, None);
+        registry.rebind(me, id, &key(2), 9);
+        registry.record(Installed { when: 9, ..installed(me, id, 2) }, None);
+        let mut texts = registry.texts();
+        texts[11].clear();
+        let mut again = Registry::read(&texts).unwrap();
+        // What the person said of the version before is said of this one, and
+        // of that one if they go back to it.
+        assert_eq!(again.maker_for(1000, id), 0);
+        assert_eq!(again.maker_of(id, &key(1)), 0);
+        assert_eq!(again.later_makers(1000), BTreeMap::new());
+        assert_eq!(Registry::read(&again.texts()).unwrap().texts(), again.texts());
+        // Another that comes later is another.
+        again.record(installed(Place::Everyone, id, 3), None);
+        assert_eq!(again.maker_of(id, &key(3)), 1);
     }
 
     #[test]

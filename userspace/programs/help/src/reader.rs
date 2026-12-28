@@ -172,6 +172,8 @@ pub struct Help {
     /// above it; `rest` what stands below.
     text: RichText,
     rest: Option<RichText>,
+    /// Whether the page is one of the file that does not read.
+    damaged: bool,
     /// For each page, the heading under which the person left it.
     left: HashMap<String, String>,
     /// The heading at which the page opens.
@@ -194,6 +196,7 @@ impl Help {
             at: 0,
             text: RichText::default(),
             rest: None,
+            damaged: false,
             left: HashMap::new(),
             anchor: None,
         };
@@ -242,6 +245,7 @@ impl Help {
     fn show(&mut self) {
         self.rest = None;
         self.anchor = None;
+        self.damaged = false;
         self.text = match self.places[self.at].clone() {
             // It is made of the answers' links, in groups.
             Place::Topic(Section::Start) => RichText::default(),
@@ -249,14 +253,16 @@ impl Help {
             Place::Search(words) => book::found(&self.pack, &words),
             Place::Page(id) => {
                 self.anchor = self.left.get(&id).cloned();
-                match self.pack.page(&id) {
-                    Some(page) if page.do_it.is_some() => {
-                        let (first, rest) = book::parts(self.pack.markdown(page));
-                        self.rest = Some(rest);
-                        first
-                    }
-                    Some(page) => RichText::from_markdown(self.pack.markdown(page)),
-                    None => RichText::default(),
+                let page = self.pack.page(&id);
+                let markdown = page.map_or(Ok(String::new()), |page| self.pack.markdown(page));
+                self.damaged = markdown.is_err();
+                let markdown = markdown.unwrap_or_default();
+                if page.is_some_and(|page| page.do_it.is_some()) && !self.damaged {
+                    let (first, rest) = book::parts(&markdown);
+                    self.rest = Some(rest);
+                    first
+                } else {
+                    RichText::from_markdown(&markdown)
                 }
             }
         };
@@ -333,6 +339,9 @@ impl Help {
             (Place::Topic(Section::Start), _) => self.start(),
             (Place::Topic(section), _) => list(section.label()),
             (Place::Search(words), _) => list(t!("help-results", words = words.clone())),
+            (Place::Page(_), _) if self.damaged => {
+                text(t!("help-page-damaged")).padding(Inset::page()).into_element()
+            }
             (Place::Page(_), None) => self.reader(&self.text, "text").padding(around),
             (Place::Page(_), Some(rest)) => scroll(
                 col![self.reader(&self.text, "text"), self.offer(), self.reader(rest, "rest")]
@@ -492,7 +501,8 @@ impl Help {
             return Err(t!("help-no-page", name = page));
         };
         let from = from.unwrap_or(1).max(1) as usize;
-        let mut lines = self.pack.markdown(found).lines().skip(from - 1);
+        let markdown = self.pack.markdown(found).map_err(|_| t!("help-page-damaged"))?;
+        let mut lines = markdown.lines().skip(from - 1);
         let text: Vec<&str> = lines.by_ref().take(MOST_LINES).collect();
         let next = lines.next().and_then(|_| u32::try_from(from + MOST_LINES).ok());
         Ok(PageText { title: found.title.clone(), text: text.join("\n"), next })
@@ -579,6 +589,8 @@ impl Component for Help {
                 let Some(link) = link else { return };
                 if let Some(name) = link.strip_prefix("settings://") {
                     cx.open_settings(name.to_owned());
+                } else if let Some(name) = link.strip_prefix("tool://") {
+                    cx.open_tool(name.to_owned());
                 } else if let Some(name) = link.strip_prefix("page:") {
                     self.run(HelpCommand::OpenPage(name.to_owned()), cx);
                 }

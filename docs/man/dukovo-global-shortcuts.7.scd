@@ -169,8 +169,9 @@ app's (*bundle.toml*(5), ADR 1273). As the person presses one, the app is sent
 The person alone can have it sent. *bundled*(8) says that Settings asks, and
 that the installed version's signed manifest has the button with that command.
 The window server says that the person pressed it: in a window of Settings that
-lay open to them, a second ago at most, once for each press, and not while the
-session is locked. No other program can ask, and no app hears of another's.
+lay open to them and had for as long as a double click takes, a second ago at
+most, once for each press, not as the second of a double click that began on
+another program's window, and not while the session is locked. No other program can ask, and no app hears of another's.
 
 An app that runs has the window that the person used last brought in front. One
 that does not run is started in front, and is sent *run* as it binds the

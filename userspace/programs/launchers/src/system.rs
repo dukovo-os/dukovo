@@ -292,6 +292,7 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
                 ("disks", false),
                 ("help", true),
                 ("logs", false),
+                ("monitor", true),
                 ("nano", false),
                 ("network", false),
                 ("preview", false),

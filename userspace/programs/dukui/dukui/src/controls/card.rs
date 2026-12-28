@@ -20,7 +20,9 @@
 //! picture at the card's top, up to its edges; its content stands under it.
 //!
 //! With `.framed()` it lies flat on its page with a line in the accent color
-//! around it, as the one offer of a page that is read.
+//! around it, as the one offer of a page that is read. With `.warns()` the
+//! line and a little of its ground have the color of a warning, for what a
+//! page says is wrong.
 //!
 //! A status page is for a whole page or pane, such as a folder with
 //! nothing in it, a search that found nothing or a lost connection: an
@@ -60,6 +62,9 @@ const UNDER_PICTURE: f64 = 7.0;
 const BESIDE_CONTENT: f64 = 10.0;
 const CONTENT_FOOT: f64 = 9.0;
 
+/// How much of the warning's color the ground of a card that warns has.
+const WARNS: f32 = 0.10;
+
 /// Room between a status page's edge and its content.
 const PAGE_PADDING: f64 = 24.0;
 
@@ -81,6 +86,7 @@ pub struct Card<C> {
     act: Option<Act>,
     over_scene: bool,
     framed: bool,
+    warns: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
@@ -99,6 +105,7 @@ pub fn card<C>(content: impl IntoElement<C>) -> Card<C> {
         act: None,
         over_scene: false,
         framed: false,
+        warns: false,
         made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
@@ -142,15 +149,28 @@ impl<C> Card<C> {
         self.framed = true;
         self
     }
+
+    /// Lies flat on its page, with a line in the color of a warning around it
+    /// and a little of it in its ground: for the one thing on a page of
+    /// numbers that is wrong, such as the disk that all else waits for. The
+    /// color alone tells nobody: the card's words say what is wrong. For a
+    /// message that comes and goes there is
+    /// [`info_bar`](crate::info_bar).
+    #[must_use]
+    pub fn warns(mut self) -> Card<C> {
+        self.warns = true;
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Card<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let (ground, corner, elevation) = match (self.over_scene, self.framed) {
-            (true, _) => (Ground::Plate, Corner::Window, Elevation::Raised),
-            (false, true) => (Ground::Framed, Corner::Balloon, Elevation::Flat),
-            (false, false) => (Ground::Pane, Corner::Balloon, Elevation::Raised),
+        let (ground, corner, elevation) = match (self.over_scene, self.warns, self.framed) {
+            (true, _, _) => (Ground::Plate, Corner::Window, Elevation::Raised),
+            (false, true, _) => (Ground::Warns, Corner::Balloon, Elevation::Flat),
+            (false, false, true) => (Ground::Framed, Corner::Balloon, Elevation::Flat),
+            (false, false, false) => (Ground::Pane, Corner::Balloon, Elevation::Raised),
         };
         let kind = PanelKind { act: self.act, ground };
         let children = [Some(self.content), self.picture];
@@ -291,6 +311,8 @@ enum Ground {
     Pane,
     /// The same with a line in the accent color: a framed card.
     Framed,
+    /// The same with a line and a tint in the color of a warning.
+    Warns,
     /// The theme's plate: a card over a scene.
     Plate,
 }
@@ -341,6 +363,8 @@ impl Panel {
     fn paint_pane(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
         let (bounds, radius) = (cx.edges(), cx.token_size("corner.balloon"));
         let ground = cx.color(if cx.high_contrast() { Token::Background } else { Token::Pane });
+        let warns = self.kind.ground == Ground::Warns && !cx.high_contrast();
+        let ground = Color::mix(ground, cx.color(Token::Warn), if warns { WARNS } else { 0.0 });
         let ground = Color::mix(ground, cx.color(Token::Text), self.tint());
         painter.fill(&RoundedRect::new(bounds, radius), ground);
         self.paint_pane_edge(cx, painter);
@@ -350,7 +374,11 @@ impl Panel {
         let (bounds, radius) = (cx.edges(), cx.token_size("corner.balloon"));
         let edge = RoundedRect::new(bounds.inset(0.5), radius);
         let line = if cx.high_contrast() { 2.0 } else { 1.0 };
-        let color = if self.kind.ground == Ground::Framed { Token::Accent } else { Token::Border };
+        let color = match self.kind.ground {
+            Ground::Framed => Token::Accent,
+            Ground::Warns => Token::Warn,
+            _ => Token::Border,
+        };
         painter.stroke(&edge, cx.color(color), &StrokeStyle::new(line));
     }
 
@@ -418,15 +446,17 @@ impl AnyWidget for Panel {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         match self.kind.ground {
             Ground::None => {}
-            Ground::Pane | Ground::Framed => self.paint_pane(cx, painter),
+            Ground::Pane | Ground::Framed | Ground::Warns => self.paint_pane(cx, painter),
             Ground::Plate => self.paint_plate(cx, painter),
         }
         cx.paint_children(painter);
         // A picture goes up to the card's edges, and over the line there.
         match self.kind.ground {
-            Ground::Pane | Ground::Framed if self.pictured => self.paint_pane_edge(cx, painter),
+            Ground::Pane | Ground::Framed | Ground::Warns if self.pictured => {
+                self.paint_pane_edge(cx, painter);
+            }
             Ground::Plate if self.pictured => Panel::paint_plate_edge(cx, painter),
-            Ground::None | Ground::Pane | Ground::Framed | Ground::Plate => {}
+            Ground::None | Ground::Pane | Ground::Framed | Ground::Warns | Ground::Plate => {}
         }
     }
 
