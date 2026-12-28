@@ -64,6 +64,15 @@ fn is_roots(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// The file that [`write()`] makes for a picture of the time `seconds` in
+/// `folder`, if no other takes its name before.
+pub fn free(folder: &Path, seconds: i64) -> PathBuf {
+    let Ok(at) = time::local(seconds) else { return folder.to_owned() };
+    let mut paths = (1..=SAME_SECOND_MOST).map(|number| folder.join(name(&at, number)));
+    let free = paths.find(|path| fs::symlink_metadata(path).is_err());
+    free.unwrap_or_else(|| folder.to_owned())
+}
+
 /// Writes `bytes` as the picture of the time `seconds`, in seconds since
 /// 1970, into `folder`, which is made if it is missing. The file and the
 /// folder are the person's alone. It is written with another name and moved
@@ -129,6 +138,11 @@ fn identity(found: &fs::Metadata) -> (u64, u64, u64) {
 }
 
 impl Written {
+    /// Where the file is.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// The file's name.
     pub fn name(&self) -> String {
         self.path.file_name().unwrap_or(OsStr::new("")).to_string_lossy().into_owned()

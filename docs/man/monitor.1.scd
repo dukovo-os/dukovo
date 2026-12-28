@@ -22,7 +22,8 @@ Below it, a tile for the processor, the memory, the disk, the network and the
 heat has the number of now and a line of the last minute. The list has the ten
 programs that use most, each with its share of what it uses most of, its
 processor time and its memory. The numbers of a program are the middle of the
-last five seconds. All programs of other people are one row.
+last five seconds. Two different programs of the same name have the folder of
+each beside it. All programs of other people are one row.
 
 A look is taken once a second while the window can be seen, and none while it
 cannot. A number that the computer does not give is said to be missing, and is
@@ -30,8 +31,10 @@ never shown as zero.
 
 *Pause it* has a program of your own stand still, with all its processes. It
 keeps its memory and its open files, and stays paused when the window closes.
-*Go on* lets it go on, as undo does. The desktop, your session, the system's
-services and the programs of other people cannot be paused.
+What waits for the program, such as another program that needs a file it has
+locked, waits until it goes on. *Go on* lets it go on, as undo does. The
+desktop, your session, the system's services, what runs as the administrator
+and the programs of other people cannot be paused.
 
 *Show it* brings the program's window to the front.
 

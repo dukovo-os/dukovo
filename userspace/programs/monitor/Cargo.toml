@@ -19,6 +19,8 @@ manifest = { path = "../manifest", features = ["bundle"] }
 # The signals that pause a program and have it go on.
 libc = "0.2.191"
 sysapi = { path = "../sysapi" }
+# What the kernel says of each process and of the whole computer.
+processes = { path = "../processes" }
 
 [dev-dependencies]
 dukui = { path = "../dukui/dukui", features = ["testing"] }

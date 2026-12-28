@@ -1,14 +1,21 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Reading the kernel's `/processes` (radix-proc(5)), Linux's `/proc`: its
-//! `key: value` files, and the `key=value` lines of a process's `threads`
-//! and `files`.
+//! The one reader of the kernel's `/processes` (radix-proc(5)), Linux's
+//! `/proc`: its `key: value` files, and the `key=value` lines of a process's
+//! `threads` and `files`.
+//!
+//! `ps` and `top`, System monitor and the desktop's battery list read it by
+//! this crate. A name in it was chosen by whoever wrote the program, so a
+//! file is read up to a bound ([`read`]), and a line that is not known, or
+//! that does not read, leaves the rest as it is. When a number is wrong,
+//! `cat` the file and compare it with the parser of the same name here.
 
 use std::ffi::OsString;
-use std::fs;
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, Read};
 use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 
 use radix_abi::process::LoginKind;
 
@@ -17,13 +24,24 @@ pub use sysapi::mounts::{Mount, mounts, parse_mounts, unescape};
 /// Where the kernel's `/processes` is.
 pub const PROC: &str = "/processes";
 
+/// The most bytes read of a file about the whole computer or of a `status`.
+/// `stat` of a computer with 256 processors has a sixteenth of it.
+const FILE_MOST: u64 = 1 << 20;
+
+/// The most bytes read of a file that is as long as a process makes it: its
+/// arguments, its threads, its open files.
+const LIST_MOST: u64 = 64 << 20;
+
 /// A process, as its `status` describes it.
 #[derive(Clone, Debug, Default)]
 pub struct Process {
+    /// Its number, which no other process has until the computer restarts.
     pub number: u64,
+    /// The file name of its program, which its maker chose.
     pub name: String,
     /// `created`, `running` or `exited` (radix-process(2)'s states).
     pub state: String,
+    /// How many threads it has.
     pub threads: u64,
     /// The name of its resource domain, which is its service's for a
     /// service's process.
@@ -35,11 +53,15 @@ pub struct Process {
     /// path and those of earlier boots, as the kernel writes it; empty from
     /// a kernel that does not.
     pub domain_id: String,
-    /// The user and group it acts for (ADR 0214).
+    /// The user it acts for (ADR 0214).
     pub user: u32,
+    /// Its group.
     pub user_group: u32,
+    /// The process that made it, or that took it over.
     pub parent: u64,
+    /// Its process group.
     pub group: u64,
+    /// Its session, by the number of the process that began it.
     pub session: u64,
     /// Its controlling terminal, as `pts/N`.
     pub terminal: Option<String>,
@@ -49,27 +71,49 @@ pub struct Process {
     pub run: String,
     /// When it was made, in nanoseconds since boot.
     pub started_ns: u64,
+    /// The processor time of its own code, in nanoseconds.
     pub user_ns: u64,
+    /// The kernel's processor time for it, in nanoseconds.
     pub system_ns: u64,
+    /// Its scheduling policy: other, batch, idle, fifo, rr or deadline.
     pub policy: String,
+    /// Its priority under a real-time policy.
     pub priority: i64,
+    /// How nice it is to others: -20 to 19.
     pub nice: i64,
+    /// The class of its disk requests.
     pub io_class: String,
+    /// The level within that class.
     pub io_level: u32,
+    /// The address space that it has mapped.
     pub virtual_kib: u64,
+    /// What of it is in memory.
     pub resident_kib: u64,
+    /// The page faults that needed no disk.
     pub minor_faults: u64,
+    /// The page faults that waited for a disk.
     pub major_faults: u64,
+    /// The bytes that it read, from wherever they came.
     pub read_bytes: u64,
+    /// The bytes that it wrote, wherever they went.
     pub written_bytes: u64,
+    /// The bytes that a disk read for it.
+    pub disk_read_bytes: u64,
+    /// The bytes of it that a disk wrote.
+    pub disk_written_bytes: u64,
+    /// How often it gave up a processor to wait.
     pub voluntary_switches: u64,
+    /// How often a processor was taken from it.
     pub involuntary_switches: u64,
+    /// Whether another process traces it.
     pub traced: bool,
     /// Whether it may make machine code as it runs (memory.jit).
     pub jit: bool,
     /// Whether it asked for memory that is writable and executable
     /// without memory.jit and was refused.
     pub jit_refused: bool,
+    /// The path that its program was started by, if the kernel knows it.
+    pub program: Option<OsString>,
     /// Its working directory, if the kernel knows it.
     pub directory: Option<OsString>,
     /// Its login session's number, 0 for none (ADR 1121).
@@ -81,7 +125,7 @@ pub struct Process {
 impl Process {
     /// Its CPU time, in nanoseconds.
     pub fn cpu_ns(&self) -> u64 {
-        self.user_ns + self.system_ns
+        self.user_ns.saturating_add(self.system_ns)
     }
 
     /// The service it is a process of, if its domain is a service's own.
@@ -172,10 +216,13 @@ pub fn parse_status(directory: u64, text: &[u8]) -> Process {
             b"major_faults" => p.major_faults = number(value),
             b"read_bytes" => p.read_bytes = number(value),
             b"written_bytes" => p.written_bytes = number(value),
+            b"disk_read_bytes" => p.disk_read_bytes = number(value),
+            b"disk_written_bytes" => p.disk_written_bytes = number(value),
             b"voluntary_switches" => p.voluntary_switches = number(value),
             b"involuntary_switches" => p.involuntary_switches = number(value),
             b"traced" => p.traced = value == b"yes",
             b"jit" => (p.jit, p.jit_refused) = (value == b"yes", value == b"refused"),
+            b"program" => p.program = Some(OsString::from_vec(unescape(value))),
             b"directory" => p.directory = Some(OsString::from_vec(unescape(value))),
             b"login" => {
                 let text = text();
@@ -192,15 +239,53 @@ pub fn parse_status(directory: u64, text: &[u8]) -> Process {
     p
 }
 
+/// The first `most` bytes of the file at `path`.
+///
+/// # Errors
+///
+/// If it does not open or read.
+pub fn read(path: impl AsRef<Path>, most: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(most).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Process `number`.
+///
+/// # Errors
+///
+/// If there is none.
 pub fn process(number: u64) -> io::Result<Process> {
-    let text = fs::read(format!("{PROC}/{number}/status"))?;
+    process_in(Path::new(PROC), number)
+}
+
+/// Process `number` of `folder`, the kernel's [`PROC`] or a tree like it.
+///
+/// # Errors
+///
+/// If there is none.
+pub fn process_in(folder: &Path, number: u64) -> io::Result<Process> {
+    let text = read(folder.join(number.to_string()).join("status"), FILE_MOST)?;
     Ok(parse_status(number, &text))
 }
 
 /// The numbers of the processes the kernel holds, in order.
+///
+/// # Errors
+///
+/// If the kernel's [`PROC`] does not read.
 pub fn numbers() -> io::Result<Vec<u64>> {
-    let mut numbers: Vec<u64> = fs::read_dir(PROC)?
+    numbers_in(Path::new(PROC))
+}
+
+/// The numbers of the processes in `folder`, the kernel's [`PROC`] or a tree
+/// like it, in order.
+///
+/// # Errors
+///
+/// If the folder does not read.
+pub fn numbers_in(folder: &Path) -> io::Result<Vec<u64>> {
+    let mut numbers: Vec<u64> = fs::read_dir(folder)?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
         .collect();
     numbers.sort_unstable();
@@ -209,13 +294,17 @@ pub fn numbers() -> io::Result<Vec<u64>> {
 
 /// Every process the kernel holds, by number; those that end while they
 /// are read are left out.
+///
+/// # Errors
+///
+/// If the kernel's [`PROC`] does not read.
 pub fn processes() -> io::Result<Vec<Process>> {
     Ok(numbers()?.into_iter().filter_map(|number| process(number).ok()).collect())
 }
 
 /// The arguments process `number`'s program started with.
 pub fn cmdline(number: u64) -> Vec<OsString> {
-    let Ok(bytes) = fs::read(format!("{PROC}/{number}/cmdline")) else { return Vec::new() };
+    let Ok(bytes) = read(format!("{PROC}/{number}/cmdline"), LIST_MOST) else { return Vec::new() };
     let bytes = bytes.strip_suffix(b"\0").unwrap_or(&bytes);
     if bytes.is_empty() {
         return Vec::new();
@@ -246,18 +335,29 @@ fn fields<'a>(line: &'a [u8], last: &[u8]) -> Vec<(&'a [u8], &'a [u8])> {
 /// A thread, as its process's `threads` describes it.
 #[derive(Clone, Debug, Default)]
 pub struct Thread {
+    /// Its number.
     pub number: u64,
+    /// What it is doing, as [`Process::run`] says it.
     pub run: String,
+    /// The processor that it ran on last.
     pub cpu: u32,
+    /// The processor time of its own code, in nanoseconds.
     pub user_ns: u64,
+    /// The kernel's processor time for it, in nanoseconds.
     pub system_ns: u64,
+    /// How often it gave up a processor to wait.
     pub voluntary_switches: u64,
+    /// How often a processor was taken from it.
     pub involuntary_switches: u64,
+    /// Its scheduling policy.
     pub policy: String,
+    /// Its priority under a real-time policy.
     pub priority: i64,
+    /// How nice it is to others: -20 to 19.
     pub nice: i64,
     /// What it waits for, if it does.
     pub waits: Option<String>,
+    /// The name that its program gave it.
     pub name: String,
 }
 
@@ -291,7 +391,8 @@ pub fn parse_threads(text: &[u8]) -> Vec<Thread> {
 
 /// Process `number`'s threads.
 pub fn threads(number: u64) -> Vec<Thread> {
-    fs::read(format!("{PROC}/{number}/threads")).map_or(Vec::new(), |text| parse_threads(&text))
+    read(format!("{PROC}/{number}/threads"), LIST_MOST)
+        .map_or(Vec::new(), |text| parse_threads(&text))
 }
 
 /// A capability a process holds, as its `files` describes it.
@@ -306,14 +407,21 @@ pub struct Held {
     pub kind: String,
     /// `r`, `w`, `rw` or `-`, for a file or directory.
     pub access: Option<String>,
+    /// What the process may do with it.
     pub rights: String,
+    /// The file's number in its filesystem, or the object's.
     pub id: u64,
+    /// The file's bytes.
     pub size: u64,
+    /// The kind of its filesystem.
     pub fs: String,
+    /// The number of the mount that it is on.
     pub mount: u64,
+    /// Where the next read or write is.
     pub offset: Option<u64>,
     /// Whether the path was too long to keep whole: it is its start.
     pub cut: bool,
+    /// The path that it was opened by.
     pub path: Option<OsString>,
 }
 
@@ -353,16 +461,24 @@ pub fn parse_files(text: &[u8]) -> Vec<Held> {
 }
 
 /// What process `number` holds.
+///
+/// # Errors
+///
+/// If the file does not open or read.
 pub fn files(number: u64) -> io::Result<Vec<Held>> {
-    Ok(parse_files(&fs::read(format!("{PROC}/{number}/files"))?))
+    Ok(parse_files(&read(format!("{PROC}/{number}/files"), LIST_MOST)?))
 }
 
 /// What a CPU has done, in nanoseconds, and its switches.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CpuTimes {
+    /// The time of programs' own code.
     pub user_ns: u64,
+    /// The kernel's time.
     pub system_ns: u64,
+    /// The time with nothing to do.
     pub idle_ns: u64,
+    /// How often it went from one thread to another.
     pub switches: u64,
 }
 
@@ -373,16 +489,23 @@ pub struct Stat {
     pub cpus: Vec<(u32, CpuTimes)>,
     /// Their sums.
     pub all: CpuTimes,
+    /// How many CPUs are online.
+    pub online: u32,
     /// Threads ready to run.
     pub running: u64,
     /// Threads waiting for a disk.
     pub disk_waiting: u64,
+    /// The requests that read from a disk.
     pub disk_reads: u64,
+    /// What they read, in sectors of 512 bytes.
     pub disk_read_sectors: u64,
+    /// The requests that wrote to a disk.
     pub disk_writes: u64,
+    /// What they wrote, in sectors of 512 bytes.
     pub disk_written_sectors: u64,
-    /// Pages read back from swap, and written to it, since boot.
+    /// Pages read back from swap since boot.
     pub swap_ins: u64,
+    /// Pages written to swap since boot.
     pub swap_outs: u64,
     /// When the system started, in nanoseconds since the epoch.
     pub boot_time_ns: u64,
@@ -409,6 +532,7 @@ pub fn parse_stat(text: &[u8]) -> Stat {
             continue;
         }
         match key {
+            b"cpus" => stat.online = number(value),
             b"user_ns" => stat.all.user_ns = number(value),
             b"system_ns" => stat.all.system_ns = number(value),
             b"idle_ns" => stat.all.idle_ns = number(value),
@@ -429,8 +553,12 @@ pub fn parse_stat(text: &[u8]) -> Stat {
 }
 
 /// `/processes/stat`, now.
+///
+/// # Errors
+///
+/// If the file does not open or read.
 pub fn stat() -> io::Result<Stat> {
-    Ok(parse_stat(&fs::read(format!("{PROC}/stat"))?))
+    Ok(parse_stat(&read(format!("{PROC}/stat"), FILE_MOST)?))
 }
 
 /// The lines of a `/processes/meminfo`: memory in KiB, by key (`total`,
@@ -444,12 +572,15 @@ pub fn parse_meminfo(text: &[u8]) -> Vec<(String, u64)> {
 /// Memory as free(1) shows it, in KiB.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Memory {
+    /// All that the computer has.
     pub total: u64,
+    /// What nothing uses.
     pub free: u64,
     /// The page cache, which the kernel can drop for programs.
     pub cache: u64,
-    /// The swap areas' room, and what of it is free.
+    /// The swap areas' room.
     pub swap_total: u64,
+    /// What of that room is free.
     pub swap_free: u64,
 }
 
@@ -461,7 +592,7 @@ impl Memory {
 
     /// What programs can still have: what is free, and the cache.
     pub fn available(&self) -> u64 {
-        self.free + self.cache
+        self.free.saturating_add(self.cache)
     }
 
     /// The swap in use.
@@ -471,8 +602,12 @@ impl Memory {
 }
 
 /// The system's memory.
+///
+/// # Errors
+///
+/// If the file does not open or read.
 pub fn memory() -> io::Result<Memory> {
-    Ok(parse_memory(&fs::read(format!("{PROC}/meminfo"))?))
+    Ok(parse_memory(&read(format!("{PROC}/meminfo"), FILE_MOST)?))
 }
 
 /// The memory a `meminfo` describes.
@@ -490,7 +625,7 @@ pub fn parse_memory(text: &[u8]) -> Memory {
 
 /// The load averages over 1, 5 and 15 minutes.
 pub fn loadavg() -> [f64; 3] {
-    fs::read(format!("{PROC}/loadavg")).map_or([0.0; 3], |text| parse_loadavg(&text))
+    read(format!("{PROC}/loadavg"), FILE_MOST).map_or([0.0; 3], |text| parse_loadavg(&text))
 }
 
 /// The load averages a `loadavg` holds.
@@ -510,8 +645,12 @@ pub fn parse_loadavg(text: &[u8]) -> [f64; 3] {
 
 /// Nanoseconds since boot.
 pub fn uptime_ns() -> u64 {
-    let Ok(text) = fs::read(format!("{PROC}/uptime")) else { return 0 };
-    pairs(&text).find(|(key, _)| *key == b"uptime_ns").map_or(0, |(_, value)| number(value))
+    read(format!("{PROC}/uptime"), FILE_MOST).map_or(0, |text| parse_uptime(&text))
+}
+
+/// The nanoseconds since boot that an `uptime` holds.
+pub fn parse_uptime(text: &[u8]) -> u64 {
+    pairs(text).find(|(key, _)| *key == b"uptime_ns").map_or(0, |(_, value)| number(value))
 }
 
 /// The number of the process that runs this program.

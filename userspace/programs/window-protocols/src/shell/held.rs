@@ -5,7 +5,9 @@
 //! the window server last said it. It is plain data, so a program that
 //! speaks to no window server has it too.
 
-use super::{CopyState, Layout, Progress, ScreenId, area, state};
+use std::sync::Arc;
+
+use super::{CopyState, Layout, Progress, SHOT_DELAYS, ScreenId, Shot, area, shots, state};
 
 /// How the session is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,6 +22,81 @@ pub struct Session {
     /// The session signs out: told before any window is asked to close,
     /// whoever asked for it, and taken back when the sign-out is canceled.
     pub signing_out: bool,
+}
+
+/// What the person has chosen for a picture of the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ShotChoices {
+    /// What it is of.
+    pub of: Shot,
+    /// The seconds until it is taken, one of [`SHOT_DELAYS`].
+    pub delay: u32,
+    /// Whether the pointer is in it.
+    pub pointer: bool,
+    /// Whether a window has its shadow in it.
+    pub shadow: bool,
+}
+
+impl Default for ShotChoices {
+    /// A part of the screen at once, without the pointer and without a shadow.
+    fn default() -> ShotChoices {
+        ShotChoices { of: Shot::Part, delay: 0, pointer: false, shadow: false }
+    }
+}
+
+/// A picture of the screen that was taken, whose file is written later.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShotTaken {
+    /// What tells it from the others.
+    pub number: u32,
+    /// The screen it shows on.
+    pub screen: ScreenId,
+    /// Its width and height in pixels.
+    pub size: (u32, u32),
+    /// A small one of it, as the bytes of a PNG.
+    pub small: Arc<Vec<u8>>,
+    /// The bytes that its file will hold, a PNG.
+    pub png: Arc<Vec<u8>>,
+    /// Where the file will be.
+    pub path: String,
+}
+
+/// One of those choices, as the person makes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotChoice {
+    /// What the picture is of.
+    Of(Shot),
+    /// The seconds until it is taken.
+    Delay(u32),
+    /// Whether the pointer is in it.
+    Pointer(bool),
+    /// Whether a window has its shadow in it.
+    Shadow(bool),
+}
+
+impl ShotChoice {
+    /// The choice of the number `choice` with `value`, if there is such a
+    /// one.
+    pub fn read(choice: u32, value: u32) -> Option<ShotChoice> {
+        let on = || (value <= 1).then_some(value == 1);
+        match choice {
+            shots::CHOICE_OF => Shot::of(value).map(ShotChoice::Of),
+            shots::CHOICE_DELAY => SHOT_DELAYS.contains(&value).then_some(ShotChoice::Delay(value)),
+            shots::CHOICE_POINTER => on().map(ShotChoice::Pointer),
+            shots::CHOICE_SHADOW => on().map(ShotChoice::Shadow),
+            _ => None,
+        }
+    }
+
+    /// Its number, and that of its value.
+    pub fn written(self) -> (u32, u32) {
+        match self {
+            ShotChoice::Of(of) => (shots::CHOICE_OF, of as u32),
+            ShotChoice::Delay(seconds) => (shots::CHOICE_DELAY, seconds),
+            ShotChoice::Pointer(on) => (shots::CHOICE_POINTER, on.into()),
+            ShotChoice::Shadow(on) => (shots::CHOICE_SHADOW, on.into()),
+        }
+    }
 }
 
 /// What a program copied last, as the desktop is told of it: never what

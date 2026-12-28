@@ -34,14 +34,14 @@ use smithay::utils::{Logical, Physical, Point, Rectangle, Size};
 use smithay::wayland::compositor::{SurfaceAttributes, SurfaceData};
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
 use window_frame::Theme;
-use window_protocols::shell::{Layer, surface};
+use window_protocols::shell::{Layer, SHOT_BAR, SHOT_TAKEN, surface};
 
 use super::super::send;
 use super::place::Edge;
 use super::place::Wanted;
 use super::{Panel, Surfaces};
 use crate::copies::Copies;
-use crate::scene::leave_out::LeaveOut;
+use crate::scene::leave_out::{Has, LeaveOut, Thing, has};
 use crate::scene::{Onto, Piece};
 use crate::shell::Shell;
 use crate::windows::{self, Under, Windows};
@@ -123,11 +123,32 @@ impl Panel {
         Rectangle::new(from.into(), size.into())
     }
 
+    /// Whether a picture that leaves out what `leaves` does has it at all, or
+    /// a frame of the screen, which leaves out nothing.
+    fn is_in(&self, leaves: Option<&LeaveOut>) -> bool {
+        ![SHOT_BAR, SHOT_TAKEN].contains(&&*self.name)
+            || leaves.is_none_or(|leaves| has(Thing::ShotBar, leaves.whom()) != Has::Nothing)
+    }
+
     /// Its surfaces and those of its popups.
     fn trees(&self) -> impl Iterator<Item = WlSurface> {
         let popups = PopupManager::popups_for_surface(&self.surface);
         let popups: Vec<WlSurface> = popups.map(|(popup, _)| popup.wl_surface().clone()).collect();
         popups.into_iter().chain([self.surface.clone()])
+    }
+
+    /// Whether a menu or another popup of it is open.
+    pub fn has_popup(&self) -> bool {
+        self.trees().nth(1).is_some()
+    }
+
+    /// Whether `surface` is one of its surfaces or of those of its popups.
+    pub fn has(&self, surface: &WlSurface) -> bool {
+        self.trees().any(|tree| {
+            let mut found = false;
+            with_surfaces_surface_tree(&tree, |other, _| found |= other == surface);
+            found
+        })
     }
 
     /// The surface of the tree of `surface`, which lies `offset` from
@@ -154,10 +175,7 @@ impl Panel {
 
     /// The surface of it, or of a popup of it, that hears the pointer at
     /// `at`, as [`Panel::hit`].
-    pub(super) fn under(
-        &self,
-        at: Point<f64, Logical>,
-    ) -> Option<(WlSurface, Point<f64, Logical>)> {
+    pub fn under(&self, at: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
         self.popup_under(at).or_else(|| self.hit(&self.surface, Point::default(), at))
     }
 
@@ -320,7 +338,7 @@ impl Surfaces {
         covers: bool,
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        let mut panels = self.with_popups(screen, covers);
+        let mut panels = self.with_popups(screen, covers).filter(|panel| panel.is_in(looks.1));
         panels.try_for_each(|panel| panel.popup_pieces(renderer, looks, onto, pieces))
     }
 
@@ -339,9 +357,43 @@ impl Surfaces {
         (onto, leaves): (Onto, Option<&LeaveOut>),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
-        let mut shown = self.shown(layer, screen);
+        let mut shown = self.shown(layer, screen).filter(|panel| panel.is_in(leaves));
         let looks = (theme, &self.copies);
         shown.try_for_each(|panel| panel.pieces(renderer, looks, (onto, leaves), pieces))
+    }
+
+    /// The bar of a picture of the screen, where it shows.
+    pub fn shot_bar(&self) -> Option<&Panel> {
+        self.showing(SHOT_BAR)
+    }
+
+    /// The small one of the picture that was taken last, where it shows.
+    pub fn shot_taken(&self) -> Option<&Panel> {
+        self.showing(SHOT_TAKEN)
+    }
+
+    fn showing(&self, name: &str) -> Option<&Panel> {
+        self.panels.iter().find(|panel| panel.name == name && panel.shows_on(&panel.screen))
+    }
+
+    /// Adds to `pieces` what the bar of a picture is drawn from on `screen`,
+    /// if it is there, with its popups in front.
+    ///
+    /// # Errors
+    ///
+    /// If the renderer cannot take in pixels of windowd's own.
+    pub fn shot_bar_pieces(
+        &self,
+        renderer: &mut PixmanRenderer,
+        (theme, screen): (&Theme, &Output),
+        onto: Onto,
+        pieces: &mut Vec<Piece>,
+    ) -> Result<(), PixmanError> {
+        let Some(bar) = self.shot_bar().filter(|bar| bar.screen == *screen) else {
+            return Ok(());
+        };
+        bar.popup_pieces(renderer, (theme, None), onto, pieces)?;
+        bar.pieces(renderer, (theme, &self.copies), (onto, None), pieces)
     }
 
     /// Whether desktopd waits for a frame of a panel that is seen on

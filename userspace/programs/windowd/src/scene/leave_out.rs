@@ -86,6 +86,9 @@ pub enum Thing {
     /// The keys of a keyboard on the screen, and whether what is typed with
     /// them is secret or may be.
     Keys { secret: bool },
+    /// The bar of a picture of the screen and the small one of the last, both
+    /// panels of the desktop's.
+    ShotBar,
     /// A box that windowd shows for a moment: a menu, a level, the screens'
     /// numbers, the names of the AI clients that act, the place a window is
     /// to have.
@@ -133,7 +136,7 @@ pub fn has(thing: Thing, whom: For) -> Has {
         (Thing::Sign, For::Person | For::PersonOfOne) => Has::Itself,
         // Another app is not to read there who shares what.
         (Thing::Sign, For::Others) => Has::Nothing,
-        (Thing::Dragged | Thing::Aid | Thing::Still, _) => Has::Nothing,
+        (Thing::Dragged | Thing::Aid | Thing::Still | Thing::ShotBar, _) => Has::Nothing,
     }
 }
 

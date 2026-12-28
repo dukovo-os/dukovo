@@ -168,6 +168,8 @@ where
                 again: false,
                 modifiers: let_go(held),
                 modifies: false,
+                // It is windowd's own, and no press for a picture.
+                driven: true,
             });
         }
         self.shell.tell_modifiers(held);
@@ -176,7 +178,7 @@ where
     /// Gives `key` to the program that has the keyboard.
     fn give(&mut self, key: Key) {
         let Some(keyboard) = self.shell.seat.get_keyboard() else { return };
-        let Key { time_ns, code, xkb, pressed, again, modifies, .. } = key;
+        let Key { time_ns, code, xkb, pressed, again, modifies, driven, .. } = key;
         // Of which a screen reader hears no more than what the key may
         // have done.
         if pressed && let Some(went) = reading::Typed::of(code) {
@@ -194,7 +196,10 @@ where
             self.pressed_for(focus.as_ref(), time_ns);
             self.shell.typed.pressed(code, again, focus.as_ref(), serial.into());
         }
+        // One that was held comes when other input may be under way.
+        let now = std::mem::replace(&mut self.shell.clipboard.inputs.driven, driven);
         self.sent_input(focus.as_ref(), serial.into(), Sent::Key { pressed });
+        self.shell.clipboard.inputs.driven = now;
         let state = if pressed { KeyState::Pressed } else { KeyState::Released };
         keyboard.input_forward(&mut self.shell, xkb, state, serial, ms(time_ns), modifies);
     }

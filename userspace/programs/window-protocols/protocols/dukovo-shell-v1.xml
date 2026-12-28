@@ -371,6 +371,15 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="press" type="string"/>
     </request>
 
+    <request name="get_shots">
+      <description summary="have the bar of the pictures of the screen">
+        Until it is made, and after it is destroyed, the window server
+        draws a bar of its own while the person marks a picture. A second
+        one while the first lives is the error `already`.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_shell_shots_v1"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -1214,6 +1223,127 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         Every app that streams was named by a `capture` since the last one
         of these: none was when nothing is captured any more.
       </description>
+    </event>
+  </interface>
+
+  <interface name="dukovo_shell_shots_v1" version="1">
+    <description summary="the person's pictures of the screen">
+      While the person marks what a picture is of, the window server dims
+      the screens, draws the frame, and has the pointer and the keys; the
+      desktop draws the bar with the choices. The bar is a shell surface in
+      the layer `top` with the name `shot-bar`. It alone hears the pointer
+      where it is, and it has the keyboard once it shows, but for the keys
+      that mark. It is in no picture, not even in the person's own.
+
+      The desktop cannot start a picture with this object. The bar opens at
+      a key of the person's, or at `take_picture` with a serial of theirs.
+      Every request here needs a person's serial and is passed over without
+      one, and so is one for what a program that drives the desktop
+      pressed.
+
+      A picture that was taken is on the clipboard at once. The desktop
+      shows it small for a while, in a shell surface with the name
+      `shot-taken`, which is in no picture either. The window server holds
+      it meanwhile, and writes its file when that time is over, whatever
+      the desktop does.
+    </description>
+
+    <enum name="choice">
+      <description summary="what is chosen on the bar"/>
+      <entry name="of" value="0"
+             summary="what the picture is of, as `shot` of the manager"/>
+      <entry name="delay" value="1"
+             summary="the seconds until it is taken: 0, 3 or 10"/>
+      <entry name="pointer" value="2"
+             summary="whether the pointer is in it: 0 or 1"/>
+      <entry name="shadow" value="3"
+             summary="whether a window has its shadow in it: 0 or 1"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="have the window server draw its own bar"/>
+    </request>
+
+    <request name="choose">
+      <description summary="the person chose something on the bar">
+        The answer is `bar`. A choice or a value there is not is passed over,
+        and so is all of it while there is no bar.
+      </description>
+      <arg name="choice" type="uint" enum="choice"/>
+      <arg name="value" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="take">
+      <description summary="take the picture, as Enter does"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="leave">
+      <description summary="take no picture, as Escape does"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="save">
+      <description summary="write the file of a picture now">
+        For what the person does with it that needs the file. The answer is
+        `saved`. Passed over for a picture that is put away.
+      </description>
+      <arg name="number" type="uint" summary="as `taken` gave it"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <event name="bar">
+      <description summary="the person marks a picture, with these choices">
+        Sent when the marking begins, at each change of a choice, and when
+        the pointer goes to another screen, which has the bar then.
+      </description>
+      <arg name="output" type="object" interface="wl_output"/>
+      <arg name="of" type="uint"/>
+      <arg name="delay" type="uint"/>
+      <arg name="pointer" type="uint"/>
+      <arg name="shadow" type="uint"/>
+    </event>
+
+    <event name="no_bar">
+      <description summary="the person marks no more">
+        The picture is taken or counted down to, or there is none.
+      </description>
+    </event>
+
+    <event name="taken">
+      <description summary="a picture was taken, to be shown small">
+        It takes the place of the one before. Its file is written later,
+        when the picture is put away or `save` asks for it.
+      </description>
+      <arg name="number" type="uint" summary="tells it from the others"/>
+      <arg name="output" type="object" interface="wl_output"
+           summary="the screen it shows on"/>
+      <arg name="width" type="uint" summary="of the picture, in pixels"/>
+      <arg name="height" type="uint"/>
+      <arg name="small" type="fd"
+           summary="a sealed memory file, a PNG of at most 480 pixels wide"/>
+      <arg name="picture" type="fd"
+           summary="a sealed memory file, the PNG that the file will hold"/>
+      <arg name="path" type="string" summary="where the file will be"/>
+    </event>
+
+    <event name="saved">
+      <description summary="the file of a picture is written">
+        Sent once for each picture that was shown, if it was put away by then
+        too.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="path" type="string"
+           summary="where the file is, empty when it could not be written"/>
+    </event>
+
+    <event name="put_away">
+      <description summary="the small picture goes">
+        Five seconds after `taken`, or later while the pointer is on the
+        surface, a menu of it is open or something is dragged from it.
+      </description>
+      <arg name="number" type="uint"/>
     </event>
   </interface>
 

@@ -221,10 +221,25 @@ impl Client {
     ///
     /// When there is no such screen, or the window server is gone.
     pub fn make_panel(&mut self, screen: usize, layer: Layer, lies: Lies) -> Outcome<usize> {
+        self.make_panel_named(screen, layer, lies, "panel")
+    }
+
+    /// Makes a panel as [`Client::make_panel`] does, with this name.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::make_panel`].
+    pub fn make_panel_named(
+        &mut self,
+        screen: usize,
+        layer: Layer,
+        lies: Lies,
+        name: &str,
+    ) -> Outcome<usize> {
         self.be_the_desktop()?;
         let surface = self.plain_surface()?;
         let output = self.output(screen)?;
-        let object = self.desk()?.surface(&surface.id(), &output.id(), layer, "panel")?;
+        let object = self.desk()?.surface(&surface.id(), &output.id(), layer, name)?;
         object.lie(lies)?;
         let (view, clock, accessible, part) = (None, None, None, None);
         let (told, shown) = (Vec::new(), Vec::new());
@@ -310,6 +325,18 @@ impl Client {
         self.ask_about(&surface)?;
         surface.commit();
         self.sent()
+    }
+
+    /// Starts a drag of `text` in each of `kinds` from the panel `number`, with
+    /// the press on it that the program heard last.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::drag`], and when there is no such panel.
+    pub fn drag_panel(&mut self, number: usize, kinds: &[&str], text: &str) -> Outcome {
+        let origin = self.panel(number)?.surface.clone();
+        let serial = self.told.pressed.unwrap_or(0);
+        self.drag_all(&origin, (kinds, text), None, serial)
     }
 
     /// The number of each window there is, in the order the window server

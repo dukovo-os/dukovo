@@ -124,6 +124,16 @@ impl Second {
             used: used(before, now, of, seconds),
         })
     }
+
+    /// Lets go of what is only told of the last half minute: of the programs
+    /// it keeps those that have much of a core to themselves. Ten minutes of
+    /// some thousand programs are a hundred megabytes.
+    pub fn grows_old(&mut self) {
+        let cores = f64::from(self.cores.max(1));
+        self.used.retain(|used| used.processor * cores >= 0.5);
+        self.used.shrink_to_fit();
+        self.volumes = Vec::new();
+    }
 }
 
 /// The disk that was busy for longest, with what all disks moved.

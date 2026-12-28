@@ -512,6 +512,11 @@ impl Session {
                 self.desktop.pictures_wait();
             }
         }
+        for number in self.desktop.take_pictures_to_write() {
+            if let Some(saver) = &mut self.saver {
+                saver.write(number);
+            }
+        }
     }
 
     /// Asks consoled and inputd again, whichever is away and due to be
@@ -1124,9 +1129,12 @@ impl Session {
             }
         }
         if woke.pictured
-            && let Some(png) = self.saver.as_mut().and_then(Saver::copies)
+            && let Some(saver) = &mut self.saver
         {
-            self.desktop.copy_picture(png);
+            let now = time::monotonic_ns();
+            for heard in saver.heard() {
+                self.desktop.picture_heard(now, heard);
+            }
         }
         self.hear_apps(woke.apps);
         self.devices.devices_wrote(woke.devices, &mut self.desktop);

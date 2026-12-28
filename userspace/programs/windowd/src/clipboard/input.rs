@@ -24,6 +24,10 @@
 //! drag that the person carries over a program's surface
 //! ([`Inputs::carried`]): the press it began with went to another.
 //!
+//! What only the person may ask for, a picture of the screen, asks
+//! [`Inputs::is_driven`] too: input of a program that drives the desktop goes
+//! the same way as a device's and is as good for everything else.
+//!
 //! The clipboard's kinds are told as before, without their bytes.
 //! Watchers ([`super::control`]) and elevated programs are the
 //! person's own and are not held to this rule.
@@ -65,11 +69,16 @@ struct Sent {
     /// The serials of the key and button events the program was sent in
     /// the last [`PASTE_WINDOW`], with the time of each.
     serials: Vec<(u32, u64)>,
+    /// Those of them that a program's input led to.
+    driven: Vec<u32>,
 }
 
 /// The key and button events the programs were sent.
 #[derive(Debug, Default)]
 pub struct Inputs {
+    /// Whether the input that is being dealt with is that of a program that
+    /// drives the desktop, and not of a device in the person's hands.
+    pub driven: bool,
     programs: Vec<Sent>,
     /// The program that was sent the last press of all, or brought the
     /// last act, and when.
@@ -77,6 +86,8 @@ pub struct Inputs {
     /// The programs that were brought an act of the person's in the last
     /// [`PASTE_WINDOW`], with the time of the last.
     acts: Vec<(ClientId, u64)>,
+    /// The programs whose last act a program's input led to.
+    driven_acts: Vec<ClientId>,
     /// The programs that the wheel was turned over in the last
     /// [`PASTE_WINDOW`], with the time of each step that has led to nothing
     /// yet: no more than [`SCROLLS_MOST`].
@@ -98,6 +109,7 @@ impl Inputs {
                     pressed_at: None,
                     led_at: None,
                     serials: Vec::new(),
+                    driven: Vec::new(),
                 };
                 self.programs.push(sent);
                 self.programs.len() - 1
@@ -109,6 +121,10 @@ impl Inputs {
         }
         sent.serials.retain(|(_, at)| within(*at, now_ns));
         sent.serials.push((serial, now_ns));
+        sent.driven.retain(|driven| sent.serials.iter().any(|(serial, _)| serial == driven));
+        if self.driven {
+            sent.driven.push(serial);
+        }
         // A program that has been quiet for longer than the window has
         // nothing the record could say.
         self.programs.retain(|other| {
@@ -136,6 +152,10 @@ impl Inputs {
     pub fn brought(&mut self, program: &ClientId, now_ns: u64) {
         self.acts.retain(|(other, at)| other != program && within(*at, now_ns));
         self.acts.push((program.clone(), now_ns));
+        self.driven_acts.retain(|other| other != program);
+        if self.driven {
+            self.driven_acts.push(program.clone());
+        }
         self.last_press = Some((program.clone(), now_ns));
     }
 
@@ -152,6 +172,14 @@ impl Inputs {
     pub fn brought_at(&self, program: &ClientId, now_ns: u64) -> Option<u64> {
         let act = self.acts.iter().find(|(other, _)| other == program);
         act.map(|&(_, at)| at).filter(|&at| within(at, now_ns))
+    }
+
+    /// Whether a program's input led to the event `serial` that `program` was
+    /// sent, or without a serial to the last act it was brought.
+    pub fn is_driven(&self, program: &ClientId, serial: Option<u32>) -> bool {
+        let Some(serial) = serial else { return self.driven_acts.contains(program) };
+        let sent = self.programs.iter().find(|sent| sent.program == *program);
+        sent.is_some_and(|sent| sent.driven.contains(&serial))
     }
 
     /// Whether `program` was sent the key or button event `serial` in the

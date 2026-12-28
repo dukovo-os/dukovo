@@ -77,6 +77,8 @@ mod shell_keys;
 mod shell_launch;
 mod shell_windows;
 mod shortcuts;
+mod shot_bar;
+mod shot_taken;
 mod side_by_side;
 mod signed_in;
 mod signs;

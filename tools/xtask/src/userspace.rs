@@ -878,6 +878,7 @@ pub const HOST_TESTED: &[&str] = &[
     "notifications",
     "nukesh",
     "phone-files",
+    "processes",
     "reading",
     "remote-files",
     "screen-check",
@@ -1439,8 +1440,7 @@ fn help_pages(ctx: &Ctx, programs: &Path) -> Result<PathBuf> {
     process::run(ctx, &mut build)?;
     let out = ctx.out.join("sysroot").join(HELP_PAGES_PATH);
     if let Some(folder) = out.parent() {
-        std::fs::create_dir_all(folder)
-            .context(|| format!("making {}", folder.display()))?;
+        std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
     }
     let mut pack = std::process::Command::new(ctx.target.join("programs-host/debug/help-pack"));
     for folder in ["docs/handbook/src", "docs/man", "docs/help/answers"] {

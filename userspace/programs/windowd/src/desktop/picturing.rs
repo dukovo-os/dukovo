@@ -9,7 +9,7 @@
 //! over while the session is locked, the desktop is not in front, a card is
 //! up or another picture is being marked.
 
-use input::abi::{BTN_LEFT, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_UP};
+use input::abi::{BTN_LEFT, KEY_DOWN, KEY_ESC, KEY_LEFT, KEY_RIGHT, KEY_UP};
 use smithay::backend::renderer::Bind;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::desktop::Window;
@@ -18,8 +18,9 @@ use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point, Rectangle};
 use sysapi::time::monotonic_ns;
-use window_frame::Rect;
+use window_frame::{Rect, Zoom};
 use window_protocols::capture::Reason;
+use window_protocols::shell::held::ShotChoices;
 use window_protocols::shell::{Layer, Shot};
 
 use super::{Desktop, own_notice, shown};
@@ -32,11 +33,14 @@ use crate::picture::Picture;
 use crate::pointer::Shape;
 use crate::scene::leave_out::{self, For, Has, Hides, LeaveOut, has, hides, places};
 use crate::scene::{Behind, Scene};
-use crate::screen_picture::marking::look::bar;
-use crate::screen_picture::marking::{Does, Marking, Screen, Seen, Thing, Way};
+use crate::screen_picture::eyedropper::look::code;
+use crate::screen_picture::marking::look::{bar, color_of};
+use crate::screen_picture::marking::{
+    Bar, COUNTDOWN_SECONDS, Does, Holds, Marking, Screen, Seen, Thing, Way,
+};
 use crate::screen_picture::saving::Png;
 use crate::screen_picture::taking::{self, On, Pixels};
-use crate::screen_picture::{Asked, Counting, HeldArrow, Shown, Stage, Taken, WAITING_MOST};
+use crate::screen_picture::{Asked, Counting, HeldArrow, Shown, Stage, Taken, Then, WAITING_MOST};
 use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::surfaces::Panel;
@@ -50,6 +54,12 @@ where
     /// to have saved.
     pub fn take_pictures(&mut self) -> Vec<Taken> {
         std::mem::take(&mut self.picturing.taken)
+    }
+
+    /// The numbers of the pictures whose files are to be written, since this
+    /// was last asked.
+    pub fn take_pictures_to_write(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.picturing.writes)
     }
 
     /// The clipboard holds the picture `png` from now on.
@@ -93,7 +103,7 @@ where
             return Ok(Vec::new());
         }
         let on = self.screens.as_pictured();
-        self.stills(&on, For::Others)
+        self.stills(&on, For::Others, false)
     }
 
     /// The window of `surface` as an app that captures it has it, drawn at
@@ -115,15 +125,15 @@ where
         let at = self.shell.pointer_at();
         let done = match asked {
             Asked::Shot(Shot::Part) => self.mark(at, None),
-            Asked::Shot(Shot::Screen) => self.picture_screen(at),
+            Asked::Shot(Shot::Screen) => self.picture_screen_at(at),
             Asked::Shot(Shot::Window) => match self.shell.active().cloned() {
-                Some(window) => self.picture_window(&window, For::Person, None),
+                Some(window) => self.picture_window(&window, For::Person, (None, false)),
                 None => {
                     self.tell("No picture", "No window is worked in.");
                     Ok(())
                 }
             },
-            Asked::Window(window) => self.picture_window(&window, For::PersonOfOne, None),
+            Asked::Window(window) => self.picture_window(&window, For::PersonOfOne, (None, false)),
         };
         self.say_failed(done);
     }
@@ -141,11 +151,16 @@ where
         self.notified(monotonic_ns(), own_notice(title, body));
     }
 
-    /// The pictures of the screens `on` for `whom` as they are now, with the
-    /// pointer if the person wants it in theirs. What a frame shows for a moment is not in
-    /// them ([`crate::scene::leave_out`]), nor is what the magnifier makes
+    /// The pictures of the screens `on` for `whom` as they are now, and with
+    /// the pointer if a picture of the person's is to have it. What a frame
+    /// shows for a moment is not in them ([`crate::scene::leave_out`]), nor is what the magnifier makes
     /// larger.
-    pub(super) fn stills(&mut self, on: &[On], whom: For) -> Result<Vec<Pixels>, PixmanError> {
+    pub(super) fn stills(
+        &mut self,
+        on: &[On],
+        whom: For,
+        pointer: bool,
+    ) -> Result<Vec<Pixels>, PixmanError> {
         if self.shell.windows.draw_for(None) {
             // The frames are drawn for the magnifier, and are again once
             // the desktop settles.
@@ -153,7 +168,7 @@ where
             self.shell.windows.redraw(active.as_ref(), None, None);
         }
         let leaves = self.glaze_over_plates(whom)?;
-        let own = whom == For::Person && self.picturing.pointer;
+        let own = whom == For::Person && pointer;
         self.with_scene(&leaves, |renderer, scene, pointing| {
             let pointing = own.then_some(pointing);
             on.iter().map(|on| taking::screen(renderer, scene, on, pointing)).collect()
@@ -247,14 +262,36 @@ where
     }
 
     /// Takes the screen the place `at` is on.
-    fn picture_screen(&mut self, at: Point<f64, Logical>) -> Result<(), PixmanError> {
+    fn picture_screen_at(&mut self, at: Point<f64, Logical>) -> Result<(), PixmanError> {
         let screens = self.screens.as_pictured();
         let on = screens.iter().find(|on| on.area.to_f64().contains(at)).or(screens.first());
         let Some(on) = on.copied() else { return Ok(()) };
-        let stills = self.stills(&[on], For::Person)?;
-        let left_out = places(&self.shell.windows, For::Person);
-        let left_out = left_out.iter().filter(|place| place.overlaps(on.area)).count();
+        self.picture_screen(on, None, self.picturing.choices.pointer)
+    }
+
+    /// Takes the screen `on`, or this `part` of its pixels, with the pointer
+    /// if `pointer`.
+    fn picture_screen(
+        &mut self,
+        on: On,
+        part: Option<Rect>,
+        pointer: bool,
+    ) -> Result<(), PixmanError> {
+        let stills = self.stills(&[on], For::Person, pointer)?;
+        let whole = Rect::new(0, 0, on.size.0, on.size.1);
+        let part = part.unwrap_or(whole);
+        let screen = Screen { area: on.area, zoom: on.zoom, size: on.size, bar: Bar::default() };
+        let is_in = |place: &&Rectangle<i32, Logical>| {
+            place.overlaps(on.area) && !screen.pixels_of(**place).shared(&part).is_empty()
+        };
+        let left_out = places(&self.shell.windows, For::Person).iter().filter(is_in).count();
         for pixels in stills {
+            let pixels = if part == whole {
+                pixels
+            } else {
+                let still = Picture::of_screen(on.zoom, on.size, &pixels.bytes);
+                Pixels { size: (part.w as u32, part.h as u32), bytes: still.part(part) }
+            };
             self.keep_picture(pixels, left_out);
         }
         Ok(())
@@ -263,12 +300,12 @@ where
     /// Takes `window` for `whom`, unless it is one that such a picture leaves
     /// out: the person is told why then. With `stood`, the screens as they
     /// stood when the person marked it, it is as it was then wherever nothing
-    /// covered it.
+    /// covered it. With `shadow` its frame's shadow is around it.
     fn picture_window(
         &mut self,
         window: &Window,
         whom: For,
-        stood: Option<&Shown>,
+        (stood, shadow): (Option<&Shown>, bool),
     ) -> Result<(), PixmanError> {
         let why = hides(&self.shell.windows, window);
         if has(leave_out::Thing::Window(why), whom) != Has::Itself {
@@ -295,6 +332,9 @@ where
             if screen.zoom == framed.zoom() {
                 taking::as_it_stood(&mut pixels, (x, y), &shown.stills[at], screen.size);
             }
+        }
+        if shadow {
+            pixels = taking::with_shadow(&mut self.renderer, windows, framed, &pixels)?;
         }
         self.keep_picture(pixels, 0);
         Ok(())
@@ -342,7 +382,8 @@ where
         }
         let whom = if for_app.is_some() { For::Others } else { For::Person };
         let ways = if for_app.is_some() { &Way::OF_AREA[..] } else { &Way::ALL };
-        let stills = self.stills(&on, whom)?;
+        let stills = self.stills(&on, whom, false)?;
+        let pointer = if whom == For::Person { self.pointer_over_still(&on, at)? } else { None };
         let dress = self.shell.windows.dress().clone();
         let screens: Vec<Screen> = on
             .iter()
@@ -364,19 +405,50 @@ where
         });
         let (seen, windows) = seen.unzip();
         let left_out = places(&self.shell.windows, whom);
-        let marking = match for_app {
-            Some(_) => Marking::of_area(screens, at),
-            None => Marking::new(screens, seen, at),
+        let is_for_app = for_app.is_some();
+        let mut marking = if is_for_app {
+            Marking::of_area(screens, at)
+        } else {
+            Marking::new(screens, seen, at)
         };
+        if let Some((area, part)) = self.picturing.last.filter(|_| !is_for_app) {
+            let screen = marking.screens().iter().position(|screen| screen.area == area);
+            screen.into_iter().for_each(|screen| marking.with_part(screen, part));
+        }
         self.picturing.held_at = self.holds_pointer().then_some(at);
         let does = if for_app.is_some() { "Mark what it gets" } else { "Take a picture" };
         self.shell.reader.did(does);
         self.picturing.for_app = for_app;
         self.shell.reader.did(&marking.says());
-        let shown = Shown::new(&dress, marking, stills, windows, left_out);
+        let pointer = (pointer, self.picturing.choices.pointer);
+        let shown = Shown::new(&dress, marking, stills, windows, left_out, pointer);
         self.picturing.stage = Some(Stage::Marking(Box::new(shown)));
+        if !is_for_app {
+            self.begin_shot_bar(monotonic_ns());
+        }
         self.shell.changed.windows = true;
         Ok(())
+    }
+
+    /// The pointer as it lies at `at` over the picture of one of the screens
+    /// `on`, by the screen's place among them.
+    fn pointer_over_still(
+        &mut self,
+        on: &[On],
+        at: Point<f64, Logical>,
+    ) -> Result<Option<(usize, taking::Over)>, PixmanError> {
+        let Some(place) = on.iter().position(|on| on.area.to_f64().contains(at)) else {
+            return Ok(None);
+        };
+        let pointing = Pointing {
+            at,
+            shown: shown(self.own, &self.shell),
+            picture: self.pointer_picture,
+            turn: self.turn,
+            own: &self.pictures,
+        };
+        let over = taking::pointer_over(&mut self.renderer, &pointing, &on[place])?;
+        Ok(over.map(|over| (place, over)))
     }
 
     /// Whether a program holds the pointer where it is.
@@ -395,6 +467,14 @@ where
     /// Does what the key `code` is for, with Shift and Ctrl held or not. With
     /// `says` the screen reader says where that led.
     fn key_steps(&mut self, time_ns: u64, code: u16, (shift, ctrl): (bool, bool), says: bool) {
+        if let Some(Stage::Counting(_)) = &self.picturing.stage {
+            if code == KEY_ESC && !self.shell.clipboard.inputs.driven {
+                self.picturing.stage = None;
+                self.shell.reader.did("No picture taken");
+                self.shell.changed.windows = true;
+            }
+            return;
+        }
         self.pointing_key(time_ns, code, shift, says);
         self.marks_on(time_ns, |marking| marking.key(code, shift, ctrl), says);
     }
@@ -403,11 +483,12 @@ where
     /// `now_ns`. One step also where several are: a desktop that was busy
     /// goes no further than the person sees.
     fn arrow_goes_on(&mut self, now_ns: u64) {
-        if self.picturing.due().is_none_or(|due| due > now_ns) {
+        if !self.picturing.arrows_go_on() {
             return;
         }
         let each_ns = 1_000_000_000 / u64::from(self.repeat.1.max(1));
-        let Some(arrow) = &mut self.picturing.arrow else { return };
+        let arrow = self.picturing.arrow.as_mut().filter(|arrow| arrow.due_ns <= now_ns);
+        let Some(arrow) = arrow else { return };
         (arrow.due_ns, arrow.again) = (now_ns.saturating_add(each_ns), true);
         let code = arrow.code;
         let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
@@ -443,6 +524,9 @@ where
         if !self.picturing.marks() {
             return false;
         }
+        if self.bar_button(time_ns, at, code, pressed) {
+            return true;
+        }
         if pressed {
             // Its release is no program's either, should the marking be
             // over by then.
@@ -468,10 +552,12 @@ where
         if !self.picturing.marks() {
             return false;
         }
-        if let Some(pointer) = self.shell.seat.get_pointer() {
-            pointer.set_location(at);
-        }
+        let on_bar = self.bar_moves(time_ns, at);
         self.screens.point(at);
+        if on_bar {
+            self.settle();
+            return true;
+        }
         self.pointing_moves(time_ns);
         self.marks_on(time_ns, |marking| marking.moved(at), false);
         true
@@ -479,11 +565,22 @@ where
 
     /// Does what follows from `input` to the marking. With `says` the
     /// screen reader says what is lit then, as after a key.
-    fn marks_on(&mut self, time_ns: u64, input: impl FnOnce(&mut Marking) -> Does, says: bool) {
-        if self.picturing.driven && self.picturing.for_app.is_some() {
+    pub(super) fn marks_on(
+        &mut self,
+        time_ns: u64,
+        input: impl FnOnce(&mut Marking) -> Does,
+        says: bool,
+    ) {
+        // A picture is the person's to mark, and no program's that drives the
+        // desktop.
+        if self.shell.clipboard.inputs.driven {
             return;
         }
+        let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
+        let holds =
+            held.map_or_else(Holds::default, |held| Holds { shift: held.shift, alt: held.alt });
         let Some(Stage::Marking(shown)) = &mut self.picturing.stage else { return };
+        shown.marking.hold(holds);
         match input(&mut shown.marking) {
             Does::Nothing => {}
             Does::Changed => {
@@ -502,18 +599,31 @@ where
                     };
                     self.marked_for(&object, marked);
                 } else {
-                    let done = self.taken(&shown, thing);
-                    self.say_failed(done);
+                    self.keep_part(&shown, thing);
+                    match self.picturing.choices.delay {
+                        0 => {
+                            let done = self.taken(&shown, thing);
+                            self.say_failed(done);
+                        }
+                        seconds => self.takes_in(time_ns, seconds, &shown, thing),
+                    }
                 }
                 self.end_marking(time_ns);
             }
             Does::Later => {
                 let on = shown.marking.screens()[shown.marking.on()];
-                let counting =
-                    Counting::new(self.shell.windows.dress(), time_ns, (on.area, on.zoom));
-                self.picturing.stage = Some(Stage::Counting(counting));
-                self.shell.reader.did("In 5 seconds");
+                self.counts((time_ns, COUNTDOWN_SECONDS), (on.area, on.zoom), Then::Marks);
                 self.end_marking(time_ns);
+            }
+            Does::Copies => {
+                let (on, at, _) = shown.marking.pointed();
+                if let Some(color) = color_of(&shown.stills[on], at) {
+                    let code = code(color);
+                    shown.settle(self.shell.windows.dress());
+                    self.shell.clipboard.copy_words(&code);
+                    self.shell.reader.did(&format!("{code} copied"));
+                    self.screens.stale();
+                }
             }
             Does::Leaves => {
                 self.picturing.stage = None;
@@ -527,10 +637,67 @@ where
         self.settle();
     }
 
+    /// Keeps where the part `thing` of `shown` is, which is there again when
+    /// the person marks next.
+    fn keep_part(&mut self, shown: &Shown, thing: Thing) {
+        if let Thing::Part(on, part) = thing {
+            self.picturing.last = Some((shown.marking.screens()[on].area, part));
+        }
+    }
+
+    /// Counts `seconds` from `now_ns` in the corner of the screen `on` until
+    /// `then`.
+    fn counts(
+        &mut self,
+        (now_ns, seconds): (u64, u32),
+        on: (Rectangle<i32, Logical>, Zoom),
+        then: Then,
+    ) {
+        let dress = self.shell.windows.dress();
+        let counting = Counting::new(dress, (now_ns, seconds), on, then);
+        self.picturing.stage = Some(Stage::Counting(counting));
+        self.shell.reader.did(&format!("In {seconds} seconds. Escape ends it."));
+    }
+
+    /// Has `thing` of what `shown` has taken `seconds` after `now_ns`, as it
+    /// is then.
+    fn takes_in(&mut self, now_ns: u64, seconds: u32, shown: &Shown, thing: Thing) {
+        let screens = shown.marking.screens();
+        let ShotChoices { pointer, shadow, .. } = self.picturing.choices;
+        let (on, then) = match thing {
+            Thing::Part(on, part) => (on, Then::Screen(screens[on].area, Some(part), pointer)),
+            Thing::Screen(on) => (on, Then::Screen(screens[on].area, None, pointer)),
+            Thing::Window(at) => {
+                (shown.marking.on(), Then::Window(shown.windows[at].clone(), shadow))
+            }
+        };
+        self.counts((now_ns, seconds), (screens[on].area, screens[on].zoom), then);
+    }
+
+    /// The seconds are over: does what was to follow.
+    fn does_then(&mut self, then: Then) {
+        // The session may be locked by now, or a card up.
+        if !self.lets_picture() {
+            return;
+        }
+        let done = match then {
+            Then::Marks => return self.take_picture(Asked::Shot(Shot::Part)),
+            Then::Window(window, shadow) => {
+                self.picture_window(&window, For::Person, (None, shadow))
+            }
+            Then::Screen(area, part, pointer) => {
+                let on = self.screens.as_pictured().into_iter().find(|on| on.area == area);
+                on.map_or(Ok(()), |on| self.picture_screen(on, part, pointer))
+            }
+        };
+        self.say_failed(done);
+    }
+
     /// Takes `thing` of what `shown` has.
     fn taken(&mut self, shown: &Shown, thing: Thing) -> Result<(), PixmanError> {
         if let Thing::Window(at) = thing {
-            return self.picture_window(&shown.windows[at], For::Person, Some(shown));
+            let how = (Some(shown), self.picturing.choices.shadow);
+            return self.picture_window(&shown.windows[at], For::Person, how);
         }
         if let Some((pixels, left_out)) = shown.taken(thing) {
             self.keep_picture(pixels, left_out);
@@ -551,6 +718,7 @@ where
     pub(super) fn drop_marking(&mut self) {
         self.picturing.held_at = None;
         self.picturing.arrow = None;
+        self.picturing.on_bar.clear();
         if let Some(object) = self.picturing.for_app.take() {
             // The app hears of the lock, if it is that.
             self.settle_captures();
@@ -566,6 +734,8 @@ where
     /// them mark once they are over. An arrow key that is held goes on.
     pub(super) fn picture_step(&mut self, now_ns: u64) {
         self.arrow_goes_on(now_ns);
+        self.shot_bar_step(now_ns);
+        self.shot_stands_step(now_ns);
         if let Some(Stage::Pointing(dropper)) = &mut self.picturing.stage {
             dropper.shows(now_ns);
         }
@@ -574,8 +744,9 @@ where
             return;
         }
         if !counting.step(self.shell.windows.dress(), now_ns) {
+            let then = counting.then.clone();
             self.picturing.stage = None;
-            self.take_picture(Asked::Shot(Shot::Part));
+            self.does_then(then);
         }
         self.shell.changed.windows = true;
         self.settle();
@@ -588,7 +759,7 @@ where
             return Some(Shape::Crosshair);
         }
         let marking = self.picturing.marking()?;
-        let over_bar = marking.way_at(self.shell.pointer_at()).is_some();
+        let over_bar = marking.way_at(self.shell.pointer_at()).is_some() || self.is_on_bar();
         Some(if over_bar { Shape::Default } else { Shape::Crosshair })
     }
 }

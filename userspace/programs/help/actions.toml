@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What AI clients hear of Help beside its actions, which are in commands/
+# (actionsd(8), ADR 1315).
+description = "The handbook and the manual pages of this computer: finds the pages that answer a question about it, and reads them. It has nothing of the person's own."

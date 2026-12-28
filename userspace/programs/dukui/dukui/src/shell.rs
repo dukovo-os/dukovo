@@ -24,10 +24,11 @@ use dukui_platform::WindowColor;
 pub use dukui_platform::clipboard::Bytes;
 pub use dukui_platform::shell::{
     BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, Handed, How, Layer, Panel, PanelKeyboard,
-    PanelManner, PanelPlace, Pasted, Picture, PictureOf, Pictured, Progress, SceneKind, SceneStep,
-    SceneTarget, SceneTold, Screen, ScreenId, ShellCapturing, ShellCaret, ShellCopy, ShellDesktops,
-    ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase, ShellList, ShellLook, ShellRequest,
-    ShellSees, ShellSession, ShellWindow, Shot, WHOLE, WindowLayout, copied, edge, state,
+    PanelManner, PanelPlace, Pasted, Picture, PictureOf, Pictured, Progress, SHOT_BAR, SHOT_DELAYS,
+    SHOT_TAKEN, SceneKind, SceneStep, SceneTarget, SceneTold, Screen, ScreenId, ShellCapturing,
+    ShellCaret, ShellCopy, ShellDesktops, ShellEvent, ShellKey, ShellKeyKind, ShellKeyPhase,
+    ShellList, ShellLook, ShellRequest, ShellSees, ShellSession, ShellWindow, Shot, ShotChoice,
+    ShotChoices, ShotTaken, WHOLE, WindowLayout, copied, edge, state,
 };
 pub use dukui_platform::{Content, Offer, Size};
 

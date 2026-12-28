@@ -87,7 +87,8 @@ of the data:
 `.x_axis(Axis::x().title(..))` names an axis, `.format(|value| ..)` writes its values in your
 words, and `Axis::hidden()` leaves it out. `.x_scale(..)` and `.y_scale(..)` set what an axis
 runs over; left alone, it runs between round numbers around the data. `.compact()` draws the
-marks alone, for a table's cell.
+marks alone, for a table's cell. `.sunken()` gives such a small chart a darker field with a line
+around it, for a tile where it stands between a number and words.
 
 `.describe(..)` says what the chart shows. Without it the screen reader is told the kind of
 chart, what it runs over, and where each series is lowest and highest. Those

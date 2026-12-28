@@ -226,7 +226,9 @@ pub use collection::{
     column_browser, grid_list, list, paged_list, paged_table, row_edit, table, table_column,
     table_copy, tree,
 };
-pub use command::{Attributes, CommandState, Commands, ModelCommands, NewId, SetsValue, Uses};
+pub use command::{
+    Attributes, CommandState, Commands, ModelCommands, NewId, NoCommands, SetsValue, Uses,
+};
 pub use component::{Component, Declare};
 pub use controls::menu;
 pub use controls::{

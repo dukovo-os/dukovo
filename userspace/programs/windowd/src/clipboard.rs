@@ -60,7 +60,7 @@ mod own;
 pub mod primary;
 
 use std::os::fd::{AsFd, OwnedFd};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_data_control_device_v1::ExtDataControlDeviceV1;
 use smithay::reexports::wayland_protocols::ext::data_control::v1::server::ext_data_control_source_v1::ExtDataControlSourceV1;
@@ -181,6 +181,9 @@ pub enum Source {
     Watcher(ExtDataControlSourceV1),
     /// windowd itself, with a picture of the screen (ADR 1211).
     Picture(Png),
+    /// windowd itself, with words: the code of a color of the screen that a
+    /// picture is marked on.
+    Words(Arc<Vec<u8>>),
 }
 
 impl Source {
@@ -189,7 +192,7 @@ impl Source {
         match self {
             Source::Device(source) => source.data(),
             Source::Watcher(source) => source.data(),
-            Source::Picture(_) => None,
+            Source::Picture(_) | Source::Words(_) => None,
         }
     }
 
@@ -198,16 +201,17 @@ impl Source {
         match self {
             Source::Device(source) => kinds::told_to(source, reader),
             Source::Watcher(source) => kinds::told_to(source, reader),
-            Source::Picture(_) => vec![own::KIND.to_owned()],
+            Source::Picture(_) | Source::Words(_) => self.kinds(),
         }
     }
 
     /// The kinds of data it has, for windowd itself.
     fn kinds(&self) -> Vec<String> {
-        if matches!(self, Source::Picture(_)) {
-            return vec![own::KIND.to_owned()];
+        match self {
+            Source::Picture(_) => vec![own::KIND.to_owned()],
+            Source::Words(_) => own::WORDS.map(str::to_owned).to_vec(),
+            _ => self.said().map_or_else(Vec::new, Said::kinds),
         }
-        self.said().map_or_else(Vec::new, Said::kinds)
     }
 
     /// Whether its program marked it as a secret.
@@ -221,7 +225,7 @@ impl Source {
         let client = match self {
             Source::Device(source) => source.client(),
             Source::Watcher(source) => source.client(),
-            Source::Picture(_) => return Some(Kind::Own),
+            Source::Picture(_) | Source::Words(_) => return Some(Kind::Own),
         };
         client.map(|client| Peer::of(&client).who.kind.clone())
     }
@@ -232,7 +236,7 @@ impl Source {
         match self {
             Source::Device(source) => source.send(kind, pipe.as_fd()),
             Source::Watcher(source) => source.send(kind, pipe.as_fd()),
-            Source::Picture(png) => own::write(png, pipe),
+            Source::Picture(bytes) | Source::Words(bytes) => own::write(bytes, pipe),
         }
     }
 
@@ -241,7 +245,7 @@ impl Source {
         match self {
             Source::Device(source) => source.cancelled(),
             Source::Watcher(source) => source.cancelled(),
-            Source::Picture(_) => {}
+            Source::Picture(_) | Source::Words(_) => {}
         }
     }
 }
@@ -410,6 +414,12 @@ impl Clipboard {
     /// until something else is copied.
     pub fn copy_picture(&mut self, png: Png) {
         self.copy(Some(Source::Picture(png)), String::new());
+    }
+
+    /// The clipboard holds `words` from now on, which the person had windowd
+    /// copy, until something else is copied.
+    pub fn copy_words(&mut self, words: &str) {
+        self.copy(Some(Source::Words(Arc::new(words.as_bytes().to_vec()))), String::new());
     }
 
     /// What `source` was is gone, with its program or before it.

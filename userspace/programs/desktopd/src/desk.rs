@@ -1172,8 +1172,15 @@ impl Desk {
             ShellEvent::Copy(copy) => self.copy_told(&copy, cx),
             ShellEvent::Pasted(how) => self.copy_pasted(how),
             ShellEvent::Caret(caret) => self.copies.caret = caret,
-            // The notifications' model and the taskbar have these.
-            ShellEvent::Notifications(_) | ShellEvent::Acting { .. } | ShellEvent::Captures(_) => {}
+            // The notifications' model, the taskbar and what shows of the
+            // pictures of the screen have these.
+            ShellEvent::Notifications(_)
+            | ShellEvent::Acting { .. }
+            | ShellEvent::Captures(_)
+            | ShellEvent::ShotBar(_)
+            | ShellEvent::ShotTaken(_)
+            | ShellEvent::ShotSaved(..)
+            | ShellEvent::ShotPutAway(_) => {}
             ShellEvent::OpensFor { token, pressed, activation } => {
                 self.opens_for(token, pressed, activation, cx);
             }

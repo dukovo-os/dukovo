@@ -1264,6 +1264,7 @@ impl WindowHost {
         self.find_in_lists(app);
         self.engage_lists();
         self.tree.step_lists();
+        self.tree.begin_laying();
         let mut relaid = self.tree.layout(size);
         // Deferred views whose room changed their class are built again
         // before their lists are filled; only a layout that ran gives one
@@ -1322,6 +1323,7 @@ impl WindowHost {
             self.tell_focus_within(app);
             relaid |= self.tree.layout(size);
         }
+        self.tree.laid(relaid);
         // A row whose renaming began has its field once it is filled, and the
         // menu it was chosen in is closed by now.
         self.focus_fields();

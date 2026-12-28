@@ -69,6 +69,8 @@ screen-loan = { path = "../screen-loan" }
 # The words of a low battery's warning (ADR 1136).
 supplies = { path = "../supplies" }
 sysapi = { path = "../sysapi" }
+# Whether a program that does not answer was paused.
+processes = { path = "../processes" }
 # How a touchpad's fingers and a pointing stick become the pointer's
 # motion, clicks, scrolling and gestures (ADR 1132).
 touchpad = { path = "../touchpad" }

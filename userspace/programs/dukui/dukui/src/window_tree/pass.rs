@@ -368,7 +368,6 @@ pub(crate) fn settle(
     scale: f64,
     around: Direction,
 ) {
-    note_overflow(node);
     let modifiers = Rc::clone(&node.modifiers);
     node.place = outer.snapped(scale);
     node.content = content_place(node, outer, around);
@@ -473,11 +472,22 @@ pub(crate) fn overflow(node: &Retained) -> Option<Size> {
     (wanted.width > has.width + SLACK || wanted.height > has.height + SLACK).then_some(wanted)
 }
 
-/// Logs, once in a debug build, that `node` does not fit its place, so an
-/// overflow found at 200 percent text is found in development.
+/// Logs, once in a debug build, each of `node` and the nodes below it that
+/// does not fit its place, so an overflow found at 200 percent text is found
+/// in development.
+pub(crate) fn note_overflows(node: &mut Retained) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    note_overflow(node);
+    for child in node.children.iter_mut().filter(|child| child.laid.placed) {
+        note_overflows(child);
+    }
+}
+
 fn note_overflow(node: &mut Retained) {
     let Some(wanted) = overflow(node) else { return };
-    if node.laid.overflow_logged || !cfg!(debug_assertions) {
+    if node.laid.overflow_logged {
         return;
     }
     node.laid.overflow_logged = true;

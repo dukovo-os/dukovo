@@ -15,6 +15,10 @@ use dukui::{NotAdministered, UnlockedPage};
 
 use crate::computer::Outcome;
 
+/// The height of the bar of an unlocked page. The row of a locked one is as
+/// high, so what is below stays in its place.
+const BAR: f64 = 36.0;
+
 /// What a page keeps of its lock.
 #[derive(Debug, Default)]
 pub(super) enum Lock {
@@ -81,7 +85,8 @@ impl Lock {
                 return bar.command(locks).into_element();
             }
         };
-        row![press.map(button), text(says).caption()].spacing(10.0).align(Align::Center)
+        let row = row![press.map(button), text(says).caption()];
+        row.spacing(10.0).align(Align::Center).min_height(BAR)
     }
 }
 

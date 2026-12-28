@@ -126,14 +126,64 @@ fn home(name: &str) -> (PathBuf, UnixListener) {
     (home, listener)
 }
 
+/// What the thread says until `wanted` finds what it looks for.
+fn hears<T>(saver: &mut Saver, wanted: impl Fn(Heard) -> Option<T>) -> T {
+    loop {
+        let mut fds = [PollFd::new(saver.waited_on(), libc::POLLIN)];
+        assert_eq!(poll(&mut fds, Some(PATIENCE)).unwrap(), 1, "nothing was said");
+        if let Some(found) = saver.heard().into_iter().find_map(&wanted) {
+            return found;
+        }
+    }
+}
+
 fn copied(saver: &mut Saver) -> Png {
-    let mut fds = [PollFd::new(saver.waited_on(), libc::POLLIN)];
-    assert_eq!(poll(&mut fds, Some(PATIENCE)).unwrap(), 1, "nothing was copied");
-    saver.copies().unwrap()
+    hears(saver, |heard| match heard {
+        Heard::Copied(png) => Some(png),
+        _ => None,
+    })
+}
+
+/// Has `taken` made and its file written, as once it stands small no more:
+/// how it was made, and where the file is.
+fn saves(saver: &mut Saver, taken: Taken) -> (Made, Option<PathBuf>) {
+    assert!(saver.save(taken));
+    let made = hears(saver, |heard| match heard {
+        Heard::Made(made) => Some(made),
+        _ => None,
+    });
+    saver.write(made.number);
+    let path = hears(saver, |heard| match heard {
+        Heard::Written(number, path) if number == made.number => Some(path),
+        _ => None,
+    });
+    (made, path)
 }
 
 fn files(folder: &Path) -> Vec<PathBuf> {
     fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()).collect()
+}
+
+#[test]
+fn a_picture_is_on_no_disk_before_that_is_asked_for_or_the_next_comes() {
+    // Nobody hears the notifications: the socket is gone.
+    let (home, listener) = home("holds");
+    drop(listener);
+    fs::remove_file(home.join("socket")).unwrap();
+    let mut saver = Saver::start(home.clone(), home.join("socket"), false).unwrap();
+    let taken = || Taken { pixels: pixels((4, 4), [1; 3]), left_out: 0, folder: "~/shots".into() };
+    assert!(saver.save(taken()));
+    let is_made = |heard| matches!(heard, Heard::Made(_)).then_some(());
+    hears(&mut saver, is_made);
+    // The number of another has nothing written.
+    saver.write(7);
+    assert!(!home.join("shots").exists());
+    assert!(saver.save(taken()));
+    hears(&mut saver, is_made);
+    assert_eq!(files(&home.join("shots")).len(), 1);
+    assert!(saver.finish());
+    assert_eq!(files(&home.join("shots")).len(), 2);
+    fs::remove_dir_all(home).unwrap();
 }
 
 #[test]
@@ -158,9 +208,10 @@ fn a_picture_is_copied_and_saved_and_its_buttons_copy_it_again_and_delete_it() {
     let mut saver = Saver::start(home.clone(), home.join("socket"), false).unwrap();
     let taken =
         Taken { pixels: pixels((600, 10), [9, 8, 7]), left_out: 2, folder: FOLDER.to_owned() };
-    assert!(saver.save(taken.clone()));
-    let png = copied(&mut saver);
-    assert_eq!(decoded(&png).0, (600, 10));
+    let (made, path) = saves(&mut saver, taken.clone());
+    let png = made.png;
+    assert_eq!((decoded(&png).0, made.size), ((600, 10), (600, 10)));
+    assert_eq!(path.as_ref(), Some(&made.path), "where it was said to be");
     let mut notifyd = Notifyd::takes(&listener);
     assert_eq!(notifyd.request(), Request::Answers);
     let (sent, small) = notifyd.sent(7);
@@ -183,17 +234,12 @@ fn a_picture_is_copied_and_saved_and_its_buttons_copy_it_again_and_delete_it() {
     assert_eq!(told.title, "Picture not copied");
     assert!(files(&folder).is_empty());
     // One that was closed has no buttons any more.
-    assert!(saver.save(taken));
-    copied(&mut saver);
+    saves(&mut saver, taken);
     notifyd.sent(10);
     notifyd.tells(&Told::Closed { id: 10, key: None });
     notifyd.presses(10, "delete");
-    assert!(saver.save(Taken {
-        pixels: pixels((1, 1), [0; 3]),
-        left_out: 0,
-        folder: FOLDER.to_owned(),
-    }));
-    copied(&mut saver);
+    let next = Taken { pixels: pixels((1, 1), [0; 3]), left_out: 0, folder: FOLDER.to_owned() };
+    saves(&mut saver, next);
     notifyd.sent(11);
     assert_eq!(files(&folder).len(), 2);
     fs::remove_dir_all(home).unwrap();
@@ -211,8 +257,8 @@ fn a_picture_that_cannot_be_saved_is_copied_and_the_notification_says_why() {
         let mut saver = Saver::start(home.clone(), home.join("socket"), as_root).unwrap();
         let taken =
             Taken { pixels: pixels((4, 4), [1; 3]), left_out: 0, folder: folder.to_owned() };
-        assert!(saver.save(taken));
-        assert_eq!(decoded(&copied(&mut saver)).0, (4, 4));
+        let (made, path) = saves(&mut saver, taken);
+        assert_eq!((decoded(&made.png).0, path), ((4, 4), None));
         let mut notifyd = Notifyd::takes(&listener);
         notifyd.request();
         let (sent, _) = notifyd.sent(1);

@@ -53,7 +53,7 @@ where
             let now = monotonic_ns();
             // No picture is taken for it, and no app is given one: each is
             // the person's to ask for and to mark.
-            self.picturing.driven = true;
+            self.shell.clipboard.inputs.driven = true;
             match input {
                 Input::Key { code, pressed } => self.key(now, code, pressed),
                 Input::Text(text) => {
@@ -89,7 +89,7 @@ where
                     self.shell.test_input.say_frames(&object, tally);
                 }
             }
-            self.picturing.driven = false;
+            self.shell.clipboard.inputs.driven = false;
         }
     }
 

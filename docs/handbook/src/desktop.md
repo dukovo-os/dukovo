@@ -1025,13 +1025,29 @@ program still uses it, you are told which.
 
 ## Pictures of the screen
 
-Press Print. The screens stand still and dim: drag to mark a part, click a
-window, or press Enter for the whole screen. Esc leaves, and *In 5 seconds*
-gives you time to open a menu. The picture is saved in
-`~/pictures/screenshots` and copied, and a notification shows it. A window
-that hides its contents, and one that runs as the administrator, are a plain
-plate in it. No program can take a picture of the screen unless you allow it
-and pick what it sees.
+Press Print. The screens stand still and dim, and a bar at the bottom offers
+what the picture is of:
+
+- **Area**: drag to mark a part. Letting go takes it. Hold Alt as you let go, and
+  the frame stays: pull its handles, move it with the arrow keys by one dot, or
+  with Ctrl by 16, and press Enter. Shift keeps its shape. The next time you press
+  Print the frame is where it was, and Enter takes the same part again.
+- **Window**: click the one that is lit. *Shadow* has its shadow in the picture.
+- **Screen**: the one the pointer is on.
+
+Beside the pointer the dots under it show large, with their place and color; C
+copies the color. *At once* opens a list to take the picture after 3 or 10
+seconds, which gives you time to open a menu. *Pointer* has the pointer in the
+picture. Esc leaves.
+
+The picture is copied, ready to paste, and a small one stands at the corner for
+five seconds. Press it to open it, or drag it into a window: a mail, a chat, a
+folder. A right press offers *Open with*, *Save as* and *Move to Trash*. When it
+goes, the picture is saved in `~/pictures/screenshots`, and a notification says
+so. A window that hides its contents, and one that runs as the
+administrator, are a plain plate in it. No program can take a picture of the
+screen unless you allow it and pick what it sees, and an AI client that works in
+your windows can take none.
 
 ## A color of the screen
 

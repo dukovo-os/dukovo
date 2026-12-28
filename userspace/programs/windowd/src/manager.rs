@@ -1544,7 +1544,8 @@ impl Manager {
         let (frame, title) = (framed.frame(), framed.title().to_owned());
         let middle = frame.loc + frame.size.downscale(2).to_point();
         let screen = shell.windows.on_at(middle.to_f64());
-        let of = (window.clone(), title.as_str(), elevated(window));
+        let kind = (elevated(window), framed.paused());
+        let of = (window.clone(), title.as_str(), kind);
         let sheet = stuck::Sheet::over_window(shell.windows.dress(), of, frame, screen, passed);
         self.hold = Hold::Stuck(Box::new(sheet));
         shell.changed.windows = true;

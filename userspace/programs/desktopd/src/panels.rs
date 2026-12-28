@@ -27,6 +27,8 @@ mod overview;
 mod previews;
 mod remove;
 mod run;
+mod shot_bar;
+mod shot_taken;
 mod spread;
 mod super_menu;
 mod switcher;

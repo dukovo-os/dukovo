@@ -16,7 +16,7 @@ use dukui::Measure;
 use dukui::prelude::*;
 use dukui::rich::{BlockId, Heading, Link, RichText};
 use dukui::style::Token;
-use dukui::{NavItem, Standard, TextStyle, icon};
+use dukui::{NavItem, NoCommands, TextStyle, icon};
 use help_pack::{Kind, Pack, Page, Topic};
 
 use crate::book;
@@ -516,17 +516,18 @@ pub struct Unreadable {
 }
 
 impl Component for Unreadable {
-    /// It has none of its own.
-    type Command = Standard;
+    type Command = NoCommands;
 
-    fn view(&self) -> Element<Standard> {
+    fn view(&self) -> Element<NoCommands> {
         status_page("dialog-warning", t!("help-unreadable"))
             .description(t!("help-unreadable-more", why = self.why.clone()))
             .into_element()
             .window_title(t!("app-name"))
     }
 
-    fn run(&mut self, _command: Standard, _cx: &mut Cx<Unreadable>) {}
+    fn run(&mut self, command: NoCommands, _cx: &mut Cx<Unreadable>) {
+        match command {}
+    }
 }
 
 impl Component for Help {

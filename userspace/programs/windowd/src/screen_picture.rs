@@ -5,7 +5,8 @@
 //!
 //! windowd takes them itself, when the person presses Print, and at
 //! desktopd's `take_picture` with the serial of a press of the person's.
-//! No program can ask for one, and none is told of one.
+//! No program can ask for one, and none is told of one. What drives the
+//! desktop, a test or an AI client, takes none and marks none.
 //!
 //! [`marking`] is what the person marks, as plain data, and how it looks.
 //! [`taking`] has the pixels, from the pieces of [`crate::scene`].
@@ -30,11 +31,13 @@ use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::{Rect, Theme, Zoom};
 use window_protocols::shell::Shot;
+use window_protocols::shell::held::ShotChoices;
 
 use self::eyedropper::Eyedropper;
 use self::marking::look::{Drawn, said};
 use self::marking::{Countdown, Marking, Thing, Way};
 use self::taking::Pixels;
+use crate::desktop::shot_taken::Standing;
 use crate::look::Dress;
 use crate::picture::Picture;
 use crate::scene::{Onto, Over, Piece};
@@ -80,6 +83,12 @@ pub struct Shown {
     pub windows: Vec<Window>,
     /// The frames of the windows that are plates in the stills.
     pub left_out: Vec<Rectangle<i32, Logical>>,
+    /// The pointer as it was when the marking began, over the still of the
+    /// screen at this place, and whether the picture has it.
+    pub pointer: Option<(usize, taking::Over)>,
+    pub with_pointer: bool,
+    /// The pointer's picture, for the still.
+    pointer_drawn: Option<Picture>,
     drawn: Drawn,
 }
 
@@ -91,8 +100,23 @@ impl Shown {
         stills: Vec<Picture>,
         windows: Vec<Window>,
         left_out: Vec<Rectangle<i32, Logical>>,
+        (pointer, with_pointer): (Option<(usize, taking::Over)>, bool),
     ) -> Shown {
-        let mut shown = Shown { marking, stills, windows, left_out, drawn: Drawn::default() };
+        let pointer_drawn = pointer.as_ref().map(|(on, over)| {
+            let (pixels, zoom) = (over.pixels.as_chunks::<4>().0, marking.screens()[*on].zoom);
+            let pixels: Vec<u32> = pixels.iter().map(|pixel| u32::from_le_bytes(*pixel)).collect();
+            Picture::of_pixels(zoom, over.at, &pixels)
+        });
+        let mut shown = Shown {
+            marking,
+            stills,
+            windows,
+            left_out,
+            pointer,
+            with_pointer,
+            pointer_drawn,
+            drawn: Drawn::default(),
+        };
         shown.settle(dress);
         shown
     }
@@ -100,7 +124,7 @@ impl Shown {
     /// Draws the boxes of what is marked, if they are others than were
     /// drawn last.
     pub fn settle(&mut self, dress: &Dress) {
-        self.drawn.settle(dress, &self.marking);
+        self.drawn.settle(dress, &self.marking, &self.stills);
     }
 
     /// Adds to `pieces` what the screen whose area of the desktop is
@@ -120,7 +144,9 @@ impl Shown {
         let Some((at, still)) = at.and_then(|at| Some((at, self.stills.get(at)?))) else {
             return Ok(());
         };
-        self.drawn.pieces(renderer, (&self.marking, at), still, looks, pieces)
+        let pointer = self.pointer.as_ref().filter(|(on, _)| self.with_pointer && *on == at);
+        let pointer = pointer.and(self.pointer_drawn.as_ref());
+        self.drawn.pieces(renderer, (&self.marking, at), (still, pointer), looks, pieces)
     }
 
     /// The screen that `window` was whole on, by its place among the
@@ -148,15 +174,34 @@ impl Shown {
             |frame: &&Rectangle<i32, Logical>| !screen.pixels_of(**frame).shared(&part).is_empty();
         let left_out = self.left_out.iter().filter(reaches).count();
         let Rect { w, h, .. } = part;
-        let pixels = Pixels { size: (w as u32, h as u32), bytes: self.stills[at].part(part) };
-        Some((pixels, left_out))
+        let mut bytes = self.stills[at].part(part);
+        if let Some((_, over)) =
+            self.pointer.as_ref().filter(|(on, _)| self.with_pointer && *on == at)
+        {
+            taking::lay(&mut bytes, (w, h), over.at.moved(-part.x, -part.y), &over.pixels);
+        }
+        Some((Pixels { size: (w as u32, h as u32), bytes }, left_out))
     }
 }
 
-/// The count of the seconds until the person marks again, in the corner of
-/// a screen.
+/// What is taken once the seconds are over, of what the screens show then.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Then {
+    /// The person marks again.
+    Marks,
+    /// This part of the screen whose area of the desktop is this, or all of
+    /// it, with the pointer in it or not.
+    Screen(Rectangle<i32, Logical>, Option<Rect>, bool),
+    /// This window, with its shadow or without.
+    Window(Window, bool),
+}
+
+/// The count of the seconds until a picture is taken or the person marks
+/// again, in the corner of a screen.
 #[derive(Debug)]
 pub struct Counting {
+    /// What follows.
+    pub then: Then,
     countdown: Countdown,
     /// The seconds it shows.
     left: u32,
@@ -166,16 +211,18 @@ pub struct Counting {
 }
 
 impl Counting {
-    /// A count that begins at `now_ns` on the screen `area` at `zoom`.
+    /// A count of `seconds` until `then` that begins at `now_ns` on the screen
+    /// `area` at `zoom`.
     pub fn new(
         dress: &Dress,
-        now_ns: u64,
+        (now_ns, seconds): (u64, u32),
         (area, zoom): (Rectangle<i32, Logical>, Zoom),
+        then: Then,
     ) -> Counting {
-        let countdown = Countdown::new(now_ns);
+        let countdown = Countdown::new(now_ns, seconds);
         let left = countdown.left(now_ns);
         let picture = Counting::draw(dress, zoom, left);
-        Counting { countdown, left, on: (area.loc, zoom), picture }
+        Counting { then, countdown, left, on: (area.loc, zoom), picture }
     }
 
     fn draw(dress: &Dress, zoom: Zoom, left: u32) -> Picture {
@@ -217,7 +264,8 @@ pub enum Stage {
     /// The person marks: the screens stand still, and every key and press
     /// is the marking's.
     Marking(Box<Shown>),
-    /// The desktop is as ever for a few seconds, and then they mark again.
+    /// The desktop is as ever for a few seconds, and then the picture is
+    /// taken or they mark again. Escape ends it.
     Counting(Counting),
     /// The person points at a color for a program: the screens stand still
     /// too, and every key and press is the eyedropper's.
@@ -233,6 +281,17 @@ pub struct HeldArrow {
     pub due_ns: u64,
     /// Whether it went further than by its press.
     pub again: bool,
+}
+
+/// How far desktopd is with the bar of a marking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarComes {
+    /// It was asked to show it since the last frame, which says the time.
+    Asked,
+    /// It has until then on the monotonic clock, or windowd draws its own.
+    Until(u64),
+    /// Nothing is waited for: a bar shows, or nobody marks.
+    Here,
 }
 
 /// Pictures as the desktop has them: what is under way, what waits to be
@@ -252,12 +311,19 @@ pub struct Picturing {
     pub held_at: Option<Point<f64, Logical>>,
     /// The arrow key that is held down, if one is.
     pub arrow: Option<HeldArrow>,
-    /// Whether the input that is being dealt with is a test's and not the
-    /// person's: such a key takes no picture, and nothing of it marks what an
-    /// app gets.
-    pub driven: bool,
-    /// Whether the pointer is in a picture (`picture_pointer`).
-    pub pointer: bool,
+    /// What the person chose for their pictures. Whether the pointer is in one
+    /// begins as they have set it (`picture_pointer`).
+    pub choices: ShotChoices,
+    /// The part they took last, and the area of the desktop of its screen.
+    pub last: Option<(Rectangle<i32, Logical>, Rect)>,
+    /// How far desktopd is with its bar for the marking.
+    pub bar: BarComes,
+    /// The one that was taken last, while it shows small.
+    pub standing: Option<Standing>,
+    /// The numbers of those whose files are to be written.
+    pub writes: Vec<u32>,
+    /// The buttons that went down on desktopd's bar, until they come up.
+    pub on_bar: Vec<u16>,
     /// The folder pictures are saved in (`picture_folder`).
     pub folder: String,
 }
@@ -271,8 +337,12 @@ impl Picturing {
             for_app: None,
             held_at: None,
             arrow: None,
-            driven: false,
-            pointer: false,
+            choices: ShotChoices::default(),
+            last: None,
+            bar: BarComes::Here,
+            standing: None,
+            writes: Vec::new(),
+            on_bar: Vec::new(),
             folder: saving::FOLDER.to_owned(),
         }
     }
@@ -293,9 +363,22 @@ impl Picturing {
 
     /// When something of it is due, on the monotonic clock.
     pub fn due(&self) -> Option<u64> {
+        let stands = self.standing.as_ref().map(Standing::due);
+        stands.into_iter().chain(self.stage_due()).min()
+    }
+
+    /// When something of what the person marks with is due.
+    fn stage_due(&self) -> Option<u64> {
         match &self.stage {
             Some(Stage::Counting(counting)) => Some(counting.due()),
-            _ => self.arrow.filter(|_| self.arrows_go_on()).map(|arrow| arrow.due_ns),
+            _ => {
+                let arrow = self.arrow.filter(|_| self.arrows_go_on()).map(|arrow| arrow.due_ns);
+                let bar = match self.bar {
+                    BarComes::Until(until) => Some(until),
+                    BarComes::Asked | BarComes::Here => None,
+                };
+                arrow.into_iter().chain(bar).min()
+            }
         }
     }
 

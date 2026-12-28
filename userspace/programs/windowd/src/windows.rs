@@ -410,6 +410,8 @@ pub struct Framed {
     /// Whether its program does not answer ([`crate::answers`]): its title
     /// says so, and its content is dimmed.
     stuck: bool,
+    /// Whether that is because the person paused it.
+    paused: bool,
     /// What the renderer knows the veil over the window's content by,
     /// which veil shows, and its picture if it has one: the hatch of high
     /// contrast, or the dimming of a window whose program does not answer.
@@ -1001,6 +1003,8 @@ fn inside(theme: &Theme, shape: Shape, bar: Bar, frame: Size<i32, Logical>) -> S
 /// The windows.
 #[derive(Debug, Default)]
 pub struct Windows {
+    /// What says in a test whether a process is paused, in the kernel's place.
+    pub stands_still: Option<fn(u64) -> bool>,
     /// What the frames are drawn with, which every turn borrows.
     dress: Rc<Dress>,
     /// Whether what changes on the desktop changes at once, with
@@ -2039,6 +2043,7 @@ impl Windows {
             parent,
             veil: Id::new(),
             stuck: false,
+            paused: false,
             veiled: Veil::None,
             veil_picture: None,
             plate: Plate::default(),

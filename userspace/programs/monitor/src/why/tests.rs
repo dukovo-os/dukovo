@@ -23,7 +23,7 @@ fn quiet(at: u64) -> Second {
         swapping: Some(0.0),
         disk: Some(DiskUse { busy: 0.02, rate: 200_000.0 }),
         network: Some(NetworkUse { down: 3000.0, up: 900.0, speed: Some(125e6) }),
-        heat: Some(Heat { celsius: 46.0, limit: Some(100.0) }),
+        heat: Some(Heat { celsius: 46.0, nearest: Some((46.0, 100.0)) }),
         fan: Some(0),
         watts: Some(4.0),
         volumes: vec![Volume { place: "/".into(), size: 500 * GB, free: 200 * GB }],
@@ -160,9 +160,11 @@ fn one_program_at_100_percent_of_one_core_is_named_though_three_are_free() {
 
 #[test]
 fn heat_near_its_limit_is_a_cause_and_a_sensor_without_a_limit_none() {
-    let hot = |limit| move |second: &mut Second| second.heat = Some(Heat { celsius: 97.0, limit });
-    let cause = because(why(&seconds(0, 40, hot(Some(100.0))), &Why::Fine));
-    assert_eq!(cause.what, What::Heat { celsius: 97.0, limit: 100.0 });
+    let hot =
+        |nearest| move |second: &mut Second| second.heat = Some(Heat { celsius: 97.0, nearest });
+    // A disk of 82 degrees may be nearer its end than a processor of 97.
+    let cause = because(why(&seconds(0, 40, hot(Some((82.0, 84.0)))), &Why::Fine));
+    assert_eq!(cause.what, What::Heat { celsius: 82.0, limit: 84.0 });
     assert_eq!(why(&seconds(0, 40, hot(None)), &Why::Fine), Why::Fine);
 }
 
@@ -228,4 +230,99 @@ fn a_gap_of_an_hour_leaves_the_minute_after_it_to_be_judged_alone() {
     assert_eq!(why(&hour, &Why::Fine), Why::Fine);
     let again = [seconds(0, 60, imports), seconds(3700, 3740, imports)].concat();
     assert_eq!(because(why(&again, &Why::Fine)).lasts, Duration::from_secs(39));
+}
+
+/// Says the sentence of each second, as the window does, from the third on.
+fn said(seconds: &[Second]) -> Vec<Why> {
+    let mut before = Why::Looking;
+    let ends = 3..=seconds.len();
+    ends.map(|end| {
+        before = why(&seconds[..end], &before);
+        before.clone()
+    })
+    .collect()
+}
+
+#[test]
+fn of_two_programs_that_use_as_much_the_first_one_named_stays() {
+    // Each has the lead for some seconds, in a disk and in a whole core.
+    let share = |at: u64| if (at / 7).is_multiple_of(2) { (0.46, 0.5) } else { (0.5, 0.46) };
+    let disk = |second: &mut Second| {
+        let (one, other) = share(second.at.as_secs());
+        second.disk = Some(DiskUse { busy: 1.0, rate: 100e6 });
+        second.used = vec![used(IMPORT, 0.0, 0, one * 100e6), used(BROWSER, 0.0, 0, other * 100e6)];
+    };
+    let cores = |second: &mut Second| {
+        let (one, other) = share(second.at.as_secs());
+        second.cores = 8;
+        second.used = vec![used(IMPORT, one / 4.0, 0, 0.0), used(BROWSER, other / 4.0, 0, 0.0)];
+    };
+    for minute in [seconds(0, 90, disk), seconds(0, 90, cores)] {
+        let mut named: Vec<_> = said(&minute).into_iter().map(|why| because(why).by).collect();
+        named.dedup();
+        assert_eq!(named.len(), 1, "{named:?}");
+    }
+    // One that uses clearly more is named, once.
+    let more = |second: &mut Second| {
+        let more = if second.at.as_secs() < 60 { (60e6, 40e6) } else { (30e6, 70e6) };
+        second.disk = Some(DiskUse { busy: 1.0, rate: 100e6 });
+        second.used = vec![used(IMPORT, 0.0, 0, more.0), used(BROWSER, 0.0, 0, more.1)];
+    };
+    let mut named: Vec<_> =
+        said(&seconds(0, 120, more)).into_iter().map(|why| because(why).by).collect();
+    named.dedup();
+    assert_eq!(named, [Some(IMPORT), Some(BROWSER)]);
+}
+
+#[test]
+fn the_numbers_of_a_sentence_stand_still_while_they_are_near() {
+    let trembles = |second: &mut Second| {
+        imports(second);
+        let more = [0.0, 9e6, -7e6, 14e6, -12e6][second.at.as_secs() as usize % 5];
+        second.disk = Some(DiskUse { busy: 0.98, rate: 212e6 + more });
+    };
+    let mut told: Vec<_> =
+        said(&seconds(0, 90, trembles)).into_iter().map(|why| because(why).what).collect();
+    told.dedup();
+    assert_eq!(told.len(), 1, "{told:?}");
+}
+
+#[test]
+fn a_drive_at_the_edge_of_full_does_not_come_and_go() {
+    let edge = |second: &mut Second| {
+        let free = 3 * GB + if second.at.as_secs().is_multiple_of(2) { 4096 } else { 0 };
+        second.volumes = vec![Volume { place: "/data".into(), size: 100 * GB, free }];
+    };
+    let mut all = said(&seconds(1, 60, edge));
+    all.dedup();
+    assert_eq!(all.len(), 1, "{all:?}");
+    // With room again it is no cause.
+    let roomy = |second: &mut Second| second.volumes[0].free = 90 * GB;
+    let again = [seconds(1, 40, edge), seconds(40, 41, roomy)].concat();
+    assert_eq!(said(&again).last(), Some(&Why::Fine));
+}
+
+#[test]
+fn what_was_before_a_gap_is_not_said_of_now() {
+    // The window was hidden for five minutes, in which the import ended.
+    let before = why(&seconds(0, 60, imports), &Why::Fine);
+    for new in 1..3 {
+        let all = [seconds(0, 60, imports), seconds(360, 360 + new, |_| {})].concat();
+        assert_eq!(why(&all, &before), Why::Looking, "{new}");
+    }
+}
+
+#[test]
+fn what_is_let_go_of_an_old_second_changes_no_sentence() {
+    let spins = |second: &mut Second| {
+        second.processor = Some(0.28);
+        second.used.extend((10..500).map(|n| used(ProgramId(n), 0.0001, 5_000_000, 0.0)));
+        second.used[1].processor = 0.25;
+    };
+    let whole = seconds(0, 600, spins);
+    let mut light = whole.clone();
+    light[..569].iter_mut().for_each(Second::grows_old);
+    assert_eq!(why(&light, &Why::Fine), why(&whole, &Why::Fine));
+    assert_eq!(because(why(&light, &Why::Fine)).lasts, Duration::from_secs(599));
+    assert!(light[..569].iter().all(|second| second.used.len() == 1));
 }

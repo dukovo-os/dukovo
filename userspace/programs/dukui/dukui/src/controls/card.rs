@@ -87,6 +87,7 @@ pub struct Card<C> {
     over_scene: bool,
     framed: bool,
     warns: bool,
+    flush: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
@@ -106,6 +107,7 @@ pub fn card<C>(content: impl IntoElement<C>) -> Card<C> {
         over_scene: false,
         framed: false,
         warns: false,
+        flush: false,
         made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
@@ -161,6 +163,15 @@ impl<C> Card<C> {
         self.warns = true;
         self
     }
+
+    /// Has the content reach the card's edges, for a list whose rows have a
+    /// line between them: the lines go from edge to edge, and that of the
+    /// last row is the card's own.
+    #[must_use]
+    pub fn flush(mut self) -> Card<C> {
+        self.flush = true;
+        self
+    }
 }
 
 impl<C> IntoElement<C> for Card<C> {
@@ -172,7 +183,7 @@ impl<C> IntoElement<C> for Card<C> {
             (false, false, true) => (Ground::Framed, Corner::Balloon, Elevation::Flat),
             (false, false, false) => (Ground::Pane, Corner::Balloon, Elevation::Raised),
         };
-        let kind = PanelKind { act: self.act, ground };
+        let kind = PanelKind { act: self.act, ground, flush: self.flush };
         let children = [Some(self.content), self.picture];
         let children = children.into_iter().flatten().map(Element::from_rc).collect();
         Element::new(Kind::Widget(Rc::new(kind)), children, false)
@@ -248,7 +259,7 @@ impl<C: 'static> IntoElement<C> for StatusPage<C> {
             parts.push(arrange(Arrangement::Wrap, self.commands).spacing(PAGE_SPACING));
         }
         let content = arrange(Arrangement::Col, parts).align(Align::Center).spacing(PAGE_SPACING);
-        let kind = PanelKind { act: None, ground: Ground::None };
+        let kind = PanelKind { act: None, ground: Ground::None, flush: false };
         Element::new(Kind::Widget(Rc::new(kind)), vec![content, icon], false).made(made)
     }
 }
@@ -321,6 +332,8 @@ enum Ground {
 struct PanelKind {
     act: Option<Act>,
     ground: Ground,
+    /// Whether the content reaches the edges.
+    flush: bool,
 }
 
 impl ElementKind for PanelKind {
@@ -435,11 +448,12 @@ impl AnyWidget for Panel {
         if self.pictured {
             return lay_out_under_picture(cx, room);
         }
-        let around = 2.0 * CARD_PADDING;
+        let padding = if self.kind.flush { 0.0 } else { CARD_PADDING };
+        let around = 2.0 * padding;
         let inner =
             Size::new((room.max.width - around).max(0.0), (room.max.height - around).max(0.0));
         let content = cx.measure(0, Constraints::loose(inner));
-        cx.place(0, Point::new(CARD_PADDING, CARD_PADDING), content);
+        cx.place(0, Point::new(padding, padding), content);
         room.fit(Size::new(content.width + around, content.height + around))
     }
 
@@ -450,9 +464,10 @@ impl AnyWidget for Panel {
             Ground::Plate => self.paint_plate(cx, painter),
         }
         cx.paint_children(painter);
-        // A picture goes up to the card's edges, and over the line there.
+        // A picture goes up to the card's edges, and over the line there, as
+        // does what lies flush in it.
         match self.kind.ground {
-            Ground::Pane | Ground::Framed | Ground::Warns if self.pictured => {
+            Ground::Pane | Ground::Framed | Ground::Warns if self.pictured || self.kind.flush => {
                 self.paint_pane_edge(cx, painter);
             }
             Ground::Plate if self.pictured => Panel::paint_plate_edge(cx, painter),

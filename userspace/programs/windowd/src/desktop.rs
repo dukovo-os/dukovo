@@ -24,6 +24,8 @@ mod panels;
 mod picking;
 mod picturing;
 mod pointing;
+mod shot_bar;
+pub mod shot_taken;
 mod trial;
 mod views;
 
@@ -103,7 +105,7 @@ use crate::presses;
 use crate::reader::{self, own::Own};
 use crate::scene::{Behind, Mark, MarkParts, Scene};
 use crate::screen_link::{LevelKind, Says};
-use crate::screen_picture::{self, Picturing};
+use crate::screen_picture::{self, Picturing, Stage};
 use crate::screens::{Failed, Magnifier, Pointing, Screens, Told};
 use crate::session_protocol::{self, Step};
 use crate::settings::screens::ScreensSet;
@@ -268,6 +270,9 @@ where
     corner_does: CornerDoes,
     /// What is under the pointer.
     under: Under,
+    /// Whether the program with the pointer has yet to hear where it is, as
+    /// it did not answer ([`crate::answers`]).
+    move_held: bool,
     /// The pointers the person chose.
     pictures: Pointers,
     /// Which shape of them the pointer shows over windowd's own
@@ -500,6 +505,7 @@ where
             corner: HotCorner::Away,
             corner_does: CornerDoes::Nothing,
             under: Under::Nothing,
+            move_held: false,
             pictures: Pointers::default(),
             own: Some(Shape::Default),
             turn: 0,
@@ -597,7 +603,7 @@ where
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.locate = settings.locate_pointer;
-        self.picturing.pointer = settings.picture_pointer;
+        self.picturing.choices.pointer = settings.picture_pointer;
         self.picturing.folder.clone_from(&settings.picture_folder);
         self.shell.appearance.set(settings);
         self.shell.cards.show_for(self.shell.appearance.stays(ASK_WITHIN_NS));
@@ -1577,6 +1583,8 @@ where
         if let Some(asked) = self.shell.picture_asked.take() {
             self.take_picture(asked);
         }
+        self.settle_shot_bar();
+        self.settle_shot_taken();
         self.settle_panels();
         self.settle_paste();
         self.settle_cards();
@@ -1673,6 +1681,28 @@ where
         let Shell { answers, windows, changed, .. } = &mut self.shell;
         answers.prune();
         changed.windows |= windows.mark_stuck(|surface| answers.is_stuck(surface));
+        self.tell_held_move();
+    }
+
+    /// Tells the program with the pointer where it is, if that was held back
+    /// and the program has answered.
+    fn tell_held_move(&mut self) {
+        let Some(pointer) = self.shell.seat.get_pointer().filter(|_| self.move_held) else {
+            return;
+        };
+        let has = pointer.current_focus();
+        if has.as_ref().is_some_and(|has| self.shell.answers.holds(has)) {
+            return;
+        }
+        self.move_held = false;
+        let (at, now) = (pointer.current_location(), monotonic_ns());
+        let moved =
+            MotionEvent { location: at, serial: SERIAL_COUNTER.next_serial(), time: ms(now) };
+        let focus = self.focus();
+        let comes = focus.as_ref().map(|(surface, _)| surface);
+        self.shell.stamps.pointer([has.as_ref(), comes], now);
+        pointer.motion(&mut self.shell, focus, &moved);
+        pointer.frame(&mut self.shell);
     }
 
     /// The programs the person chose to end since this was last asked.
@@ -2307,6 +2337,12 @@ where
         let is_down = |key: u16| down.contains(&(u32::from(key) + 8).into());
         let secure = keys::secure(code, is_down);
         let (locks, marks) = (self.locks, self.picturing.marks());
+        // desktopd's bar has the keys that mark nothing, and all while a menu
+        // of it is open, but none of a program that drives the desktop.
+        let driven = self.shell.clipboard.inputs.driven;
+        let bar_has_keys = marks && !driven && self.shell.shot_bar_with_keys().is_some();
+        let bar_menu = bar_has_keys && self.shell.has_popups();
+        let counts = matches!(self.picturing.stage, Some(Stage::Counting(_)));
         let tries = self.trial.runs() && !self.locked;
         let left_shift = is_down(KEY_LEFTSHIFT);
         let dress = self.shell.windows.dress().clone();
@@ -2345,7 +2381,13 @@ where
                 } else if let Some(always) = (!whole).then(always).flatten() {
                     always
                 } else if marks && !keys::modifier(code) {
+                    let with = held.ctrl || held.alt || held.logo;
+                    if bar_menu || bar_has_keys && !with && !shot_bar::is_marking_key(code) {
+                        return FilterResult::Forward;
+                    }
                     Kept::Marking { shift: held.shift, ctrl: held.ctrl }
+                } else if counts && code == KEY_ESC {
+                    Kept::Marking { shift: false, ctrl: false }
                 } else if shell.shortcuts.key(&dress, &mut shell.cards, held, code) {
                     // The card asks for the key the person wants: it is
                     // no program's.
@@ -2425,7 +2467,17 @@ where
             FilterResult::Forward => {
                 let modifiers = keyboard.modifier_state();
                 let (again, modifies) = (down.contains(&xkb), modifiers_changed);
-                self.typed_on(TypedKey { time_ns, code, xkb, pressed, again, modifiers, modifies });
+                let driven = self.shell.clipboard.inputs.driven;
+                self.typed_on(TypedKey {
+                    time_ns,
+                    code,
+                    xkb,
+                    pressed,
+                    again,
+                    modifiers,
+                    modifies,
+                    driven,
+                });
                 None
             }
         };
@@ -2476,7 +2528,8 @@ where
             Some(Kept::PutBack) => {
                 self.put_screens_back_at(time_ns);
             }
-            Some(Kept::Picture(_) | Kept::Marking { .. }) if self.picturing.driven => {}
+            Some(Kept::Picture(_) | Kept::Marking { .. }) if self.shell.clipboard.inputs.driven => {
+            }
             Some(Kept::Picture(of)) => self.take_picture(screen_picture::Asked::Shot(of)),
             Some(Kept::Marking { shift, ctrl }) => self.marking_key(time_ns, code, shift, ctrl),
             Some(Kept::Secure | Kept::BesideCard | Kept::Nobody) | None => {}
@@ -2749,6 +2802,22 @@ where
         }
         // The program under the pointer hears of the button; over a
         // frame, and while the window manager has the pointer, none is.
+        self.give_button(time_ns, at, (code, pressed), over.as_ref());
+        self.shell.changed.windows = true;
+        self.settle();
+    }
+
+    /// Tells the program whose surface has the pointer, at `at`, that the
+    /// button `code` went down or up. `over` is the window that was uppermost
+    /// there.
+    fn give_button(
+        &mut self,
+        time_ns: u64,
+        at: Point<f64, Logical>,
+        (code, pressed): (u16, bool),
+        over: Option<&Window>,
+    ) {
+        let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let state = if pressed { ButtonState::Pressed } else { ButtonState::Released };
         let serial = SERIAL_COUNTER.next_serial();
         let event = ButtonEvent { serial, time: ms(time_ns), button: u32::from(code), state };
@@ -2759,12 +2828,10 @@ where
             on.iter().for_each(|on| self.shell.given_keys.pressed_in(on));
         }
         let focus = pointer.current_focus();
-        let sent = presses::Sent::Button { pressed, over: over.as_ref(), at };
+        let sent = presses::Sent::Button { pressed, over, at };
         self.sent_input(focus.as_ref(), serial.into(), sent);
         pointer.button(&mut self.shell, &event);
         pointer.frame(&mut self.shell);
-        self.shell.changed.windows = true;
-        self.settle();
     }
 
     /// A mouse moved (`dx`, `dy`) counts right and down.
@@ -2788,10 +2855,16 @@ where
         let own =
             RelativeMotionEvent { delta: by, delta_unaccel: counts.into(), utime: time_ns / 1000 };
         let focus = self.focus();
-        pointer.relative_motion(&mut self.shell, focus, &own);
+        let holds = pointer.current_focus().is_some_and(|has| self.shell.answers.holds(&has));
+        if !holds {
+            pointer.relative_motion(&mut self.shell, focus, &own);
+        }
         if matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. })) {
             // The pointer stays, and that motion is all the program
             // hears.
+            if let Some(has) = pointer.current_focus().filter(|_| !holds) {
+                self.shell.moved_over(&has);
+            }
             pointer.frame(&mut self.shell);
             self.settle();
             return;
@@ -2874,9 +2947,20 @@ where
         // A pointer that is held stays with the program that has it;
         // otherwise the one under it hears of the motion.
         let (has, comes) = (pointer.current_focus(), focus.as_ref().map(|(surface, _)| surface));
-        self.shell.stamps.pointer([has.as_ref(), comes], time_ns);
-        pointer.motion(&mut self.shell, focus, &moved);
-        pointer.frame(&mut self.shell);
+        let stays = has.as_ref().filter(|has| {
+            (pointer.is_grabbed() || comes == Some(*has)) && !self.shell.clipboard.drags()
+        });
+        self.move_held = stays.is_some_and(|has| self.shell.answers.holds(has));
+        if self.move_held {
+            pointer.set_location(at);
+        } else {
+            if let Some(has) = &has {
+                self.shell.moved_over(has);
+            }
+            self.shell.stamps.pointer([has.as_ref(), comes], time_ns);
+            pointer.motion(&mut self.shell, focus, &moved);
+            pointer.frame(&mut self.shell);
+        }
         self.screens.point(at);
         self.settle();
     }
@@ -2909,6 +2993,14 @@ where
             if turned != 0 {
                 frame = frame.v120(axis, turned).value(axis, f64::from(turned) * NOTCH / 120.0);
             }
+        }
+        // A turn of the wheel is a move like any other to a program that
+        // stands still, and one that it did not hear has no meaning later.
+        if let Some(has) = pointer.current_focus() {
+            if self.shell.answers.holds(&has) {
+                return self.settle();
+            }
+            self.shell.moved_over(&has);
         }
         self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
         pointer.axis(&mut self.shell, frame);
@@ -2972,6 +3064,14 @@ where
                 frame = frame.value(axis, by);
                 self.scrolling[at] = true;
             }
+        }
+        // A turn of the wheel is a move like any other to a program that
+        // stands still, and one that it did not hear has no meaning later.
+        if let Some(has) = pointer.current_focus() {
+            if self.shell.answers.holds(&has) {
+                return self.settle();
+            }
+            self.shell.moved_over(&has);
         }
         self.shell.stamps.pointer([pointer.current_focus().as_ref(), None], time_ns);
         pointer.axis(&mut self.shell, frame);

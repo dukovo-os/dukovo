@@ -25,8 +25,12 @@ monitor-processor-for = { $share } of it is in use, for the last { $time }.
 monitor-core-by = <b>{ $name }</b> works without a pause
 monitor-core-busy = A program works without a pause
 monitor-core-more = { $count ->
-    [one] It has one core to itself for the last { $time }. The others are free.
-   *[other] It has { $count } cores to itself for the last { $time }.
+    [one] It has one core to itself for the last { $time }, and holds up nothing else.
+   *[other] It has { $count } cores to itself for the last { $time }, and holds up nothing else.
+}
+monitor-core-now = { $count ->
+    [one] It has one core to itself, and holds up nothing else.
+   *[other] It has { $count } cores to itself, and holds up nothing else.
 }
 monitor-memory-by = <b>{ $name }</b> uses most of the memory, which runs short
 monitor-memory-short = The memory runs short
@@ -62,6 +66,8 @@ monitor-fan = fan at { $turns }
 monitor-fan-still = fan stands still
 monitor-both = { $one }, { $two }
 monitor-no-sensor = No sensor
+monitor-no-disk = No disk
+monitor-no-network = No network card
 monitor-no-number = No number from the kernel
 monitor-line = { $part }, the last minute
 monitor-most = Who uses most

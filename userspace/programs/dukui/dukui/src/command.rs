@@ -178,6 +178,40 @@ pub trait Commands: Clone + fmt::Debug + PartialEq + Send + 'static {
     }
 }
 
+/// The commands of a component that has none, such as one that only shows
+/// others beside one another. There is no such command, so nothing sends one.
+///
+/// ```
+/// use dukui::NoCommands;
+/// use dukui::prelude::*;
+///
+/// struct Hint;
+///
+/// impl Component for Hint {
+///     type Command = NoCommands;
+///
+///     fn view(&self) -> Element<NoCommands> {
+///         text(Text::verbatim("Nothing here yet")).into_element()
+///     }
+///
+///     fn run(&mut self, command: NoCommands, _: &mut Cx<Hint>) {
+///         match command {}
+///     }
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoCommands {}
+
+impl Commands for NoCommands {
+    fn id(&self) -> &'static str {
+        match *self {}
+    }
+
+    fn attributes(&self) -> Attributes {
+        match *self {}
+    }
+}
+
 /// A command whose one field a query of its owner lists, as
 /// [`Commands::asked`] gives it.
 #[doc(hidden)]

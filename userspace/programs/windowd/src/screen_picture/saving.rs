@@ -6,9 +6,14 @@
 //!
 //! A [`Saver`] does all of it on a thread of its own, since a large screen
 //! takes a good part of a second to encode and no frame waits for that. It
-//! hands the bytes back for the clipboard first ([`Saver::copies`]), which
-//! windowd keeps until another copy takes their place, and then writes the
-//! file ([`file`]).
+//! hands the bytes back for the clipboard first ([`Heard::Copied`]), which
+//! windowd keeps until another copy takes their place.
+//!
+//! The file ([`file`]) is written when windowd asks for it
+//! ([`Saver::write`]), which is once the picture stands small on the screen no
+//! more. The thread holds the picture until then, and writes it unasked before
+//! the next one and at its own end, so that none is lost to anything but the
+//! end of windowd itself.
 //!
 //! windowd runs as the person whose desktop it is, so the folder and the
 //! file are made with their rights and are theirs. In root's own desktop it
@@ -63,6 +68,41 @@ const DELETE: &str = "delete";
 
 /// The bytes of a PNG, which the clipboard and the saver share.
 pub type Png = Arc<Vec<u8>>;
+
+/// What the thread has for the desktop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// The clipboard is to hold this picture.
+    Copied(Png),
+    /// A picture was taken, whose file is written once that is asked for.
+    Made(Made),
+    /// The picture with this number is saved in this file, or could not be.
+    Written(u32, Option<PathBuf>),
+}
+
+/// A picture that is encoded and not written yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Made {
+    /// What tells it from the others.
+    pub number: u32,
+    /// Its width and height in pixels.
+    pub size: (u32, u32),
+    /// Its bytes.
+    pub png: Png,
+    /// A small one of it, as [`small`] makes it.
+    pub small: Png,
+    /// Where its file will be, if no other takes the name before.
+    pub path: PathBuf,
+}
+
+/// What the thread is asked for.
+#[derive(Debug)]
+enum Job {
+    /// Encode this picture, and hold it.
+    Take(Taken),
+    /// Write the file of the picture with this number.
+    Write(u32),
+}
 
 /// `pixels` as a PNG: with no transparency where every pixel covers all,
 /// which most pictures are and which is a quarter fewer bytes.
@@ -156,12 +196,12 @@ fn in_words(why: &io::Error) -> String {
 /// The thread that saves pictures, as the window server has it.
 #[derive(Debug)]
 pub struct Saver {
-    jobs: SyncSender<Taken>,
-    /// A byte in it wakes the thread for a picture.
+    jobs: SyncSender<Job>,
+    /// A byte in it wakes the thread for a job.
     wake: PipeWriter,
-    copies: Receiver<Png>,
-    /// A byte in it says that a PNG waits in `copies`.
-    copied: PipeReader,
+    said: Receiver<Heard>,
+    /// A byte in it says that something waits in `said`.
+    says: PipeReader,
 }
 
 impl Saver {
@@ -172,58 +212,72 @@ impl Saver {
     ///
     /// When the pipes or the thread cannot be made.
     pub fn start(home: PathBuf, socket: PathBuf, as_root: bool) -> io::Result<Saver> {
-        let (jobs, waiting) = mpsc::sync_channel(WAITING_MOST);
-        let (give, copies) = mpsc::channel();
+        // Each picture that waits may be asked to be written, too.
+        let (jobs, waiting) = mpsc::sync_channel(2 * WAITING_MOST);
+        let (give, said) = mpsc::channel();
         let (woken, wake) = io::pipe()?;
-        let (copied, tell) = io::pipe()?;
+        let (says, tell) = io::pipe()?;
         let thread = Thread {
             home,
             socket,
             as_root,
             jobs: waiting,
             woken,
-            copies: give,
+            said: give,
             tell,
+            held: None,
+            last: 0,
             notifyd: None,
             sent: VecDeque::new(),
         };
         std::thread::Builder::new().name("pictures".to_owned()).spawn(move || thread.run())?;
-        Ok(Saver { jobs, wake, copies, copied })
+        Ok(Saver { jobs, wake, said, says })
     }
 
-    /// Has `taken` saved. Returns whether it is: not while as many wait as
-    /// may.
+    /// Has `taken` encoded and held to be saved. Returns whether it is: not
+    /// while as many wait as may.
     pub fn save(&mut self, taken: Taken) -> bool {
-        match self.jobs.try_send(taken) {
+        self.ask(Job::Take(taken))
+    }
+
+    /// Has the file of the picture `number` written. One that is written
+    /// already is passed over, and one that this cannot ask for any more is
+    /// written before the next.
+    pub fn write(&mut self, number: u32) {
+        self.ask(Job::Write(number));
+    }
+
+    fn ask(&mut self, job: Job) -> bool {
+        match self.jobs.try_send(job) {
             Ok(()) => self.wake.write_all(&[0]).is_ok(),
             Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
         }
     }
 
-    /// What to wait on for the next PNG.
+    /// What to wait on for what the thread says next.
     pub fn waited_on(&self) -> BorrowedFd<'_> {
-        self.copied.as_fd()
+        self.says.as_fd()
     }
 
-    /// The PNG for the clipboard, once [`Saver::waited_on`] has something
-    /// to read: the last of those that came.
-    pub fn copies(&mut self) -> Option<Png> {
-        let mut bytes = [0; WAITING_MOST];
+    /// What the thread said since this was last asked, in its order, once
+    /// [`Saver::waited_on`] has something to read.
+    pub fn heard(&mut self) -> Vec<Heard> {
+        let mut bytes = [0; 4 * WAITING_MOST];
         // An end of the pipe is an end of the thread, which leaves nothing
         // in the channel either.
-        let _ = self.copied.read(&mut bytes);
-        self.copies.try_iter().last()
+        let _ = self.says.read(&mut bytes);
+        self.said.try_iter().collect()
     }
 
-    /// Ends the thread once it has saved the pictures that wait, for which it
-    /// has [`FINISH_MOST`]. Returns whether it has.
+    /// Ends the thread once it has saved the pictures that wait and the one
+    /// it holds, for which it has [`FINISH_MOST`]. Returns whether it has.
     pub fn finish(self) -> bool {
-        let Saver { jobs, wake, copies, copied: _ } = self;
+        let Saver { jobs, wake, said, says: _ } = self;
         drop((jobs, wake));
         let until = Instant::now() + FINISH_MOST;
         loop {
             // The thread holds the other end for as long as it runs.
-            match copies.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            match said.recv_timeout(until.saturating_duration_since(Instant::now())) {
                 Ok(_) => {}
                 Err(RecvTimeoutError::Disconnected) => return true,
                 Err(RecvTimeoutError::Timeout) => return false,
@@ -232,15 +286,28 @@ impl Saver {
     }
 }
 
+/// A picture that the thread holds, whose file is not written.
+struct Held {
+    made: Made,
+    /// When it was taken, in seconds since 1970, which is its name.
+    seconds: i64,
+    left_out: usize,
+    /// The folder it goes to, as the settings name it.
+    folder: String,
+}
+
 /// The thread's own side.
 struct Thread {
     home: PathBuf,
     socket: PathBuf,
     as_root: bool,
-    jobs: Receiver<Taken>,
+    jobs: Receiver<Job>,
     woken: PipeReader,
-    copies: Sender<Png>,
+    said: Sender<Heard>,
     tell: PipeWriter,
+    held: Option<Held>,
+    /// The number of the last picture.
+    last: u32,
     /// The connection that hears the buttons, once one was made.
     notifyd: Option<Client>,
     /// The notifications that are kept, by their numbers, and the file of
@@ -249,8 +316,8 @@ struct Thread {
 }
 
 impl Thread {
-    /// Saves what comes and hears the buttons, until the window server
-    /// drops its side.
+    /// Does what is asked for and hears the buttons, until the window server
+    /// drops its side, and writes what it holds then.
     fn run(mut self) {
         loop {
             let notifyd = self.notifyd.as_ref().map(Client::as_fd);
@@ -266,10 +333,17 @@ impl Thread {
             if fds[0].revents() != 0 {
                 let mut bytes = [0; WAITING_MOST];
                 if !matches!(self.woken.read(&mut bytes), Ok(1..)) {
-                    return;
+                    return self.write_held();
                 }
-                while let Ok(taken) = self.jobs.try_recv() {
-                    self.save(taken);
+                while let Ok(job) = self.jobs.try_recv() {
+                    match job {
+                        Job::Take(taken) => self.take(taken),
+                        Job::Write(number) => {
+                            if self.held.as_ref().is_some_and(|held| held.made.number == number) {
+                                self.write_held();
+                            }
+                        }
+                    }
                 }
             }
             // Always, and last: a button's line may have come together with
@@ -278,32 +352,49 @@ impl Thread {
         }
     }
 
-    /// Hands `png` to the clipboard.
-    fn copy(&mut self, png: Png) {
-        // Without a window server there is no clipboard, and the thread
-        // ends when it looks for its next picture.
-        if self.copies.send(png).is_ok() {
+    /// Has the desktop hear `heard`.
+    fn say(&mut self, heard: Heard) {
+        // Without a window server nobody hears it, and the thread ends when
+        // it looks for its next job.
+        if self.said.send(heard).is_ok() {
             let _ = self.tell.write_all(&[0]);
         }
     }
 
-    /// Encodes `taken`, copies it, writes its file and says so.
-    fn save(&mut self, taken: Taken) {
+    /// Encodes `taken`, copies it, and holds it until its file is asked for.
+    /// The one that was held is written first.
+    fn take(&mut self, taken: Taken) {
+        self.write_held();
         let Taken { pixels, left_out, folder } = taken;
         let png = match encoded(&pixels) {
             Ok(png) => Arc::new(png),
             Err(why) => return eprintln!("desktop: a picture could not be encoded: {why}"),
         };
-        self.copy(png.clone());
+        self.say(Heard::Copied(png.clone()));
         let seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+        let seconds = i64::try_from(seconds).unwrap_or_default();
+        self.last = self.last.wrapping_add(1);
+        let size = pixels.size;
+        let path = file::free(&file::folder_of(&folder, &self.home), seconds);
+        // A picture of any size makes a small one; without it the
+        // notification says as much.
+        let small = Arc::new(small(pixels).unwrap_or_default());
+        let made = Made { number: self.last, size, png, small, path };
+        self.held = Some(Held { made: made.clone(), seconds, left_out, folder });
+        self.say(Heard::Made(made));
+    }
+
+    /// Writes the file of the picture that is held, if one is, and says so.
+    fn write_held(&mut self) {
+        let Some(Held { made, seconds, left_out, folder }) = self.held.take() else { return };
+        let Made { number, png, small, .. } = made;
         let into = file::folder_of(&folder, &self.home);
-        let written = file::write(&into, seconds as i64, &png, self.as_root);
+        let written = file::write(&into, seconds, &png, self.as_root);
         if let Err(why) = &written {
             eprintln!("desktop: a picture is not saved in {folder}: {why}");
         }
-        // A picture of any size makes a small one; without it the
-        // notification says as much.
-        let small = small(pixels).unwrap_or_default();
+        let path = written.as_ref().ok().map(|written| written.path().to_owned());
+        self.say(Heard::Written(number, path));
         let send = notification(written.as_ref(), left_out);
         match (self.send(send, &small), written) {
             (Ok(id), Ok(written)) => {
@@ -382,7 +473,7 @@ impl Thread {
                 let written = self.sent.iter().find(|(of, _)| *of == id);
                 let Some((_, written)) = written.cloned() else { return };
                 let done = match action.as_str() {
-                    COPY => written.read().map(|bytes| self.copy(Arc::new(bytes))),
+                    COPY => written.read().map(|bytes| self.say(Heard::Copied(Arc::new(bytes)))),
                     DELETE => written.delete(),
                     _ => return,
                 };

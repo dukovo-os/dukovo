@@ -182,25 +182,17 @@ const WAKE_NS: u64 = 100_000;
 /// far, but for this one.
 #[must_use]
 pub fn costs(folder: &Path) -> Costs {
-    let Ok(entries) = fs::read_dir(folder) else { return Costs::new() };
-    let numbers = entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())
-        .filter(|&number| number != u64::from(std::process::id()));
+    let own = u64::from(std::process::id());
+    let numbers = processes::numbers_in(folder).unwrap_or_default();
     numbers
+        .into_iter()
+        .filter(|&number| number != own)
         .take(PROCESSES_MOST)
         .filter_map(|number| {
-            let status = text(&folder.join(number.to_string()), "status");
-            let value = |key: &str| {
-                status.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))
-            };
-            let number_of = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
-            let name = value("name")?.replace("\\040", " ");
-            let name = name.chars().filter(|c| !c.is_control()).take(32).collect();
-            let cost = number_of("user_ns")
-                .saturating_add(number_of("system_ns"))
-                .saturating_add(number_of("voluntary_switches").saturating_mul(WAKE_NS));
-            Some((number, (name, cost)))
+            let process = processes::process_in(folder, number).ok()?;
+            let name = process.name.chars().filter(|c| !c.is_control()).take(32).collect();
+            let wakes = process.voluntary_switches.saturating_mul(WAKE_NS);
+            Some((number, (name, process.cpu_ns().saturating_add(wakes))))
         })
         .collect()
 }

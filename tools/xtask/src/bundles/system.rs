@@ -139,17 +139,22 @@ mod tests {
         fs::remove_dir_all(&ctx.root).unwrap();
     }
 
-    /// What this tree's own program with the launcher `name` offers clients,
-    /// each action with what it can do.
-    fn offered(name: &str) -> Vec<String> {
+    /// This tree itself.
+    fn tree_of_this() -> Ctx {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let ctx = Ctx {
+        Ctx {
             out: root.join("out"),
             target: root.join("target"),
             root,
             config: crate::config::Config::default(),
             verbose: false,
-        };
+        }
+    }
+
+    /// What this tree's own program with the launcher `name` offers clients,
+    /// each action with what it can do.
+    fn offered(name: &str) -> Vec<String> {
+        let ctx = tree_of_this();
         let (launchers, _) = launchers::system(&ctx.root.join(LAUNCHERS));
         let launcher = launchers.iter().find(|launcher| launcher.launcher.id == name).unwrap();
         let text = manifest(&ctx, launcher, launcher.app.as_ref().unwrap()).unwrap();
@@ -206,6 +211,46 @@ mod tests {
         let mut offered = offered("text");
         offered.sort_unstable();
         assert_eq!(offered, all);
+    }
+
+    #[test]
+    fn system_monitor_offers_these_actions_and_no_others() {
+        let all = [
+            "monitor.go-on Change",
+            "monitor.pause Change",
+            "monitor.programs Sensitive",
+            "monitor.summary Read",
+        ];
+        let mut offered = offered("monitor");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    #[test]
+    fn help_offers_these_actions_and_no_others() {
+        let all = [
+            "help.do-it Change",
+            "help.find-pages Read",
+            "help.open-page View",
+            "help.page-text Read",
+            "help.search View",
+            "help.show View",
+        ];
+        let mut offered = offered("help");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    /// One that lacks its `actions.toml` stops the build of the image, and
+    /// says so here first.
+    #[test]
+    fn each_program_of_this_tree_that_clients_use_offers_something() {
+        let (launchers, passed) = launchers::system(&tree_of_this().root.join(LAUNCHERS));
+        assert!(passed.is_empty(), "{passed:?}");
+        let used = launchers.iter().filter(|launcher| launcher.app.is_some());
+        for launcher in used {
+            assert!(!offered(&launcher.launcher.id).is_empty(), "{}", launcher.launcher.id);
+        }
     }
 
     #[test]

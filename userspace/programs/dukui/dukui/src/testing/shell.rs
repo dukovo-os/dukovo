@@ -113,6 +113,18 @@ impl TestApp {
         matches!(role, Some(Role::Panel(Panel { unshared: true, .. })))
     }
 
+    /// The name of the panel that the test drives, by which the window
+    /// server's log and its rules for single panels know it
+    /// ([`Panel::name`]); empty for a window.
+    pub fn panel_name(&mut self) -> &'static str {
+        self.show();
+        let engine = self.engine();
+        match engine.host.platform().role(engine.window()) {
+            Some(Role::Panel(panel)) => panel.name,
+            _ => "",
+        }
+    }
+
     /// Gives the panel that the test drives the keyboard, as a press on one
     /// that takes it does.
     ///

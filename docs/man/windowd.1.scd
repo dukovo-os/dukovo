@@ -748,8 +748,9 @@ that name if it does not say them.
 # A WINDOW THAT DOES NOT ANSWER
 
 windowd asks a program whether it is there (*xdg_wm_base.ping*) when the
-person turns to a window of its: gives it the keyboard, presses it or
-closes it. It asks nobody else, and a program one question at a time.
+person turns to a window of its: gives it the keyboard, presses it, closes
+it, or moves the pointer over it for a while. It asks nobody else, and a
+program one question at a time.
 
 A program that has not answered within 5 seconds is stuck. The title of
 each of its windows is followed by *(not answering)*, in the list of
@@ -757,6 +758,13 @@ windows and to the screen reader too, their contents are darker by a
 quarter, and *desktopd*(8) is told so with the state *stuck*. All of it
 ends with the answer. A window whose program draws a part of the title bar
 itself has no title there, and so shows it by its darker contents alone.
+A program that was paused, as *monitor*(1) pauses one, has *(paused)* there,
+and the box below says so and where it goes on.
+
+A program that stands still reads nothing of what is sent to it, and one with
+too much unread is cut off from the screen and ends. So the moves of the
+pointer and the turns of the wheel over a window are held back once 320 moves
+wait for an answer. With the answer the program is told where the pointer is.
 
 When the person closes a window of a stuck program, windowd shows a box
 over it that says for how long the program has not answered. *Wait*, which
@@ -973,29 +981,49 @@ asks for one with a key (*desktop*(1), *KEYS*), in the desktop's shell or
 in a window's menu. No program can ask for one, and none is told of one.
 The keys of the test input (*TEST INPUT*) take none.
 
-*Print* has every screen stand still and dimmed, with a bar on top of the
-one the pointer is on, until the person has marked what they want:
+*Print* has every screen stand still and dimmed until the person has marked
+what they want. desktopd draws the bar for it at the bottom of the screen that
+the pointer is on (ADR 1317), with an area chosen each time:
 
-*A part*
-	A drag marks it, with its size in pixels at its corner, and letting
-	go takes it. The arrow keys move a part by 16 pixels, with Ctrl by
-	one, and with Shift they change its size, and one that is held goes
-	on. *Enter* takes the part, or the whole screen where none is marked.
+*Area*
+	A drag marks a part, with its size in pixels at its corner, and letting
+	go takes it. With *Alt* held then, the part stays, with eight handles to
+	pull it by, and a drag in it moves it. The arrow keys move it by one
+	pixel, and with *Ctrl* by 16; with *Shift* they change its size, and
+	one that is held goes on. A drag with *Shift* keeps the shape the part
+	has. *Enter* takes the part, or the whole screen where none is marked.
+	The part that was taken last is there the next time.
 
-*A window*
+	The pixels around the pointer show large beside it, with the place and
+	the color. *C* copies the color's code.
+
+*Window*
 	The window under the pointer is lit, or the one the arrow keys are
-	at. A click or *Enter* takes it.
+	at. A click or *Enter* takes it, with its shadow if the bar says so.
 
-*The whole screen*
+*Screen*
 	The screen the pointer is on.
 
-*In 5 seconds*
-	The desktop goes on, with the seconds that are left in a corner, and
-	then stands still again: for a menu that a key would close.
+The bar says besides whether the pointer is in the picture, and whether it is
+taken at once or after 3 or 10 seconds. The desktop goes on meanwhile, with the
+seconds that are left in a corner, and what was marked is taken as it is then:
+for a menu that a key would close. *Esc* ends the count.
 
-*Tab* goes through these and *Esc* leaves. The programs hear no key and no
-motion of the pointer meanwhile. Locking the session, another console and
+What is chosen on the bar holds until the session ends. Where desktopd does not
+run or does not answer for a second, windowd draws a bar of its own on top of
+the screen, with *A part*, *A window*, *The whole screen* and *In 5 seconds*,
+after which the desktop stands still again. So it does while the person marks
+what an app gets.
+
+*Tab* goes through what the bar has and *Esc* leaves. No program but desktopd
+hears a key or a motion of the pointer meanwhile. Locking the session, another console and
 a screen that comes or goes end the marking without a picture.
+
+A picture is on the clipboard at once, and desktopd shows it small at a corner of
+the screen the pointer is on, for five seconds or for as long as the person uses
+it. Its file is written as it goes from there, and sooner when it is dragged or
+opened, when the next picture is taken, and when the session ends. Where desktopd
+does not run and while the session is locked, it is written at once.
 
 A picture has the screen's own pixels, without what lies over them for
 the person's eyes alone: the color filter, the tint, the magnifier, the
@@ -1037,7 +1065,8 @@ less than what the person keeps for themselves:
    is typed or windowd cannot tell
 :  a plate
 :  a plate
-|  What the person drags, the pointer's rings
+|  What the person drags, the pointer's rings, the bar of a picture and the small
+   one of the last
 :  nothing
 :  nothing
 

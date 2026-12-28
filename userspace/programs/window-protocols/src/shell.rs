@@ -3,8 +3,8 @@
 
 //! `dukovo_shell_v1`: the desktop, desktopd(8), and the window server
 //! (ADR 1202, `protocols/dukovo-shell-v1.xml`): the desktop's panels, the
-//! windows, the keys that are the desktop's, the notification area, the
-//! pictures behind the windows, and starting programs. The window server offers the global
+//! windows, the keys that are the desktop's, the notification area, the bar of
+//! the pictures of the screen, the pictures behind the windows, and starting programs. The window server offers the global
 //! on the desktop's own connection alone.
 
 use wayland_backend::protocol::ArgumentType::{Array, Fd, Int, NewId, Object, Str, Uint};
@@ -143,6 +143,7 @@ pub static MANAGER: Interface = Interface {
         about("offer_copy", &[Object(AllowNull::No), Uint, Uint], None, &[&WL_DATA_SOURCE]),
         about("paste", &[Object(AllowNull::No), Uint], None, &[&WL_DATA_SOURCE]),
         message("open_for", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No)]),
+        about("get_shots", &[NewId], Some(&SHOTS), &[]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -282,6 +283,32 @@ pub static AREA: Interface = Interface {
     c_ptr: None,
 };
 
+/// `dukovo_shell_shots_v1`: the person's pictures of the screen.
+pub static SHOTS: Interface = Interface {
+    name: "dukovo_shell_shots_v1",
+    version: 1,
+    requests: &[
+        DESTROY_MESSAGE,
+        message("choose", &[Uint, Uint, Uint]),
+        message("take", &[Uint]),
+        message("leave", &[Uint]),
+        message("save", &[Uint, Uint]),
+    ],
+    events: &[
+        about("bar", &[Object(AllowNull::No), Uint, Uint, Uint, Uint], None, &[&WL_OUTPUT]),
+        message("no_bar", &[]),
+        about(
+            "taken",
+            &[Uint, Object(AllowNull::No), Uint, Uint, Fd, Fd, Str(AllowNull::No)],
+            None,
+            &[&WL_OUTPUT],
+        ),
+        message("saved", &[Uint, Str(AllowNull::No)]),
+        message("put_away", &[Uint]),
+    ],
+    c_ptr: None,
+};
+
 /// `dukovo_shell_scene_v1`: where the windows of a screen go for a view.
 pub static SCENE: Interface = Interface {
     name: "dukovo_shell_scene_v1",
@@ -340,6 +367,8 @@ pub mod manager {
     pub const PASTE: u16 = 14;
     /// The request `open_for`: token, launcher, app, press.
     pub const OPEN_FOR: u16 = 15;
+    /// The request `get_shots`: id.
+    pub const GET_SHOTS: u16 = 16;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -500,6 +529,37 @@ pub mod window {
     pub const BADGE: u16 = 7;
     /// The event `closed`.
     pub const CLOSED: u16 = 8;
+}
+
+/// The numbers of the requests, the events and the choices of the pictures of the screen.
+pub mod shots {
+    /// The request `choose`: choice, value, serial.
+    pub const CHOOSE: u16 = 1;
+    /// The request `take`: serial.
+    pub const TAKE: u16 = 2;
+    /// The request `leave`: serial.
+    pub const LEAVE: u16 = 3;
+    /// The request `save`: number, serial.
+    pub const SAVE: u16 = 4;
+    /// The event `bar`: output, of, delay, pointer, shadow.
+    pub const BAR: u16 = 0;
+    /// The event `no_bar`.
+    pub const NO_BAR: u16 = 1;
+    /// The event `taken`: number, output, width, height, small, picture, path.
+    pub const TAKEN: u16 = 2;
+    /// The event `saved`: number, path.
+    pub const SAVED: u16 = 3;
+    /// The event `put_away`: number.
+    pub const PUT_AWAY: u16 = 4;
+
+    /// What the picture is of.
+    pub const CHOICE_OF: u32 = 0;
+    /// The seconds until it is taken.
+    pub const CHOICE_DELAY: u32 = 1;
+    /// Whether the pointer is in it.
+    pub const CHOICE_POINTER: u32 = 2;
+    /// Whether a window has its shadow in it.
+    pub const CHOICE_SHADOW: u32 = 3;
 }
 
 /// The numbers of the requests, the events and the errors of a scene.
@@ -718,6 +778,16 @@ impl Shot {
         }
     }
 }
+
+/// The name of the desktop's surface that is the bar of a picture of the screen.
+pub const SHOT_BAR: &str = "shot-bar";
+
+/// The name of the desktop's surface that shows small the picture of the
+/// screen that was taken last.
+pub const SHOT_TAKEN: &str = "shot-taken";
+
+/// The seconds that a person may have pass before a picture is taken.
+pub const SHOT_DELAYS: [u32; 3] = [0, 3, 10];
 
 /// Whether a surface can have the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1133,6 +1203,12 @@ mod tests {
             ("sees.screen", area::SEES_SCREEN),
             ("sees.things", area::SEES_THINGS),
         ];
+        let shots_entries = [
+            ("choice.of", shots::CHOICE_OF),
+            ("choice.delay", shots::CHOICE_DELAY),
+            ("choice.pointer", shots::CHOICE_POINTER),
+            ("choice.shadow", shots::CHOICE_SHADOW),
+        ];
         let keys_entries = [
             ("kind.menu", Key::Menu as u32),
             ("kind.orb_menu", Key::OrbMenu as u32),
@@ -1164,6 +1240,7 @@ mod tests {
             xml::written(&WINDOWS, &windows_entries),
             xml::written(&WINDOW, &window_entries),
             xml::written(&AREA, &area_entries),
+            xml::written(&SHOTS, &shots_entries),
             xml::written(&SCENE, &[]),
             xml::written(&KEYS, &keys_entries),
         ];
@@ -1191,6 +1268,7 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::OFFER_COPY)].name, "offer_copy");
         assert_eq!(MANAGER.requests[usize::from(manager::PASTE)].name, "paste");
         assert_eq!(MANAGER.requests[usize::from(manager::OPEN_FOR)].name, "open_for");
+        assert_eq!(MANAGER.requests[usize::from(manager::GET_SHOTS)].name, "get_shots");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");
         assert_eq!(MANAGER.events[usize::from(manager::LAUNCHED)].name, "launched");
@@ -1269,6 +1347,12 @@ mod tests {
         assert_eq!(AREA.requests[usize::from(area::STOP_CAPTURE)].name, "stop_capture");
         assert_eq!(AREA.events[usize::from(area::CAPTURE)].name, "capture");
         assert_eq!(AREA.events[usize::from(area::CAPTURES)].name, "captures");
+        assert_eq!(SHOTS.requests[usize::from(DESTROY)].name, "destroy");
+        assert_eq!(SHOTS.requests[usize::from(shots::CHOOSE)].name, "choose");
+        assert_eq!(SHOTS.requests[usize::from(shots::TAKE)].name, "take");
+        assert_eq!(SHOTS.requests[usize::from(shots::LEAVE)].name, "leave");
+        assert_eq!(SHOTS.events[usize::from(shots::BAR)].name, "bar");
+        assert_eq!(SHOTS.events[usize::from(shots::NO_BAR)].name, "no_bar");
         assert_eq!(SCENE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SCENE.requests[usize::from(scene::SET_TARGET)].name, "set_target");
         assert_eq!(SCENE.requests[usize::from(scene::UNSET_TARGET)].name, "unset_target");

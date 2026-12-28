@@ -14,6 +14,7 @@ use crate::controls::golden::{sheets_after, sheets_at_whole_scales};
 use crate::controls::tests::Cmd;
 use crate::element::Element;
 use crate::layout::{Length, Size};
+use crate::style::Token;
 use crate::testing::{TestApp, Variants};
 use crate::{Component, Cx, IntoElement, Text, col, row};
 
@@ -108,6 +109,21 @@ fn lines_with_a_gap_and_a_goal_in_their_variants() {
             rule_y(90.0).label(Text::verbatim("too much from here")),
         ],
     );
+}
+
+#[test]
+fn small_charts_in_a_field_in_their_variants() {
+    let readings = readings();
+    let small = |chart: crate::chart::Chart<Cmd, Duration>| {
+        chart.compact().sunken().height(Length::Fixed(38.0)).width(Length::Fixed(122.0))
+    };
+    let view: E = row![
+        small(chart![area_mark(&readings, |r| (r.at, r.read))]),
+        small(chart![line_mark(&readings, |r| (r.at, r.written)).color(Token::Warn)]),
+    ]
+    .spacing(10.0)
+    .padding(10.0);
+    sheets_at_whole_scales("chart-sunken", Size::new(274.0, 58.0), &view);
 }
 
 #[test]

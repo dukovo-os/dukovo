@@ -79,8 +79,9 @@ pub use shell::{
     Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops, IconWanted,
     Keys as ShellKeys, Lies, List as ShellList, Picture as Wallpaper, PictureOf, Pictured,
     Pressed as ShellPressed, Run as ShellRun, Scene as ShellScene, SceneTold, Sees as ShellSees,
-    Session as ShellSession, Shell, Surface as ShellSurface, SurfaceAcks, SurfaceTold,
-    Target as SceneTarget, Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
+    Session as ShellSession, Shell, ShotChoice, ShotChoices, ShotTaken, Shots as ShellShots,
+    ShotsTold, Surface as ShellSurface, SurfaceAcks, SurfaceTold, Target as SceneTarget,
+    Told as ShellTold, Window as ShellWindow, Windows as ShellWindows,
 };
 pub use tabs::{Among, Tabs, Told as TabsTold};
 pub use taskbar::Taskbar;

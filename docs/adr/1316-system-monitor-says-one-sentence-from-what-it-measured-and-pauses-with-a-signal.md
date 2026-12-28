@@ -44,8 +44,10 @@ each process does; metricsd(8) measures once a minute and writes every ten.
 
 ## Consequences
 
-- A paused app's window does not answer. When the person closes it, the window
-  server says so, and not that it is paused.
+- A paused app's window does not answer. The window server says that it is
+  paused, holds the pointer's moves back from it, and names System monitor as
+  the place where it goes on. It does not have it go on itself: it knows one
+  process of the app and not all of them.
 - A shell that started a paused program takes it for a stopped job, as after
   Ctrl+Z.
 - A person's AI client is a program of their own like others, so another client

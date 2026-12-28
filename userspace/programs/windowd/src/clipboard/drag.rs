@@ -313,6 +313,11 @@ impl Clipboard {
         self.drag.is_some()
     }
 
+    /// The surface that the drag under way began on.
+    pub fn drag_origin(&self) -> Option<&WlSurface> {
+        self.drag.as_ref().map(|drag| &drag.origin.0)
+    }
+
     /// The pointer's shape while a drag runs, which says what a drop
     /// where it is would do: no window has the pointer to set it.
     pub fn drag_shape(&self) -> Option<CursorIcon> {

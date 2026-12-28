@@ -495,6 +495,40 @@ capture-things = { $count ->
 capture-stop = Stop
 capture-stop-of = Stop: { $says }
 
+## The bar of a picture of the screen
+
+shot-bar = Picture of the screen
+shot-of = What the picture is of
+shot-area = Area
+shot-window = Window
+shot-screen = Screen
+shot-how = How it is taken
+shot-at-once = At once
+shot-after = { $seconds ->
+    [one] After one second
+   *[other] After { $seconds } seconds
+}
+# Whether the pointer is in the picture.
+shot-pointer = Pointer
+# Whether a window has its shadow in the picture.
+shot-shadow = Shadow
+shot-take = Take it
+shot-area-hint = Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc
+shot-window-hint = A press takes the window under the pointer · Esc
+shot-screen-hint = A press takes the screen with the pointer · Esc
+
+## The small picture of the one that was taken
+
+shot-copied = On the clipboard
+shot-then = Press to open it, or drag it anywhere. Then it goes to Screenshots.
+# What the screen reader says of the small picture.
+shot-taken = Picture of the screen, { $width } by { $height } pixels
+shot-open = Open the picture
+shot-open-with = Open with
+shot-open-with-other = Choose another app...
+shot-save-as = Save as...
+shot-trash = Move to Trash
+
 ## The AI clients' mark
 
 ai-acting = { $count ->

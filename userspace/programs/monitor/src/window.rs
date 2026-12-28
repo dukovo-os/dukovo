@@ -23,7 +23,7 @@ use crate::programs::{Program, ProgramId};
 use crate::read::Sources;
 use crate::second::{Second, Used, middle};
 use crate::watch::{Look, Refused, Watch};
-use crate::why::{Cause, Part, What, Why, why};
+use crate::why::{Cause, OVER, Part, What, Why, why};
 
 /// The time between two looks.
 const STEP: Duration = Duration::from_secs(1);
@@ -34,6 +34,9 @@ const KEPT: Duration = Duration::from_mins(10);
 /// What a tile's line shows, and the longest that it crosses.
 const MINUTE: Duration = Duration::from_mins(1);
 const GAP: Duration = Duration::from_secs(5);
+
+/// The room for half of the dot at a line's end, as the time it takes there.
+const DOT: Duration = Duration::from_secs(3);
 
 /// How many programs show, and the seconds that their numbers are the middle
 /// of, so that they can be read.
@@ -199,6 +202,8 @@ impl Monitor {
                 line.retain(|point| second.at.saturating_sub(point.at) <= MINUTE);
             }
             self.seconds.retain(|old| second.at.saturating_sub(old.at) <= KEPT);
+            let old = |old: &&mut Second| second.at.saturating_sub(old.at) > OVER;
+            self.seconds.iter_mut().take_while(old).for_each(Second::grows_old);
             self.seconds.push(second);
             self.why = why(&self.seconds, &self.why);
         } else if look.on.is_zero() {
@@ -258,10 +263,14 @@ impl Monitor {
             let Some(program) = self.programs.get(&id).filter(|program| program.own) else {
                 continue;
             };
-            if self.windows.contains_key(&id) {
-                continue;
+            // The one that had it is asked again, as windows close.
+            let had = self.windows.get(&id).filter(|had| program.processes.contains(had));
+            if had.is_none() {
+                self.windows.remove(&id);
             }
-            for &process in program.processes.iter().take(ASKED_MOST) {
+            let had = self.windows.get(&id).copied();
+            let asked = if had.is_some() { 1 } else { ASKED_MOST };
+            for process in had.into_iter().chain(program.processes.iter().copied()).take(asked) {
                 cx.find_window_of(process, move |has| MonitorCommand::Window(id, process, has));
             }
         }
@@ -363,7 +372,12 @@ fn sentence(why: &Why, program: Option<Text>) -> (Text, Option<Text>) {
             let title =
                 named(|name| t!("monitor-core-by", name = name), || t!("monitor-core-busy"));
             let count = cores.round().max(1.0);
-            (title, Some(t!("monitor-core-more", count = count, time = lasts)))
+            let more = if long {
+                t!("monitor-core-more", count = count, time = lasts)
+            } else {
+                t!("monitor-core-now", count = count)
+            };
+            (title, Some(more))
         }
         What::Memory { left } => {
             let title =
@@ -498,6 +512,8 @@ impl Monitor {
                 Some(match part {
                     _ if self.seconds.is_empty() => t!("monitor-looking-short"),
                     Part::Heat => t!("monitor-no-sensor"),
+                    Part::Disk => t!("monitor-no-disk"),
+                    Part::Network => t!("monitor-no-network"),
                     _ => t!("monitor-no-number"),
                 }),
             )
@@ -539,7 +555,9 @@ impl Monitor {
                 .color(color),
         ]
         .compact()
-        .x_scale(Scale::linear(end.saturating_sub(MINUTE)..=end))
+        .sunken()
+        // The dot at its end lies within the field.
+        .x_scale(Scale::linear(end.saturating_sub(MINUTE)..=end + DOT))
         .y_scale(Scale::linear(0.0..=high))
         .describe(t!("monitor-line", part = part.name()))
         .height(Length::Fixed(LINE_HIGH))
@@ -554,7 +572,7 @@ impl Monitor {
         let paused = program.is_paused();
         let bar = wide.then(|| {
             let share = if paused { 0.0 } else { row.share };
-            meter(share, 0.0..=1.0).fill_color(color).width(Length::Fixed(BAR))
+            meter(share, 0.0..=1.0).fill_color(color).slim().width(Length::Fixed(BAR))
         });
         let of = if paused {
             row![text(t!("monitor-paused")), link(MonitorCommand::GoOn { program: id })]
@@ -603,11 +621,12 @@ impl Monitor {
         let program = self.chosen.only().and_then(|id| self.programs.get(id));
         let own = program.filter(|program| program.own).map(|program| program.id);
         let paused = program.is_some_and(Program::is_paused);
+        let goes_on = program.is_some_and(Program::may_go_on);
         context_menu![
             own.filter(|id| self.windows.contains_key(id))
                 .map(|program| item(MonitorCommand::Show { program })),
             own.filter(|_| !paused).map(|program| item(MonitorCommand::Pause { program })),
-            own.filter(|_| paused).map(|program| item(MonitorCommand::GoOn { program })),
+            own.filter(|_| goes_on).map(|program| item(MonitorCommand::GoOn { program })),
         ]
     }
 
@@ -630,8 +649,9 @@ impl Monitor {
             text(t!("monitor-on", time = self.on_for())).muted(),
         ]
         .spacing(Space::Margin);
-        let parts =
-            col![self.sentence(), tiles, text(t!("monitor-most")).subheading(), rows, foot,];
+        let most = text(t!("monitor-most")).subheading().color(Token::Instruction);
+        let rows = card(rows).flush().shadow(Elevation::Flat).width(Length::Fill);
+        let parts = col![self.sentence(), tiles, most, rows, foot];
         scroll(parts.spacing(10.0)).around(Inset::page()).into_element()
     }
 
@@ -707,6 +727,8 @@ impl Component for Monitor {
             MonitorCommand::Window(program, process, has) => {
                 if has {
                     self.windows.insert(program, process);
+                } else if self.windows.get(&program) == Some(&process) {
+                    self.windows.remove(&program);
                 }
             }
             MonitorCommand::Show { program } => {

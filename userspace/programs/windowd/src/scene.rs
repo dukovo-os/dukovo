@@ -650,6 +650,10 @@ impl Scene<'_> {
                 for sign in self.signs {
                     pieces.push(onto.own(renderer, sign.over())?);
                 }
+                if let Some(output) = self.windows.output_of(screen) {
+                    let on = (theme, output);
+                    self.panels.shot_bar_pieces(renderer, on, onto, &mut pieces)?;
+                }
                 shown.pieces(renderer, screen, (theme, onto), &mut pieces)?;
                 return Ok(pieces);
             }

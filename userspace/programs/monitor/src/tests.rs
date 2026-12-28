@@ -29,7 +29,10 @@ struct Busy {
     parent: u64,
     domain: &'static str,
     terminal: bool,
+    /// The number of its account.
+    user: u32,
     stopped: bool,
+    zombie: bool,
     /// Thousandths of one processor's time.
     cpu: u64,
     memory: u64,
@@ -50,6 +53,8 @@ struct Computer {
     celsius: Option<u64>,
     /// KiB that are free.
     free: u64,
+    /// Whether it has neither a disk nor a network card.
+    bare: bool,
     spent: Spent,
 }
 
@@ -73,6 +78,7 @@ impl Computer {
             network: (1_200_000, 40_000),
             celsius: Some(62),
             free: 2_540_000,
+            bare: false,
         };
         for (folder, name) in
             [("photo-import", "Photo import"), ("browser", "Browser"), ("meeting", "Meeting")]
@@ -196,15 +202,20 @@ impl Computer {
             "/ 4096 120000000 60000000 0 0\n/users 4096 120000000 60000000 0 0\n",
         );
         for busy in &self.processes {
-            let run = if busy.stopped { "stopped" } else { "sleeping" };
+            let run = match (busy.zombie, busy.stopped) {
+                (true, _) => "zombie",
+                (false, true) => "stopped",
+                (false, false) => "sleeping",
+            };
             let terminal = if busy.terminal { "pts/1" } else { "none" };
             let mut status = format!("number: {}\nname: {}\n", busy.number, busy.name);
             let _ = write!(
                 status,
-                "domain: {}\nparent: {}\nterminal: {terminal}\nrun: {run}\nstarted_ns: {}\n\
-                 cpu_ns: {}\nresident_memory: {} KiB\ndisk_read_bytes: {}\n\
+                "domain: {}\nuser: {}\nparent: {}\nterminal: {terminal}\nrun: {run}\n\
+                 started_ns: {}\nuser_ns: {}\nsystem_ns: 0\nresident_memory: {} KiB\ndisk_read_bytes: {}\n\
                  disk_written_bytes: 0\nprogram: {}\n",
                 busy.domain,
+                busy.user,
                 busy.parent,
                 busy.number,
                 busy.spent.0 * 1_000_000,
@@ -216,9 +227,11 @@ impl Computer {
         }
         let Spent { busy, bytes, down, up, .. } = &self.spent;
         let sectors = bytes / 512;
-        self.put("kernel/block/nvme0n1/stat", &format!("1 0 {sectors} 0 1 0 0 0 0 {busy} 0\n"));
-        self.put("kernel/class/net/net0/statistics/rx_bytes", &format!("{down}\n"));
-        self.put("kernel/class/net/net0/statistics/tx_bytes", &format!("{up}\n"));
+        if !self.bare {
+            self.put("kernel/block/nvme0n1/stat", &format!("1 0 {sectors} 0 1 0 0 0 0 {busy} 0\n"));
+            self.put("kernel/class/net/net0/statistics/rx_bytes", &format!("{down}\n"));
+            self.put("kernel/class/net/net0/statistics/tx_bytes", &format!("{up}\n"));
+        }
         if let Some(celsius) = self.celsius {
             self.put("kernel/class/hwmon/hwmon0/temp1_input", &format!("{}\n", celsius * 1000));
             self.put("kernel/class/hwmon/hwmon0/temp1_crit", "100000\n");
@@ -457,6 +470,186 @@ fn programs_of_other_people_are_one_row_and_a_name_is_shown_as_it_is() {
     assert!(names.iter().all(|name| !name.contains('\u{202e}') && name != "Atlas"), "{names:?}");
 }
 
+/// A tool that runs in a terminal of Alice's.
+fn tool(number: u64, program: &str) -> Busy {
+    let name = "tool";
+    let (program, domain) = (program.to_owned(), "people/alice");
+    let memory = 700 * MB;
+    Busy { number, name, program, domain, terminal: true, memory, ..Busy::default() }
+}
+
+fn names(seen: &mut Seen) -> Vec<String> {
+    let answer = seen.app.query_id::<Vec<crate::window::Told>>("monitor.programs", json!({}));
+    answer.expect("programs").iter().map(|told| told.name.as_str().to_owned()).collect()
+}
+
+#[test]
+fn of_programs_with_the_same_name_each_has_its_folder() {
+    let mut computer = Computer::new();
+    computer.app("evil", "Browser");
+    let evil = computer.root.join("applications/evil/bin/app").display().to_string();
+    computer.processes.extend([
+        tool(600, &evil),
+        tool(610, "/users/alice/bin/tool"),
+        tool(620, "/users/alice/work/tool"),
+        // Its file is called what the window calls a service.
+        tool(630, "/users/alice/bin/findd, a service"),
+    ]);
+    computer.write();
+    let folder = |name: &str| computer.root.join("applications").join(name).display().to_string();
+    let browsers = ["browser", "evil"].map(|name| format!("Browser in {}", folder(name)));
+    let mut seen = Seen::new(computer);
+    seen.go(3);
+    let names = names(&mut seen);
+    for name in browsers.iter().map(String::as_str).chain([
+        "tool in /users/alice/bin",
+        "tool in /users/alice/work",
+        "findd, a service in /users/alice/bin",
+    ]) {
+        assert!(names.iter().any(|its| its == name), "{name} of {names:?}");
+    }
+}
+
+#[test]
+fn a_pipe_in_the_place_of_a_manifest_holds_nothing_up() {
+    let mut computer = Computer::new();
+    let folder = computer.root.join("applications/pipe");
+    fs::create_dir_all(&folder).expect("a folder");
+    let made = Command::new("mkfifo").arg(folder.join("manifest.json")).status();
+    assert!(made.expect("mkfifo").success());
+    computer.processes.push(tool(600, &folder.join("bin/app").display().to_string()));
+    computer.write();
+    let mut seen = Seen::new(computer);
+    seen.go(3);
+    assert!(names(&mut seen).contains(&"pipe".to_owned()));
+}
+
+#[test]
+fn a_program_is_named_after_thousands_of_others_came_and_went() {
+    let computer = Computer::new();
+    let mut programs = crate::programs::Programs::new(&computer.sources());
+    let process = |number: u64, program: &str| {
+        let status = format!("name: tool\ndomain: people/alice\nparent: 1\nprogram: {program}\n");
+        read::process(processes::parse_status(number, status.as_bytes()))
+    };
+    let own = process(OWN, "/system/commands/monitor");
+    let first = process(1000, "/users/alice/bin/first");
+    let mut look = |more: &[read::Process]| {
+        let (of, all) = programs.sort(&[&[own.clone(), first.clone()], more].concat());
+        let named = |number: u64| all.iter().find(|p| p.id == of[&number]).expect("it").clone();
+        (named(1000).id, more.first().map(|process| named(process.number)))
+    };
+    let (id, _) = look(&[]);
+    for number in 0..200_u64 {
+        let more: Vec<_> = (0..50)
+            .map(|at| {
+                let number = 2000 + number * 50 + at;
+                process(number, &format!("/tmp/build/script-{number}"))
+            })
+            .collect();
+        let (still, last) = look(&more);
+        // One that stays has its number for good.
+        assert_eq!(still, id);
+        let name = format!("script-{}", more[0].number);
+        assert_eq!(last.expect("the first").called, crate::programs::Called::Plain(name));
+    }
+}
+
+#[test]
+fn more_programs_than_are_told_apart_are_one_that_cannot_be_paused() {
+    let computer = Computer::new();
+    let mut programs = crate::programs::Programs::new(&computer.sources());
+    let process = |number: u64| {
+        let status =
+            format!("name: t\ndomain: people/alice\nparent: 1\nprogram: /tmp/many/{number}\n");
+        read::process(processes::parse_status(number, status.as_bytes()))
+    };
+    let all: Vec<_> = (OWN..OWN + 6000).map(process).collect();
+    let (_, all) = programs.sort(&all);
+    let rest = all.iter().find(|program| program.called == crate::programs::Called::Rest);
+    let rest = rest.expect("the rest");
+    assert!(all.len() < 4100 && rest.processes.len() > 1900 && !rest.own);
+}
+
+#[test]
+fn a_child_that_ended_does_not_hide_that_its_program_is_paused() {
+    let mut computer = Computer::new();
+    computer.process(300).stopped = true;
+    let ended = Busy { number: 301, parent: 300, zombie: true, ..computer.process(300).clone() };
+    computer.processes.push(ended);
+    computer.write();
+    let mut seen = Seen::new(computer);
+    seen.go(5);
+    seen.app.expect(Role::Heading, "Photo import is paused");
+    seen.app.expect(Role::Button, "Go on");
+}
+
+#[test]
+fn a_program_of_which_some_stand_still_can_go_on_and_be_paused() {
+    let mut computer = Computer::new();
+    let shell = computer.process(210).clone();
+    computer.process(210).stopped = true;
+    computer.processes.push(Busy { number: 211, ..shell });
+    computer.write();
+    let mut seen = Seen::new(computer);
+    seen.go(3);
+    let row = seen.app.names(Role::ListItem).into_iter().find(|name| name.starts_with("nukesh"));
+    seen.app.click(Role::ListItem, &row.expect("the shell"));
+    seen.app.press("Shift+F10");
+    seen.app.expect(Role::MenuItem, "Pause it");
+    seen.app.expect(Role::MenuItem, "Go on");
+}
+
+#[test]
+fn what_runs_as_the_administrator_is_not_offered() {
+    let mut computer = Computer::new();
+    for number in [200, 210, 300, 400, 410, 500, OWN] {
+        computer.process(number).user = 1000;
+    }
+    // A shell under elevate(8), in Alice's own domain.
+    computer.processes.push(tool(600, "/system/commands/nukesh"));
+    computer.write();
+    let mut seen = Seen::new(computer);
+    seen.go(3);
+    for (name, can) in [("nukesh", false), ("Browser", true)] {
+        let program = id_of(&mut seen, name);
+        seen.app.mcp_call("monitor.pause", json!({ "program": program }));
+        assert_eq!(seen.app.card().is_some(), can, "{name}");
+    }
+}
+
+#[test]
+fn a_window_that_closed_is_offered_no_more() {
+    let mut seen = Seen::drawn();
+    seen.app.expect(Role::Button, "Show it");
+    seen.app.give_windows_to([]);
+    seen.go(2);
+    seen.app.expect_none(Role::Button, "Show it");
+}
+
+#[test]
+fn a_program_that_just_began_to_spin_is_said_without_a_time() {
+    let mut computer = Computer::new();
+    computer.process(500).cpu = 1000;
+    let mut seen = Seen::new(computer);
+    seen.go(4);
+    seen.app.expect(Role::Heading, "Meeting works without a pause");
+    seen.app.expect(Role::Label, "It has one core to itself, and holds up nothing else.");
+}
+
+#[test]
+fn a_computer_without_a_network_card_or_a_disk_says_so() {
+    let mut computer = Computer::new();
+    for folder in ["kernel/class/net", "kernel/block"] {
+        fs::remove_dir_all(computer.root.join(folder)).expect("the parts");
+    }
+    computer.bare = true;
+    let mut seen = Seen::new(computer);
+    seen.go(4);
+    seen.app.expect(Role::Label, "No disk");
+    seen.app.expect(Role::Label, "No network card");
+}
+
 #[test]
 fn a_number_that_is_missing_is_said_and_never_drawn_as_zero() {
     let mut computer = Computer::new();
@@ -559,8 +752,16 @@ fn the_first_picture_a_second_of_updates_and_the_memory() {
     let mut other = Seen::new(Computer::new());
     let _ = other.app.frame_times(|app| app.advance(Duration::from_millis(1)));
     drop(other);
+    // As many as a desktop runs, and as a computer that is full of them.
+    for count in [400, 5000] {
+        measure(count, kib);
+    }
+}
+
+/// Prints what a window over `count` programs more takes, by `kib`.
+fn measure(count: u64, kib: impl Fn() -> u32) {
     let mut computer = Computer::new();
-    for number in 1000..1400 {
+    for number in 1000..1000 + count {
         let program = format!("/users/alice/bin/tool{}", number % 40);
         let memory = MB * (number % 7);
         let sleeps = Busy {
@@ -580,7 +781,7 @@ fn the_first_picture_a_second_of_updates_and_the_memory() {
     app.resize(816, 620);
     app.settle();
     let times = app.frame_times(|app| app.advance(Duration::from_millis(1)));
-    println!("first picture in {:?}, {:?}", begun.elapsed(), times.build_p99());
+    println!("{count}: first picture in {:?}, {:?}", begun.elapsed(), times.build_p99());
     let mut seen = Seen { computer, app };
     let mut spent = Duration::ZERO;
     for _ in 0..60 {
@@ -590,5 +791,6 @@ fn the_first_picture_a_second_of_updates_and_the_memory() {
         seen.app.settle();
         spent += begun.elapsed();
     }
-    println!("a second's update in {:?}, {} KiB more", spent / 60, kib().saturating_sub(before));
+    let more = kib().saturating_sub(before);
+    println!("{count}: a second's update in {:?}, {more} KiB more", spent / 60);
 }

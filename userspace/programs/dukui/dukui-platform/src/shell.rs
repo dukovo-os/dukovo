@@ -18,13 +18,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 pub use window_protocols::shell::held::{
     Capturing as ShellCapturing, Caret as ShellCaret, Copy as ShellCopy, Desktops as ShellDesktops,
     Lies as PanelPlace, List as ShellList, PictureOf, Pictured, SceneTold, Sees as ShellSees,
-    Session as ShellSession, Target as SceneTarget, Window as ShellWindow,
+    Session as ShellSession, ShotChoice, ShotChoices, ShotTaken, Target as SceneTarget,
+    Window as ShellWindow,
 };
 pub use window_protocols::shell::{
     BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
     Keyboard as PanelKeyboard, LENGTH_MOST, Layer, Layout as WindowLayout, MOVE_MOST_MS,
-    PICTURES_MOST, Pasted, Phase as ShellKeyPhase, Progress, SceneKind, ScreenId, Shot, WHOLE,
-    copied, edge, state,
+    PICTURES_MOST, Pasted, Phase as ShellKeyPhase, Progress, SHOT_BAR, SHOT_DELAYS, SHOT_TAKEN,
+    SceneKind, ScreenId, Shot, WHOLE, copied, edge, state,
 };
 
 use crate::{Offer, PlatformError, Scheme, Size};
@@ -175,6 +176,18 @@ pub enum ShellEvent {
     /// The apps that stream what is on the screen, the one that began first
     /// first, at each change: none once nothing is captured any more.
     Captures(Vec<ShellCapturing>),
+    /// The person marks a picture of the screen: the bar with these choices,
+    /// a panel of the name [`SHOT_BAR`], shows on this screen. None once they
+    /// mark no more.
+    ShotBar(Option<(ScreenId, ShotChoices)>),
+    /// A picture of the screen was taken: a panel of the name [`SHOT_TAKEN`]
+    /// shows it small, in the place of the one before.
+    ShotTaken(ShotTaken),
+    /// The file of the picture with this number is at this path, or could not
+    /// be written.
+    ShotSaved(u32, Option<String>),
+    /// The picture with this number shows no more.
+    ShotPutAway(u32),
 }
 
 /// What a program and the window server hand each other open: a memory file,
@@ -383,6 +396,16 @@ pub enum ShellRequest {
     /// Has a picture of the screen taken, which the window server saves and
     /// says so in a notification.
     TakePicture(Shot),
+    /// The person chose something on the bar of a picture of the screen:
+    /// [`ShellEvent::ShotBar`] answers.
+    ChooseShot(ShotChoice),
+    /// Takes the picture that the person marks.
+    TakeShot,
+    /// Has the person mark no more, and takes none.
+    LeaveShot,
+    /// Has the file of the picture with this number written now, as the person
+    /// does something with it: [`ShellEvent::ShotSaved`] answers.
+    SaveShot(u32),
     /// Gives the picture behind the windows.
     Wallpaper {
         /// The screen.
@@ -429,7 +452,11 @@ impl ShellRequest {
             ShellRequest::OpenMenu(..) => Some("only the person opens a window's menu"),
             ShellRequest::ShowClients => Some("only the person opens the list of the AI clients"),
             ShellRequest::StopCapture(_) => Some("only the person stops what an app captures"),
-            ShellRequest::TakePicture(_) => Some("only the person takes pictures of the screen"),
+            ShellRequest::TakePicture(_)
+            | ShellRequest::ChooseShot(_)
+            | ShellRequest::TakeShot
+            | ShellRequest::LeaveShot
+            | ShellRequest::SaveShot(_) => Some("only the person takes pictures of the screen"),
             _ => None,
         }
     }
@@ -557,6 +584,11 @@ mod tests {
             run,
             ShellRequest::Paste(Arc::default()),
             ShellRequest::OfferCopy { offer: Arc::default(), instead: None },
+            ShellRequest::TakePicture(Shot::Part),
+            ShellRequest::ChooseShot(ShotChoice::Delay(3)),
+            ShellRequest::TakeShot,
+            ShellRequest::LeaveShot,
+            ShellRequest::SaveShot(1),
         ];
         for request in &theirs {
             assert!(request.check(true).is_ok(), "{request:?}");

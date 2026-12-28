@@ -24,7 +24,7 @@ use super::element::{ChartKind, Item};
 use super::mark::Shape;
 use super::model::{Model, Series};
 use super::motion::Moves;
-use super::paint::Drawing;
+use super::paint::{Drawing, paint_field};
 use super::plan::{Plan, plan};
 use super::readout::{Reading, Readout};
 use super::reduce::{Block, Cut, Drawn};
@@ -945,6 +945,7 @@ impl AnyWidget for ChartWidget {
             && next.legend == last.legend
             && next.center == last.center
             && next.compact == last.compact
+            && next.sunken == last.sunken
             && next.visible == last.visible
             && next.overview == last.overview
             && wall == self.wall;
@@ -998,6 +999,9 @@ impl AnyWidget for ChartWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
+        if self.kind.sunken {
+            paint_field(cx, painter, bounds);
+        }
         let Some(plan) = &self.plan else { return };
         let on = self.shown();
         let at = match on {

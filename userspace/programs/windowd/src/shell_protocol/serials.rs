@@ -45,6 +45,10 @@ pub enum Use {
     /// the desktop chosen: the serial stays good for starting more of them,
     /// and for nothing else.
     Starting,
+    /// One picture of the screen, or one choice for it: the person's alone,
+    /// so that the serial of what a program that drives the desktop pressed
+    /// is not good for it.
+    Picture,
 }
 
 /// The most programs that one act of the person starts, which is also how
@@ -64,7 +68,7 @@ impl Spending {
         self.times += 1;
         self.on == what
             && match what {
-                Use::Request => false,
+                Use::Request | Use::Picture => false,
                 Use::Closing => true,
                 Use::Starting => self.times <= STARTS_MOST,
             }
@@ -95,6 +99,10 @@ impl Spent {
         now_ns: u64,
     ) -> bool {
         let first = Spending { on: what, times: 1 };
+        let event = (serial != ACT).then_some(serial);
+        if what == Use::Picture && inputs.is_driven(program, event) {
+            return false;
+        }
         if serial == ACT {
             let Some(act) = inputs.brought_at(program, now_ns) else { return false };
             if let Some((_, was)) = self.act.as_mut().filter(|(at, _)| *at == act) {
@@ -208,5 +216,26 @@ mod tests {
         assert!(take(&inputs, 2_000));
         inputs.brought(&desktop, 3_000);
         assert!(!take(&inputs, 3_001 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn what_a_program_that_drives_the_desktop_pressed_is_good_for_all_but_a_picture() {
+        let (desktop, _) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.driven = true;
+        inputs.sent(&desktop, 7, true, 1_000);
+        inputs.brought(&desktop, 1_000);
+        inputs.driven = false;
+        inputs.sent(&desktop, 8, true, 1_000);
+        for (serial, good) in [(7, false), (ACT, false), (8, true)] {
+            assert_eq!(
+                spent.take(&inputs, &desktop, serial, Use::Picture, 1_000),
+                good,
+                "{serial}"
+            );
+        }
+        assert!(spent.take(&inputs, &desktop, 7, Use::Request, 1_000));
+        inputs.brought(&desktop, 2_000);
+        assert!(spent.take(&inputs, &desktop, ACT, Use::Picture, 2_000));
     }
 }

@@ -37,7 +37,7 @@ use super::previews::{self, Buttons};
 use super::super_menu::{self, At};
 use super::{
     Dragged, FILES, acts, banners, captures, center, copies, dropped_on_app, edit, lay, lines,
-    lists, notice, own_picture, views, which,
+    lists, notice, own_picture, shot_bar, shot_taken, views, which,
 };
 use crate::desk::{Desk, DeskCommand, PreviewCommand, Said};
 use crate::desktop_files::DesktopFiles;
@@ -810,6 +810,12 @@ impl Component for Taskbar {
                 (self.acting.names, self.acting.more) = (names, more);
             }
             TaskbarCommand::Told(ShellEvent::Captures(apps)) => self.captures = apps,
+            TaskbarCommand::Told(ShellEvent::ShotBar(Some((on, choices)))) if on == screen => {
+                shot_bar::open(choices, screen, &self.desk, cx);
+            }
+            TaskbarCommand::Told(ShellEvent::ShotTaken(taken)) if taken.screen == screen => {
+                shot_taken::open(taken, &self.desk, &self.files, cx);
+            }
             TaskbarCommand::Told(_) => {}
             TaskbarCommand::Named => (self.acting.named, self.acting.until) = (false, None),
             // A span that runs as the clock is set begins again, as its

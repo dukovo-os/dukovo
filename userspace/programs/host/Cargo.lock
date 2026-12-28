@@ -2230,6 +2230,7 @@ dependencies = [
  "libc",
  "notifications",
  "nukesh",
+ "processes",
  "serde",
  "serde_json",
  "settings-file",
@@ -5592,6 +5593,7 @@ dependencies = [
  "launchers",
  "libc",
  "manifest",
+ "processes",
  "serde_json",
  "sysapi",
 ]
@@ -6960,6 +6962,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "processes"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "radix-abi",
+ "sysapi",
 ]
 
 [[package]]
@@ -9429,6 +9439,7 @@ dependencies = [
  "netproto",
  "notifications",
  "object",
+ "processes",
  "qrcodegen",
  "radix-abi",
  "radix-bitlocker",
@@ -10786,6 +10797,7 @@ dependencies = [
  "manifest",
  "notifications",
  "png",
+ "processes",
  "radix-abi",
  "radix-display",
  "reading",

@@ -49,6 +49,10 @@ const MEASURES: Duration = Duration::from_secs(40);
 /// The start of the row of the program that is paused.
 const PAUSED: &str = "yes: paused, ";
 
+/// What the reader says of the list while none of its rows is the
+/// keyboard's.
+const LIST: &str = "Who uses most, list";
+
 /// How long the sentence and the list may take to show what was pressed: two
 /// looks, and what the screen reader says of them.
 const LOOKS: Duration = Duration::from_secs(5);
@@ -68,8 +72,10 @@ fn finds_and_pauses(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     start(vm, alice, "system monitor")?;
     said(vm, "System monitor, window")?;
     std::thread::sleep(MEASURES);
-    // The list is one stop of the keyboard's, at its first row.
-    comes_to(vm, "tab", "yes: ")?;
+    // The list is one stop of the keyboard's, and an arrow goes to its first
+    // row.
+    comes_to(vm, "tab", LIST)?;
+    comes_to(vm, "down", "yes: ")?;
     says(vm, "yes works without a pause")?;
     shot(vm, "monitor-busy")?;
 
@@ -78,10 +84,8 @@ fn finds_and_pauses(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     comes_to(vm, "tab", "Go on, button")?;
     says(vm, "yes is paused")?;
     shot(vm, "monitor-paused")?;
-    let row = comes_to(vm, "tab", " memory")?;
-    if !row.contains(PAUSED) {
-        comes_to(vm, "down", PAUSED)?;
-    }
+    // The row that the keyboard was at is still its own.
+    comes_to(vm, "tab", PAUSED)?;
     presses(vm, "Go on")?;
     std::thread::sleep(MEASURES);
     comes_to(vm, "tab", "Pause it, button")?;
@@ -127,6 +131,7 @@ mod tests {
             "monitor-is-paused = <b>{ $name }</b> is paused",
             "monitor-pause = Pause it",
             "monitor-go-on = Go on",
+            "monitor-most = Who uses most",
         ] {
             assert!(WORDS.lines().any(|words| words == line), "{line}");
         }

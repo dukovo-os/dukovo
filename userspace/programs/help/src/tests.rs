@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use dukui::access::Role;
 use dukui::testing::{TestApp, Variants};
@@ -28,6 +29,60 @@ fn pages() -> Rc<Pack> {
     Rc::new(Pack::read(packed()).expect("a pack that reads"))
 }
 
+/// The pages of the pictures: these and no others, so that no picture changes
+/// for a page that is written later.
+const ANSWERS: [&str; 6] = [
+    "change-the-wallpaper",
+    "find-out-why-the-computer-is-slow",
+    "free-room-on-a-disk",
+    "get-a-deleted-file-back",
+    "remove-an-app",
+    "share-a-folder",
+];
+const CHAPTERS: [&str; 4] = ["desktop", "files", "networking", "updates"];
+const MANUALS: [&str; 12] = [
+    "admin.8",
+    "alerts.8",
+    "at.1",
+    "atlas.1",
+    "audio.1",
+    "backup.8",
+    "firewall.8",
+    "help.1",
+    "monitor.1",
+    "nukesh.1",
+    "log.1",
+    "logger.1",
+];
+
+/// Those pages, each as the system has it.
+fn pictured() -> Rc<Pack> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
+    let name = format!("help-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let own = std::env::temp_dir().join(name);
+    let copy = |from: &str, to: &str, names: &[&str], ending: &str| {
+        std::fs::create_dir_all(own.join(to)).expect("a folder");
+        for name in names.iter().map(|name| format!("{name}.{ending}")) {
+            std::fs::copy(docs.join(from).join(&name), own.join(to).join(&name)).expect(&name);
+        }
+    };
+    copy("help/answers", "answers", &ANSWERS, "md");
+    copy("handbook/src", "chapters", &CHAPTERS, "md");
+    copy("man", "man", &MANUALS, "scd");
+    let summary: String = CHAPTERS.iter().map(|name| format!("- [{name}]({name}.md)\n")).collect();
+    std::fs::write(own.join("chapters/SUMMARY.md"), summary).expect("the list");
+    let from = Sources {
+        handbook: &own.join("chapters"),
+        man: &own.join("man"),
+        answers: &own.join("answers"),
+        programs: None,
+    };
+    let pack = Pack::read(pack(&from).expect("a pack")).expect("a pack that reads");
+    let _ = std::fs::remove_dir_all(&own);
+    Rc::new(pack)
+}
+
 fn at(page: Option<&str>) -> TestApp {
     TestApp::new(app(Ok(pages()), page.map(str::to_owned)))
 }
@@ -35,6 +90,13 @@ fn at(page: Option<&str>) -> TestApp {
 /// The window as the drawing has it, at `page`.
 fn drawn(page: Option<&str>) -> TestApp {
     let mut app = at(page);
+    app.resize(1078, 680);
+    app
+}
+
+/// The same over the pages of the pictures.
+fn pictured_at(page: Option<&str>) -> TestApp {
+    let mut app = TestApp::new(app(Ok(pictured()), page.map(str::to_owned)));
     app.resize(1078, 680);
     app
 }
@@ -105,9 +167,9 @@ fn the_window_as_drawn() {
         ("answer", Some("get-a-deleted-file-back")),
         ("manual", Some("backup(8)")),
     ] {
-        drawn(page).snapshot(name);
+        pictured_at(page).snapshot(name);
     }
-    let mut app = drawn(None);
+    let mut app = pictured_at(None);
     app.run(HelpCommand::Show(Section::Commands));
     app.snapshot("commands");
 }
@@ -116,9 +178,9 @@ fn the_window_as_drawn() {
 /// twice as large, wide and as small as the window gets.
 #[test]
 fn the_window_in_every_look() {
-    drawn(Some("get-a-deleted-file-back")).snapshot_sums("answer-looks", Variants::ALL);
-    drawn(None).snapshot_sums("start-looks", Variants::ALL);
-    let mut app = at(Some("free-room-on-a-disk"));
+    pictured_at(Some("get-a-deleted-file-back")).snapshot_sums("answer-looks", Variants::ALL);
+    pictured_at(None).snapshot_sums("start-looks", Variants::ALL);
+    let mut app = pictured_at(Some("free-room-on-a-disk"));
     app.resize(480, 360);
     app.snapshot_sums("narrow-looks", Variants::ALL);
 }
@@ -130,6 +192,9 @@ fn a_narrow_window_has_the_topics_above_the_page() {
     app.expect(Role::ComboBox, "Show a topic");
     app.expect(Role::Heading, "Free room on a drive");
     app.expect_none(Role::Heading, "On this page");
+    drop(app);
+    let mut app = pictured_at(Some("free-room-on-a-disk"));
+    app.resize(480, 360);
     app.snapshot("narrow");
 }
 
@@ -264,7 +329,7 @@ fn the_first_picture_and_what_the_window_takes_of_the_memory() {
     let read = begun.elapsed();
     let mut app = TestApp::new(app(pack, None));
     app.resize(1078, 680);
-    app.snapshot_sums("start-looks", Variants::DEFAULT);
+    let _ = app.frame_times(|app| app.advance(std::time::Duration::from_millis(1)));
     let first = begun.elapsed();
     println!("read in {read:?}, first picture in {first:?}, {} KiB more", kib("VmRSS:") - before);
     for page in ["nukesh(1)", "files", "get-a-deleted-file-back"] {

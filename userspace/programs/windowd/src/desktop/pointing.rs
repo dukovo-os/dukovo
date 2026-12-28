@@ -56,7 +56,7 @@ where
             self.shell.captures.end_color(&wanted.object, Reason::Failed);
             return Ok(());
         }
-        let pictures = self.stills(&on, For::Others)?;
+        let pictures = self.stills(&on, For::Others, false)?;
         let stills = on.iter().zip(pictures).map(|(on, pixels)| Still {
             on: *on,
             picture: Picture::of_screen(on.zoom, on.size, &pixels.bytes),
@@ -133,7 +133,7 @@ where
     fn points_on(&mut self, time_ns: u64, input: impl FnOnce(&mut Eyedropper) -> Does, says: bool) {
         // A color is the person's to give, and no program's that acts for
         // them.
-        if self.picturing.driven {
+        if self.shell.clipboard.inputs.driven {
             return;
         }
         let Some(Stage::Pointing(dropper)) = &mut self.picturing.stage else { return };

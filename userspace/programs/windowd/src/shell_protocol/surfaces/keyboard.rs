@@ -70,6 +70,8 @@ pub struct Key {
     pub modifiers: ModifiersState,
     /// See `modifiers`.
     pub modifies: bool,
+    /// Whether a program that drives the desktop sent it, and no device.
+    pub driven: bool,
 }
 
 /// The keys that are held for a panel.
@@ -306,6 +308,28 @@ impl Shell {
         self.end_popups_but(Some(surface));
         self.desktopd.surfaces.keys.has = Some(surface.clone());
         self.keyboard_with(Some(surface.clone()));
+    }
+
+    /// Gives the keyboard to the bar of a picture of the screen, once it shows
+    /// and if it can have it: the person marks, and presses nothing for it.
+    pub fn keys_to_shot_bar(&mut self) {
+        let bar = self.desktopd.surfaces.shot_bar().filter(|bar| bar.takes_keys());
+        if let Some(surface) = bar.map(|bar| bar.surface.clone()) {
+            self.keys_to(&surface);
+        }
+    }
+
+    /// The bar of a picture is done with the keyboard.
+    pub fn keys_from_shot_bar(&mut self) {
+        if let Some(surface) = self.shot_bar_with_keys() {
+            self.keys_from(&surface);
+        }
+    }
+
+    /// The surface of the bar of a picture, if it has the keyboard.
+    pub fn shot_bar_with_keys(&self) -> Option<WlSurface> {
+        let bar = self.desktopd.surfaces.shot_bar()?;
+        Some(bar.surface.clone()).filter(|surface| self.panel_with_keys() == Some(surface))
     }
 
     /// The panel of `surface` has the keyboard no more, if it has it: the

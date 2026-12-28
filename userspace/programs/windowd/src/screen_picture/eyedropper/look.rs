@@ -85,10 +85,15 @@ fn beside(at: (i32, i32), size: (i32, i32), screen: (i32, i32), away: i32) -> (i
     (place(at.0, size.0, screen.0), place(at.1, size.1, screen.1))
 }
 
-/// The pixels around the pixel `at` of `still`, each large, and what `color`
-/// is called and its code: none where no program is told it.
-fn draw_large(dress: &Dress, still: &Still, at: (i32, i32), color: Option<[u8; 3]>) -> Picture {
-    let zoom = still.on.zoom;
+/// The pixels around the pixel `at` of `still`, the picture of a screen of
+/// `size` pixels at `zoom`, each large, and two lines of `says` under them.
+pub fn draw_large(
+    dress: &Dress,
+    (zoom, screen): (Zoom, (i32, i32)),
+    still: &Picture,
+    at: (i32, i32),
+    [first, second]: [&str; 2],
+) -> Picture {
     let theme = &dress.theme.zoomed(zoom);
     let (colors, letters, line) = (&theme.consent, &*dress.letters, theme.hairline);
     let (aside, above, _) = rooms(theme);
@@ -99,12 +104,12 @@ fn draw_large(dress: &Dress, still: &Still, at: (i32, i32), color: Option<[u8; 3
     // The line around the box goes past it, and is a part of it here.
     let edge = 2 * line;
     let size = (grid.0 + 2 * edge, grid.1 + foot + 2 * edge);
-    let (x, y) = beside(at, size, still.on.size, AWAY * line);
+    let (x, y) = beside(at, size, screen, AWAY * line);
     let around = Rect::new(x, y, size.0, size.1);
     let from = (at.0 - SHOWN.0 / 2, at.1 - SHOWN.1 / 2);
     let there = Rect::new(from.0, from.1, SHOWN.0, SHOWN.1);
-    let seen = there.shared(&Rect::new(0, 0, still.on.size.0, still.on.size.1));
-    let pixels = still.picture.part(seen);
+    let seen = there.shared(&Rect::new(0, 0, screen.0, screen.1));
+    let pixels = still.part(seen);
     Picture::of(zoom, around.grown(line), |canvas| {
         draw_box(theme, around, canvas);
         let corner = (around.x + edge, around.y + edge);
@@ -121,18 +126,17 @@ fn draw_large(dress: &Dress, still: &Still, at: (i32, i32), color: Option<[u8; 3
         // Two lines, one of which shows on any color.
         outline(canvas, cell(at.0, at.1).grown(2 * line), line, colors.background);
         outline(canvas, cell(at.0, at.1).grown(line), line, colors.warn);
-        let (code, name) = match color {
-            Some([red, green, blue]) => {
-                (format!("#{red:02X}{green:02X}{blue:02X}"), called([red, green, blue]))
-            }
-            None => (HIDDEN.to_owned(), "No app is told it".to_owned()),
-        };
         let room = grid.0 - aside;
         let (left, top) = (corner.0 + aside / 2, corner.1 + grid.1 + above);
-        words(canvas, letters, (left, top), room, face, &code, colors.text, None);
+        words(canvas, letters, (left, top), room, face, first, colors.text, None);
         let under = top + letters.rows(face);
-        words(canvas, letters, (left, under), room, small, &name, colors.muted, None);
+        words(canvas, letters, (left, under), room, small, second, colors.muted, None);
     })
+}
+
+/// The code of a color, as the box beside the pointer writes it.
+pub fn code([red, green, blue]: [u8; 3]) -> String {
+    format!("#{red:02X}{green:02X}{blue:02X}")
 }
 
 /// Draws the line around `rect`, `width` wide and in it.
@@ -193,7 +197,12 @@ impl Drawn {
     /// `still`, if they are not drawn.
     pub fn settle(&mut self, dress: &Dress, still: &Still, at: At, color: Option<[u8; 3]>) {
         if self.large.as_ref().is_none_or(|(was, _)| *was != at) {
-            self.large = Some((at, draw_large(dress, still, at.1, color)));
+            // Where no program is told the color, that is what it says.
+            let hidden = || (HIDDEN.to_owned(), "No app is told it".to_owned());
+            let (code, name) = color.map_or_else(hidden, |color| (code(color), called(color)));
+            let on = (still.on.zoom, still.on.size);
+            let large = draw_large(dress, on, &still.picture, at.1, [&code, &name]);
+            self.large = Some((at, large));
         }
     }
 

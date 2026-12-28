@@ -11,6 +11,8 @@
 //! changed shows in it once the window server has said `done`.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -20,14 +22,14 @@ use wayland_backend::protocol::{Argument, Message};
 use super::{Global, NotSent, bind_with, request, string, text};
 pub use crate::shell::held::{
     Capturing, Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Sees, Session,
-    Target, Window,
+    ShotChoice, ShotChoices, ShotTaken, Target, Window,
 };
 use crate::shell::{
     Backdrop, Belongs, CAPTURING_MOST, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST,
     ID_MOST, Key, Keyboard, LEFT_OUT_MOST, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST,
     PICTURES_MOST, PRESS_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot,
-    TITLE_MOST, WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, surface, window,
-    windows,
+    TITLE_MOST, WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, shots, surface,
+    window, windows,
 };
 
 /// An argument of a request.
@@ -289,6 +291,20 @@ impl Shell {
             Some(Arc::new(AreaData(heard.clone(), Mutex::default())) as Arc<dyn ObjectData>);
         let object = request(&self.backend, &self.object, manager::GET_AREA, args, makes, None)?;
         Ok(Area { backend: self.backend.clone(), object, heard })
+    }
+
+    /// Asks for the bar of the pictures of the screen. One such object lives
+    /// at a time.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn shots(&self) -> Result<Shots, NotSent> {
+        let heard = Arc::new(Heard::default());
+        let args = [Argument::NewId(ObjectId::null())];
+        let makes = Some(heard.clone() as Arc<dyn ObjectData>);
+        let object = request(&self.backend, &self.object, manager::GET_SHOTS, args, makes, None)?;
+        Ok(Shots { backend: self.backend.clone(), object, heard })
     }
 
     /// Gives the picture behind the windows on `desktop` of the screen
@@ -846,6 +862,152 @@ impl Area {
 }
 
 impl Drop for Area {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = self.send(DESTROY, []);
+    }
+}
+
+/// What the window server told of a picture of the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShotsTold {
+    /// The person marks one, with these choices: the bar shows on this
+    /// screen.
+    Bar(ScreenId, ShotChoices),
+    /// They mark no more.
+    NoBar,
+    /// This one was taken, to be shown small.
+    Taken(ShotTaken),
+    /// The file of the picture with this number is at this path, or could
+    /// not be written.
+    Saved(u32, Option<String>),
+    /// The one with this number shows no more.
+    PutAway(u32),
+}
+
+/// The bytes that the sealed memory file `file` holds, if they can be read.
+fn held_in(file: &OwnedFd) -> Option<Arc<Vec<u8>>> {
+    let mut file = File::from(file.try_clone().ok()?);
+    let mut bytes = Vec::new();
+    // The window server may have read it, on the descriptor that both share.
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_to_end(&mut bytes).ok()?;
+    Some(Arc::new(bytes))
+}
+
+/// The picture that the event `taken` with `args` tells of.
+fn taken_of(args: &[Argument<ObjectId, OwnedFd>]) -> Option<ShotTaken> {
+    let [
+        Argument::Uint(number),
+        Argument::Object(output),
+        Argument::Uint(width),
+        Argument::Uint(height),
+        Argument::Fd(small),
+        Argument::Fd(picture),
+        Argument::Str(Some(path)),
+    ] = args
+    else {
+        return None;
+    };
+    Some(ShotTaken {
+        number: *number,
+        screen: output.into(),
+        size: (*width, *height),
+        small: held_in(small)?,
+        png: held_in(picture)?,
+        path: string(path),
+    })
+}
+
+impl Hears for ShotsTold {
+    fn of(opcode: u16, args: &[Argument<ObjectId, OwnedFd>]) -> Option<ShotsTold> {
+        match (opcode, args) {
+            (
+                shots::BAR,
+                [
+                    Argument::Object(output),
+                    Argument::Uint(of),
+                    Argument::Uint(delay),
+                    Argument::Uint(pointer),
+                    Argument::Uint(shadow),
+                ],
+            ) => {
+                let (of, delay) = (Shot::of(*of)?, *delay);
+                let (pointer, shadow) = (*pointer != 0, *shadow != 0);
+                let choices = ShotChoices { of, delay, pointer, shadow };
+                Some(ShotsTold::Bar(output.into(), choices))
+            }
+            (shots::NO_BAR, []) => Some(ShotsTold::NoBar),
+            (shots::TAKEN, args) => taken_of(args).map(ShotsTold::Taken),
+            (shots::SAVED, [Argument::Uint(number), Argument::Str(Some(path))]) => {
+                let path = Some(string(path)).filter(|path| !path.is_empty());
+                Some(ShotsTold::Saved(*number, path))
+            }
+            (shots::PUT_AWAY, [Argument::Uint(number)]) => Some(ShotsTold::PutAway(*number)),
+            _ => None,
+        }
+    }
+}
+
+/// The bar of the pictures of the screen. Dropping it has the window server
+/// draw its own.
+#[derive(Debug)]
+pub struct Shots {
+    backend: Backend,
+    object: ObjectId,
+    heard: Arc<Heard<ShotsTold>>,
+}
+
+impl Shots {
+    /// What the window server told since this was last asked, in its order.
+    pub fn told(&self) -> Vec<ShotsTold> {
+        self.heard.take()
+    }
+
+    /// Chooses `choice` for the picture, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn choose(&self, choice: ShotChoice, serial: u32) -> Result<(), NotSent> {
+        let (choice, value) = choice.written();
+        self.send(shots::CHOOSE, [choice, value, serial].map(Argument::Uint))
+    }
+
+    /// Takes the picture, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn take(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(shots::TAKE, [Argument::Uint(serial)])
+    }
+
+    /// Takes none, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn leave(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(shots::LEAVE, [Argument::Uint(serial)])
+    }
+
+    /// Has the file of the picture `number` written now, for the input event
+    /// of `serial`: [`ShotsTold::Saved`] answers.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn save(&self, number: u32, serial: u32) -> Result<(), NotSent> {
+        self.send(shots::SAVE, [number, serial].map(Argument::Uint))
+    }
+
+    fn send<const N: usize>(&self, opcode: u16, args: [Arg; N]) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+}
+
+impl Drop for Shots {
     fn drop(&mut self) {
         // A connection that is gone took the object with it.
         let _ = self.send(DESTROY, []);

@@ -249,6 +249,8 @@ that a person works with files in:
 - `.empty_menu(menu)` is the menu of a press where no item is.
 - `.on_zoom(make)` gets the wheel's steps while Ctrl is held.
 - `.inset(room)` leaves room around the items, where a frame can begin.
+- `.ruled()` draws a line under each row. In `card(list).flush()` the lines
+  go from edge to edge of the card.
 
 After a paste or an undo, select what arrived and call
 `cx.reveal(name, key)` with the first of it, so that the person sees it.

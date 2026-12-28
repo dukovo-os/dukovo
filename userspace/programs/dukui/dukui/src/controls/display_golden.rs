@@ -77,6 +77,23 @@ fn meters_in_their_variants() {
 }
 
 #[test]
+fn slim_meters_in_their_variants() {
+    use crate::style::NamedColor;
+    let wide = |bar: crate::Meter| bar.slim().width(Length::Fixed(170.0));
+    let view: E = col![
+        wide(meter(94.0, 0.0..=100.0).fill_color(NamedColor::Orange)),
+        wide(meter(38.0, 0.0..=100.0).fill_color(NamedColor::Blue)),
+        wide(meter(2.0, 0.0..=100.0)),
+        wide(meter(0.0, 0.0..=100.0)),
+        wide(meter(100.0, 0.0..=100.0)),
+        wide(meter(50.0, 0.0..=100.0).low(20.0).high(80.0).optimum(0.0)),
+    ]
+    .padding(8.0)
+    .spacing(9.0);
+    sheets("meter-slim", Size::new(190.0, 116.0), &view);
+}
+
+#[test]
 fn avatars_in_their_variants() {
     let all = people();
     let presences = [Presence::Online, Presence::Away, Presence::Busy, Presence::Offline];
@@ -140,6 +157,21 @@ fn a_card_that_warns_has_a_line_and_a_ground_in_that_color() {
     .padding(10.0)
     .spacing(12.0);
     sheets("card-warns", Size::new(220.0, 80.0), &view);
+}
+
+#[test]
+fn what_lies_flush_in_a_card_reaches_its_line() {
+    let words = |words: &'static str| text(Text::verbatim(words)).padding(8.0);
+    let rule = || {
+        let draw = |painter: &mut Painter<'_>, view: &CanvasCx<'_, '_>| {
+            let all = Rect::new(Point::new(0.0, 0.0), view.size());
+            painter.fill(&all, view.color(Token::Border));
+        };
+        canvas::<Cmd>(draw).height(Length::Fixed(1.0))
+    };
+    let rows = col![words("Photo import"), rule(), words("Browser"), rule()];
+    let view: E = col![card(rows).flush().width(Length::Fill)].padding(10.0);
+    sheets("card-flush", Size::new(200.0, 90.0), &view);
 }
 
 #[test]

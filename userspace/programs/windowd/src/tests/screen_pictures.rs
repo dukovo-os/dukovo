@@ -61,10 +61,15 @@ impl World {
         taken.remove(0)
     }
 
-    /// Fails if any picture was taken or the person marks one.
-    fn takes_nothing(&mut self) {
+    /// Fails if any picture was taken.
+    pub(super) fn takes_none_yet(&mut self) {
         self.settle();
         assert!(self.desktop.take_pictures().is_empty());
+    }
+
+    /// Fails if any picture was taken or the person marks one.
+    pub(super) fn takes_nothing(&mut self) {
+        self.takes_none_yet();
         assert!(self.desktop.picturing().0.is_none());
     }
 
@@ -392,6 +397,73 @@ fn no_more_pictures_wait_to_be_saved_than_may() {
         world.chord(KEY_LEFTMETA, KEY_SYSRQ);
     }
     assert_eq!(world.desktop.take_pictures().len(), WAITING_MOST);
+}
+
+/// Has a program that drives the desktop press each of `keys`, and let go.
+#[cfg(feature = "test-input")]
+pub(super) fn drives_keys(
+    world: &mut World,
+    tester: &super::test_input::Tester,
+    keys: &'static [u16],
+) {
+    let done = super::test_input::send(world, tester, move |driver| {
+        for key in keys {
+            driver.input().key(u32::from(*key), true).unwrap();
+            driver.input().key(u32::from(*key), false).unwrap();
+        }
+    });
+    done.unwrap();
+    world.settle();
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn what_the_person_marks_no_program_that_drives_the_desktop_takes_or_ends() {
+    use input::abi::KEY_RIGHT;
+
+    let (mut world, _program, tester) = super::test_input::with_window();
+    world.tap(KEY_SYSRQ);
+    world.settle();
+    let says = world.desktop.picturing().0.unwrap().says();
+    drives_keys(&mut world, &tester, &[KEY_RIGHT, KEY_TAB, KEY_ENTER, KEY_ESC]);
+    let done = super::test_input::send(&mut world, &tester, |driver| {
+        for (x, down) in [(100.0, true), (300.0, false)] {
+            driver.input().pointer_to(x, x).unwrap();
+            driver.input().button(BTN_LEFT.into(), down).unwrap();
+        }
+    });
+    done.unwrap();
+    world.settle();
+    assert!(world.desktop.take_pictures().is_empty());
+    assert_eq!(world.desktop.picturing().0.unwrap().says(), says);
+    world.tap(KEY_ENTER);
+    assert_eq!(world.picture().pixels.size, (1024, 768));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn desktopd_has_no_picture_taken_with_the_serial_of_a_key_that_a_program_pressed() {
+    use input::abi::KEY_X;
+
+    let (mut world, _program, tester) = super::test_input::with_window();
+    let desktopd = Desktopd::on(&mut world);
+    desktopd.pressed(&mut world);
+    let done = super::test_input::send(&mut world, &tester, |driver| {
+        for (key, down) in
+            [(KEY_LEFTMETA, true), (KEY_X, true), (KEY_X, false), (KEY_LEFTMETA, false)]
+        {
+            driver.input().key(u32::from(key), down).unwrap();
+        }
+    });
+    done.unwrap();
+    let serial = desktopd.pressed(&mut world)[0].serial;
+    desktopd.shell.take_picture(Shot::Screen, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    world.takes_nothing();
+    let serial = desktopd.serial(&mut world);
+    desktopd.shell.take_picture(Shot::Screen, serial).unwrap();
+    desktopd.catches_up(&mut world);
+    assert_eq!(world.picture().pixels.size, (1024, 768));
 }
 
 #[cfg(feature = "test-input")]

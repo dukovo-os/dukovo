@@ -113,6 +113,10 @@ impl Watch {
                 match kill(number, signal) {
                     Err(why) if why.kind() == io::ErrorKind::PermissionDenied => {
                         eprintln!("monitor: signal {signal} to process {number}: {why}");
+                        if signal == libc::SIGSTOP {
+                            // Half a program that stands still is broken.
+                            go_on_again(&told);
+                        }
                         return Err(Refused::ByKernel);
                     }
                     // One that ended by itself needs no signal.
@@ -121,5 +125,13 @@ impl Watch {
             }
         }
         if told.is_empty() { Err(Refused::Gone) } else { Ok(()) }
+    }
+}
+
+/// Has the processes `told` go on, as the pause of their program failed. One
+/// that ended, or that the kernel refuses again, needs nothing.
+fn go_on_again(told: &HashSet<u64>) {
+    for number in told.iter().filter_map(|&number| number.try_into().ok()) {
+        let _ = kill(number, libc::SIGCONT);
     }
 }

@@ -115,6 +115,10 @@ pub(crate) struct WindowTree {
     /// The logical pixels at the window's foot that are covered, which the
     /// content gets no room in.
     covered: f64,
+    /// Whether this frame may lay out again: what does not fit is not told
+    /// until its layout stands, as a page that is built for its room is built
+    /// again for the one it got.
+    is_laying: bool,
     /// Whether what has the keyboard is to be scrolled above the cover at
     /// the next layout.
     lift_due: bool,
@@ -292,6 +296,7 @@ impl WindowTree {
             view: None,
             size: Size::default(),
             covered: 0.0,
+            is_laying: false,
             lift_due: false,
             lifted: Vec::new(),
             pass: 0,
@@ -574,7 +579,23 @@ impl WindowTree {
                 self.damaged.mark(&[index]);
             }
         }
+        if !self.is_laying {
+            pass::note_overflows(root);
+        }
         true
+    }
+
+    /// The layouts until [`WindowTree::laid`] are of one frame.
+    pub(crate) fn begin_laying(&mut self) {
+        self.is_laying = true;
+    }
+
+    /// The layout of the frame stands, which `relaid` says is another one.
+    pub(crate) fn laid(&mut self, relaid: bool) {
+        self.is_laying = false;
+        if let Some(root) = self.root.as_mut().filter(|_| relaid) {
+            pass::note_overflows(root);
+        }
     }
 
     /// Records the window, its ground and its widgets, into a scene at the

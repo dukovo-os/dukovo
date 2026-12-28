@@ -737,6 +737,19 @@ impl Shell {
         self.work_in(window);
     }
 
+    /// The program of `surface` is told of a move of the pointer over it, and
+    /// asked now and then whether it hears that.
+    pub fn moved_over(&mut self, surface: &WlSurface) {
+        if !self.answers.moved(surface) {
+            return;
+        }
+        let program = surface.client().map(|client| client.id());
+        let its = |top: &ToplevelSurface| top.wl_surface().client().map(|its| its.id()) == program;
+        if let Some(toplevel) = self.toplevels().into_iter().find(its) {
+            self.answers.ask(&toplevel);
+        }
+    }
+
     /// Has `window` be the one the person works in, as [`Shell::focus`]
     /// does, but leaves the keyboard with a panel of the desktop's that
     /// has it: `window` has it once the panel does no more.
@@ -790,6 +803,11 @@ impl Shell {
         if self.grabbed.as_ref().is_some_and(|(of, _)| of == root) {
             self.end_popups_but(None);
         }
+    }
+
+    /// Whether a popup that the person opened, as a menu, waits for them.
+    pub fn has_popups(&self) -> bool {
+        self.grabbed.as_ref().is_some_and(|(_, grab)| !grab.has_ended())
     }
 
     /// As [`Shell::end_popups`], where `keep` is the surface of a window

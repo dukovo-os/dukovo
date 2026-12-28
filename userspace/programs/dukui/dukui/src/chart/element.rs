@@ -61,6 +61,7 @@ pub(super) struct ChartKind {
     pub(super) center: Option<(Text, Text)>,
     pub(super) described: Option<Text>,
     pub(super) compact: bool,
+    pub(super) sunken: bool,
     pub(super) selected: Option<Held>,
     pub(super) select: Option<Send<Option<Item>>>,
     pub(super) range: Option<(Held, Held)>,
@@ -102,6 +103,7 @@ pub struct Chart<C, X> {
     center: Option<(Text, Text)>,
     described: Option<Text>,
     compact: bool,
+    sunken: bool,
     selected: Option<X>,
     select: Option<Make<Option<X>>>,
     range: Option<RangeInclusive<X>>,
@@ -130,6 +132,7 @@ impl<C, X: Place> Chart<C, X> {
             center: None,
             described: None,
             compact: false,
+            sunken: false,
             selected: None,
             select: None,
             range: None,
@@ -211,6 +214,14 @@ impl<C, X: Place> Chart<C, X> {
     /// axes, no legend and no readout.
     pub fn compact(mut self) -> Chart<C, X> {
         self.compact = true;
+        self
+    }
+
+    /// Lies in a field of its own that is darker than what it stands on, with
+    /// a line around it: for a small chart in a tile, whose lines would
+    /// otherwise float between the tile's words.
+    pub fn sunken(mut self) -> Chart<C, X> {
+        self.sunken = true;
         self
     }
 
@@ -331,6 +342,7 @@ impl<C, X: Place> Chart<C, X> {
             center: self.center,
             described: self.described,
             compact: self.compact,
+            sunken: self.sunken,
             selected: self.selected.as_ref().map(Held::of),
             select,
             range: self.range.map(|range| (Held::of(range.start()), Held::of(range.end()))),

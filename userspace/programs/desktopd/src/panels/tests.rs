@@ -43,6 +43,8 @@ mod overview;
 mod previews;
 mod quick;
 mod run;
+mod shot_bar;
+mod shot_taken;
 mod startup;
 mod states;
 mod super_menu;

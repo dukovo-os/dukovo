@@ -21,6 +21,10 @@
 //! The box of an elevated program's window has Wait alone: what runs as the
 //! administrator is not the person's to end from the desktop.
 //!
+//! A program that a signal stopped, as System monitor pauses one, does not
+//! answer either ([`stands_still`]): the box says that it is paused and where
+//! it goes on.
+//!
 //! When the program answers after all, the box goes and its window is asked
 //! to close as any other is.
 
@@ -47,6 +51,8 @@ const UNTITLED: &str = "Window";
 
 /// What the person can do, and what of an elevated program.
 const WHAT: &str = "You can wait, or end it. Unsaved work in it is lost.";
+const PAUSED: &str = "System monitor has it go on. You can wait, or end it: unsaved work in it is \
+                      then lost.";
 const ELEVATED: &str = "It runs as administrator. End it from a terminal.";
 
 /// The buttons, in their order: Wait is the default.
@@ -144,12 +150,20 @@ fn since(passed_ns: u64) -> String {
     }
 }
 
+/// Whether the process stands still by a signal, as the kernel says.
+pub fn stands_still(process: u64) -> bool {
+    processes::process(process).is_ok_and(|it| it.run == "stopped")
+}
+
 /// What the box says of the program of the window `name`, which is
-/// `elevated` or not and has not answered `since`.
-fn said_of<'a>(name: &'a str, elevated: bool, since: &'a str) -> Said<'a> {
-    let (what, buttons) =
-        if elevated { (ELEVATED, &BUTTONS[..=WAIT]) } else { (WHAT, &BUTTONS[..]) };
-    Said { name, what, since, buttons }
+/// `elevated` or not and `paused` or not, and has not answered `since`.
+fn said_of<'a>(name: &'a str, (elevated, paused): (bool, bool), since: &'a str) -> Said<'a> {
+    let (what, buttons) = match (elevated, paused) {
+        (true, _) => (ELEVATED, &BUTTONS[..=WAIT]),
+        (false, true) => (PAUSED, &BUTTONS[..]),
+        (false, false) => (WHAT, &BUTTONS[..]),
+    };
+    Said { name, paused, what, since, buttons }
 }
 
 /// The box on the desktop.
@@ -159,7 +173,8 @@ pub struct Sheet {
     window: Window,
     /// The window's name.
     name: String,
-    elevated: bool,
+    /// Whether its program is elevated, and whether it is paused.
+    kind: (bool, bool),
     /// What it says of the time, and when that is next another.
     since: String,
     due_ns: u64,
@@ -173,19 +188,20 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// The box over `window`, called `name`, whose frame is `frame`: in the
-    /// frame's middle, as near to that as leaves it whole on `screen`. The
-    /// program has not answered for `passed_ns`.
+    /// The box over `window`, called `name`, of a program of `kind`, elevated
+    /// and paused or not, whose frame is `frame`: in the frame's middle, as
+    /// near to that as leaves it whole on `screen`. The program has not
+    /// answered for `passed_ns`.
     pub fn over_window(
         dress: &Dress,
-        (window, name, elevated): (Window, &str, bool),
+        (window, name, kind): (Window, &str, (bool, bool)),
         frame: Rectangle<i32, Logical>,
         (screen, zoom): On,
         passed_ns: u64,
     ) -> Sheet {
         let name = if name.is_empty() { UNTITLED } else { name };
         let since = since(passed_ns);
-        let placed = drawn::place(&dress.theme, &*dress.letters, &said_of(name, elevated, &since));
+        let placed = drawn::place(&dress.theme, &*dress.letters, &said_of(name, kind, &since));
         let within =
             |at: i32, size: i32, from: i32, room: i32| at.min(from + room - size).max(from);
         let size = placed.size;
@@ -198,7 +214,7 @@ impl Sheet {
         let mut sheet = Sheet {
             window,
             name: name.to_owned(),
-            elevated,
+            kind,
             since,
             due_ns: 0,
             at,
@@ -217,7 +233,7 @@ impl Sheet {
     }
 
     fn said(&self) -> Said<'_> {
-        said_of(&self.name, self.elevated, &self.since)
+        said_of(&self.name, self.kind, &self.since)
     }
 
     fn draw(&mut self, dress: &Dress) {
@@ -328,7 +344,7 @@ impl Sheet {
             keyed: self.lit.keyed == Some(Spot::Button(at)),
         });
         Reads {
-            title: format!("{} is not answering", self.name),
+            title: format!("{}{}", self.name, said.title()),
             what: said.what,
             buttons: buttons.collect(),
         }

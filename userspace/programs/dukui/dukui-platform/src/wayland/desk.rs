@@ -32,8 +32,8 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_n
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
     Global, IconWanted, NotSent, SceneTold, Shell, ShellArea, ShellAreaTold, ShellKeys,
-    ShellPressed, ShellRun, ShellScene, ShellSurface, ShellTold, ShellWindows, SurfaceTold,
-    Wallpaper,
+    ShellPressed, ShellRun, ShellScene, ShellShots, ShellSurface, ShellTold, ShellWindows,
+    ShotsTold, SurfaceTold, Wallpaper,
 };
 use window_protocols::shell::{How, LENGTH_MOST, When};
 
@@ -64,6 +64,8 @@ pub(super) struct Desk {
     windows: ShellWindows,
     keys: ShellKeys,
     area: ShellArea,
+    /// The bar of the pictures of the screen.
+    shots: ShellShots,
     /// How many batches of the windows were taken as events.
     listed: u64,
     /// The scene of each screen that has one.
@@ -153,8 +155,8 @@ impl Drop for Output {
 
 impl Desk {
     /// Binds the desktop's object from `global`, and asks for its windows,
-    /// its keys and the notification area: from then on the keys and the
-    /// notifications are the app's to answer and to show.
+    /// its keys, the notification area and the bar of the pictures of the
+    /// screen: from then on these are the app's to answer and to show.
     pub(super) fn bind(
         backend: &Backend,
         registry: &wl_registry::WlRegistry,
@@ -162,8 +164,9 @@ impl Desk {
     ) -> Result<Desk, NotSent> {
         let shell = Shell::bind(backend, &registry.id(), global)?;
         let (windows, keys, area) = (shell.windows()?, shell.keys()?, shell.area()?);
+        let shots = shell.shots()?;
         let (listed, scenes) = (0, BTreeMap::new());
-        Ok(Desk { shell, windows, keys, area, listed, scenes })
+        Ok(Desk { shell, windows, keys, area, shots, listed, scenes })
     }
 
     /// Moves the windows of `screen`, whose `wl_output` is `output`, as
@@ -432,7 +435,7 @@ impl Told {
 
     /// Sends `request`, which is of the windows, the desktops or an app.
     fn ask_windows(&self, request: &ShellRequest) -> Result<Result<(), NotSent>, PlatformError> {
-        let Desk { shell, windows, area, .. } = self.desk()?;
+        let Desk { shell, windows, area, shots, .. } = self.desk()?;
         let serial = self.person_serial();
         let output = |screen: &ScreenId| Ok::<_, PlatformError>(self.output(*screen)?.id());
         Ok(match request {
@@ -488,6 +491,10 @@ impl Told {
             ShellRequest::ShowClients => area.show_clients(serial),
             ShellRequest::StopCapture(app) => area.stop_capture(app, serial),
             ShellRequest::TakePicture(of) => shell.take_picture(*of, serial),
+            ShellRequest::ChooseShot(choice) => shots.choose(*choice, serial),
+            ShellRequest::TakeShot => shots.take(serial),
+            ShellRequest::LeaveShot => shots.leave(serial),
+            ShellRequest::SaveShot(number) => shots.save(*number, serial),
             ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
                 let wallpaper = Wallpaper {
                     file: picture.file.as_fd(),
@@ -544,6 +551,16 @@ impl Told {
                 ShellAreaTold::NoNotifications => ShellEvent::Notifications(None),
                 ShellAreaTold::Acting { names, more } => ShellEvent::Acting { names, more },
                 ShellAreaTold::Captures(apps) => ShellEvent::Captures(apps),
+            };
+            self.events.push_back(Event::Shell(event));
+        }
+        for told in desk.shots.told() {
+            let event = match told {
+                ShotsTold::Bar(screen, choices) => ShellEvent::ShotBar(Some((screen, choices))),
+                ShotsTold::NoBar => ShellEvent::ShotBar(None),
+                ShotsTold::Taken(taken) => ShellEvent::ShotTaken(taken),
+                ShotsTold::Saved(number, path) => ShellEvent::ShotSaved(number, path),
+                ShotsTold::PutAway(number) => ShellEvent::ShotPutAway(number),
             };
             self.events.push_back(Event::Shell(event));
         }

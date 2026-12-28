@@ -86,6 +86,14 @@ pub(super) struct Drawing<'a, 'b> {
     pub(super) gray: bool,
 }
 
+/// The field that a sunken chart lies in.
+pub(super) fn paint_field(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
+    let radius = cx.token_size("corner.field");
+    painter.fill(&RoundedRect::new(bounds, radius), cx.color(Token::Sunken));
+    let edge = RoundedRect::new(bounds.inset(0.5), radius);
+    painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(1.0));
+}
+
 /// The color of the series numbered `number`, or of all the others.
 pub(super) fn series_token(number: Option<usize>) -> Token {
     match number {

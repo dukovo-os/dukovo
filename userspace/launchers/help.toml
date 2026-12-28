@@ -10,3 +10,5 @@ program = "/system/commands/help"
 icon = "icons/help.svg"
 keywords = ["manual", "documentation", "support", "how", "handbook"]
 tasks = [{ id = "desktop", name = "Keys of the desktop", arguments = ["--page=desktop(1)"] }]
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.help"

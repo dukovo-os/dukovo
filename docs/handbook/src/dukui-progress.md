@@ -38,7 +38,8 @@ the app finish the work before it quits, so a file that is being written has it
 | How full something is, which is not work | `meter(value, range)` |
 
 A ring turns to show that something goes on, and says nothing of how much. For a value in a range,
-such as storage used, take a meter.
+such as storage used, take a meter. Where each row of a list has one, `.slim()` makes it a low bar
+without a frame, so that the rows are easy to compare.
 
 ## A job the person can see
 

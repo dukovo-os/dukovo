@@ -14,7 +14,8 @@
 //! pictures behind the windows. [`windows`] tells of the programs'
 //! windows and does what is asked of one, [`keys`] passes on the keys that
 //! are the desktop's own, [`area`] leaves it the notifications and the mark
-//! of the AI clients, and [`launch`] has apps started. What a person has to
+//! of the AI clients, [`shots`] the bar of the pictures of the screen, and
+//! [`launch`] has apps started. What a person has to
 //! have asked for is held to that by [`serials`]. Whose a window is
 //! comes from [`belongs`], and [`cleared`] is the desk that is cleared.
 //! [`copies`] is what the person copied, which desktopd keeps, and
@@ -57,6 +58,7 @@ pub mod launch;
 mod pixels;
 pub mod scenes;
 pub mod serials;
+pub mod shots;
 pub mod started;
 pub mod surfaces;
 pub mod wallpaper;
@@ -150,6 +152,8 @@ pub struct Desktopd {
     pub keys: keys::Taken,
     /// Its object for the notification area, while it shows that.
     area: area::Area,
+    /// Its object for the bar of the pictures of the screen.
+    shots: shots::Shots,
     /// The apps it asked to have started.
     pub launches: launch::Launches,
     /// The folder of the person's own launchers where it is not below the
@@ -194,6 +198,7 @@ impl Desktopd {
             windows: windows::Told::default(),
             keys: keys::Taken::default(),
             area: area::Area::default(),
+            shots: shots::Shots::default(),
             launches: launch::Launches::default(),
             own_launchers: None,
             owners: belongs::Owners::default(),
@@ -332,6 +337,7 @@ impl Desktopd {
         self.alive.asked_ns = None;
         self.keys.lost();
         self.area.lost();
+        self.shots.lost();
         self.scenes.lost();
         self.launches.let_go();
     }
@@ -456,6 +462,9 @@ impl ObjectData<Shell> for Offer {
             (manager::GET_AREA, Some(Argument::NewId(object))) => {
                 area::get(shell, object).map(Some)
             }
+            (manager::GET_SHOTS, Some(Argument::NewId(object))) => {
+                shots::get(shell, object).map(Some)
+            }
             (manager::GET_SCENE, Some(Argument::NewId(object))) => {
                 let (Some(Argument::Object(output)), Some(Argument::Uint(kind))) =
                     (args.next(), args.next())
@@ -536,7 +545,7 @@ impl ObjectData<Shell> for Offer {
                 let Some(Argument::Uint(serial)) = args.next() else { return None };
                 // Passed over without a press of the person's.
                 if let Some(of) = Shot::of(of)
-                    && shell.person_asked(serial, Use::Request)
+                    && shell.person_asked(serial, Use::Picture)
                 {
                     shell.picture_asked = Some(screen_picture::Asked::Shot(of));
                 }

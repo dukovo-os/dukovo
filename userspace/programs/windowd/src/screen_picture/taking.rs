@@ -14,6 +14,7 @@
 //! much the pixel covers, the colors already times that.
 
 use smithay::backend::allocator::Fourcc;
+use smithay::backend::renderer::element::Element as _;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::backend::renderer::utils::draw_render_elements;
 use smithay::backend::renderer::{Bind, Color32F, ExportMem, Frame, Renderer, TextureFilter};
@@ -187,8 +188,8 @@ pub fn pointer_over(
     Ok(Some(Over { at, pixels }))
 }
 
-/// Lays `over`, the pixels of `at`, over `bytes`, those of a screen of
-/// `size` that cover all. What of `at` is beside the screen is in none.
+/// Lays `over`, the pixels of `at`, over `bytes`, those of a picture of
+/// `size`. What of `at` is beside the screen is in none.
 pub fn lay(bytes: &mut [u8], size: (i32, i32), at: Rect, over: &[u8]) {
     let seen = at.shared(&Rect::new(0, 0, size.0, size.1));
     for (y, x) in (seen.y..seen.bottom()).flat_map(|y| (seen.x..seen.right()).map(move |x| (y, x)))
@@ -223,6 +224,35 @@ pub fn window(
         clear_corners(&mut bytes, frame, windows.theme().zoomed(zoom).radius);
     }
     Ok(Pixels { size: (frame.w.max(0) as u32, frame.h.max(0) as u32), bytes })
+}
+
+/// `inner`, the picture of the window of `framed` by itself, with the shadow
+/// around its frame over nothing.
+///
+/// # Errors
+///
+/// What the renderer fails with, as when the program cut its pixels short.
+pub fn with_shadow(
+    renderer: &mut PixmanRenderer,
+    windows: &Windows,
+    framed: &Framed,
+    inner: &Pixels,
+) -> Result<Pixels, PixmanError> {
+    let (zoom, frame) = (framed.zoom(), framed.drawn().frame);
+    if framed.drawn().shape != Shape::Normal {
+        // One that fills a side of its screen casts none.
+        return Ok(inner.clone());
+    }
+    let pieces = pieces_of(renderer, windows, framed, zoom)?;
+    let frame = Rectangle::new((frame.x, frame.y).into(), (frame.w, frame.h).into());
+    let seen = pieces.iter().fold(frame, |seen: Rectangle<i32, Physical>, piece| {
+        seen.merge(piece.geometry(zoom.number().into()))
+    });
+    let mut bytes = drawn(renderer, &pieces, (zoom, Color32F::TRANSPARENT), seen)?;
+    let at = frame.loc - seen.loc;
+    let at = Rect::new(at.x, at.y, inner.size.0 as i32, inner.size.1 as i32);
+    lay(&mut bytes, (seen.size.w, seen.size.h), at, &inner.bytes);
+    Ok(Pixels { size: (seen.size.w as u32, seen.size.h as u32), bytes })
 }
 
 /// What the window of `framed` by itself is drawn from: it lies on a screen of

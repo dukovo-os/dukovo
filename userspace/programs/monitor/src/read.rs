@@ -9,8 +9,10 @@
 //! When a tile says that a number is missing, `cat` the file named here.
 
 use std::collections::HashSet;
-use std::fs::{self, File};
+use std::fs::{self, Metadata, OpenOptions};
 use std::io::Read;
+use std::ops::RangeInclusive;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -20,6 +22,10 @@ const FILE_MOST: u64 = 256 * 1024;
 
 /// The most disks, cards, chips and filesystems looked at.
 const PARTS_MOST: usize = 64;
+
+/// The limits that a sensor can have, in degrees. Some chips name 0 or 255
+/// where they have none.
+const LIMITS: RangeInclusive<f64> = 45.0..=150.0;
 
 /// The most sensors of a kind that a chip has.
 const SENSORS_MOST: u32 = 32;
@@ -73,8 +79,12 @@ pub struct Process {
     /// Its resource domain, which says whose it is.
     pub domain: String,
     pub terminal: bool,
+    /// The number of the account that it runs as.
+    pub user: u32,
     /// Whether a signal stopped it.
     pub stopped: bool,
+    /// Whether it has ended and waits for its parent to take note.
+    pub zombie: bool,
     pub started_ns: u64,
     pub cpu_ns: u64,
     /// The bytes of it in memory.
@@ -110,12 +120,15 @@ pub struct Network {
     pub speed: Option<u64>,
 }
 
-/// The hottest sensor.
+/// The sensors, in degrees Celsius.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Heat {
+    /// The hottest one's.
     pub celsius: f64,
-    /// Where the part slows down or turns itself off.
-    pub limit: Option<f64>,
+    /// Those of the one that is nearest its limit, and that limit, where its
+    /// part slows down or turns itself off. A disk of 80 degrees may be there
+    /// while a processor of 90 is not.
+    pub nearest: Option<(f64, f64)>,
 }
 
 /// A place with files, and its room in bytes.
@@ -150,10 +163,13 @@ pub struct Reading {
     pub processes: Vec<Process>,
 }
 
-/// The first `most` bytes of `path`.
+/// The first `most` bytes of the file `path`. What a person's own folder has
+/// in a file's place, such as a pipe that nobody writes to, is not waited for.
 pub fn bytes(path: &Path, most: u64) -> Option<Vec<u8>> {
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(path).ok()?;
+    file.metadata().ok().filter(Metadata::is_file)?;
     let mut bytes = Vec::new();
-    File::open(path).ok()?.take(most).read_to_end(&mut bytes).ok()?;
+    file.take(most).read_to_end(&mut bytes).ok()?;
     Some(bytes)
 }
 
@@ -167,12 +183,6 @@ fn number<T: FromStr>(path: &Path) -> Option<T> {
     text(path)?.trim().parse().ok()
 }
 
-/// The number of the line `key: value` of `text`; a unit may follow it.
-fn value(text: &str, key: &str) -> Option<u64> {
-    let line = text.lines().find_map(|line| line.strip_prefix(key)?.strip_prefix(": "))?;
-    line.split_whitespace().next()?.parse().ok()
-}
-
 /// The names in the folder `path`, in order.
 fn names(path: &Path) -> Vec<String> {
     let entries = fs::read_dir(path).into_iter().flatten().flatten();
@@ -182,74 +192,65 @@ fn names(path: &Path) -> Vec<String> {
     names
 }
 
-/// The process `number` from the text of its `status`. A line that this does
-/// not know, or that does not read, leaves the process as it is.
-pub fn process(number: u64, status: &str) -> Process {
-    let mut it = Process { number, ..Process::default() };
-    for line in status.lines() {
-        let Some((key, value)) = line.split_once(": ") else { continue };
-        let count = || value.split(' ').next().and_then(|word| word.parse().ok()).unwrap_or(0_u64);
-        match key {
-            "name" => value.clone_into(&mut it.name),
-            "program" => it.program = Some(value.to_owned()),
-            "parent" => it.parent = count(),
-            "domain" => value.clone_into(&mut it.domain),
-            "terminal" => it.terminal = value != "none",
-            "run" => it.stopped = value == "stopped",
-            "started_ns" => it.started_ns = count(),
-            "cpu_ns" => it.cpu_ns = count(),
-            "resident_memory" => it.resident = count().saturating_mul(1024),
-            "disk_read_bytes" | "disk_written_bytes" => it.disk = it.disk.saturating_add(count()),
-            _ => {}
-        }
+/// `it` as this window has it.
+pub fn process(it: processes::Process) -> Process {
+    Process {
+        number: it.number,
+        stopped: it.run == "stopped",
+        zombie: it.zombie(),
+        cpu_ns: it.cpu_ns(),
+        resident: it.resident_kib.saturating_mul(1024),
+        disk: it.disk_read_bytes.saturating_add(it.disk_written_bytes),
+        program: it.program.map(|program| program.to_string_lossy().into_owned()),
+        name: it.name,
+        parent: it.parent,
+        domain: it.domain_path,
+        terminal: it.terminal.is_some(),
+        user: it.user,
+        started_ns: it.started_ns,
     }
-    it
 }
 
 /// The processes; one that ends meanwhile is left out.
 pub fn processes(folder: &Path) -> Vec<Process> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let numbers = entries.filter_map(|entry| entry.file_name().to_str()?.parse().ok());
-    let read = |number: u64| {
-        let status = text(&folder.join(number.to_string()).join("status"))?;
-        Some(process(number, &status))
-    };
-    numbers.filter_map(read).collect()
+    let numbers = processes::numbers_in(folder).unwrap_or_default();
+    let read = |number: u64| processes::process_in(folder, number).ok().map(process);
+    numbers.into_iter().filter_map(read).collect()
 }
 
 /// Reads the computer.
 pub fn read(from: &Sources) -> Reading {
-    let of_processes = |name: &str| text(&from.processes.join(name)).unwrap_or_default();
-    let stat = of_processes("stat");
-    let (user, system) = (value(&stat, "user_ns"), value(&stat, "system_ns"));
-    let swapped = value(&stat, "swap_ins").zip(value(&stat, "swap_outs"));
+    let of_processes = |name: &str| bytes(&from.processes.join(name), FILE_MOST);
+    let stat = of_processes("stat").map(|text| processes::parse_stat(&text));
+    let stat = stat.as_ref().filter(|stat| stat.online > 0);
+    let mounts = of_processes("mounts").unwrap_or_default();
     let (heat, fan) = heat(&from.kernel.join("class/hwmon"), &from.kernel.join("class/thermal"));
     let policy = from.kernel.join("devices/system/cpu/cpufreq/policy0/scaling_cur_freq");
     Reading {
-        at_ns: value(&of_processes("uptime"), "uptime_ns").unwrap_or(0),
-        cores: value(&stat, "cpus").and_then(|cpus| cpus.try_into().ok()).unwrap_or(0),
-        busy_ns: user.zip(system).map(|(user, system)| user.saturating_add(system)),
-        idle_ns: value(&stat, "idle_ns"),
-        swapped: swapped.map(|(back, out)| back.saturating_add(out).saturating_mul(4096)),
+        at_ns: of_processes("uptime").map_or(0, |text| processes::parse_uptime(&text)),
+        cores: stat.map_or(0, |stat| stat.online),
+        busy_ns: stat.map(|stat| stat.all.user_ns.saturating_add(stat.all.system_ns)),
+        idle_ns: stat.map(|stat| stat.all.idle_ns),
+        swapped: stat.map(|stat| stat.swap_ins.saturating_add(stat.swap_outs).saturating_mul(4096)),
         hertz: number::<f64>(&policy).map(|kilohertz| kilohertz * 1000.0),
-        memory: memory(&of_processes("meminfo")),
+        memory: of_processes("meminfo").and_then(|text| memory(&text)),
         disks: disks(&from.kernel.join("block")),
         network: network(&from.kernel.join("class/net")),
         heat,
         fan,
         watts: watts(&from.metrics),
-        volumes: volumes(&of_processes("mounts"), &from.kernel.join("fs/space")),
+        volumes: volumes(&String::from_utf8_lossy(&mounts), &from.kernel.join("fs/space")),
         processes: processes(&from.processes),
     }
 }
 
-fn memory(text: &str) -> Option<Memory> {
-    let of = |key| value(text, key).map(|kib| kib.saturating_mul(1024));
-    let swap = of("swap_total").zip(of("swap_free"));
-    Some(Memory {
-        total: of("total").filter(|&total| total > 0)?,
-        available: of("free")?.saturating_add(of("page_cache").unwrap_or(0)),
-        swap_used: swap.map_or(0, |(total, free)| total.saturating_sub(free)),
+fn memory(text: &[u8]) -> Option<Memory> {
+    let of = |kib: u64| kib.saturating_mul(1024);
+    let memory = processes::parse_memory(text);
+    (memory.total > 0).then(|| Memory {
+        total: of(memory.total),
+        available: of(memory.available()),
+        swap_used: of(memory.swap_used()),
     })
 }
 
@@ -286,14 +287,19 @@ fn network(net: &Path) -> Option<Network> {
     all
 }
 
-/// The sensor that is nearest its limit or else the hottest, and the fastest
-/// fan.
+/// The sensors' heat, and the turns of the fastest fan.
 fn heat(hwmon: &Path, thermal: &Path) -> (Option<Heat>, Option<u32>) {
     let degrees = |path: PathBuf| number::<f64>(&path).map(|thousandths| thousandths / 1000.0);
-    let (mut hottest, mut fastest) = (None::<Heat>, None);
-    let mut take = |heat: Heat| {
-        if hottest.is_none_or(|before| heat.celsius > before.celsius) {
-            hottest = Some(heat);
+    let (mut all, mut fastest) = (None::<Heat>, None);
+    let mut take = |celsius: f64, limit: Option<f64>| {
+        let all = all.get_or_insert(Heat { celsius, nearest: None });
+        all.celsius = all.celsius.max(celsius);
+        let limit = limit.filter(|limit| LIMITS.contains(limit));
+        let left = |(celsius, limit): (f64, f64)| limit - celsius;
+        if let Some(limit) = limit
+            && all.nearest.is_none_or(|before| limit - celsius < left(before))
+        {
+            all.nearest = Some((celsius, limit));
         }
     };
     for chip in names(hwmon).into_iter().map(|name| hwmon.join(name)) {
@@ -301,7 +307,7 @@ fn heat(hwmon: &Path, thermal: &Path) -> (Option<Heat>, Option<u32>) {
             let of = |kind: &str, what: &str| chip.join(format!("{kind}{at}_{what}"));
             let works = |kind| number::<u32>(&of(kind, "fault")).is_none_or(|fault| fault == 0);
             if let Some(celsius) = degrees(of("temp", "input")).filter(|_| works("temp")) {
-                take(Heat { celsius, limit: degrees(of("temp", "crit")) });
+                take(celsius, degrees(of("temp", "crit")));
             } else if at > 2 && !of("temp", "label").exists() {
                 // A chip numbers its sensors from 1 and may leave out the
                 // second.
@@ -315,10 +321,10 @@ fn heat(hwmon: &Path, thermal: &Path) -> (Option<Heat>, Option<u32>) {
     }
     for zone in names(thermal).iter().filter(|name| name.starts_with("thermal_zone")) {
         if let Some(celsius) = degrees(thermal.join(zone).join("temp")) {
-            take(Heat { celsius, limit: None });
+            take(celsius, None);
         }
     }
-    (hottest, fastest)
+    (all, fastest)
 }
 
 /// The watts of the processors together, as metricsd(8) wrote them last: only
