@@ -339,6 +339,7 @@ impl Writer {
     pub fn is_dirty(&self) -> bool {
         !self.changes.is_empty()
             || !self.pinned.is_empty()
+            || !self.grown.made.is_empty()
             || self.bytes_used != 0
             || self.logging.written()
     }

@@ -64,6 +64,9 @@ pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<S
         // commit comes first, and changes from then on reach the new disk.
         let mut txn = inner.reading().ok_or(Error::ReadOnly)?;
         inner.commit_locked(&mut txn)?;
+        if !volume.disk(index)?.present() {
+            txn.writer.keep_chunks_off(volume, devid, true)?;
+        }
         volume.replace(index, device)?;
     }
     let disk = volume.disk(index)?;
@@ -81,7 +84,7 @@ pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<S
     };
     if disk.present() && !disk.behind() {
         if let Some(mut txn) = inner.reading() {
-            txn.writer.disk_rebuilt(volume, devid);
+            txn.writer.keep_chunks_off(volume, devid, false)?;
         }
         // Wiped once the new disk has it all, as Linux's replace does; a
         // disk failing may refuse it.

@@ -186,7 +186,8 @@ pub(crate) struct Inner {
     /// The bytes of the dirty pages of files, which write-back takes
     /// data space for.
     data_reserved: AtomicU64,
-    /// The bytes data could take, as last counted under the transaction.
+    /// The bytes the block groups there are have room for of the data that
+    /// waits, as last counted under the transaction.
     data_room: AtomicU64,
     /// The bytes of dirty pages that metadata has room for the items of, as
     /// last counted under the transaction.
@@ -503,8 +504,8 @@ impl Inner {
         self.change_with(Wants::Free, f)
     }
 
-    /// Has metadata make room for what is wanted, beside what the data that
-    /// waits now needs.
+    /// Has room made for what is wanted, beside what the data that waits
+    /// now needs.
     fn make_room(&self, txn: &mut Txn, wants: Wants) -> Result<()> {
         txn.writer.waiting = self.data_reserved.load(Ordering::Acquire);
         txn.writer.make_room(&self.volume, wants)
@@ -548,11 +549,9 @@ impl Inner {
         self.nodes.lock().any(|(other, _)| other == subvol)
     }
 
-    /// Counts again the bytes data could take, and those that may wait.
+    /// Counts again the bytes data has room for, and those that may wait.
     fn count_data_room(&self, txn: &mut Txn) {
-        if let Ok(room) = txn.writer.room(&self.volume, kind::DATA) {
-            self.data_room.store(room, Ordering::Release);
-        }
+        self.data_room.store(txn.writer.data_room(&self.volume), Ordering::Release);
         self.may_wait.store(txn.writer.may_wait(&self.volume), Ordering::Release);
     }
 
@@ -586,7 +585,7 @@ impl Inner {
 
     /// Whether `total` bytes of data have room, and their items.
     fn has_room(&self, total: u64) -> bool {
-        total <= self.data_room.load(Ordering::Acquire)
+        total <= self.data_room.load(Ordering::SeqCst)
             && total <= self.may_wait.load(Ordering::Acquire)
     }
 
@@ -600,23 +599,49 @@ impl Inner {
     pub(crate) fn reserve_data(&self, subvol: u64, bytes: u64) -> Result<()> {
         let Some(tx) = &self.tx else { return Ok(()) };
         crate::quota::reserve(&self.volume, subvol, bytes)?;
-        let total = self.data_reserved.fetch_add(bytes, Ordering::AcqRel) + bytes;
+        let total = self.data_reserved.fetch_add(bytes, Ordering::SeqCst) + bytes;
         if self.has_room(total) {
             return Ok(());
         }
-        // The room counted may be old: count it again, once metadata has
-        // the chunk that it may lack.
-        {
+        // The room counted may be old: count it again, once data and
+        // metadata have the chunks that they may lack.
+        let made = {
             let mut txn = tx.lock();
-            let _ = self.make_room(&mut txn, Wants::Wait(total));
+            let made = self.make_room(&mut txn, Wants::Wait(total));
             self.count_data_room(&mut txn);
-        }
+            made
+        };
         if self.has_room(total) {
             return Ok(());
         }
         self.data_reserved.fetch_sub(bytes, Ordering::AcqRel);
         crate::quota::release(&self.volume, subvol, bytes);
-        Err(Error::NoSpace)
+        Err(made.err().unwrap_or(Error::NoSpace))
+    }
+
+    /// Makes sure data has room for `len` bytes more than those that wait to
+    /// be written back, for what takes data space without having waited: the
+    /// copies a balance makes, or none when it closed a block group. Makes
+    /// chunks for it if it must; fails with [`Error::NoSpace`] when there is
+    /// no place for them. Pages just written back may count for a moment
+    /// still, so on a disk nearly full a second try may find the room.
+    pub(crate) fn spare_data(&self, txn: &mut Txn, len: u64) -> Result<()> {
+        loop {
+            let room = txn.writer.data_room(&self.volume);
+            // Writes take room without the transaction's lock: those that
+            // did not see what is left of it now are among those that wait.
+            self.data_room.store(room.saturating_sub(len), Ordering::SeqCst);
+            if self.data_reserved.load(Ordering::SeqCst) + len <= room {
+                return Ok(());
+            }
+            // One that holds an extent whole, if there is a place for it.
+            match txn.writer.new_chunk(&self.volume, kind::DATA, len) {
+                Err(Error::NoSpace) if len > 0 => {
+                    txn.writer.new_chunk(&self.volume, kind::DATA, 0)?;
+                }
+                made => made?,
+            }
+        }
     }
 
     /// Gives back the room [`Inner::reserve_data`] took for `bytes` of
@@ -1085,7 +1110,7 @@ impl FileSystem for BtrfsFs {
             // available: data's room, less what dirty pages will take.
             Some(tx) => {
                 let mut tx = tx.lock();
-                let room = tx.writer.room(volume, kind::DATA).unwrap_or(0);
+                let room = tx.writer.free_for_data(volume).unwrap_or(0);
                 let free = room.saturating_sub(self.inner.data_reserved.load(Ordering::Acquire));
                 (Some(free), tx.writer.space.flags_for(kind::DATA))
             }
