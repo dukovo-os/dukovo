@@ -35,15 +35,19 @@ else.
 
 Files are read as they are needed, so a video plays without being copied. What
 the phone itself adds, removes or changes shows by itself, where the phone
-tells of it.
+tells of it. A file that the phone does not describe when it is asked is not in
+its folder's list, and is asked for again at the next look. Atlas says how many
+photos could not be read.
 
 # WRITING
 
 Files can be put on an Android phone, renamed and deleted. A file is written
 from its start to its end, and is on the phone when it is closed: programs
 that change a file in the middle are told that they cannot. Dates and
-permissions stay as the phone sets them, and there are no links. A phone does
-one thing at a time, so nothing is renamed while a file is being copied to it.
+permissions stay as the phone sets them, and there are no links. A folder is
+deleted only when the phone, asked right before, says that nothing is in it. A
+phone does one thing at a time, so nothing is renamed while a file is being
+copied to it.
 
 From a camera, an iPhone or a music player, files are copied and, where it
 allows that, deleted. What it refuses to do fails as on a drive that is

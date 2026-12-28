@@ -91,12 +91,16 @@ impl Page<'_> {
         match &self.of.looking {
             Looking::GoesOn => None,
             Looking::Done => Some(status_page(icon, words::no_photos(phone))),
-            Looking::Failed(why) => {
-                let page = status_page("dialog-warning", t!("atlas-photos-unreadable"));
-                let page = page.description(work::words::why(why));
-                Some(page.command(self.does(PhotosCommand::LookAgain)))
-            }
+            Looking::AllBut(unread) => Some(self.unreadable(not_read(*unread))),
+            Looking::Failed(why) => Some(self.unreadable(work::words::why(why))),
         }
+    }
+
+    /// What stands in place of everything when no photo could be read,
+    /// because of `why`.
+    fn unreadable(&self, why: Text) -> StatusPage<AtlasCommand> {
+        let page = status_page("dialog-warning", t!("atlas-photos-unreadable"));
+        page.description(why).command(self.does(PhotosCommand::LookAgain))
     }
 
     /// The icon of the phone or camera.
@@ -159,14 +163,16 @@ impl Page<'_> {
 
     /// What went wrong, over the photos.
     fn notice(&self) -> Option<Element<AtlasCommand>> {
-        let (words, again) = match (&self.of.trouble, &self.of.looking) {
-            (Some(trouble), _) => (trouble.clone(), None),
+        let words = match (&self.of.trouble, &self.of.looking) {
+            (Some(trouble), _) => trouble.clone(),
+            (None, Looking::AllBut(unread)) => not_read(*unread),
             (None, Looking::Failed(why)) => {
-                let words = t!("atlas-photos-not-all", why = work::words::why(why));
-                (words, Some(button(self.does(PhotosCommand::LookAgain))))
+                t!("atlas-photos-not-all", why = work::words::why(why))
             }
             _ => return None,
         };
+        let again = self.of.trouble.is_none();
+        let again = again.then(|| button(self.does(PhotosCommand::LookAgain)));
         let words = text(words).width(Length::Fill);
         let line = row![sized(icon::decorative("dialog-warning"), 16.0), words, again];
         let line = line.spacing(Space::Related).align(Align::Center);
@@ -215,7 +221,11 @@ impl Page<'_> {
         if self.of.looking == Looking::GoesOn {
             return Element::empty();
         }
-        let page = status_page(self.icon(), t!("atlas-photos-all-here"));
+        let title = match self.of.looking {
+            Looking::Done => t!("atlas-photos-all-here"),
+            _ => t!("atlas-photos-no-more-found"),
+        };
+        let page = status_page(self.icon(), title);
         let before = self.of.photos.came_before().photos;
         let page = page.description(t!("atlas-photos-came-before", count = before));
         let next = match self.of.went_to.clone().filter(|_| !self.of.brings) {
@@ -318,8 +328,8 @@ impl Page<'_> {
         let delete =
             toggle(self.of.delete_after, move |delete| does(PhotosCommand::DeleteAfter(delete)));
         let buttons = row![
-            button(does(PhotosCommand::Cancel)),
-            button(does(PhotosCommand::BringIn(count))).primary()
+            button(does(PhotosCommand::BringIn(count))).primary(),
+            button(does(PhotosCommand::Cancel))
         ];
         let buttons = buttons.spacing(Space::Related).align(Align::Center);
         let above = wrap![folder, self.folders(habits.folders)].spacing(Space::Related);
@@ -362,6 +372,11 @@ fn opens(of: MenuOf, name: Text, shown: impl IntoElement<AtlasCommand>) -> Eleme
 fn in_the_middle(content: impl IntoElement<AtlasCommand>) -> Element<AtlasCommand> {
     let across = row![spacer(), content, spacer()].spacing(0.0);
     col![spacer(), across, spacer()].spacing(0.0).into_element()
+}
+
+/// "3 could not be read".
+fn not_read(unread: u64) -> Text {
+    t!("atlas-photos-not-read", count = unread)
 }
 
 fn icon_of(photo: &Photo) -> &'static str {

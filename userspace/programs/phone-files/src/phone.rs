@@ -11,7 +11,11 @@
 //!
 //! What the device says is not trusted: names are made fit to be names, no
 //! number it gives makes room for more than arrives, and an object it cannot
-//! describe is left out rather than keep the rest of its folder away.
+//! describe is left out rather than keep the rest of its folder away. Such an
+//! object is remembered and asked about again at each look at its folder
+//! ([`Phone::look_at`]), since a device that is busy or was just locked
+//! describes it a moment later. A folder is deleted only if the device says
+//! right before that nothing is in it.
 
 mod reading;
 mod writing;
@@ -116,6 +120,9 @@ pub struct Phone<P> {
     storages: Vec<Storage>,
     objects: HashMap<u32, Object>,
     folders: HashMap<Folder, BTreeMap<String, u32>>,
+    /// The objects that the device named and has not described, each with its
+    /// folder if that is known.
+    undescribed: BTreeMap<u32, Option<Folder>>,
     /// Whether the device lists a folder whole as it should.
     lists_at_once: bool,
     /// The start of an event whose end has not come.
@@ -149,6 +156,7 @@ impl<P: Pipe> Phone<P> {
             storages: Vec::new(),
             objects: HashMap::new(),
             folders: HashMap::new(),
+            undescribed: BTreeMap::new(),
             lists_at_once: true,
             event: Vec::new(),
             news: Vec::new(),
@@ -254,6 +262,8 @@ impl<P: Pipe> Phone<P> {
         let is_there = |id: u32| storages.iter().any(|storage| storage.id == id);
         self.folders.retain(|folder, _| is_there(folder.storage));
         self.objects.retain(|_, object| is_there(object.folder.storage));
+        let may_be_there = |folder: &Option<Folder>| folder.is_none_or(|of| is_there(of.storage));
+        self.undescribed.retain(|_, folder| may_be_there(folder));
         let same = |(a, b): (&Storage, &Storage)| a.id == b.id && a.name == b.name;
         let has_changed =
             self.storages.len() != storages.len() || !self.storages.iter().zip(&storages).all(same);
@@ -346,6 +356,26 @@ impl<P: Pipe> Phone<P> {
         }
     }
 
+    /// Looks at `folder`: it is asked for if it is not known, and otherwise
+    /// what the device did not describe before is asked about again. Gives
+    /// the objects that are in it, or may be, and that the device does not
+    /// describe now either: [`Phone::names`] leaves them out.
+    ///
+    /// # Errors
+    ///
+    /// Why the device does not say.
+    pub fn look_at(&mut self, folder: Folder) -> Result<Vec<u32>, Error> {
+        self.ready()?;
+        let is_known = self.folders.contains_key(&folder);
+        self.names(folder)?;
+        if is_known {
+            for handle in self.undescribed_in(folder) {
+                self.ask_about(handle)?;
+            }
+        }
+        Ok(self.undescribed_in(folder))
+    }
+
     /// The names of what is in `folder`, each with its object's number.
     ///
     /// # Errors
@@ -356,7 +386,7 @@ impl<P: Pipe> Phone<P> {
         self.follow_news()?;
         if !self.folders.contains_key(&folder) {
             let mut said = self.asked_folder(folder)?;
-            if self.objects.len() + said.len() > OBJECTS_MAX {
+            if self.objects.len() + self.undescribed.len() + said.len() > OBJECTS_MAX {
                 return Err(Error::Broken);
             }
             // Two of one name keep theirs from one time to the next.
@@ -426,6 +456,7 @@ impl<P: Pipe> Phone<P> {
         self.news.clear();
         self.objects.clear();
         self.folders.clear();
+        self.undescribed.clear();
         self.window = Window::default();
     }
 
@@ -437,7 +468,9 @@ impl<P: Pipe> Phone<P> {
             names.remove(&object.name);
         }
         let itself = Folder { storage: object.folder.storage, handle };
-        for inside in self.folders.remove(&itself).into_iter().flat_map(BTreeMap::into_values) {
+        let Some(names) = self.folders.remove(&itself) else { return };
+        self.undescribed.retain(|_, folder| *folder != Some(itself));
+        for inside in names.into_values() {
             self.forget(inside);
         }
     }
@@ -463,22 +496,57 @@ impl<P: Pipe> Phone<P> {
     }
 
     /// Asks about the objects that events told of, in the folders that are
-    /// known.
+    /// known. One that the device does not describe now stays among those it
+    /// did not.
     fn follow_news(&mut self) -> Result<(), Error> {
-        let mut done = HashSet::new();
-        // The last word on each counts.
         while let Some((handle, is_gone)) = self.news.pop() {
+            // The last word on each counts.
+            self.news.retain(|&(other, _)| other != handle);
             // One that is being written here is known better here.
-            if !done.insert(handle) || self.edits.contains(&handle) {
+            if self.edits.contains(&handle) {
                 continue;
             }
-            let said = if is_gone { Said::Gone } else { self.asked_object(handle)? };
+            let folder = self.objects.get(&handle).map(|object| object.folder);
             self.forget(handle);
-            if let Said::Info(info) = said {
-                let parent = if info.parent == TOP { 0 } else { info.parent };
-                self.keep(Folder { storage: info.storage, handle: parent }, handle, &info);
+            if is_gone {
+                self.undescribed.remove(&handle);
+            } else {
+                self.undescribed.insert(handle, folder);
+                self.ask_about(handle)?;
             }
         }
+        // Whatever goes on naming objects that it does not describe has its
+        // folders asked for again, which name those that are there.
+        if self.undescribed.values().filter(|folder| folder.is_none()).count() > NEWS {
+            self.forget_all();
+        }
+        Ok(())
+    }
+
+    /// The objects in `folder`, or in one that is not known, that the device
+    /// has not described.
+    fn undescribed_in(&self, folder: Folder) -> Vec<u32> {
+        let may_be_there = |of: &Option<Folder>| of.is_none_or(|of| of == folder);
+        let there = self.undescribed.iter().filter(|(_, of)| may_be_there(of));
+        there.map(|(&handle, _)| handle).collect()
+    }
+
+    /// Asks about `handle`, which was not described, and keeps it in its
+    /// folder if that is known.
+    fn ask_about(&mut self, handle: u32) -> Result<(), Error> {
+        let info = match self.asked_object(handle)? {
+            Said::Info(info) => Some(info),
+            Said::Gone => None,
+            Said::Nothing => return Ok(()),
+        };
+        let folder = self.undescribed.remove(&handle).flatten();
+        let Some(info) = info else { return Ok(()) };
+        let parent = if info.parent == TOP || info.parent == handle { 0 } else { info.parent };
+        let storage = folder.map_or(info.storage, |folder| folder.storage);
+        // Some devices list what is deeper with a folder, and some name no
+        // folder that there is.
+        let folder = folder.filter(|_| !self.objects.contains_key(&parent));
+        self.keep(folder.unwrap_or(Folder { storage, handle: parent }), handle, &info);
         Ok(())
     }
 
@@ -545,8 +613,41 @@ impl<P: Pipe> Phone<P> {
         StorageInfo::read(&bytes).ok_or(Error::Broken)
     }
 
-    /// What the device says is in `folder`.
-    fn asked_folder(&mut self, folder: Folder) -> Result<Vec<(u32, ObjectInfo)>, Error> {
+    /// Whether the device says now that nothing is in `folder`.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not say.
+    pub fn is_empty(&mut self, folder: Folder) -> Result<bool, Error> {
+        self.ready()?;
+        let (handles, lists_all) = self.asked_handles_in(folder)?;
+        for handle in handles {
+            if handle == 0 || handle == folder.handle {
+                continue;
+            }
+            // Of those of a whole storage, one that is not described may be
+            // in the folder.
+            let is_elsewhere = lists_all
+                && match self.objects.get(&handle) {
+                    Some(object) => object.folder != folder,
+                    None => match self.asked_object(handle)? {
+                        Said::Info(info) => info.parent != folder.handle,
+                        Said::Gone => true,
+                        Said::Nothing => false,
+                    },
+                };
+            if !is_elsewhere {
+                // What is known of it is not all.
+                self.folders.remove(&folder);
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The numbers of what is in `folder`, and whether they are those of all
+    /// that is on its storage.
+    fn asked_handles_in(&mut self, folder: Folder) -> Result<(Vec<u32>, bool), Error> {
         let parent = if folder.handle == 0 { TOP } else { folder.handle };
         let mut handles = self.asked_handles(folder.storage, parent);
         // Some cameras do not list folder by folder.
@@ -564,10 +665,16 @@ impl<P: Pipe> Phone<P> {
         let handles = handles?;
         // Some say so and list everything all the same.
         let lists_all = lists_all || handles.contains(&folder.handle);
+        Ok((handles, lists_all))
+    }
+
+    /// What the device says is in `folder`.
+    fn asked_folder(&mut self, folder: Folder) -> Result<Vec<(u32, ObjectInfo)>, Error> {
+        let (handles, lists_all) = self.asked_handles_in(folder)?;
         let here: HashSet<u32> = handles.iter().copied().collect();
         let mut said = match self.asked_at_once(folder, &handles)? {
             Some(said) => said,
-            None => self.asked_one_by_one(&handles)?,
+            None => self.asked_one_by_one(&handles, (!lists_all).then_some(folder))?,
         };
         said.retain(|(handle, info)| {
             let parent = if info.parent == TOP || info.parent == *handle { 0 } else { info.parent };
@@ -578,15 +685,23 @@ impl<P: Pipe> Phone<P> {
         Ok(said)
     }
 
-    /// Asks for each of `handles` by itself. Those the device cannot
-    /// describe are left out.
-    fn asked_one_by_one(&mut self, handles: &[u32]) -> Result<Vec<(u32, ObjectInfo)>, Error> {
+    /// Asks for each of `handles`, which are in `folder` if that is known, by
+    /// itself. Those the device does not describe are left out, and noted.
+    fn asked_one_by_one(
+        &mut self,
+        handles: &[u32],
+        folder: Option<Folder>,
+    ) -> Result<Vec<(u32, ObjectInfo)>, Error> {
         let mut said = Vec::with_capacity(handles.len());
         let mut left_out = 0_usize;
         for &handle in handles {
+            self.undescribed.remove(&handle);
             match self.asked_object(handle)? {
                 Said::Info(info) => said.push((handle, info)),
-                Said::Nothing => left_out += 1,
+                Said::Nothing => {
+                    self.undescribed.insert(handle, folder);
+                    left_out += 1;
+                }
                 Said::Gone => {}
             }
         }
