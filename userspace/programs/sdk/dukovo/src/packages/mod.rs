@@ -38,6 +38,7 @@ mod tests;
 
 use std::path::{Path, PathBuf};
 
+use app_build::bundle::sdk_of_this_release;
 use app_build::kit::{self, Kit};
 use app_build::{Context, Error, Result, toolchain};
 use sdk_index::{Number, Package};
@@ -153,7 +154,7 @@ pub fn make_toolchain(env: &Env, rustup: &Path, kit: &Kit, program: &Path) -> Re
 ///
 /// If the file of the choices cannot be read.
 pub fn chosen(env: &Env) -> Result<String> {
-    Ok(config::read(env)?.sdk.map_or_else(own_number, |number| number.to_string()))
+    Ok(config::read(env)?.sdk.map_or_else(sdk_of_this_release, |number| number.to_string()))
 }
 
 /// The numbers of the SDKs the index offers, oldest first, or nothing when
@@ -167,11 +168,6 @@ pub fn offered(env: &Env) -> Option<Vec<Number>> {
 #[must_use]
 pub fn is_whole(folder: &Path) -> bool {
     store::whole(folder).is_some()
-}
-
-/// The number of the SDK of this `dukovo`'s release: its first two.
-fn own_number() -> String {
-    env!("CARGO_PKG_VERSION").splitn(3, '.').take(2).collect::<Vec<_>>().join(".")
 }
 
 /// Whether a package that is here is fetched again when the index has
@@ -460,8 +456,7 @@ fn package(env: &Env, folder: &Path, part: Part, offer: &Offer<Package>) -> Resu
         let _ = store::remove(&partial);
         let _ = std::fs::remove_file(&archive);
     })?;
-    let whole = partial.join(kit::WHOLE);
-    std::fs::write(&whole, &offer.sha256).context(|| format!("writing {}", whole.display()))?;
+    store::mark_whole(&partial, &offer.sha256)?;
     let place = folder.join(part.name());
     store::remove_package(&place)?;
     std::fs::rename(&partial, &place)

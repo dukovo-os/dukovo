@@ -27,7 +27,9 @@ const NAME_MOST: usize = 100;
 ///
 /// # Errors
 ///
-/// If the previews cannot be run, or one that is marked does not show.
+/// If the previews cannot be run, or one that is marked does not show or is
+/// bigger than a page takes: the page is made later, in CI after the version
+/// has its tag.
 pub fn take(env: &Env, project: &Project, builds: &Path) -> Result<()> {
     let folder = builds.join(PICTURES);
     if folder.exists() {
@@ -51,6 +53,7 @@ pub fn take(env: &Env, project: &Project, builds: &Path) -> Result<()> {
                     #[dukui::preview(page)]";
         env.say.news(Tone::Notice, "note", text, &[]);
     }
+    pictures::check(&folder, &pictures)?;
     pictures::list(&folder, &pictures)
 }
 

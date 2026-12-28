@@ -57,6 +57,10 @@ could say later what they were made from.
   macOS and Windows, by the Action. It publishes nothing and holds no key.
   A person signs the index of what it made, in the same sitting and with
   the same tool as a release of Dukovo, and uploads it.
+- **The index is signed again every three weeks,** by the same person with
+  `ob sdk --index --renew`. It is good for a month, so that nobody can
+  serve an old one as new, and after that no computer and no job fetches
+  the SDK.
 - **The Linux programs run on systems with glibc 2.34 and later,** the
   oldest that long-term systems still in support have. The job fails when
   a program asks for a newer one.

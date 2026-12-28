@@ -63,8 +63,8 @@ impl Scratch {
             std::fs::read(self.0.join("icon.svg")).unwrap(),
         );
         let file = self.0.join("notes.dkv");
-        let id = &project.bundle.id;
-        crate::pack::sign_and_pack(&self.0.join("made"), id, &key(), &file).unwrap();
+        let made = self.0.join("made");
+        crate::pack::sign_and_pack(&made, &project.bundle, &key(), &file).unwrap();
         std::fs::read(file).unwrap()
     }
 
@@ -185,6 +185,28 @@ fn a_withdrawal_keeps_the_pictures_and_words_of_the_page_there_was() {
     assert!(new.contains("alt=\"Notes: A list\""), "{new}");
     let none = scratch.page(&[], None, Some(&new));
     assert!(none.contains("There is no version to get now."), "{none}");
+}
+
+#[test]
+fn a_picture_is_held_to_what_a_page_takes_when_it_is_taken() {
+    let scratch = Scratch::new("taken", "");
+    let heavy = [png(400, 300), vec![0; 2 << 20]].concat();
+    scratch.write("page/1.png", png(2400, 1500));
+    scratch.write("page/2.png", &heavy);
+    scratch.write("page/3.png", png(9000, 10));
+    let folder = scratch.0.join("page");
+    let check = |files: &[&str]| {
+        let named = |file: &&str| Picture { file: (*file).into(), name: format!("Of {file}") };
+        let pictures: Vec<_> = files.iter().map(named).collect();
+        pictures::check(&folder, &pictures).map_err(|error| error.message)
+    };
+    assert_eq!(check(&["1.png"]), Ok(()));
+    for file in ["2.png", "3.png"] {
+        let why = check(&["1.png", file]).unwrap_err();
+        assert!(why.contains(&format!("the preview \"Of {file}\"")), "{why}");
+    }
+    // A page shows no fifth one.
+    assert_eq!(check(&["1.png", "1.png", "1.png", "1.png", "2.png"]), Ok(()));
 }
 
 #[test]
