@@ -1835,9 +1835,10 @@ jobs:
           - name: Windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    # Windows takes about an hour: DukUI is built for each profile, for
-    # Dukovo and for the host, and once more with the Action's own SDK.
-    timeout-minutes: 90
+    # Windows takes about an hour and a half: DukUI is built for each
+    # profile, for Dukovo and for the host, and once more with the Action's
+    # own SDK.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
