@@ -3,10 +3,13 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
+use tokio::time::timeout;
 
+use super::follows::Followed;
 use super::stand_in::StandIn;
 use super::{NotDone, Service};
 use crate::file::tests::Folder;
@@ -49,6 +52,66 @@ fn an_app_in_a_sandbox_gives_a_file_of_its_own_by_what_is_in_it() {
     assert_eq!(docd.asked(), [Ask::Offer(Offer { files: vec![made], change: false })]);
     let files = docd.service.take(ticket, false).unwrap();
     assert_eq!(files[0].read_blocking().unwrap(), b"made");
+}
+
+/// The file `name` that the person opened with the app.
+fn opened(docd: &StandIn, name: &str) -> FileRef {
+    let ticket = docd.service.ticket(&[FileRef::at(docd.file(name, b"text"))], true).unwrap();
+    docd.service.take(ticket, true).unwrap().remove(0)
+}
+
+fn until(what: &str, is_so: impl Fn() -> bool) {
+    let patience = Instant::now() + Duration::from_secs(10);
+    while !is_so() {
+        assert!(Instant::now() < patience, "{what}");
+        thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn an_app_follows_its_files_on_one_connection_which_ends_with_the_last() {
+    let docd = StandIn::new(true);
+    let [one, two] = ["one.txt", "two.txt"].map(|name| opened(&docd, name).path());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    let hears = |followed: &Followed| {
+        let news = async { timeout(Duration::from_millis(200), followed.news()).await.is_ok() };
+        runtime.block_on(news)
+    };
+    let first = docd.service.follow(&one).unwrap();
+    let second = docd.service.follow(&two).unwrap();
+    // Each is told once that it is followed, and then what is its own.
+    assert!(hears(&first) && hears(&second));
+    until("both are followed", || docd.is_followed(&one) && docd.is_followed(&two));
+    docd.tells(&two, None);
+    assert!(hears(&second) && !hears(&first));
+    let asked = docd.asked().into_iter().filter(|ask| matches!(ask, Ask::Watch { .. })).count();
+    assert_eq!(asked, 1, "the second came on the connection of the first");
+
+    drop(first);
+    until("the first is not followed", || !docd.is_followed(&one));
+    assert!(docd.is_followed(&two) && !second.is_over());
+    docd.tells(&two, Some(&Refused::NotYours));
+    assert!(hears(&second) && second.is_over());
+    drop(second);
+
+    // The next has a connection of its own, and hears that docd is gone.
+    let third = docd.service.follow(&one).unwrap();
+    assert!(hears(&third));
+    until("the third is followed", || docd.is_followed(&one));
+    docd.lets_go();
+    assert!(hears(&third) && third.is_over());
+    // While the third is there still.
+    let fourth = docd.service.follow(&one).unwrap();
+    assert!(hears(&fourth) && !fourth.is_over());
+}
+
+#[test]
+fn a_file_that_went_to_the_trash_is_told_from_one_that_is_gone() {
+    let docd = StandIn::new(true);
+    let (thrown, gone) = (opened(&docd, "thrown.txt"), opened(&docd, "gone.txt"));
+    docd.throws(&thrown.path());
+    fs::remove_file(gone.path()).unwrap();
+    assert!(thrown.is_in_trash() && !gone.is_in_trash());
 }
 
 #[test]

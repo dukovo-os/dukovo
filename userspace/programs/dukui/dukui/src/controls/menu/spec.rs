@@ -78,19 +78,28 @@ impl Group {
     }
 }
 
+/// What shows at the end of an item in place of its command's shortcut.
+#[derive(Clone)]
+pub(crate) enum Beside {
+    /// Keys, such as `Super+E`.
+    Keys(Rc<str>),
+    /// Words that tell it from others, such as the folder of a file.
+    Words(Text),
+}
+
 /// One entry of a menu.
 #[derive(Clone)]
 pub(crate) enum Spec {
     /// An item that sends a command. `state` is what the window answered
     /// for it when the menu was built; none reads the window's answers.
-    /// `keys` shows in place of the command's shortcut. `own` is the menu
+    /// `beside` shows in place of the command's shortcut. `own` is the menu
     /// of the item itself, or empty.
     Command {
         act: Act,
         label: Option<Text>,
         check: Check,
         state: Option<CommandState>,
-        keys: Option<Rc<str>>,
+        beside: Option<Beside>,
         own: Rc<Vec<Spec>>,
     },
     /// A standard command, which goes to the nearest offer. `state` and

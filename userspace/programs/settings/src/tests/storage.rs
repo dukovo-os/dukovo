@@ -19,6 +19,7 @@ use file_work::inside;
 use file_work::lines;
 use file_work::plan::{Act, Moment};
 use file_work::said::{Checked, Ended, Group, How, Left, Progress, Why};
+use file_work::versions::{Drafted, VersionsUse};
 use finding::ask::{Answer as Found, Ask as Find};
 use finding::testing::{done, findd};
 
@@ -36,6 +37,9 @@ pub(super) struct Has {
     pictures: u64,
     /// Whether findd was asked to build its index again.
     built_again: bool,
+    /// The room that versions take, and what was never saved.
+    pub(super) room: VersionsUse,
+    pub(super) drafts: Vec<Drafted>,
     /// What was asked, with its number and whom to answer.
     asked: Vec<(u32, Ask, UnixStream)>,
 }
@@ -96,6 +100,24 @@ impl Docd {
                 }
                 Ask::Manage(Manage::TakeBack { app, .. }) => {
                     has.held.retain(|held| held.app != *app);
+                    Some(Answer::App(apps::Answer::Ok))
+                }
+                Ask::Manage(Manage::VersionsUse) => {
+                    Some(Answer::App(apps::Answer::VersionsUse(has.room.clone())))
+                }
+                Ask::Manage(Manage::ClearVersions { app }) => {
+                    let mut cleared = has.room.apps.extract_if(.., |its| its.app == *app);
+                    let bytes = cleared.next().map_or(0, |its| its.bytes);
+                    drop(cleared);
+                    has.room.bytes -= bytes;
+                    Some(Answer::App(apps::Answer::Ok))
+                }
+                Ask::Manage(Manage::Drafts) => {
+                    let drafts = Group { rows: has.drafts.clone(), more: false };
+                    Some(Answer::App(apps::Answer::Drafts(drafts)))
+                }
+                Ask::Manage(Manage::DropDraft { app, id }) => {
+                    has.drafts.retain(|its| (&its.app, &its.draft.id) != (app, id));
                     Some(Answer::App(apps::Answer::Ok))
                 }
                 _ => None,

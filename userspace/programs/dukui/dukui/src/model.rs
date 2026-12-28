@@ -5,7 +5,7 @@
 //! design).
 
 use std::any::{Any, TypeId};
-use std::cell::{Ref, RefCell};
+use std::cell::{Ref, RefCell, RefMut};
 use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
@@ -189,6 +189,16 @@ impl<T: Model> Shared<T> {
         self.0.id
     }
 
+    /// The model, for a change outside its own `run`: a document's edit,
+    /// which the runtime is told of apart.
+    ///
+    /// # Panics
+    ///
+    /// While the model is read, or its own `run` is running.
+    pub(crate) fn change(&self) -> RefMut<'_, T> {
+        self.0.state_mut()
+    }
+
     /// Copies the model, for its stored file.
     pub(crate) fn copy(&self) -> T
     where
@@ -264,7 +274,7 @@ pub(crate) trait AnyModel: 'static {
 }
 
 impl<T: Model> ModelCell<T> {
-    fn state_mut(&self) -> std::cell::RefMut<'_, T> {
+    fn state_mut(&self) -> RefMut<'_, T> {
         self.state.try_borrow_mut().unwrap_or_else(|_| {
             panic!("{} runs a command while it is read", std::any::type_name::<T>())
         })

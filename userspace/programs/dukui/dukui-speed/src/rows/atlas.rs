@@ -468,8 +468,22 @@ mod tests {
 
     /// What the rows do, without a window server: Atlas has what they look
     /// for, and a screen of files is told from a place without them.
+    /// It runs in a process of its own: what is laid out is counted for the
+    /// whole process, and other tests show apps meanwhile.
     #[test]
     fn the_rows_find_their_way_and_tell_a_screen_of_files() {
+        const ALONE: &str = "DUKUI_SPEED_TEST_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let name = "rows::atlas::tests::the_rows_find_their_way_and_tell_a_screen_of_files";
+            let ran = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", name])
+                .env(ALONE, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            assert!(ran.status.success() && said.contains("1 passed"), "{said}");
+            return;
+        }
         let home = std::env::temp_dir().join(format!("speed-atlas-{}", std::process::id()));
         files::furnish(&home).unwrap();
         files::fill(&home.join(FOLDER), 1_000).unwrap();

@@ -251,7 +251,7 @@ impl Service {
     /// without it. A prompt for a look that nobody waits for closes.
     fn closed(&mut self, conn: Conn, id: u32) {
         self.apps_closed(|asker| asker == (conn, id));
-        if self.close(conn, id) == Some(Open::Inside) {
+        if let Some(Open::Inside | Open::Watches) = self.close(conn, id) {
             self.does.push(Does::Unwanted { conn, id });
             return;
         }

@@ -23,6 +23,7 @@ use std::rc::Rc;
 
 use dukui_render::icon::Icon;
 
+use crate::FileKind;
 use crate::access::{self, Role};
 use crate::element::{Element, ElementKind, Kind};
 use crate::layout::Size;
@@ -83,6 +84,19 @@ pub fn decorative<C>(name: &str) -> Element<C> {
 pub fn decorative_or<C>(name: &str, other: &'static str) -> Element<C> {
     let kind = IconKind { name: name.to_owned(), other: Some(other), description: None };
     Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false)
+}
+
+/// The icon of a file of `kind`, which only decorates: that of the kind
+/// itself where the set has one, else that of its family.
+#[track_caller]
+pub(crate) fn of_file<C>(kind: FileKind) -> Element<C> {
+    let families = [
+        (FileKind::Image, "image-x-generic"),
+        (FileKind::Audio, "audio-x-generic"),
+        (FileKind::Video, "video-x-generic"),
+    ];
+    let family = families.into_iter().find(|(family, _)| kind.is(*family));
+    decorative_or(&kind.id().replace('/', "-"), family.map_or("text-x-generic", |(_, icon)| icon))
 }
 
 #[track_caller]

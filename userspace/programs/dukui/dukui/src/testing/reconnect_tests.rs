@@ -259,7 +259,7 @@ fn the_app_goes_on_with_no_window_server_and_tries_ever_less_often() {
 #[test]
 fn a_popup_and_what_is_held_end_with_the_connection_and_a_dialog_stays() {
     let mut app = TestApp::new(pages());
-    app.click(Role::ToggleButton, "menu");
+    app.click(Role::PopupButton, "menu");
     assert_eq!(app.surfaces().len(), 1, "the popover is open");
     app.end_server();
     app.start_server();

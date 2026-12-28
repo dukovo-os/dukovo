@@ -32,6 +32,8 @@ Written for SwiftUI in Xcode 27.
 | `Timer`, `TimelineView` | `every`, `at` in `subscriptions` | Declared from state, not started |
 | `@AppStorage` | `#[derive(Stored, Settings)]` | A typed struct, saved as TOML |
 | `.fileImporter` | `FileRef`, `cx.choose_file(..)` | The answer comes back as a command |
+| `DocumentGroup`, `FileDocument` | `App::documents`, `Document` | Drafts and earlier versions are built in |
+| `NSPrintOperation` | `cx.print(..)`, `pdf::write` | A view prints as it is, or your own pages |
 | String Catalog | Fluent files, `t!` | One `.ftl` file for each language |
 | `.accessibilityLabel` | `.accessible_name(..)` | A button is named by its command |
 | `#Preview` | `#[dukui::preview]`, `dukovo preview` | Builds again as you save |

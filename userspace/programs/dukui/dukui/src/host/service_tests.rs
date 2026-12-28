@@ -15,7 +15,8 @@ use dukui_actions_protocol::{
     Ask, Call, Client, End, FromApp, Go, Held, ToApp, VERSION, Wants, Window as Told,
 };
 use dukui_platform::{
-    Event, Headless, Key, KeyEvent, Modifiers, Named, Platform, WindowOptions, WindowState,
+    Event, Headless, Key, KeyEvent, Look, Modifiers, Named, Platform, Scheme, WindowOptions,
+    WindowState,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +31,7 @@ use crate::actions::memos_app::{
 use crate::app::Folders;
 use crate::launch::Request;
 use crate::launch::single::{self, Joined};
+use crate::print::Kit;
 use crate::restore::{Restore, Restorer};
 use crate::runtime::Runtime;
 use crate::window::{Window, WindowId as PublicId};
@@ -697,6 +699,19 @@ fn an_app_started_for_a_client_that_never_came_ends_after_a_minute() {
     pass(SECOND);
     host.turn().unwrap();
     assert!(host.leaving.is_some());
+}
+
+/// What a client has an app print or draw with no window open.
+#[test]
+fn an_app_with_no_window_yet_prints_as_its_windows_would() {
+    let mut host = quiet();
+    let look = Look { scheme: Scheme::Light, languages: vec!["de".to_owned()], ..Look::default() };
+    host.app.platform.push(Event::Look(look));
+    host.turn().unwrap();
+    let kit = Kit::current();
+    assert_eq!(kit.language().as_deref(), Some("de"));
+    assert_eq!(kit.look().scheme, Scheme::Light);
+    assert_eq!(host.open_count(), 0);
 }
 
 #[test]

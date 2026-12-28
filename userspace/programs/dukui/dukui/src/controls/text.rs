@@ -149,7 +149,8 @@ impl Words {
 
     /// The same words in the muted color, for what stands beside what
     /// matters more.
-    pub(crate) fn muted(mut self) -> Words {
+    #[must_use]
+    pub fn muted(mut self) -> Words {
         self.0.color = Token::Muted;
         self
     }

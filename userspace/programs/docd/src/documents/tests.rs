@@ -15,6 +15,7 @@ use folder_server::{Changes, FileType, TimeOrNow};
 
 use super::nodes::ROOT;
 use super::{Common, Tree, save, tidy};
+use crate::drafts::Drafts;
 use crate::hands::{Entry, Hands};
 use crate::kept::Changed;
 use crate::kept::tests::Folder;
@@ -48,6 +49,7 @@ impl World {
         let none = root.join("none");
         let common = Common {
             hands: Hands::new([].into(), changed.clone()),
+            drafts: Drafts::new(<_>::default(), changed.clone()),
             recents: Recents::new(Vec::new(), (none.clone(), none), changed),
             home: path("home"),
             state: path("home/.local/state/files"),
@@ -661,4 +663,91 @@ fn a_run_takes_its_own_files_with_it() {
     drop(tree);
     assert!(!folder.0.join("store/1").exists() && !folder.0.join("store/copies/copy-1").exists());
     assert!(folder.0.join("home/work/a.txt").exists());
+}
+
+#[test]
+fn an_app_that_has_its_file_moved_goes_on_with_what_it_has_open() {
+    let mut world = World::new("moved");
+    world.write("home/work/a.txt", "one two");
+    fs::create_dir(world.path("home/other")).unwrap();
+    let number = world.hand("home/work/a.txt", true);
+    let file = world.walk(number, "a.txt").unwrap();
+    let [reads, writes] = [false, true].map(|write| world.tree.open(file, write).unwrap());
+    let (from, to) = (world.path("home/work/a.txt"), world.path("home/other/b.txt"));
+    let hands = world.common.hands.clone();
+    assert!(hands.begin_move(&from));
+    // It is read meanwhile, but whoever changes it has to try again: what is
+    // written to the old one now would not be in the copy.
+    assert_eq!(world.tree.read(reads, 0, 100).unwrap(), b"one two");
+    assert_eq!(refused(world.tree.write(writes, 0, b"X")), libc::EBUSY);
+    let size = Changes { size: Some(0), ..Changes::default() };
+    assert_eq!(refused(world.tree.change(file, &size)), libc::EBUSY);
+    // As it goes to another drive it is another file.
+    fs::copy(&from, &to).unwrap();
+    fs::remove_file(&from).unwrap();
+    hands.follow(&world.app.key, &from, &to);
+    hands.is_moved(&from, Some(&to));
+    world.tree.write(writes, 0, b"ONE").unwrap();
+    assert_eq!(world.tree.read(reads, 0, 100).unwrap(), b"ONE two");
+    assert_eq!(world.text("home/other/b.txt"), "ONE two");
+    assert_eq!(world.names(number), ["b.txt"]);
+    assert_eq!(refused(world.walk(number, "a.txt")), libc::ENOENT);
+    world.tree.sync(writes).unwrap();
+    // It is saved there from now on.
+    let _ = world.make(number, "x", "three");
+    world.tree.rename((number, "x"), (number, "b.txt"), true).unwrap();
+    assert_eq!(world.text("home/other/b.txt"), "three");
+    assert!(!fs::exists(&from).unwrap());
+}
+
+#[test]
+fn a_move_that_did_not_happen_changes_nothing() {
+    let mut world = World::new("not-moved");
+    world.write("home/work/a.txt", "one");
+    let number = world.hand("home/work/a.txt", true);
+    let file = world.walk(number, "a.txt").unwrap();
+    let writes = world.tree.open(file, true).unwrap();
+    let from = world.path("home/work/a.txt");
+    let hands = world.common.hands.clone();
+    assert!(hands.begin_move(&from));
+    // Who waits for it goes on as soon as it is over.
+    let ends = std::thread::spawn({
+        let from = from.clone();
+        move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            hands.is_moved(&from, None);
+        }
+    });
+    world.tree.write(writes, 0, b"ONE").unwrap();
+    ends.join().unwrap();
+    assert_eq!(world.text("home/work/a.txt"), "ONE");
+    // The file went with the drive that it was to go to: what is written to
+    // it now would be nowhere.
+    let to = world.path("home/work/b.txt");
+    let hands = &world.common.hands;
+    assert!(hands.begin_move(&from));
+    fs::remove_file(&from).unwrap();
+    hands.follow(&world.app.key, &from, &to);
+    hands.is_moved(&from, Some(&to));
+    assert_eq!(refused(world.tree.write(writes, 0, b"x")), libc::ESTALE);
+}
+
+#[test]
+fn no_app_sees_the_versions_that_docd_keeps() {
+    let mut world = World::new("versions");
+    fs::create_dir_all(world.path("home/.local/share/versions/0123456789abcdef")).unwrap();
+    fs::create_dir_all(world.path("home/.local/share/fonts")).unwrap();
+    fs::create_dir_all(world.path("volume/.Versions-1000/0123456789abcdef")).unwrap();
+    world.write("volume/a.txt", "a");
+    let home = world.hand("home", true);
+    let share = world.walk(home, "home/.local/share");
+    assert!(share.is_err() || share.is_ok_and(|share| world.names(share) == ["fonts"]));
+    assert!(world.walk(home, "home/.local/share/versions").is_err());
+    let volume = world.hand("volume", true);
+    let volume = world.walk(volume, "volume").unwrap();
+    assert_eq!(world.names(volume), ["a.txt"]);
+    assert_eq!(refused(world.tree.look(volume, ".Versions-1000")), libc::ENOENT);
+    // Nor does it take their place.
+    assert!(world.tree.make_folder(volume, ".Versions-1000", 0o755).is_err());
+    assert!(world.tree.rename((volume, "a.txt"), (volume, ".Versions-1000"), true).is_err());
 }

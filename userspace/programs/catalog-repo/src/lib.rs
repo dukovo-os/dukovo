@@ -1610,6 +1610,16 @@ mod tests {
         dir
     }
 
+    /// Writes the program `script` at `path`. A shell writes it, not the
+    /// test: what this process has open for writing is open for a moment in
+    /// whatever another test starts just then, and a file that is open for
+    /// writing does not run (ETXTBSY).
+    fn program(path: &Path, script: &str) {
+        let write = r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#;
+        let wrote = Command::new("/bin/sh").args(["-c", write]).arg(path).arg(script).status();
+        assert!(wrote.unwrap().success(), "writing {}", path.display());
+    }
+
     /// A stand-in for tools/yubikey-piv.py, YubiKey 12345678 with a P-256
     /// key that openssl holds, which signs as the YubiKey does: ECDSA with
     /// SHA-256, in DER. With `--messages N`, it reads N messages, each its
@@ -1642,8 +1652,7 @@ mod tests {
              *) exit 1 ;;\nesac\n",
             dir.display()
         );
-        std::fs::write(&helper, script).unwrap();
-        Command::new("chmod").arg("755").arg(&helper).status().unwrap();
+        program(&helper, &script);
         helper
     }
 
@@ -2912,8 +2921,7 @@ mod tests {
              fi\nexec '{0}/yubikey' \"$@\"\n",
             dir.display()
         );
-        std::fs::write(&counting, script).unwrap();
-        Command::new("chmod").arg("755").arg(&counting).status().unwrap();
+        program(&counting, &script);
         Signers::new(Some(&counting), &[dir.join("online.key")]).unwrap()
     }
 

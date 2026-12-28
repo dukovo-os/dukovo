@@ -53,18 +53,30 @@ any other computer.
   is on no registry, and an editor, `cargo clippy` and any other tool of
   Rust reads an app through `cargo`, so each finds DukUI without a word in
   the app's files. It adds nothing outside an app, and nothing to a call
-  that `dukovo` makes, which has the crates already.
-- **The bytes are the same on each system.** Cargo runs rustc through
+  that `dukovo` makes, which has the crates already. `cargo add` of a crate
+  that Dukovo changes writes the version it changes, since a newer one does
+  not build for Dukovo.
+- **The bytes are the same on each system,** but for one step of the
+  compiler on macOS (the next point). Cargo runs rustc through
   `dukovo`, which gives each crate an identity made of what is compiled
   and of nothing that says where (ADR 0535), and writes the folders that
   differ between computers under names: `/app`, `/dukovo-sdk`, `/cargo`
-  and `/app-target`. On Windows it asks rustc for the sources that a crate
+  and `/app-target`, and `/crates/NAME` for a crate that lies beside the
+  project. On Windows it asks rustc for the sources that a crate
   names by paths of its own, and has every source written with `/`. The
   linker's note of its version leaves out where it was built from. Flags
-  for C and settings of Cargo's profiles that the
-  developer's environment holds for their own computer do not reach what
-  is packed. A job of the pull requests builds the same app on
-  Linux, macOS and Windows and compares the packed files.
+  for C and settings of Cargo's profiles that the developer's environment
+  holds for their own computer do not reach what is packed. Cargo has no
+  way to leave out the settings in its home, so those that would are told
+  before an app is packed. A job of the pull requests builds the same app
+  on Linux, macOS and Windows and compares the packed files.
+- **macOS has the same bytes with `dukovo pack --reproducible`.** LLVM's
+  step that joins single numbers into vectors takes, of choices that are
+  as good, the one that a sort leaves first, and the C++ library LLVM was
+  built with decides which that is. The one on macOS is another than on
+  Linux and Windows, so there a function can become other code that does
+  the same. The flag builds without that step (`-C no-vectorize-slp`), in
+  a profile and a folder of its own.
 
 ## Alternatives
 
@@ -83,6 +95,12 @@ any other computer.
 - **Building in a container.** It gives the same bytes without any of the
   work above, but needs Docker on Windows and macOS, which is a larger
   thing to install than the SDK and a license some companies do not allow.
+- **Building every app without that step of LLVM.** Every packed app
+  would be the same everywhere, with no flag to know of. Measured on
+  DukUI's crates in instructions, a busy frame takes 0.7 % more without it
+  and a long text 0.4 %, but a WebP picture 3 %, a PNG 4 %, a JPEG 11 % and a
+  lossless WebP 30 %. Everybody who runs an app would pay for what few
+  compare.
 - **Changed copies of the crates on crates.io under names of their own.**
   Every dependency of a dependency would have to name them.
 

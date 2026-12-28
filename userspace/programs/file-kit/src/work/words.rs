@@ -412,6 +412,7 @@ fn not_handed(refused: &hands::Refused) -> Text {
         | hands::Refused::NotAllowed
         | hands::Refused::NotYours
         | hands::Refused::NoTicket
+        | hands::Refused::NotKept(_)
         | hands::Refused::NoDesktop => t!("file-kit-refused-unclear"),
     }
 }

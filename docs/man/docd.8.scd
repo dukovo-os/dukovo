@@ -54,9 +54,64 @@ it back in *settings*(1), on the page *Default apps*. That works at once,
 but for what the app has open to read. At most 1,000 files and folders are kept
 for each app, and the one that was used longest ago goes first.
 
+An app that shows a file can ask docd to follow it, and hears when it may have
+changed, whichever program did it, and when it was taken back. The kernel tells
+an app only of what is done under _/documents_.
+
+An app may give a file that it may change another name, move it into another
+folder that it has, move it to the Trash and take it out again. No file is ever
+replaced by that, and an app cannot change what a file is: a name keeps its
+ending and gets no dot at its start. What the app has open goes on at the new
+place. Such a move is a job like any other: it is in the list if it takes long,
+and the person can undo it.
+
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).
+
+# EARLIER VERSIONS
+
+When an app says so, docd keeps a copy of a document as it is on the disk (ADR
+1250): before the first change since it was opened, when the person presses
+Save, and when they go on after a pause. The app hears that there is a version
+once the copy is written out, and one that is the same as the last is not kept
+twice. docd lists them for the app and gives it one to read.
+
+The versions of a file are on its own drive, in a folder that only the person
+can look into and that no app is shown: in _~/.local/share/versions_ on the
+drive of the home folder, and in _.Versions-NUMBER_ at the top of any other,
+where NUMBER is that of the person's account. A file keeps its versions when it
+is saved over, renamed or moved, by whichever program, and when it is thrown
+away. docd takes them along when it moves the file to another drive. They go
+when the file is deleted for good, and when the Trash is emptied.
+
+Not all of them stay:
+
+- every version of the last day,
+- one for each hour of the last week, the last of the hour,
+- one for each day of the last month,
+- one for each week before that.
+
+The versions of one document take ten times its size at the most, where a
+small one counts as a megabyte, and are 10,000 at the most. Those of one app
+take 5 % of a drive at the most, or what *versions.percent* of
+*documents.json*(5) says; the oldest go first, and the newest one of a document
+is the last to go. A document that is larger than that has none. How old a
+version is goes by a clock that *timed*(8) has set: while the clock is wrong,
+none goes for its age.
+
+Once a day docd looks through all versions. Those of an app go when it has not
+been installed for 30 days, or at once when the person says so in
+*settings*(1). With *versions.keep* of *documents.json*(5) *false* docd keeps
+no new ones, and those that there are stay.
+
+# WHAT WAS NEVER SAVED
+
+An app tells docd of what it has in its own keeping that was never saved as a
+file: the title and a line about each. The person finds these in *settings*(1)
+and can delete them there, also while the app is not running. The app hears of
+it when it tells docd the next time, and deletes them then. docd notes 500 of
+an app at the most.
 
 # FILES USED LAST
 
@@ -140,6 +195,17 @@ _~/.local/state/files/ledgers/photos_
 	so that none is offered as new again, also after it was renamed, deleted
 	or taken back. Without the file every photo is new.
 
+_~/.local/state/files/drafts_
+	What each app says that it has and that was never saved.
+
+_~/.local/share/versions_, _.Versions-NUMBER_ at the top of a drive
+	The earlier versions, a folder for each document: _index.json_, the
+	list of them, and a file for each, by its number. A version can be
+	copied from there by hand.
+
+_~/.local/state/files/versions.json_
+	Which apps with versions are gone, and since when.
+
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the
@@ -148,4 +214,4 @@ log, and 2 for a mistake in the command line.
 # SEE ALSO
 
 *atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
-*files.json*(5), *authd*(8), *bundled*(8), *timed*(8)
+*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *timed*(8)

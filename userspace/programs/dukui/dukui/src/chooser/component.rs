@@ -9,12 +9,14 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::listing::{self, Entry, MOST_ENTRIES, Target};
 use crate::collate::SortKey;
 use crate::command::{Attributes, Commands, Keyed, KeyedMake, SetsValue};
 use crate::dialog::{FrameKind, Press, framed, own_button};
 use crate::element::{Act, Element, IntoElement};
+use crate::file::service::Service;
 use crate::file::{FileKind, FileRef, is_name};
 use crate::format::{DateStyle, bytes, date};
 use crate::layout::{Arrangement, Length, Space, arrange};
@@ -44,6 +46,8 @@ pub(crate) struct Setup {
     pub(crate) home: PathBuf,
     /// The folder that the person sees nothing outside of.
     pub(crate) within: PathBuf,
+    /// The docd that handed the app files, which knows where one can last.
+    pub(crate) service: Option<Arc<Service>>,
 }
 
 /// What the chooser asks the person for.
@@ -348,8 +352,8 @@ impl Chooser {
         }
         let chosen = self.filter.checked_sub(1);
         match chosen.and_then(|at| self.setup.kinds.get(at as usize)) {
-            Some(kind) => entry.kind.is(*kind),
-            None => self.setup.kinds.iter().any(|kind| entry.kind.is(*kind)),
+            Some(kind) => kind.takes(&entry.name, entry.kind),
+            None => self.setup.kinds.iter().any(|kind| kind.takes(&entry.name, entry.kind)),
         }
     }
 
@@ -489,9 +493,14 @@ impl Chooser {
         }
         self.refused = None;
         let path = self.folder.join(&self.name);
+        let service = self.setup.service.clone();
         cx.spawn_blocking(
             move || {
-                let target = listing::target(&path);
+                let mut target = listing::target(&path);
+                let is_lost = || service.is_some_and(|service| service.hands_alone(&path));
+                if target == Target::Free && is_lost() {
+                    target = Target::Refused(message("lost"));
+                }
                 (path, target)
             },
             |(path, target): (PathBuf, Target)| Cmd::Checked(path, target),
@@ -820,6 +829,7 @@ impl Component for Chooser {
             enter: Some(Press::Act(own(enter))),
             width: None,
             default: Some(vec![0, row, 0]),
+            to_edges: false,
         };
         framed(kind, content)
     }
@@ -1009,6 +1019,7 @@ mod tests {
             folder: home.clone(),
             home: home.clone(),
             within: PathBuf::from("/"),
+            service: None,
         });
         assert_eq!(chooser.places, [(0, home), (1, PathBuf::from("/"))]);
     }

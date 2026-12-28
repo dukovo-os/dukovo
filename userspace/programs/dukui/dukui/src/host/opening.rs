@@ -20,9 +20,9 @@ use std::mem;
 
 use dukui_platform::{Claim, Platform, PlatformError};
 
-use super::AppHost;
 use super::saving::Saving;
 use super::windows::{Opening, or_logged};
+use super::{AppHost, WindowHost};
 use crate::command::AnyCommand;
 use crate::component::Component;
 use crate::ids::{Address, InstanceId};
@@ -41,9 +41,9 @@ use crate::{Commands, FileRef, Origin, Url, context, inspector};
 pub(crate) struct MadeWindow {
     /// The type of its root component, by which `.unique` keys are told
     /// apart.
-    pub(super) component: TypeId,
-    pub(super) make: MakeRoot,
-    pub(super) spec: WindowSpec,
+    pub(crate) component: TypeId,
+    pub(crate) make: MakeRoot,
+    pub(crate) spec: WindowSpec,
 }
 
 impl MadeWindow {
@@ -250,7 +250,8 @@ impl<P: Platform> AppHost<P> {
     /// The app describes the windows `own` in `main`.
     pub(super) fn take_own(&mut self, mut own: OwnWindows) {
         self.saving = Saving::new(mem::take(&mut own.restorers));
-        self.app.new_window = !own.single;
+        // New makes the next window of an app with documents.
+        self.app.new_window = !own.single && context::desk().is_none();
         self.app.preferences = own.preferences.is_some();
         self.own = Some(own);
     }
@@ -318,9 +319,29 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// Has the window that shows a new document with nothing in it show the
+    /// first file of `request` in its place, if there is one, and returns
+    /// that window.
+    fn fill_blank(&mut self, request: &mut Request) -> Option<PublicId> {
+        let desk = context::desk()?;
+        let file = request.opened.files.first()?.clone();
+        let (window, root, command) = self.by_use().into_iter().rev().find_map(|index| {
+            let WindowHost { public, root, open: true, .. } = self.windows[index] else {
+                return None;
+            };
+            let goes = self.app.runtime.with_component(root, |shown| desk.go_to(shown, &file));
+            Some((public, root, goes.flatten()?))
+        })?;
+        request.opened.files.remove(0);
+        let by = request.by.clone();
+        self.app.runtime.send_opened(Address::Instance(root), command, by);
+        Some(window)
+    }
+
     /// Opens what `request`, of a launch while the app runs, asks for.
     pub(crate) fn open_request(&mut self, mut request: Request) {
         let claim = request.claim();
+        let filled = self.fill_blank(&mut request);
         let own = self.own.as_ref();
         let of = &request.by;
         let windows = own.map_or_default(|own| own.opens.windows_of(&mut request.opened, of));
@@ -333,6 +354,9 @@ impl<P: Platform> AppHost<P> {
         }
         if opened {
             return;
+        }
+        if let Some(window) = filled {
+            return self.bring_forward(window, claim.unwrap_or(Claim::Nobody));
         }
         let single = self.own.as_ref().is_some_and(|own| own.single);
         match self.used_last().filter(|_| single) {
@@ -435,9 +459,9 @@ impl<P: Platform> AppHost<P> {
             return None;
         };
         self.app.runtime.send_opened(to, command, by);
-        let window = match to {
-            Address::Instance(root) => self.windows.iter().position(|window| window.root == root),
-            Address::Model(_) => self.used_last(),
+        let window = match self.app.runtime.window_of(to) {
+            Some(root) => self.windows.iter().position(|window| window.root == root),
+            None => self.used_last(),
         };
         window.map(|index| self.windows[index].public)
     }
@@ -445,7 +469,7 @@ impl<P: Platform> AppHost<P> {
     /// Who runs the commands of `group`: the component of the open window
     /// the person used last of those that do, or a model of the app.
     fn receiver(&self, group: TypeId) -> Option<Address> {
-        let window = self.app.runtime.window_running(group).map(Address::Instance);
+        let window = self.app.runtime.runner_in_use(group).map(Address::Instance);
         window.or_else(|| self.app.runtime.model_running(group))
     }
 

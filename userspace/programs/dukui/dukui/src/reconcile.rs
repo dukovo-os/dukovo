@@ -105,7 +105,7 @@ impl Retained {
             state: None,
             children: Vec::new(),
             stash: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             made: node.made,
             offers: Vec::new(),
             sends: None,

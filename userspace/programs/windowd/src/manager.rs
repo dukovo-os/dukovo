@@ -234,6 +234,12 @@ struct Click {
     window: Window,
     at: Point<f64, Logical>,
     time_ns: u64,
+    /// Whether a title that opens something was pressed, in the window that
+    /// the person worked in before: a press on another raises that and does
+    /// no more.
+    opens: bool,
+    /// Whether the button went up again where it went down.
+    is_up: bool,
 }
 
 /// The window manager's state over the seat.
@@ -505,8 +511,8 @@ impl Manager {
 
     /// When the window manager next has something to do for the time
     /// that passes: what a rest on a button shows, a hint to a window
-    /// the list of windows rests on ([`crate::hints`]), or the snap bar's
-    /// coming.
+    /// the list of windows rests on ([`crate::hints`]), the snap bar's
+    /// coming, or what a title opens.
     pub fn due(&self) -> Option<u64> {
         let bar = match &self.hold {
             Hold::Move { bar, .. } => bar.due(),
@@ -514,7 +520,29 @@ impl Manager {
             Hold::Menu(menu) => menu.due(),
             _ => None,
         };
-        [self.rest_due(), self.hints.due(), bar].into_iter().flatten().min()
+        [self.rest_due(), self.hints.due(), bar, self.title_due()].into_iter().flatten().min()
+    }
+
+    /// When a press on a title is known to be no double click's first, if one
+    /// may still become that.
+    fn title_due(&self) -> Option<u64> {
+        let click = self.clicked.as_ref().filter(|click| click.is_up && click.opens)?;
+        Some(click.time_ns.saturating_add(self.double_click_ns + 1))
+    }
+
+    /// It is `now_ns`: a title that was pressed once opens what it opens.
+    /// Returns whether its program was told.
+    fn title_tick(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
+        if self.title_due().is_none_or(|due| due > now_ns) {
+            return false;
+        }
+        let Some(Click { window, at, .. }) = self.clicked.take() else { return false };
+        // The person may have gone elsewhere by the keys.
+        let opens = matches!(self.hold, Hold::None) && shell.active() == Some(&window);
+        if opens {
+            shell.press_title(&window, at);
+        }
+        opens
     }
 
     /// It is `now_ns`: the snap bar of a drag comes down or slides on.
@@ -565,9 +593,10 @@ impl Manager {
     /// or a tip with the button's name, and a window dragged near the top
     /// long enough has the snap bar come down. A maximize button has nothing
     /// to show where the person turned its picker off. Returns whether any of
-    /// that changes what shows.
+    /// that changes what shows, or a program was told of its title.
     pub fn rested(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
-        if self.bar_tick(shell, now_ns)
+        if self.title_tick(shell, now_ns)
+            || self.bar_tick(shell, now_ns)
             || self.stuck_tick(shell, now_ns)
             || self.menu_tick(shell, now_ns)
         {
@@ -812,6 +841,7 @@ impl Manager {
     ) {
         self.rest = None;
         self.put_away_tip(shell);
+        let clicked = self.clicked.take();
         // A press on a target of the picker waits for the release; any
         // other puts the picker away, and is what it is without it.
         if let Hold::Picker { picker, .. } = &self.hold {
@@ -827,12 +857,13 @@ impl Manager {
             return shell.uncover_desk();
         }
         let Some(window) = under.window().cloned() else { return };
+        let was_active = shell.active() == Some(&window);
         shell.focus(Some(&window));
         shell.went_to(&window);
         let Under::Part { part, .. } = under else { return };
         match (code, *part) {
             (BTN_LEFT, Part::Title) => {
-                let second = self.clicked.take().is_some_and(|first| {
+                let second = clicked.is_some_and(|first| {
                     first.window == window
                         && apart(first.at, at) <= SLOP
                         && time_ns.saturating_sub(first.time_ns) <= self.double_click_ns
@@ -840,7 +871,9 @@ impl Manager {
                 if second {
                     toggle(shell, &window);
                 } else {
-                    self.clicked = Some(Click { window: window.clone(), at, time_ns });
+                    let opens = was_active && shell.title_pressed(&window, at).is_some();
+                    let click = Click { window: window.clone(), at, time_ns, opens, is_up: false };
+                    self.clicked = Some(click);
                     self.hold = moved(window, code, at);
                 }
             }
@@ -952,9 +985,14 @@ impl Manager {
 
     /// The window that the pointer moves is let go of at `at`: over a zone of
     /// the snap bar it snaps there, at an edge as that says, and elsewhere it
-    /// stays where it is.
+    /// stays where it is. One that the pointer did not move was pressed on
+    /// its title bar, which may open something in a moment.
     fn drop_window(&mut self, shell: &mut Shell, at: Point<f64, Logical>) {
-        let Hold::Move { window, was, to, bar, .. } = &self.hold else { return };
+        let Hold::Move { window, grip, was, to, bar, .. } = &self.hold else { return };
+        if grip.is_none() {
+            self.clicked.iter_mut().for_each(|click| click.is_up = true);
+            return self.let_go(shell);
+        }
         let in_bar = bar.zone_at(at);
         let in_bar = in_bar.map(|(screen, layout, zone)| (screen.to_owned(), layout, zone));
         let (window, was) = (window.clone(), *was);

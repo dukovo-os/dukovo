@@ -9,6 +9,7 @@ use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::painter::Painter;
+use dukui_render::paper::Part;
 use dukui_render::scene::Scene;
 use dukui_render::tiles::TileWorkers;
 
@@ -27,6 +28,9 @@ const BASMALA: &str = "بِسْمِ \u{627}\u{644}\u{644}\u{651}\u{670}\u{647} �
 
 /// The bytes of the name of God in [`BASMALA`].
 const LIGATURE: Range<usize> = 13..25;
+
+/// A page larger than any text here.
+const EVERYWHERE: Rect = Rect::new(Point::new(0.0, 0.0), Size::new(1000.0, 1000.0));
 
 /// `count` threads taking pieces in turn: the calling one and the rest
 /// made for the call.
@@ -756,4 +760,111 @@ fn fonts_shapers_and_layouts_are_shared_between_threads() {
     shared::<Laid>();
     cloned::<Fonts>();
     cloned::<Shaper>();
+}
+
+/// What a page keeps of `laid`: each run's glyphs as the letters they stand
+/// for.
+fn spelled(laid: &Laid) -> Vec<Vec<String>> {
+    let mut scene = Scene::for_paper(4.0);
+    let mut painter = Painter::new(&mut scene, EVERYWHERE);
+    laid.paint(&mut painter, Point::new(0.0, 0.0), Color::rgb8(0, 0, 0), Antialias::Gray);
+    let run = |part: Part<'_>| {
+        let Part::Glyphs(glyphs) = part else { panic!("{part:?}") };
+        let (text, of) = glyphs.letters().expect("a page's glyphs have letters");
+        assert_eq!(of.len(), glyphs.glyphs().len());
+        of.iter().map(|range| text[range.clone()].to_owned()).collect()
+    };
+    scene.parts().map(run).collect()
+}
+
+#[test]
+fn a_few_lines_of_a_text_are_drawn_where_they_are_in_the_whole() {
+    let laid = lay("A long line about a lake", &TextStyle::body(), &Options::default(), Some(60.0));
+    let last = laid.lines().len() - 1;
+    assert!(last >= 2, "{:?}", laid.lines());
+    let places = |lines: Range<usize>| {
+        let mut scene = Scene::for_paper(4.0);
+        let mut painter = Painter::new(&mut scene, EVERYWHERE);
+        let (at, black) = (Point::new(5.0, 5.0), Color::rgb8(0, 0, 0));
+        laid.paint_lines(&mut painter, lines, at, black, Antialias::Gray);
+        let mut places = Vec::new();
+        for part in scene.parts() {
+            let Part::Glyphs(glyphs) = part else { panic!("{part:?}") };
+            places.extend(glyphs.glyphs().iter().map(|glyph| (glyph.id, glyph.x, glyph.y)));
+        }
+        places
+    };
+    let pieces = [places(0..1), places(1..last), places(last..last + 1)];
+    assert!(pieces.iter().all(|piece| !piece.is_empty()));
+    assert_eq!(pieces.concat(), places(0..last + 1));
+}
+
+#[test]
+fn a_shaper_apart_has_the_fonts_and_a_cache_of_its_own() {
+    let shaper = Shaper::new(Fonts::for_tests());
+    let apart = shaper.apart();
+    let lay = |shaper: &Shaper| {
+        shaper.layout("Lake", &TextStyle::body(), &Options::default(), None, 1.0).size()
+    };
+    let size = lay(&apart);
+    assert_eq!(shaper.cached_bytes(), (0, 0));
+    assert_eq!(lay(&shaper), size);
+}
+
+#[test]
+fn a_page_keeps_the_letters_each_glyph_stands_for() {
+    let laid = lay("Duke, 7\u{301}", &TextStyle::body(), &Options::default(), None);
+    let all = spelled(&laid).concat().concat();
+    // The accent is a glyph of its own, which stands for the whole letter.
+    assert!(all.starts_with("Duke, 7\u{301}"), "{all:?}");
+
+    let laid = lay(BASMALA, &TextStyle::body(), &Options::default(), None);
+    let name = &BASMALA[LIGATURE];
+    assert!(spelled(&laid).concat().iter().any(|letters| letters == name));
+
+    let trimmed = one_line(Truncate::End);
+    let laid = lay("A long line about a lake", &TextStyle::body(), &trimmed, Some(60.0));
+    let all = spelled(&laid).concat();
+    assert_eq!(all.last().map(String::as_str), Some("\u{2026}"), "{all:?}");
+    let shown = all.concat();
+    let shown = shown.trim_end_matches('\u{2026}');
+    assert!("A long line about a lake".starts_with(shown), "{all:?}");
+}
+
+#[test]
+fn a_sentence_keeps_its_signs_in_a_window_that_reads_the_other_way() {
+    let right_to_left = Options { direction: Direction::RightToLeft, ..Options::default() };
+    let body = TextStyle::body();
+    // Its lines start at the right, and it reads as it does anywhere.
+    let text = "Page 1 of 2.";
+    let laid = lay(text, &body, &right_to_left, Some(300.0));
+    let dot = laid.range_rects(11..12)[0];
+    assert_close(dot.origin.x + dot.size.width, 300.0);
+    assert!(left(&laid, 0..1) < left(&laid, 5..6) && left(&laid, 5..6) < left(&laid, 10..11));
+    assert!(!laid.right_to_left());
+    // A space that hangs is past the line's end, which is its right.
+    let laid = lay("Page ", &body, &right_to_left, Some(300.0));
+    let last = laid.range_rects(3..4)[0];
+    assert_close(last.origin.x + last.size.width, 300.0);
+    // Too long for its line, it is trimmed at its own end: only the room that
+    // is left over is before it, and that is less than a letter.
+    let options = Options { max_lines: Some(1), ..right_to_left.clone() };
+    let laid = lay(text, &body, &options, Some(40.0));
+    assert!(laid.truncated());
+    assert!(left(&laid, 0..1) < laid.range_rects(0..1)[0].size.width);
+    // Hebrew does the same in an English window.
+    let laid = lay("שלום.", &body, &Options::default(), Some(300.0));
+    assert!(laid.right_to_left());
+    assert_close(laid.range_rects(8..9)[0].origin.x, 0.0);
+    // Digits have no direction, and read as the window does.
+    assert!(lay("1,137", &body, &right_to_left, None).right_to_left());
+}
+
+#[test]
+fn a_paragraph_of_a_document_starts_where_its_letters_do() {
+    let options = Options { direction: Direction::RightToLeft, ..Options::default() };
+    let text = "Lake trip.";
+    let laid = lay(text, &TextStyle::body(), &options.for_paragraph(text), Some(300.0));
+    assert_close(left(&laid, 0..1), 0.0);
+    assert_eq!(*options.for_paragraph("3."), options);
 }

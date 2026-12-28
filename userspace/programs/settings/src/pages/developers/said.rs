@@ -13,7 +13,7 @@ use dukui::prelude::*;
 use serde_json::Value;
 
 use crate::computer::{self, Computer};
-use crate::store::listed;
+use crate::store::{icon, listed};
 
 /// The bundle that has the SDK's command.
 pub(super) const SDK: &str = "org.dukovo.sdk";
@@ -27,10 +27,6 @@ const SHOWN_MOST: usize = 64;
 
 /// The most characters of a name or a folder.
 const WORDS_MOST: usize = 256;
-
-/// The pixels across that an icon is drawn at: a row's on a screen of three
-/// pixels to the point.
-const PIXELS: u16 = 84;
 
 /// Where the page's answers come from.
 #[derive(Clone, Debug)]
@@ -172,12 +168,11 @@ fn learns(app: &mut Developed, said: &Value) {
 fn icons(sources: &Sources) -> HashMap<String, Image> {
     let launchers = listed(&sources.bundled, &sources.home).unwrap_or_default();
     let ours = launchers.into_iter().filter(|launcher| launcher.developed.is_some());
-    let icon = |launcher: launchers::Launcher| {
-        let bytes = app_icon::fetch(&sources.bundled, &launcher.id, &launcher.icon).ok()?;
-        let icon = Image::decode_within(&bytes, PIXELS, PIXELS).ok()?;
+    let of = |launcher: launchers::Launcher| {
+        let icon = icon(&sources.bundled, &launcher.id, &launcher.icon)?;
         Some((launcher.id.split('/').next()?.to_owned(), icon))
     };
-    ours.take(SHOWN_MOST).filter_map(icon).collect()
+    ours.take(SHOWN_MOST).filter_map(of).collect()
 }
 
 /// Asks the computer. It waits for each program, so it is not for the

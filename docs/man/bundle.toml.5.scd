@@ -111,6 +111,8 @@ for an app built in the tree.
 	The commands a *kind* = _"command"_ adds, each name with how it runs:
 	_"sandbox"_ or _"your-access"_, or a table with *runs_with*. Without
 	it, one command named after the ID's last part runs in the sandbox.
+	No name may be that of a command of the system's own, such as _tar_: a
+	Dukovo would not install the app.
 
 *service* = _table_
 	How a *kind* = _"service"_ runs: the settings *manifest.json*(5)
@@ -138,6 +140,20 @@ for an app built in the tree.
 	What the app offers AI clients that no command says: its
 	*description* for the card that grants it, its *kinds* and the
 	programs of it that are AI clients, *client*.
+
+*opens* = _list_
+	The files and links the app opens, as *manifest.json*(5) writes
+	*entries.opens*, so that people find it under *Open with*:
+
+	```
+	[[opens]]
+	types = ["text/markdown", "text/plain"]
+	role = "edit"
+	```
+
+*types* = _list_
+	The kinds of files that the app brings, as *manifest.json*(5) writes
+	*entries.types*.
 
 *provides* = _list_
 	The interfaces the app offers other bundles, as *manifest.json*(5)

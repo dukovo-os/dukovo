@@ -29,6 +29,8 @@ mod layout;
 mod lists;
 mod menus;
 mod motion;
+mod printing;
+mod roles;
 mod style;
 mod system;
 mod tasks;

@@ -183,6 +183,7 @@ mod tests {
         let text = include_str!("../../../userspace/programs/patches/crates.toml");
         let crates = parse(text, PROGRAMS.dir).unwrap();
         for name in [
+            "krilla",
             "smithay",
             "vello_common",
             "vello_cpu",

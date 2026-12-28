@@ -756,8 +756,12 @@ size, while the person resizes by any edge or corner, maximizes or
 tiles. A window that cannot fill its screen or zone in that shape takes
 the largest size that fits and lies in the middle.
 
-The hints say that the window has changes not saved, which puts a dot on
-its close button until the pointer is on it; that it is private, so
+The hints say that the window has changes not saved, which puts a dot
+before its title, and on its close button until the pointer is on it;
+that its title opens something of the program's, from version 5 (ADR
+1250), which puts an arrow after the title and tells the program of a
+press on it, with the title's place, once no second press can make it a
+double click, which fills the screen; that it is private, so
 neither it nor a dialog of it is told to a test driver (*TEST INPUT*),
 nor is its field's text, and what is selected in it is not the primary
 selection; its kind; and whether its glass goes on behind the command
@@ -1732,7 +1736,10 @@ the updates as before. A test that binds and asks for a tree at once,
 as each run of *dukui-driver find* does, asks before the program has
 answered: windowd holds such a request until the program's whole tree
 comes, and answers that there is none if the window goes or its program
-stops describing it first. A test that goes takes its requests with it.
+stops describing it first. It holds one as well while a popup of the
+window, such as a menu, has its place and does not show yet: a click on
+an item would go to what is there still. A test that goes takes its
+requests with it.
 
 # THE WINDOW SERVER'S START
 

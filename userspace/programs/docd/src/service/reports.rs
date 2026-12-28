@@ -17,6 +17,7 @@ use crate::history::Done;
 use crate::jobs::{For, Halted, Job, Order, Stage};
 use crate::records::{Loaded, Note};
 use crate::sharing::Touched;
+use crate::versions::{Follow, Moved};
 
 impl Service {
     pub(super) fn report(&mut self, number: u64, report: Report) {
@@ -31,10 +32,17 @@ impl Service {
                 | Report::Clashes { more: false, .. }
                 | Report::Locked { .. }
         );
+        if halts && self.is_moving(number) {
+            return self.halts(number, &report);
+        }
+        let Some(job) = self.jobs.get_mut(number) else { return };
         match report {
             Report::On(disks) => job.disks = Some(disks.into_iter().collect()),
             Report::Kept(path) => {
-                if let Some(job) = self.drop_job(number) {
+                if self.is_moving(number) {
+                    self.does_not_move(number, file_work::apps::Refused::NotAllowed);
+                    self.drop_job(number);
+                } else if let Some(job) = self.drop_job(number) {
                     self.answer_last(job.asker, Answer::Refused(Refusal::Kept(path)));
                 }
                 return;
@@ -143,6 +151,9 @@ impl Service {
             Some(_) => made(&job.steps, &job.items),
             None => (Vec::new(), Vec::new()),
         };
+        let follows = job.went();
+        let moved: Vec<Moved> = job.steps.iter().filter_map(Moved::by).collect();
+        let moving = self.apps.moves.remove(&number);
         let mut bytes = 0;
         let fits = |left: &&Left| {
             bytes += Left::size(left);
@@ -151,7 +162,7 @@ impl Service {
         let left = job.left.iter().take(End::SHOWN).take_while(fits).cloned().collect();
         let end = End { act, ended, left, made, went };
         let bare = End { left: Vec::new(), made: Vec::new(), went: Vec::new(), ..end.clone() };
-        let stays = bare.ended.left > 0 && job.is_seen();
+        let stays = bare.ended.left > 0 && job.is_seen() && moving.is_none();
         if let Some(progress) = &mut job.progress {
             progress.now = None;
         }
@@ -163,7 +174,15 @@ impl Service {
         if stays {
             self.show_to(number, asker);
         }
-        self.answer_last(asker, Answer::Ended(Box::new(end)));
+        self.does.extend(follows.map(Does::Follow));
+        if let Some(moving) = moving {
+            self.moved(moving, asker, moved, end);
+        } else {
+            if !moved.is_empty() {
+                self.does.push(Does::Follow(Follow::Did(moved)));
+            }
+            self.answer_last(asker, Answer::Ended(Box::new(end)));
+        }
         if !stays {
             self.tell_rows();
             self.take_off(number);
@@ -260,6 +279,11 @@ impl Service {
             };
             return self.ended(number, nothing);
         }
+        if self.is_moving(number) {
+            let why = Why::Other("the work was cut off".into());
+            self.does_not_move(number, file_work::apps::Refused::Failed(why));
+        }
+        let Some(job) = self.jobs.get_mut(number) else { return };
         job.stage = Stage::CutOff;
         job.goes_on = false;
         job.halted = None;

@@ -58,6 +58,8 @@ pub struct Entry {
     pub private: bool,
     /// It does not answer.
     pub stuck: bool,
+    /// What it shows is not saved.
+    pub edited: bool,
     /// It has the keyboard.
     pub active: bool,
     /// Larger the later it had the keyboard.
@@ -93,6 +95,7 @@ fn entry(window: &ShellWindow, screen: ScreenId, apps: &Apps) -> Entry {
         minimized: window.is(state::MINIMIZED),
         private: window.is(state::PRIVATE),
         stuck: window.is(state::STUCK),
+        edited: window.is(state::EDITED),
         active: window.active(),
         used: window.used,
         elsewhere: None,

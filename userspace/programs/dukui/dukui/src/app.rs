@@ -15,6 +15,7 @@
 
 use std::any::TypeId;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use manifest::bundle::Manifest;
 use unic_langid::LanguageIdentifier;
@@ -22,6 +23,7 @@ use unic_langid::LanguageIdentifier;
 use crate::about::{About, Facts};
 use crate::component::Component;
 use crate::context;
+use crate::document::{AnyDesk, Chosen, Desk, Doc, Document, DocumentWindow, Recent, Source};
 use crate::error::{Error, Result};
 use crate::host::{MakePanel, Opens, OwnWindow, OwnWindows};
 use crate::i18n::{self, Catalog, Translations};
@@ -93,6 +95,8 @@ pub struct App {
     pub(crate) panels: Vec<MakePanel>,
     /// What it has of a past as it starts.
     pub(crate) begin: Begin,
+    /// What it has for its documents (`App::documents`).
+    desk: Option<Rc<dyn AnyDesk>>,
 }
 
 /// What an app has of a past as it starts, and whether it keeps what comes.
@@ -232,6 +236,7 @@ impl App {
             stays: None,
             panels: Vec::new(),
             begin: Begin::Plain,
+            desk: None,
         }
     }
 
@@ -454,6 +459,50 @@ impl App {
         self
     }
 
+    /// Has the app documents of the type `T`, each in a window of its own
+    /// that `make` describes: `.documents(|doc: Doc<Letter>| Editor::new(doc))`,
+    /// or the component in a [`Window`] with the window's options, which are
+    /// the same for every document.
+    ///
+    /// The window reads the document, saves it by itself, keeps what is in no
+    /// file yet, and asks before anything would be lost. The app has the File
+    /// menu's commands from New to Print, which its component does not
+    /// handle, and opens the files it is launched with. It starts with a new
+    /// document, or with [`App::start_page`]. The app describes no
+    /// [`App::window`] of its own.
+    ///
+    /// # Panics
+    ///
+    /// If the app has documents of another type already.
+    #[must_use]
+    pub fn documents<T: Document, C: Component, W: IntoWindow<C>>(
+        mut self,
+        make: impl Fn(Doc<T>) -> W + 'static,
+    ) -> App {
+        assert!(self.desk.is_none(), "the app has documents already: `.documents` is said once");
+        let desk = Desk::new(move |document| make(document).into_window());
+        let new = Rc::clone(&desk);
+        self.window = Some(OwnWindow::new(move || new.window(Source::New)));
+        let files = Rc::clone(&desk);
+        self.opens.files_with(move |file| files.window(Source::File(file.into())));
+        self.desk = Some(desk);
+        self.model(Chosen::default()).stored::<Recent>().restores::<DocumentWindow<T, C>>()
+    }
+
+    /// Starts an app of [`App::documents`] with the window `make` describes
+    /// in place of a new document, when the person starts it with no file and
+    /// nothing comes back: a [`StartPage`](crate::StartPage), or a component
+    /// of the app's own.
+    ///
+    /// # Panics
+    ///
+    /// If the app has no documents.
+    #[must_use]
+    pub fn start_page<C: Component, W: IntoWindow<C>>(self, make: impl Fn() -> W + 'static) -> App {
+        assert!(self.desk.is_some(), "`.start_page` comes after `.documents`, which it opens");
+        self.window(make)
+    }
+
     /// Has the app one window of its first kind at most: New Window is not
     /// offered, as for a game or a calculator.
     #[must_use]
@@ -575,6 +624,10 @@ impl App {
         }
         for (_, make) in self.models {
             make(&mut runtime);
+        }
+        if let Some(desk) = self.desk {
+            desk.begin(&self.id, runtime.split_rng());
+            context::set_desk(desk);
         }
         runtime.start_app_models();
         runtime

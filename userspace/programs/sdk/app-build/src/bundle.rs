@@ -1012,6 +1012,17 @@ mod tests {
         assert_eq!(of_the_guide.address, "https://alex.github.io/notes/");
     }
 
+    /// What the guides show is a bundle.toml that is read.
+    #[test]
+    fn the_guides_show_what_a_bundle_toml_takes() {
+        let app = Bundle::parse(include_str!("bundle/guide_app.toml")).unwrap();
+        assert_eq!(app.kind, Kind::App);
+        let command = Bundle::parse(include_str!("bundle/guide_command.toml")).unwrap();
+        assert_eq!(command.commands["wordcount"], "your-access");
+        let service = Bundle::parse(include_str!("bundle/guide_service.toml")).unwrap();
+        assert_eq!(service.kind, Kind::Service);
+    }
+
     #[test]
     fn the_handbooks_app_opens_what_it_says() {
         let opens = with(include_str!("bundle/opens.toml")).unwrap().opens.unwrap();

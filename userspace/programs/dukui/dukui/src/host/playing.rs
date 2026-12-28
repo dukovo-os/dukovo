@@ -76,10 +76,18 @@ impl Playing {
                     return;
                 }
                 WindowCall::Close(None) => self.close(host, from),
+                WindowCall::Rekey(key) => {
+                    if let Some(window) = self.windows.iter_mut().find(|had| Some(had.root) == from)
+                    {
+                        context::rekey_window(window.public, key.clone());
+                        window.spec.unique = key;
+                    }
+                }
                 // The recording has what the other window did then.
                 WindowCall::Close(Some(_))
                 | WindowCall::Focus { .. }
                 | WindowCall::TakeKeyboard { .. }
+                | WindowCall::Undo
                 | WindowCall::Palette => {}
             }
         }

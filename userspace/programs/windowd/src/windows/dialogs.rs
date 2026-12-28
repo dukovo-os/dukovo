@@ -176,7 +176,7 @@ impl Windows {
     /// The window `window` is fastened to, and the one that is fastened
     /// to, and so on: the window that comes forward, moves and
     /// minimizes for it. A window that is not attached is its own.
-    pub(super) fn holder(&self, window: &Window) -> Window {
+    pub fn holder(&self, window: &Window) -> Window {
         let mut holder = window.clone();
         while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
             let Some(parent) = framed.parent.clone() else { break };

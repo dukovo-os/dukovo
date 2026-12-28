@@ -227,6 +227,12 @@ pub enum Route {
         /// The model's type's name, for a debug build's message.
         name: &'static str,
     },
+    /// To the root component of the window, which has this group: what DukUI
+    /// shows in the view of a part of its own.
+    Window {
+        /// The group's type.
+        group: TypeId,
+    },
 }
 
 impl Route {
@@ -234,6 +240,12 @@ impl Route {
     #[must_use]
     pub fn model<G: ModelCommands>() -> Route {
         Route::Model { model: TypeId::of::<G::Model>(), name: std::any::type_name::<G::Model>() }
+    }
+
+    /// The route of a command of the group `G` that the window's root
+    /// component has.
+    pub(crate) fn window<G: Commands>() -> Route {
+        Route::Window { group: TypeId::of::<G>() }
     }
 }
 

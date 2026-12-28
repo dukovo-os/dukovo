@@ -8,6 +8,7 @@ use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::{MarkKind, Visible};
 
+use crate::reference::roles;
 use crate::shown;
 
 #[derive(Clone, PartialEq)]
@@ -20,6 +21,8 @@ struct Playlist {
     songs: Vec<Song>,
     selected: Selection<u32>,
     playing: Option<u32>,
+    /// The song that is still on its way.
+    coming: Option<u32>,
     covers_wanted: Keys<u32>,
 }
 
@@ -29,7 +32,7 @@ impl Default for Playlist {
         let songs = (1..).zip(titles).map(|(id, title)| Song { id, title }).collect();
         let mut selected = Selection::default();
         selected.select(2);
-        Playlist { songs, selected, playing: None, covers_wanted: Keys::new() }
+        Playlist { songs, selected, playing: None, coming: None, covers_wanted: Keys::new() }
     }
 }
 
@@ -37,6 +40,8 @@ impl Default for Playlist {
 enum SongCommand {
     /// Plays a song.
     Play(u32),
+    /// Stops the download of a song.
+    Stop(u32),
     /// Selects songs.
     #[command(internal)]
     Select(SelectionChange<u32>),
@@ -56,6 +61,17 @@ impl Playlist {
     fn row(&self, song: &Song) -> Element<SongCommand> {
         row![text(Text::data(song.title))].padding(Space::Related)
     }
+
+    // ANCHOR: RowState
+    /// A song that is still on its way says so, and has a button to stop it.
+    fn state(&self, song: &Song) -> RowState<SongCommand> {
+        if self.coming == Some(song.id) {
+            RowState::busy(t!("song-coming")).button(t!("song-stop"), SongCommand::Stop(song.id))
+        } else {
+            RowState::plain()
+        }
+    }
+    // ANCHOR_END: RowState
 
     // ANCHOR: MarkKind
     /// Marks the song that plays on the scroll bar, by its title.
@@ -106,12 +122,14 @@ impl Component for Playlist {
             .reorder(SongCommand::Move)
             .on_visible(SongCommand::Show)
             .marks(Self::marks)
+            .row_state(Self::state)
             .accessible_name(t!("song-songs"))
     }
 
     fn run(&mut self, command: SongCommand, _cx: &mut Cx<Self>) {
         match command {
             SongCommand::Play(id) => self.playing = Some(id),
+            SongCommand::Stop(_) => self.coming = None,
             // ANCHOR: SelectionChange
             SongCommand::Select(change) => self.selected.apply(change),
             // ANCHOR_END: SelectionChange
@@ -137,4 +155,18 @@ fn a_click_selects_one_song() {
     app.click(Role::ListItem, "Paper Boats");
     assert!(app.find(Role::ListItem, "Paper Boats").is_selected());
     assert!(!app.find(Role::ListItem, "Low Tide").is_selected());
+}
+
+#[test]
+fn a_download_is_stopped_at_its_song() {
+    let mut app = TestApp::showing(Playlist { coming: Some(3), ..Playlist::default() });
+    assert!(app.find(Role::ListItem, "Paper Boats").is_busy());
+    app.press("Tab Enter");
+    assert!(!app.find(Role::ListItem, "Paper Boats").is_busy());
+}
+
+#[test]
+fn the_songs_are_read_as_a_list() {
+    let mut app = TestApp::new(list_picture());
+    roles::hold(&mut app, &[("list", Role::List, "Songs")]);
 }

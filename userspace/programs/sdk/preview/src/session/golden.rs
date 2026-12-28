@@ -8,6 +8,7 @@
 //! own test programs compare them all again when the person looks.
 
 use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -68,6 +69,9 @@ pub struct Golden {
     failed: Option<String>,
     /// The threads that settle.
     settles: AtWork,
+    /// Held by the one of them whose turn it is, until it has told how many
+    /// pictures there are: what is heard last was counted last.
+    turn: Arc<Mutex<()>>,
     at_work: AtWork,
 }
 
@@ -82,7 +86,8 @@ impl Golden {
     /// go through them say `at_work` that they are.
     pub fn new(pictures: Pictures, at_work: AtWork) -> Golden {
         let (seen, settles) = (Seen::default(), AtWork::default());
-        Golden { pictures, seen, number: 0, looks: None, failed: None, settles, at_work }
+        let turn = Arc::default();
+        Golden { pictures, seen, number: 0, looks: None, failed: None, settles, turn, at_work }
     }
 
     /// What was seen last.
@@ -171,8 +176,9 @@ impl Golden {
         let these: Vec<Difference> = self.seen.differing.extract_if(.., these).collect();
         let (number, pictures) = (self.number, self.pictures.clone());
         let work = (self.settles.begin(), self.at_work.begin());
-        let all = these.clone();
+        let (all, turn) = (these.clone(), Arc::clone(&self.turn));
         let settles = move || {
+            let turn = turn.lock().unwrap_or_else(PoisonError::into_inner);
             let mut these = these.into_iter();
             let mut result = Ok(());
             while let Some(one) = these.as_slice().first().filter(|_| result.is_ok()) {
@@ -182,6 +188,7 @@ impl Golden {
                 }
             }
             said(number, Said::Settled(these.collect(), result.and_then(|()| pictures.count())));
+            drop(turn);
             drop(work);
         };
         if let Err(error) = thread::Builder::new().name("preview-take".into()).spawn(settles) {

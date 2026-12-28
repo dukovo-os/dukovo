@@ -155,9 +155,7 @@ pub(crate) use drag::START as DRAG_START;
 #[cfg(feature = "testing")]
 pub(crate) use input::LONG_PRESS;
 pub(crate) use notices::Answer as NoticeAnswer;
-#[cfg(any(test, feature = "shell"))]
-pub(crate) use opening::MadeWindow;
-pub(crate) use opening::{Opens, OwnWindow, OwnWindows};
+pub(crate) use opening::{MadeWindow, Opens, OwnWindow, OwnWindows};
 #[cfg(test)]
 pub(crate) use pointed::Pointed;
 use title_bar::FrameTold;
@@ -415,6 +413,9 @@ pub(crate) struct WindowHost {
     /// The focus is placed once the view next lays out: on the first stop
     /// when this is true, as the window first shows.
     focus_due: Option<bool>,
+    /// The window shows nothing that takes the focus, as one does whose file
+    /// is still being read, so the first stop that comes is given it.
+    focus_waits: bool,
     /// The page stacks that showed another page, which move the focus
     /// into it once the view next lays out (`Effect::FocusPage`).
     pages_due: Vec<effects::PageShown>,
@@ -568,6 +569,7 @@ impl WindowHost {
             drag: drag::Drag::default(),
             dock: dock::Dock::default(),
             focus_due: None,
+            focus_waits: false,
             pages_due: Vec::new(),
             planner: Planner::default(),
             rate: None,
@@ -835,6 +837,7 @@ impl WindowHost {
                 self.find_before_press(app, None);
                 self.lay_out(app);
                 app.runtime.arrives_by(Via::Reader);
+                self.reader_opens(app, &request);
                 if !self.list_act(app, &request) {
                     let dispatched = self.tree.perform(&request);
                     self.send(app, &dispatched.sent);
@@ -869,7 +872,8 @@ impl WindowHost {
             | Event::Presented { .. }
             | Event::Discarded { .. }
             | Event::Free(_)
-            | Event::Placed { .. } => {}
+            | Event::Placed { .. }
+            | Event::TitlePressed { .. } => {}
         }
     }
 
@@ -1064,7 +1068,7 @@ impl WindowHost {
             self.guard.bar_changed((app.clock)());
         }
         self.ask_for_chooser(app);
-        let dock_changed = bar_changed | self.take_chooser(app);
+        let dock_changed = bar_changed | self.take_dialogs(app);
         let taken = app.runtime.take_window_view(self.root);
         if taken.is_none() && !ran && !dock_changed {
             return;
@@ -1160,7 +1164,7 @@ impl WindowHost {
         // place, and whatever stands at its old one is not what the person
         // types into.
         if refilled {
-            self.tree.refocus();
+            self.refocus();
         }
         self.lists_go_on = self.tree.lists_go_on();
         if self.show_named_menus(app) {
@@ -1272,6 +1276,17 @@ impl WindowHost {
         self.tree.moving()
     }
 
+    /// Records the window's scene. One that a test looks at is drawn anew:
+    /// what is drawn again has none of its words
+    /// (`Scene::words`).
+    fn paint(&mut self) -> Scene {
+        #[cfg(feature = "testing")]
+        if !self.layered {
+            return self.tree.paint_anew();
+        }
+        self.tree.paint()
+    }
+
     /// Builds the window's frame, begun at `start`, and hands it to the
     /// render thread.
     fn draw<P: Platform>(&mut self, app: &mut Common<P>, start: u64) {
@@ -1282,11 +1297,12 @@ impl WindowHost {
         self.drawn_for = Some(shows);
         self.tree.set_motion_time(self.motion_time(shows));
         self.lay_out(app);
+        self.focus_came(app);
         let laid_out = (app.clock)();
         let painting = crate::marks::paint();
         self.tree.set_layered(self.layered);
         self.tree.set_lifting(self.lifting());
-        let scene = Arc::new(self.tree.paint());
+        let scene = Arc::new(self.paint());
         // Taken after the paint, which counts where an element left the
         // window's scene for a layer of its own or came back to it.
         let damaged = self.tree.take_damage();
@@ -1523,6 +1539,7 @@ impl<P: Platform> AppHost<P> {
     /// The person's own dialog open in the driven window.
     pub(crate) fn open_dialog(&self) -> Option<DialogKind> {
         self.open_chooser()
+            .or_else(|| self.open_print())
             .or_else(|| self.shown().emoji.is_open().then_some(DialogKind::EmojiPicker))
     }
 

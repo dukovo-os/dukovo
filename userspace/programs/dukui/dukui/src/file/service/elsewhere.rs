@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 
-use file_work::apps::{Ask, Reply};
+use file_work::apps::Ask;
 
 use super::NotDone;
 
@@ -32,7 +32,7 @@ impl Asking {
         Ok(Closer)
     }
 
-    pub(super) fn answer(&mut self) -> Result<(Reply, Vec<File>), NotDone> {
+    pub(super) fn answer<R>(&mut self) -> Result<(R, Vec<File>), NotDone> {
         match *self {}
     }
 }

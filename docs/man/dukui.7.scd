@@ -495,5 +495,6 @@ opens a window that shows what the app is made of and what it does; see
 # SEE ALSO
 
 *dukui*(1), *dukui-gallery*(1), *dukui-commands*(5),
-*dukui-inspector*(7), *dukui-reserved*(7),
+*dukui-documents*(7), *dukui-inspector*(7), *dukui-print*(7),
+*dukui-reserved*(7),
 *dukovo-global-shortcuts*(7), *dukovo-accessibility*(7), *windowd*(1)

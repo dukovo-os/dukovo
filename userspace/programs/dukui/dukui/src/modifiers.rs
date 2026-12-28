@@ -61,6 +61,9 @@ pub(crate) struct Modifiers {
     pub(crate) keep_direction: bool,
     /// Whether the element takes the focus when its window opens.
     pub(crate) initial_focus: bool,
+    /// Whether the window first gives the focus to what is outside the
+    /// element, if anything there takes it.
+    pub(crate) focused_last: bool,
     pub(crate) layout_data: Option<LayoutData>,
     pub(crate) accessible_name: Option<Text>,
     pub(crate) description: Option<Text>,
@@ -68,6 +71,11 @@ pub(crate) struct Modifiers {
     pub(crate) heading_level: Option<u8>,
     pub(crate) marker: Option<DataColor>,
     pub(crate) tint: Option<DataColor>,
+    /// Whether a page shows the element whole or not at all.
+    pub(crate) keep_together: bool,
+    /// Whether what is in the element is there to be looked at alone: it can
+    /// be scrolled, and no press, key or focus and no command reaches it.
+    pub(crate) still: bool,
     /// Whether a form sets the element in by the indent, as a dependent
     /// option.
     pub(crate) indent: bool,
@@ -77,7 +85,7 @@ pub(crate) struct Modifiers {
     /// What `.tooltip(..)` says.
     pub(crate) tooltip: Option<Text>,
     /// The panel `.popover(..)` shows while it is open.
-    pub(crate) popover: Option<crate::popover::Popover>,
+    pub(crate) popover: Option<Box<crate::popover::Popover>>,
     /// The card `.hover_card(..)` shows when the pointer rests.
     pub(crate) hover_card: Option<crate::popover::HoverCard>,
     /// Whether the element's ground goes on from the window's frame, in the
@@ -98,6 +106,9 @@ pub(crate) struct Modifiers {
     pub(crate) window_title: Option<Option<Text>>,
     /// What `.edited(..)` says.
     pub(crate) edited: Option<bool>,
+    /// Whether the window's title opens something, which the window of a
+    /// document says of its own.
+    pub(crate) title_opens: Option<bool>,
     /// What `.full_screen(..)` says.
     pub(crate) full_screen: Option<FullScreen>,
     /// The content `.title_bar(..)` puts in the title bar.
@@ -114,7 +125,23 @@ pub(crate) struct Modifiers {
     pub(crate) own_ring: bool,
 }
 
+// With the two counts of its `Rc` it fits a kilobyte: the C library's blocks
+// are powers of two, so one byte more takes two kilobytes for each element.
+const _: () = assert!(size_of::<Modifiers>() + 2 * size_of::<usize>() <= 1024);
+
+thread_local! {
+    static NONE: Rc<Modifiers> = Rc::default();
+}
+
 impl Modifiers {
+    /// The modifiers of an element that has none of its own. They are one
+    /// value for all of them, since they take a kilobyte and most elements of
+    /// a long list have none.
+    pub(crate) fn none() -> Rc<Modifiers> {
+        // The value may be gone where an element is made as its thread ends.
+        NONE.try_with(Rc::clone).unwrap_or_default()
+    }
+
     /// Whether the element is drawn moved, sized or turned from where the
     /// layout placed it.
     pub(crate) fn moves(&self) -> bool {
@@ -131,6 +158,7 @@ impl Modifiers {
         let of_the_window = Modifiers {
             window_title: other.window_title.clone(),
             edited: other.edited,
+            title_opens: other.title_opens,
             full_screen: other.full_screen.clone(),
             taskbar_progress: other.taskbar_progress,
             ..self.clone()
@@ -209,8 +237,20 @@ impl PartialEq for TitleBar {
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use super::Modifiers;
-    use crate::layout::{Transform, Vector};
+    use crate::element::{Element, IntoElement};
+    use crate::layout::{Space, Transform, Vector};
+
+    #[test]
+    fn elements_without_any_share_one_value() {
+        let (one, other) = (Element::<()>::empty(), Element::<()>::empty());
+        assert!(Rc::ptr_eq(&one.node.modifiers, &other.node.modifiers));
+        let padded = one.padding(Space::Related);
+        assert!(!Rc::ptr_eq(&padded.node.modifiers, &other.node.modifiers));
+        assert_eq!(*other.node.modifiers, Modifiers::default());
+    }
 
     #[test]
     fn the_default_moves_nothing_and_turns_reduce_to_a_whole_turn() {

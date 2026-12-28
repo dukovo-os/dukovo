@@ -51,7 +51,7 @@ const WRENCH: [(f32, f32); 23] = [
 ];
 
 /// The badge's blue at its top and at its bottom, the line around it and
-/// the wrench. They are the same in every theme, as an icon's colours are,
+/// the wrench. They are the same in every theme, as an icon's colors are,
 /// and the wrench reads on both blues.
 const TOP: Colour = Colour::rgb(0x5a_a7f0);
 const BOTTOM: Colour = Colour::rgb(0x1f_5fa6);

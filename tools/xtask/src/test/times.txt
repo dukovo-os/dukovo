@@ -177,6 +177,7 @@ disk-readers 139
 disk-writers 62
 dukovo-check 240
 dukui-actions 700
+dukui-documents 240
 dukui-frames 82
 dukui-gallery 110
 dukui-input 55

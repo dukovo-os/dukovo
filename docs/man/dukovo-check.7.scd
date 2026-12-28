@@ -200,10 +200,10 @@ the function calls.
 
 *bundle*, *project*, *manifest*, *files*, *icon*
 	_bundle.toml_ or _Cargo.toml_ says something that no app can have, names
-	a file that is not there or holds a line that nothing reads. The
-	finding is at the line. *--fix* corrects a key that is one letter off,
-	and takes away a *version* that _Cargo.toml_ has already.
-	*bundle.toml*(5) has every key.
+	a file that is not there, gives a command the name of one of the
+	system's own or holds a line that nothing reads. The finding is at the
+	line. *--fix* corrects a key that is one letter off, and takes away a
+	*version* that _Cargo.toml_ has already. *bundle.toml*(5) has every key.
 
 *permissions*
 	The code uses what _bundle.toml_ does not ask for, so the app would be
@@ -213,10 +213,21 @@ the function calls.
 *commands*
 	A command that the last packed version had is gone or takes less, while
 	the major version is the same: scripts, shortcuts and AI clients that
-	use it would stop. Keep it, or give the app a new major version. A
-	command that the code has and the _commands_ folder lacks is advice:
-	*dukovo test* writes the folder. What else is wrong with a command is
-	told by the rules of *dukui-commands*(5), by their own names.
+	use it would stop. Keep it, or give the app a new major version. What
+	else is wrong with a command is told by the rules of
+	*dukui-commands*(5), by their own names.
+
+*commands-folder*
+	The _commands_ folder, from which the bundle says what scripts and AI
+	clients can do, is not what the code declares. A file whose commands the
+	program does not have would offer what does not work: delete it. A
+	command that the folder lacks is advice, since *dukovo run*, *dukovo
+	test* and *dukovo pack* write it.
+
+*unanswered*
+	A command, a service or a bundle of files has a _commands_ folder.
+	Scripts and AI clients would be offered what it names, and only an app
+	with a window answers them, so every call would fail. Delete the folder.
 
 *unrecorded*
 	A function asks the clock or chance by itself, as with *Instant::now()*
@@ -254,6 +265,16 @@ the function calls.
 	  their own version of the crate.
 	- A crate came without the text that its license wants carried along.
 	- *dukovo* does not know the license: somebody has to read it.
+
+*own-settings*
+	The _config.toml_ in Cargo's home, _~/.cargo_, changes the release
+	profile or has flags for every system. Cargo puts it over what the
+	project says, so the same code gives another package on a computer that
+	does not have that file, and flags such as *-Ctarget-cpu=native* make a
+	program that other computers cannot run. (Advice.)
+
+	Take the setting out there. If the app needs it, a profile belongs in
+	the project's _Cargo.toml_, and flags in its _.cargo/config.toml_.
 
 *size*
 	The bundle is more than a tenth and a megabyte larger than that of the

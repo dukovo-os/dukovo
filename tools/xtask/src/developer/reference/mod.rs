@@ -14,6 +14,7 @@
 mod examples;
 mod json;
 mod manuals;
+mod roles;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -24,9 +25,10 @@ use serde_json::Value;
 
 use self::examples::{Example, Examples};
 use self::json::{Crates, Id, Item, ids};
+use self::roles::Roles;
 pub use self::words::unfit;
-use super::layout::{Entry, Group, Tree};
-use super::{Page, contents, services};
+use super::layout::{Entry, Group, Look, Tree};
+use super::{Page, contents, page, services};
 use crate::site;
 use crate::{Ctx, Error, Result};
 
@@ -39,7 +41,7 @@ const MOST_USES: usize = 14;
 pub struct Reference {
     pub pages: Vec<Page>,
     pub tree: Tree,
-    /// The page of each name.
+    /// The address of each name: its page, and the place on it of a member.
     addresses: BTreeMap<String, String>,
     /// What is missing, for `--check`.
     pub problems: Vec<String>,
@@ -52,7 +54,7 @@ impl Reference {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
 struct Plan {
     /// Names that an app gets from elsewhere, which have their own pages
     /// there.
@@ -61,6 +63,13 @@ struct Plan {
     /// way, and traits that only DukUI's own types have. Their pages say what
     /// gives them, and need no example.
     unwritten: BTreeSet<String>,
+    /// The macros that make an element, which their declarations do not say.
+    elements: BTreeSet<String>,
+    /// The traits whose methods an app calls and never writes.
+    called: BTreeSet<String>,
+    /// What people who know another kit look for, by the title of the page
+    /// that has it here.
+    other_names: BTreeMap<String, Vec<String>>,
     /// What the first page says.
     words: String,
     group: Vec<PlannedGroup>,
@@ -78,6 +87,19 @@ struct PlannedGroup {
     /// Names it takes from files that are another group's.
     #[serde(default)]
     also: Vec<String>,
+    /// What its page shows first, by what each is for. The names that are in
+    /// none come last.
+    #[serde(default)]
+    topic: Vec<Topic>,
+}
+
+/// Names of a group that belong together, in the order they are read.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Topic {
+    title: String,
+    /// The titles of the pages, such as `row!`.
+    names: Vec<String>,
 }
 
 /// A public name, and every way an app can reach it.
@@ -123,7 +145,8 @@ pub fn read(ctx: &Ctx, tree: usize) -> Result<Reference> {
         crates: &crates,
         examples: Examples::read(ctx)?,
         addresses: &addresses,
-        unwritten: &plan.unwritten,
+        plan: &plan,
+        roles: Roles::read(ctx)?,
         pages: HashMap::new(),
         uses: Uses::default(),
         files: HashMap::new(),
@@ -141,7 +164,8 @@ pub fn read(ctx: &Ctx, tree: usize) -> Result<Reference> {
         for subject in &mine {
             made.push(book.page(subject, group, tree)?);
         }
-        let page = group_page(group, &made, tree);
+        let (page, wrong) = group_page(group, &made, tree);
+        book.problems.extend(wrong);
         let mut entry = entry(&page);
         entry.under = made.iter().map(|page| (page.title.clone(), page.path.clone())).collect();
         entries.push(entry);
@@ -151,8 +175,17 @@ pub fn read(ctx: &Ctx, tree: usize) -> Result<Reference> {
     let (manuals, manual_entry) = manuals::read(ctx, tree)?;
     pages.extend(manuals);
     entries.push(manual_entry);
-    let Book { examples, mut problems, .. } = book;
+    let Book { examples, roles, mut problems, .. } = book;
     problems.extend(examples.unused(&subjects.iter().flat_map(keys).collect()));
+    let has_page = |name: &String| subjects.iter().any(|subject| subject.title == *name);
+    for name in plan.other_names.keys().chain(&plan.elements).chain(&plan.called) {
+        if !has_page(name) {
+            problems.push(format!("{FILE} names {name}, which has no page"));
+        }
+    }
+    for name in roles.elements().filter(|name| !has_page(name)) {
+        problems.push(format!("the guide to keys and roles names {name}, which has no page"));
+    }
     Ok(Reference {
         pages,
         tree: Tree { groups: vec![Group { title: "Reference".into(), entries }] },
@@ -160,6 +193,13 @@ pub fn read(ctx: &Ctx, tree: usize) -> Result<Reference> {
         problems,
     })
 }
+
+/// The trait whose methods every element has.
+const ELEMENT: &str = "IntoElement";
+
+/// What the page of an element says of them.
+const EVERY_ELEMENT: &str = "It also takes what [every element takes](reference:IntoElement), such as its \
+    size, the room around it, a tooltip, a menu and its name for a screen reader.\n\n";
 
 fn entry(page: &Page) -> Entry {
     Entry { title: page.title.clone(), path: page.path.clone(), under: Vec::new() }
@@ -277,9 +317,26 @@ fn subjects(
             path: String::new(),
         });
     }
+    tell_apart(&mut subjects);
     subjects.sort_by_key(|subject| (subject.title.to_lowercase(), subject.title.clone()));
     give_addresses(crates, &mut subjects, plan, problems);
     subjects
+}
+
+/// Titles that several subjects have say their modules: `print::Text`
+/// beside `Text`.
+fn tell_apart(subjects: &mut [Subject]) {
+    let mut count: BTreeMap<String, usize> = BTreeMap::new();
+    for subject in subjects.iter() {
+        *count.entry(subject.title.clone()).or_default() += 1;
+    }
+    for subject in subjects {
+        if count[&subject.title] > 1
+            && let Some(module) = subject.modules.last()
+        {
+            subject.title = format!("{module}::{}", subject.title);
+        }
+    }
 }
 
 /// Which of the items that share a page gives it its words.
@@ -314,7 +371,11 @@ fn made_by_one_function(crates: &Crates, publics: &[Public]) -> BTreeMap<Id, Id>
         let Some(id) = output.as_u64().and_then(|id| u32::try_from(id).ok()) else { continue };
         let Some(made) = crates.resolve((public.id.0, id)) else { continue };
         let same_file = crates.item(made).is_some_and(|made| {
-            made.kind() == "struct" && file(made).is_some() && file(made) == file(item)
+            // `memo` gives an element as every view does, and none of its own.
+            made.kind() == "struct"
+                && made.name.as_deref() != Some("Element")
+                && file(made).is_some()
+                && file(made) == file(item)
         });
         if same_file && known.contains(&made) {
             makers.entry(made).or_default().push(public.id);
@@ -391,34 +452,57 @@ fn keys(subject: &Subject) -> Vec<String> {
 }
 
 /// The page of each name that a page may link to: `Button`, `row!`,
-/// `Cx::notify` and `testing::TestApp`. A name that two pages have is
-/// left to its longer form.
+/// `Cx::notify` and `testing::TestApp`. A name that two pages have is the
+/// one's that an app has without a module, as `Text` beside `print::Text`,
+/// or else is left to its longer form.
 fn addresses(crates: &Crates, subjects: &[Subject]) -> BTreeMap<String, String> {
-    let mut found: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
-    let mut add = |name: String, path| {
-        found.entry(name).or_default().insert(path);
-    };
+    let mut found: BTreeMap<String, Named> = BTreeMap::new();
     for subject in subjects {
-        let path = subject.path.as_str();
-        add(subject.title.clone(), path);
+        let mut add = |name: String, address: String| {
+            let named = found.entry(name).or_default();
+            if subject.modules.is_empty() {
+                named.plain.insert(address.clone());
+            }
+            named.all.insert(address);
+        };
+        add(subject.title.clone(), subject.path.clone());
         for id in subject.items.iter().chain(&subject.makes) {
             let Some(item) = crates.item(*id) else { continue };
-            add(item.name().to_string(), path);
+            add(item.name().to_string(), subject.path.clone());
             if !subject.modules.is_empty() {
-                add(format!("{}::{}", subject.modules.join("::"), item.name()), path);
+                let name = format!("{}::{}", subject.modules.join("::"), item.name());
+                add(name, subject.path.clone());
             }
             for member in members(crates, *id) {
                 if let Some(member) = crates.item(member) {
-                    add(format!("{}::{}", item.name(), member.name()), path);
+                    let address = member_address(&subject.path, member.name());
+                    add(format!("{}::{}", item.name(), member.name()), address);
                 }
             }
         }
     }
-    found
-        .into_iter()
-        .filter(|(_, paths)| paths.len() == 1)
-        .filter_map(|(name, paths)| Some((name, (*paths.first()?).to_string())))
-        .collect()
+    found.into_iter().filter_map(|(name, named)| Some((name, named.one()?))).collect()
+}
+
+/// The place of the member called `name` on the page at `path`.
+fn member_address(path: &str, name: &str) -> String {
+    format!("{path}#{}", page::member_id(name))
+}
+
+/// The addresses of one name.
+#[derive(Default)]
+struct Named {
+    all: BTreeSet<String>,
+    /// Those of what an app has without a module.
+    plain: BTreeSet<String>,
+}
+
+impl Named {
+    /// The address that the name stands for, if it does for one.
+    fn one(&self) -> Option<String> {
+        let one = [&self.all, &self.plain].into_iter().find(|pages| pages.len() == 1)?;
+        one.first().cloned()
+    }
 }
 
 /// The public methods, constants, variants, fields and required parts of
@@ -447,18 +531,19 @@ fn first_page(plan: &Plan, tree: usize) -> Page {
     let mut page =
         Page::new("reference/index".into(), "The reference".into(), "Reference", "Reference");
     page.tree = Some(tree);
+    page.look = Look::Index;
     page.source = Some(format!("{}/{FILE}", contents::FOLDER));
     let groups: Vec<String> = plan
         .group
         .iter()
         .map(|group| {
-            format!("- [{}](page:reference/{}/index): {}", group.title, group.at, group.words)
+            format!("- [{}](page:reference/{}/index)\\\n  {}", group.title, group.at, group.words)
         })
         .collect();
     page.text = format!(
-        "{}\n\n- [What an app can use of the system](page:{}): the clipboard, files, notifications \
-         and the rest, and which permission each needs.\n{}\n- [Commands and files](page:{}): `dukovo`, \
-         `bundle.toml` and the other files of a project.\n",
+        "{}\n\n- [What an app can use of the system](page:{})\\\n  The clipboard, files, \
+         notifications and the rest, and which permission each needs.\n{}\n- [Commands and \
+         files](page:{})\\\n  `dukovo`, `bundle.toml` and the other files of a project.\n",
         plan.words.trim(),
         services::PATH,
         groups.join("\n"),
@@ -467,20 +552,54 @@ fn first_page(plan: &Plan, tree: usize) -> Page {
     page
 }
 
-fn group_page(group: &PlannedGroup, pages: &[Page], tree: usize) -> Page {
+/// The page of a group: its topics, each with its names, those with a
+/// picture as cards. Gives what is wrong with the topics too.
+fn group_page(group: &PlannedGroup, pages: &[Page], tree: usize) -> (Page, Vec<String>) {
     let path = format!("reference/{}/index", group.at);
     let mut page = Page::new(path, group.title.clone(), "Reference", "Reference");
     page.tree = Some(tree);
     page.crumbs = vec![("Reference".into(), "reference/index".into())];
-    let list: Vec<String> = pages
-        .iter()
-        .map(|page| {
-            let words = site::markdown::render(&page.text, &str::to_string).summary;
-            format!("- [`{}`](page:{}): {words}", page.title, page.path)
-        })
-        .collect();
-    page.text = format!("{}\n\n{}\n", group.words, list.join("\n"));
-    page
+    page.text = format!("{}\n\n", group.words);
+    page.source = Some(format!("{}/{FILE}", contents::FOLDER));
+    let mut problems = Vec::new();
+    let mut left: Vec<&Page> = pages.iter().collect();
+    for topic in &group.topic {
+        let mut named = Vec::new();
+        for name in &topic.names {
+            match left.iter().position(|page| page.title == *name) {
+                Some(at) => named.push(left.remove(at)),
+                None => problems.push(format!("{}: {name} is not there, or twice", group.title)),
+            }
+        }
+        page.text.push_str(&format!("## {}\n\n{}", topic.title, listed(&named)));
+    }
+    if !left.is_empty() {
+        if !group.topic.is_empty() {
+            page.text.push_str("## Beside these\n\n");
+        }
+        page.text.push_str(&listed(&left));
+    }
+    (page, problems)
+}
+
+/// A list of pages, each with its first sentence: those with a picture as
+/// cards, and then the others.
+fn listed(pages: &[&Page]) -> String {
+    let picture =
+        |page: &Page| Some(page.text.split_once("](picture:")?.1.split_once(')')?.0.to_string());
+    let (mut cards, mut lines) = (String::new(), String::new());
+    for page in pages {
+        let link = format!("[`{}`](page:{})", page.title, page.path);
+        let words = words::first_sentence(&page.text);
+        match picture(page) {
+            Some(address) => cards
+                .push_str(&format!("- ![{}](picture:{address}) {link}\\\n  {words}\n", page.title)),
+            None => lines.push_str(&format!("- {link}: {words}\n")),
+        }
+    }
+    // A comment keeps the two lists apart.
+    let apart = if cards.is_empty() || lines.is_empty() { "" } else { "\n<!-- -->\n\n" };
+    format!("{cards}{apart}{lines}\n")
 }
 
 /// The functions that take a type and those that give it.
@@ -497,8 +616,9 @@ struct Book<'a> {
     examples: Examples,
     /// The page of each name.
     addresses: &'a BTreeMap<String, String>,
-    unwritten: &'a BTreeSet<String>,
-    /// The page of each item and of each member of one.
+    plan: &'a Plan,
+    roles: Roles,
+    /// The address of each item and of each member of one.
     pages: HashMap<Id, String>,
     uses: Uses,
     /// The source files read so far.
@@ -512,7 +632,8 @@ impl Book<'_> {
             for id in subject.items.iter().chain(&subject.makes) {
                 self.pages.insert(*id, subject.path.clone());
                 for member in members(self.crates, *id) {
-                    self.pages.insert(member, subject.path.clone());
+                    let name = self.crates.item(member).map_or("", Item::name);
+                    self.pages.insert(member, member_address(&subject.path, name));
                 }
             }
         }
@@ -522,14 +643,16 @@ impl Book<'_> {
                 self.uses_in(*id, &owner, &subject.path);
                 for member in members(self.crates, *id) {
                     let name = self.crates.item(member).map_or("", Item::name);
-                    self.uses_in(member, &format!("{owner}::{name}"), &subject.path);
+                    let address = member_address(&subject.path, name);
+                    self.uses_in(member, &format!("{owner}::{name}"), &address);
                 }
             }
         }
     }
 
     /// Notes which types the function `id` takes and gives.
-    fn uses_in(&mut self, id: Id, name: &str, path: &str) {
+    fn uses_in(&mut self, id: Id, name: &str, address: &str) {
+        let page = page::split_place(address).0;
         let Some(item) = self.crates.item(id).filter(|item| item.kind() == "function") else {
             return;
         };
@@ -540,8 +663,8 @@ impl Book<'_> {
         types(&inner["sig"]["output"], &mut given);
         for (found, uses) in [(taken, &mut self.uses.taken), (given, &mut self.uses.given)] {
             for used in found.into_iter().filter_map(|used| self.crates.resolve((id.0, used))) {
-                if self.pages.get(&used).is_some_and(|own| own != path) {
-                    uses.entry(used).or_default().insert((name.to_string(), path.to_string()));
+                if self.pages.get(&used).is_some_and(|own| own != page) {
+                    uses.entry(used).or_default().insert((name.to_string(), address.to_string()));
                 }
             }
         }
@@ -571,7 +694,7 @@ impl Book<'_> {
                 page.text.push_str("\n\n");
             }
             page.example = Some(file.clone());
-        } else if !shown_in_docs && !self.unwritten.contains(&subject.name) {
+        } else if !shown_in_docs && !self.plan.unwritten.contains(&subject.name) {
             self.problems.push(format!("{} has no example", subject.title));
         }
         for id in subject.items.iter().skip(1) {
@@ -580,6 +703,10 @@ impl Book<'_> {
         for id in subject.makes.iter().chain(&subject.items) {
             page.text.push_str(&self.member_lists(*id, subject.makes == Some(*id))?);
         }
+        if self.is_an_element(subject) {
+            page.text.push_str(EVERY_ELEMENT);
+        }
+        page.text.push_str(self.roles.section(&subject.title));
         if !sections.is_empty() {
             page.text.push_str(&format!("{sections}\n\n"));
         }
@@ -620,7 +747,29 @@ impl Book<'_> {
             names.insert(apart);
         }
         names.remove(&subject.title);
+        names.extend(self.plan.other_names.get(&subject.title).into_iter().flatten().cloned());
         names.into_iter().filter(|name| !name.is_empty()).collect()
+    }
+
+    /// Whether an app puts it in a view: a function or a macro that makes an
+    /// element.
+    fn is_an_element(&self, subject: &Subject) -> bool {
+        let makes_one = |id: &Id| {
+            let Some(item) = self.crates.item(*id) else { return false };
+            let inner = item.inner();
+            let output = inner["sig"]["output"].to_string();
+            output.contains("\"path\":\"Element\"")
+                || output.contains("\"path\":\"IntoElement\"")
+                || ids(&inner["impls"]).any(|block| {
+                    let block = self.crates.item((id.0, block)).map(Item::inner);
+                    block.is_some_and(|block| {
+                        block["trait"]["path"] == ELEMENT && block["blanket_impl"].is_null()
+                    })
+                })
+        };
+        subject.title != ELEMENT
+            && (self.plan.elements.contains(&subject.title)
+                || subject.items.iter().chain(&subject.makes).any(makes_one))
     }
 
     /// An item's doc comment, whose links lead to pages of the reference.
@@ -685,6 +834,7 @@ impl Book<'_> {
             let (list, term) = match item.kind() {
                 "variant" => (0, plain),
                 "struct_field" => (1, plain),
+                "function" if self.plan.called.contains(&owner) => (7, plain),
                 "function" if item.visibility == "default" => {
                     (if inner["has_body"] == true { 3 } else { 2 }, plain)
                 }
@@ -797,8 +947,8 @@ impl Book<'_> {
         }
         let text = words::source(&self.files[&span.filename], span);
         // What a macro wrote stands at the macro's call, which says nothing
-        // of it.
-        let own = text.contains(item.name());
+        // of how it is declared.
+        let own = text.contains(item.name()) && !words::is_call_of_a_macro(&text);
         Ok(if own { text } else { item.name().to_string() })
     }
 }
@@ -836,6 +986,19 @@ fn types(value: &Value, found: &mut Vec<u32>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_name_of_two_pages_is_the_one_s_without_a_module() {
+        let one = |all: &[&str], plain: &[&str]| {
+            let [all, plain] =
+                [all, plain].map(|list| list.iter().map(ToString::to_string).collect());
+            super::Named { all, plain }.one()
+        };
+        let both = ["printing/text", "words/text"];
+        assert_eq!(one(&both, &["words/text"]).as_deref(), Some("words/text"));
+        assert_eq!(one(&both, &[]), None);
+        assert_eq!(one(&["printing/text"], &[]).as_deref(), Some("printing/text"));
+    }
 
     #[test]
     fn finds_every_type_a_signature_names() {

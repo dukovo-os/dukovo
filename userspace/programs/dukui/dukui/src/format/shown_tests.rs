@@ -90,8 +90,8 @@ fn a_size_takes_the_largest_unit_that_keeps_it_above_one() {
     assert_eq!(shown(0), "0 bytes");
     assert_eq!(shown(1), "1 byte");
     assert_eq!(shown(999), "999 bytes");
-    assert_eq!(shown(1000), "1 kB");
-    assert_eq!(shown(1500), "1.5 kB");
+    assert_eq!(shown(1000), "1 KB");
+    assert_eq!(shown(1500), "1.5 KB");
     assert_eq!(shown(1_500_000), "1.5 MB");
     assert_eq!(shown(12_300_000_000), "12.3 GB");
     assert_eq!(shown(2_000_000_000_000), "2 TB");
@@ -101,7 +101,7 @@ fn a_size_takes_the_largest_unit_that_keeps_it_above_one() {
 
 #[test]
 fn a_size_just_below_the_next_unit_rounds_up_into_it() {
-    assert_eq!(shown("en-US", &bytes(999_949)), "999.9 kB");
+    assert_eq!(shown("en-US", &bytes(999_949)), "999.9 KB");
     assert_eq!(shown("en-US", &bytes(999_950)), "1 MB");
 }
 

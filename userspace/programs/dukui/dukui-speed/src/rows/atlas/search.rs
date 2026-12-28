@@ -64,6 +64,10 @@ const LETTER: Duration = Duration::from_millis(1_003);
 /// in memory for the next: it waits a minute.
 const LET_GO: Duration = Duration::from_secs(75);
 
+/// How long findd is given to write down the last of a new index and to give
+/// back what it was made with. A question before that would count both.
+const WRITTEN: Duration = Duration::from_secs(8);
+
 pub(in crate::rows) const ROWS: &[Row] = &[
     Row {
         name: "search_atlas",
@@ -177,6 +181,7 @@ fn shown(frames: &[Frame], began: u64) -> Option<(Duration, Duration)> {
 fn at_rest(stage: &mut Stage, way: Way, report: &mut Report) -> Result<(), String> {
     let findd = finds(stage, if way == Way::Counted { COUNTED } else { MANY })?;
     report.say("index", Amount::Bytes(findd.status.bytes));
+    std::thread::sleep(WRITTEN);
     question(&findd.socket).map_err(|why| format!("{FINDD}: {why}"))?;
     say_own_memory(findd.process, report, "_asked")?;
     std::thread::sleep(LET_GO);

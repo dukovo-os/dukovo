@@ -13,7 +13,7 @@ use crate::access::Role;
 /// Each of DukUI's roles, and the role the screen reader reads it as: what
 /// the adapter's AccessKit role and the platform's reading of it make of
 /// it. No two of DukUI's roles read the same.
-pub(crate) const ROLES: [(Role, Reader); 57] = [
+pub(crate) const ROLES: [(Role, Reader); 58] = [
     (Role::Window, Reader::Window),
     (Role::Dialog, Reader::Dialog),
     (Role::AlertDialog, Reader::AlertDialog),
@@ -26,6 +26,7 @@ pub(crate) const ROLES: [(Role, Reader); 57] = [
     (Role::MenuItem, Reader::MenuItem),
     (Role::CheckMenuItem, Reader::CheckMenuItem),
     (Role::RadioMenuItem, Reader::RadioMenuItem),
+    (Role::Separator, Reader::Separator),
     (Role::Group, Reader::Group),
     (Role::Heading, Reader::Heading),
     (Role::Label, Reader::Label),

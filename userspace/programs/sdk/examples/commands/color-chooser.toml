@@ -1,0 +1,8 @@
+format = 1
+prefix = "color-chooser"
+
+[commands.use]
+description = "Gives the color to the program that asked."
+
+[commands.cancel]
+description = "Gives none."

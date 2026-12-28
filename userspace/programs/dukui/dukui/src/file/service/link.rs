@@ -10,11 +10,12 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use file_work::apps::{Ask, Line, Reply};
+use file_work::apps::{Ask, Beside, Line};
 use file_work::ask::{Answered, Asked, Hello, VERSION};
 pub(super) use file_work::wire::BESIDE_MAX;
 use file_work::wire::{Reader, send};
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 use super::{NotDone, unknown};
 
@@ -47,9 +48,27 @@ impl Asking {
         Ok(Closer(self.link.try_clone()?))
     }
 
+    /// The connection, to ask more questions on it, each with another number
+    /// than 0.
+    pub(super) fn link(&self) -> io::Result<UnixStream> {
+        self.link.try_clone()
+    }
+
     /// What docd answers next, with the files whose descriptors came beside
     /// it.
-    pub(super) fn answer(&mut self) -> Result<(Reply, Vec<File>), NotDone> {
+    pub(super) fn answer<R>(&mut self) -> Result<(R, Vec<File>), NotDone>
+    where
+        R: Beside + DeserializeOwned,
+    {
+        self.answered().map(|(_, answer, beside)| (answer, beside))
+    }
+
+    /// The same, where there are several questions, with the number of the
+    /// one that it answers.
+    pub(super) fn answered<R>(&mut self) -> Result<(u32, R, Vec<File>), NotDone>
+    where
+        R: Beside + DeserializeOwned,
+    {
         loop {
             while let Some(line) = self.reader.line()? {
                 if !self.greeted {
@@ -60,15 +79,11 @@ impl Asking {
                     self.greeted = true;
                     continue;
                 }
-                let answered: Answered<Line<Reply>> =
+                let answered: Answered<Line<R>> =
                     serde_json::from_slice(line).map_err(io::Error::from)?;
                 let Line::App(answer) = answered.answer;
-                let count = match &answer {
-                    Reply::Handed(files) => files.descriptors(),
-                    Reply::Refused(_) | Reply::Ticket(_) => 0,
-                };
-                let beside = self.reader.beside(count)?;
-                return Ok((answer, beside.into_iter().map(File::from).collect()));
+                let beside = self.reader.beside(answer.beside())?;
+                return Ok((answered.id, answer, beside.into_iter().map(File::from).collect()));
             }
             if !self.reader.receive(&self.link)? {
                 return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());

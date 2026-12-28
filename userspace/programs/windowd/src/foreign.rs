@@ -46,8 +46,10 @@ impl Shell {
         if program(of) == program(window) {
             return None;
         }
-        let active = self.active();
-        Some(active.is_none_or(|active| self.windows.keys_for(active) != *window))
+        // The person may be in another dialog that is fastened to the same
+        // window, which this one would be out of sight behind.
+        let holder = self.windows.holder(window);
+        Some(self.active().is_none_or(|active| self.windows.holder(active) != holder))
     }
 }
 

@@ -150,7 +150,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         is none if the window goes or its program stops describing it
         first. It is none too, and does not wait, for a window that
         nobody can see, as one behind another, whose program sends
-        nothing until it shows.
+        nothing until it shows. While a popup of the window has a place
+        and no pixels yet, the answer waits until it shows: what the
+        tree says of it is there to be clicked.
       </description>
       <arg name="number" type="uint"/>
     </request>

@@ -322,7 +322,7 @@ pub(crate) fn join(
 fn hand_over(socket: &Path, request: &Request, patience: Duration) -> io::Result<bool> {
     let stream = UnixStream::connect(socket)?;
     let mut to_app = Deadline::new(&stream, patience)?;
-    let handles: Vec<_> = request.opened.files.iter().map(FileRef::handle).collect();
+    let handles: Vec<_> = request.opened.files.iter().map(handle_for_app).collect();
     let (bytes, sent) = written(request, &handles);
     let descriptors: Vec<BorrowedFd<'_>> = sent.iter().map(|file| file.as_fd()).collect();
     to_app.send_with_fds(&bytes, &descriptors)?;
@@ -330,6 +330,14 @@ fn hand_over(socket: &Path, request: &Request, patience: Duration) -> io::Result
     let mut word = [0];
     to_app.read_exact(&mut word)?;
     Ok(word == [TAKEN])
+}
+
+/// The handle of `file` that the app reads it by, if this launch has one to
+/// give. One of a file that docd serves is of this run's own `/documents`,
+/// which ends with the run; the app finds the file at the same path in its
+/// own.
+fn handle_for_app(file: &FileRef) -> Option<Arc<File>> {
+    file.handle().filter(|_| file.served_by().is_none())
 }
 
 /// `request` as it goes to the app: fields that end in a zero byte, which
