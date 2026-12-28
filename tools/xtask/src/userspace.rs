@@ -1280,7 +1280,7 @@ fn defaults_sum(ctx: &Ctx, files: &[(String, PathBuf)]) -> Result<(String, PathB
         }
     }
     let file = ctx.out.join("sysroot").join(DEFAULTS_SUM);
-    let hex: String = sum.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let hex = crate::identity::hex(&sum.finalize());
     std::fs::write(&file, format!("{hex}\n")).context(|| format!("writing {}", file.display()))?;
     Ok((DEFAULTS_SUM.into(), file))
 }
