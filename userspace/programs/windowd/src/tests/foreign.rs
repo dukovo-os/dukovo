@@ -3,7 +3,7 @@
 
 //! A dialog of another program's window (`xdg_foreign`, ADR 1226), as the
 //! chooser is: who may put one there, and that it takes the keyboard only
-//! from the window it is of.
+//! from the window it is of, and from none where that is not there.
 
 use display_pattern::pattern;
 use window_test::{Client, Open, Surface};
@@ -104,11 +104,23 @@ fn only_the_person_s_own_programs_put_a_dialog_on_another_s_window() {
 }
 
 #[test]
-fn a_name_nobody_has_makes_a_window_of_its_own() {
-    let mut world = World::one_screen();
-    let draw = world.window_of(app("org.example.draw"), 7);
-    let chooser = chooser(&mut world, "no such window".into());
-    assert_eq!(world.ask(&chooser, |client| client.parents_gone().unwrap()), 1);
-    assert!(has_keys(&mut world, &chooser));
-    assert!(!has_keys(&mut world, &draw));
+fn a_dialog_of_a_window_that_is_not_there_takes_no_key_until_the_person_comes_to_it() {
+    // Nobody has the first name, the window of the second never showed.
+    for is_known in [false, true] {
+        let mut world = World::one_screen();
+        let draw = world.program_as(app("org.example.draw"));
+        let name = world.ask(&draw, |client| {
+            client.open(Open::default()).unwrap();
+            client.export().unwrap()
+        });
+        let notes = world.window_of(app("org.example.notes"), 8);
+        let name = if is_known { name } else { "no such window".into() };
+        let chooser = chooser(&mut world, name);
+        let gone = world.ask(&chooser, |client| client.parents_gone().unwrap());
+        assert_eq!(gone, usize::from(!is_known), "its program is told");
+        assert!(!has_keys(&mut world, &chooser), "{is_known}");
+        assert!(has_keys(&mut world, &notes), "{is_known}");
+        world.switch();
+        assert!(has_keys(&mut world, &chooser), "{is_known}");
+    }
 }

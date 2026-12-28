@@ -246,8 +246,9 @@ pub struct WindowOptions {
     pub claim: Option<Claim>,
     /// The name of another program's window that this toplevel is a modal
     /// dialog of, which that program was given ([`Event::Exported`]) and
-    /// passed on. The window shows by itself where the window server knows
-    /// no such name, or does not take one from this program.
+    /// passed on. It is asked to close ([`Event::Close`]) where the window
+    /// server knows no such name, and shows by itself where that takes none
+    /// from this program.
     pub over: Option<String>,
 }
 
@@ -706,7 +707,8 @@ pub enum Event {
         /// How large it is at the most, in points.
         size: Size,
     },
-    /// The person asked to close the window.
+    /// The person asked to close the window, or it is a dialog of another
+    /// program's window that is not there ([`WindowOptions::over`]).
     Close(WindowId),
     /// The person pressed the window's title, which opens something as the
     /// window's [`Hints`] say. A popup may take the keyboard for it.

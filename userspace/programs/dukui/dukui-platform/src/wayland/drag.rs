@@ -70,6 +70,8 @@ struct Own {
     _picture: Option<Picture>,
     /// It was dropped on one of the app's windows.
     here: bool,
+    /// The person let go of it: the window server said that a drop was made.
+    let_go: bool,
     /// What the window server said last that a drop does.
     does: DropEffect,
 }
@@ -377,8 +379,13 @@ impl Told {
         if let Some(picture) = &picture {
             picture.show();
         }
-        self.drags.own =
-            Some(Own { source, _picture: picture, here: false, does: DropEffect::Copy });
+        self.drags.own = Some(Own {
+            source,
+            _picture: picture,
+            here: false,
+            let_go: false,
+            does: DropEffect::Copy,
+        });
         Ok(())
     }
 
@@ -514,7 +521,13 @@ impl Dispatch<wl_data_source::WlDataSource, Arc<Offer>> for Told {
             }
             return;
         }
-        let Some(end) = ended(&event, own.here, own.does) else { return };
+        // windowd says that a drop was made, and then that the drag is
+        // canceled, for one let go where none of the app's windows is and
+        // nothing takes it.
+        if matches!(event, wl_data_source::Event::DndDropPerformed) {
+            own.let_go = true;
+        }
+        let Some(end) = ended(&event, (own.here, own.let_go), own.does) else { return };
         told.drags.own = None;
         source.destroy();
         told.events.push_back(Event::DragEnded(end));
@@ -524,11 +537,17 @@ impl Dispatch<wl_data_source::WlDataSource, Arc<Offer>> for Told {
 /// How `event` of the drag's source ends the drag, if it does: the window
 /// server ends one that a window took with `dnd_finished`, and any other
 /// with `cancelled`. `here` says whether it was dropped on a window of the
-/// app's, and `does` what a drop did last.
-fn ended(event: &wl_data_source::Event, here: bool, does: DropEffect) -> Option<DragEnd> {
+/// app's, `let_go` whether it was let go of at all, and `does` what a drop
+/// did last.
+fn ended(
+    event: &wl_data_source::Event,
+    (here, let_go): (bool, bool),
+    does: DropEffect,
+) -> Option<DragEnd> {
     match event {
         wl_data_source::Event::DndFinished if here => Some(DragEnd::Here),
         wl_data_source::Event::DndFinished => Some(DragEnd::Elsewhere(does)),
+        wl_data_source::Event::Cancelled if let_go && !here => Some(DragEnd::LetGo),
         wl_data_source::Event::Cancelled => Some(DragEnd::Nowhere),
         _ => None,
     }
@@ -572,10 +591,11 @@ mod tests {
         let finished = wl_data_source::Event::DndFinished;
         let cancelled = wl_data_source::Event::Cancelled;
         let does = DropEffect::Move;
-        assert_eq!(ended(&finished, true, does), Some(DragEnd::Here));
-        assert_eq!(ended(&finished, false, does), Some(DragEnd::Elsewhere(does)));
-        assert_eq!(ended(&cancelled, true, does), Some(DragEnd::Nowhere));
-        assert_eq!(ended(&wl_data_source::Event::DndDropPerformed, false, does), None);
+        assert_eq!(ended(&finished, (true, true), does), Some(DragEnd::Here));
+        assert_eq!(ended(&finished, (false, true), does), Some(DragEnd::Elsewhere(does)));
+        assert_eq!(ended(&cancelled, (true, false), does), Some(DragEnd::Nowhere));
+        assert_eq!(ended(&cancelled, (false, true), does), Some(DragEnd::LetGo));
+        assert_eq!(ended(&wl_data_source::Event::DndDropPerformed, (false, true), does), None);
     }
 
     #[test]

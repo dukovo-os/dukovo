@@ -71,7 +71,8 @@ program copies must not reach an ordinary one (ADR 0843).
   windowd sets its shape by what a drop would do: a copy's (also for
   asking), a move's, or that of no drop. It is dropped on a window of
   the program's whose offer accepted a type and an action, and canceled
-  when let go elsewhere, at Escape, or when its window, its source or
+  when let go elsewhere (its source is
+  told first that it was let go), at Escape, or when its window, its source or
   its program goes. Its offer is never a selection.
 - **Left out**, each a row of `docs/deferred.md`:
   - the primary selection, pasted with the middle button. There is one
