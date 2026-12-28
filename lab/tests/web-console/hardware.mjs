@@ -1020,7 +1020,9 @@ async function devicesAsAnswered(t, page, seen = null) {
   const visible = devices.filter((one) => one.hidden !== true);
   const folded = devices.filter((one) => one.hidden === true);
   ensure(shown.reduce((sum, table) => sum + table.rows, 0) === visible.length, `${where} lists ${shown.reduce((sum, table) => sum + table.rows, 0)} devices, and ${ROUTES.devices} has ${visible.length} that are not hidden`);
-  for (const table of shown) ensure(table.caption.endsWith(` · ${table.rows}`), `${where}'s table "${table.caption}" has ${table.rows} rows`);
+  // A table for each group says how many it has. The one table of a machine whose devices say their place, link or firmware is all of them.
+  const together = shown.length === 1 && shown[0].caption === "Devices";
+  for (const table of shown) ensure(together || table.caption.endsWith(` · ${table.rows}`), `${where}'s table "${table.caption}" has ${table.rows} rows`);
   const words = (await body.innerText()).replace(/\s+/g, " ");
   for (const device of visible) {
     const name = (device.name || device.ids || "").replace(/\s+/g, " ");
