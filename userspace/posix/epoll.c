@@ -579,6 +579,70 @@ static void nested_errors(void) {
 		close(stack[i]);
 }
 
+#ifndef __linux__
+// Only so many instances watch one: 32, or 4 where that one watches
+// another itself. Linux counts the ways from a file up to all of them.
+static void nested_many(void) {
+	enum { MANY = 32, NESTED = 4 };
+	int outer[MANY + 1];
+	int inner = epoll_create1(0);
+	int lowest = epoll_create1(0);
+	for(int i = 0; i <= MANY; i++)
+		outer[i] = epoll_create1(0);
+	for(int i = 0; i < MANY; i++)
+		CHECK(add(outer[i], inner, EPOLLIN, 0) == 0);
+	CHECK_ERROR(add(outer[MANY], inner, EPOLLIN, 0), EINVAL);
+	// One that so many watch may watch none.
+	CHECK_ERROR(add(inner, lowest, EPOLLIN, 0), EINVAL);
+	for(int i = NESTED; i < MANY; i++)
+		CHECK(epoll_ctl(outer[i], EPOLL_CTL_DEL, inner, NULL) == 0);
+	CHECK(add(inner, lowest, EPOLLIN, 0) == 0);
+	CHECK_ERROR(add(outer[MANY], inner, EPOLLIN, 0), EINVAL);
+	// Closed, they make room.
+	close(outer[0]);
+	CHECK(add(outer[MANY], inner, EPOLLIN, 0) == 0);
+	for(int i = 1; i <= MANY; i++)
+		close(outer[i]);
+	close(inner);
+	close(lowest);
+}
+
+// Many watches of one pipe, in an instance that others watch: one write
+// makes them all ready, and each outer one is told.
+static void nested_wide(void) {
+	enum { COPIES = 200, OUTERS = 8 };
+	int copies[COPIES], outer[OUTERS], fds[2];
+	int inner = epoll_create1(0);
+	CHECK(pipe(fds) == 0);
+	for(int i = 0; i < COPIES; i++) {
+		copies[i] = dup(fds[0]);
+		CHECK(add(inner, copies[i], EPOLLIN | EPOLLET, i) == 0);
+	}
+	struct epoll_event event;
+	for(int i = 0; i < OUTERS; i++) {
+		outer[i] = epoll_create1(0);
+		CHECK(add(outer[i], inner, EPOLLIN | EPOLLET, i) == 0);
+	}
+	for(int round = 0; round < 3; round++) {
+		CHECK(write(fds[1], "a", 1) == 1);
+		for(int i = 0; i < OUTERS; i++) {
+			CHECK(look(outer[i], &event) == 1 && event.data.u64 == (uint64_t)i);
+			CHECK(look(outer[i], &event) == 0);
+		}
+		for(int i = 0; i < COPIES; i++)
+			CHECK(look(inner, &event) == 1);
+		CHECK(look(inner, &event) == 0);
+	}
+	for(int i = 0; i < COPIES; i++)
+		close(copies[i]);
+	for(int i = 0; i < OUTERS; i++)
+		close(outer[i]);
+	close(inner);
+	close(fds[0]);
+	close(fds[1]);
+}
+#endif
+
 int main(void) {
 	check_start("epoll");
 	RUN(errors);
@@ -598,5 +662,9 @@ int main(void) {
 	RUN(nested_closed);
 	RUN(nested_by_turns);
 	RUN(nested_errors);
+#ifndef __linux__
+	RUN(nested_many);
+	RUN(nested_wide);
+#endif
 	return check_end();
 }

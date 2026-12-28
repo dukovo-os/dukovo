@@ -33,14 +33,22 @@ for nothing, and a queue that watches one would do the same.
 - **A change climbs.** A watch put on a queue's ring is a change of that queue,
   which puts the watches of the queues above it on theirs, by the lists that
   every description has.
-- **A change that finds its watch on the ring climbs too, once after each look.**
-  A look leaves a ready watch on the ring, and a program may then read what is
-  watched without a wait on the queue. The next change puts nothing on the ring,
-  but an edge-triggered watch above has to hear of it. So a look notes that it
-  was there (`peeked`), and the first change after it climbs whether or not it
-  puts a watch on the ring. The note keeps a change from climbing by every way
-  there is through many queues. `EventQueueNested.tla` checks that nobody sleeps
-  on a change it was not told of.
+- **It climbs if the ring was empty, or if someone has looked at the ring since a
+  change last climbed.** Otherwise those above were told and have not looked, so
+  they will find this change too. A look leaves a ready watch on the ring, and a
+  program may then read what is watched without a wait on the queue. The next
+  change puts nothing on the ring, but an edge-triggered watch above has to hear
+  of it. So a look notes that it was there (`peeked`), and the first change after
+  it climbs whether or not it puts a watch on the ring. `EventQueueNested.tla`
+  checks that nobody sleeps on a change it was not told of.
+- **At most 32 watches of other queues are on one queue, and 4 on one that watches
+  a queue itself.** An add past that fails with invalid_argument, as Linux's does
+  where a file has too many ways up. A change climbs with interrupts masked, so
+  what it costs must not grow with what a program can pay for: a program that
+  puts one pipe in a queue thousands of times, and that queue in others as often,
+  would hold a processor for seconds. With both rules a change tells at most 32
+  watches for each watch it puts on a ring, and goes on from those only where
+  someone has looked.
 - **A queue that closes lets go of the queues that watch it.** The watch of a
   closed queue stays with what it watched until that has another watch added.
   Were that a queue too, closed queues would hang on each other in a chain, and
@@ -69,8 +77,10 @@ for nothing, and a queue that watches one would do the same.
   can find a queue not ready while another thread's wait has a ready watch in
   hand, as two waits at once can.
 - What a change costs grows with the watches above it, as with those of a pipe
-  that many queues watch: each is one that an account pays for, and is reached
-  once.
+  that many queues watch, and by no more than the limits above for each.
+- The lock checker can take two locks for one class while another thread's add
+  raises the number of queues under both. That needs adds beside looks on
+  queues of three levels, and is a false report, not a deadlock.
 - An edge-triggered watch of a queue may be reported once more than on Linux,
   when a level-triggered watch in the inner queue is reported and stays: the
   inner queue is looked at again and found as it is.

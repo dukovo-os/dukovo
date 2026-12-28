@@ -180,7 +180,8 @@ interface event_queue = 0x0034 version 3 {
     /// receipt. When any such event was written, `wait` returns them and
     /// reports no watch. A change can fail with
     /// invalid_argument (an unknown filter, add with delete, or a watch
-    /// of an event queue for writing, with `exclusive` or by itself),
+    /// of an event queue for writing, with `exclusive`, by itself, or by
+    /// more queues than may watch one: 32, or 4 if it watches one too),
     /// too_many_links (an add of an event queue that watches this one,
     /// itself or through others, or by which more than five would stand one
     /// above the other), empty_slot or no_such_slot (an add for a

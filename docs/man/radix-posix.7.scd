@@ -365,7 +365,8 @@ Linux's, on the kernel's event queue: an epoll descriptor is a queue, and
 each registration its *poll* watch of a descriptor (ADR 0612). *EPOLLET*,
 *EPOLLONESHOT* and *EPOLLEXCLUSIVE* work as on Linux; an epoll descriptor
 can watch another, up to five deep (ELOOP past that, and for a loop, ADR
-1402), but not a file or directory (EPERM).
+1402), but not a file or directory (EPERM). At most 32 watch the same one, or 4
+if that one watches another itself (EINVAL).
 
 The kernel's own files are Linux's too, each a descriptor that *read*,
 *poll* and *epoll* take (ADR 0613): *eventfd* (_<sys/eventfd.h>_), a
@@ -419,7 +420,8 @@ wait, however many there are. Radix differs from the BSDs in these ways:
   *EV_ADD* fails with EPERM, as Linux's *epoll_ctl* does. Another event
   queue can, for reading alone: it can be read while *kevent* on it would
   return an event. At most five queues stand one above the other, and none
-  watches itself through others (ELOOP, ADR 1402).
+  watches itself through others (ELOOP, ADR 1402). At most 32 watch the same
+  one, or 4 if that one watches another itself (EINVAL).
 - *fork* shares the queue, as it shares an *epoll* descriptor on Linux;
   the BSDs do not inherit a kqueue. *kqueue* sets no close-on-exec flag:
   *fcntl* does.

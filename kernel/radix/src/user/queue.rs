@@ -126,6 +126,16 @@ const WATCH_BYTES: u64 = (size_of::<Watch>() + 5 * size_of::<usize>()) as u64;
 /// as many as Linux allows.
 const NEST_MAX: u8 = 5;
 
+/// How many watches of other queues one queue may have on it. A change goes
+/// to each with interrupts masked, once for each watch that it finds
+/// ready below, so what one costs is bounded by this and not by what the
+/// program that holds the queues can pay for.
+const WATCHERS_MAX: usize = 32;
+
+/// As [`WATCHERS_MAX`], for a queue that watches another: the numbers of
+/// each level multiply.
+const NESTED_WATCHERS_MAX: usize = 4;
+
 /// How many adds have looked at the queues above another. Held while a
 /// queue is made to watch another, so that no two adds make a loop between
 /// them that neither sees.
@@ -164,10 +174,9 @@ struct Ready {
     /// The pollers of the queue itself and the queues that watch it, for
     /// which it is readable while a wait would report something.
     polled: Polled,
-    /// Whether a look that left a watch on the ring has seen what that one
-    /// watches since the pollers and the queues that watch this one were
-    /// last told of a change. A change that finds its watch on the ring
-    /// tells them then, or they would take it for the one they have seen.
+    /// Whether anyone has looked at the ring since the pollers and the
+    /// queues that watch this one were last told of a change. While nobody
+    /// has and a watch is on the ring, they need not be told of another.
     peeked: AtomicBool,
     /// At least as many as the queues that stand one above the other under
     /// it. It grows before the watch that makes it does, and falls to 0 when
@@ -185,10 +194,20 @@ impl Ready {
         core::ptr::from_ref(&self.queued) as usize
     }
 
-    /// A watch has gone on the ring: its waiters and pollers look again.
-    fn wake(&self) {
+    /// A change was made to what a watch on the ring watches, which put it
+    /// there if `is_first`, as the only one: its waiters look again, and so
+    /// do its pollers and the queues that watch it, unless they were told
+    /// of a change and have not looked since.
+    fn wake(&self, is_first: bool) {
+        // Takes a full barrier: `peeked` is read after the change was made
+        // and the watch was put on the ring, and a look sets it before it
+        // reads either, so one of the two sees the other.
         self.waits.wake_all(self.key());
-        // `wake_all` took the full barrier that `Polled::changed` would.
+        let is_seen =
+            self.peeked.load(Ordering::SeqCst) && self.peeked.swap(false, Ordering::SeqCst);
+        if !is_first && !is_seen {
+            return;
+        }
         // This may take the queue's own `Polled`'s lock under a watched
         // object's, and those of the queues above it under that.
         self.polled.changed_over(self.height.load(Ordering::Relaxed) + 1);
@@ -202,6 +221,13 @@ impl Ready {
                 each(&watch.ready);
             }
         });
+    }
+
+    /// How many watches of other queues are on this one.
+    fn count_watchers(&self) -> usize {
+        let mut count = 0;
+        self.watchers(&mut |_| count += 1);
+        count
     }
 
     /// How many queues stand one above the other over this one, for the add
@@ -497,27 +523,26 @@ pub fn changed(watch: &WatchRef) -> bool {
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |marks| (marks == 0).then_some(QUEUED));
     match marked {
         Ok(_) => {}
-        // Already on the ring: a waiter there will take it. Whoever looked
-        // at the ring and left it there is told, once for each look. This
-        // reads `peeked` after the change, and the look sets it before it
-        // reads what changed, so one of the two sees the other.
+        // Already on the ring: a waiter there will take it, but whoever
+        // looked at the ring and left it there has to hear of the change.
         Err(marks) if marks & DELETED == 0 => {
-            if ready.peeked.load(Ordering::SeqCst) && ready.peeked.swap(false, Ordering::SeqCst) {
-                ready.wake();
+            if ready.peeked.load(Ordering::SeqCst) {
+                ready.wake(false);
             }
             return ready.waits.waiting();
         }
         Err(_) => return false,
     }
-    {
+    let is_first = {
         let mut ring = ready.ring.lock_irq();
         if ready.closed.load(Ordering::Relaxed) {
             return false;
         }
         ring.push(watch.clone());
         ready.queued.store(ring.len, Ordering::Release);
-    }
-    ready.wake();
+        ring.len == 1
+    };
+    ready.wake(is_first);
     ready.waits.waiting()
 }
 
@@ -1279,7 +1304,8 @@ fn attach(watch: &WatchRef, object: &Object) -> Result<()> {
 ///
 /// too_many_links if `inner` watches `outer`, itself or through others, or
 /// if more than [`NEST_MAX`] queues would stand one above the other;
-/// no_memory.
+/// invalid_argument if a queue would have more watches on it than
+/// [`WATCHERS_MAX`] or [`NESTED_WATCHERS_MAX`]; no_memory.
 fn nest(outer: &Ready, watch: &WatchRef, inner: &QueueRef, object: &Object) -> Result<()> {
     let mut adds = NESTING.lock();
     *adds += 1;
@@ -1290,6 +1316,10 @@ fn nest(outer: &Ready, watch: &WatchRef, inner: &QueueRef, object: &Object) -> R
     let under = inner.ready.height.load(Ordering::Relaxed);
     if above + under + 2 > NEST_MAX {
         return Err(too_deep());
+    }
+    let most = if under > 0 { NESTED_WATCHERS_MAX } else { WATCHERS_MAX };
+    if inner.ready.count_watchers() >= most || outer.count_watchers() > NESTED_WATCHERS_MAX {
+        return Err(error(Kernel::InvalidArgument));
     }
     outer.raise(under + 1);
     attach(watch, object)
