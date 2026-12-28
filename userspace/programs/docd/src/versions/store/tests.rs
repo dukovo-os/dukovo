@@ -561,7 +561,7 @@ fn a_file_that_nobody_touched_is_not_read_again() {
     // What says so is that another version is taken for the same.
     let id = fs::read_dir(&world.home.place.store).unwrap().next().unwrap().unwrap().path();
     let version = id.join(world.rows("home/a")[0].number.to_string());
-    fs::write(version, "eno").unwrap();
+    replaces(&version, b"eno");
     world.keeps("home/a").unwrap();
     assert_eq!(world.texts("home/a"), ["eno"]);
     // It was touched, and is another file at the same place.
@@ -677,6 +677,12 @@ fn a_long_copy_keeps_nobody_waiting_but_those_of_the_same_file() {
         assert_eq!(is_kept.recv(), Ok(Ok(())));
     });
     assert_eq!(world.texts("home/long"), ["long"]);
+}
+
+/// Puts `text` in the place of a file of a store, which may be read only.
+fn replaces(path: &Path, text: &[u8]) {
+    fs::remove_file(path).unwrap();
+    fs::write(path, text).unwrap();
 }
 
 /// Has a document in a store that somebody else put there.
@@ -944,7 +950,7 @@ fn what_another_computer_may_be_at_work_on_is_left_for_a_day() {
     let mut index = Index::read(&fs::read(id.join(INDEX)).unwrap()).unwrap();
     index.last = 9_999_999_999;
     index.rows.push(row(index.last, NOW, 6));
-    fs::write(id.join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+    replaces(&id.join(INDEX), &serde_json::to_vec(&index).unwrap());
     let theirs = Index::new(world.path("home/b"), None);
     let theirs = Index { last: 1, rows: vec![row(1, NOW, 4)], ..theirs };
     puts(&world.folders()[0], &"b".repeat(16), &theirs);

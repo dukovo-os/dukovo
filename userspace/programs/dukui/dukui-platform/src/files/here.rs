@@ -65,6 +65,17 @@ pub(super) fn set_mode(file: &File, mode: Mode) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(mode))
 }
 
+/// Has a file that was written keep the time of that as it is closed, which
+/// it does here by itself.
+pub(super) fn keep_time(_written: &File) {}
+
+/// What the system says of a file that took another's place, where `new` is
+/// what it said before. That is the same here, and has nothing of what
+/// another program did to it since.
+pub(super) fn in_place(_file: &File, new: Metadata) -> Metadata {
+    new
+}
+
 /// Makes the file `path`, which must not be there, for its writer alone if
 /// it is `private`.
 pub(super) fn create_new(path: &Path, private: bool) -> io::Result<File> {

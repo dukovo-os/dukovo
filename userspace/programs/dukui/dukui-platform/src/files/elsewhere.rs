@@ -10,6 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::Path;
+use std::time::SystemTime;
 
 use super::FileErrorKind;
 
@@ -38,6 +39,21 @@ pub(super) fn mode_of(_file: &Metadata) -> Mode {
 #[expect(clippy::unnecessary_wraps, reason = "Dukovo's can fail")]
 pub(super) fn set_mode(_file: &File, _mode: Mode) -> io::Result<()> {
     Ok(())
+}
+
+/// Has a file that was written keep the time of that as it is closed.
+/// Windows sets it once more then, as if the file had changed after what was
+/// said of it, unless the time was set by hand.
+pub(super) fn keep_time(written: &File) {
+    // Where it cannot be set, a person may be asked about a change that was
+    // the app's own, and nothing is lost.
+    let _ = written.set_modified(SystemTime::now());
+}
+
+/// What the system says of `file`, which took another's place, where `new`
+/// is what it said before. Windows gives it the age of the other as well.
+pub(super) fn in_place(file: &File, new: Metadata) -> Metadata {
+    file.metadata().unwrap_or(new)
 }
 
 /// Makes the file `path`, which must not be there.

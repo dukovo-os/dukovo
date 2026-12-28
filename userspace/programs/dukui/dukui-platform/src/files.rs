@@ -192,7 +192,7 @@ pub fn write_whole_unless(
     fill: impl FnOnce(&mut File) -> io::Result<()>,
     stands: impl FnOnce(Option<&Metadata>) -> bool,
 ) -> io::Result<Written> {
-    let (mut new, mut refused) = (None, false);
+    let mut refused = false;
     let done = put_in_place(path, |copy, _| {
         fill(copy)?;
         copy.sync_all()?;
@@ -206,15 +206,13 @@ pub fn write_whole_unless(
             // An error takes the copy away and leaves the file.
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
-        new = Some(copy.metadata()?);
         Ok(())
     });
-    match (done, new) {
-        (Err(_), _) if refused => Ok(Written::Not),
-        (Ok(None), Some(new)) => Ok(Written::Whole(new)),
-        (Ok(Some(error)), Some(new)) => Ok(Written::Unsure(new, error)),
-        (Ok(_), None) => Ok(Written::Not),
-        (Err(error), _) => Err(error),
+    match done {
+        Ok((new, None)) => Ok(Written::Whole(new)),
+        Ok((new, Some(error))) => Ok(Written::Unsure(new, error)),
+        Err(_) if refused => Ok(Written::Not),
+        Err(error) => Err(error),
     }
 }
 
@@ -269,15 +267,16 @@ fn place_of(path: &Path) -> io::Result<(&Path, &OsStr)> {
 /// [`write_whole`], with the copy's content put in by `fill`, which gets
 /// the copy and its path.
 fn replace(path: &Path, fill: impl FnOnce(&mut File, &Path) -> io::Result<()>) -> io::Result<()> {
-    put_in_place(path, fill)?.map_or(Ok(()), Err)
+    put_in_place(path, fill)?.1.map_or(Ok(()), Err)
 }
 
-/// [`replace`], which gives the error of the last step alone apart: the new
-/// file is in place, and may be gone after a power cut.
+/// [`replace`], which gives what the system says of the new file, and the
+/// error of the last step alone apart: the new file is in place, and may be
+/// gone after a power cut.
 fn put_in_place(
     path: &Path,
     fill: impl FnOnce(&mut File, &Path) -> io::Result<()>,
-) -> io::Result<Option<io::Error>> {
+) -> io::Result<(Metadata, Option<io::Error>)> {
     let path = link_end(path)?;
     let (folder, name) = place_of(&path)?;
     let mode = match fs::metadata(&path) {
@@ -293,8 +292,7 @@ fn put_in_place(
         // be removed is a hidden file and no more.
         let _ = fs::remove_file(&made);
     }
-    written?;
-    Ok(sync_folder(folder).err())
+    Ok((written?, sync_folder(folder).err()))
 }
 
 fn fill_and_rename(
@@ -303,14 +301,17 @@ fn fill_and_rename(
     path: &Path,
     mode: Option<system::Mode>,
     fill: impl FnOnce(&mut File, &Path) -> io::Result<()>,
-) -> io::Result<()> {
+) -> io::Result<Metadata> {
     fill(&mut copy, made)?;
     if let Some(mode) = mode {
         // Set on the open file, so the umask takes no bit away.
         system::set_mode(&copy, mode)?;
     }
+    system::keep_time(&copy);
     copy.sync_all()?;
-    fs::rename(made, path)
+    let new = copy.metadata()?;
+    fs::rename(made, path)?;
+    Ok(system::in_place(&copy, new))
 }
 
 /// The file `path` names once every symbolic link at its end is followed.

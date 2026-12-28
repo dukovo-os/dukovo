@@ -5,10 +5,10 @@
 //! what was not written out.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -155,6 +155,8 @@ impl Faulty {
                     let file = file.unwrap();
                     let number = file.metadata().unwrap().ino();
                     if !state.written.contains(&number) {
+                        // The store makes files that may be read only.
+                        fs::set_permissions(file.path(), Permissions::from_mode(0o600)).unwrap();
                         let half = file.metadata().unwrap().len() / 2;
                         File::options()
                             .write(true)
