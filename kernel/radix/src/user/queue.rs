@@ -551,6 +551,9 @@ struct Registry {
     /// Descriptors' watches, by descriptor: `read`'s, `write`'s and
     /// `poll`'s.
     descriptors: Vec<[Option<WatchRef>; 3], Kmalloc>,
+    /// What `descriptors` costs the accounts of the processes whose watches
+    /// made it grow, which it does by doubling.
+    charges: Vec<Charge, Kmalloc>,
     /// User events' watches, in order of `ident`.
     users: Vec<WatchRef, Kmalloc>,
     /// How many watches may be on the ring at once: those held, and those
@@ -603,10 +606,11 @@ impl Registry {
     }
 
     /// Makes room for a watch of `ident` and `filter`, so that [`put`]
-    /// cannot fail.
+    /// cannot fail, at the cost of `user`'s process: a high descriptor's
+    /// watch takes room for all below it.
     ///
     /// [`put`]: Registry::put
-    fn make_room(&mut self, ident: u64, filter: QueueFilter) -> Result<()> {
+    fn make_room(&mut self, user: &UserRef, ident: u64, filter: QueueFilter) -> Result<()> {
         let no_memory = |_| error(Kernel::NoMemory);
         if filter == QueueFilter::User {
             return self.users.try_reserve(1).map_err(no_memory);
@@ -614,7 +618,17 @@ impl Registry {
         // The descriptor was open, so its number is a slot's.
         let index = usize::try_from(ident).map_err(|_| error(Kernel::NoSuchSlot))?;
         if index >= self.descriptors.len() {
-            self.descriptors.try_reserve(index + 1 - self.descriptors.len()).map_err(no_memory)?;
+            let (len, room) = (self.descriptors.len(), self.descriptors.capacity());
+            if index >= room {
+                let wanted = (index + 1).max(room.saturating_mul(2));
+                self.charges.try_reserve(1).map_err(no_memory)?;
+                let bytes = (wanted - room) * size_of::<[Option<WatchRef>; 3]>();
+                let account = user.process.account();
+                let charge = Account::charge_from(account, &user.stock, bytes as u64)?;
+                self.descriptors.try_reserve_exact(wanted - len).map_err(no_memory)?;
+                // Room was reserved above.
+                let _ = self.charges.push_within_capacity(charge);
+            }
             while self.descriptors.len() <= index {
                 // Room was reserved above.
                 let _ = self.descriptors.push_within_capacity([None, None, None]);
@@ -764,6 +778,7 @@ impl EventQueue {
         };
         let registry = Registry {
             descriptors: Vec::new_in(kmalloc()),
+            charges: Vec::new_in(kmalloc()),
             users: Vec::new_in(kmalloc()),
             on_ring_max: 0,
             queues: 0,
@@ -1018,7 +1033,7 @@ impl EventQueue {
             }
             return Ok(());
         }
-        self.make_room(registry, change.ident, filter)?;
+        self.make_room(user, registry, change.ident, filter)?;
         let watch = match new_watch(user, &self.ready, change, filter, watched) {
             Ok(watch) => watch,
             Err(status) => {
@@ -1061,7 +1076,7 @@ impl EventQueue {
             }
             return Ok(());
         }
-        self.make_room(registry, change.ident, filter)?;
+        self.make_room(user, registry, change.ident, filter)?;
         match new_watch(user, &self.ready, change, filter, Watched::User) {
             Ok(watch) => {
                 registry.hold(&watch);
@@ -1077,8 +1092,14 @@ impl EventQueue {
     /// Makes room for one more watch, of `ident` and `filter`: in the
     /// registry, and a slot on the ring, which is made with the ring's
     /// lock let go and its watches moved over with it held.
-    fn make_room(&self, registry: &mut Registry, ident: u64, filter: QueueFilter) -> Result<()> {
-        registry.make_room(ident, filter)?;
+    fn make_room(
+        &self,
+        user: &UserRef,
+        registry: &mut Registry,
+        ident: u64,
+        filter: QueueFilter,
+    ) -> Result<()> {
+        registry.make_room(user, ident, filter)?;
         let want = registry.on_ring_max + 1;
         let size = self.ready.ring.lock_irq().slots.len();
         if want > size {
@@ -1416,7 +1437,7 @@ pub fn make_in(user: &UserRef, to: u32, flags: PipeFlags) -> Result<()> {
         return Err(Kernel::InvalidArgument.status(2));
     }
     // From the thread's own stock of its process's charges (ADR 0405).
-    let bytes = size_of::<EventQueue>() as u64;
+    let bytes = (size_of::<EventQueue>() + size_of::<Ready>()) as u64;
     let charge = Account::charge_from(user.process.account(), &user.stock, bytes)?;
     let queue = EventQueue::new().ok_or(error(Kernel::NoMemory))?;
     let mut object = Some(Object::EventQueue(queue));
