@@ -33,6 +33,7 @@ struct Held {
     loads: Vec<u32>,
     expanded: Vec<u32>,
     moved: Vec<Move<u32>>,
+    walked: Vec<u32>,
 }
 
 fn held() -> Held {
@@ -48,6 +49,7 @@ enum File {
     Moved(Move<u32>),
     Loaded,
     Reveal(u32),
+    Walked(u32),
 }
 
 impl Commands for File {
@@ -60,6 +62,7 @@ impl Commands for File {
             File::Moved(_) => "file.moved",
             File::Loaded => "file.loaded",
             File::Reveal(_) => "file.reveal",
+            File::Walked(_) => "file.walked",
         }
     }
 
@@ -91,6 +94,8 @@ struct Files {
     keeps: bool,
     /// Whether the rows can be reordered.
     reorders: bool,
+    /// Whether the arrows select nothing (`.on_walk`).
+    walks: bool,
     /// Whether `.row_name` names the rows, as their texts do otherwise.
     named: bool,
     /// What Letters says while nothing is in it.
@@ -109,6 +114,7 @@ impl Files {
             loaded: false,
             keeps,
             reorders: false,
+            walks: false,
             named: true,
             hint: None,
             version: None,
@@ -180,6 +186,9 @@ impl Component for Files {
         if self.reorders {
             files = files.reorder(File::Moved);
         }
+        if self.walks {
+            files = files.on_walk(File::Walked);
+        }
         if let Some(version) = self.version {
             files = files.version(version);
         }
@@ -198,6 +207,7 @@ impl Component for Files {
                 self.version = self.version.map(|version| version + 1);
             }
             File::Reveal(key) => cx.reveal("files", key),
+            File::Walked(key) => HELD.with_borrow_mut(|held| held.walked.push(key)),
         }
     }
 }
@@ -947,4 +957,25 @@ fn a_tree_with_a_version_asks_no_children_again_until_it_moves() {
     app.click(Role::TreeItem, "Documents");
     app.press("Left");
     app.expect_none(Role::TreeItem, "Reports");
+}
+
+#[test]
+fn the_arrows_select_nothing_in_a_tree_that_is_walked_and_enter_space_and_a_press_do() {
+    let mut app = showing(Files { walks: true, ..Files::new(false) });
+    app.click(Role::TreeItem, "Documents");
+    assert_eq!(selected(), [1]);
+    app.press("Down");
+    app.press("Down");
+    assert_eq!((held().walked, selected()), (vec![6, 7], vec![1]));
+    assert_eq!(app.focused().unwrap().text(), "Readme");
+    app.press("Enter");
+    assert_eq!(held().opened, [7]);
+    app.press("Space");
+    assert_eq!(selected(), [1, 7]);
+    // Letters of a name bring the keyboard there likewise.
+    app.advance(std::time::Duration::from_secs(5));
+    app.type_text("mus");
+    app.settle();
+    assert_eq!(app.focused().unwrap().text(), "Music");
+    assert_eq!(selected(), [1, 7]);
 }

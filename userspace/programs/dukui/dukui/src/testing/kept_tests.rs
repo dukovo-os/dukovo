@@ -31,6 +31,9 @@ thread_local! {
     /// Whether the next run restores a page whose text and rows the app
     /// has yet to read.
     static LATE: Cell<bool> = const { Cell::new(false) };
+    /// Whether the next run restores a page without the name that was being
+    /// changed on it.
+    static SHUT: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -41,6 +44,8 @@ enum Cmd {
     Layout(ColumnLayout),
     /// Has read what the page shows.
     Load,
+    /// Has the name be changed.
+    Rename,
 }
 
 impl Commands for Cmd {
@@ -51,6 +56,7 @@ impl Commands for Cmd {
             Cmd::Body(_) => "page.body",
             Cmd::Layout(_) => "page.layout",
             Cmd::Load => "page.load",
+            Cmd::Rename => "page.rename",
         }
     }
 
@@ -93,9 +99,10 @@ enum Shows {
     Table,
     AppTable,
     Fields,
+    Name,
 }
 
-const SHOWS: [Shows; 8] = [
+const SHOWS: [Shows; 9] = [
     Shows::List,
     Shows::NamelessList,
     Shows::Log,
@@ -104,6 +111,7 @@ const SHOWS: [Shows; 8] = [
     Shows::Table,
     Shows::AppTable,
     Shows::Fields,
+    Shows::Name,
 ];
 
 struct Page {
@@ -113,6 +121,7 @@ struct Page {
     body: TextDocument,
     rows: Vec<u32>,
     layout: ColumnLayout,
+    renames: bool,
 }
 
 #[derive(Stored, Clone, Debug, Default, PartialEq)]
@@ -138,6 +147,7 @@ impl Page {
             body: TextDocument::from(lines.join("\n").as_str()),
             rows: (0..500).collect(),
             layout: ColumnLayout::new(),
+            renames: true,
         }
     }
 
@@ -194,10 +204,19 @@ impl Component for Page {
                     .id("body"),
             ]
             .into_element(),
+            Shows::Name => {
+                let name = self.renames.then(|| {
+                    text_field(&self.title, Cmd::Title)
+                        .selected()
+                        .accessible_name(Text::verbatim("Name"))
+                        .id("name")
+                });
+                col![text(Text::verbatim("A page")), name].into_element()
+            }
         }
     }
 
-    fn run(&mut self, command: Cmd, _: &mut Cx<Page>) {
+    fn run(&mut self, command: Cmd, cx: &mut Cx<Page>) {
         match command {
             Cmd::Title(title) => self.title = title,
             Cmd::Secret(secret) => self.secret = secret,
@@ -206,6 +225,10 @@ impl Component for Page {
             Cmd::Load => {
                 let read = Page::new(self.shows);
                 (self.title, self.rows) = (read.title, read.rows);
+            }
+            Cmd::Rename => {
+                self.renames = true;
+                cx.focus("name");
             }
         }
     }
@@ -233,6 +256,7 @@ impl Restore for Page {
         page.title = if CUT.get() { "hé".to_owned() } else { saved.title };
         page.body = TextDocument::from(saved.body.as_str());
         page.rows = (0..saved.rows).collect();
+        page.renames = !SHUT.get();
         if LATE.get() {
             page.title.clear();
             page.rows.clear();
@@ -470,6 +494,26 @@ fn a_field_and_an_editor_come_back_with_their_selection_and_scroll() {
     assert_eq!(kept(&mut test).elements, before);
     test.type_text("X");
     assert_eq!(test.find(Role::TextField, "Title").value(), "hello X wide");
+}
+
+#[test]
+fn a_name_that_is_changed_anew_is_all_selected_whatever_the_last_run_kept() {
+    // One that is still being changed goes on where the person was.
+    for (is_shut, typed) in [(false, "hello X wide"), (true, "X")] {
+        let mut test = showing(Shows::Name);
+        test.find(Role::TextField, "Name").perform(Action::Focus);
+        test.find(Role::TextField, "Name").perform(Action::SetSelection(6..11));
+        test.settle();
+        SHUT.set(is_shut);
+        let mut test = again(test, Shows::Name);
+        SHUT.set(false);
+        if is_shut {
+            test.run(Cmd::Rename);
+            test.settle();
+        }
+        test.type_text("X");
+        assert_eq!(test.find(Role::TextField, "Name").value(), typed);
+    }
 }
 
 #[test]

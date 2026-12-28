@@ -122,6 +122,9 @@ pub(super) struct Account {
     pub(super) name_selected: Option<usize>,
     /// The name goes on after what it holds.
     pub(super) name_goes_on: bool,
+    /// The app keeps no undo steps of what is typed, and one of what is
+    /// submitted, which it cancels.
+    pub(super) keeps_no_steps: bool,
 }
 
 impl Component for Account {
@@ -160,21 +163,30 @@ impl Component for Account {
         match command {
             Command::SetName(name) => {
                 let before = std::mem::replace(&mut self.name, name);
-                cx.undo(Command::SetName(before));
+                self.undoes(Command::SetName(before), cx);
             }
             Command::SetBio(bio) => {
                 let before = std::mem::replace(&mut self.bio, bio);
-                cx.undo(Command::SetBio(before));
+                self.undoes(Command::SetBio(before), cx);
             }
             Command::SetSearch(search) => {
                 let before = std::mem::replace(&mut self.search, search);
-                cx.undo(Command::SetSearch(before));
+                self.undoes(Command::SetSearch(before), cx);
             }
             Command::SetPassword(password) => {
                 let before = std::mem::replace(&mut self.password, password);
-                cx.undo(Command::SetPassword(before));
+                self.undoes(Command::SetPassword(before), cx);
             }
+            Command::Submit if self.keeps_no_steps => cx.undo(Command::Cancel),
             Command::NameFocus(_) | Command::Submit | Command::Cancel => {}
+        }
+    }
+}
+
+impl Account {
+    fn undoes(&self, inverse: Command, cx: &mut Cx<Account>) {
+        if !self.keeps_no_steps {
+            cx.undo(inverse);
         }
     }
 }

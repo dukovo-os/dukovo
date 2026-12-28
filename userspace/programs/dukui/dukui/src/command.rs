@@ -734,6 +734,9 @@ pub struct Attributes {
     /// Its game controller buttons (`#[command(gamepad = ..)]`, section
     /// 16.8), as its shortcuts are its keyboard's.
     pub gamepad: &'static [&'static str],
+    /// Its shortcuts do nothing while the focus is in a text control, which
+    /// a screen reader is told.
+    pub not_while_typing: bool,
 }
 
 /// The type a command answers with, which `cx.reply` is checked against
@@ -812,6 +815,7 @@ impl Attributes {
             icon: None,
             global_shortcut: None,
             gamepad: &[],
+            not_while_typing: false,
         }
     }
 
@@ -932,6 +936,16 @@ impl Attributes {
     #[must_use]
     pub const fn gamepad(mut self, buttons: &'static [&'static str]) -> Attributes {
         self.gamepad = buttons;
+        self
+    }
+
+    /// Its shortcuts do nothing while the focus is in a text control, for a
+    /// command on something else that is selected in the window: a person
+    /// who types means the text. A screen reader is told so, and the key goes
+    /// no further.
+    #[must_use]
+    pub const fn not_while_typing(mut self) -> Attributes {
+        self.not_while_typing = true;
         self
     }
 

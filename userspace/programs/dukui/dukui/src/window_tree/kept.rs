@@ -124,12 +124,15 @@ impl WindowTree {
         let every = self.returning.is_of_every_element();
         let waiting = &mut self.returning.elements;
         let Some(root) = self.root.as_mut().filter(|_| !waiting.is_empty()) else { return };
+        let is_first_view = root.serial >= made_from;
         each(root, &mut Walk::to(every), &mut |node, walk| {
             if node.serial < made_from {
                 return;
             }
             let Some(kept) = walk.name(node).and_then(|name| waiting.remove(&name)) else { return };
-            if let Some(widget) = &mut node.state {
+            if let Some(widget) = &mut node.state
+                && (is_first_view || !widget.opens_anew())
+            {
                 widget.take_kept(&kept);
             }
             if let Some(list) = collection::table_list(node).and_then(|list| list.state.as_mut()) {
