@@ -45,9 +45,12 @@ Three ways were weighed:
   a system that is not in a slot, leaves them alone.
 - **A file nobody edited becomes the release's own.** It is one if it is
   what the last release shipped. From now on that is recorded in
-  `/system/settings/spark/shipped`. For a machine from before the record,
+  `/system/settings/spark/shipped`, and the record alone says what a file
+  began as: an older release's text could pass a right taken away since for
+  one that was never there. For a machine from before the record,
   the slot carries what each earlier release shipped, where it differs, in
-  `/system/resources/earlier-settings`. `ob earlier-settings` makes those
+  `/system/resources/earlier-settings`, and an edited file began as the one
+  whose whole text, comments too, is nearest to it. `ob earlier-settings` makes those
   files from the releases' tags, and CI fails when a tag's are missing.
 - **An edited service file is merged, key by key.** What the administrator
   changed stays: a value, a right taken away, a right added. Every other
@@ -58,7 +61,8 @@ Three ways were weighed:
   its own. A file that names another program, account or container is the
   administrator's own service, and is left whole. The outcome is read back
   with the checks of any service file before it is written; if it does not
-  pass, the release's own file is taken, since the services must run.
+  pass, the release's own file is taken, since the services must run, on or
+  off as it was.
 - **Any other edited setting stays as it is.** Its service reads the older
   format (ADR 0454).
 - **The administrator is told.** Each edited file that the update touched
@@ -73,7 +77,8 @@ Three ways were weighed:
   this mechanism puts back the service files that the update made and that
   nobody has edited since, from that snapshot; an edit made since is merged
   the other way. A later update then starts from the older release's files
-  again.
+  again. Until the restart, a service that starts again goes by those files
+  too, so the command says to restart soon.
 
 ## Consequences
 

@@ -54,10 +54,10 @@ fn strings(text: &str, path: &str) -> Vec<String> {
 #[test]
 fn a_file_nobody_edited_takes_the_releases_text() {
     for (name, (old, new)) in CHANGED {
-        let settled = settle_service(name, old, None, new, &[old]);
+        let settled = settle_service(name, old, None, new, old);
         assert_eq!(settled.file.write.as_deref(), Some(new), "{name}");
         assert!(!settled.file.edited && settled.file.told.is_none(), "{name}");
-        assert_eq!(settle_service(name, new, None, new, &[new, old]), ServiceSettled::default());
+        assert_eq!(settle_service(name, new, None, new, new), ServiceSettled::default());
     }
 }
 
@@ -65,7 +65,7 @@ fn a_file_nobody_edited_takes_the_releases_text() {
 fn a_service_turned_off_stays_off_and_counts_as_not_edited() {
     let (old, new) = service!("notifyd");
     let mine = service::with_enabled(old, false);
-    let settled = settle_service("notifyd", &mine, None, new, &[old]);
+    let settled = settle_service("notifyd", &mine, None, new, old);
     let text = settled.file.write.unwrap();
     assert_eq!(text, service::with_enabled(new, false));
     assert!(!settled.file.edited && settled.file.told.is_none());
@@ -75,7 +75,7 @@ fn a_service_turned_off_stays_off_and_counts_as_not_edited() {
 fn an_edited_file_keeps_its_edits_and_gets_the_rights_the_release_ships() {
     let (old, new) = service!("authd");
     let mine = with(old, "admin.time = true\n", "admin.time = false\n");
-    let settled = settle_service("authd", &mine, None, new, &[old]);
+    let settled = settle_service("authd", &mine, None, new, old);
     let text = settled.file.write.unwrap();
     assert_eq!(value(&text, "permissions.admin.time"), Some(Value::Boolean(false)));
     assert_eq!(value(&text, "permissions.people"), Some(Value::Boolean(true)));
@@ -86,7 +86,7 @@ fn an_edited_file_keeps_its_edits_and_gets_the_rights_the_release_ships() {
     // Only that line is another than the release's.
     assert_eq!(text, with(new, "admin.time = true\n", "admin.time = false\n"));
     // The next start finds it settled.
-    let again = settle_service("authd", &text, None, new, &[new, old]);
+    let again = settle_service("authd", &text, None, new, new);
     assert_eq!((again.file.write, again.file.told), (None, None));
 }
 
@@ -94,7 +94,7 @@ fn an_edited_file_keeps_its_edits_and_gets_the_rights_the_release_ships() {
 fn a_right_taken_out_stays_out() {
     let (old, new) = service!("authd");
     let mine = with(old, "admin.firewall = true\n", "");
-    let text = settle_service("authd", &mine, None, new, &[old]).file.write.unwrap();
+    let text = settle_service("authd", &mine, None, new, old).file.write.unwrap();
     assert_eq!(value(&text, "permissions.admin.firewall"), None);
     assert!(text.contains("# admin.firewall = true\n"), "{text}");
     assert_eq!(value(&text, "permissions.people"), Some(Value::Boolean(true)));
@@ -140,7 +140,7 @@ fn a_service_that_runs_another_program_gets_none_of_the_rights() {
     let (old, new) = service!("netd");
     let program = "program = \"/system/commands/netd\"";
     let mine = with(old, program, "program = \"/shared/mine\"");
-    let settled = settle_service("netd", &mine, None, new, &[old]);
+    let settled = settle_service("netd", &mine, None, new, old);
     assert_eq!(settled.file.write, None);
     assert!(settled.file.told.unwrap().contains("names another program"));
 }
@@ -151,7 +151,7 @@ fn an_override_takes_what_the_release_added_to_a_list_it_sets() {
     let mut paths = strings(old, "permissions.files.read-write");
     paths.push("/shared/notices".into());
     let over = format!("# Mine.\n[permissions]\nfiles.read-write = {paths:?}\n");
-    let settled = settle_service("notifyd", old, Some(&over), new, &[old]);
+    let settled = settle_service("notifyd", old, Some(&over), new, old);
     let after = settled.over.unwrap();
     assert!(after.starts_with("# Mine.\n"), "{after}");
     let after = strings(&after, "permissions.files.read-write");
@@ -163,13 +163,13 @@ fn an_override_takes_what_the_release_added_to_a_list_it_sets() {
     assert!(settled.file.told.is_some());
     // One that sets another program is left alone.
     let over = format!("program = \"/shared/mine\"\n{over}");
-    assert_eq!(settle_service("notifyd", old, Some(&over), new, &[old]).over, None);
+    assert_eq!(settle_service("notifyd", old, Some(&over), new, old).over, None);
 }
 
 #[test]
 fn a_file_this_release_cannot_read_gives_way_to_its_own() {
     let (old, new) = service!("authd");
-    let settled = settle_service("authd", "not = [toml", None, new, &[old]);
+    let settled = settle_service("authd", "not = [toml", None, new, old);
     assert_eq!(settled.file.write.as_deref(), Some(new));
     assert!(settled.file.edited && settled.file.told.is_some());
 }
@@ -185,8 +185,45 @@ fn an_edited_setting_that_is_no_service_stays_and_is_told_of_once() {
 #[test]
 fn an_override_that_does_not_read_keeps_no_file_from_its_update() {
     let (old, new) = service!("authd");
-    let settled = settle_service("authd", old, Some("not = [toml"), new, &[old]);
+    let settled = settle_service("authd", old, Some("not = [toml"), new, old);
     assert_eq!((settled.file.write.as_deref(), settled.over), (Some(new), None));
+}
+
+#[test]
+fn a_service_that_was_off_stays_off_when_its_file_gives_way() {
+    let (old, new) = service!("notifyd");
+    let off = service::with_enabled(new, false);
+    let unknown = with(old, "[permissions]\n", "[permissions]\nno.such.right = true\n");
+    for mine in [service::with_enabled(&unknown, false), "enabled = false\nnot = [toml".into()] {
+        let settled = settle_service("notifyd", &mine, None, new, old);
+        assert_eq!(settled.file.write.as_deref(), Some(off.as_str()), "{mine}");
+        assert!(settled.file.told.unwrap().contains("the release's own file"));
+    }
+}
+
+#[test]
+fn an_override_this_release_cannot_read_is_told_of() {
+    let (old, new) = service!("notifyd");
+    let settled = settle_service("notifyd", old, Some("no-such-key = 1\n"), new, old);
+    assert_eq!(settled.file.write.as_deref(), Some(new));
+    assert!(settled.file.told.unwrap().contains("cannot read its override"));
+}
+
+#[test]
+fn a_right_taken_out_of_one_release_s_file_is_not_taken_for_an_older_release_s() {
+    // The keys that are left are those 0.15.0 shipped, the text is not.
+    let first = include_str!("../../../../earlier-settings/0.15.0/spark/services/timed.toml");
+    let last = include_str!("../../../../earlier-settings/1.0.0-alpha.1/spark/services/timed.toml");
+    let mine = with(last, "network.listen = [123, 4460]\n", "");
+    let new = with(last, "description = \"", "description = \"New: ");
+    for bases in [[first, last], [last, first]] {
+        let base = nearest(&mine, &new, &bases);
+        assert_eq!(base, last);
+        let text = settle_service("timed", &mine, None, &new, base).file.write.unwrap();
+        assert_eq!(value(&text, "permissions.network.listen"), None);
+        assert!(text.contains("description = \"New: "));
+    }
+    assert_eq!(nearest(first, &new, &[last, first]), first);
 }
 
 /// Files in memory. Once `left` writes are done, every one fails, as when
@@ -258,6 +295,13 @@ impl Files for Memory {
     }
 }
 
+/// Checks that the files `now`, after a cut at write `cut`, are `whole`.
+fn same<T: PartialEq>(now: &BTreeMap<String, T>, whole: &BTreeMap<String, T>, cut: usize) {
+    let paths = now.keys().chain(whole.keys());
+    let other: Vec<&String> = paths.filter(|path| now.get(*path) != whole.get(*path)).collect();
+    assert!(other.is_empty(), "cut after {cut} writes: {other:?} differ");
+}
+
 /// The settings 1.0.0-alpha.1 left, authd's file edited, beneath this
 /// release.
 fn updated() -> Memory {
@@ -311,7 +355,7 @@ fn a_power_cut_at_any_point_ends_the_same_at_the_next_start() {
         let finished = first.is_ok_and(|done| done.is_some_and(|done| done.failed.is_empty()));
         assert_eq!(files.files.contains_key(SHIPPED_SUM), finished, "cut after {cut} writes");
         bring_up_to_date(&mut files).unwrap();
-        assert_eq!(files.files, whole.files, "cut after {cut} writes");
+        same(&files.files, &whole.files, cut);
         if finished {
             assert!(cut > 2 * CHANGED.len());
             return;
@@ -331,6 +375,62 @@ fn the_next_release_goes_by_what_this_one_shipped() {
     let done = bring_up_to_date(&mut files).unwrap().unwrap();
     assert_eq!(done.updated, 1);
     assert_eq!(files.text("system/settings/spark/services/netd.toml"), Some(netd.as_str()));
+}
+
+#[test]
+fn a_right_this_release_added_and_the_administrator_took_out_stays_out() {
+    let mut files = updated();
+    bring_up_to_date(&mut files).unwrap();
+    let at = "system/settings/spark/services/authd.toml";
+    let default = format!("{DEFAULTS}/spark/services/authd.toml");
+    let mine = with(files.text(at).unwrap(), "memory.jit = true\n", "");
+    files.put(at, &mine);
+    for release in ["second", "third"] {
+        files.put(DEFAULTS_SUM, release);
+        let next = format!("{}# {release}\n", service!("authd").1);
+        files.put(&default, &next);
+        bring_up_to_date(&mut files).unwrap().unwrap();
+        let text = files.text(at).unwrap();
+        assert!(text.ends_with(&format!("# {release}\n")));
+        assert_eq!(value(text, "permissions.memory.jit"), None, "{release}");
+        assert_eq!(value(text, "permissions.admin.time"), Some(Value::Boolean(false)));
+    }
+}
+
+#[test]
+fn a_power_cut_with_a_record_ends_the_same_too() {
+    let next = || {
+        let mut files = updated();
+        bring_up_to_date(&mut files).unwrap();
+        files.put(DEFAULTS_SUM, "the next release\n");
+        for (name, (_, new)) in CHANGED {
+            let new = with(new, "description = \"", "description = \"New: ");
+            files.put(&format!("{DEFAULTS}/spark/services/{name}.toml"), &new);
+        }
+        files
+    };
+    let mut whole = next();
+    bring_up_to_date(&mut whole).unwrap();
+    for cut in 0.. {
+        let mut files = next();
+        files.left = Some(cut);
+        let finished =
+            bring_up_to_date(&mut files).is_ok_and(|done| done.unwrap().failed.is_empty());
+        files.left = None;
+        bring_up_to_date(&mut files).unwrap();
+        same(&files.files, &whole.files, cut);
+        if finished {
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_link_in_a_setting_s_place_is_told_of_when_the_release_changed_the_setting() {
+    let mut files = updated();
+    files.files.remove("system/settings/spark/services/netd.toml");
+    let done = bring_up_to_date(&mut files).unwrap().unwrap();
+    assert!(done.told.iter().any(|line| line.contains("netd.toml: it is a link")), "{done:?}");
 }
 
 /// The settings and defaults of 1.0.0-alpha.1, as a rollback finds them
@@ -408,7 +508,7 @@ fn a_power_cut_while_going_back_ends_the_same_at_the_next_start() {
         // Spark adds what is missing first.
         files.put("system/settings/spark/services/inputd.toml", "program = \"/i\"\n");
         bring_up_to_date(&mut files).unwrap();
-        assert_eq!(settings(&files), whole, "cut after {cut} writes");
+        same(&settings(&files), &whole, cut);
     }
 }
 

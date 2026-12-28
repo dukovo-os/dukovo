@@ -241,7 +241,8 @@ next stage. It also takes back an update held for the owner's signature.
 on. The settings stay as they are: each release writes only what the
 release before it can read. The service files that the update brought up
 to date (*spark*(8)) go back to what they were, with what was edited since
-kept, if the previous version does not do so itself. It refuses while an
+kept, if the previous version does not do so itself. Restart soon then: a
+service that starts again before goes by them too. It refuses while an
 update is staged or
 being tried. That rule covers one step, so when the update server
 offered a release between the two versions, *rollback* asks first which

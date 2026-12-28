@@ -662,14 +662,14 @@ pub fn start_web_terminal(
 }
 
 /// Starts a session as [`start`] does, for nobody and in the domain in slot
-/// `domain`, to see whether one can be (ADR 1363): on the null device, its
+/// `domain`, or in authd's, to see whether one can be (ADR 1363): on the null device, its
 /// shell runs `true` and ends. Returns the number of its first process, a
 /// child of authd's.
 ///
 /// # Errors
 ///
 /// The step that failed, and why.
-pub fn start_check(names: u32, domain: u32) -> Result<u64, String> {
+pub fn start_check(names: u32, domain: Option<u32>) -> Result<u64, String> {
     let null = File::options()
         .read(true)
         .write(true)
@@ -688,7 +688,7 @@ pub fn start_check(names: u32, domain: u32) -> Result<u64, String> {
         network: true,
         jit: true,
         shares: None,
-        domain: Some(domain),
+        domain,
         divides: true,
         login: Login::New(LoginKind::Job),
     };

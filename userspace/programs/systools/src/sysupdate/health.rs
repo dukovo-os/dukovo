@@ -680,10 +680,6 @@ fn watch(config: &Config, trying: bool) -> Result<(), Failure> {
     }
 }
 
-/// How long a check of a sign-in that failed may still turn out well:
-/// authd tries again every few seconds, and what it needs may be late.
-const SIGN_IN_PATIENCE: Duration = Duration::from_secs(60);
-
 /// Whether a person could sign in, which authd finds out as it starts by
 /// starting a session for nobody (ADR 1363). The services being up does
 /// not say so: authd runs just as well when it cannot start a session. A
@@ -697,29 +693,35 @@ fn sign_in(config: &Config) -> Result<(), Failure> {
         return Ok(());
     }
     let start = Instant::now();
-    let mut failing: Option<Instant> = None;
+    // A service file of an older release, or of the administrator's own,
+    // may keep authd's folder from this check. That says nothing good of
+    // the others, and nothing bad of authd.
+    let folder = Path::new(accounts::SIGN_IN_CHECK).parent().unwrap_or(Path::new("/"));
+    if !folder.is_dir() {
+        return Err(Failure {
+            why: format!(
+                "whether a person can sign in is not known: sysupdate's service file needs \"{}\" \
+                 in files.read (BOOT-109)",
+                folder.display()
+            ),
+            failing: Some("sysupdate".into()),
+        });
+    }
     loop {
         let said = std::fs::read_to_string(accounts::SIGN_IN_CHECK).ok();
-        if said.as_ref().is_some_and(|_| failing.is_none()) {
-            failing = Some(Instant::now());
-        }
-        let waited = [start.elapsed(), failing.map_or(Duration::ZERO, |since| since.elapsed())];
-        if let Some(checked) = judge(said.as_deref(), waited, config.deadline) {
+        if let Some(checked) = judge(said.as_deref(), start.elapsed(), config.deadline) {
             return checked.map_err(|why| Failure { why, failing: Some("authd".into()) });
         }
         std::thread::sleep(EVERY);
     }
 }
 
-/// What `said`, authd's word on its check, means after the check was
-/// waited for and has been failing for `waited`; None to go on waiting.
-fn judge(said: Option<&str>, waited: [Duration; 2], deadline: u64) -> Option<Result<(), String>> {
-    let [waited, failing] = waited;
+/// What `said`, authd's word on its check once that has ended, means after
+/// it was waited for so long; None to go on waiting.
+fn judge(said: Option<&str>, waited: Duration, deadline: u64) -> Option<Result<(), String>> {
     match said {
         Some(accounts::SIGN_IN_WORKS) => Some(Ok(())),
-        Some(why) if failing >= SIGN_IN_PATIENCE => {
-            Some(Err(format!("nobody can sign in: {} (BOOT-109)", why.trim_end())))
-        }
+        Some(why) => Some(Err(format!("nobody can sign in: {} (BOOT-109)", why.trim_end()))),
         None if waited >= Duration::from_secs(deadline) => Some(Err(format!(
             "authd did not say within {deadline} seconds whether a person can sign in (BOOT-109)"
         ))),
@@ -1204,15 +1206,13 @@ mod tests {
     fn a_start_is_good_only_once_a_session_could_be_started() {
         let secs = Duration::from_secs;
         let works = Some(accounts::SIGN_IN_WORKS);
-        assert_eq!(judge(works, [secs(1), secs(0)], 600), Some(Ok(())));
+        assert_eq!(judge(works, secs(1), 600), Some(Ok(())));
         // A slow machine is waited for, until the deadline.
-        assert_eq!(judge(None, [secs(599), secs(0)], 600), None);
-        assert!(judge(None, [secs(600), secs(0)], 600).unwrap().unwrap_err().contains("BOOT-109"));
-        // A failure may still turn out well; one that stays does not.
+        assert_eq!(judge(None, secs(599), 600), None);
+        assert!(judge(None, secs(600), 600).unwrap().unwrap_err().contains("BOOT-109"));
         let fails = Some("a session cannot be started: missing_rights\n");
-        assert_eq!(judge(fails, [secs(80), secs(59)], 600), None);
         assert_eq!(
-            judge(fails, [secs(80), secs(60)], 600),
+            judge(fails, secs(80), 600),
             Some(Err(
                 "nobody can sign in: a session cannot be started: missing_rights (BOOT-109)".into()
             ))

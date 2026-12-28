@@ -1233,10 +1233,11 @@ to date with it, before any service starts (ADR 1362):
   _/system/resources/earlier-settings_ for releases of before the record.
 - An edited service file (*service.toml*(5)) keeps each change, a right
   taken away included, and says what this release says for the rest. So it
-  gets the rights that the release ships for the service, and no others.
+  gets the rights that the release ships for the service, less those that
+  were taken away and with those that were added by hand, and no others.
   One that names another program, account or container is left as it is.
   Override files are kept the same way.
-- Any other edited setting stays as it is.
+- Any other edited setting stays as it is, and so does a link.
 
 Beside an edited file, _name_*.before* is what the file was, and
 _name_*.default* is what the release ships. The sign-in screens and an

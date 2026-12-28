@@ -131,17 +131,10 @@ impl People {
 }
 
 /// A new domain for the check that a person could sign in (ADR 1363): below
-/// `people`, as a person's is, with a name that no account's can be.
-///
-/// # Errors
-///
-/// When authd holds no people domain, or the kernel refuses, in words.
-pub(super) fn check_domain() -> Result<Spares, String> {
-    if !holds_people() {
-        return Err("authd holds no people domain: its service file needs `people = true`".into());
-    }
-    make_domain("=sign-in-check")
-        .map_err(|why| format!("cannot make the domain people/=sign-in-check: {why}"))
+/// `people`, as a person's is, with a name that no account's can be. None
+/// where a person's session goes without one too ([`People::of`]).
+pub(super) fn check_domain() -> Option<Spares> {
+    if holds_people() { make_domain("=sign-in-check").ok() } else { None }
 }
 
 /// Ends all that runs in `domain`.

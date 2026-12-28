@@ -593,23 +593,20 @@ fn try_update(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
     sign_in(vm)
 }
 
-/// Breaks the staged update in slot B: a copy of the slot without `file`
-/// takes its place, as a slot is sealed read-only.
-fn break_update(vm: &mut Vm, file: &str) -> Result<(), String> {
+/// Breaks the staged update in slot B: a copy of the slot, whose own
+/// service file for *authd* asks for a domain in place of the people's,
+/// takes its place, as a slot is sealed read-only. Every service runs with
+/// that, and the kernel refuses *authd* the session it starts, as it did
+/// after an update that left the file of Dukovo 1.0.0-alpha.1 as it was.
+fn break_update(vm: &mut Vm) -> Result<(), String> {
     let script = format!(
-        "d=$(dirname /volumes/*/@system.b); subvolume snapshot $d/@system.b $d/broken && rm \
-         $d/broken/{file} && subvolume delete $d/@system.b && subvolume snapshot -r $d/broken \
-         $d/@system.b && subvolume delete $d/broken && echo \"broken: $((6 * 7))\""
+        "d=$(dirname /volumes/*/@system.b); f=$d/broken{}; subvolume snapshot \
+         $d/@system.b $d/broken && sed -i \"s/^people = true/domain = true/\" $f && grep -q \
+         \"^domain = true\" $f && subvolume delete $d/@system.b && subvolume snapshot -r \
+         $d/broken $d/@system.b && subvolume delete $d/broken && echo \"broken: $((6 * 7))\"",
+        format!("{DEFAULT_SERVICES}/authd.toml").trim_start_matches("/system")
     );
     run(vm, &as_root(&format!("sh -c '{script}'")), &["broken: 42"])
-}
-
-/// What the update is broken by: from the first release whose *authd*
-/// asked for a domain of its own, by leaving its settings as they are,
-/// which nobody can sign in with; from the one before, whose settings do
-/// not stop a sign-in, by a missing *login*.
-fn broken_by(old: &str) -> &'static str {
-    if old == "0.15.0" { "commands/login" } else { "resources/default-settings.sum" }
 }
 
 /// Restarts into the broken update: every service runs, nobody can sign
@@ -755,7 +752,7 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     // The update again, over the slot the first one left, and broken.
     stage(vm, &version)?;
-    break_update(vm, broken_by(old))?;
+    break_update(vm)?;
     try_broken(vm, &version, old)?;
     check(vm, 4, false)?;
 

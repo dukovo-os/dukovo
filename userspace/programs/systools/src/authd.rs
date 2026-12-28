@@ -425,7 +425,8 @@ struct Authd {
     ends: lifecycle::Ends,
     /// The screen sessions (ADR 1120).
     screens: screens::Screens,
-    /// Whether a person could sign in, which it tries once (ADR 1363).
+    /// Whether a person could sign in, which it tries as it starts (ADR
+    /// 1363).
     sign_in_check: sign_in_check::Check,
     /// The guest's erasing and its eraser (ADR 1126).
     guest: guest::Guest,
@@ -4849,11 +4850,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         family: family::Family::default(),
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
-        // Rescue answers SSH's sign-ins alone, and no health check runs.
         sign_in_check: if rescue::is_rescue() {
-            sign_in_check::Check::Done
+            sign_in_check::Check::none()
         } else {
-            sign_in_check::Check::Due(Instant::now())
+            sign_in_check::Check::new()
         },
         guest: guest::Guest::default(),
         file_services: file_service::FileServices::default(),

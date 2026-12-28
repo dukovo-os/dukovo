@@ -124,7 +124,7 @@ impl Files for Tree {
 /// again at its next start.
 pub(super) fn take_back(root: &Root, to: Slot, before: bool) -> Result<(), Fail> {
     let resources = root.slot(to).join("resources");
-    let name = |path: &str| Path::new(path).file_name().map(PathBuf::from).unwrap_or_default();
+    let name = |path: &str| Path::new(path).file_name().map_or_else(PathBuf::new, PathBuf::from);
     if resources.join(name(update::DEFAULTS_SUM)).exists() {
         return Ok(());
     }
@@ -135,12 +135,13 @@ pub(super) fn take_back(root: &Root, to: Slot, before: bool) -> Result<(), Fail>
     let failed = update::take_back(&mut Tree("/".into()), older).map_err(fail)?;
     if let Some(first) = failed.first() {
         return Err(fail(format!(
-            "cannot give the previous version its own settings back, so nothing changes: {first}"
+            "cannot give the previous version its own settings back, so this one goes on starting, \
+             and mends the settings at its next start: {first}"
         )));
     }
     println!(
         "sysupdate: the default settings are the previous version's again, with what was changed \
-         in them"
+         in them: restart soon, as a service that starts again before then goes by them"
     );
     Ok(())
 }

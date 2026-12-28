@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # BOOT-109: Nobody can sign in
 
-As the system starts, authd, the service that signs people in, starts a session that belongs to nobody and ends at once, to see whether a person could sign in. It could not be started, or authd did not say in time. During an update's try, the update fails and the computer goes back to the version before it.
+As the system starts, authd, the service that signs people in, starts a session that belongs to nobody and ends at once, to see whether a person could sign in. It could not be started after a few tries, or authd did not say in time, or the health check could not see what authd said, because the service file of sysupdate lacks /system/live/authd in `files.read`. During an update's try, the update fails and the computer goes back to the version before it.
 
 ## What to do
 

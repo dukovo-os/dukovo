@@ -70,6 +70,9 @@ const SECOND: u64 = 1_000_000_000;
 /// Spark last read, whatever a newer release's files say (ADR 1362).
 pub const GOOD: &str = "system/state/spark/last-good";
 
+/// Where the releases up to 1.0.0-alpha.1 kept theirs.
+const OLDER_GOOD: &str = "system/state/spark/good";
+
 /// One service file, as Spark runs it.
 #[derive(Clone, Debug)]
 pub struct Spec {
@@ -471,18 +474,11 @@ pub fn read(root: &Dir, dir: &str, name: &str) -> Result<(Spec, Texts), String> 
     Ok((spec, Texts { file, over }))
 }
 
-/// Service `name`'s file in `dir` without its override, if that reads.
-pub fn read_alone(root: &Dir, dir: &str, name: &str) -> Option<(Spec, Texts)> {
-    check_name(name).ok()?;
-    let file = read_text(root, &format!("{dir}/{name}.toml")).ok()??;
-    let spec = parse(name, &file, None).ok()?;
-    Some((spec, Texts { file, over: None }))
-}
-
 /// The last copy of service `name`'s file and override that read, if
-/// Spark kept one.
+/// Spark kept one: this release's Spark, or else an older one's, since a
+/// release's first start has none of its own.
 pub fn good(root: &Dir, name: &str) -> Option<(Spec, Texts)> {
-    read(root, GOOD, name).ok()
+    read(root, GOOD, name).or_else(|_| read(root, OLDER_GOOD, name)).ok()
 }
 
 /// Keeps `texts` as the last good copy of service `name`'s file and its

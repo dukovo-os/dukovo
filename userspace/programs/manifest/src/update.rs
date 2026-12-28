@@ -22,6 +22,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cmp::Reverse;
 use core::ops::Range;
 
 use toml::Spanned;
@@ -51,6 +52,10 @@ pub const SHIPPED: &str = "system/settings/spark/shipped/files";
 /// That release's [`DEFAULTS_SUM`], which says that the settings are up to
 /// date with it: written last.
 pub const SHIPPED_SUM: &str = "system/settings/spark/shipped/sum";
+
+/// The [`DEFAULTS_SUM`] whose settings are all in place, but for the
+/// record, which is written after it.
+const BROUGHT: &str = "system/settings/spark/shipped/brought";
 
 /// What the administrator is to be told of an update: a line for each
 /// file of theirs it met. The health check tells it and removes it.
@@ -129,10 +134,11 @@ pub struct Done {
 /// each default setting as [`settle`] says and each service file as
 /// [`settle_service`] does. None when this release did so before.
 ///
-/// Each file is written whole and what it was going by is let go only
-/// after it, so the power can go at any point: [`SHIPPED_SUM`] is written
-/// last, and until it is there the next start does it all again, which
-/// changes nothing that is done.
+/// The power can go at any point. Each setting is written whole, by the
+/// record of the release before, and a start that finds some of them done
+/// does it all again, which changes nothing that is done. Only once
+/// [`BROUGHT`] says that all are does the new record take the old one's
+/// place, and [`SHIPPED_SUM`] says when that is whole.
 ///
 /// # Errors
 ///
@@ -143,11 +149,9 @@ pub fn bring_up_to_date(files: &mut dyn Files) -> Result<Option<Done>, String> {
     if files.read(SHIPPED_SUM)?.as_ref() == Some(&sum) {
         return Ok(None);
     }
-    // The newest first, near enough: which one matters only between two
-    // that an edited file is as far from.
     let mut versions: Vec<String> =
         files.names(EARLIER)?.into_iter().filter(|(_, folder)| *folder).map(|(v, _)| v).collect();
-    versions.sort_by(|a, b| b.cmp(a));
+    versions.sort();
     let mut paths = Vec::new();
     list(files, DEFAULTS, "", DEPTH, &mut paths)?;
     let mut done = Done::default();
@@ -155,8 +159,20 @@ pub fn bring_up_to_date(files: &mut dyn Files) -> Result<Option<Done>, String> {
     if let Some(told) = files.read(TOLD)? {
         done.told = String::from_utf8_lossy(&told).lines().map(ToOwned::to_owned).collect();
     }
-    for path in paths {
-        if let Err(why) = bring(files, &path, &versions, &mut done) {
+    if files.read(BROUGHT)?.as_ref() != Some(&sum) {
+        for path in &paths {
+            if let Err(why) = bring(files, path, &versions, &mut done) {
+                done.failed.push(format!("{path}: {why}"));
+            }
+        }
+        // With one left as it was, the next start needs the old record.
+        if !done.failed.is_empty() {
+            return Ok(Some(done));
+        }
+        files.write(BROUGHT, &sum, DEFAULTS_SUM)?;
+    }
+    for path in &paths {
+        if let Err(why) = record(files, path) {
             done.failed.push(format!("{path}: {why}"));
         }
     }
@@ -202,6 +218,7 @@ pub fn take_back(files: &mut dyn Files, older: Older<'_>) -> Result<Vec<String>,
     let mut paths = Vec::new();
     list(files, DEFAULTS, "", DEPTH, &mut paths)?;
     files.remove(SHIPPED_SUM)?;
+    files.remove(BROUGHT)?;
     files.sync()?;
     let mut failed = Vec::new();
     for path in paths {
@@ -279,7 +296,7 @@ fn take_one_back(
     let over_text = over.as_ref().and_then(text);
     let settled = match name {
         Some(name) => {
-            settle_service(name, &now_text, over_text.as_deref(), &theirs_text, &[&ours_text])
+            settle_service(name, &now_text, over_text.as_deref(), &theirs_text, &ours_text)
         }
         None => ServiceSettled { file: settle(&now_text, &theirs_text, &[&ours_text]), over: None },
     };
@@ -316,7 +333,10 @@ fn made_of(
         return same();
     }
     let settled = match service {
-        Some(name) => settle_service(name, was_text, over_was.and_then(text), ours_text, &bases),
+        Some(name) => {
+            let base = nearest(was_text, ours_text, &bases);
+            settle_service(name, was_text, over_was.and_then(text), ours_text, base)
+        }
         None => ServiceSettled { file: settle(was_text, ours_text, &bases), over: None },
     };
     let file = settled.file.write.map_or_else(|| was.to_vec(), String::into_bytes);
@@ -355,8 +375,17 @@ fn list(
     Ok(())
 }
 
-/// Brings the setting `path` up to date, and keeps what this release
-/// ships of it for the next.
+/// Keeps what this release ships of the setting `path` for the next.
+fn record(files: &mut dyn Files, path: &str) -> Result<(), String> {
+    let (default, shipped) = (format!("{DEFAULTS}/{path}"), format!("{SHIPPED}/{path}"));
+    let new = files.read(&default)?.ok_or("the default setting is gone")?;
+    if files.read(&shipped)?.as_ref() != Some(&new) {
+        files.write_soon(&shipped, &new, &default)?;
+    }
+    Ok(())
+}
+
+/// Brings the setting `path` up to date.
 fn bring(
     files: &mut dyn Files,
     path: &str,
@@ -367,29 +396,47 @@ fn bring(
     let shipped = format!("{SHIPPED}/{path}");
     let new = files.read(&default)?.ok_or("the default setting is gone")?;
     let was = files.read(&shipped)?;
-    // One the administrator took away is not there; Spark adds it.
-    if let Some(mine) = files.read(&at)?.filter(|mine| *mine != new) {
-        let mut bases: Vec<Vec<u8>> = was.iter().cloned().collect();
+    // The record says what the file began as. Only without one do the
+    // earlier releases' texts have to tell: beside a record they could
+    // pass a right that was taken away since for one never there.
+    let mut bases: Vec<Vec<u8>> = was.iter().cloned().collect();
+    if bases.is_empty() {
         for version in versions {
             bases.extend(files.read(&format!("{EARLIER}/{version}/{path}"))?);
         }
-        bring_text(files, path, &mine, &new, &bases, done)?;
     }
-    // By now the file goes by the new one, so the old one is not missed.
-    if was.as_ref() != Some(&new) {
-        files.write_soon(&shipped, &new, &default)?;
+    match files.read(&at)? {
+        Some(mine) if mine != new => {
+            bring_text(files, path, &mine, &new, &bases, was.is_some(), done)?;
+        }
+        Some(_) => {}
+        // Spark has added what was missing, so a link stands there.
+        None if bases.iter().any(|base| *base != new) => {
+            tell(files, done, format!("/{at}: it is a link, so what it leads to stays as it is"))?;
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+/// Has the administrator told `line`, once.
+fn tell(files: &mut dyn Files, done: &mut Done, line: String) -> Result<(), String> {
+    if !done.told.contains(&line) {
+        done.told.push(line);
+        files.write(TOLD, (done.told.join("\n") + "\n").as_bytes(), DEFAULTS_SUM)?;
     }
     Ok(())
 }
 
 /// The part of [`bring`] for a setting that says something else than this
-/// release's.
+/// release's. `recorded` says that `bases` is what it began as.
 fn bring_text(
     files: &mut dyn Files,
     path: &str,
     mine: &[u8],
     new: &[u8],
     bases: &[Vec<u8>],
+    recorded: bool,
     done: &mut Done,
 ) -> Result<(), String> {
     let at = format!("{SETTINGS}/{path}");
@@ -409,17 +456,17 @@ fn bring_text(
         (Some(name), Some(over_at)) => {
             // One that is not text is Spark's to complain of.
             let over = files.read(over_at)?.and_then(|over| String::from_utf8(over).ok());
-            settle_service(name, mine, over.as_deref(), new, &bases)
+            let base = match bases.as_slice() {
+                [base] if recorded => base,
+                bases => nearest(mine, new, bases),
+            };
+            settle_service(name, mine, over.as_deref(), new, base)
         }
         _ => ServiceSettled { file: settle(mine, new, &bases), over: None },
     };
     let (before, default) = (format!("{at}.before"), format!("{at}.default"));
     if let Some(told) = &settled.file.told {
-        let line = format!("/{at}: {told}");
-        if !done.told.contains(&line) {
-            done.told.push(line);
-            files.write(TOLD, (done.told.join("\n") + "\n").as_bytes(), DEFAULTS_SUM)?;
-        }
+        tell(files, done, format!("/{at}: {told}"))?;
     }
     if let (Some(over), Some(over_at)) = (&settled.over, &over_at) {
         if let Some(old) = files.read(over_at)? {
@@ -503,23 +550,21 @@ pub fn settle(mine: &str, new: &str, bases: &[&str]) -> Settled {
 }
 
 /// What becomes of service `name`'s file `mine` and its override `over`
-/// in a release that ships `new`; earlier releases shipped `bases`, the
-/// likeliest first.
+/// in a release that ships `new`, where the file began as `base`.
 pub fn settle_service(
     name: &str,
     mine: &str,
     over: Option<&str>,
     new: &str,
-    bases: &[&str],
+    base: &str,
 ) -> ServiceSettled {
-    let base = nearest(mine, new, bases);
     let mut out = ServiceSettled::default();
-    if base == new {
+    if base == new || same_but_enabled(mine, new) {
         // The file is of this release already, edited or not.
         out.file.edited = !same_but_enabled(mine, new);
         return out;
     }
-    let edited = !bases.iter().any(|base| same_but_enabled(mine, base));
+    let edited = !same_but_enabled(mine, base);
     out.file.edited = edited;
     let merged = merge(base, mine, new);
     let new_over = over.map(|over| merge_override(base, mine, over, new));
@@ -534,13 +579,15 @@ pub fn settle_service(
             }
             // The override alone is in the way: it is the administrator's
             // to mend, and Spark says what is wrong with it.
-            Err(_) if reads(&merged.text, None).is_ok() => {
-                out.file.told = edited.then(|| merged.said());
+            Err(why) if reads(&merged.text, None).is_ok() => {
+                let over = format!("this release cannot read its override: {why}");
+                out.file.told =
+                    Some(if edited { format!("{}; {over}", merged.said()) } else { over });
                 out.file.write = Some(merged.text).filter(|text| text != mine);
             }
             // The release's own file is the one known to work.
             Err(why) => {
-                out.file.write = Some(new.to_owned());
+                out.file.write = Some(as_on_as(mine, new));
                 out.file.told = Some(format!(
                     "it was edited, and with the edits this release cannot read it ({why}): the \
                      release's own file takes its place"
@@ -551,7 +598,7 @@ pub fn settle_service(
             out.file.told = Some(format!("it was edited, so it stays as it is: {why}"));
         }
         Err(why) => {
-            out.file.write = Some(new.to_owned());
+            out.file.write = Some(as_on_as(mine, new));
             out.file.told = Some(format!(
                 "it was edited and this release cannot read it ({why}): the release's own file \
                  takes its place"
@@ -585,17 +632,48 @@ fn same_but_enabled(a: &str, b: &str) -> bool {
     a == b || service::with_enabled(a, false) == service::with_enabled(b, false)
 }
 
-/// The text among `bases` and `new` that `mine` began as: the one it is,
-/// or else the one fewest of whose keys differ, the first of several.
+/// The release's file `new`, on or off as the administrator had it in
+/// `mine`, which need not read.
+fn as_on_as(mine: &str, new: &str) -> String {
+    let on = match leaves(mine) {
+        Ok(leaves) => leaves.get(&Path::from(["enabled".to_owned()])).and_then(Value::as_bool),
+        Err(_) => mine
+            .lines()
+            .take_while(|line| !line.trim_start().starts_with('['))
+            .filter_map(|line| line.split_once('='))
+            .find(|(key, _)| key.trim() == "enabled")
+            .map(|(_, value)| value.trim_start().starts_with("true")),
+    };
+    on.map_or_else(|| new.to_owned(), |on| service::with_enabled(new, on))
+}
+
+/// The text among `bases` and `new` that `mine` most likely began as: the
+/// one it is, or else the one with the fewest lines between them. The
+/// whole text tells more than its keys: a right taken out of one release's
+/// file can leave another's keys, but not its comments. Between two as near,
+/// it is the one that more keys differ from, so that what may be an edit
+/// counts as one.
 fn nearest<'a>(mine: &str, new: &'a str, bases: &[&'a str]) -> &'a str {
     let all = || bases.iter().copied().chain([new]);
     if let Some(same) = all().find(|text| same_but_enabled(mine, text)) {
         return same;
     }
-    let apart = |text: &&str| {
+    let keys = |text: &str| {
         service::changed_keys(mine, text).map_or(usize::MAX, |keys: Vec<String>| keys.len())
     };
-    all().min_by_key(apart).unwrap_or(new)
+    all().min_by_key(|text| (lines_apart(mine, text), Reverse(keys(text)))).unwrap_or(new)
+}
+
+/// How many lines only one of `a` and `b` has, wherever they stand.
+fn lines_apart(a: &str, b: &str) -> usize {
+    let mut count: BTreeMap<&str, isize> = BTreeMap::new();
+    for line in a.lines() {
+        *count.entry(line.trim_end()).or_default() += 1;
+    }
+    for line in b.lines() {
+        *count.entry(line.trim_end()).or_default() -= 1;
+    }
+    count.values().map(|left| left.unsigned_abs()).sum()
 }
 
 /// A merged file.
@@ -620,13 +698,14 @@ impl Merged {
     }
 }
 
-/// `new` with what `mine` changed of `base`.
+/// `new` with what `mine` changed of `base`. A merge of the outcome gives
+/// the same again, so one that was cut short can run anew.
 fn merge(base: &str, mine: &str, new: &str) -> Result<Merged, String> {
     let (b, m, n) = (leaves(base)?, leaves(mine)?, leaves(new)?);
     let changed = |path: &Path| m.get(path) != b.get(path);
-    if let Some(path) =
-        m.keys().chain(b.keys()).find(|path| IDENTITY.contains(&path[0].as_str()) && changed(path))
-    {
+    if let Some(path) = m.keys().chain(b.keys()).find(|path| {
+        IDENTITY.contains(&path[0].as_str()) && changed(path) && m.get(*path) != n.get(*path)
+    }) {
         return Err(format!("it names another {} than the release's", path[0]));
     }
     let mut want = n.clone();
