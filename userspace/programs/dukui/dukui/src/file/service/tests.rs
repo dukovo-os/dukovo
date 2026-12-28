@@ -1,12 +1,13 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::fs;
+use std::fs::{self, File};
 use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
+use file_work::versions::Kept;
 use tokio::time::timeout;
 
 use super::follows::Followed;
@@ -52,6 +53,17 @@ fn an_app_in_a_sandbox_gives_a_file_of_its_own_by_what_is_in_it() {
     assert_eq!(docd.asked(), [Ask::Offer(Offer { files: vec![made], change: false })]);
     let files = docd.service.take(ticket, false).unwrap();
     assert_eq!(files[0].read_blocking().unwrap(), b"made");
+}
+
+#[test]
+fn what_the_person_leaves_out_goes_to_docd_with_the_line_that_says_so() {
+    let docd = StandIn::new(true);
+    let (file, draft) = (opened(&docd, "notes.txt").path(), docd.file("draft", b"mine"));
+    docd.service.keep_version(&file, Kept::Saved, "org.one").expect("a version");
+    assert!(docd.left_out().is_empty());
+    let draft = File::open(draft).unwrap();
+    docd.service.keep_left_out(&file, &draft, "org.one").expect("a version");
+    assert_eq!(docd.left_out(), ["mine"]);
 }
 
 /// The file `name` that the person opened with the app.
@@ -169,12 +181,12 @@ fn a_large_file_is_read_from_the_disk_itself_until_it_is_another() {
     assert_eq!(again(), 0, "by what it was handed over with");
     // Another in its place, as a save leaves one.
     fs::remove_file(&file).unwrap();
-    fs::write(&file, vec![2; size]).unwrap();
+    docd.write(&file, &vec![2; size]);
     assert_eq!(taken.read_blocking().unwrap(), vec![2; size]);
     assert_eq!(again(), 1, "docd is asked for the new one");
     assert_eq!(taken.read_blocking().unwrap(), vec![2; size]);
     assert_eq!(again(), 1, "and once");
-    fs::write(&file, b"short").unwrap();
+    docd.write(&file, b"short");
     assert_eq!(taken.read_blocking().unwrap(), b"short");
     assert_eq!(again(), 1, "a small one is not worth the question");
 }

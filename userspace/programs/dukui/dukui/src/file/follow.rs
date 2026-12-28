@@ -7,6 +7,8 @@
 //! The path is looked at first. Where it holds the same file, that is the
 //! answer. Otherwise:
 //!
+//! - A file that docd(8) serves is whatever docd has under its name, since
+//!   docd numbers all of them anew when it starts.
 //! - A handle whose file has no name left, with a new file at the path, is
 //!   an editor that saved by renaming a new file over the old: the new one
 //!   is taken.
@@ -50,13 +52,15 @@ fn keep_open(path: &Path) -> Option<Held> {
     File::open(path).ok().map(Held::new)
 }
 
-/// Keeps the file at `path` open, which looked like `seen`, and says what it
+/// Keeps the file at `path` open, which looked like `seen`, and says which it
 /// is. Another file may have come there since it was looked at, and the one
-/// that is held is the one a later call has to find again.
+/// that is held is the one a later call has to find again. What the file held
+/// is still what was seen, so that a change since then is found.
 pub(super) fn hold(path: &Path, seen: Seen) -> (Seen, Option<Held>) {
     let held = keep_open(path);
     let open = held.as_ref().and_then(Held::file).and_then(|file| file.metadata().ok());
-    (open.map_or(seen, |metadata| Seen::of(&metadata)), held)
+    let identity = open.map_or(seen.identity, |metadata| Identity::of(&metadata));
+    (Seen { identity, ..seen }, held)
 }
 
 /// Refuses `full`, a path below the folder `base`, when a link on the way
@@ -195,6 +199,10 @@ impl FileRef {
         let now = match found {
             Ok(metadata) if Identity::of(&metadata) == identity => {
                 self.state().see(Seen::of(&metadata));
+                return Ok(Located::Path(path, metadata));
+            }
+            Ok(metadata) if self.served_by().is_some() => {
+                self.take(&path, &metadata);
                 return Ok(Located::Path(path, metadata));
             }
             Ok(metadata) => Some(metadata),

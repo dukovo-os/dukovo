@@ -16,10 +16,15 @@
 //!   takes that back;
 //! - another program changes the file while something is typed: Keep both
 //!   leaves the file as the other program wrote it, asks where to save the
-//!   document, which it offers to do beside that, and goes on in there;
+//!   document, which it offers to do beside that, and goes on in there with
+//!   what is typed next;
 //! - the file is thrown away with trash(1): the window says so, and Put it
 //!   back brings it back;
+//! - Keep mine and Use the other leave one of the two out, which is an
+//!   earlier version from then on;
 //! - Print makes a PDF;
+//! - a file of more than 1 MiB, which the app reads past docd, is saved by
+//!   itself as often as something is typed;
 //! - a document that no file has comes back after the app was killed.
 //!
 //! What the windows look like and all that can go wrong is tested without a
@@ -90,6 +95,8 @@ typed ', mine'
 echo '# River' >lake.md
 retried click button Keep both
 saves_until 'grep -q mine "lake (2).md"'
+typed ', more'
+until_true 'grep -q "mine, more" "lake (2).md"'
 until_true '[ "$(cat lake.md)" = "# River" ]'
 
 says 'the Trash'
@@ -99,12 +106,42 @@ until_true 'grep -q mine "lake (2).md"'
 typed ', still'
 until_true 'grep -q still "lake (2).md"'
 
+says 'mine, and the other'
+typed ', kept'
+echo '# Sea' >'lake (2).md'
+retried click button Keep mine
+until_true 'grep -q "still, kept" "lake (2).md"'
+chosen File 'Revert to…' Older
+retried click button Older
+retried click button Restore this one
+until_true 'grep -q Sea "lake (2).md"'
+typed ', gone'
+echo '# Bay' >'lake (2).md'
+retried click button Use the other
+retried find heading Bay
+chosen File 'Revert to…' Older
+retried click button Restore this one
+until_true 'grep -q "^, gone" "lake (2).md"'
+
 says 'a PDF'
 retried keys ctrl+p
 retried click button Save…
 saves_until 'find $HOME -name "*.pdf" | grep -q .'
 head -c 5 "$(find $HOME -name '*.pdf' | head -n 1)" >$F
 grep -q %PDF $F || fails 'PDF'
+
+says 'a large file'
+retried keys alt+f4
+until_true '! pgrep -x markdown >/dev/null'
+{ echo '# Sea'; yes '* The ferry leaves the harbor at ten to seven.' | head -n 30000; } >sea.md
+open sea.md >$L 2>&1 &
+retried wait $A 60
+retried find heading Sea
+typed 'The end'
+until_true 'tail -n 1 sea.md | grep -q "The end"'
+typed ', nearly'
+until_true 'tail -n 1 sea.md | grep -q "The end, nearly"'
+[ "$(wc -l <sea.md)" -ge 30001 ] || fails 'whole sea.md'
 
 says 'a crash'
 retried keys alt+f4
@@ -124,13 +161,15 @@ says 'done'
 "##;
 
 /// What the script says of its steps, in this order.
-const STEPS: [&str; 8] = [
+const STEPS: [&str; 10] = [
     "install",
     "a file is saved by itself",
     "an earlier version",
     "another program",
     "the Trash",
+    "mine, and the other",
     "a PDF",
+    "a large file",
     "a crash",
     "done",
 ];
@@ -143,7 +182,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "dukui-documents",
-    about: "an app whose windows are documents, in its sandbox with docd behind it (ADR 1250): the SDK's sample markdown saves a file by itself, brings the version from before back and undoes that, keeps both when another program changed the file, takes the file out of the Trash, prints to a PDF, and has what no file has after it was killed",
+    about: "an app whose windows are documents, in its sandbox with docd behind it (ADR 1250): the SDK's sample markdown saves a file by itself, brings the version from before back and undoes that, keeps both when another program changed the file and goes on in the second, takes the file out of the Trash, keeps the version of whichever program a person decides against, prints to a PDF, saves a file of more than 1 MiB by itself twice, and has what no file has after it was killed",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",

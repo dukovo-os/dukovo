@@ -6,17 +6,25 @@
 //! these come together. In each it is in a file, in a draft or in a version,
 //! or the person is told before it is gone.
 
+use std::ffi::OsString;
+use std::path::Path;
 use std::time::Duration;
 
 use super::commands::Cmd as Shell;
 use super::disk::Moved;
-use super::tests_letter::{Cmd, all, app, button, press, says, titles, write};
+use super::drafts::Drafts;
+use super::tests_letter::{Cmd, Letter, all, app, button, opened_with, press, says, titles, write};
 use crate::access::Role;
-use crate::testing::{Ending, TestApp};
+use crate::file::service::stand_in::{Fails, StandIn};
+use crate::stored::store::OWN;
+use crate::testing::{DialogKind, Ending, TestApp};
 use crate::{DocState, FileRef};
 
 /// Past the pause after which a change is written.
 const PAUSE: Duration = Duration::from_secs(3);
+/// How long an app runs before a crash is one of its own and not of what it
+/// opened again.
+const RAN: Duration = Duration::from_secs(11);
 
 /// Has the person write `words`, and leaves what that sets going to run.
 fn say(app: &mut TestApp, words: &str) {
@@ -27,6 +35,11 @@ fn say(app: &mut TestApp, words: &str) {
 fn quit(app: &mut TestApp) {
     app.press("Ctrl+Q");
     app.settle();
+}
+
+/// Whether the file at `path` holds `words`, which are too many to print.
+fn holds(path: &Path, words: &str) -> bool {
+    std::fs::read(path).unwrap() == words.as_bytes()
 }
 
 const LOST: &str = "What you leave out is gone for good.";
@@ -337,4 +350,290 @@ fn a_draft_that_cannot_be_read_is_said_as_its_file_opens() {
     assert_eq!(app.window(0).document_bytes(), b"#!cp");
     says(&mut app, "What was not saved of it could not be read.");
     assert_eq!(script.bytes(), b"#!cp");
+}
+
+#[test]
+fn a_document_in_a_sandbox_is_saved_by_itself_as_often_as_it_is_changed() {
+    for words in ["Dear lake".to_owned(), "Dear lake ".repeat(120_000)] {
+        let docd = StandIn::new(true);
+        let theirs = docd.file("Trip.letter", words.as_bytes());
+        let (mut app, served) = opened_with(&docd, &theirs);
+        for time in 1..=3 {
+            write(&mut app, "!");
+            app.advance(PAUSE);
+            docd.tells(&served, None);
+            app.settle();
+            assert_eq!(app.window(0).doc_state(), DocState::Saved);
+            assert!(!all(&mut app).contains("another program"));
+            assert!(holds(&theirs, &format!("{words}{}", "!".repeat(time))));
+        }
+        docd.starts_again();
+        app.settle();
+        write(&mut app, "?");
+        app.advance(PAUSE);
+        assert!(holds(&theirs, &format!("{words}!!!?")));
+        assert_eq!(app.window(0).doc_state(), DocState::Saved);
+    }
+}
+
+#[test]
+fn a_file_that_may_not_last_leaves_the_draft_until_it_is_written_again() {
+    let docd = StandIn::new(true);
+    let theirs = docd.file("Trip.letter", b"Dear lake");
+    let (mut app, _) = opened_with(&docd, &theirs);
+    docd.fails(Fails::Unsure);
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear lake!");
+    assert_eq!(app.window(0).doc_state(), DocState::Edited);
+    assert_eq!(app.never_saved().len(), 1, "the draft has it");
+    // What is there is the document's own, and is written over.
+    write(&mut app, "?");
+    app.advance(Duration::from_secs(31));
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear lake!?");
+    assert_eq!(app.window(0).doc_state(), DocState::Saved);
+    assert_eq!(app.never_saved(), []);
+}
+
+#[test]
+fn the_draft_of_a_file_that_may_not_last_outlives_the_app_until_the_file_is_written_again() {
+    let docd = StandIn::new(true);
+    let theirs = docd.file("Trip.letter", b"Dear lake");
+    let (mut app, _) = opened_with(&docd, &theirs);
+    docd.fails(Fails::Unsure);
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    for _ in 0..2 {
+        // The file holds the same, for as long as it lasts.
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear lake!");
+        app = app.restarted(Ending::Crash, self::app());
+        assert_eq!(app.window(0).document_bytes(), b"Dear lake!");
+        assert_eq!(app.window(0).doc_state(), DocState::Edited);
+        assert_eq!(app.never_saved().len(), 1);
+        app.advance(RAN);
+    }
+    press(&mut app, "Ctrl+S");
+    assert_eq!(app.window(0).doc_state(), DocState::Saved);
+    assert_eq!(app.never_saved(), []);
+}
+
+#[test]
+fn what_another_program_writes_while_docd_saves_stays_until_the_person_chose() {
+    let docd = StandIn::new(true);
+    let theirs = docd.file("Trip.letter", b"Dear lake");
+    let (mut app, _) = opened_with(&docd, &theirs);
+    docd.fails(Fails::Late(b"Dear river"));
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    assert_eq!(app.window(0).doc_state(), DocState::Conflict);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear river");
+    button(&mut app, "Use the other");
+    assert_eq!(app.window(0).document_bytes(), b"Dear river");
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    assert_eq!(std::fs::read(&theirs).unwrap(), b"Dear river!");
+}
+
+#[test]
+fn save_writes_a_file_that_is_gone_where_it_was() {
+    for closes in [false, true] {
+        let mut app = TestApp::new(app());
+        let trip = app.open_document("Trip.letter", "Dear lake");
+        trip.remove();
+        app.settle();
+        write(&mut app, "!");
+        app.advance(PAUSE);
+        assert!(!trip.path().exists(), "nobody asked for it");
+        if closes {
+            app.window(0).close();
+            button(&mut app, "Save");
+            assert_eq!(app.windows(), 0);
+        } else {
+            press(&mut app, "Ctrl+S");
+            assert_eq!(app.window(0).doc_state(), DocState::Saved);
+        }
+        assert_eq!(trip.bytes(), b"Dear lake!");
+    }
+}
+
+#[test]
+fn save_asks_where_to_for_a_file_that_is_gone_and_could_only_be_read() {
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.note", "Dear lake");
+    trip.remove();
+    app.settle();
+    write(&mut app, "!");
+    press(&mut app, "Ctrl+S");
+    assert_eq!(app.open_dialog(), Some(DialogKind::FileChooser));
+    let there = trip.path().with_file_name("Lake.letter");
+    app.answer_file_chooser([&there]);
+    app.settle();
+    assert_eq!(std::fs::read(&there).unwrap(), b"Dear lake!");
+}
+
+#[test]
+fn save_asks_where_to_for_a_file_in_the_trash() {
+    for closes in [false, true] {
+        let mut app = TestApp::new(app());
+        let trip = app.open_document("Trip.letter", "Dear lake");
+        let thrown_away = trip.path().with_file_name(".local/share/Trash/files/Trip.letter");
+        std::fs::create_dir_all(thrown_away.parent().unwrap()).unwrap();
+        std::fs::rename(trip.path(), &thrown_away).unwrap();
+        app.settle();
+        write(&mut app, "!");
+        if closes {
+            app.window(0).close();
+            button(&mut app, "Save…");
+        } else {
+            press(&mut app, "Ctrl+S");
+        }
+        assert_eq!(app.open_dialog(), Some(DialogKind::FileChooser));
+        let there = trip.path().with_file_name("Lake.letter");
+        app.answer_file_chooser([&there]);
+        app.settle();
+        assert_eq!(std::fs::read(&there).unwrap(), b"Dear lake!");
+        assert_eq!(std::fs::read(&thrown_away).unwrap(), b"Dear lake");
+        assert_eq!(app.windows(), usize::from(!closes));
+    }
+}
+
+#[test]
+fn what_another_program_wrote_is_a_version_once_undo_takes_it_out() {
+    for edited in [false, true] {
+        let mut app = TestApp::new(app());
+        let trip = app.open_document("Trip.letter", "Dear lake");
+        write(&mut app, "!");
+        app.advance(PAUSE);
+        assert_eq!(trip.bytes(), b"Dear lake!");
+        if edited {
+            write(&mut app, "?");
+        }
+        trip.write("Dear river");
+        app.settle();
+        if edited {
+            button(&mut app, "Use the other");
+        }
+        assert_eq!(app.window(0).document_bytes(), b"Dear river");
+        press(&mut app, "Ctrl+Z");
+        app.advance(PAUSE);
+        assert_eq!(trip.bytes(), if edited { b"Dear lake!?".as_slice() } else { b"Dear lake!" });
+        assert!(app.versions_of(&trip).contains(&b"Dear river".to_vec()));
+    }
+}
+
+#[test]
+fn keep_mine_writes_over_nothing_that_the_person_did_not_see() {
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, "<nowhere>");
+    trip.write("Dear river");
+    app.settle();
+    button(&mut app, "Keep mine");
+    assert_eq!(trip.bytes(), b"Dear river", "the disk is full");
+    app.run(Cmd::Put("Dear <slow>lake".to_owned()));
+    // It is tried again after a while. As that is under way, which the copy
+    // beside the file shows, another program writes the file once more.
+    let path = trip.path().to_owned();
+    let other = std::thread::spawn(move || {
+        let begun = std::time::Instant::now();
+        while begun.elapsed() < Duration::from_secs(60) {
+            let names = std::fs::read_dir(path.parent().unwrap()).unwrap();
+            let is_copy = |name: OsString| name.to_string_lossy().starts_with(".Trip");
+            if names.flatten().any(|entry| is_copy(entry.file_name())) {
+                return std::fs::write(&path, "Dear sea").is_ok();
+            }
+        }
+        false
+    });
+    app.advance(Duration::from_secs(31));
+    assert!(other.join().unwrap(), "nothing was tried");
+    app.settle();
+    assert_eq!(trip.bytes(), b"Dear sea");
+    assert_eq!(app.window(0).doc_state(), DocState::Conflict);
+    button(&mut app, "Keep mine");
+    assert_eq!(trip.bytes(), b"Dear <slow>lake");
+}
+
+#[test]
+fn undo_takes_back_whether_all_of_the_file_was_read() {
+    const LOSSY: &str = "Some of it could not be read. It is saved only when you press Save.";
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.letter", b"Dear \xff lake");
+    says(&mut app, LOSSY);
+    trip.write("Dear river");
+    app.settle();
+    assert!(!all(&mut app).contains(LOSSY));
+    press(&mut app, "Ctrl+Z");
+    says(&mut app, LOSSY);
+    app.advance(PAUSE);
+    assert_eq!(trip.bytes(), b"Dear river", "it waits for the person");
+    app.press("Ctrl+Shift+Z");
+    app.settle();
+    assert!(!all(&mut app).contains(LOSSY));
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    assert_eq!(trip.bytes(), b"Dear river!");
+}
+
+#[test]
+fn what_was_typed_before_the_clock_was_set_back_is_saved_after_the_same_pause() {
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, "!");
+    app.set_now("2020-01-01T00:00:00Z".parse().unwrap());
+    app.advance(PAUSE);
+    assert_eq!(trip.bytes(), b"Dear lake!");
+    assert_eq!(app.window(0).doc_state(), DocState::Saved);
+}
+
+#[test]
+fn a_draft_from_before_the_last_write_of_a_large_file_is_no_conflict() {
+    let words = format!("#!{}", "Dear lake ".repeat(1_700_000));
+    let mut app = TestApp::new(app());
+    let script = app.open_document("backup.letter", &words);
+    write(&mut app, "!");
+    app.advance(PAUSE);
+    let drafts = Drafts::of(&crate::context::folders().unwrap().data);
+    let draft = drafts.all().remove(0);
+    let (about, letter) = (draft.about(), draft.read::<Letter>().unwrap().0);
+    press(&mut app, "Ctrl+S");
+    assert_eq!(drafts.all().len(), 0);
+    // As if the app had ended before the draft was gone.
+    draft.write(&letter, &about).unwrap();
+    draft.is_written_as(FileRef::at(script.path()).stamp().unwrap().keep());
+    let mut app = app.restarted(Ending::Crash, self::app());
+    assert_eq!(app.windows(), 1);
+    assert_eq!(app.window(0).doc_state(), DocState::Saved);
+    assert!(holds(script.path(), &format!("{words}!")));
+    assert_eq!(drafts.all().len(), 0);
+}
+
+#[test]
+fn a_draft_comes_back_whatever_is_left_of_the_words_about_it() {
+    let mut app = TestApp::new(app());
+    let script = app.open_document("backup.letter", "#!cp");
+    write(&mut app, " notes");
+    app.advance(PAUSE);
+    let data = crate::context::folders().unwrap().data;
+    let id = Drafts::of(&data).all().remove(0).id().to_owned();
+    let about = data.join(OWN).join("drafts").join(id).join("about.toml");
+    let whole = std::fs::read_to_string(&about).unwrap();
+    let mut odd = vec![String::new(), "\0".into(), "stamp = 4".into()];
+    // Cut off where a line ends, and in the middle of one.
+    for (end, _) in whole.match_indices('\n') {
+        odd.extend([whole[..end].to_owned(), whole[..end - 1].to_owned()]);
+    }
+    for (line, name) in whole.lines().filter_map(|line| Some((line, line.split_once(" = ")?.0))) {
+        let values = ["\"\"", "\"../../plan.md\"", "0", "4294967295", "-1", "{}", "[[]]", "true"];
+        odd.extend(values.map(|value| whole.replace(line, &format!("{name} = {value}"))));
+        odd.push(whole.replace(&format!("{line}\n"), ""));
+    }
+    for odd in odd {
+        std::fs::write(&about, &odd).unwrap();
+        app = app.restarted(Ending::Crash, self::app());
+        assert_eq!(app.window(0).document_bytes(), b"#!cp notes", "{odd}");
+        assert_eq!(script.bytes(), b"#!cp", "{odd}");
+        assert_eq!(Drafts::of(&data).all().len(), 1, "{odd}");
+        app.advance(RAN);
+    }
 }

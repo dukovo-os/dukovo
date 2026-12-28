@@ -18,6 +18,7 @@ use super::open::Manner;
 use crate::command::Attributes;
 use crate::cx::ModelCx;
 use crate::print::Paper;
+use crate::recording::kept::{own_by_serde, own_commands};
 use crate::subscription::{Delivery, What};
 use crate::{Commands, Model, ModelCommands, Subscription, Subscriptions, SystemEvent, context};
 
@@ -38,6 +39,8 @@ impl Chosen {
     }
 }
 
+own_by_serde!(Settings);
+
 /// The paper that `chose` names.
 pub(crate) fn paper(chose: Chose) -> Paper {
     match chose {
@@ -55,11 +58,9 @@ pub(crate) enum ChosenCmd {
 }
 
 impl Commands for ChosenCmd {
-    fn id(&self) -> &'static str {
-        match self {
-            ChosenCmd::Ask => "dukui-documents.ask",
-            ChosenCmd::Came(_) => "dukui-documents.came",
-        }
+    own_commands! {
+        "dukui-documents.ask" => Ask,
+        "dukui-documents.came" => Came(settings),
     }
 
     fn attributes(&self) -> Attributes {

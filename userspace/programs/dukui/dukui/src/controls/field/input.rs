@@ -33,6 +33,7 @@ use dukui_text::edit::{
     Stacked, Unit, graphemes, is_break, word_starts,
 };
 use dukui_text::{Laid, Options, TextAlign, TextStyle};
+use dukui_tokens::Token;
 
 use super::super::look::{text_options, underline};
 use super::frame::free_before;
@@ -950,6 +951,7 @@ impl Input {
             // The band reaches a screen past the view for the reader;
             // only the paragraphs in the view are drawn.
             let seen = self.scroll.y..self.scroll.y + self.view.height();
+            let selected = cx.high_contrast().then(|| cx.color(Token::OnAccent));
             for (range, laid, top) in &self.band {
                 if top + laid.size().height < seen.start || *top > seen.end {
                     continue;
@@ -960,9 +962,16 @@ impl Input {
                 let first = parts.partition_point(|(part, _)| part.end <= range.start);
                 let its = parts[first..].iter().take_while(|(part, _)| part.start < range.end);
                 let within = |at: usize| at.clamp(range.start, range.end) - range.start;
-                let its: Vec<(Range<usize>, Color)> = its
+                let mut its: Vec<(Range<usize>, Color)> = its
                     .map(|(part, color)| (within(part.start)..within(part.end), *color))
                     .collect();
+                // No other color reads on the selection's in high contrast.
+                if let Some(color) = selected {
+                    for selection in self.editing.selections() {
+                        let Range { start, end } = selection.range();
+                        its = with_part(its, within(start)..within(end), color);
+                    }
+                }
                 if its.is_empty() {
                     laid.paint(painter, corner, ink, Antialias::Gray);
                 } else {
@@ -1127,4 +1136,20 @@ fn key_intent(key: &KeyEvent, multiline: bool, page: f64) -> Option<Intent> {
 /// The unit a deleting key takes: a word with Ctrl, else a character.
 fn unit_of(by_word: bool) -> Unit {
     if by_word { Unit::Word } else { Unit::Character }
+}
+
+/// `parts`, which are in order, with the part `range` of the text in `color`
+/// whatever they have there.
+pub(super) fn with_part(
+    parts: Vec<(Range<usize>, Color)>,
+    range: Range<usize>,
+    color: Color,
+) -> Vec<(Range<usize>, Color)> {
+    if range.is_empty() {
+        return parts;
+    }
+    let before = parts.iter().map(|(part, color)| (part.start..part.end.min(range.start), *color));
+    let after = parts.iter().map(|(part, color)| (part.start.max(range.end)..part.end, *color));
+    let all = before.chain([(range.clone(), color)]).chain(after);
+    all.filter(|(part, _)| !part.is_empty()).collect()
 }

@@ -8,7 +8,8 @@
 //!   for a package. It is written whole or not at all, and its time is when
 //!   the draft was written last.
 //! - `about.toml`, which file it is of and as what, or the number of a
-//!   document that never had a name. It is there before the content is.
+//!   document that never had a name. It is there before the content is, and
+//!   says before the file is written what that will be then.
 
 use std::fs;
 use std::io;
@@ -24,12 +25,16 @@ use serde::{Deserialize, Serialize};
 use super::contract::{Document, DocumentError};
 use super::disk;
 use super::keeper::Keep;
+use super::raw::Raw;
 use crate::file::KeptStamp;
 use crate::stored::store::OWN;
-use crate::{DateTime, FileKind, FileToken, log};
+use crate::{DateTime, FileKind, FileRef, FileToken, log};
 
 const CONTENT: &str = "content";
 const ABOUT: &str = "about.toml";
+
+/// How many hexadecimal digits a draft's ID has.
+const DIGITS: usize = 16;
 
 /// What a draft is of.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -51,6 +56,17 @@ pub(super) struct About {
     /// file stays as it is until the person presses Save.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) lossy: Option<String>,
+    /// Whether the content is a text in another encoding than its file,
+    /// which cannot spell all of it: the file keeps its own until the person
+    /// presses Save.
+    pub(super) respelled: bool,
+    /// Whether the disk did not say that the file as it is now is there after
+    /// a power cut: the draft stays until a write of all of it has lasted.
+    pub(super) may_not_last: bool,
+    /// What the file is once a write is done that began after the draft was
+    /// written. A file that is this holds what the document held last.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) writes: Option<KeptStamp>,
 }
 
 /// The folder of one draft, which may not be there yet.
@@ -74,14 +90,16 @@ impl Drafts {
         Drafts { folder: data.join(OWN).join("drafts") }
     }
 
-    /// The draft `id`, which [`Drafts::id`] made.
-    pub(super) fn draft(&self, id: &str) -> Draft {
-        Draft::at(self.folder.join(id))
+    /// The draft `id`, which [`Drafts::id`] made; none for any other name.
+    pub(super) fn draft(&self, id: &str) -> Option<Draft> {
+        let is_digit = |byte: u8| matches!(byte, b'0'..=b'9' | b'a'..=b'f');
+        let is_id = id.len() == DIGITS && id.bytes().all(is_digit);
+        is_id.then(|| Draft::at(self.folder.join(id)))
     }
 
     /// An ID for a new draft, of a random number.
     pub(super) fn id(random: u64) -> String {
-        format!("{random:016x}")
+        format!("{random:0DIGITS$x}")
     }
 
     /// Those there are, the one written longest ago first. It reads the
@@ -89,7 +107,7 @@ impl Drafts {
     pub(super) fn all(&self) -> Vec<Draft> {
         let Ok(entries) = fs::read_dir(&self.folder) else { return Vec::new() };
         let mut found: Vec<_> = entries
-            .filter_map(|entry| Some(Draft::at(entry.ok()?.path())))
+            .filter_map(|entry| self.draft(entry.ok()?.file_name().to_str()?))
             .filter_map(|draft| Some((draft.written()?, draft)))
             .collect();
         found.sort_by_key(|(written, _)| *written);
@@ -122,7 +140,9 @@ impl Tells {
             })
         });
         for id in self.keeper.drafts(listed.collect()) {
-            self.drafts.draft(&id).end();
+            if let Some(draft) = self.drafts.draft(&id) {
+                draft.end();
+            }
         }
     }
 }
@@ -174,20 +194,65 @@ impl Draft {
         }
         // Whoever may not read the document's file does not read it here.
         private_folder(&self.folder)?;
-        let about = About { kind: kind.id().to_owned(), ..about.clone() };
-        if !self.folder.join(ABOUT).exists() || self.about() != about {
-            let text = toml::to_string(&about).map_err(io::Error::other)?;
-            write_whole(&self.folder.join(ABOUT), text.as_bytes())?;
+        let before = self.folder.join(ABOUT).exists().then(|| self.about());
+        let was_respelled = before.as_ref().is_some_and(|before| before.respelled);
+        let mut after = None;
+        let mut says = |respelled: bool| {
+            let respelled = respelled || about.respelled;
+            let about = About { kind: kind.id().to_owned(), respelled, ..about.clone() };
+            // The content that is there until the new one is in its place may
+            // be in another encoding than that.
+            let until = About { respelled: respelled || was_respelled, ..about.clone() };
+            after = Some(about).filter(|about| *about != until);
+            if before.as_ref() == Some(&until) { Ok(()) } else { self.says(&until) }
+        };
+        if before.is_none() {
+            says(false)?;
         }
-        disk::write_draft(document, &self.folder.join(CONTENT), kind)
+        disk::write_draft(document, &self.folder.join(CONTENT), kind, says)?;
+        after.map_or(Ok(()), |about| self.says(&about)).map_err(DocumentError::from)
     }
 
-    /// The document it holds.
-    pub(super) fn read<T: Document>(&self) -> Result<T, DocumentError> {
+    fn says(&self, about: &About) -> io::Result<()> {
+        let text = toml::to_string(about).map_err(io::Error::other)?;
+        write_whole(&self.folder.join(ABOUT), text.as_bytes())
+    }
+
+    /// Takes that the document's file is `stamp` once it is written, which
+    /// comes next, so that a draft that outlasts the write is known for what
+    /// it is.
+    pub(super) fn is_written_as(&self, stamp: KeptStamp) {
+        let has_ended = locked(&self.has_ended);
+        if *has_ended || self.written().is_none() {
+            return;
+        }
+        if let Err(error) = self.says(&About { writes: Some(stamp), ..self.about() }) {
+            // At worst the person is asked which of two that are the same to
+            // keep.
+            log::info(format_args!("a draft does not say what its file will be: {error}"));
+        }
+    }
+
+    /// The document it holds, and its bytes.
+    pub(super) fn read<T: Document>(&self) -> Result<(T, Raw), DocumentError> {
         let kind = self.about().kind;
         let known = T::writes().into_iter().chain(T::reads()).find(|known| known.id() == kind);
         let kind = known.map_or_else(own_kind::<T>, Ok)?;
         disk::read_draft(&self.folder.join(CONTENT), kind)
+    }
+
+    /// Has `other` hold what this does, unless that is `document`: a text
+    /// that is later than the one of the window goes on as a draft of its own,
+    /// which comes back as any that no window has.
+    pub(super) fn set_aside<T: Document>(&self, document: &T, other: &Draft) {
+        let content = FileRef::at(self.folder.join(CONTENT));
+        let holds = |kind| disk::holds(&content, kind, document);
+        if self.written().is_none() || own_kind::<T>().is_ok_and(holds) {
+            return;
+        }
+        if let Err(error) = fs::rename(&self.folder, &other.folder) {
+            log::info(format_args!("a later draft has no place of its own: {error}"));
+        }
     }
 
     /// Takes it away for good: the person wants its document no more, or
