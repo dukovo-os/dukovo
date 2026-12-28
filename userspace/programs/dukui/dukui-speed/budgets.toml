@@ -115,30 +115,30 @@ machine = 37_627_990
 window = 37_576_438
 
 [rows.memory_atlas]
-why = "The same program as start_atlas; docd hands files to apps and to AI clients, and keeps the looks and the lists of apps for that"
+why = "Atlas has tabs that are dragged and come back after the next sign-in, questions that hold the files they are about, and undo in every field; its program is larger by as much"
 [rows.memory_atlas.counted]
-private = 21_844
-private_dates = 95_784
-private_folder = 64_180
-private_left = 24_752
-program = 14_468
-program_dates = 14_868
-program_folder = 14_800
-program_left = 14_936
+private = 21_364
+private_dates = 96_580
+private_folder = 64_792
+private_left = 24_136
+program = 14_816
+program_dates = 15_180
+program_folder = 15_120
+program_left = 15_264
 windows = 4_976
 windows_dates = 4_976
 windows_folder = 4_976
-windows_left = 7_456
+windows_left = 4_976
 
 [rows.memory_counter]
 why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.memory_counter.counted]
-private = 6_348
-private_idle = 6_348
-private_menu = 6_520
-program = 7_068
-program_idle = 7_068
-program_menu = 7_864
+private = 4_888
+private_idle = 4_888
+private_menu = 5_124
+program = 6_760
+program_idle = 6_760
+program_menu = 7_732
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 4_008
@@ -161,10 +161,10 @@ window = 69_019_022
 [rows.open_file]
 why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.open_file.counted]
-machine = 531_404_377
-program = 33_618_832
+machine = 513_747_745
+program = 33_680_944
 read = 20_686_492
-window = 523_447_064
+window = 505_762_138
 
 [rows.previews]
 why = "The highest of its counts, most of which lie at 90 million: it is what ten seconds with the previews cost over ten without them, and either may hold more turns of the window server than the other"
@@ -183,13 +183,13 @@ machine = 9_278_319
 window = 9_225_363
 
 [rows.rest_atlas]
-why = "The same program as start_atlas; docd keeps earlier versions of files, beside handing them to apps and to AI clients"
+why = "docd keeps what a file held until an app has written it whole, waits with old things in the Trash for a set clock, and keeps earlier versions of files"
 [rows.rest_atlas.counted]
-machine = 2_888_599
-private = 21_228
-private_docd = 796
-program = 14_612
-program_docd = 1_724
+machine = 2_857_983
+private = 21_244
+private_docd = 824
+program = 14_852
+program_docd = 1_772
 wakes = 0
 wakes_docd = 0
 window = 0
@@ -242,26 +242,26 @@ window = 209_893_691
 [rows.start_atlas]
 why = "Atlas has other computers, phones, sharing and what an AI client can ask of it, beside previews, search, archives, the installing of apps and earlier versions of files; its program is larger by what every app has for documents and printing. Counted after another row of the same boot, as the whole gate does: 8 million instructions of the start are then counted to the window that a boot's first row counts to the machine alone, whose total is the same"
 [rows.start_atlas.counted]
-machine = 343_572_128
-program = 51_311_152
-read = 1_371_855
-window = 323_833_518
+machine = 319_682_191
+program = 52_009_360
+read = 1_371_988
+window = 299_547_393
 
 [rows.start_counter]
 why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.start_counter.counted]
-machine = 76_628_841
-program = 33_425_320
+machine = 58_129_794
+program = 33_485_288
 read = 686_433
-window = 69_160_940
+window = 50_659_261
 
 [rows.start_editor]
 why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
 [rows.start_editor.counted]
-machine = 169_556_785
-program = 33_618_832
-read = 1_686_463
-window = 161_528_229
+machine = 151_957_993
+program = 33_680_944
+read = 1_686_492
+window = 143_879_494
 
 [rows.super_menu]
 why = "The Super menu finds files and has the recent ones, and the desktop's views take files and drags; counted on the runners of the pull requests"
@@ -300,8 +300,8 @@ window = 44_297_900
 
 [rows.typing]
 [rows.typing.counted]
-machine = 8_385_431
-window = 8_319_932
+machine = 7_952_198
+window = 7_887_093
 
 [rows.typing_end]
 [rows.typing_end.counted]
