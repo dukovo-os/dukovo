@@ -81,7 +81,10 @@ mod tests {
         let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
         let places = Places::new("/users/dana");
         let dragged = Dragged::new(paths.clone(), may_leave, &places);
-        Asking::of(Paste { into: into.into(), act: Act::Copy, paths }, Some(&dragged))
+        Asking::of(
+            Paste { into: into.into(), act: Act::Copy, paths, cut: false, own: true },
+            Some(&dragged),
+        )
     }
 
     /// The lines of its menu, with why each cannot be done.
@@ -112,6 +115,8 @@ mod tests {
             into: "/users/dana".into(),
             act: Act::Move,
             paths: vec!["/users/dana/a".into()],
+            cut: false,
+            own: false,
         };
         let places = Places::new("/users/dana");
         let last = Dragged::new(vec!["/users/dana/b".into()], true, &places);

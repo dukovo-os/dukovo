@@ -148,11 +148,24 @@ impl Listed {
         self.rows.as_ref()?.get(key)
     }
 
-    /// What is chosen, in the order of the list.
+    /// What is chosen, in the order in which it was.
     #[must_use]
     pub fn chosen_items(&self) -> Vec<Arc<Item>> {
         let keys = self.chosen.keys();
         keys.iter().filter_map(|key| self.get(key).cloned()).collect()
+    }
+
+    /// The rows that are chosen, in the order in which they stand. It goes
+    /// through all rows: work that is asked for is given these, and what is
+    /// drawn makes do with [`Listed::chosen_items`].
+    #[must_use]
+    pub fn chosen_rows(&self) -> Vec<Arc<Item>> {
+        if self.chosen.is_empty() {
+            return Vec::new();
+        }
+        let keys = self.keys();
+        let chosen = keys.iter().filter(|key| self.chosen.contains(key));
+        chosen.filter_map(|key| self.get(key).cloned()).collect()
     }
 
     /// The rows on the screen.

@@ -39,6 +39,7 @@ impl Does {
                 | Does::Redo
                 | Does::SelectAll
                 | Does::SelectOthers
+                | Does::SelectKind
                 | Does::SelectByName
                 | Does::Look(_)
                 | Does::Sort(_)

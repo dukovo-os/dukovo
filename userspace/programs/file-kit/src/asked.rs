@@ -9,8 +9,19 @@
 //! link can come from anywhere, so none does more than open a window: each
 //! line that changes something asks the person there first. Another link has
 //! Atlas look for what was typed somewhere else, `atlas://search?WORDS`.
+//!
+//! The window server starts Atlas at a page of its launcher, which has one
+//! word for the page and no room for a link. [`keep`] therefore writes the
+//! link to the person's runtime folder, and the page is the number it has
+//! there: `atlas://asked/N` means the link that is kept as N.
 
+use std::borrow::Cow;
 use std::fmt::Write;
+use std::fs::{self, DirBuilder, File};
+use std::io::{self, Read};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::menus::Does;
 
@@ -18,6 +29,17 @@ use crate::menus::Does;
 const BEFORE: &str = "atlas://do/";
 /// What a link begins with that opens a search.
 const SEARCH: &str = "atlas://search?";
+
+/// The page of Atlas's launcher for a link that is kept. Its number goes
+/// after it.
+const PAGE: &str = "asked";
+/// The folder of the links that are kept, in the person's runtime folder.
+const FOLDER: &str = "atlas-asked";
+/// How many are kept. The one after them takes the place of the first, which
+/// Atlas has long read.
+const KEPT: u64 = 64;
+/// The most bytes of a link that is kept.
+const LINK_MAX: u64 = 1 << 24;
 
 /// The lines that Atlas does for others.
 const LINES: [Does; 21] = [
@@ -67,7 +89,44 @@ pub fn search(typed: &str) -> String {
 /// What `link` has Atlas look for; none if it is no such link.
 #[must_use]
 pub fn of_search(link: &str) -> Option<String> {
-    decoded(link.strip_prefix(SEARCH)?)
+    decoded(meant(link).strip_prefix(SEARCH)?)
+}
+
+/// Keeps `link` in the runtime folder `runtime` for the Atlas that is about
+/// to be started, and gives the page of its launcher that leads to it.
+///
+/// # Errors
+///
+/// When the link is too long or the disk does not take it.
+pub fn keep(runtime: &Path, link: &str) -> io::Result<String> {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if link.len() as u64 > LINK_MAX {
+        return Err(io::ErrorKind::ArgumentListTooLong.into());
+    }
+    let folder = runtime.join(FOLDER);
+    DirBuilder::new().recursive(true).mode(0o700).create(&folder)?;
+    let number = LAST.fetch_add(1, Ordering::Relaxed) % KEPT;
+    fs::write(folder.join(number.to_string()), link)?;
+    Ok(format!("{PAGE}/{number}"))
+}
+
+/// The link that `link` means: one that is kept, if it names that.
+fn meant(link: &str) -> Cow<'_, str> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    let kept = runtime.and_then(|runtime| kept(Path::new(&runtime), link));
+    kept.map_or(Cow::Borrowed(link), Cow::Owned)
+}
+
+/// What is kept in `runtime` as the number that `link` names; none if it
+/// names none, or nothing is kept there. The folder is in memory, so that the
+/// thread that draws may read it.
+fn kept(runtime: &Path, link: &str) -> Option<String> {
+    let number = link.strip_prefix("atlas://")?.strip_prefix(PAGE)?.strip_prefix('/')?;
+    let number: u64 = number.parse().ok()?;
+    let mut text = String::new();
+    let file = File::open(runtime.join(FOLDER).join(number.to_string())).ok()?;
+    file.take(LINK_MAX).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 /// Adds `text` to `link`, with each byte that has a meaning there as `%XX`.
@@ -86,6 +145,7 @@ fn encode(text: &str, link: &mut String) {
 /// link, or names no whole path.
 #[must_use]
 pub fn of_link(link: &str) -> Option<(Does, Vec<String>)> {
+    let link = meant(link);
     let (id, paths) = link.strip_prefix(BEFORE)?.split_once('?')?;
     let does = LINES.into_iter().find(|line| line.id() == id)?;
     let paths: Option<Vec<String>> = paths.split('&').map(decoded).collect();
@@ -108,7 +168,7 @@ fn decoded(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{link, of_link, of_search, search};
+    use super::{KEPT, keep, kept, link, of_link, of_search, search};
     use crate::menus::Does;
 
     #[test]
@@ -130,6 +190,25 @@ mod tests {
         assert_eq!(of_search(&link).as_deref(), Some(typed));
         assert_eq!(of_search("atlas://search?%C3"), None);
         assert_eq!(of_search("atlas://do/open?/a"), None);
+    }
+
+    #[test]
+    fn a_link_that_is_kept_is_meant_by_its_number() {
+        let runtime = std::env::temp_dir().join(format!("atlas-asked-{}", std::process::id()));
+        let page = keep(&runtime, "atlas://do/properties?/a").unwrap();
+        assert_eq!(page, "asked/0");
+        let named = format!("atlas://{page}");
+        assert_eq!(kept(&runtime, &named).as_deref(), Some("atlas://do/properties?/a"));
+        for none in ["atlas://asked/64", "atlas://asked/../0", "atlas://asked", "https://asked/0"] {
+            assert_eq!(kept(&runtime, none), None, "{none}");
+        }
+        for _ in 0..2 * KEPT {
+            keep(&runtime, "atlas://search?b").unwrap();
+        }
+        let files = std::fs::read_dir(runtime.join("atlas-asked")).unwrap().count();
+        assert_eq!(files as u64, KEPT);
+        assert_eq!(kept(&runtime, &named).as_deref(), Some("atlas://search?b"));
+        std::fs::remove_dir_all(&runtime).unwrap();
     }
 
     #[test]

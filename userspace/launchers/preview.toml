@@ -11,7 +11,7 @@ name = "Preview"
 summary = "Look at pictures, texts and what is in archives"
 program = "/system/commands/atlas"
 arguments = ["atlas://preview"]
-icon = "icons/atlas.svg"
+icon = "icons/preview.svg"
 keywords = ["pictures", "photos", "text", "archives", "viewer"]
 listed = false
 

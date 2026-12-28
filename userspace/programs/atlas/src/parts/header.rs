@@ -4,6 +4,7 @@
 //! The tabs, in the title bar, and the row under them with Back, Forward
 //! and the address. Both lie on the glass of the window's frame.
 
+use dukui::drag::DataKind;
 use dukui::icon;
 use dukui::menu;
 use dukui::prelude::*;
@@ -11,13 +12,13 @@ use dukui::style::Token;
 use file_kit::menus::Does;
 use file_kit::places::Where;
 
-use super::{address, name_of, search};
+use super::{address, drops, name_of, search};
 use crate::commands::{About, AtlasCommand, OnTab, Said};
 use crate::halves::Halves;
 use crate::history::Along;
 use crate::look::{Face, Sign, press, sign, sized};
 use crate::pane::Pane;
-use crate::tabs::Tab;
+use crate::tabs::{Tab, TabId};
 use crate::window::Atlas;
 use crate::words;
 
@@ -35,6 +36,15 @@ const PLACES: usize = 12;
 /// How high a tab is, and the room at both ends of what it says.
 const TAB: (f64, f64) = (24.0, 8.0);
 
+/// What a tab takes: files for its folder, and a tab for its place.
+fn taken() -> [DataKind; 3] {
+    let [files, paths] = drops::files();
+    [files, paths, DataKind::own::<String>()]
+}
+
+/// The id that no tab has, for a tab that is dropped behind the last.
+const BEHIND: TabId = TabId(u64::MAX);
+
 /// The row of tabs, if there is one: with a single tab the window has a
 /// title instead, unless the person wants the row always.
 pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
@@ -48,7 +58,10 @@ pub fn tabs(atlas: &Atlas) -> Element<AtlasCommand> {
         press(Face::Sign, words, more)
             .by_pointer()
             .holds(row![sign(Sign::Plus, SIGN, Token::Text)].padding(6.0))
-            .key("more"),
+            .key("more")
+            .drop(&[DataKind::own::<String>()], |data| {
+                AtlasCommand::Tab(BEHIND, OnTab::Dropped(data))
+            }),
     );
     row![dukui::layout::row(row).spacing(2.0).align(Align::End), spacer()]
 }
@@ -81,10 +94,15 @@ fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
         .holds(content)
         .max_width(WIDEST_TAB)
         .height(Length::Fixed(TAB.0))
+        // On the tab itself: a press that a part around it did not take
+        // drags nothing.
+        .drag(move |atlas: &Atlas| atlas.tab_drag(id))
         .tooltip(name)
         .context_menu(menu_of_tab(atlas, tab))
         .key(id)
+        .drop(&taken(), move |data| AtlasCommand::Tab(id, OnTab::Dropped(data)))
         .spring_loaded(move || AtlasCommand::Tab(id, OnTab::Show))
+        .springs_for(&[DataKind::Files])
 }
 
 fn menu_of_tab(atlas: &Atlas, tab: &Tab<Halves>) -> ContextMenu<AtlasCommand> {
@@ -107,7 +125,11 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
         search::field(atlas, pane),
     ];
     let row = row.spacing(Space::Related).align(Align::Center);
-    row.padding(Inset::of(0.0, 2.0).bottom(5.0)).extend_glass()
+    let row = row.padding(Inset::of(0.0, 2.0).bottom(5.0)).extend_glass();
+    // A window with one tab has no row of them: a tab of another window is
+    // dropped here.
+    row.drop(&[DataKind::own::<String>()], |data| AtlasCommand::Tab(BEHIND, OnTab::Dropped(data)))
+        .drop_unmarked()
 }
 
 fn both_names(atlas: &Atlas) -> Element<AtlasCommand> {

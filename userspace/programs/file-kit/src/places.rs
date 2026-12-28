@@ -324,6 +324,12 @@ impl Places {
         self.named = named.collect();
     }
 
+    /// The person's Desktop folder.
+    #[must_use]
+    pub fn desktop(&self) -> String {
+        file_work::join(&self.home, "desktop")
+    }
+
     /// The person's home.
     #[must_use]
     pub fn home(&self) -> &str {

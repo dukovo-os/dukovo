@@ -6,7 +6,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -1314,8 +1313,7 @@ fn a_folder_and_a_picture_are_chosen_and_try_it_starts_the_command_there() {
     let mut stage = Stage::new();
     let at = stage.folder.path().join("scripts");
     fs::create_dir(&at).unwrap();
-    fs::write(at.join("mark.sh"), "#!/bin/sh\npwd > ran\n").unwrap();
-    fs::set_permissions(at.join("mark.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    program(&at.join("mark.sh"), "pwd > ran");
     fs::write(at.join("icon.svg"), "<svg/>").unwrap();
     stage.go("Added by you");
     stage.app.click(Role::Button, "Add a program...");

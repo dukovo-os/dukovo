@@ -73,6 +73,7 @@ pub fn app(common: impl FnOnce() -> Common + 'static) -> App {
         .model_with(|| Pictured::new(Shared::of_app()))
         .model_with(|| Files::new(Shared::of_app()))
         .stored::<Kept>()
+        .restores::<Atlas>()
         .window(|| Atlas::first().window())
         .opens_links(|link| Atlas::of_link(link).map(Atlas::window))
         .opens_links(|link| Atlas::asked(link).map(Atlas::window))

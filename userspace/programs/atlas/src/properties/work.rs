@@ -10,7 +10,7 @@ use dukui::prelude::*;
 use file_kit::earlier;
 use file_kit::work::{Failure, Step, Told, UNDO_FOR, words};
 use file_work::ask::{Doing, End, Saying};
-use file_work::plan::{Act, Item};
+use file_work::plan::{Act, Item, Rights};
 use file_work::said::Why;
 
 use super::{Properties, PropertiesCommand, Subject};
@@ -23,8 +23,6 @@ pub(super) enum After {
     Reread,
     /// The file has this path now.
     Renamed(String),
-    /// These versions from before go back into the folders that were made.
-    Return(Vec<Item>),
     /// That this was done is said, with a way to undo it.
     Said(Doing),
 }
@@ -57,6 +55,10 @@ pub(super) struct Work {
     made: u64,
     /// What has not ended yet.
     pending: Vec<Pending>,
+    /// Changes of who may use the file that were asked for while it was
+    /// given another name. They go to the path that it has then, once the
+    /// disk was read again.
+    pub(super) waits: Vec<Rights>,
 }
 
 impl Work {
@@ -153,7 +155,6 @@ impl Properties {
                     self.follow();
                 }
             }
-            After::Return(copies) => self.copy_back(copies, cx),
             After::Said(doing) => {
                 let said = words::ended_here(&doing, end, self.common.get().places());
                 let Some(said) = said else { return };

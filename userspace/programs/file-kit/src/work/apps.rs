@@ -21,8 +21,9 @@ use super::{Docd, Failure, Told};
 /// and what the menus of the desktop show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Starts {
-    /// An app, with files that are in its hands.
-    App(Start),
+    /// An app, with files that are in its hands, and the ID of the confined
+    /// app that asks for it, if one does.
+    App(Start, Option<String>),
     /// The chooser with this number.
     Chooser(u64),
     /// Nothing: the list of [`Docd::recent`] is another than before.

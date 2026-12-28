@@ -42,6 +42,7 @@ use dukui::prelude::{Opened, Shared};
 use key::Files;
 use last::Last;
 use pages::{PAGES, Page};
+use start::Atlases;
 use store::Store;
 use window::{Frame, WindowCommand};
 
@@ -55,6 +56,8 @@ pub fn app(files: Files, follows: bool) -> App {
     App::new(ID)
         .stored::<Last>()
         .model_with(move || Store::new(files, follows))
+        .model(Atlases::default())
+        .stays_while(Atlases::run)
         .window(|| Frame::window(Shared::of_app(), Shared::of_app()))
         .single_window()
         .on_open(|opened| {

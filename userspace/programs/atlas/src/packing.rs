@@ -14,6 +14,7 @@ use file_kit::{archives, names};
 use file_work::archive::{Format, Pack, Password};
 use file_work::join;
 use file_work::names::Names;
+use file_work::plan::Item as Planned;
 
 use crate::commands::AtlasCommand;
 use crate::window::{Atlas, Sheet};
@@ -90,6 +91,8 @@ impl OnPacking {
 pub struct Packing {
     /// The paths of what goes into the archive.
     paths: Vec<String>,
+    /// The same as the rows showed them, with what was seen of each.
+    seen: Vec<Planned>,
     /// The name of the first of them.
     first: String,
     /// The folder that the archive goes into.
@@ -114,6 +117,7 @@ impl Packing {
         let format = Format::Zip;
         Packing {
             paths,
+            seen: Vec::new(),
             first,
             folder,
             there: Vec::new(),
@@ -232,7 +236,7 @@ impl Atlas {
     /// Opens the sheet that asks how what is chosen is packed.
     pub(crate) fn compress(&mut self, cx: &mut Cx<Atlas>) {
         let pane = self.used();
-        let chosen = pane.chosen_items();
+        let chosen = pane.own().chosen_rows();
         let Some(first) = chosen.first() else { return };
         let Some(folder) = pane.own().folder_of(first).map(str::to_owned) else { return };
         let stem = archives::name_for(&first.name, first.is_folder(), chosen.len());
@@ -242,7 +246,8 @@ impl Atlas {
         let there = pane.keys().iter().map(ToString::to_string).collect();
         let rules = self.common.get().names_at(&folder);
         let sheet = Packing::new(self.chosen_paths(), first.name.to_string(), folder, &stem);
-        self.sheet = Some(Sheet::Pack(sheet.among(there, rules)));
+        let seen = self.held().planned(|_| None);
+        self.sheet = Some(Sheet::Pack(Packing { seen, ..sheet.among(there, rules) }));
         cx.focus(Packing::FIELD);
     }
 
@@ -263,7 +268,11 @@ impl Atlas {
             OnPacking::Go if sheet.wrong().is_some() => {}
             OnPacking::Go => {
                 let to = join(&sheet.folder, &sheet.whole_name());
-                let (act, items) = archives::packing(sheet.pack(), &sheet.paths, &to);
+                let (act, mut items) = archives::packing(sheet.pack(), &sheet.paths, &to);
+                for item in &mut items {
+                    let row = sheet.seen.iter().find(|row| row.path == item.path);
+                    item.seen = row.and_then(|row| row.seen);
+                }
                 self.sheet = None;
                 self.ask(&act, items, cx);
             }

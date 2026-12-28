@@ -7,15 +7,16 @@
 use dukui::drag::DropOffer;
 use dukui::prelude::*;
 use dukui::style::Token;
-use dukui::{TextStyle, Weight};
+use dukui::{RowState, TextStyle, Weight};
 use dukui::{icon, menu};
 use file_kit::drives::Drive;
+use file_kit::in_front::with_keyboard;
 use file_kit::menus::{Around, Does, Menu};
 use file_kit::places::{self, Where};
 use file_kit::sidebar::of_home;
 use file_work::places::EVERYONE;
 
-use super::name_at;
+use super::{drops, name_at};
 use crate::commands::{About, AtlasCommand};
 use crate::common::Common;
 use crate::look::{Face, Sign, Tone, press, room, sign, sized, tag, used};
@@ -45,11 +46,19 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
     let tree = tree(side_rows, Atlas::side_beneath, Atlas::side_row)
         .selection(&selection, press)
         .single()
+        .on_walk(move |row| said(OnSidebar::Walk(row)))
+        .on_activate(move |row| said(OnSidebar::Press(row)))
         .expanded(&unfolded(atlas), move |rows| said(OnSidebar::Unfold(rows)))
         .on_middle_press(move |row| Some(said(OnSidebar::Middle(row))))
         .row_name(|atlas: &Atlas, row| atlas.side_name(row).0)
+        .row_state(|atlas: &Atlas, row| match row {
+            Row::Favorite(path) if atlas.sidebar.gone.iter().any(|gone| **gone == **path) => {
+                RowState::faint()
+            }
+            _ => RowState::plain(),
+        })
         .reorder(move |moved| said(OnSidebar::Moved(moved)))
-        .drop(&[DataKind::Files], move |data| said(OnSidebar::Dropped(data)))
+        .drop(&drops::files(), move |data| said(OnSidebar::Dropped(data)))
         .accepts(|atlas: &Atlas, offer: &DropOffer| atlas.sidebar_takes(offer))
         .drop_words(|atlas: &Atlas, offer: &DropOffer| atlas.sidebar_drop_words(offer))
         .spring_loaded(|atlas: &Atlas, row: &Row| {
@@ -57,6 +66,8 @@ pub fn sidebar(atlas: &Atlas) -> Pane<AtlasCommand> {
                 .map(|_| AtlasCommand::Sidebar(OnSidebar::Press(row.clone())))
         });
     let tree = tree.into_element().accessible_name(t!("atlas-sidebar"));
+    let tree =
+        with_keyboard(tree, said(OnSidebar::Keyboard(true)), said(OnSidebar::Keyboard(false)));
     pane(tree.padding(Inset::of(8.0, 4.0)).width(Length::Fixed(WIDTH)))
         .min_width(LEAST)
         .title(t!("atlas-sidebar"))
@@ -147,7 +158,10 @@ impl Atlas {
                 name_at(&home, common.places(), self.now)
             }
             Row::Computer => (t!("atlas-this-computer"), "computer"),
-            Row::Trash => (places::trash(), "user-trash"),
+            Row::Trash => {
+                let is_full = self.sidebar.in_trash() > 0;
+                (places::trash(), if is_full { "user-trash-full" } else { "user-trash" })
+            }
             Row::Recent => name_at(&Where::Recent, common.places(), self.now),
             Row::Favorite(path) => (favorite_words(path, &common), common.places().icon(path)),
             Row::Search(name) => (Text::data(name), "edit-find"),
@@ -194,8 +208,10 @@ impl Atlas {
             _ => None,
         };
         let whole = match room {
-            Some(bar) => col![line, bar.padding(Inset::default().end(4.0).bottom(3.0).start(22.0))]
-                .spacing(1.0),
+            Some(bar) => {
+                let around = Inset::default().end(4.0).bottom(3.0).start(22.0);
+                col![line, row![bar].padding(around)].spacing(1.0)
+            }
             None => line,
         };
         // A group stands a little apart from the one above it.
