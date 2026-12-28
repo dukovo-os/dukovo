@@ -496,6 +496,68 @@ static void nested_edge(void) {
 	close(outer);
 }
 
+// Edge-triggered over one that nobody waits on: a change is reported each
+// time, though the inner one is still ready for the change before it.
+static void nested_edge_unread(void) {
+	int inner = epoll_create1(0);
+	int outer = epoll_create1(0);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(add(inner, fds[0], EPOLLIN, 1) == 0);
+	CHECK(add(outer, inner, EPOLLIN | EPOLLET, 2) == 0);
+	struct epoll_event event;
+	char bytes[4];
+	pthread_t thread;
+	for(int i = 0; i < 3; i++) {
+		CHECK(pthread_create(&thread, NULL, write_later, &fds[1]) == 0);
+		CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1 && event.data.u64 == 2);
+		pthread_join(thread, NULL);
+		CHECK(look(outer, &event) == 0);
+		// One more with nothing read between, then the pipe itself.
+		CHECK(write(fds[1], "b", 1) == 1);
+		CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1);
+		CHECK(look(outer, &event) == 0);
+		CHECK(read(fds[0], bytes, sizeof(bytes)) == 2);
+	}
+	close(fds[0]);
+	close(fds[1]);
+	close(inner);
+	close(outer);
+}
+
+// Instances closed while another is watched by them, each of which was
+// watched itself: however many went so, the last one's end is a short work.
+static void nested_closed(void) {
+	int watched = epoll_create1(0);
+	for(int i = 0; i < 20000; i++) {
+		int next = epoll_create1(0);
+		if(next < 0 || add(watched, next, EPOLLIN, 0) != 0) {
+			CHECK(!"another instance is watched");
+			close(next);
+			break;
+		}
+		close(watched);
+		watched = next;
+	}
+	CHECK(close(watched) == 0);
+}
+
+// Two that watch each other by turns are never too many.
+static void nested_by_turns(void) {
+	int one = epoll_create1(0);
+	int other = epoll_create1(0);
+	for(int i = 0; i < 12; i++) {
+		CHECK(add(one, other, EPOLLIN, 0) == 0);
+		CHECK_ERROR(add(other, one, EPOLLIN, 0), ELOOP);
+		CHECK(epoll_ctl(one, EPOLL_CTL_DEL, other, NULL) == 0);
+		int turn = one;
+		one = other;
+		other = turn;
+	}
+	close(one);
+	close(other);
+}
+
 // No instance watches itself, through others neither, and at most five
 // stand one above the other.
 static void nested_errors(void) {
@@ -532,6 +594,9 @@ int main(void) {
 	RUN(many);
 	RUN(nested);
 	RUN(nested_edge);
+	RUN(nested_edge_unread);
+	RUN(nested_closed);
+	RUN(nested_by_turns);
 	RUN(nested_errors);
 	return check_end();
 }

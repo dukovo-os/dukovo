@@ -42,16 +42,19 @@
 //! that watch it. So a change climbs from queue to queue, and a look goes
 //! down, each by calls that nest as deep as the queues do: an add that
 //! would make a queue watch itself, or nest more than [`NEST_MAX`] of
-//! them, is refused ([`nest`]). A queue's `height` is how many can be
-//! under it, so that locks of two queues held at once are of two classes
-//! to the lock checker, the outer queue's the higher.
+//! them, is refused ([`nest`]). The TLA+ model in
+//! `kernel/radix/tla/EventQueueNested.tla` checks that no change is lost on
+//! the way. A queue's `height` is how many can be under it, so that locks
+//! of two queues held at once are of two classes to the lock checker, the
+//! outer queue's the higher.
 //!
 //! A watch holds its description weakly, so that watching keeps nothing
 //! open: once the description goes, its watches go at their next look, or
 //! when their key is used again. A watch a change deletes is marked, never
 //! queued again, and taken out of its description's `Polled`s; those of a
 //! queue that has gone are only marked, with the store's locks held, and
-//! go when the next watch of the same description is added.
+//! go when the next watch of the same description is added, or
+//! with that description if it is a queue.
 //!
 //! Locks, outermost first: the queue's `registry` (a mutex), which every
 //! change and look holds, so that a change that deletes a watch is never
@@ -161,8 +164,14 @@ struct Ready {
     /// The pollers of the queue itself and the queues that watch it, for
     /// which it is readable while a wait would report something.
     polled: Polled,
-    /// The most queues that have stood one above the other under it. It
-    /// only grows, before the watch that makes it does.
+    /// Whether a look that left a watch on the ring has seen what that one
+    /// watches since the pollers and the queues that watch this one were
+    /// last told of a change. A change that finds its watch on the ring
+    /// tells them then, or they would take it for the one they have seen.
+    peeked: AtomicBool,
+    /// At least as many as the queues that stand one above the other under
+    /// it. It grows before the watch that makes it does, and falls to 0 when
+    /// the queue watches no other.
     height: AtomicU8,
     /// The add that looked at it last, by [`NESTING`]'s count, and how many
     /// queues stand one above the other over it, as that add found.
@@ -488,8 +497,16 @@ pub fn changed(watch: &WatchRef) -> bool {
         .try_update(Ordering::SeqCst, Ordering::SeqCst, |marks| (marks == 0).then_some(QUEUED));
     match marked {
         Ok(_) => {}
-        // Already on the ring: a waiter there will take it.
-        Err(marks) if marks & DELETED == 0 => return ready.waits.waiting(),
+        // Already on the ring: a waiter there will take it. Whoever looked
+        // at the ring and left it there is told, once for each look. This
+        // reads `peeked` after the change, and the look sets it before it
+        // reads what changed, so one of the two sees the other.
+        Err(marks) if marks & DELETED == 0 => {
+            if ready.peeked.load(Ordering::SeqCst) && ready.peeked.swap(false, Ordering::SeqCst) {
+                ready.wake();
+            }
+            return ready.waits.waiting();
+        }
         Err(_) => return false,
     }
     {
@@ -514,6 +531,8 @@ struct Registry {
     /// How many watches may be on the ring at once: those held, and those
     /// deleted while on it, until a look takes them off.
     on_ring_max: usize,
+    /// How many of the watches held are of other queues.
+    queues: usize,
 }
 
 /// A descriptor watch's place in its descriptor's watches.
@@ -621,6 +640,12 @@ impl Registry {
         if watch.marks.fetch_or(DELETED, Ordering::SeqCst) & QUEUED == 0 {
             self.on_ring_max -= 1;
         }
+        if let Watched::Queue(_) = watch.watched {
+            self.queues -= 1;
+            if self.queues == 0 {
+                watch.ready.height.store(0, Ordering::Relaxed);
+            }
+        }
     }
 
     /// Holds `watch`, new, in room made for it, in place of any of its key,
@@ -707,6 +732,7 @@ impl EventQueue {
             closed: AtomicBool::new(false),
             waits: WaitCount::new(),
             polled: Polled::new(),
+            peeked: AtomicBool::new(false),
             height: AtomicU8::new(0),
             seen: AtomicU64::new(0),
             above: AtomicU8::new(0),
@@ -715,6 +741,7 @@ impl EventQueue {
             descriptors: Vec::new_in(kmalloc()),
             users: Vec::new_in(kmalloc()),
             on_ring_max: 0,
+            queues: 0,
         };
         let ready = Arc::try_new_in(ready, kmalloc()).ok()?;
         Arc::try_new_in(EventQueue { registry: Mutex::new(registry), ready }, kmalloc()).ok()
@@ -745,6 +772,9 @@ impl EventQueue {
             return false;
         }
         let mut registry = self.registry();
+        // Before the look, for the changes that it misses ([`changed`]).
+        self.ready.peeked.store(true, Ordering::SeqCst);
+        barrier::full();
         // At most those that are on the ring now: one put there later tells
         // whoever asks.
         for _ in 0..self.ready.queued.load(Ordering::Acquire) {
@@ -972,7 +1002,10 @@ impl EventQueue {
             }
         };
         let attached = match &object {
-            Object::EventQueue(inner) => nest(&self.ready, &watch, inner, &object),
+            Object::EventQueue(inner) => {
+                registry.queues += 1;
+                nest(&self.ready, &watch, inner, &object)
+            }
             _ => attach(&watch, &object),
         };
         if let Err(status) = attached {
@@ -1140,8 +1173,11 @@ impl EventQueue {
 impl Drop for EventQueue {
     /// Its watches are marked deleted, for the `Polled`s that hold them to
     /// let go of, and its ring is emptied, which breaks the cycle of the
-    /// watches on it, which hold the ring. It may go with the store's
-    /// locks held, so it takes only spin locks, and frees only memory.
+    /// watches on it, which hold the ring. Those of the queues that watch it
+    /// go too: each may hold the last of a queue closed before it, whose own
+    /// watchers went the same way, so no chain of them is left to free. It
+    /// may go with the store's locks held, so it takes only spin locks, and
+    /// frees only memory.
     fn drop(&mut self) {
         let emptied = {
             let mut ring = self.ready.ring.lock_irq();
@@ -1149,6 +1185,7 @@ impl Drop for EventQueue {
             core::mem::replace(&mut *ring, Ring::new())
         };
         drop(emptied);
+        self.ready.polled.let_go();
         let registry = self.registry.get_mut();
         let pairs = registry.descriptors.iter().flat_map(|pair| pair.iter().flatten());
         for watch in pairs.chain(registry.users.iter()) {
@@ -1248,8 +1285,8 @@ fn nest(outer: &Ready, watch: &WatchRef, inner: &QueueRef, object: &Object) -> R
     *adds += 1;
     let too_deep = || File::TooManyLinks.status(0);
     let above = outer.count_above(&inner.ready, *adds).ok_or_else(too_deep)?;
-    // With what `inner` once had under it, if that has gone: a program
-    // hardly ever takes queues apart to put them together another way.
+    // Perhaps more than there are, if `inner` still watches a queue under
+    // which others once stood.
     let under = inner.ready.height.load(Ordering::Relaxed);
     if above + under + 2 > NEST_MAX {
         return Err(too_deep());

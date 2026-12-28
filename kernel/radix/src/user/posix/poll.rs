@@ -246,6 +246,18 @@ impl Polled {
         self.push(|lists| &mut lists.watches, Polled::count_watches, watch.clone(), tidy)
     }
 
+    /// Lets go of its watches, for good: what they watch has gone.
+    pub fn let_go(&self) {
+        let watches = {
+            let mut lists = self.lists.lock_irq();
+            let none = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+            let watches = core::mem::replace(&mut lists.watches, none);
+            self.count_watches(&lists);
+            watches
+        };
+        drop(watches);
+    }
+
     /// Takes `watch` out of its watches, if it is there: its queue has
     /// deleted it.
     pub fn unwatch(&self, watch: &WatchRef) {
