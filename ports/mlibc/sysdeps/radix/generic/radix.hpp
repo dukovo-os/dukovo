@@ -337,7 +337,8 @@ int named_descriptor(const char *path, size_t len, size_t *end);
 int from_root(int dirfd, const char *path, size_t len, Path *out);
 
 // As above, for a path beneath a directory descriptor as resolve gave it,
-// in its place. It is unchanged if it fails with EXDEV.
+// in its place, if the directory's path still leads to it: ENOENT if it
+// leads to another. It leads where it did if this fails.
 int from_root(Path *path);
 
 // The paths of directory descriptors (ADR 0089). The kernel resolves a

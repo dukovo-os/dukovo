@@ -383,16 +383,32 @@ int from_root(int dirfd, const char *path, size_t len, Path *out) {
 	size_t dir = dir_path(dirfd, out->own);
 	if(!dir)
 		return EXDEV;
+	size_t joined = join(out->own, dir, path, len);
+	if(!joined)
+		return ENAMETOOLONG;
 	out->dir = SLOT_ROOT;
 	out->text = out->own;
-	out->len = join(out->own, dir, path, len);
-	return out->len ? 0 : ENAMETOOLONG;
+	out->len = joined;
+	return 0;
 }
 
 int from_root(Path *path) {
+	// The path was only noted: another directory may be there by now.
+	int fd = static_cast<int>(path->dir - FD_BASE);
+	struct radix_file_status held, noted;
+	if(int e = to_errno(radix_directory_stat(path->dir, ".", 1, 0, &held, sizeof(held))); e)
+		return e;
+	size_t len = dir_path(fd, path->own);
+	if(!len)
+		return EXDEV;
+	if(int e = to_errno(radix_directory_stat(SLOT_ROOT, path->own, len, 0, &noted,
+			sizeof(noted))); e)
+		return e;
+	if(held.mount != noted.mount || held.id != noted.id)
+		return ENOENT;
 	// What resolve leaves beneath a descriptor is the caller's own string,
 	// never `own`, which this writes.
-	return from_root(static_cast<int>(path->dir - FD_BASE), path->text, path->len, path);
+	return from_root(fd, path->text, path->len, path);
 }
 
 int named_descriptor(const char *path, size_t len, size_t *end) {

@@ -42,7 +42,9 @@ from such a name, as it leads to a directory like any other.
   with ENOENT if another directory has that path by now.
 - **Only a path that leads out is tried again from the root.** A rename or a link
   between two filesystems fails with EXDEV too, and at once: the directory's path
-  is only noted, and by now it may lead to another one with other files.
+  is only noted, and by now it may lead to another one with other files. A path
+  that does lead out is tried again only if the noted path still leads to the
+  descriptor's directory, by filesystem and file number.
 - **A path that starts from no descriptor of the caller's never fails with
   EBADF.** Without a root, or beneath a descriptor that is not open, there is
   no such file: ENOENT, which libraries expect of a path. What is beneath a

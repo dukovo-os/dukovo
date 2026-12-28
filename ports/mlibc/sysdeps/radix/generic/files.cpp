@@ -1264,19 +1264,6 @@ int enter(const radix::Path &resolved, const char *path) {
 	return radix::set_cwd(absolute);
 }
 
-// Makes the directory `there`, found by a descriptor or beneath one, the
-// working directory. A descriptor does not know its own path, so `noted` is
-// made of the one that the C library noted for it (ADR 0089), and has to
-// lead there still.
-int enter_noted(const radix::Path &noted, const struct stat &there) {
-	struct stat st;
-	if(int e = stat_path(noted, &st); e)
-		return radix::path_errno(e, AT_FDCWD, "/", noted);
-	if(st.st_dev != there.st_dev || st.st_ino != there.st_ino)
-		return ENOENT;
-	return enter(noted, "/");
-}
-
 } // namespace
 
 int Sysdeps<Chdir>::operator()(const char *path) {
@@ -1287,28 +1274,28 @@ int Sysdeps<Chdir>::operator()(const char *path) {
 		int e = sysdep<Fchdir>(fd);
 		return e == EBADF ? ENOENT : e;
 	}
-	if(resolved.dir == radix::SLOT_ROOT)
-		return enter(resolved, path);
-	// Beneath a directory descriptor, by its name.
-	struct stat there;
-	if(int e = sysdep<Stat>(mlibc::fsfd_target::path, 0, path, 0, &there); e)
-		return e;
-	if(int e = radix::from_root(&resolved); e)
-		return e == EXDEV ? ENOSYS : e;
-	return enter_noted(resolved, there);
+	if(resolved.dir != radix::SLOT_ROOT) {
+		// Beneath a directory descriptor, by its name.
+		if(int e = radix::from_root(&resolved); e)
+			return e == EXDEV ? ENOSYS : radix::path_errno(e, AT_FDCWD, path, resolved);
+	}
+	return enter(resolved, path);
 }
 
 int Sysdeps<Fchdir>::operator()(int fd) {
-	struct stat there;
-	if(int e = stat_fd(fd, &there); e)
+	struct stat st;
+	if(int e = stat_fd(fd, &st); e)
 		return e;
-	if(!S_ISDIR(there.st_mode))
+	if(!S_ISDIR(st.st_mode))
 		return ENOTDIR;
-	// A descriptor from before exec has no path.
+	// By the path that the C library noted for it (ADR 0089): a descriptor
+	// does not know its own, and one from before exec has none.
 	radix::Path noted;
-	if(int e = radix::from_root(fd, ".", 1, &noted); e)
+	if(int e = radix::resolve(fd, ".", &noted); e)
+		return e;
+	if(int e = radix::from_root(&noted); e)
 		return e == EXDEV ? ENOSYS : e;
-	return enter_noted(noted, there);
+	return enter(noted, "/");
 }
 
 int Sysdeps<GetCwd>::operator()(char *buffer, size_t size) {
