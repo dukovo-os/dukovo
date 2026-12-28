@@ -661,6 +661,46 @@ pub fn start_web_terminal(
     launch(names, user, groups, &program)
 }
 
+/// Starts a session as [`start`] does, for nobody and in the domain in slot
+/// `domain`, or in authd's, to see whether one can be (ADR 1363): on the null device, its
+/// shell runs `true` and ends. Returns the number of its first process, a
+/// child of authd's.
+///
+/// # Errors
+///
+/// The step that failed, and why.
+pub fn start_check(names: u32, domain: Option<u32>) -> Result<u64, String> {
+    let null = File::options()
+        .read(true)
+        .write(true)
+        .open("/devices/null")
+        .map_err(|err| format!("/devices/null: {err}"))?;
+    let null = null.as_fd();
+    let user = User { shell: accounts::SHELL.into(), ..nobody() };
+    let args = First { command: Some(b"true"), change_password: false }.args();
+    let program = Program {
+        what: "a session",
+        path: FIRST_PROGRAM,
+        args: &args,
+        folder: b"/",
+        env: environment(&user, ""),
+        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        network: true,
+        jit: true,
+        shares: None,
+        domain,
+        divides: true,
+        login: Login::New(LoginKind::Job),
+    };
+    launch(names, &user, &[], &program)
+}
+
+/// Removes the folder for temporary files that [`start_check`]'s session
+/// got, which is empty; its runtime folder goes as every other does.
+pub fn forget_check() {
+    let _ = fs::remove_dir(format!("{TMP}/{NOBODY}"));
+}
+
 /// Starts `user`'s session over SSH (ADR 0347), acting for them and the
 /// groups `groups`, with the names capability in `names`: `login
 /// --session`, which does what `first` says, on `io`, in the environment

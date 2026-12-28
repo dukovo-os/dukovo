@@ -3279,6 +3279,16 @@ _target/userspace/_).
 	*--out* _folder_
 		The folder to write the site into.
 
+*earlier-settings* [*--check*]
+	Write the default settings that each release from 0.15.0 on shipped,
+	from its tag, to _userspace/earlier-settings/VERSION_. They go with the
+	image, so that an update knows a setting that nobody edited from one
+	that the administrator did (ADR 1362). Run it after a release is
+	tagged, and commit what it writes.
+
+	*--check*
+		Write nothing, and fail if a tag's are missing, as CI does.
+
 *lint*
 	Check formatting with rustfmt; check that every crate outside the
 	trusted computing base starts each of its targets with

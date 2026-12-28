@@ -23,7 +23,7 @@
 
 #define SERVICE "/system/commands/service"
 #define DIR "/system/settings/spark/services"
-#define GOOD "/system/state/spark/good"
+#define GOOD "/system/state/spark/last-good"
 #define SELF "/system/tests/posix/servicetest"
 
 // The demo service as `service edit` leaves it.
@@ -244,7 +244,7 @@ static void inside(void) {
 	for(char **variable = environ; *variable; variable++)
 		CHECK(!strstr(*variable, "s3cret"));
 	CHECK_ERROR(open(SECRETS "/other", O_WRONLY | O_CREAT | O_CLOEXEC, 0600), EROFS);
-	CHECK(!exists("/system/state/spark/good"));
+	CHECK(!exists("/system/state/spark/last-good"));
 
 	// What every service reads, read-only, and the root's links and
 	// /system's, so that #!/usr/bin/env finds env.

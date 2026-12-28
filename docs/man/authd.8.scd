@@ -1564,6 +1564,13 @@ A command asked for with *elevate*(8) joins the login session of its asker,
 so a window it opens belongs to the screen session it shows in. A service
 and the kernel's own processes have none, and show *login: 0 none*.
 
+As it starts, authd starts one session for *nobody* that runs *true* and
+ends, to see whether a person could sign in, and writes the outcome to
+_/system/live/authd/sign-in-check_: *works*, or which step failed and why.
+It asks for no password, has no terminal and leaves no sign-in record, and
+no request starts it. The health check of *sysupdate*(8) reads the file, so
+that an update that nobody can sign in to goes back (BOOT-109, ADR 1363).
+
 *session-of* _N_ answers who a login session is, for root and *sessiond*:
 the account, the kind, the terminal, the start, and for *ssh* the client's
 address. A service that serves a session tells by a Unix socket's peer

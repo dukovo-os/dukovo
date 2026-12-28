@@ -76,7 +76,8 @@ timeout = 30
 An update being tried fails at once when an essential service restarts
 three times, or fails its health check past that, or stops after a
 failure, or Spark gives up on it; when the essential services are
-not all running by the deadline; or when a required check fails. It
+not all running by the deadline; when nobody could sign in, which
+*authd*(8) tries as it starts (BOOT-109); or when a required check fails. It
 then gives up its remaining tries, and the machine restarts into the
 version before it, with the settings from before the update. On any
 start that is not a try, the checks only report, and the start is seen

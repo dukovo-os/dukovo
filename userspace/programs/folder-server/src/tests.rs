@@ -13,7 +13,7 @@ use std::os::unix::net::UnixDatagram;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::nodes::LAST;
 use crate::{
@@ -192,6 +192,10 @@ struct Log(Arc<Mutex<Vec<String>>>);
 impl Log {
     fn add(&self, what: impl Into<String>) {
         self.0.lock().unwrap().push(what.into());
+    }
+
+    fn count(&self) -> usize {
+        self.0.lock().unwrap().len()
     }
 
     fn take(&self) -> Vec<String> {
@@ -554,6 +558,12 @@ fn a_place_that_is_taken_away_fails_what_is_open_there() {
     assert_ne!(kernel.find(&["nas", "media"]), media);
     assert_eq!(kernel.read(file, 10), Err(libc::ESTALE));
     drop(kernel);
+    // Its thread ends it when it comes to it: the tree, which has it no
+    // more, waits for the new place alone.
+    let until = Instant::now() + Duration::from_secs(5);
+    while log.count() < 2 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(1));
+    }
     tree.end(Duration::from_secs(5));
     assert_eq!(log.take(), ["look up a", "end"]);
 }

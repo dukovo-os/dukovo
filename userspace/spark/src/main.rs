@@ -77,6 +77,7 @@ extern crate alloc;
 
 mod certificates;
 mod services;
+mod settings;
 mod sockets;
 mod supervisor;
 mod swap;
@@ -98,6 +99,7 @@ use libradix::abi::startup::{
     SLOT_RANDOM, SLOT_ROOT, Startup,
 };
 use libradix::abi::{file, memory, process, syscalls, terminal};
+use manifest::update::{DEFAULTS, SETTINGS};
 use radix_rt::fs::{Dir, File};
 use radix_rt::spawn::{self, Spawn};
 use radix_rt::{SYS, args, entry, println, slots};
@@ -304,6 +306,11 @@ fn run() -> Option<Supervisor> {
     // defaults come in, so that it is the one kept (ADR 0216).
     services::convert_old(&root, SERVICES_DIR);
     seed_settings(&root);
+    // Rescue may be of another release than the system whose settings
+    // these are, and a system in memory starts with this release's.
+    if !rescue(&root) && root.stat(SLOT_ABOUT).is_ok() {
+        settings::bring_up_to_date(&root);
+    }
     let Ok(supervised) = Dir::at(root.slot()) else { return None };
     let mut supervisor = Supervisor::new(supervised);
     // `test-hang` among the kernel's words has Spark stop responding at
@@ -645,18 +652,13 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
     true
 }
 
-/// Where the system keeps its default settings, and where the settings
-/// are, which start with each default that is not there yet: the plan's
-/// way for updates to add settings without replacing edited ones
-/// (spark(8)). On Dukovo's root on a disk the first boot copies them all;
-/// with `/system/settings` in memory, every boot does.
-const DEFAULTS: &str = "system/resources/default-settings";
-const SETTINGS: &str = "system/settings";
-
 /// How deep the defaults' directories may nest.
 const DEFAULTS_DEPTH: usize = 8;
 
-/// Copies each default setting into `/system/settings` that is not there.
+/// Copies each default setting into `/system/settings` that is not there
+/// (spark(8)). On Dukovo's root on a disk the first boot copies them all;
+/// with `/system/settings` in memory, every boot does. Those that are
+/// there are [`settings::bring_up_to_date`]'s.
 fn seed_settings(root: &Dir) {
     let Ok(defaults) = root.open_dir(DEFAULTS, Rights::READ) else {
         return;
@@ -863,6 +865,10 @@ fn rescue(root: &Dir) -> bool {
         })
 }
 
+/// What the slot that runs says of itself (ADR 0451): only a system
+/// installed on a disk has one.
+const SLOT_ABOUT: &str = "system/startup/slot.env";
+
 /// What the kernel's command line says of the slots: the one GRUB
 /// started, `slot=`, slot A when it names none, and the update that fell
 /// back, `fallback=` (dukovo-boot(7)).
@@ -883,7 +889,7 @@ fn image_mismatch(root: &Dir) -> Option<String> {
     let line = root.read_file("kernel/cmdline").ok()?;
     let line = core::str::from_utf8(&line).ok()?;
     system_slots::cmdline::image(line)?;
-    let about = root.read_file("system/startup/slot.env").ok()?;
+    let about = root.read_file(SLOT_ABOUT).ok()?;
     let held = system_slots::about::About::decode(&about)?.version;
     system_slots::cmdline::image_mismatch(line, &held)
 }
