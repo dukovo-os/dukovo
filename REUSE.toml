@@ -729,6 +729,13 @@ path = "userspace/programs/sdk/examples/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# Help's windows (userspace/programs/help), and its commands, which the
+# derive writes.
+[[annotations]]
+path = ["userspace/programs/help/tests/golden/*.png", "userspace/programs/help/commands/help.toml"]
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The busiest frame of a game, which DukUI's speed is measured with
 # (userspace/programs/dukui/dukui-speed).
 [[annotations]]

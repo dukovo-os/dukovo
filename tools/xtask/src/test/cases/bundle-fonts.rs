@@ -3,9 +3,9 @@
 
 //! A bundle brings fonts for every program (ADR 1313). Alice signs in, as
 //! the owner, and starts the desktop with the terminal. A second disk has the
-//! folder of a bundle with one small font of Arabic, which the image has no
-//! letters of. The host has two words of as many letters printed, each in a
-//! color of its own, and compares what the screen shows of them: signs that
+//! folder of a bundle with one small font of Arabic. The host has two words
+//! printed of as many letters, which no font of the image has, each in a color
+//! of its own, and compares what the screen shows of them: signs that
 //! stand for a missing letter are the same in both, and letters are not.
 //!
 //! - without the bundle the two look alike;
@@ -88,9 +88,11 @@ const LOOKS: &str = "#!/bin/sh\\nF=/applications/.fonts\\nlooks() { echo fonts $
                      /applications/letters/manifest.json >/dev/null 2>&1; echo rest $?; }\\n\
                      looks\\nread line\\nlooks\\n";
 
-/// Two words of four letters each, seen and meem, in UTF-8 as `printf` takes
-/// it, with a space after each letter so that none joins the next.
-const WORDS: [&str; 2] = ["\\330\\263 ", "\\331\\205 "];
+/// Two words of four letters each, teh marbuta and hamza, in UTF-8 as
+/// `printf` takes it, with a space after each letter so that none joins the
+/// next. The image's Noto Sans Math has the letters that formulas use, seen
+/// and meem among them, and neither of these.
+const WORDS: [&str; 2] = ["\\330\\251 ", "\\330\\241 "];
 
 /// How long the screen may take to show a line.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -132,23 +134,23 @@ fn shape(image: &Image, red: bool) -> BTreeSet<(usize, usize)> {
 /// Has the shell in front print the two words, and waits until the screen
 /// shows them as `letters`, or as signs for missing ones.
 fn words_are(vm: &mut Vm, letters: bool) -> Result<(), String> {
-    let [seen, meem] = WORDS.map(|letter| letter.repeat(4));
+    let [teh, hamza] = WORDS.map(|letter| letter.repeat(4));
     vm.type_text(&format!(
-        "clear; printf '\\033[38;2;255;0;0m{seen}\\n\\033[38;2;0;255;0m{meem}\\033[0m\\n'; logger \
+        "clear; printf '\\033[38;2;255;0;0m{teh}\\n\\033[38;2;0;255;0m{hamza}\\033[0m\\n'; logger \
          printed now\n"
     ))?;
     vm.expect("alice: printed now")?;
     let until = Instant::now() + PATIENCE;
     loop {
         let image = vm.screenshot()?;
-        let (seen, meem) = (shape(&image, true), shape(&image, false));
-        let differ = seen != meem && !seen.is_empty() && !meem.is_empty();
+        let (teh, hamza) = (shape(&image, true), shape(&image, false));
+        let differ = teh != hamza && !teh.is_empty() && !hamza.is_empty();
         if differ == letters {
             return Ok(());
         }
         if Instant::now() >= until {
-            let (seen, meem) = (seen.len(), meem.len());
-            return Err(format!("the words show with {seen} and {meem} pixels: letters {differ}"));
+            let (teh, hamza) = (teh.len(), hamza.len());
+            return Err(format!("the words show with {teh} and {hamza} pixels: letters {differ}"));
         }
         std::thread::sleep(Duration::from_millis(500));
     }

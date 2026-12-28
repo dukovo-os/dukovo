@@ -584,9 +584,9 @@ fn a_file_has_the_lines_of_its_kind_and_two_that_are_alike_have_their_apps_names
                 "launcher": "list"}"#,
         ),
     ];
-    let all = Apps::new(file_types::system(), &[], &bundles).file_lines();
+    let all = Apps::new(file_types::system(), &[], &bundles).file_lines(&[]);
     let of = |kind: &str| {
-        let its = all.iter().find(|of| of.kind == kind).map(|of| &*of.apps).unwrap_or_default();
+        let its = all.iter().find(|of| of.kind == kind).map_or_default(|of| &*of.apps);
         its.iter().map(|line| (&*line.launcher, &*line.name, line.change)).collect::<Vec<_>>()
     };
     let write = "org.example.write/main@file-count";
@@ -601,4 +601,47 @@ fn a_file_has_the_lines_of_its_kind_and_two_that_are_alike_have_their_apps_names
     assert!(of("text/markdown").contains(&(write, "Count words (Write)", true)));
     assert_eq!(of("application/zip"), []);
     assert!(all.iter().all(|of| of.apps.iter().all(|line| line.key.is_some())));
+}
+
+#[test]
+fn a_line_is_called_as_the_person_s_language_has_it() {
+    let app = |id: &str, name: &str, line: &str, words: &str| {
+        let entries = format!(
+            r#"{{"launchers": [{{"id": "main", "program": "app", "name": "{name}"}}],
+                "file_actions": [{{"id": "count", "name": "{line}", "types": ["text/*"]}},
+                    {{"id": "print", "name": "Print", "types": ["text/*"]}}]}},
+                "translations": {{{words}}}"#
+        );
+        bundle_of(id, key(1), &entries)
+    };
+    let write = app(
+        "org.example.write",
+        "Write",
+        "Count words",
+        r#""de": {"name": "Schreiber", "entries": {"file_actions.count": "Zählen"}},
+           "pt": {"entries": {"file_actions.count": "Contar palavras",
+                "file_actions.print": "Imprimir"}},
+           "pt-BR": {"entries": {"file_actions.count": "Contar"}}"#,
+    );
+    let tally = app(
+        "org.example.tally",
+        "Tally",
+        "Tally up",
+        r#""de": {"entries": {"file_actions.count": "zählen", "file_actions.print": "Drucken"}}"#,
+    );
+    let said = |bundles: &[Arc<Declared>], languages: &[&str]| -> Vec<String> {
+        let all = Apps::new(file_types::system(), &[], bundles).file_lines(languages);
+        let plain = all.iter().find(|of| of.kind == "text/plain").unwrap();
+        plain.apps.iter().map(|line| line.name.clone()).collect()
+    };
+    let one = [write.clone()];
+    assert_eq!(said(&one, &["de-AT"]), ["Zählen", "Print"], "the app has the other in English");
+    assert_eq!(said(&one, &["pt-BR"]), ["Contar", "Imprimir"], "the first that has each");
+    for english in [&[][..], &["en-US", "de"], &["fr"]] {
+        assert_eq!(said(&one, english), ["Count words", "Print"], "{english:?}");
+    }
+    // Two are alike by what the person reads.
+    let both = [write, tally];
+    assert_eq!(said(&both, &["de"]), ["zählen (Tally)", "Drucken", "Zählen (Write)", "Print"]);
+    assert_eq!(said(&both, &[]), ["Tally up", "Print (Tally)", "Count words", "Print (Write)"]);
 }

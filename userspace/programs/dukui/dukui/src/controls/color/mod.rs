@@ -30,18 +30,15 @@ use std::rc::Rc;
 use dukui_render::color::Color;
 use dukui_tokens::{NamedColor, Token};
 
-#[cfg(feature = "testing")]
-pub(crate) use eyedropper::have_test_screen;
+pub(crate) use eyedropper::report as report_eyedropper;
 pub(crate) use used::UsedColors;
 
 use crate::Text;
 use crate::command::{Commands, SetsValue, Uses};
-#[cfg(feature = "testing")]
 use crate::controls::own::OwnCommand;
 use crate::element::{Act, Element, IntoElement, Kind, MadeAt};
 use crate::style::DataColor;
 use crate::widget::value_command;
-#[cfg(feature = "testing")]
 use panel::WellCmd;
 use well::WellKind;
 
@@ -57,7 +54,6 @@ fn said(color: Color) -> Text {
 
 /// What tells the well that asked for a color from the screen that the
 /// person picked `color`.
-#[cfg(feature = "testing")]
 pub(crate) fn picked(color: Color) -> crate::widget::Event {
     crate::widget::Event::Own(OwnCommand::new(Rc::new(WellCmd::Picked(color))))
 }

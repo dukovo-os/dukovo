@@ -23,6 +23,7 @@
 //! has a service that asks for each. When no question shows, the app's log
 //! has a line that says why.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::panic::Location;
@@ -248,18 +249,26 @@ pub struct ReasonedRequest {
 }
 
 /// A page of Settings that an app can open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SettingsPage {
     /// What the app has been granted, at the app's own page.
     Permissions,
-    /// The page that Settings lists by this name: `apps/documents`.
-    Named(&'static str),
+    /// The page that Settings lists by this name: `apps/documents`. An app
+    /// that has the name from its own data, as Help has its pages', gives a
+    /// `String`. A name that no page can have opens nothing.
+    Named(Cow<'static, str>),
 }
 
 impl From<&'static str> for SettingsPage {
     fn from(name: &'static str) -> SettingsPage {
-        SettingsPage::Named(name)
+        SettingsPage::Named(Cow::Borrowed(name))
+    }
+}
+
+impl From<String> for SettingsPage {
+    fn from(name: String) -> SettingsPage {
+        SettingsPage::Named(Cow::Owned(name))
     }
 }
 
@@ -437,8 +446,8 @@ impl Runtime {
             PermissionCall::Request(ask) => self.permission_asked(ask),
             PermissionCall::Settings(page) => {
                 #[cfg(feature = "testing")]
-                self.permissions.opened.push(page);
-                match pages::of_settings(page) {
+                self.permissions.opened.push(page.clone());
+                match pages::of_settings(page.clone()) {
                     Some(address) => self.open_for_control(address),
                     None => log::bug(format_args!("Settings has no page {page:?}: none opens")),
                 }

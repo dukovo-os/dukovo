@@ -23,10 +23,11 @@ use std::sync::Arc;
 
 use file_types::{ANYTHING, Kind, Kinds};
 use launchers::openers::{At, Opener, Openers, Step, check_kind};
-use manifest::bundle::Manifest;
 use manifest::bundle::adds::FileAction;
 use manifest::bundle::opens::{Opens, OwnType, Role};
+use manifest::bundle::settings::value::translations_for;
 use manifest::bundle::ways::of_file_action;
+use manifest::bundle::{Language, Manifest, Map, Translation};
 
 use super::minisign::PublicKey;
 use super::registry::base_id;
@@ -120,8 +121,9 @@ struct FileLine {
     app: App,
     /// The way that it starts it.
     way: String,
-    /// Its words.
+    /// Its words in English, and in the languages that the app has them in.
     name: String,
+    said: Map<Language, Translation>,
     /// The types and the groups of types of the files that have it.
     types: BTreeSet<String>,
 }
@@ -129,6 +131,14 @@ struct FileLine {
 impl FileLine {
     fn is_for(&self, types: &[Cow<'_, str>]) -> bool {
         types.iter().any(|kind| self.types.contains(&**kind))
+    }
+
+    /// Its words for a person who reads `languages`, the one they like best
+    /// first.
+    fn said_in(&self, languages: &[&str]) -> &str {
+        let words = translations_for(&self.said, languages);
+        let its = words.iter().find_map(|its| its.name.as_ref());
+        its.map_or(&self.name, |line| &line.0)
     }
 }
 
@@ -160,7 +170,14 @@ impl Declared {
                 Some(kind) => kind.has_apps().then(|| kind.name().to_owned()),
                 None => Some(name.0.clone()),
             });
+            // Of an app's texts only this one is kept.
+            let entry = format!("file_actions.{}", action.id);
+            let said = manifest.translations.iter().filter_map(|(language, its)| {
+                let name = Some(its.entries.get(entry.as_str())?.clone());
+                Some((language.clone(), Translation { name, ..Translation::default() }))
+            });
             Some(FileLine {
+                said: Map(said.collect()),
                 app: apps[at].clone(),
                 way: of_file_action(&action.id.0),
                 name: action.name.0.clone(),
@@ -297,8 +314,9 @@ impl<'a> Apps<'a> {
 
     /// Every kind of files that some app has a line of the menu of files for
     /// (ADR 1291), with those lines: the apps by their names, and what one
-    /// adds in its own order.
-    pub fn file_lines(&self) -> Vec<Openers> {
+    /// adds in its own order. They are called as a person who reads
+    /// `languages` has them.
+    pub fn file_lines(&self, languages: &[&str]) -> Vec<Openers> {
         let named: BTreeSet<&str> =
             self.lines.iter().flat_map(|line| &line.types).map(String::as_str).collect();
         if named.is_empty() {
@@ -313,7 +331,8 @@ impl<'a> Apps<'a> {
             .filter(|asked| asked.types.iter().any(|kind| named.contains(&**kind)))
             .map(|asked| {
                 let lines = known.entry(asked.types);
-                let lines = lines.or_insert_with_key(|types| self.lines_for(types).into());
+                let lines =
+                    lines.or_insert_with_key(|types| self.lines_for(types, languages).into());
                 Openers { kind: asked.name, words: asked.words, apps: Arc::clone(lines) }
             })
             .collect()
@@ -322,18 +341,19 @@ impl<'a> Apps<'a> {
     /// The lines for a file that is of all of `types`, at most
     /// [`FILE_LINES_MAX`]. One that is called as another has its app's name
     /// behind.
-    fn lines_for(&self, types: &[Cow<'_, str>]) -> Vec<Opener> {
+    fn lines_for(&self, types: &[Cow<'_, str>], languages: &[&str]) -> Vec<Opener> {
         let mut lines: Vec<&FileLine> =
             self.lines.iter().copied().filter(|line| line.is_for(types)).collect();
         lines.sort_by_cached_key(|line| (line.app.name.to_lowercase(), line.app.launcher.clone()));
         lines.truncate(FILE_LINES_MAX);
         let plain = |name: &str| name.trim().to_lowercase();
         let called = |line: &FileLine| {
-            let alike = lines.iter().filter(|other| plain(&other.name) == plain(&line.name));
-            if alike.count() > 1 {
-                format!("{} ({})", line.name, line.app.name)
+            let name = line.said_in(languages);
+            let alike = |other: &&&FileLine| plain(other.said_in(languages)) == plain(name);
+            if lines.iter().filter(alike).count() > 1 {
+                format!("{name} ({})", line.app.name)
             } else {
-                line.name.clone()
+                name.to_owned()
             }
         };
         let opener = |line: &&FileLine| Opener {

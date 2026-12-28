@@ -205,8 +205,9 @@ pub enum Request {
     /// opens (ADR 0760): answered as the launchers crate writes it.
     Openers { of: Option<(String, Option<String>)>, at: At },
     /// The lines that the apps of the asker add to the menu of files, by the
-    /// kinds of the files (ADR 1291): answered as [`Request::Openers`] is.
-    FileLines,
+    /// kinds of the files (ADR 1291), in the first of these languages that has
+    /// each: answered as [`Request::Openers`] is.
+    FileLines { languages: Vec<String> },
     /// Has the app `launcher` open `kinds` by itself, or with none takes back
     /// what was chosen for them, for the asker or everyone.
     Choose { kinds: Vec<String>, launcher: Option<String>, everyone: bool },
@@ -615,7 +616,9 @@ impl Request {
                 openers::request(kind, name.as_deref(), *at)
             }
             Request::Openers { of: None, at } => openers::all_request(*at),
-            Request::FileLines => format!("{}\n", openers::LINES),
+            Request::FileLines { languages } => {
+                openers::lines_request(&languages.iter().map(String::as_str).collect::<Vec<_>>())
+            }
             Request::Choose { kinds, launcher, everyone } => {
                 openers::choose_request(kinds, launcher.as_deref(), *everyone)
             }
@@ -812,7 +815,14 @@ impl Request {
             ["apps"] => Ok(Request::Apps),
             [at_use::LINK] => Ok(Request::Permissions),
             ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
-            [openers::LINES] => Ok(Request::FileLines),
+            [openers::LINES, languages @ ..] => {
+                if languages.len() > openers::LANGUAGES_MAX {
+                    return Err("the menu of files is asked for in too many languages".into());
+                }
+                languages.iter().try_for_each(|tag| openers::check_language(tag))?;
+                let languages = languages.iter().map(|tag| (*tag).to_owned()).collect();
+                Ok(Request::FileLines { languages })
+            }
             ["openers", at, kind, name] => {
                 openers::check_kind(kind)?;
                 let name = (!name.is_empty()).then(|| (*name).to_owned());
@@ -1989,7 +1999,8 @@ mod tests {
                 at: At::Desktop,
             },
             Request::Openers { of: Some(("mailto".into(), None)), at: At::Console },
-            Request::FileLines,
+            Request::FileLines { languages: Vec::new() },
+            Request::FileLines { languages: vec!["pt-BR".into(), "de".into()] },
             Request::Choose {
                 kinds: vec!["image/png".into(), "image/gif".into()],
                 launcher: Some("org.example.a/main".into()),
@@ -2090,6 +2101,10 @@ mod tests {
             "openers\tdesktop\ttext/plain",
             "openers\tdesktop\tfile\t",
             "openers\tdesktop\tno type\tnotes",
+            "file-lines\t",
+            "file-lines\t../de",
+            "file-lines\tde\tno language",
+            "file-lines\tde\tde\tde\tde\tde\tde\tde\tde\tde",
             "choose\tme\tnano",
             "choose\tall\tnano\ttext/plain",
             "choose\tme\tno app\ttext/plain",

@@ -2,33 +2,27 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! Whether the person can pick a color from the screen here. It is asked in
-//! this one place, by the chooser's button "Pick from screen".
+//! this one place, by the chooser's button "Pick from Screen".
 //!
-//! The window server has no magnifier that gives an app one pixel, so there
-//! is none on Dukovo and the button does not show (docs/deferred.md). A
-//! `TestApp` has a test screen, its window's own picture, which
-//! `TestApp::pick_color_at` picks from.
+//! The window server has the magnifier (`pick_color` of dukovo-capture(7)),
+//! and tells the app the one color the person pointed at. Where the window
+//! server has none the button does not show. The screen of a `TestApp` is
+//! its window's own picture, which `TestApp::pick_color_at` picks from.
 
-#[cfg(any(test, feature = "testing"))]
 use std::cell::Cell;
 
-#[cfg(any(test, feature = "testing"))]
 thread_local! {
-    /// Whether the windows of this thread have a test screen.
-    static TEST_SCREEN: Cell<bool> = const { Cell::new(false) };
+    /// What the window server of this thread's windows said when the app
+    /// connected to it.
+    static IS_THERE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Gives this thread's windows a test screen to pick from.
-#[cfg(feature = "testing")]
-pub(crate) fn have_test_screen() {
-    TEST_SCREEN.set(true);
+/// The window server lets the person pick a color, if `is_there`.
+pub(crate) fn report(is_there: bool) {
+    IS_THERE.set(is_there);
 }
 
 /// Whether the person can pick a color from the screen.
 pub(super) fn is_there() -> bool {
-    #[cfg(any(test, feature = "testing"))]
-    let is_there = TEST_SCREEN.get();
-    #[cfg(not(any(test, feature = "testing")))]
-    let is_there = false;
-    is_there
+    IS_THERE.get()
 }

@@ -23,6 +23,7 @@ mod driving;
 mod panels;
 mod picking;
 mod picturing;
+mod pointing;
 mod trial;
 mod views;
 
@@ -2497,6 +2498,7 @@ where
         let mut tried = None;
         self.settle_captures();
         self.settle_picker(now_ns);
+        self.settle_eyedropper();
         self.shell.shortcuts.set_session(locked, front);
         self.shell.permissions.set_session(locked, front);
         self.shell.cards.set_away(locked || !front || self.picturing.marks());

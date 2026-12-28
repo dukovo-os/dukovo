@@ -22,6 +22,9 @@
 //! [`STREAMS_OF_APP`] captures, all apps [`STREAMS_IN_ALL`]; what memory
 //! their frames take is bounded in [`memory`], the tokens in [`tokens`].
 //!
+//! **One color** is another matter: any program may have the person point at
+//! one ([`color`]), and is told no more than that.
+//!
 //! **A capture ends at once** as the session locks or another comes in
 //! front, as the permission is taken back and as bundled goes away
 //! ([`Captures::settle`]), before the next frame is drawn.
@@ -55,12 +58,14 @@ use crate::permissions::Permissions;
 use crate::scene::leave_out::LeaveOut;
 use crate::shell::Shell;
 
+pub mod color;
 pub mod drawing;
 mod memory;
 pub mod picker;
 pub mod sign;
 mod tokens;
 
+use color::OfColor;
 use drawing::{Changed, Drawing};
 use tokens::Tokens;
 
@@ -158,7 +163,7 @@ impl Why {
                 "it names no key or button event that it was sent in the last second, or one that \
                  it captured with before"
             }
-            Why::Picking => "the person picks for another capture",
+            Why::Picking => "the person picks for another capture, or a color",
             Why::Many => "it has as many captures as it may, or all apps do",
             Why::NoToken => "its token stands for nothing",
         }
@@ -230,7 +235,9 @@ pub struct Captures {
     all: Vec<Capture>,
     tokens: Tokens,
     acts: Acts,
-    /// How many objects of captures each program has.
+    /// The color that the person points at for a program, if one wants it.
+    color: Option<color::Wanted>,
+    /// How many objects of captures and colors each program has.
     objects: HashMap<ClientId, usize>,
     /// What the log says already, of which process.
     said: BTreeSet<(u64, Why)>,
@@ -250,6 +257,7 @@ impl Captures {
             all: Vec::new(),
             tokens: Tokens::default(),
             acts: Acts::default(),
+            color: None,
             objects: HashMap::new(),
             said: BTreeSet::new(),
             away: false,
@@ -290,7 +298,7 @@ impl Captures {
         if self.away {
             return Err(Why::Away);
         }
-        if self.all.iter().any(|capture| capture.source.is_none()) {
+        if self.asks_the_person() {
             return Err(Why::Picking);
         }
         let of_app = self.all.iter().filter(|capture| capture.bundle == bundle).count();
@@ -304,6 +312,11 @@ impl Captures {
             pressed = yes.is_some_and(|at| self.acts.is_unused(&bundle, at));
         }
         pressed.then_some(bundle).ok_or(Why::NoPress)
+    }
+
+    /// Whether the person picks for a capture, or points at a color.
+    fn asks_the_person(&self) -> bool {
+        self.color.is_some() || self.all.iter().any(|capture| capture.source.is_none())
     }
 
     /// Counts one more object of `program`, if it may have another.
@@ -326,13 +339,18 @@ impl Captures {
     /// The capture `object` of `who` gets nothing, which the log says once.
     fn refuse(&mut self, object: &ObjectId, who: &Who, why: Why) {
         self.tell_ended(object, why.reason());
+        self.say_refused(who, why, "captures nothing");
+    }
+
+    /// The log says once that `who` is refused what `what` says, and `why`.
+    fn say_refused(&mut self, who: &Who, why: Why, what: &str) {
         if self.said.len() >= SAID_MOST {
             self.said.clear();
         }
         if self.said.insert((who.process, why)) {
             let bundle = who.bundle.as_deref().unwrap_or("a program");
             log::say(&format!(
-                "capture: {bundle} (process {}) captures nothing: {}",
+                "capture: {bundle} (process {}) {what}: {}",
                 who.process,
                 why.words()
             ));
@@ -589,6 +607,9 @@ impl Captures {
         let may = |capture: &Capture| permissions.may(capture.process, ScreenCapture);
         let over: Vec<_> = self.all.extract_if(.., |capture| away || !may(capture)).collect();
         let reason = if away { Reason::Away } else { Reason::TakenBack };
+        if let Some(wanted) = self.color.as_ref().filter(|_| away) {
+            self.end_color(&wanted.object.clone(), Reason::Away);
+        }
         for capture in over {
             self.over(&capture);
             self.tell_ended(&capture.object, reason);
@@ -707,6 +728,17 @@ impl ObjectData<Shell> for Offer {
             let said = c"the program has as many captures as it may";
             handle.post_error(request.sender_id, object::TOO_MANY, said.to_owned());
             return Some(Arc::new(OfOne));
+        }
+        if request.opcode == object::PICK_COLOR {
+            match color::read(&request.args) {
+                Ok(asked) => {
+                    let who = Who::of(handle, client);
+                    let inputs = &shell.clipboard.inputs;
+                    shell.captures.ask_color(monotonic_ns(), &who, asked, inputs);
+                }
+                Err((error, said)) => handle.post_error(request.sender_id, error, said),
+            }
+            return Some(Arc::new(OfColor));
         }
         match read(request.opcode, &request.args) {
             Ok(Asked { object, asks, token, serial }) => {

@@ -90,6 +90,15 @@ fn a_color_is_chosen_by_its_code() {
 }
 
 #[test]
+fn a_color_is_picked_from_the_screen() {
+    let mut app = TestApp::showing(Leaflet::default());
+    app.click(Role::Button, "Ink");
+    app.click(Role::Button, "Pick from Screen");
+    app.answer_color(Some(Color::rgb8(46, 139, 87)));
+    assert!(app.find(Role::Button, "Ink").value().contains("#2E8B57"));
+}
+
+#[test]
 fn a_font_is_found_by_its_name() {
     let mut app = TestApp::showing(Leaflet::default());
     app.click(Role::ComboBox, "Font");

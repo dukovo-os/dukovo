@@ -87,17 +87,18 @@ fn of_each<'a>(
 }
 
 impl Table {
-    /// What bundled(8) says now. It waits for the answer.
+    /// What bundled(8) says now, for a person who reads `language`. It waits
+    /// for the answer.
     ///
     /// # Errors
     ///
     /// When it gives none.
-    pub fn read() -> io::Result<Table> {
+    pub fn read(language: &str) -> io::Result<Table> {
         let kinds = ask::all(Path::new(ask::SOCKET))?;
         // bundled says what is wrong with the system's files.
         let (own, _) = launchers::system(Path::new(launchers::DIR));
         // Without them a menu is whole but for what apps add.
-        let lines = ask::lines(Path::new(ask::SOCKET)).unwrap_or_default();
+        let lines = ask::lines(Path::new(ask::SOCKET), &[language]).unwrap_or_default();
         Ok(Table::of(kinds, own.into_iter().map(|own| own.launcher)).with_lines(lines))
     }
 

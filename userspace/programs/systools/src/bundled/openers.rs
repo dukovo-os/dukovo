@@ -326,10 +326,12 @@ fn bundles(shared: &Shared, uid: Option<u32>) -> Vec<Arc<Declared>> {
     declared.filter(|declared| !declared.is_empty()).collect()
 }
 
-/// `file-lines`: what the apps of the account `uid` add to the menu of files.
-pub(super) fn lines(shared: &Shared, uid: u32) -> Vec<u8> {
+/// `file-lines`: what the apps of the account `uid` add to the menu of files,
+/// for a person who reads `languages`.
+pub(super) fn lines(shared: &Shared, uid: u32, languages: &[String]) -> Vec<u8> {
     let bundles = bundles(shared, Some(uid));
-    write(&Apps::new(file_types::system(), &[], &bundles).file_lines())
+    let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    write(&Apps::new(file_types::system(), &[], &bundles).file_lines(&languages))
 }
 
 /// `openers`: the lines that say which apps of the account `uid` open `of`,

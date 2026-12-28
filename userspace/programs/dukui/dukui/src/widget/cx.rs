@@ -880,9 +880,9 @@ pub(crate) enum Effect {
     Paste,
     /// Keep this color as one the person used.
     ColorUsed(crate::style::Color),
-    /// Have the person pick a color from the screen, which comes back to the
-    /// widget as a command of its own popup.
-    PickColor,
+    /// Have the person pick a color from the screen for what this names,
+    /// which comes back to the widget as a command of its own popup.
+    PickColor(crate::Text),
     /// Open the chooser this asks for. What the person chose comes back to
     /// the widget as a command of its own
     /// ([`Event::Own`](crate::widget::Event::Own)); a cancel does not.

@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! A program's side of `dukovo_capture_v1` (ADR 1274): what it asks to capture, and the
-//! frames it is given.
+//! A program's side of `dukovo_capture_v1` (ADR 1274): what it asks to
+//! capture, the frames it is given, and the one color that the person points
+//! at.
 
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -11,7 +12,9 @@ use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
 use super::{Global, NotSent, bind, long, request, string, text};
-use crate::capture::{Asks, CAPTURE, Kind, Pointer, Reason, STREAM, object, stream};
+use crate::capture::{
+    Asks, CAPTURE, COLOR, Kind, Pointer, REASON_MOST, Reason, STREAM, color, object, stream,
+};
 
 /// What the window server told of a capture.
 #[derive(Debug)]
@@ -182,6 +185,39 @@ impl Captures {
         self.make(object::RESTORE, args)
     }
 
+    /// Has the person point at a color for the window of `surface`, for
+    /// `reason`, after the key or button event `serial`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::ZeroByte`] when the reason has a zero byte in it,
+    /// [`NotSent::TooLong`] when it is longer than [`REASON_MOST`], and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn pick_color(
+        &self,
+        surface: &ObjectId,
+        reason: &str,
+        serial: u32,
+    ) -> Result<PickedColor, NotSent> {
+        if reason.contains('\0') {
+            return Err(NotSent::ZeroByte);
+        }
+        if reason.len() > REASON_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let hears = Arc::new(HearsColor::default());
+        let args = [
+            Argument::NewId(ObjectId::null()),
+            Argument::Object(surface.clone()),
+            text(reason),
+            Argument::Uint(serial),
+        ];
+        let made = Some((&COLOR, COLOR.version));
+        let opcode = object::PICK_COLOR;
+        let object = request(&self.backend, &self.object, opcode, args, Some(hears.clone()), made)?;
+        Ok(PickedColor { backend: self.backend.clone(), object, hears })
+    }
+
     fn make(
         &self,
         opcode: u16,
@@ -227,5 +263,55 @@ impl Capture {
     /// When the connection is gone.
     pub fn stop(self) -> Result<(), NotSent> {
         request(&self.backend, &self.object, stream::DESTROY, [], None, None).map(|_| ())
+    }
+}
+
+/// What a color heard, if anything yet.
+#[derive(Debug, Default)]
+struct HearsColor(Mutex<Option<Result<[u8; 3], Reason>>>);
+
+impl ObjectData for HearsColor {
+    fn event(
+        self: Arc<Self>,
+        _backend: &Backend,
+        event: Message<ObjectId, OwnedFd>,
+    ) -> Option<Arc<dyn ObjectData>> {
+        let told = match (event.opcode, &event.args[..]) {
+            (color::COLOR, &[Argument::Uint(rgb)]) => {
+                let [_, red, green, blue] = rgb.to_be_bytes();
+                Ok([red, green, blue])
+            }
+            (color::ENDED, &[Argument::Uint(reason)]) => Err(Reason::of(reason)),
+            _ => return None,
+        };
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(told);
+        None
+    }
+
+    fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// A color that the person is to point at for a program.
+#[derive(Debug)]
+pub struct PickedColor {
+    backend: Backend,
+    object: ObjectId,
+    hears: Arc<HearsColor>,
+}
+
+impl PickedColor {
+    /// The red, green and blue in sRGB, or why there is none: nothing before
+    /// the window server said either, and after this told it.
+    pub fn told(&self) -> Option<Result<[u8; 3], Reason>> {
+        self.hears.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
+    /// The program wants the color no more, or has it.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn stop(self) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, color::DESTROY, [], None, None).map(|_| ())
     }
 }

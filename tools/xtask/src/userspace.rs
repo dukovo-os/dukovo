@@ -165,6 +165,7 @@ pub const STD_ARCHIVE: &[(&str, &str)] = &[
     ("system/commands/file-job", "file-job"),
     ("system/commands/file-worker", "file-worker"),
     ("system/commands/findd", "findd"),
+    ("system/commands/help", "help"),
     ("system/commands/inputd", "inputd"),
     ("system/commands/linuxd", "linuxd"),
     ("system/commands/nfs", "nfs"),
@@ -455,6 +456,10 @@ pub const TEMPLATES_DIR: &str = "system/resources/templates";
 /// desktop's own search reads it. A test of settings holds it to the pages.
 pub const SETTINGS_SEARCH: &str = "userspace/programs/settings/search.json";
 pub const SETTINGS_SEARCH_PATH: &str = "system/resources/settings/search.json";
+
+/// The one file of Help's pages (help(1)), which `help-pack` makes from the
+/// handbook, the man pages and the answers.
+pub const HELP_PAGES_PATH: &str = "system/resources/help/pages.help";
 
 /// The list of kinds of files (types(5), ADR 0760), and where in the boot
 /// archive it goes.
@@ -822,6 +827,7 @@ pub const HOST_TESTED: &[&str] = &[
     "display-pattern",
     "display-test",
     "dkv",
+    "docd",
     "dukovo",
     "dukovo-install",
     "dukui",
@@ -841,7 +847,6 @@ pub const HOST_TESTED: &[&str] = &[
     "dukui-text",
     "dukui-tokens",
     "dukui-tool",
-    "docd",
     "file-inside",
     "file-job",
     "file-kit",
@@ -855,6 +860,8 @@ pub const HOST_TESTED: &[&str] = &[
     "font-index",
     "function-names",
     "git-https-test",
+    "help",
+    "help-pack",
     "input",
     "inputd",
     "kerberos",
@@ -1146,6 +1153,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     let search = ctx.out.join("sysroot").join(SETTINGS_SEARCH_PATH);
     process::copy(&ctx.root.join(SETTINGS_SEARCH), &search)?;
     files.push((SETTINGS_SEARCH_PATH.into(), search));
+    files.push((HELP_PAGES_PATH.into(), help_pages(ctx)?));
     install_tree(ctx, TYPES, TYPES_DIR, &[], &mut files)?;
     install_tree(ctx, TEXT, TEXT_DIR, &[], &mut files)?;
     install_tree(ctx, SCHEMAS, SCHEMAS_DIR, &[], &mut files)?;
@@ -1419,6 +1427,25 @@ fn install_tree(
         files.push((format!("{dir}/{name}"), installed));
     }
     Ok(())
+}
+
+/// Makes Help's pages with `help-pack`, built for this machine.
+fn help_pages(ctx: &Ctx) -> Result<PathBuf> {
+    let mut build = host_cargo_of(ctx, "build", &["help-pack"])?;
+    build.args(["--bin", "help-pack"]);
+    process::run(ctx, &mut build)?;
+    let out = ctx.out.join("sysroot").join(HELP_PAGES_PATH);
+    if let Some(folder) = out.parent() {
+        std::fs::create_dir_all(folder)
+            .context(|| format!("making {}", folder.display()))?;
+    }
+    let mut pack = std::process::Command::new(ctx.target.join("programs-host/debug/help-pack"));
+    for folder in ["docs/handbook/src", "docs/man", "docs/help/answers"] {
+        pack.arg(ctx.root.join(folder));
+    }
+    pack.arg(&out);
+    process::run(ctx, &mut pack)?;
+    Ok(out)
 }
 
 /// Installs the console's pages like [`install_tree`], less their tests,

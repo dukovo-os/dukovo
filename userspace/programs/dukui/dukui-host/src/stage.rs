@@ -27,6 +27,9 @@ use crate::server::Server;
 /// has other things to draw.
 const SHOWS: Duration = Duration::from_millis(100);
 
+/// The color that a person who points at one gets.
+const POINTED_AT: [u8; 3] = [46, 139, 87];
+
 /// How many captures an app has at once, each of which has two frames of
 /// memory.
 const CAPTURES_MOST: usize = 8;
@@ -202,6 +205,21 @@ impl Platform for Stage {
         };
         self.tell_of_captures(told);
         Ok(end)
+    }
+
+    /// Every point of the screen that is not here has the same color.
+    fn picks_colors(&self) -> bool {
+        true
+    }
+
+    fn pick_color(
+        &mut self,
+        id: u32,
+        _window: WindowId,
+        _reason: &str,
+    ) -> Result<Arc<dyn Link>, PlatformError> {
+        self.told.push(Event::ColorPicked { id, color: Ok(POINTED_AT) });
+        Ok(Arc::<End>::default())
     }
 
     fn open(&mut self, options: &WindowOptions) -> Result<WindowId, PlatformError> {

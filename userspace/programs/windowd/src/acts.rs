@@ -22,8 +22,13 @@ use crate::clipboard::input::Inputs;
 /// no key or button event.
 pub const ACT: u32 = 0;
 
+/// How long it is remembered that a question was over: far longer than
+/// anything the person did counts for one, so that a program that comes and
+/// goes leaves nothing.
+const KEPT_NS: u64 = 60_000_000_000;
+
 /// When the last question of each app was over, on the monotonic clock, by
-/// the app's ID.
+/// the app's ID, or by what stands for a program that is no app.
 #[derive(Debug, Default)]
 pub struct Acts(BTreeMap<String, u64>);
 
@@ -53,6 +58,8 @@ impl Acts {
     /// A question of the app `bundle` is over.
     pub fn over(&mut self, bundle: &str) {
         // By the clock that notes what the person does.
-        self.0.insert(bundle.to_owned(), monotonic_ns());
+        let now_ns = monotonic_ns();
+        self.0.retain(|_, over| now_ns.saturating_sub(*over) < KEPT_NS);
+        self.0.insert(bundle.to_owned(), now_ns);
     }
 }

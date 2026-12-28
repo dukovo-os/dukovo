@@ -48,6 +48,31 @@ screen reader reads it. With no answer it goes after a minute, or after three
 for a person who set that things stay longer. The app is not told what there
 was to pick, nor that there was nothing.
 
+# A COLOR
+
+An app that has the person pick a color, as a drawing app does, asks for one
+color of the screen (*pick_color*). It needs no permission for that: the person
+points at the color themselves, and the app is told its red, green and blue and
+nothing else. It is not told where the pointer is meanwhile, nor where the color
+was.
+
+It needs the person's press as a capture does, for a window of the app that
+shows. Each press counts for one color or one capture. A program that is no app
+may ask too.
+
+The screens stand still. A box beside the pointer shows the pixels around it
+large, with the code of the one in the middle and its name. A box on top says
+which app wants the color and what for, in the app's words. The person clicks
+the color, or goes there with the arrow keys, a pixel each, or ten with Shift,
+and presses Enter or the space bar. The screen reader says the color's name
+after each step. A press in the first 0.3 seconds gives nothing, so that nobody
+gives a color with the second press of a double click. Neither does a program
+that drives the desktop.
+
+What is never in a frame has no color: a plate stands there, and the box says
+"Hidden". It ends with Escape, with the app's window or the app's request, and
+as the session is locked.
+
 # THE SIGN
 
 While an app streams, each screen has a sign at its bottom that says what the
@@ -107,7 +132,15 @@ does not name ends the program's connection.
 	Streams what the person picked before, without the picker. It needs a
 	press as *pick* does. A token counts once.
 
-Each makes a *dukovo_capture_stream_v1*, which hears:
+*pick_color*(id, surface, reason, serial)
+	Has the person point at one color, for the window that _surface_ is of.
+	_reason_ says what for, in the person's language, in 400 bytes at the
+	most, or is empty. _serial_ is as for *pick*. It makes a
+	*dukovo_capture_color_v1*, which hears *color*(rgb), as 0xRRGGBB in
+	sRGB, or *ended*(reason), once. It is not a capture, and windowd
+	shares no memory for it.
+
+The others each make a *dukovo_capture_stream_v1*, which hears:
 
 *chosen*(source, token)
 	What kind the person picked. _token_ has the same streamed again.
@@ -163,7 +196,7 @@ A capture that ended does not start again by itself.
 
 # TROUBLESHOOTING
 
-*No picker shows.* windowd's log says why, once for each reason: look for
+*No picker and no eyedropper shows.* windowd's log says why, once for each reason: look for
 lines that begin with *capture:* in *log desktop windowd*.
 
 *The frames stop, and no* ended *comes.* Nothing changes in what is captured,

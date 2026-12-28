@@ -96,6 +96,26 @@ What an app is given goes through one protocol, `dukovo_capture_v1`
   link to bundled(8) each end a capture**, and it does not start again by
   itself.
 
+An app that wants a color of the screen, as the eyedropper of a color well
+does, is given that color and no capture:
+
+- **One press leads to one color.** `pick_color` needs the person's press in the
+  app, and the person's press on the color is another. Both come from windowd's
+  own events. The app is told red, green and blue, and neither where the
+  pointer goes nor where the color was, so it cannot read the screen pixel by
+  pixel while the person looks for a color.
+- **It needs no permission.** The person points at what the app is told. A
+  question before it would ask for a right to see the screen, which is far more
+  than the app gets.
+- **The screens stand still, as others may have them.** The person points at a
+  picture that went through the one function, so a plate has a color of its own
+  and the app is told not even that: the box says "Hidden".
+- **A press counts once the person has seen the eyedropper** for 0.3 seconds. An
+  app that asks as the person double-clicks would have the color under the
+  second click. A program that drives the desktop gives no color.
+- **The eyedropper says who asks and what for.** windowd names the app; the
+  reason is the app's own words, quoted and at most 400 bytes.
+
 ## Alternatives
 
 - **A list of what to hide at each place that takes a picture**, as windowd
@@ -126,6 +146,15 @@ What an app is given goes through one protocol, `dukovo_capture_v1`
 - **The app's own buffers, which windowd draws into**, as for Wayland's
   ext-image-copy-capture. windowd then maps memory that an app can cut short
   and write meanwhile.
+
+- **An eyedropper that the app draws**, over a capture that the person allows.
+  The app would have the whole screen for the sake of one pixel.
+- **The color under the pointer told as it moves**, so that the app shows a
+  preview of it. That is the screen, a pixel at a time, along the way the
+  pointer goes.
+- **The live screen under the magnifier.** What moves would change between the
+  person's look and their press, and a notification that comes up meanwhile
+  would lie under it.
 
 ## Consequences
 

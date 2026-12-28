@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Cards held to their pictures in `tests/golden`. Run the tests with
+//! Cards, and what else windowd draws by itself, held to their pictures in
+//! `tests/golden`. Run the tests with
 //! `DUKUI_BLESS=1` to take the pictures as the cards are drawn, and look at
 //! each one.
 //!
@@ -21,8 +22,8 @@ use crate::settings::Looks;
 /// blue such as the desktop's.
 const GROUND: [u8; 4] = [96, 48, 16, 255];
 
-/// The desktop's look in the dark scheme.
-fn dress() -> Dress {
+/// The desktop's look in `scheme`.
+pub fn dress(scheme: Scheme) -> Dress {
     let folder = std::env::temp_dir().join(format!(
         "card-fonts-{}-{:?}",
         std::process::id(),
@@ -32,7 +33,7 @@ fn dress() -> Dress {
     let font = include_bytes!("../../../dukui/dukui-render/testdata/NotoSans-Ascii.ttf");
     fs::write(folder.join("latin.ttf"), font).unwrap();
     let places = Places { fonts: vec![folder.clone()], ..Places::default() };
-    let looks = Looks { scheme: Scheme::Dark, ..Looks::default() };
+    let looks = Looks { scheme, ..Looks::default() };
     let (dress, wrong) = Dress::default().as_set(&looks, &places);
     fs::remove_dir_all(&folder).unwrap();
     assert_eq!(wrong, [""; 0]);
@@ -56,24 +57,42 @@ fn encoded((width, height): (i32, i32), pixels: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// Whether `pixels` of `size`, each blue, green, red and what it covers, are
+/// as the picture of the name `picture`: what is wrong if not.
+fn wrong_with(picture: &str, size: (i32, i32), pixels: &[u8]) -> Option<String> {
+    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let drawn: Vec<u8> =
+        pixels.as_chunks::<4>().0.iter().flat_map(|&[b, g, r, _]| [r, g, b]).collect();
+    let file = golden.join(format!("{picture}.png"));
+    if std::env::var_os("DUKUI_BLESS").is_some() {
+        fs::create_dir_all(&golden).unwrap();
+        fs::write(&file, encoded(size, &drawn)).unwrap();
+        return None;
+    }
+    if fs::read(&file).is_ok_and(|bytes| decoded(&bytes) == (size, drawn.clone())) {
+        return None;
+    }
+    let kept = std::env::temp_dir().join(format!("{picture}.png"));
+    fs::write(&kept, encoded(size, &drawn)).unwrap();
+    Some(format!("{} is not {}", kept.display(), file.display()))
+}
+
+/// Fails unless `pixels` of `size` are as the picture of the name `picture`.
+#[track_caller]
+pub fn is_as_its_picture(picture: &str, size: (i32, i32), pixels: &[u8]) {
+    let wrong = wrong_with(picture, size, pixels);
+    assert!(wrong.is_none(), "{}", wrong.unwrap_or_default());
+}
+
 /// Fails unless each of `sheets` is drawn as the picture of its name.
 pub fn are_as_their_pictures(sheets: &[(&str, Sheet)]) {
-    let dress = dress();
-    let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
-    let mut wrong = Vec::new();
-    for (picture, sheet) in sheets {
-        let (size, pixels) = pictured(&dress, sheet, GROUND);
-        let drawn: Vec<u8> =
-            pixels.as_chunks::<4>().0.iter().flat_map(|&[b, g, r, _]| [r, g, b]).collect();
-        let file = golden.join(format!("{picture}.png"));
-        if std::env::var_os("DUKUI_BLESS").is_some() {
-            fs::create_dir_all(&golden).unwrap();
-            fs::write(&file, encoded(size, &drawn)).unwrap();
-        } else if fs::read(&file).map_or(true, |bytes| decoded(&bytes) != (size, drawn.clone())) {
-            let kept = std::env::temp_dir().join(format!("{picture}.png"));
-            fs::write(&kept, encoded(size, &drawn)).unwrap();
-            wrong.push(format!("{} is not {}", kept.display(), file.display()));
-        }
-    }
+    let dress = dress(Scheme::Dark);
+    let wrong: Vec<String> = sheets
+        .iter()
+        .filter_map(|(picture, sheet)| {
+            let (size, pixels) = pictured(&dress, sheet, GROUND);
+            wrong_with(picture, size, &pixels)
+        })
+        .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

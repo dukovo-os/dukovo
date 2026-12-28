@@ -12,6 +12,8 @@
 use dukui_platform::Event;
 use dukui_platform::capture::pretend::{self, Asked, Source};
 use dukui_platform::capture::{Kind, Reason, Told, Wants};
+#[cfg(test)]
+use dukui_platform::headless::ColorAsked;
 
 use super::TestApp;
 use super::app::Engine;
@@ -192,5 +194,11 @@ impl TestApp {
     pub(crate) fn captures_asked(&mut self) -> Vec<Asked> {
         self.start();
         self.engine_mut().host.platform_mut().captures().to_vec()
+    }
+
+    /// The colors the app had the person point at, in order.
+    pub(crate) fn colors_asked(&mut self) -> Vec<ColorAsked> {
+        self.start();
+        self.engine_mut().host.platform_mut().colors().to_vec()
     }
 }

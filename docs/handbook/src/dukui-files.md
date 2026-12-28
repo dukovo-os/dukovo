@@ -205,6 +205,9 @@ types = ["text/*"]
 arguments = ["--count"]
 ```
 
+The person reads the line in their language where `translations.LANGUAGE.entries` has
+`file_actions.count`.
+
 Atlas and the desktop show the line where it is for every file chosen. The app starts with
 `arguments` before the files, and gets them as it gets those that it opens. The person can take the
 lines out of their menu.

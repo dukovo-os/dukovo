@@ -850,6 +850,14 @@ pub enum Event {
         /// What is told of it.
         told: capture::Told,
     },
+    /// What came of a color that the person was to point at
+    /// ([`Platform::pick_color`]).
+    ColorPicked {
+        /// The number the app gave it.
+        id: u32,
+        /// Its red, green and blue in sRGB, or why there is none.
+        color: Result<[u8; 3], capture::Reason>,
+    },
     /// How the window's frames are timed changed, or was first told.
     Timing {
         /// The window.
@@ -1122,6 +1130,31 @@ pub trait Platform {
     ) -> Result<Arc<dyn capture::Link>, PlatformError> {
         let _ = (id, wants);
         Err(PlatformError::Lacks("captures of the screen"))
+    }
+
+    /// Whether the window server lets the person point at a color of the
+    /// screen for the app.
+    fn picks_colors(&self) -> bool {
+        false
+    }
+
+    /// Has the person point at a color of the screen for `window`, after the
+    /// last thing they did in the app; `reason` tells them what it is for, in
+    /// their language. What comes of it arrives as [`Event::ColorPicked`]
+    /// with `id`, and nothing else of the screen does. The link's `stop`
+    /// takes the question back.
+    ///
+    /// # Errors
+    ///
+    /// When the window server has no way to ask, or is gone.
+    fn pick_color(
+        &mut self,
+        id: u32,
+        window: WindowId,
+        reason: &str,
+    ) -> Result<Arc<dyn capture::Link>, PlatformError> {
+        let _ = (id, window, reason);
+        Err(PlatformError::Lacks("colors of the screen"))
     }
 
     /// Says that `window` has unsaved work, which holds the sign-out of

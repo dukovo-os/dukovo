@@ -349,6 +349,68 @@ fn a_color_is_picked_from_the_screen() {
 }
 
 #[test]
+fn a_color_that_the_person_points_at_anywhere_is_the_wells() {
+    let mut app = open(Pen::default());
+    app.click(Role::Button, "Pick from Screen");
+    app.answer_color(Some(hex("#2E8B57")));
+    assert_eq!(ran(), [hex("#2E8B57")]);
+    assert_eq!(code(&mut app), "#2E8B57");
+}
+
+#[test]
+fn a_person_who_leaves_the_eyedropper_changes_nothing_and_may_ask_again() {
+    let mut app = open(Pen::default());
+    app.click(Role::Button, "Pick from Screen");
+    app.answer_color(None);
+    assert_eq!(ran(), []);
+    app.click(Role::Button, "Pick from Screen");
+    app.answer_color(Some(hex("#2E8B57")));
+    assert_eq!(ran(), [hex("#2E8B57")]);
+}
+
+#[test]
+#[should_panic(expected = "nothing asked for a color from the screen")]
+fn a_color_that_came_leaves_nobody_waiting_for_another() {
+    let mut app = open(Pen::default());
+    app.click(Role::Button, "Pick from Screen");
+    app.answer_color(Some(hex("#2E8B57")));
+    app.answer_color(Some(hex("#FFFFFF")));
+}
+
+#[test]
+fn the_person_is_told_what_the_color_is_for_and_is_asked_once() {
+    let mut app = open(Pen::default());
+    app.click(Role::Button, "Pick from Screen");
+    app.click(Role::Button, "Pick from Screen");
+    let asked = app.colors_asked();
+    let reasons: Vec<_> = asked.iter().map(|asked| asked.reason.as_str()).collect();
+    assert_eq!(reasons, ["Ink", "Ink"]);
+    let waits: Vec<_> = asked.iter().map(|asked| !asked.end.is_stopped()).collect();
+    assert_eq!(waits, [false, true], "the first is taken back");
+}
+
+#[test]
+fn a_window_that_closes_takes_its_question_back() {
+    let mut app = open(Pen::default());
+    app.click(Role::Button, "Pick from Screen");
+    app.window(0).close();
+    assert!(app.colors_asked().iter().all(|asked| asked.end.is_stopped()));
+}
+
+#[test]
+fn a_window_server_that_ends_leaves_the_well_as_it_was() {
+    let mut app = open(Pen::default());
+    app.click(Role::Button, "Pick from Screen");
+    let asked = app.colors_asked();
+    app.end_window_server();
+    app.settle();
+    app.start_window_server();
+    app.settle();
+    assert!(asked[0].end.is_stopped());
+    assert_eq!(ran(), []);
+}
+
+#[test]
 fn a_well_copies_its_code_and_takes_one_that_is_pasted() {
     let mut app = showing(Pen::default());
     app.find(Role::Button, "Ink").perform(Action::Focus);

@@ -70,7 +70,7 @@ where
     }
 
     /// Whether a picture may be taken now.
-    fn lets_picture(&self) -> bool {
+    pub(super) fn lets_picture(&self) -> bool {
         self.shows_here() && self.shell.cards.area().is_none() && self.picturing.stage.is_none()
     }
 
@@ -130,7 +130,7 @@ where
 
     /// Tells the person why no picture was taken where the renderer failed,
     /// as it does when a program cut its pixels short.
-    fn say_failed(&mut self, done: Result<(), PixmanError>) {
+    pub(super) fn say_failed(&mut self, done: Result<(), PixmanError>) {
         if let Err(why) = done {
             self.said.push(format!("no picture of the screen was taken: {why}"));
             self.tell("No picture", "The screen could not be drawn. Try again.");
@@ -145,7 +145,7 @@ where
     /// pointer if the person wants it in theirs. What a frame shows for a moment is not in
     /// them ([`crate::scene::leave_out`]), nor is what the magnifier makes
     /// larger.
-    fn stills(&mut self, on: &[On], whom: For) -> Result<Vec<Pixels>, PixmanError> {
+    pub(super) fn stills(&mut self, on: &[On], whom: For) -> Result<Vec<Pixels>, PixmanError> {
         if self.shell.windows.draw_for(None) {
             // The frames are drawn for the magnifier, and are again once
             // the desktop settles.
@@ -229,7 +229,7 @@ where
 
     /// Where something lies over the windows: the desktop's own panels, and
     /// what windowd shows itself.
-    fn over_windows(&self) -> Vec<Rectangle<i32, Logical>> {
+    pub(super) fn over_windows(&self) -> Vec<Rectangle<i32, Logical>> {
         let (windows, panels) = (&self.shell.windows, &self.shell.desktopd.surfaces);
         let mut over = Vec::new();
         for screen in windows.space.outputs() {
@@ -368,8 +368,7 @@ where
             Some(_) => Marking::of_area(screens, at),
             None => Marking::new(screens, seen, at),
         };
-        let holds = matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }));
-        self.picturing.held_at = holds.then_some(at);
+        self.picturing.held_at = self.holds_pointer().then_some(at);
         let does = if for_app.is_some() { "Mark what it gets" } else { "Take a picture" };
         self.shell.reader.did(does);
         self.picturing.for_app = for_app;
@@ -380,8 +379,14 @@ where
         Ok(())
     }
 
-    /// The key `code` went down while the person marks.
+    /// Whether a program holds the pointer where it is.
+    pub(super) fn holds_pointer(&self) -> bool {
+        matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }))
+    }
+
+    /// The key `code` went down while the person marks or points at a color.
     pub(super) fn marking_key(&mut self, time_ns: u64, code: u16, shift: bool, ctrl: bool) {
+        self.pointing_key(time_ns, code, shift);
         self.marks_on(time_ns, |marking| marking.key(code, shift, ctrl), true);
     }
 
@@ -407,6 +412,7 @@ where
         } else {
             return false;
         }
+        self.pointing_button(time_ns, code, pressed);
         if code == BTN_LEFT {
             let does = |marking: &mut Marking| {
                 if pressed { marking.pressed(at) } else { marking.released(at) }
@@ -426,6 +432,7 @@ where
             pointer.set_location(at);
         }
         self.screens.point(at);
+        self.pointing_moves(time_ns);
         self.marks_on(time_ns, |marking| marking.moved(at), false);
         true
     }
@@ -493,7 +500,7 @@ where
 
     /// The desktop is the programs' again: the one under the pointer hears
     /// where it is, and one that held it has it back where it was.
-    fn end_marking(&mut self, time_ns: u64) {
+    pub(super) fn end_marking(&mut self, time_ns: u64) {
         self.shell.changed.windows = true;
         let at = self.picturing.held_at.take().unwrap_or_else(|| self.shell.pointer_at());
         self.put(time_ns, at);
@@ -507,6 +514,7 @@ where
             // The app hears of the lock, if it is that.
             self.settle_captures();
             self.marked_for(&object, None);
+            self.shell.captures.end_color(&object, Reason::Canceled);
         }
         if self.picturing.stage.take().is_some() {
             self.shell.changed.windows = true;
@@ -516,6 +524,9 @@ where
     /// Counts the seconds at `now_ns` until the person marks again, and has
     /// them mark once they are over.
     pub(super) fn picture_step(&mut self, now_ns: u64) {
+        if let Some(Stage::Pointing(dropper)) = &mut self.picturing.stage {
+            dropper.shows(now_ns);
+        }
         let Some(Stage::Counting(counting)) = &mut self.picturing.stage else { return };
         if counting.due() > now_ns {
             return;
@@ -528,9 +539,12 @@ where
         self.settle();
     }
 
-    /// The shape the pointer shows while the person marks: a cross, and an
-    /// arrow over the bar.
+    /// The shape the pointer shows while the person marks or points at a
+    /// color: a cross, and an arrow over the marking's bar.
     pub(super) fn marking_shape(&self) -> Option<Shape> {
+        if matches!(self.picturing.stage, Some(Stage::Pointing(_))) {
+            return Some(Shape::Crosshair);
+        }
         let marking = self.picturing.marking()?;
         let over_bar = marking.way_at(self.shell.pointer_at()).is_some();
         Some(if over_bar { Shape::Default } else { Shape::Crosshair })

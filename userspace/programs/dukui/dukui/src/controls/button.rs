@@ -677,7 +677,7 @@ impl AnyWidget for ButtonWidget {
                     Rect::new(Point::new(left, bounds.top()), Size::new(side, bounds.height()));
                 if self.has_ring() {
                     work::paint_ring_in(cx, painter, square, turned);
-                } else if let Some(icon) = self.kind.act.command.attributes().icon {
+                } else if let Some(icon) = self.kind.act.command.attributes().menu_icon() {
                     paint_icon(cx, painter, icon, in_the_middle(square, self.icon_side));
                 }
                 return;

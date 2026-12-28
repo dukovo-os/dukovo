@@ -653,6 +653,13 @@ impl Scene<'_> {
                 shown.pieces(renderer, screen, (theme, onto), &mut pieces)?;
                 return Ok(pieces);
             }
+            Some(Stage::Pointing(dropper)) => {
+                for sign in self.signs {
+                    pieces.push(onto.own(renderer, sign.over())?);
+                }
+                dropper.pieces(renderer, screen, onto, &mut pieces)?;
+                return Ok(pieces);
+            }
             Some(Stage::Counting(counting)) => pieces.push(onto.own(renderer, counting.over())?),
             None => {}
         }

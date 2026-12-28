@@ -38,7 +38,11 @@ where
         let Shell { windows, cards, captures, permissions, desktopd, .. } = &mut self.shell;
         let dress = windows.dress().clone();
         let picking = captures.picking();
-        let waits = |object: &ObjectId| picking.is_some_and(|picking| picking.object == object);
+        let color = captures.color();
+        let waits = |object: &ObjectId| {
+            picking.is_some_and(|picking| picking.object == object)
+                || color.is_some_and(|wanted| wanted.object == *object)
+        };
         if let Some(object) = &self.picturing.for_app {
             if waits(object) {
                 return;

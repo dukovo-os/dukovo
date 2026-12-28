@@ -17,9 +17,11 @@
 //! that shows a file has it looked at there.
 
 use std::mem;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use dukui_platform::Platform;
+use dukui_platform::capture::{Link, Reason};
 
 use super::{Common, WindowHost};
 use crate::Priority;
@@ -59,6 +61,22 @@ pub(super) struct PageShown {
     title: Option<Text>,
 }
 
+/// A color from the screen that a widget waits for. Whoever drops it takes
+/// the question back.
+pub(super) struct ColorAsk {
+    /// The number the window server was asked with.
+    number: u32,
+    /// The widget's serial.
+    serial: u64,
+    link: Arc<dyn Link>,
+}
+
+impl Drop for ColorAsk {
+    fn drop(&mut self) {
+        self.link.stop();
+    }
+}
+
 impl WindowHost {
     /// Carries out what the widgets' events asked since this was last
     /// called, in order.
@@ -83,7 +101,7 @@ impl WindowHost {
                     app.shared.used_colors.remember(color, app.runtime.store());
                 }
                 Effect::ColorUsed(_) => {}
-                Effect::PickColor => self.color_asked = Some(serial),
+                Effect::PickColor(what) => self.ask_color(app, serial, &what),
                 Effect::Choose(ask) => {
                     app.runtime.choose_for_control(self.root, serial, ask);
                     self.show_view(app);
@@ -242,20 +260,40 @@ impl WindowHost {
         self.carry_out_effects(app);
     }
 
-    /// Gives `color`, which the person picked from the screen, to the widget
-    /// that asked for one. Returns whether one did.
-    #[cfg(feature = "testing")]
-    pub(super) fn picked_color<P: Platform>(
+    /// Has the person point at a color of the screen for the widget with the
+    /// `serial`, which wants it for `what`. The person points for one widget
+    /// of a window at a time: the last that asked.
+    fn ask_color<P: Platform>(&mut self, app: &mut Common<P>, serial: u64, what: &Text) {
+        self.color_asked = None;
+        let number = app.runtime.capture_number();
+        let what = self.tree.env().text(what);
+        match app.platform.pick_color(number, self.id, &what) {
+            Ok(link) => self.color_asked = Some(ColorAsk { number, serial, link }),
+            Err(error) => log::info(format_args!("nobody can be asked for a color: {error}")),
+        }
+    }
+
+    /// Gives the color the person pointed at to the widget that asked for it
+    /// with `number`. Where there is none the widget keeps its own.
+    pub(super) fn color_told<P: Platform>(
         &mut self,
         app: &mut Common<P>,
-        color: crate::style::Color,
-    ) -> bool {
-        let Some(serial) = self.color_asked.take() else { return false };
-        let dispatched =
-            self.tree.deliver_to_serial(serial, &crate::controls::color::picked(color));
+        number: u32,
+        color: Result<[u8; 3], Reason>,
+    ) {
+        let Some(ask) = self.color_asked.take_if(|ask| ask.number == number) else { return };
+        let [red, green, blue] = match color {
+            Ok(color) => color,
+            Err(Reason::Canceled) => return,
+            Err(why) => {
+                return log::info(format_args!("no color came from the screen: {why:?}"));
+            }
+        };
+        let color = crate::style::Color::rgb8(red, green, blue);
+        let picked = crate::controls::color::picked(color);
+        let dispatched = self.tree.deliver_to_serial(ask.serial, &picked);
         self.send(app, &dispatched.sent);
         self.carry_out_effects(app);
-        true
     }
 
     /// Looks at `file` on the blocking pool, as its disk may be slow or gone,

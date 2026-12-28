@@ -368,7 +368,7 @@ fn the_sheet_says_all_that_an_app_adds_and_what_waits_for_the_person_s_word() {
         app.expect(Role::Label, line);
     }
     app.check_accessibility();
-    app.snapshot("install-adds");
+    app.find(Role::Dialog, "Meander 1.3.0").snapshot("install-adds");
 }
 
 #[test]

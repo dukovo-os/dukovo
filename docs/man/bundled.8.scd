@@ -507,6 +507,9 @@ the same apps open, for the same reasons.
 to the menu of files (*file_actions* in *manifest.json*(5)): the *opener*s of a
 kind are the lines that its files have. Each _LAUNCHER_ has *@file-*_ID_ behind
 it, which *bundle run* takes as the _task_, and _NAME_ is what the line says.
+Behind the request can stand up to 8 languages, as in *file-lines*	*pt-BR*	*de*,
+the one that the person likes best first: a line is called as the manifest's
+*translations* have it in the first of them that has it, and else in English.
 
 The first *opener* of a kind opens it by itself if it has a _STEP_, the one
 that chose it:

@@ -65,7 +65,7 @@ mod taskbar;
 mod test_input;
 mod typed;
 
-pub use capture::{Capture, Captures, Frame as CaptureFrame, Told as CaptureTold};
+pub use capture::{Capture, Captures, Frame as CaptureFrame, PickedColor, Told as CaptureTold};
 pub use consent::{AppActions, Card as ConsentCard, CardTold, Consent, Told as ConsentTold};
 pub use drag::{Drag, Told as DragTold};
 pub use find_window::{FindWindow, Found};

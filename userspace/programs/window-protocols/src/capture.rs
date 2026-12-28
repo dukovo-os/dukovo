@@ -2,10 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! `dukovo_capture_v1`: the pictures of a screen or a window that an app is
-//! given, once the person picked which (ADR 1274, `protocols/dukovo-capture-v1.xml`).
+//! given, once the person picked which, and the one color that they point at
+//! (ADR 1274, `protocols/dukovo-capture-v1.xml`).
 
-use wayland_backend::protocol::ArgumentType::{Fd, Int, NewId, Str, Uint};
+use wayland_backend::protocol::ArgumentType::{Fd, Int, NewId, Object, Str, Uint};
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};
+
+use crate::WL_SURFACE;
 
 /// How many frames a second a stream has at the most: what the fastest
 /// screens show.
@@ -17,6 +20,10 @@ pub const TOKEN_CHARS: usize = 64;
 
 /// How many frames are with a program at a time.
 pub const FRAMES: usize = 2;
+
+/// How many bytes the reason has at the most for which a program wants a
+/// color.
+pub const REASON_MOST: usize = 400;
 
 const fn makes(
     name: &'static str,
@@ -48,6 +55,14 @@ pub static CAPTURE: Interface = Interface {
         DESTROY_MESSAGE,
         makes("pick", &[NewId, Uint, Uint, Uint, Uint, Uint], Some(&STREAM)),
         makes("restore", &[NewId, Str(AllowNull::No), Uint, Uint, Uint], Some(&STREAM)),
+        MessageDesc {
+            arg_interfaces: &[&WL_SURFACE],
+            ..makes(
+                "pick_color",
+                &[NewId, Object(AllowNull::No), Str(AllowNull::No), Uint],
+                Some(&COLOR),
+            )
+        },
     ],
     events: &[],
     c_ptr: None,
@@ -66,6 +81,15 @@ pub static STREAM: Interface = Interface {
         message("frame", &[Uint, Uint, Uint, Uint, Uint, Uint, Uint, Uint]),
         message("ended", &[Uint]),
     ],
+    c_ptr: None,
+};
+
+/// `dukovo_capture_color_v1`: one color that the person points at.
+pub static COLOR: Interface = Interface {
+    name: "dukovo_capture_color_v1",
+    version: 1,
+    requests: &[DESTROY_MESSAGE],
+    events: &[message("color", &[Uint]), message("ended", &[Uint])],
     c_ptr: None,
 };
 
@@ -220,12 +244,17 @@ pub mod object {
     /// The request `restore`: the stream, the token, the pointer, the rate,
     /// the event's serial.
     pub const RESTORE: u16 = 2;
+    /// The request `pick_color`: the color, the window's surface, the reason,
+    /// the event's serial.
+    pub const PICK_COLOR: u16 = 3;
     /// The error `bad_value`.
     pub const BAD_VALUE: u32 = 0;
     /// The error `bad_token`.
     pub const BAD_TOKEN: u32 = 1;
     /// The error `too_many`.
     pub const TOO_MANY: u32 = 2;
+    /// The error `bad_text`.
+    pub const BAD_TEXT: u32 = 3;
 }
 
 /// The numbers of a stream's requests and events, and of its color space.
@@ -251,6 +280,16 @@ pub mod stream {
     pub const SRGB: u32 = 0;
 }
 
+/// The numbers of a color's requests and events.
+pub mod color {
+    /// The request `destroy`.
+    pub const DESTROY: u16 = 0;
+    /// The event `color`: the color as 0xRRGGBB.
+    pub const COLOR: u16 = 0;
+    /// The event `ended`: the reason.
+    pub const ENDED: u16 = 1;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,6 +303,7 @@ mod tests {
             ("error.bad_value", object::BAD_VALUE),
             ("error.bad_token", object::BAD_TOKEN),
             ("error.too_many", object::TOO_MANY),
+            ("error.bad_text", object::BAD_TEXT),
             ("sources.screen", Kind::Screen as u32),
             ("sources.window", Kind::Window as u32),
             ("sources.area", Kind::Area as u32),
@@ -285,7 +325,11 @@ mod tests {
             ("reason.away", Reason::Away as u32),
             ("reason.failed", Reason::Failed as u32),
         ];
-        let written = vec![xml::written(&CAPTURE, &asks), xml::written(&STREAM, &hears)];
+        let written = vec![
+            xml::written(&CAPTURE, &asks),
+            xml::written(&STREAM, &hears),
+            xml::written(&COLOR, &[]),
+        ];
         assert_eq!(written, xml::read(XML));
     }
 
@@ -295,6 +339,10 @@ mod tests {
         assert_eq!(name(object::DESTROY, CAPTURE.requests), "destroy");
         assert_eq!(name(object::PICK, CAPTURE.requests), "pick");
         assert_eq!(name(object::RESTORE, CAPTURE.requests), "restore");
+        assert_eq!(name(object::PICK_COLOR, CAPTURE.requests), "pick_color");
+        assert_eq!(name(color::DESTROY, COLOR.requests), "destroy");
+        assert_eq!(name(color::COLOR, COLOR.events), "color");
+        assert_eq!(name(color::ENDED, COLOR.events), "ended");
         assert_eq!(name(stream::DESTROY, STREAM.requests), "destroy");
         assert_eq!(name(stream::RELEASE, STREAM.requests), "release");
         assert_eq!(name(stream::CHOSEN, STREAM.events), "chosen");
@@ -342,5 +390,6 @@ mod tests {
         assert!(XML.contains(&format!("more than {RATE_MOST} are {RATE_MOST}")));
         assert!(XML.contains("most two are with the program"));
         assert_eq!(FRAMES, 2);
+        assert_eq!(XML.matches(&format!("{REASON_MOST} bytes")).count(), 2);
     }
 }

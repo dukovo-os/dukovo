@@ -6,6 +6,7 @@
 //! be read on a ground.
 
 use dukui_render::color::Color;
+use dukui_tokens::called::{self, Name};
 
 use crate::Text;
 use crate::controls::look::{LEAST_CONTRAST, apart};
@@ -82,75 +83,32 @@ impl Shade {
     }
 }
 
-/// The largest difference between two channels of a color that still reads
-/// as a gray, and the largest saturation: a dark color has little of the
-/// first, and a light gray of a warm or a cold cast little of the second.
-const GRAY_SPAN: f64 = 0.06;
-const GRAY_SATURATION: f64 = 0.16;
-
-/// From which lightness on a color is called light, and up to which dark,
-/// of 100 for white.
-const LIGHT: f64 = 72.0;
-const DARK: f64 = 36.0;
-
 /// What the screen reader calls `color`: the nearest name, and whether it is
-/// a light or a dark one of it ("Blue, light").
+/// a light or a dark one of it ("Blue, light"). windowd's eyedropper calls it
+/// the same.
 pub(super) fn name(color: Color) -> Text {
-    let shade = Shade::of(color);
-    let lightness = lightness(color);
-    if shade.saturation * shade.brightness < GRAY_SPAN || shade.saturation < GRAY_SATURATION {
-        if lightness > 96.0 {
-            return Text::message("dukui-color-white");
-        }
-        if lightness < 6.0 {
-            return Text::message("dukui-color-black");
-        }
-        return in_light("dukui-color-gray", lightness);
+    let (name, shade) = called::called(color.srgb_channels().map(f64::from));
+    let name = Text::message(match name {
+        Name::White => "dukui-color-white",
+        Name::Black => "dukui-color-black",
+        Name::Gray => "dukui-color-gray",
+        Name::Red => "dukui-color-red",
+        Name::Orange => "dukui-color-orange",
+        Name::Yellow => "dukui-color-yellow",
+        Name::Green => "dukui-color-green",
+        Name::Mint => "dukui-color-mint",
+        Name::Teal => "dukui-color-teal",
+        Name::Blue => "dukui-color-blue",
+        Name::Indigo => "dukui-color-indigo",
+        Name::Purple => "dukui-color-purple",
+        Name::Pink => "dukui-color-pink",
+        Name::Brown => "dukui-color-brown",
+    });
+    match shade {
+        called::Shade::Light => Text::message("dukui-color-light").arg("color", name),
+        called::Shade::Dark => Text::message("dukui-color-dark").arg("color", name),
+        called::Shade::Plain => name,
     }
-    in_light(hue_name(shade), lightness)
-}
-
-/// The name of a color that is no gray, by where its hue is on the wheel.
-fn hue_name(shade: Shade) -> &'static str {
-    match shade.hue {
-        // A dark or a dull orange is what people call brown.
-        hue if (12.0..42.0).contains(&hue)
-            && (shade.brightness < 0.7 || shade.saturation < 0.45) =>
-        {
-            "dukui-color-brown"
-        }
-        hue if !(12.0..345.0).contains(&hue) => "dukui-color-red",
-        hue if hue < 42.0 => "dukui-color-orange",
-        hue if hue < 68.0 => "dukui-color-yellow",
-        hue if hue < 153.0 => "dukui-color-green",
-        hue if hue < 175.0 => "dukui-color-mint",
-        hue if hue < 198.0 => "dukui-color-teal",
-        hue if hue < 228.0 => "dukui-color-blue",
-        // The full blue of a screen lies among the indigos, which have less
-        // of it.
-        hue if hue < 250.0 && shade.saturation > 0.75 => "dukui-color-blue",
-        hue if hue < 260.0 => "dukui-color-indigo",
-        hue if hue < 295.0 => "dukui-color-purple",
-        _ => "dukui-color-pink",
-    }
-}
-
-fn in_light(name: &'static str, lightness: f64) -> Text {
-    let name = Text::message(name);
-    if lightness >= LIGHT {
-        Text::message("dukui-color-light").arg("color", name)
-    } else if lightness <= DARK {
-        Text::message("dukui-color-dark").arg("color", name)
-    } else {
-        name
-    }
-}
-
-/// How light `color` is to the eye, from 0 for black to 100 for white: the
-/// CIE's lightness, of its contrast with black, which tells its luminance.
-fn lightness(color: Color) -> f64 {
-    let luminance = color.contrast(Color::rgb8(0, 0, 0)) * 0.05 - 0.05;
-    if luminance > 0.008_856 { 116.0 * luminance.cbrt() - 16.0 } else { 903.3 * luminance }
 }
 
 /// `color` as it shows on `ground`, which it may let through.

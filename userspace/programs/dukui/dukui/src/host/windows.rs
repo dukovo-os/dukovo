@@ -157,6 +157,7 @@ impl<P: Platform> AppHost<P> {
         platform.wake_with(event_loop.waker());
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
         system::report(Feature::PointerLock, platform.holds_pointers());
+        crate::controls::color::report_eyedropper(platform.picks_colors());
         runtime.wake_with(event_loop.waker());
         runtime.measure_by(clock);
         shared.pictures.attach(event_loop.waker());
@@ -748,6 +749,11 @@ impl<P: Platform> AppHost<P> {
             Event::Capture { id, told } => {
                 let waker = self.app.shared.pictures.waker();
                 self.app.runtime.capture_told(id, told, waker);
+            }
+            Event::ColorPicked { id, color } => {
+                for window in &mut self.windows {
+                    window.color_told(&mut self.app, id, color);
+                }
             }
             Event::Updated { version } => {
                 if self.app.notices.updated(version.clone()) {
@@ -1438,6 +1444,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::Updated { .. }
         | Event::Verified { .. }
         | Event::Capture { .. }
+        | Event::ColorPicked { .. }
         | Event::Power { .. }
         | Event::Sleep
         | Event::Wake

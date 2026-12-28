@@ -445,8 +445,8 @@ pub(crate) struct WindowHost {
     /// The files that docd is asked to show in their folders.
     showing: Vec<showing::Showing>,
     opening: Vec<showing::Opening>,
-    /// The serial of the widget that waits for a color from the screen.
-    color_asked: Option<u64>,
+    /// The color from the screen that a widget waits for.
+    color_asked: Option<effects::ColorAsk>,
     /// The drag under way, and the drops waiting for their data.
     drag: drag::Drag,
     /// The pan under way.
@@ -951,6 +951,7 @@ impl WindowHost {
             | Event::Updated { .. }
             | Event::Verified { .. }
             | Event::Capture { .. }
+            | Event::ColorPicked { .. }
             | Event::Power { .. }
             | Event::Sleep
             | Event::Wake
@@ -1115,6 +1116,7 @@ impl WindowHost {
         }
         app.runtime.drop_verify_asks(self.root);
         app.runtime.drop_capture_asks(self.root);
+        self.color_asked = None;
         app.runtime.close_root(self.root);
         app.platform.close(self.id);
         app.render.note(Note::Closed(self.id));
@@ -1675,13 +1677,6 @@ impl<P: Platform> AppHost<P> {
         for window in &mut self.windows {
             window.set_motion_clock(0);
         }
-    }
-
-    /// Gives `color`, picked from the screen, to the window that asked for
-    /// one. Returns whether one did.
-    #[cfg(feature = "testing")]
-    pub(crate) fn picked_color(&mut self, color: crate::style::Color) -> bool {
-        self.windows.iter_mut().any(|window| window.picked_color(&mut self.app, color))
     }
 
     /// Has the test drive the window at `index` among the open windows.

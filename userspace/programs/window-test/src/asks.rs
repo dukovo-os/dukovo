@@ -10,6 +10,7 @@
 //! window (`dukovo_capture_v1`, ADR 1274).
 
 use wayland_client::Proxy;
+use wayland_client::backend::ObjectId;
 use window_protocols::client::{AppActions, Captures, Consent, GlobalShortcuts, Permissions};
 
 use super::{Client, Outcome};
@@ -92,5 +93,15 @@ impl Client {
         let captures = Captures::bind(&self.connection.backend(), &registry.id(), global)?;
         self.caught_up()?;
         Ok(captures)
+    }
+
+    /// The surface of the program's window, for a request of it that this
+    /// program does not make itself.
+    ///
+    /// # Errors
+    ///
+    /// When the program has no window.
+    pub fn window_surface(&self) -> Outcome<ObjectId> {
+        Ok(self.window()?.surface.id())
     }
 }

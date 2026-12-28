@@ -610,6 +610,10 @@ pub enum Page {
     },
 }
 
+/// The section of a [`Page::Manual`] that is a topic of Help, not a page of
+/// the manual.
+pub const TOPIC: &str = "help";
+
 /// The most bytes of each word of a [`Page`], and of an app's ID there.
 const PAGE_MAX: usize = 64;
 const APP_MAX: usize = 128;
@@ -647,10 +651,13 @@ impl Page {
             }
             Page::Manual { name, section } => {
                 (word(name, "-._+@:") && word(section, "-.")).then(|| {
-                    // The terminal stays, so that what man says where there
-                    // is no such page can be read.
-                    let words = ["--stay", "man", section, name].map(str::to_owned);
-                    ("terminal", words.to_vec())
+                    // Help takes a topic, which has no section, by its name
+                    // alone. It searches for a name that it has no page of.
+                    let page = match section.as_str() {
+                        TOPIC => name.clone(),
+                        section => format!("{name}({section})"),
+                    };
+                    ("help", vec![format!("--page={page}")])
                 })
             }
         }
@@ -1346,6 +1353,9 @@ mod page_tests {
         for section in ["", "-K", "8 x", "../8", long.as_str()] {
             assert_eq!(manual("ls", section), None, "{section:?}");
         }
+        let help = |page: &str| Some(("help", vec![format!("--page={page}")]));
+        assert_eq!(manual("backup", "8"), help("backup(8)"));
+        assert_eq!(manual("backups", super::TOPIC), help("backups"));
         let shown = Page::Settings("date-and-time".into()).shown_by();
         assert_eq!(shown, Some(("settings", vec!["date-and-time".into()])));
         // A page in a page, as DukUI's `cx.open_settings` names one.
@@ -1364,6 +1374,6 @@ mod page_tests {
             assert_eq!(page.shown_by(), None, "{its:?}");
         }
         let words = manual("File::Find", "3pm").map(|(_, words)| words.join(" "));
-        assert_eq!(words.as_deref(), Some("--stay man 3pm File::Find"));
+        assert_eq!(words.as_deref(), Some("--page=File::Find(3pm)"));
     }
 }

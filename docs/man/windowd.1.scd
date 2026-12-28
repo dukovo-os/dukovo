@@ -1036,6 +1036,10 @@ less than what the person keeps for themselves:
 :  nothing
 :  nothing
 
+An app may have the person point at one color of the screen
+(*dukovo-capture*(7), *A COLOR*). The screens stand still for it as others may
+have them, and a plate has no color.
+
 The trusted prompt, the lock screen and the shield over a paused session are
 not windowd's to draw. While one of them is in front there is no picture at
 all.

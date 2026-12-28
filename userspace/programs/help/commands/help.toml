@@ -1,0 +1,51 @@
+format = 1
+prefix = "help"
+
+[commands.open-page]
+flags = ["view"]
+description = "Opens a page by its name: `backup(8)`, `desktop`."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.search]
+flags = ["view"]
+description = "Searches all pages."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.show]
+flags = ["view"]
+description = "Lists the pages of a topic."
+args = [{ name = "value", type = "section" }]
+value = "value"
+
+[commands.back]
+standard = "Back"
+flags = ["view"]
+description = "Goes to the page before."
+
+[commands.forward]
+standard = "Forward"
+flags = ["view"]
+description = "Goes to the page after."
+
+[commands.do-it]
+description = "Opens what the answer is about."
+
+[internal.path]
+args = [{ name = "value", type = "list", of = "step" }]
+value = "value"
+
+[internal.follow]
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.read]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[types.section]
+variants = ["start", "desktop", "files", "apps", "network", "backups", "privacy", "accessibility", "commands", "reference"]
+
+[types.step]
+type = "string"

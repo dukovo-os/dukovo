@@ -18,7 +18,8 @@
 //! [`LINES`] asks for the lines that apps add to the menu of files
 //! (ADR 1291), which [`read_lines`] reads: an answer of the same form, where
 //! the `opener` lines of a kind are the lines that its files have, each by
-//! its launcher and its way ([`ways`](crate::ways)).
+//! its launcher and its way ([`ways`](crate::ways)). [`lines_request`] asks for
+//! them in the languages that the person reads.
 
 pub mod ask;
 
@@ -33,6 +34,10 @@ use crate::{LINE_MAX, bad, check_id, either, field, line, text};
 
 /// The request for the lines that apps add to the menu of files.
 pub const LINES: &str = "file-lines";
+
+/// The most languages of a [`lines_request`], and the most characters of one.
+pub const LANGUAGES_MAX: usize = 8;
+const LANGUAGE_MAX: usize = 35;
 
 /// The most characters of what a kind is called.
 const WORDS_MAX: usize = 80;
@@ -166,6 +171,33 @@ pub fn all_request(at: At) -> String {
     format!("openers\t{}\n", at.word())
 }
 
+/// The request for the lines that apps add to the menu of files, called as in
+/// the first of `languages` that has each, with its newline. The language that
+/// the person likes best comes first. What is no language is left out, and so
+/// is what comes after [`LANGUAGES_MAX`].
+#[must_use]
+pub fn lines_request(languages: &[&str]) -> String {
+    let known = languages.iter().filter(|language| check_language(language).is_ok());
+    let known = known.take(LANGUAGES_MAX).fold(LINES.to_owned(), |line, tag| line + "\t" + tag);
+    known + "\n"
+}
+
+/// Checks that `tag` has the form of a language's, such as `de` or `pt-BR`.
+///
+/// # Errors
+///
+/// When it has not.
+pub fn check_language(tag: &str) -> Result<(), String> {
+    let is_part = |part: &str| {
+        (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    if tag.len() <= LANGUAGE_MAX && tag.split('-').all(is_part) {
+        Ok(())
+    } else {
+        Err("a language is a tag such as de or pt-BR".into())
+    }
+}
+
 /// The request that has the app `launcher` open `kinds` by itself, or with
 /// none takes back what was chosen for them, for `everyone` or the person
 /// who asks, with its newline. There are at most [`CHOSEN_MAX`].
@@ -240,7 +272,7 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Openers>> {
     read_with(input, check_id)
 }
 
-/// Reads the answer to [`LINES`] from `input`: for each kind of files that
+/// Reads the answer to a [`lines_request`] from `input`: for each kind of files that
 /// some app has a line for, those lines, each as an [`Opener`] that is called
 /// as the line and whose launcher ends in the line's way.
 ///

@@ -296,8 +296,7 @@ impl<C: Component> Window<C> {
     /// The page that says what the window does, as the manual names it:
     /// `"backup(8)"`. F1 and Help in the menus open it, where the component
     /// does not answer [`Standard::Help`](crate::Standard::Help) itself. A
-    /// name without a section, which is a topic of Help, says for now that
-    /// there is no page.
+    /// name without a section, as `"backups"`, is a topic of Help.
     #[must_use]
     pub fn help(mut self, page: impl Into<String>) -> Window<C> {
         self.options.help = Some(page.into());

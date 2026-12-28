@@ -20,7 +20,7 @@ const TOLD: usize = 60;
 
 /// The address of the page `page` of Settings, if it names one.
 pub(super) fn of_settings(page: SettingsPage) -> Option<Url> {
-    let name = match page {
+    let name = match &page {
         SettingsPage::Permissions => "permissions",
         SettingsPage::Named(name) => name,
     };
@@ -40,10 +40,14 @@ pub(super) fn of_manual(page: &str) -> Option<Url> {
     Url::parse(&format!("manual://{section}/{name}")).ok().filter(|_| is_page)
 }
 
-/// The address of the page of Help `page`: for now a page of the manual,
-/// named with its section. `None` for a topic, which no program shows yet.
+/// The address of the page of Help `page`: a page of the manual named with
+/// its section, or a topic of Help by its name, as `backups`.
 pub(crate) fn help_address(page: &str) -> Option<Url> {
-    of_manual(page)
+    of_manual(page).or_else(|| {
+        let is_topic = page.len() <= NAME_MOST && is_name(page) && !page.contains(['(', ')']);
+        let section = apps::TOPIC;
+        Url::parse(&format!("manual://{section}/{page}")).ok().filter(|_| is_topic)
+    })
 }
 
 /// The page that `link` is the address of, as docd is asked for it; `None`
@@ -115,6 +119,17 @@ mod tests {
         assert_eq!(manual("getty@.service(8)").as_deref(), Some("manual://8/getty@.service"));
         assert_eq!(manual("_exit(2)").as_deref(), Some("manual://2/_exit"));
         assert_eq!(manual("File::Find(3pm)").as_deref(), Some("manual://3pm/File::Find"));
+    }
+
+    #[test]
+    fn a_name_made_at_run_time_is_held_to_the_same_rule() {
+        let made = |name: &str| of_settings(name.to_owned().into());
+        assert_eq!(
+            made("storage").map(|url| url.as_str().to_owned()).as_deref(),
+            Some("settings://storage")
+        );
+        assert_eq!(made("../users"), None);
+        assert_eq!(made("sound@home"), None);
     }
 
     #[test]

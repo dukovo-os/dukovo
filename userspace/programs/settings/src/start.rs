@@ -67,7 +67,7 @@ impl Starter {
     /// The one for this process, with authd's socket at `authd`.
     #[must_use]
     pub fn of_this_process(authd: &Path) -> Starter {
-        let status = std::fs::read("/processes/self/status").unwrap_or_default();
+        let status = std::fs::read(status_of(std::process::id())).unwrap_or_default();
         Starter { authd: apart_in(&status).map(|number| (authd.to_owned(), number)) }
     }
 
@@ -127,6 +127,12 @@ impl Starter {
         let folder = folder.to_str().ok_or("the folder's name is not UTF-8")?;
         asks(authd, &atlas_task(*number, shows.task(), Some(folder)))
     }
+}
+
+/// Where the kernel says how process `number` runs. There is no `self` in
+/// `/processes`, as there is on Linux.
+fn status_of(number: u32) -> PathBuf {
+    PathBuf::from(format!("/processes/{number}/status"))
 }
 
 /// The screen session of the process whose `status` this is, if it runs apart.
@@ -224,6 +230,11 @@ mod tests {
         let command = link_command(&launchers, "atlas://connect").unwrap();
         assert_eq!(command.get_program(), "/system/commands/atlas");
         assert_eq!(command.get_args().collect::<Vec<_>>(), ["atlas://connect"]);
+    }
+
+    #[test]
+    fn a_process_finds_how_it_runs_by_its_number() {
+        assert_eq!(status_of(195), Path::new("/processes/195/status"));
     }
 
     #[test]

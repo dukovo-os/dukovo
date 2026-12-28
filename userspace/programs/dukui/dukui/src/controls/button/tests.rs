@@ -245,3 +245,48 @@ fn held_and_destructive_buttons_in_their_variants() {
     .spacing(7.0);
     sheets_with("button_destructive", Size::new(130.0, 120.0), &view, false);
 }
+
+/// A command with the standard one it handles, and the same with the icon
+/// written out.
+#[derive(Clone, Debug, PartialEq)]
+struct Previous {
+    with_icon: bool,
+}
+
+impl Commands for Previous {
+    fn id(&self) -> &'static str {
+        "page.previous"
+    }
+
+    fn attributes(&self) -> Attributes {
+        let standard = Attributes::new().standard("navigate.back");
+        if self.with_icon { standard.icon("go-previous") } else { standard }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Back"))
+    }
+}
+
+struct Turning(bool);
+
+impl Component for Turning {
+    type Command = Previous;
+
+    fn view(&self) -> Element<Previous> {
+        button(Previous { with_icon: self.0 }).icon_only().into_element()
+    }
+
+    fn run(&mut self, _command: Previous, _cx: &mut Cx<Turning>) {}
+}
+
+#[test]
+fn a_button_of_a_standard_command_shows_its_icon() {
+    let drawn = |with_icon| {
+        let mut window = WindowTree::new(Env::for_tests());
+        window.show(&Turning(with_icon).view().node);
+        window.layout(Size::new(40.0, 40.0));
+        crate::controls::tests::pixels(&mut window, 40, 40)
+    };
+    assert_eq!(drawn(false), drawn(true));
+}

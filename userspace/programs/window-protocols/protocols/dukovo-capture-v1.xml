@@ -24,6 +24,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     The window server makes the memory that the frames are in, and the app
     can only read it. A frame is drawn once the app has given back the one
     before: an app that takes none holds nothing up.
+
+    A program can also have the person point at one color on the screens. It
+    is told that color and nothing else, and needs no permission for it: the
+    person sees which program asks, and points at what it is given.
   </description>
 
   <interface name="dukovo_capture_v1" version="1">
@@ -39,7 +43,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="bad_token" value="1"
              summary="a token is none that the window server makes"/>
       <entry name="too_many" value="2"
-             summary="the program has 64 captures that it has not destroyed"/>
+             summary="the program has 64 captures and colors that it has not destroyed"/>
+      <entry name="bad_text" value="3"
+             summary="a reason is longer than 400 bytes or not UTF-8"/>
     </enum>
 
     <enum name="sources" bitfield="true">
@@ -97,6 +103,27 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="token" type="string"/>
       <arg name="pointer" type="uint" enum="pointer"/>
       <arg name="max_rate" type="uint"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
+    <request name="pick_color">
+      <description summary="have the person point at a color">
+        The screens stand still, and the person points at a pixel, which the
+        window server shows them much larger. The program is told its color,
+        once: neither where it is nor what is around it, and nothing while
+        the person looks for it. What no picture for others has is no color
+        that can be pointed at.
+
+        Any program may ask, with the permission screen.capture or without.
+        surface is that of the window that wants the color, and reason says
+        what for, in the words of the person's language, at most 400 bytes:
+        the window server shows it beside the name of the program. serial is
+        as for pick, and the two count together: a press leads to one of
+        them, once.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_capture_color_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="reason" type="string"/>
       <arg name="serial" type="uint"/>
     </request>
   </interface>
@@ -212,6 +239,35 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         The last event. The program destroys the object.
       </description>
       <arg name="reason" type="uint" enum="reason"/>
+    </event>
+  </interface>
+
+  <interface name="dukovo_capture_color_v1" version="1">
+    <description summary="one color that the person points at">
+      It hears color or ended, once.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="the program wants the color no more">
+        The person who looks for one still is asked no more.
+      </description>
+    </request>
+
+    <event name="color">
+      <description summary="the color that the person pointed at">
+        rgb is 0xRRGGBB, in sRGB. The last event. The program destroys the
+        object.
+      </description>
+      <arg name="rgb" type="uint"/>
+    </event>
+
+    <event name="ended">
+      <description summary="there is no color">
+        The last event, for a reason of dukovo_capture_stream_v1's: canceled,
+        not_now, gone as the window is, away or failed. The program destroys
+        the object.
+      </description>
+      <arg name="reason" type="uint" enum="dukovo_capture_stream_v1.reason"/>
     </event>
   </interface>
 </protocol>

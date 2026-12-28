@@ -1030,7 +1030,17 @@ window, or press Enter for the whole screen. Esc leaves, and *In 5 seconds*
 gives you time to open a menu. The picture is saved in
 `~/pictures/screenshots` and copied, and a notification shows it. A window
 that hides its contents, and one that runs as the administrator, are a plain
-plate in it. No program can take a picture of the screen.
+plate in it. No program can take a picture of the screen unless you allow it
+and pick what it sees.
+
+## A color of the screen
+
+Some apps let you pick a color from the screen. The screens stand still, and
+what is around the pointer shows large in a box, with the color's code and its
+name. Click the color, or go there with the arrow keys (with Shift ten pixels
+at a time) and press Enter. Esc leaves. A box on top says which app wants the
+color. It gets that one color and nothing else of your screen. Where the box
+says "Hidden", something is there that no app may see.
 
 ## Cards that ask you
 

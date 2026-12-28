@@ -40,6 +40,7 @@ mod access;
 mod activation;
 mod capture;
 mod clipboard;
+mod color;
 mod desk;
 mod drag;
 mod every_key;
@@ -208,6 +209,8 @@ struct Told {
     /// window server offered it, and the captures that go on.
     captures: Option<Captures>,
     captured: Vec<(u32, Arc<capture::Link>)>,
+    /// The colors that the person was asked to point at.
+    colors: Vec<(u32, Arc<color::Link>)>,
     /// What the person did last that was no event of the app's windows.
     did: person::Did,
     /// The machine's power, bound when the window server offered it.
@@ -510,6 +513,7 @@ impl Link {
         }
         told.hear_permissions();
         told.hear_captures();
+        told.hear_colors();
         if let Some(object) = &told.power {
             told.events.extend(object.told().into_iter().map(power_event));
         }
@@ -803,6 +807,21 @@ impl Platform for Wayland {
         let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
         let backend = link.connection.backend();
         link.told.capture(id, wants, backend)
+    }
+
+    fn picks_colors(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.told.captures.is_some())
+    }
+
+    fn pick_color(
+        &mut self,
+        id: u32,
+        window: WindowId,
+        reason: &str,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        let link = self.link.as_mut().filter(|link| link.is_ready()).ok_or(PlatformError::Gone)?;
+        let backend = link.connection.backend();
+        link.told.pick_color(id, window, reason, backend)
     }
 
     fn signed_out(&mut self, serial: u32) {

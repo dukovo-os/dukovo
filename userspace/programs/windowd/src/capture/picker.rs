@@ -135,7 +135,7 @@ fn offered(windows: &Windows, owners: &Owners, kinds: &[Kind]) -> (Vec<(Offered,
 
 /// Whose the window `toplevel` is: what its app is called. Of a program that
 /// is no app, what it calls itself proves nothing and says so.
-fn whose(owners: &Owners, toplevel: &ToplevelSurface) -> String {
+pub fn whose(owners: &Owners, toplevel: &ToplevelSurface) -> String {
     match owners.of_window(toplevel.wl_surface()) {
         Belongs::Launcher(id) => {
             let bundle = || id.split_once('/').map_or(&*id, |(bundle, _)| bundle).to_owned();

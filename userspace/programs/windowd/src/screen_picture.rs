@@ -19,6 +19,7 @@
 //! and no file is there, `desktop:` lines on the standard error say why.
 //! The boot test is `desktop-picture`.
 
+pub mod eyedropper;
 pub mod marking;
 pub mod saving;
 pub mod taking;
@@ -30,6 +31,7 @@ use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::{Rect, Theme, Zoom};
 use window_protocols::shell::Shot;
 
+use self::eyedropper::Eyedropper;
 use self::marking::look::{Drawn, said};
 use self::marking::{Countdown, Marking, Thing};
 use self::taking::Pixels;
@@ -217,6 +219,9 @@ pub enum Stage {
     Marking(Box<Shown>),
     /// The desktop is as ever for a few seconds, and then they mark again.
     Counting(Counting),
+    /// The person points at a color for a program: the screens stand still
+    /// too, and every key and press is the eyedropper's.
+    Pointing(Box<Eyedropper>),
 }
 
 /// Pictures as the desktop has them: what is under way, what waits to be
@@ -227,8 +232,9 @@ pub struct Picturing {
     pub stage: Option<Stage>,
     /// What was taken, until `main` hands it on to be saved.
     pub taken: Vec<Taken>,
-    /// The capture of an app that the person marks a part of a screen for, if
-    /// it is for one: nothing is kept for the person then.
+    /// The capture of an app that the person marks a part of a screen for, or
+    /// the color that they point at, if it is for one: nothing is kept for the
+    /// person then.
     pub for_app: Option<ObjectId>,
     /// Where a program held the pointer when the marking began, to put it
     /// back there.
@@ -265,10 +271,10 @@ impl Picturing {
         }
     }
 
-    /// Whether the person marks, so that every key and press is the
-    /// marking's.
+    /// Whether the person marks or points at a color, so that every key and
+    /// press is that one's.
     pub fn marks(&self) -> bool {
-        self.marking().is_some()
+        matches!(self.stage, Some(Stage::Marking(_) | Stage::Pointing(_)))
     }
 
     /// When something of it is due, on the monotonic clock.

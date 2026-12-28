@@ -115,9 +115,9 @@ beside a navigation pane does: `printers_page().help("lp(1)")`. The part with
 the keyboard's focus counts first, then the first part that shows, then the
 window.
 
-The page is one of the manual, named with its section. A topic of Help without
-a section, such as `"backups"`, is taken too, and until Help is there the window
-says that there is no page. A component that handles `Standard::Help` itself
+The page is one of the manual, named with its section, or a topic of Help without
+one, such as `"backups"`. Help opens at it, and searches for a name that it has no
+page of. A component that handles `Standard::Help` itself
 keeps F1.
 
 ## What is kept and comes back

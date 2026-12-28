@@ -71,6 +71,7 @@ mod pointer_lock;
 mod popups;
 mod tabs;
 
+pub use capture::ColorAsked;
 pub use drag::Brought;
 
 /// A frame the platform was handed, as the screen would have it.
@@ -326,6 +327,8 @@ pub struct Headless {
     verifications: Vec<(u32, WindowId, String, u32)>,
     /// The captures of the screen the app asked for.
     captures: Vec<Asked>,
+    /// The colors that the person was asked to point at.
+    colors: Vec<ColorAsked>,
     /// The serials of the sign-outs the app said it was done with.
     signed_out: Vec<u32>,
     /// How often the app asked for the service that answers AI clients.
@@ -400,6 +403,7 @@ impl Headless {
             unsaved: Vec::new(),
             verifications: Vec::new(),
             captures: Vec::new(),
+            colors: Vec::new(),
             signed_out: Vec::new(),
             services_wanted: 0,
             links_opened: Vec::new(),
@@ -425,6 +429,7 @@ impl Headless {
     pub fn start_server(&mut self) {
         self.server = Server::Back;
         self.captures.clear();
+        self.colors.clear();
     }
 
     /// Has the app be told `event`, after what it was told already.
@@ -940,6 +945,20 @@ impl Platform for Headless {
         wants: &crate::capture::Wants,
     ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
         self.asked_capture(id, wants)
+    }
+
+    /// The screen of a test is the app's own window.
+    fn picks_colors(&self) -> bool {
+        true
+    }
+
+    fn pick_color(
+        &mut self,
+        id: u32,
+        window: WindowId,
+        reason: &str,
+    ) -> Result<Arc<dyn crate::capture::Link>, PlatformError> {
+        self.asked_color(id, window, reason)
     }
 
     fn ask_permission(&mut self, permission: &str, reason: &str) -> Result<(), PlatformError> {

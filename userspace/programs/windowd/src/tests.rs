@@ -28,6 +28,7 @@ mod drawn;
 mod dukui;
 mod dukui_panels;
 mod dukui_tabs;
+mod eyedropper;
 mod feedback;
 mod find_window;
 mod foreign;

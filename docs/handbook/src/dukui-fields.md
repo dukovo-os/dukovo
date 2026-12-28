@@ -49,7 +49,10 @@ for the code, and the colors of `.swatches(..)`, which are the theme's named one
 none. Your command gets the color with each move, and one undo takes back all of them. The box
 takes `#5C8FCB`, `rgb(92 143 203)` and the names that CSS has. `.alpha()` adds a bar for how much
 the color lets through, and `.readable_on(token)` says whether words in the color can be read on
-that ground and offers the nearest color that can.
+that ground and offers the nearest color that can. `.eyedropper()` adds "Pick from Screen", with
+which the person points at any color of their screen, large under a magnifier. Your app needs no
+permission for that, as it is given that one color and nothing else of the screen. In a test
+`app.answer_color(Some(color))` points at one, and `None` leaves with Escape.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/choosers.rs:color_well}}

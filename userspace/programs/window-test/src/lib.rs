@@ -39,7 +39,8 @@ use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
 use sysapi::memory::MemoryFile;
-use wayland_client::backend::{ObjectId, WaylandError};
+pub use wayland_client::backend::ObjectId;
+use wayland_client::backend::WaylandError;
 use wayland_client::protocol::{
     wl_buffer, wl_callback, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_region,
     wl_registry, wl_seat, wl_shm, wl_shm_pool, wl_subcompositor, wl_surface,

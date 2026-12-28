@@ -158,6 +158,7 @@ impl<P: Platform> AppHost<P> {
         for window in self.windows.iter_mut().filter(|window| window.open) {
             window.enter();
             window.let_go(&mut self.app);
+            window.color_asked = None;
         }
         self.away = Some(Away { since: now, failed: 0, next: Some(now) });
     }
@@ -214,6 +215,7 @@ impl<P: Platform> AppHost<P> {
         let app = &mut self.app;
         (app.render, app.reports) = render_with(app.platform.presenter()?, &app.event_loop)?;
         system::report(Feature::PointerLock, app.platform.holds_pointers());
+        crate::controls::color::report_eyedropper(app.platform.picks_colors());
         app.runtime.attach_clipboard(app.platform.clipboard());
         app.runtime.shortcuts.propose_again();
         // What was asked while there was none went nowhere.

@@ -1,14 +1,12 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The manual (launchers(5), man(1)): man's own page, which says how to
-# find the others.
+# Help (launchers(5), help(1)): the handbook, the man pages and the answers.
+# docd starts it with a page for F1 and `cx.open_manual`.
 id = "help"
 name = "Help"
-summary = "Read the manual pages"
-program = "/system/commands/man"
-arguments = ["man"]
+summary = "Find how to do things, and read the manual"
+program = "/system/commands/help"
 icon = "icons/help.svg"
-keywords = ["manual", "documentation", "support"]
-tasks = [{ id = "desktop", name = "Keys of the desktop", arguments = ["desktop"] }]
-terminal = true
+keywords = ["manual", "documentation", "support", "how", "handbook"]
+tasks = [{ id = "desktop", name = "Keys of the desktop", arguments = ["--page=desktop(1)"] }]

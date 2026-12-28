@@ -919,6 +919,8 @@ impl Common {
 
     /// Reads again what opens files.
     fn read_openers(cx: &mut ModelCx<Common>) {
-        cx.spawn_blocking(|| Table::read().ok(), CommonCommand::Openers).replacing("openers");
+        let language = dukui::system::locale().to_string();
+        cx.spawn_blocking(move || Table::read(&language).ok(), CommonCommand::Openers)
+            .replacing("openers");
     }
 }

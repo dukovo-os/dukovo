@@ -57,6 +57,12 @@ where
         for object in gone {
             self.shell.captures.end(&object, Reason::Gone);
         }
+        // Nor is there a color for a window that closed, or for none.
+        let color = self.shell.captures.color();
+        let color = color.filter(|wanted| self.captured_by(&wanted.window).is_none());
+        if let Some(object) = color.map(|wanted| wanted.object.clone()) {
+            self.shell.captures.end_color(&object, Reason::Gone);
+        }
     }
 
     /// The window whose own surface is `surface`.

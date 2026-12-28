@@ -59,9 +59,16 @@ fn f1_opens_the_page_that_the_window_names() {
 }
 
 #[test]
-fn a_topic_that_nothing_shows_yet_says_that_there_is_no_page() {
-    // The second is no address, a page of Settings or an option of a program.
-    for page in ["backups", "settings://sound", "-K(1)"] {
+fn f1_opens_a_topic_of_help_by_its_name() {
+    let mut app = showing(Some("backups"));
+    app.press("F1");
+    assert_eq!(opened(&mut app), ["manual://help/backups"]);
+}
+
+#[test]
+fn what_names_no_page_of_help_says_that_there_is_none() {
+    // A page of Settings or an option of a program is none.
+    for page in ["settings://sound", "-K(1)", "../backups", "back ups"] {
         let mut app = showing(Some(page));
         app.press("F1");
         assert!(opened(&mut app).is_empty(), "{page}");

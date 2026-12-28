@@ -422,7 +422,8 @@ impl DesktopFiles {
                 self.templates = Template::of_the_system().into_iter().chain(own).collect();
             }
             DesktopFilesCommand::AppsChanged if self.follows => {
-                let read = || Table::read().ok();
+                let language = dukui::system::locale().to_string();
+                let read = move || Table::read(&language).ok();
                 cx.spawn_blocking(read, DesktopFilesCommand::Openers).replacing("openers");
                 return false;
             }

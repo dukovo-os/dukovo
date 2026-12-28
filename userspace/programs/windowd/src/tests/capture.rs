@@ -126,7 +126,7 @@ impl Sharing {
         self.picks_with(asks, serial)
     }
 
-    fn picks_with(&mut self, asks: &Asks, serial: u32) -> Capture {
+    pub(super) fn picks_with(&mut self, asks: &Asks, serial: u32) -> Capture {
         let capture = self.captures.pick(asks, serial).unwrap();
         self.settle();
         capture

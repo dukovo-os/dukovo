@@ -289,7 +289,9 @@ impl WellWidget {
                 self.choose(cx, *color);
                 self.write_code();
             }
-            WellCmd::FromScreen => cx.effect(Effect::PickColor),
+            WellCmd::FromScreen => {
+                cx.effect(Effect::PickColor(label_message(&*self.kind.shown.command)));
+            }
             WellCmd::Keep => self.keep(cx),
             WellCmd::Back => self.take_back(cx),
         }

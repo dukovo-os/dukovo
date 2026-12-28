@@ -20,6 +20,7 @@ use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
+use dukui_platform::capture::Reason;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::permissions::{Outcome, Permission, State};
 use dukui_platform::{
@@ -525,6 +526,63 @@ fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
         )
     });
     assert!(told.iter().all(|event| matches!(event, Event::Pointer(_))), "{told:?}");
+}
+
+/// What the app hears of the color it asked for with `id`.
+fn color_told(world: &mut World, app: &App, id: u32) -> Result<[u8; 3], Reason> {
+    let is_it =
+        move |event: &Event| matches!(event, Event::ColorPicked { id: of, .. } if *of == id);
+    let last = ask(world, app, move |pump| pump.until(is_it).pop());
+    match last {
+        Some(Event::ColorPicked { color, .. }) => color,
+        other => panic!("no color but {other:?}"),
+    }
+}
+
+#[test]
+fn the_person_points_at_a_color_for_the_app_after_their_press_in_it_alone() {
+    let (mut world, app, window) = with_window();
+    let asks = move |id| {
+        move |pump: &mut Pump| {
+            assert!(pump.platform.picks_colors());
+            let link = pump.platform.pick_color(id, window, "The ink\0of the pen").unwrap();
+            pump.send();
+            link
+        }
+    };
+    let _unasked = ask(&mut world, &app, asks(1));
+    assert_eq!(color_told(&mut world, &app, 1), Err(Reason::NotNow));
+
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let (x, y) = (left as i32 + 31, top as i32 + 17);
+    world.click(x, y);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+        if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }))
+        })
+    });
+    let _color = ask(&mut world, &app, asks(2));
+    world.settle();
+    assert!(world.desktop.eyedropper().is_some());
+    world.kernel.borrow_mut().pass(400_000_000);
+    world.settle();
+    world.click(x, y);
+    assert_eq!(color_told(&mut world, &app, 2), Ok(pattern::colour(7, 31, 17)));
+
+    world.click(x, y);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+        if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }))
+        })
+    });
+    let color = ask(&mut world, &app, asks(3));
+    world.settle();
+    assert!(world.desktop.eyedropper().is_some());
+    ask(&mut world, &app, move |_| color.stop());
+    world.settle();
+    assert!(world.desktop.eyedropper().is_none(), "the app took it back");
 }
 
 /// Has `window` hold the pointer, if it `holds` it, and returns what the app

@@ -102,3 +102,13 @@ fn an_app_that_ends_no_capture_is_given_no_more_of_them() {
     let last = CAPTURES_MOST as u32;
     assert_eq!(told(&mut stage, last, false), [Told::Ended(Reason::NotNow)]);
 }
+
+#[test]
+fn a_person_who_points_at_a_color_gets_one_though_there_is_no_screen() {
+    let mut stage = stage();
+    assert!(stage.picks_colors());
+    stage.events();
+    let _link = stage.pick_color(5, WindowId(1), "The ink").unwrap();
+    assert_eq!(stage.events(), [Event::ColorPicked { id: 5, color: Ok(POINTED_AT) }]);
+    assert_eq!(stage.events(), [], "once");
+}
