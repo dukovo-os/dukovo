@@ -1872,10 +1872,12 @@ fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<V
 /// disk holds the root it is told to mount, dated `epoch` as the boot
 /// archive is. Everything else comes from the installed system's root, so
 /// the archive the boot loader keeps in memory for the machine's whole
-/// life is no bigger than Spark.
+/// life is no bigger than what of Spark is loaded ([`loaded_part`]).
 fn write_startup_archive(spark: &Path, epoch: Option<String>) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
     let program = std::fs::read(spark).context(|| format!("reading {}", spark.display()))?;
+    let program = loaded_part(program)
+        .map_err(|why| crate::Error::new(format!("{}: {why}", spark.display())))?;
     // Each path, and the program's bytes for the one file.
     let mut entries: Vec<(&str, Option<&[u8]>)> =
         ARCHIVE_DIRS.iter().map(|&dir| (dir, None)).collect();
@@ -1893,6 +1895,30 @@ fn write_startup_archive(spark: &Path, epoch: Option<String>) -> Result<Vec<u8>>
         written.map_err(|err| crate::Error::new(format!("the startup archive: {path}: {err}")))?;
     }
     Ok(writer.finish())
+}
+
+/// The program `elf` without what no segment of it loads: its symbol table
+/// and its sections' headers, which are at its end, a quarter of Spark. The
+/// kernel starts a program by its segments alone, and whoever wants Spark's
+/// names reads them in `/system/commands/spark` on the system's root, which
+/// keeps them.
+///
+/// # Errors
+///
+/// If the kernel would not take `elf`, whole or cut.
+fn loaded_part(mut elf: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+    /// Where a 64-bit ELF file's header has `e_shoff`, and the two bytes
+    /// each of `e_shentsize`, `e_shnum` and `e_shstrndx`.
+    const SECTIONS_AT: std::ops::Range<usize> = 0x28..0x30;
+    const SECTIONS_NUMBERS: std::ops::Range<usize> = 0x3a..0x40;
+    let refused = |err| format!("not a program the kernel starts: {err}");
+    let image = radix_elf::read(&elf).map_err(refused)?;
+    let end = image.segments().map(|segment| segment.offset + segment.filesz).max();
+    elf.truncate(usize::try_from(end.unwrap_or(0)).unwrap_or(usize::MAX));
+    elf[SECTIONS_AT].fill(0);
+    elf[SECTIONS_NUMBERS].fill(0);
+    radix_elf::read(&elf).map_err(refused)?;
+    Ok(elf)
 }
 
 /// Whether the file at `path` has an execute bit set.
@@ -2655,12 +2681,56 @@ mod tests {
         assert_eq!(link.1, "/usr/lib/os-release");
     }
 
+    /// An x86-64 program of one segment that holds its headers and `text`,
+    /// and then what a linker puts at the end: the names and the headers of
+    /// the sections, which nothing loads.
+    fn program_with_names(text: &[u8]) -> (Vec<u8>, usize) {
+        const HEADERS: u64 = 64 + 56;
+        const LINKED_AT: u64 = 0x40_0000;
+        let loaded = HEADERS + text.len() as u64;
+        let mut elf = b"\x7fELF\x02\x01\x01".to_vec();
+        elf.resize(16, 0);
+        // An executable for x86-64, version 1.
+        elf.extend([2, 0, 62, 0, 1, 0, 0, 0]);
+        for number in [LINKED_AT + HEADERS, 64, loaded] {
+            elf.extend(number.to_le_bytes());
+        }
+        // No flags; the sizes and numbers of the headers.
+        elf.extend([0; 4]);
+        for number in [64_u16, 56, 1, 64, 5, 4] {
+            elf.extend(number.to_le_bytes());
+        }
+        // A segment to load, which can be read and run.
+        elf.extend([1, 0, 0, 0, 5, 0, 0, 0]);
+        for number in [0, LINKED_AT, LINKED_AT, loaded, loaded, 0x1000] {
+            elf.extend(number.to_le_bytes());
+        }
+        elf.extend(text);
+        elf.extend(b"spark::run".repeat(100));
+        (elf, usize::try_from(loaded).unwrap())
+    }
+
+    #[test]
+    fn a_program_in_the_startup_archive_is_what_its_segments_load() {
+        let (elf, loaded) = program_with_names(b"the spark program");
+        let cut = loaded_part(elf.clone()).unwrap();
+        assert_eq!(cut.len(), loaded);
+        assert!(cut.ends_with(b"the spark program"));
+        // The same program to the kernel, with no section named.
+        assert_eq!(radix_elf::read(&cut), radix_elf::read(&elf));
+        assert_eq!((&cut[..0x28], &cut[0x30..0x3a]), (&elf[..0x28], &elf[0x30..0x3a]));
+        assert_eq!((&cut[0x28..0x30], &cut[0x3a..0x40]), (&[0; 8][..], &[0; 6][..]));
+        assert_eq!(&cut[0x40..], &elf[0x40..loaded]);
+        assert!(loaded_part(b"the spark program".to_vec()).is_err());
+    }
+
     #[test]
     fn the_startup_archive_holds_spark_and_the_mount_points_alone() {
         let dir = std::env::temp_dir().join(format!("ob-startup-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let spark = dir.join("spark");
-        std::fs::write(&spark, "the spark program").unwrap();
+        let (elf, loaded) = program_with_names(b"the spark program");
+        std::fs::write(&spark, &elf).unwrap();
         let bytes = write_startup_archive(&spark, Some("1700000000".into())).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let archive = radix_bootfs::open(&bytes).unwrap();
@@ -2678,7 +2748,8 @@ mod tests {
             ]
         );
         let program = archive.find("/system/commands/spark").unwrap();
-        assert_eq!(program.data, b"the spark program");
+        assert_eq!(program.data.len(), loaded);
+        assert!(program.data.ends_with(b"the spark program"));
         assert_eq!((program.mode, program.mtime), (0o755, 1_700_000_000));
         assert!(write_startup_archive(&dir.join("gone"), None).is_err(), "no Spark to put in");
     }
