@@ -525,7 +525,11 @@ impl Link {
         self.queue.dispatch_pending(&mut self.told).map_err(dispatching)?;
         self.go_on()?;
         self.gather()?;
-        self.told.repeat_key(Instant::now());
+        let now = Instant::now();
+        self.told.repeat_key(now);
+        if let Some(asked) = self.told.keyboard.asks(now) {
+            self.connection.display().sync(&self.queue.handle(), StillHeld(asked));
+        }
         Ok(())
     }
 }
@@ -1174,6 +1178,26 @@ impl Dispatch<wl_callback::WlCallback, Settles> for Told {
     ) {
         if let wl_callback::Event::Done { .. } = event {
             told.keyboard_settled(callback);
+        }
+    }
+}
+
+/// A round trip that the held key waits for before it is pressed again, by
+/// its number ([`seat::Keyboard::asks`]).
+#[derive(Debug)]
+struct StillHeld(u32);
+
+impl Dispatch<wl_callback::WlCallback, StillHeld> for Told {
+    fn event(
+        told: &mut Told,
+        _callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        StillHeld(asked): &StillHeld,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            told.keyboard.answered(*asked);
         }
     }
 }
