@@ -11,9 +11,10 @@
 //! 0692), actionsd's reading of apps' frames and clients' arguments and
 //! the window server's of a card (ADRs 1048 and 1098), the reading and
 //! the changing of the desktop's settings file (ADR 1207), what opens a
-//! file (ADR 1228), and the file manager's settings file, what its programs
+//! file (ADR 1228), the file manager's settings file, what its programs
 //! read of each other (ADR 1224) and the readers of the insides of files
-//! (ADR 1229), which are in `userspace/programs/fuzz`.
+//! (ADR 1229), docd's lists of a document's versions (ADR 1250), and the
+//! fonts that go into a PDF, which are in `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -35,7 +36,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 38] = [
+pub const TARGETS: [&str; 40] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -59,6 +60,7 @@ pub const TARGETS: [&str; 38] = [
     "fluent-args",
     "shortcut-parse",
     "dukui-text-edit",
+    "dukui-pdf-font",
     "mcp-messages",
     "actions-protocol",
     "actions-arguments",
@@ -66,6 +68,7 @@ pub const TARGETS: [&str; 38] = [
     "desktop-json",
     "file-opens",
     "file-work",
+    "document-versions",
     "file-worker",
     "files-json",
     "launchers",

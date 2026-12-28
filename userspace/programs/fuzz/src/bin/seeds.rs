@@ -8,7 +8,8 @@
 //!
 //! Most seeds of `file-worker` are none of these: they are the files that
 //! the tests of its crate make, up to 1.6 KB each, as they were when the
-//! target was new.
+//! target was new. So is `varied` of `dukui-pdf-font`: it is the font with
+//! two axes that the tests of dukui-pdf make.
 //!
 //! The seeds of `authenticode-parse` are signed with the test keys of
 //! `tools/test-keys/secure-boot/`; RSA PKCS #1 v1.5 signatures are the
@@ -27,10 +28,12 @@ use std::process::Command;
 use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
+use docd::versions::index::{Identity, Index as Versions, Row};
 use dukui_render::image::{Alpha, Image, ImageKind as PictureKind, Profile};
 use file_work::ask::{Answered, Asked};
 use file_work::lines;
-use file_work::plan::Plan;
+use file_work::plan::{Moment, Plan};
+use file_work::versions::{Keeper, Kept};
 use font_index::{Face, Index, Style};
 use launchers::openers::{self, Opener, Openers, Step};
 use moxcms::ColorProfile;
@@ -77,6 +80,10 @@ const TEST_FONTS: [(&str, &[u8]); 3] = [
         include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
     ),
 ];
+
+/// A font whose glyphs are painted in colors of their own.
+const COLOR_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-render/testdata/ColrV1-TestGlyphs.ttf");
 
 /// A 16-by-8 JPEG, red on the left and blue on the right, whose Exif says
 /// to turn it a quarter clockwise, as dukui-render's tests have it.
@@ -324,6 +331,35 @@ fn line<T: DeserializeOwned>(name: &str, text: &str) {
     let line = format!("{text}\n");
     lines::read::<T>(&mut line.as_bytes()).expect("a line that is understood");
     put("file-work", name, line.as_bytes());
+}
+
+/// The seeds of the lists of a document's versions, and of the fonts of the
+/// text that a PDF has.
+fn documents() {
+    let by_app = Row {
+        number: 3,
+        moment: Moment(1_790_000_000, 250_000_000),
+        since: Some(1_790_000_000),
+        size: 4_096,
+        why: Some(Kept::Opened),
+        by: Keeper::App("org.example.notes".into()),
+    };
+    let later = Row { number: 4, moment: Moment(1_790_000_600, 0), ..by_app.clone() };
+    let found = Row { number: 7, since: None, why: None, by: Keeper::Found, ..later.clone() };
+    let identity = Identity { number: 7_340, made: Moment(1_700_000_000, 1) };
+    let mut list = Versions::new("Documents/plan.md".into(), Some(identity));
+    (list.last, list.changed) = (9, Some(Moment(1_790_000_500, 0)));
+    list.rows = vec![by_app, later, found];
+    let none = Versions::new("/home/dana/plan.md".into(), None);
+    for (name, list) in [("three", &list), ("none", &none)] {
+        put("document-versions", name, &serde_json::to_vec(list).expect("a list writes"));
+    }
+    // The glyph that the text begins with, and where the axes stand.
+    for (name, about, (_, font)) in
+        [("plain", [20, 0, 0, 0], TEST_FONTS[0]), ("in-colors", [8, 0, 0, 0], ("", COLOR_FONT))]
+    {
+        put("dukui-pdf-font", name, &[&about, font].concat());
+    }
 }
 
 /// The seeds of the file manager's targets.
@@ -983,6 +1019,7 @@ fn main() {
     put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
+    documents();
 
     for (name, text) in [
         (
