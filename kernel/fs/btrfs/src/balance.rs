@@ -23,7 +23,7 @@ use radix_block::{DeviceRef, PAGE_SIZE, Page, SECTOR};
 use radix_vfs::mem::{self, KVec};
 use radix_vfs::{BALANCE_SINGLE, Balance, Balanced, Error, Result};
 
-use crate::chunk::{MAX_COPIES, Site, kind};
+use crate::chunk::{ChunkMap, MAX_COPIES, Site, kind};
 use crate::cow::Writer;
 use crate::extent;
 use crate::files::{disk_extent, put_u64, write_pages};
@@ -76,7 +76,8 @@ const MIN_DISK: u64 = 64 << 20;
 /// that needs more disks than are there, [`Error::NotSupported`] for
 /// RAID5 and RAID6 and for a convert of a filesystem whose chunks mix
 /// data and metadata, and [`Error::NoSpace`] when the other chunks and
-/// the disks have no room for what a chunk holds.
+/// the disks have no room for what a chunk holds beside the data that waits
+/// to be written back.
 pub(crate) fn balance(inner: &Inner, plan: &Balance) -> Result<Balanced> {
     let volume = &*inner.volume;
     if !inner.writable() {
@@ -125,22 +126,13 @@ pub(crate) fn balance(inner: &Inner, plan: &Balance) -> Result<Balanced> {
         let converted = target.is_some_and(|t| t & kind::PROFILE == flags & kind::PROFILE);
         a.on && !(a.soft && converted)
     };
-    // The last data chunk the balance moves: before it moves, another
-    // is made if there is none ([`keep_a_data_chunk`]).
-    let last_data = groups.iter().rposition(|g| g.2 & kind::DATA != 0 && moves(g));
-    for (i, group) in groups.iter().enumerate() {
+    let first_new = volume.with_chunks(ChunkMap::end);
+    for group in &groups {
         done.considered += 1;
         if !moves(group) {
             continue;
         }
-        let start = group.0;
-        if Some(i) == last_data {
-            result = keep_a_data_chunk(inner, start);
-            if result.is_err() {
-                break;
-            }
-        }
-        result = relocate(inner, start);
+        result = relocate(inner, group.0);
         if result.is_err() {
             break;
         }
@@ -149,20 +141,22 @@ pub(crate) fn balance(inner: &Inner, plan: &Balance) -> Result<Balanced> {
     if let Some(mut txn) = inner.reading() {
         txn.writer.grown.targets = [None; 3];
     }
+    if result.is_err() {
+        take_back(inner, first_new);
+    }
     result.map(|()| done)
 }
 
 /// Makes a data chunk, of the profile the balance converts data to if
-/// it does, unless the filesystem has one besides block group `start`,
-/// the last data chunk a balance moves. Moving it when it is empty, as a
-/// new filesystem's is, would otherwise leave the filesystem no data
-/// chunk, and no profile to make one of: its first write would find no
-/// room. Linux's balance makes one first too (`chunk_reserved` in
-/// `__btrfs_balance`). A chunk that holds data would have one made as
-/// its data moves, so this makes none the move would not.
+/// it does, when block group `start`, which is about to move, is the only
+/// one of data. Moving it when it is empty, as a new filesystem's is,
+/// would otherwise leave the filesystem no data chunk, and no profile to
+/// make one of. Linux's balance makes one first too (`chunk_reserved` in
+/// `__btrfs_balance`). A chunk that holds data would have one made as its
+/// data moves, so this makes none the move would not.
 fn keep_a_data_chunk(inner: &Inner, start: u64) -> Result<()> {
     let groups = inner.reading().ok_or(Error::ReadOnly)?.writer.space.groups()?;
-    if groups.iter().any(|g| g.2 & kind::DATA != 0 && g.0 != start) {
+    if groups.iter().any(|g| (g.2 & kind::DATA != 0) != (g.0 == start)) {
         return Ok(());
     }
     inner.alone(false, |txn| txn.writer.new_chunk(&inner.volume, kind::DATA, 0))
@@ -273,7 +267,8 @@ pub(crate) fn resize_disk(inner: &Inner, devid: u64, size: u64) -> Result<u64> {
 /// Fails with [`Error::ReadOnly`] on a read-only mount,
 /// [`Error::NotFound`] when no disk has that ID, [`Error::InvalidArgument`]
 /// when the disks left are too few for a profile the filesystem uses, or
-/// none, and [`Error::NoSpace`] when they have no room for its chunks.
+/// none, and [`Error::NoSpace`] when they have no room for its chunks
+/// beside the data that waits to be written back.
 pub(crate) fn remove_disk(inner: &Inner, devid: u64) -> Result<()> {
     let volume = &*inner.volume;
     if !inner.writable() {
@@ -292,6 +287,7 @@ pub(crate) fn remove_disk(inner: &Inner, devid: u64) -> Result<()> {
         }
         txn.writer.keep_chunks_off(volume, devid, true)?;
     }
+    let first_new = volume.with_chunks(ChunkMap::end);
     let moved = move_off(inner, devid);
     let removed = moved.and_then(|()| {
         inner.alone(false, |txn| {
@@ -319,6 +315,7 @@ pub(crate) fn remove_disk(inner: &Inner, devid: u64) -> Result<()> {
             if let Some(mut txn) = inner.reading() {
                 let _ = txn.writer.keep_chunks_off(volume, devid, false);
             }
+            take_back(inner, first_new);
             Err(e)
         }
     }
@@ -356,23 +353,48 @@ fn dev_item(volume: &Volume, devid: u64) -> Result<KVec<u8>> {
     Ok(data)
 }
 
+/// Takes out the data chunks from address `first` on that hold nothing: a
+/// balance or a removal that failed made them for what it could not move.
+/// The data that waits keeps its room, in a chunk made anew if it must.
+fn take_back(inner: &Inner, first: u64) {
+    let volume = &*inner.volume;
+    let empty = |txn: &mut Txn| {
+        let mut groups = txn.writer.space.groups()?;
+        groups.retain(|&(start, len, flags)| {
+            let holds_none = || used(txn, volume, start, len).is_ok_and(|bytes| bytes == 0);
+            start >= first && flags & (kind::DATA | kind::METADATA) == kind::DATA && holds_none()
+        });
+        Ok(groups)
+    };
+    for &(start, ..) in inner.alone(false, empty).iter().flatten() {
+        let _ = relocate(inner, start);
+    }
+}
+
 /// Moves what block group `start` holds to other groups, then takes its
 /// chunk out. The group is closed first, so nothing new goes in it, and
 /// opened again if the move fails.
 fn relocate(inner: &Inner, start: u64) -> Result<()> {
+    keep_a_data_chunk(inner, start)?;
     let volume = &*inner.volume;
     // The commit first: what the running transaction put in the group is
-    // then the disk's, and moves as the rest does.
-    inner.alone(false, |txn| txn.writer.space.close(start, true))?;
-    let mut moved = Ok(());
-    loop {
-        match inner.alone(false, |txn| move_batch(txn, volume, start)) {
+    // then the disk's, and moves as the rest does. The data that waits and
+    // the changes to come may have counted on the group. They get their
+    // room in others, or it opens again before anything else runs.
+    let mut moved = inner.alone(false, |txn| {
+        txn.writer.space.close(start, true)?;
+        let room = inner.spare_data(txn, 0);
+        let room = room.and_then(|()| txn.writer.make_room(volume, Wants::Change));
+        if room.is_err() {
+            txn.writer.space.close(start, false)?;
+        }
+        room
+    });
+    while moved.is_ok() {
+        match inner.alone(false, |txn| move_batch(inner, txn, start)) {
             Ok(true) => break,
             Ok(false) => {}
-            Err(e) => {
-                moved = Err(e);
-                break;
-            }
+            Err(e) => moved = Err(e),
         }
     }
     match moved.and_then(|()| inner.alone(false, |txn| take_out(txn, volume, start))) {
@@ -397,7 +419,8 @@ enum Extent {
 /// Moves a batch of the extents block group `start` holds; returns
 /// whether it held none.
 #[inline(never)]
-fn move_batch(txn: &mut Txn, volume: &Volume, start: u64) -> Result<bool> {
+fn move_batch(inner: &Inner, txn: &mut Txn, start: u64) -> Result<bool> {
+    let volume = &*inner.volume;
     let end = start + group_len(txn, start)?;
     let mut batch = mem::vec();
     {
@@ -432,13 +455,13 @@ fn move_batch(txn: &mut Txn, volume: &Volume, start: u64) -> Result<bool> {
         return Ok(true);
     }
     for extent in batch {
-        // Room for the extent's first change, or none starts: a change
-        // that runs out of room half made would leave the filesystem
-        // read-only.
-        txn.writer.make_room(volume, Wants::WriteBack)?;
+        // Room for the extent's first change beside what waits, or none
+        // starts: a change that runs out of room half made would leave the
+        // filesystem read-only.
+        txn.writer.make_room(volume, Wants::Change)?;
         match extent {
             Extent::Block(bytenr, level) => move_block(&mut txn.writer, volume, bytenr, level)?,
-            Extent::Data(bytenr, len) => move_data(txn, volume, bytenr, len)?,
+            Extent::Data(bytenr, len) => move_data(inner, txn, bytenr, len)?,
         }
     }
     Ok(false)
@@ -458,13 +481,19 @@ fn take_out(txn: &mut Txn, volume: &Volume, start: u64) -> Result<()> {
         return Err(Error::Corrupt);
     }
     let len = group_len(txn, start)?;
-    let key = Key::new(start, item::BLOCK_GROUP_ITEM, len);
-    let root = Writer::tree_root(volume, txn.writer.space.group_tree())?;
-    let group = crate::tree::find(volume, &root, &key)?.ok_or(Error::Corrupt)?;
-    if group.len() < 8 || u64_at(&group, 0) != 0 {
+    if used(txn, volume, start, len)? != 0 {
         return Err(Error::Corrupt);
     }
     txn.writer.remove_chunk(volume, start)
+}
+
+/// The bytes that block group `start`, of `len` bytes, held at the last
+/// commit, as its item says.
+fn used(txn: &Txn, volume: &Volume, start: u64, len: u64) -> Result<u64> {
+    let key = Key::new(start, item::BLOCK_GROUP_ITEM, len);
+    let root = Writer::tree_root(volume, txn.writer.space.group_tree())?;
+    let group = crate::tree::find(volume, &root, &key)?.ok_or(Error::Corrupt)?;
+    if group.len() < 8 { Err(Error::Corrupt) } else { Ok(u64_at(&group, 0)) }
 }
 
 /// The trees that reach the tree block at `bytenr`, at `level`: those
@@ -539,12 +568,14 @@ fn move_block(w: &mut Writer, volume: &Volume, bytenr: u64, level: u8) -> Result
 /// checksums, to a new extent, then points each file extent item that
 /// names it at the copy, until nothing refers to it and it is freed.
 #[inline(never)]
-fn move_data(txn: &mut Txn, volume: &Volume, bytenr: u64, len: u64) -> Result<()> {
+fn move_data(inner: &Inner, txn: &mut Txn, bytenr: u64, len: u64) -> Result<()> {
+    let volume = &*inner.volume;
     let key = Key::new(bytenr, item::EXTENT_ITEM, len);
     if Writer::extent_item(volume, &key)?.is_none() {
         return Ok(());
     }
     let sums = sums_of(volume, bytenr, len)?;
+    inner.spare_data(txn, len)?;
     let new = txn.writer.alloc_data(volume, len)?;
     if let Err(e) = copy_data(volume, bytenr, new, len, &sums) {
         txn.writer.free_data(new, len, true)?;

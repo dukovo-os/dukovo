@@ -967,6 +967,7 @@ machine asks for them.
 | A disk I/O weight for the page cache's writeback: its requests are the kernel's, so no domain's weight decides their share of a disk, and no rate holds them | ADR 0476 |
 | A disk queue depth for weights that follows the disk: while domains have weights, every disk lets 8 requests go at once, which costs an NVMe disk's small random reads some speed | ADR 0476 |
 | Btrfs: trim as blocks are freed (`discard`), small files inline, compression of small files, a per-CPU compression workspace, removing empty block groups, deleting a subvolume in the background, scrubbing in a thread of its own, a log of fsyncs a path at a time, tree blocks read whole | storage design note, ADRs 0130, 0158 |
+| Btrfs, volumes that Linux made: a file with its data in its extent item (inline) takes a page that nothing counted when it first grows past a page, so on a disk without a free page the sync fails until something is removed. Where data and metadata share block groups (`--mixed`), small files can fill the disk until removals fail and it is read-only | Dukovo makes neither (ADR 1343). The first: convert the extent before the file's pages wait. The second: count what small tree blocks take of the extent tree |
 | Btrfs RAID5 and RAID6 | Never planned (storage design note) |
 | Removing a subvolume with a file of it open, or the default subvolume | ADR 0138 |
 | Btrfs send streams of version 2 (compressed data sent as it is, `fallocate`, file flags), sent and received | ADR 0462 |
