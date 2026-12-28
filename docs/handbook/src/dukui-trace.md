@@ -60,8 +60,9 @@ $ dukovo trace slow.dktrace
 
 The second line opens it, on your computer or a colleague's. A trace has the
 names of files, services and addresses. It has nothing of what was read or
-written, unless you ask for the first bytes of each call with `--data`: look
-through such a trace before you send it.
+written, unless you ask for the first bytes of each call with `--data`. The
+file of such a trace is yours alone to read: look through it before you send
+it.
 
 `--summary` prints the ten calls that took longest and each late frame, for a
 terminal or a CI job. `--export chrome` writes the JSON that

@@ -45,8 +45,10 @@ preview is for is to show what Dukovo will.
   shows in the corner with "Preview" on it, the chooser shows a sample
   home made for the run, a permission is asked with the real card, and the
   developer answers for the person. The app's own files are in a folder
-  that is made for the run. Nothing an app does in a preview reaches the
-  developer's files or accounts.
+  that is made for the run. DukUI's file calls refuse every path outside
+  of that folder and the home. There is no sandbox around the program: what
+  it does with the standard library or another reaches what the developer
+  may reach.
 - **A bundle never holds any of it.** The feature `preview` does not
   compile for Dukovo. `dukovo` turns it on for the programs it builds for
   the developer's computer, and an app's `Cargo.toml` never names it.

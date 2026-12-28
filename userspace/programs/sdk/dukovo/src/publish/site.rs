@@ -15,7 +15,7 @@ use bundle_feed::{Address, Changes, Feed, Keys, Term, Version};
 use dkv::minisign::{PublicKey, SecretKey};
 use dkv::rollover;
 
-use super::github::Release;
+use super::github::{BRANCH, GitHub, Release};
 use super::note::Note;
 use super::place::{Below, Beside, Change, Place};
 use super::{FIRST, TEST, git::Git, is_a_job, page, tag_of};
@@ -172,28 +172,46 @@ impl Site {
 
     /// Checks that a feed may begin here, or goes on. One that is begun anew
     /// for an app that people have says nothing of the versions and the
-    /// withdrawals there were.
+    /// withdrawals there were. That of the test versions may begin whenever
+    /// it is asked for.
     ///
     /// # Errors
     ///
     /// If it would begin, and nobody says that no version was out before.
     pub fn check_begins(&self, env: &Env) -> Result<()> {
-        let (None, Some(why), false) = (&self.feed, &self.unseen, self.is_first) else {
+        if self.feed.is_some() || self.is_first {
+            return Ok(());
+        }
+        let shown = self.shown();
+        let error = if let Some(why) = &self.unseen {
+            let address = self.address();
+            format!(
+                "{shown} has no feed, and whether {address} serves one could not be seen: {why}"
+            )
+        } else if self.below.is_empty() && self.was_released()? {
+            format!(
+                "{shown} have no feed, and the repository has versions of the app in its releases"
+            )
+        } else {
             return Ok(());
         };
-        let error = Error::new(format!(
-            "{} has no feed, and whether {} serves one could not be seen: {why}",
-            self.shown(),
-            self.address()
-        ));
+        let error = Error::new(error);
         let question = format!(
             "{}.\nWas no version ever published there, so that this is the first?",
             error.message
         );
         match env.say.insist(&question) {
             Some(true) => Ok(()),
-            Some(false) => Err(Error::new("the feed that was published last is not here")
-                .hint(format!("Fetch the files it is made of into {} first.", self.shown()))),
+            Some(false) => Err(Error::new("the feed that was published last is not here").hint(
+                match &self.place {
+                    Place::Folder(_) => {
+                        format!("Fetch the files it is made of into {shown} first.")
+                    }
+                    Place::GitHub(_) => {
+                        format!("Put the last commit of the branch {BRANCH} back first.")
+                    }
+                },
+            )),
             None => Err(error.hint(format!(
                 "If no version was ever published there, say so: `dukovo publish --{FIRST}`"
             ))),
@@ -312,15 +330,21 @@ impl Site {
     fn file_released(&self, version: &Version) -> Result<Vec<u8>> {
         let gone = format!("the file of {} is no longer at {}", version.version, self.address());
         let Place::GitHub(pages) = &self.place else { return Err(Error::new(gone)) };
-        let folder = self.work()?.join("released");
-        let name = crate::pack::file_name(&self.project, &version.version);
-        std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
-        pages.fetch_released(&tag_of(&version.version), &name, &folder)?;
-        let bytes = outside::read_bytes(&folder.join(name), version.length)?;
+        let bytes =
+            outside::read_bytes(&self.fetch_released(pages, &version.version)?, version.length)?;
         if !is_file_of(version, &bytes) {
             return Err(Error::new(format!("{gone}, and its release has another one")));
         }
         Ok(bytes)
+    }
+
+    /// Fetches the file of `version` in its release, and gives where it is.
+    fn fetch_released(&self, pages: &GitHub, version: &str) -> Result<PathBuf> {
+        let folder = self.work()?.join("released");
+        let name = crate::pack::file_name(&self.project, version);
+        std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
+        pages.fetch_released(&tag_of(version), &name, &folder)?;
+        Ok(folder.join(name))
     }
 
     /// The folder of what is made for a publish, below the project's own
@@ -563,22 +587,50 @@ impl Site {
         })
     }
 
+    /// Whether the version's file, which has `length` bytes and the SHA-256
+    /// `sha256`, is in the release of `version` on GitHub.
+    ///
+    /// # Errors
+    ///
+    /// If the release has another file of that name, or GitHub cannot be
+    /// asked.
+    pub fn is_released(&self, version: &str, length: u64, sha256: &str) -> Result<bool> {
+        let Place::GitHub(pages) = &self.place else { return Ok(false) };
+        let (tag, name) = (tag_of(version), crate::pack::file_name(&self.project, version));
+        if !pages.has_release(&tag, &name)? {
+            return Ok(false);
+        }
+        let file = self.fetch_released(pages, version)?;
+        // One that is longer is another too.
+        let released = outside::read_bytes(&file, length);
+        if released.is_ok_and(|bytes| crate::hash::hex(&dkv::sums::sha256(&bytes)) == sha256) {
+            return Ok(true);
+        }
+        let hint = if self.listed(version).is_some() {
+            "Take the file out of the release and run the command again, which puts the version's \
+             own there."
+        } else {
+            "The version was out before. Give the app a higher version."
+        };
+        Err(Error::new(format!("the release {tag} has another {name}")).hint(hint))
+    }
+
     /// Makes the release of `version`, which is out, if it has none yet, and
     /// says whether it did.
     ///
     /// # Errors
     ///
-    /// If GitHub cannot be asked, or refuses.
+    /// If GitHub cannot be asked, or refuses, or the release has another file
+    /// than the feed lists.
     pub fn repair(&self, version: &str, commit: &str) -> Result<bool> {
         let (Place::GitHub(pages), Some(listed)) = (&self.place, self.listed(version)) else {
             return Ok(false);
         };
-        let name = crate::pack::file_name(&self.project, version);
-        if pages.has_release(&tag_of(version), &name)? {
+        if self.is_released(version, listed.length, &listed.sha256)? {
             return Ok(false);
         }
         let Some(bytes) = self.file_there(&listed)? else { return Ok(false) };
-        let file = self.work()?.join(name);
+        let file = self.work()?.join(crate::pack::file_name(&self.project, version));
         outside::replace(&file, &bytes)?;
         // More may have been committed since.
         let made_of = pages.commit_of(&tag_of(version))?;

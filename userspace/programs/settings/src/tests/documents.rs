@@ -63,7 +63,7 @@ fn drafted(app: &str, title: &str, detail: &str, days_ago: i64) -> Drafted {
         detail: detail.into(),
         changed: Moment(TODAY - days_ago * 86_400, 0),
     };
-    Drafted { app: app.into(), draft }
+    Drafted { app: app.into(), key: "k".into(), draft }
 }
 
 fn on_page(personal: &str) -> (Stage, Docd) {
@@ -152,11 +152,34 @@ fn the_versions_of_an_app_go_after_a_question() {
     assert_eq!(docd.has().room.apps.len(), 3);
     stage.app.click(Role::Button, "Clear the earlier versions of Paint");
     stage.app.settle();
+    // Enter presses the button that deletes nothing.
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(docd.has().room.apps.len(), 3);
+    stage.app.click(Role::Button, "Clear the earlier versions of Paint");
+    stage.app.settle();
     stage.app.click(Role::Button, "Clear");
     stage.app.settle();
     assert_eq!(docd.has().room.apps.len(), 2);
     stage.app.expect(Role::Label, "216 MB, and 25 GB at the most for each app");
     stage.app.expect_none(Role::Button, "Clear the earlier versions of Paint");
+}
+
+#[test]
+fn versions_that_nobody_knows_the_app_of_have_a_row_and_can_go() {
+    let (mut stage, docd) = on_page("{}");
+    let found = AppUse { app: String::new(), bytes: 4_000_000, count: 2 };
+    docd.has().room.apps.push(found);
+    stage.app.advance(Duration::from_secs(5));
+    stage.app.settle();
+    stage.app.expect(Role::Label, "Unknown app");
+    stage.app.click(Role::Button, "Clear the earlier versions of an unknown app");
+    stage.app.settle();
+    stage.app.expect(Role::Heading, "Clear the earlier versions of an unknown app?");
+    stage.app.click(Role::Button, "Clear");
+    stage.app.settle();
+    assert_eq!(docd.has().room.apps.len(), 3);
+    stage.app.expect_none(Role::Label, "Unknown app");
 }
 
 #[test]
@@ -167,6 +190,12 @@ fn what_was_never_saved_is_deleted_after_a_question() {
     stage.app.click(Role::Button, "Delete Untitled");
     stage.app.settle();
     stage.app.click(Role::Button, "Keep it");
+    stage.app.settle();
+    assert_eq!(docd.has().drafts.len(), 2);
+    stage.app.click(Role::Button, "Delete Untitled");
+    stage.app.settle();
+    // Enter presses the button that deletes nothing.
+    stage.app.press("Enter");
     stage.app.settle();
     assert_eq!(docd.has().drafts.len(), 2);
     stage.app.click(Role::Button, "Delete Untitled");

@@ -533,8 +533,10 @@ impl Screens {
         let numbered = placed.iter().zip(1..).filter(|(one, _)| one.used);
         let numbers: Vec<(String, u32)> =
             numbered.map(|(one, number)| (one.screen.key.clone(), number)).collect();
-        let socket = self.store.get().computer().window_server.clone();
-        let work = move || numbers::show(&socket, &numbers, numbers::PATIENCE);
+        let store = self.store.get();
+        let computer = store.computer();
+        let (socket, patience) = (computer.window_server.clone(), computer.window_server_patience);
+        let work = move || numbers::show(&socket, &numbers, patience);
         cx.spawn_blocking(work, ScreensCommand::Identified);
     }
 

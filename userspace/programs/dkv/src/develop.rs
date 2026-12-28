@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-pub use manifest::bundle::{DEVELOPED as SUFFIX, DEVELOPING, is_developed};
+pub use manifest::bundle::{DEVELOPED as SUFFIX, DEVELOPING, FromFolder, is_developed};
 
 /// The longest line of news. A longer one is not news of ours.
 pub const LINE_MOST: usize = 256 << 10;
@@ -26,28 +26,30 @@ pub const TRACE_MOST: usize = 256 << 10;
 pub const FRAMES_MOST: usize = 64;
 
 /// The ID that the app of the full ID `full_id` has while it runs from a
-/// folder: [`SUFFIX`] is behind its ID, and so before the line of one that
-/// has a line. `org.example.notes.dev`, `org.example.lang.dev@3`.
+/// folder as `what`: the ending is behind its ID, and so before the line of
+/// one that has a line. `org.example.notes.dev`, `org.example.lang.dev@3`.
 #[must_use]
-pub fn id_of(full_id: &str) -> String {
+pub fn id_of(full_id: &str, what: FromFolder) -> String {
+    let ending = what.ending();
     match full_id.split_once('@') {
-        Some((id, line)) => format!("{id}{SUFFIX}@{line}"),
-        None => format!("{full_id}{SUFFIX}"),
+        Some((id, line)) => format!("{id}{ending}@{line}"),
+        None => format!("{full_id}{ending}"),
     }
 }
 
-/// Checks that a bundle may have the full ID `full_id`: not one that ends
-/// in [`SUFFIX`], as it would take the data and the permissions of the app
-/// that another bundle is while it runs from a folder.
+/// Checks that a bundle may have the full ID `full_id`: not one with an
+/// ending of [`FromFolder`], as it would take the data and the permissions of
+/// the app that another bundle is while it runs from a folder.
 ///
 /// # Errors
 ///
-/// For an ID that ends in [`SUFFIX`], in words.
+/// For an ID that has such an ending, in words.
 pub fn check_id(full_id: &str) -> Result<(), String> {
-    if is_developed(full_id) {
+    if let Some(what) = FromFolder::of(full_id) {
         return Err(format!(
-            "its ID, {full_id}, ends in {SUFFIX}, which marks an app that runs from its \
-             developer's folder: no bundle has such an ID"
+            "its ID, {full_id}, ends in {}, which marks an app that runs from its developer's \
+             folder: no bundle has such an ID",
+            what.ending()
         ));
     }
     Ok(())
@@ -62,7 +64,7 @@ pub fn check_id(full_id: &str) -> Result<(), String> {
 pub enum News {
     /// The app runs.
     Started {
-        /// Its ID, which ends in [`SUFFIX`].
+        /// Its ID, which has an ending of [`FromFolder`].
         id: String,
         /// What people call it.
         name: String,
@@ -240,10 +242,28 @@ mod tests {
 
     #[test]
     fn the_id_of_an_app_that_runs_from_a_folder_ends_in_dev_before_its_line() {
-        assert_eq!(id_of("org.example.notes"), "org.example.notes.dev");
-        assert_eq!(id_of("org.example.lang@3"), "org.example.lang.dev@3");
-        assert!(is_developed(&id_of("org.example.lang@3")));
+        let own = |id| id_of(id, FromFolder::Build);
+        assert_eq!(own("org.example.notes"), "org.example.notes.dev");
+        assert_eq!(own("org.example.lang@3"), "org.example.lang.dev@3");
+        assert!(is_developed(&own("org.example.lang@3")));
         assert!(!is_developed("org.example.lang@3"));
+    }
+
+    #[test]
+    fn a_package_of_somebody_else_has_another_id_than_the_developers_own_build() {
+        for id in ["org.example.notes", "org.example.lang@3"] {
+            let [own, package] = [FromFolder::Build, FromFolder::Package].map(|what| {
+                let id = id_of(id, what);
+                assert_eq!(FromFolder::of(&id), Some(what), "{id}");
+                (id, what.mark())
+            });
+            assert_ne!(own.0, package.0);
+            assert_ne!(own.1, package.1);
+        }
+        assert_eq!(
+            id_of("org.example.lang@3", FromFolder::Package),
+            "org.example.lang.dev-package@3"
+        );
     }
 
     #[test]
@@ -251,7 +271,12 @@ mod tests {
         for id in ["org.example.notes", "dev.example.notes", "org.example.notes-dev", "a.b@3.dev"] {
             assert_eq!(check_id(id), Ok(()), "{id}");
         }
-        for id in ["org.example.notes.dev", "org.example.lang.dev@3"] {
+        for id in [
+            "org.example.notes.dev",
+            "org.example.lang.dev@3",
+            "org.example.notes.dev-package",
+            "org.example.lang.dev-package@3",
+        ] {
             assert!(check_id(id).unwrap_err().contains("ends in .dev"), "{id}");
         }
     }

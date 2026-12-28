@@ -426,8 +426,19 @@ mod tests {
         let machine = Reached { client, name: "alex@desk".into(), test: None };
         let say = Say::new(Form::Quiet, true);
         let config = folder.path().join("config");
-        keep_computer(say, &config, "desk", &machine, "1.1", "PUBLIC KEY\n\n").unwrap();
-        assert_eq!(server.commands(), ["bundle develop --add-key <PUBLIC KEY\n"]);
+        let env = Env {
+            say,
+            home: crate::home::Home::in_folder(&folder.path().join("home")),
+            here: folder.path().to_path_buf(),
+            package: None,
+            confined: None,
+        };
+        let public = crate::key::get(&env).unwrap().public.encoded();
+        // With this computer's name, by which its key is told from another's.
+        let key = super::super::key_of(&public, Some("laptop.local"));
+        keep_computer(say, &config, "desk", &machine, "1.1", &key).unwrap();
+        let sent = format!("bundle develop --add-key <untrusted comment: laptop\n{public}\n");
+        assert_eq!(server.commands(), [sent]);
         assert_eq!(Computers::read(&config).unwrap().find("desk").unwrap().address, "alex@desk");
 
         let other = Target::parse("eve@desk").unwrap();

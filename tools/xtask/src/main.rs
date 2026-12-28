@@ -198,8 +198,8 @@ patches."
         "sdk" => {
             "Usage: ./ob sdk
        ./ob sdk --machine
-       ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
-       ./ob sdk --local <folder> [--channel stable|beta]
+       ./ob sdk --index --keys <folder> [--serial <number>] [--first | --renew]
+       ./ob sdk --local <folder>
        ./ob sdk --action <folder>
 
 Makes the SDK's packages, which `dukovo` builds apps with where there is no
@@ -215,9 +215,11 @@ developer in with no password. It needs qemu-img. Never use it as a release.
 --index signs the list of what is packed, and of the programs of dukovo in
 out/sdk/programs, into out/sdk/repository, with the keys in the folder:
 root.json, signed by a person, and ROLE.key for each role whose secret is a
-file; --serial adds a YubiKey's release key. --local makes a repository in
-the folder signed with keys made for it, for trying things, and prints the
-variables that have dukovo use it.
+file; --serial adds a YubiKey's release key. The index that is out has to be
+there; --first begins one that lists nothing yet, and --renew signs the one
+that is out for another month. --local makes a repository in the folder,
+signed with keys made for it, for trying things, and prints the variables
+that have dukovo use it.
 
 --action lays out the GitHub Action setup-dukovo in the folder, with the
 SHA-256 of each dukovo in out/sdk/programs, which a job then brings."

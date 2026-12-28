@@ -9,10 +9,11 @@ use std::time::Duration;
 use super::{Account, Command, account, node, ran, said, showing};
 use crate::access::Role;
 use crate::clipboard::ClipboardData;
-use crate::controls::field::input::LAID_OUT;
+use crate::controls::field::input::{LAID_OUT, with_part};
 use crate::testing::TestApp;
 use crate::{Component, Cx, Element, IntoElement, text_field};
 use dukui_platform::ContentPurpose;
+use dukui_render::color::Color;
 
 fn name_is(app: &mut TestApp) -> String {
     app.find(Role::TextField, "Name").value()
@@ -665,4 +666,20 @@ fn undo_in_a_text_that_was_typed_in_undoes_nothing_done_elsewhere() {
     app.click(Role::SearchField, "Search accounts");
     app.press("Ctrl+Z");
     assert_eq!(ran(), [Command::Cancel]);
+}
+
+#[test]
+fn what_is_selected_has_one_color_whatever_the_text_has_there() {
+    let [red, blue, black] = [(255, 0, 0), (0, 0, 255), (0, 0, 0)]
+        .map(|(red, green, blue)| Color::rgb8(red, green, blue));
+    let parts = || vec![(0..4, red), (6..10, blue)];
+    for (selected, all) in [
+        (3..3, parts()),
+        (1..3, vec![(0..1, red), (1..3, black), (3..4, red), (6..10, blue)]),
+        (4..6, vec![(0..4, red), (4..6, black), (6..10, blue)]),
+        (3..8, vec![(0..3, red), (3..8, black), (8..10, blue)]),
+        (0..12, vec![(0..12, black)]),
+    ] {
+        assert_eq!(with_part(parts(), selected, black), all);
+    }
 }

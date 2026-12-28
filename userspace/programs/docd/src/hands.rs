@@ -431,6 +431,12 @@ impl Hands {
         true
     }
 
+    /// Whether the file at `place` is on its way, or waits to be.
+    #[cfg(test)]
+    pub(crate) fn is_on_its_way(&self, place: &str) -> bool {
+        self.crossing().is_moving(place)
+    }
+
     /// Takes that the file at `place` is on its way no more: it is at `to`,
     /// or where it was if none is said.
     pub fn is_moved(&self, place: &str, to: Option<&str>) {
@@ -522,9 +528,16 @@ impl Hands {
     /// `place`, and may change it if it is to `change`.
     #[must_use]
     pub fn has(&self, key: &AppKey, place: &str, change: bool) -> bool {
+        self.has_one(key, |entry| entry.has(place, change))
+    }
+
+    /// Whether the app with this key has a file or folder of the person's
+    /// that is so.
+    #[must_use]
+    pub fn has_one(&self, key: &AppKey, is_so: impl Fn(&Entry) -> bool) -> bool {
         let table = self.table();
         let mut files = table.apps.get(key).into_iter().flat_map(|has| has.files.values());
-        files.any(|entry| !entry.copy && entry.has(place, change))
+        files.any(|entry| !entry.copy && is_so(entry))
     }
 
     /// Whether the app with this key would have what is put at `place`, or
@@ -532,9 +545,7 @@ impl Hands {
     /// is the place.
     #[must_use]
     pub fn would_have(&self, key: &AppKey, place: &str) -> bool {
-        let table = self.table();
-        let mut files = table.apps.get(key).into_iter().flat_map(|has| has.files.values());
-        files.any(|entry| !entry.copy && entry.would_have(place))
+        self.has_one(key, |entry| entry.would_have(place))
     }
 
     /// The file an app names by the path at which it finds it.

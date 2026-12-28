@@ -169,8 +169,9 @@ unpin-from-menu = Unpin from Super menu
 pin-to-taskbar = Pin to the taskbar
 unpin-from-taskbar = Unpin from the taskbar
 uninstall-line = Uninstall...
-# The line of an app that runs from its developer's folder and was never
-# installed.
+# The lines of an app that runs from its developer's folder and was never
+# installed. The first opens that folder in Atlas.
+show-its-folder = Show its folder
 remove-developed-line = Remove it...
 new-window = New window
 forget = Remove from this list

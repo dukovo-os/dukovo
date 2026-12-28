@@ -68,6 +68,11 @@ pub struct Asked {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Round(u8);
 
+/// The round trip that a held key waits for before it repeats, by its
+/// number.
+#[derive(Clone, Copy, Debug)]
+struct StillHeld(u32);
+
 /// What the window server told the terminal.
 #[derive(Debug)]
 pub enum Heard {
@@ -94,6 +99,9 @@ pub enum Heard {
     Keys(Option<Number>),
     /// A key went down or up.
     Key { code: u32, pressed: bool, serial: u32 },
+    /// The window server answered what [`Desktop::ask`] asked with this
+    /// number.
+    Answered(u32),
     /// The modifiers held, latched and locked, and the layout.
     Modifiers { held: u32, latched: u32, locked: u32, layout: u32 },
     /// The pointer came onto the window, at this place of it.
@@ -262,6 +270,12 @@ impl Desktop {
             told.device = Some(copies.get_data_device(seat, &self.queue.handle(), ()));
         }
         Ok(())
+    }
+
+    /// Asks the window server to say when it has told all that it knows
+    /// now: [`Heard::Answered`] with `number`.
+    pub fn ask(&self, number: u32) {
+        self.connection.display().sync(&self.queue.handle(), StillHeld(number));
     }
 
     /// The connection, to wait on.
@@ -688,6 +702,21 @@ impl Dispatch<wl_callback::WlCallback, Round> for Told {
             connection.display().sync(handle, Round(2));
         } else {
             told.heard.push_back(Heard::Ready);
+        }
+    }
+}
+
+impl Dispatch<wl_callback::WlCallback, StillHeld> for Told {
+    fn event(
+        told: &mut Told,
+        _callback: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        StillHeld(number): &StillHeld,
+        _connection: &Connection,
+        _handle: &QueueHandle<Told>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            told.heard.push_back(Heard::Answered(*number));
         }
     }
 }

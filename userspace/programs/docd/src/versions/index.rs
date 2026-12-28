@@ -45,11 +45,15 @@ pub struct Row {
     pub by: Keeper,
 }
 
+/// The highest number that a list can say was given last: there are as many
+/// after it.
+pub const LAST_MAX: u64 = u64::MAX / 2;
+
 impl Row {
-    /// Whether the app with the ID `app` kept it.
+    /// Whether it counts for `app` ([`Keeper::app`]).
     #[must_use]
     pub fn is_of(&self, app: &str) -> bool {
-        matches!(&self.by, Keeper::App(id) if id == app)
+        self.by.app() == Some(app)
     }
 
     /// As a program is told of it.
@@ -114,7 +118,32 @@ impl Index {
         if !rise || index.rows.last().is_some_and(|row| row.number > index.last) {
             return Err(odd("its numbers do not rise".into()));
         }
+        if index.last > LAST_MAX {
+            return Err(odd("there are no numbers left".into()));
+        }
         Ok(index)
+    }
+
+    /// That of the versions `rows` of a document of which nothing else is
+    /// known: it is nobody's.
+    #[must_use]
+    pub fn found(rows: Vec<Row>) -> Index {
+        let last = rows.last().map_or(0, |row| row.number);
+        Index { away: true, last, rows, ..Index::new(String::new(), None) }
+    }
+
+    /// Whether nothing is known of the document but its versions.
+    #[must_use]
+    pub fn is_found(&self) -> bool {
+        self.away && self.path.is_empty()
+    }
+
+    /// About how many bytes it takes in memory.
+    #[must_use]
+    pub fn weight(&self) -> u64 {
+        let by = |by: &Keeper| if let Keeper::App(id) = by { id.len() } else { 0 };
+        let rows: usize = self.rows.iter().map(|row| size_of::<Row>() + by(&row.by)).sum();
+        (size_of::<Index>() + self.path.len() + rows) as u64
     }
 
     /// The version with the number `number`.
@@ -150,6 +179,8 @@ pub(super) mod tests {
             Index { last: 3, ..index.clone() },
             Index { rows: vec![row(2, 5, 3), row(2, 6, 3)], ..index.clone() },
             Index { form: 2, ..index.clone() },
+            // There is no number after it.
+            Index { last: u64::MAX, ..index.clone() },
         ] {
             assert!(Index::read(&serde_json::to_vec(&odd).unwrap()).is_err(), "{odd:?}");
         }

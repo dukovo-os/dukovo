@@ -748,22 +748,30 @@ fn a_window_that_comes_after_the_test_is_asked_for_its_tree_once_described() {
 }
 
 #[test]
-fn a_big_tree_comes_in_parts_that_fit_a_message_and_is_joined_by_the_driver() {
+fn a_tree_that_is_more_than_a_socket_holds_comes_whole() {
     let mut world = World::one_screen();
     let program = world.describing(7);
     let tester = start(&mut world);
     world.settle();
-    // A name of multi-byte characters, so that a part ends at the end
-    // of one.
-    let name = "é".repeat(3000);
-    let update = format!(
-        r#"{{"root":1,"nodes":[{{"id":1,"role":"window","name":"{name}","at":[0,0,1,1]}}]}}"#
+    let name = "n".repeat(200);
+    let ids: Vec<u32> = (2..3002).collect();
+    let node = |id: &u32| format!(r#"{{"id":{id},"role":"label","name":"{name}"}}"#);
+    let window = format!(
+        r#"{{"id":1,"role":"window","name":"Notes","at":[0,0,320,200],"children":{ids:?}}}"#
     );
-    world.ask(&program, move |client| client.update(&update, None).unwrap());
+    // As many updates as it takes, since each file has at most 256 KiB.
+    let mut updates = vec![format!(r#"{{"root":1,"nodes":[{window}]}}"#)];
+    updates.extend(ids.chunks(1000).map(|ids| {
+        let nodes: Vec<String> = ids.iter().map(node).collect();
+        format!(r#"{{"nodes":[{}]}}"#, nodes.join(","))
+    }));
+    for update in updates {
+        world.ask(&program, move |client| client.update(&update, None).unwrap());
+    }
     world.settle();
     windows_of(&mut world, &tester, 1);
     let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
-    assert_eq!(nodes(&tree.json)[0]["name"], name.as_str());
+    assert_eq!(nodes(&tree.json).len(), 3001);
 }
 
 #[test]

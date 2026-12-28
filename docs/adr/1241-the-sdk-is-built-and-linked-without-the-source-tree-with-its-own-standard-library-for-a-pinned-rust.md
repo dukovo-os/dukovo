@@ -70,7 +70,8 @@ any other computer.
   way to leave out the settings in its home, so those that would are told
   before an app is packed. A job of the pull requests builds the same app
   on Linux, macOS and Windows and compares the packed files.
-- **macOS has the same bytes with `dukovo pack --reproducible`.** LLVM's
+- **macOS has the same bytes with `--reproducible`,** which `dukovo pack`
+  and `dukovo publish` take. LLVM's
   step that joins single numbers into vectors takes, of choices that are
   as good, the one that a sort leaves first, and the C++ library LLVM was
   built with decides which that is. The one on macOS is another than on

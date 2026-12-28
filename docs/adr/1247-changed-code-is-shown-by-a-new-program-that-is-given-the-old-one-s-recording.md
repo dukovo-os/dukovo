@@ -42,6 +42,16 @@ again reaches the same state.
   `#[derive(Commands)]` makes. A field that cannot be written ends the
   recording at that command, and says its type. A `Secret` is written as an
   empty one.
+- **A document is in the recording as the bytes it was read from,** up to
+  4 MB of each, and is read from them again. So the windows, the undo and
+  what was saved come back whatever is on the disk by then. A larger one,
+  or one that is a folder of files, ends the recording and says so. An app
+  that was played only in part saves no document over a draft that holds
+  what came after.
+- **What a recording names is not trusted.** A draft is known by a number
+  that DukUI made, and by nothing else that could be a path. On a computer
+  that does not run Dukovo, DukUI's file calls refuse every file outside of
+  the folders made for the run.
 - **What is no code is read again by the program that runs:** words,
   icons, pictures and `bundle.toml`.
 - **The same recording serves the tests and the inspector.** `dukovo
@@ -78,5 +88,7 @@ again reaches the same state.
   recording was played.
 - An app that keeps state in a `static`, or changes it outside `run`, loses
   it with each build. `dukovo check` names such calls where it sees them.
-- What the person typed is in the recording. It stays in memory, or is a file
-  that the developer asked for.
+- What the person typed is in the recording, and so are the documents they
+  opened. It stays in memory, or is a file that the developer asked for. The
+  one that an app leaves for its next build goes as that is asked to end, or
+  as the app starts without being asked to play it.

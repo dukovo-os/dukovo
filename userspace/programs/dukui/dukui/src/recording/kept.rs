@@ -27,6 +27,7 @@
 //! how many references a method's receiver takes ([`Keep`] and [`Back`]):
 //! the compiler tries the one with the most first.
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::io;
 use std::marker::PhantomData;
@@ -42,10 +43,10 @@ use crate::command::Commands;
 use crate::encoding::{In, Out, Value};
 use crate::image::{Image, ImageKind};
 use crate::time::Date;
-use crate::{DateTime, FileRef, Secret, Url};
+use crate::{Carried, DateTime, FileRef, FileToken, Secret, Url, context};
 
 /// Why a value is not in a recording: the name of the type that has no form
-/// there.
+/// there, or what it is in words that begin with "a".
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unkept(pub &'static str);
 
@@ -235,13 +236,16 @@ pub fn from_arguments<C: Commands>(id: &str, form: &Json) -> Result<C, Unfit> {
     })
 }
 
-/// The fields of an internal command, for the derive.
+/// The fields of an internal command, or nothing for one that has none.
 pub fn record<const N: usize>(fields: [(&str, Result<Json, Unkept>); N]) -> Result<Json, Unkept> {
+    if N == 0 {
+        return Ok(Json::Null);
+    }
     let fields = fields.into_iter().map(|(name, form)| Ok((name.to_owned(), form?)));
     fields.collect::<Result<Map<_, _>, Unkept>>().map(Json::Object)
 }
 
-/// The field `name` of what [`record`] gave, for the derive.
+/// The field `name` of what [`record`] gave.
 pub fn field<T>(
     from: &Json,
     name: &str,
@@ -322,20 +326,27 @@ macro_rules! own_record {
 }
 
 /// Writes [`Own`] for an enum of DukUI's, each variant by its name, with
-/// what it holds.
+/// what it holds, whose names here are those of the fields.
 macro_rules! own_variants {
     ($name:ident $(<$key:ident: $($bound:path),+>)? {
         $($plain:ident),* $(,)?
-        $(; $($holds:ident($of:ident)),+ $(,)?)?
+        $(; $($holds:ident $(($($of:ident),+))? $({ $($field:ident),+ })?),+ $(,)?)?
     }) => {
         impl $(<$key: $($bound +)+>)? $crate::recording::kept::Own for $name $(<$key>)? {
             fn keep(&self) -> Result<serde_json::Value, $crate::recording::kept::Unkept> {
                 #[allow(unreachable_patterns, reason = "an enum of this list alone has no other")]
                 match self {
                     $($name::$plain => Ok(stringify!($plain).into()),)*
-                    $($($name::$holds($of) => Ok(serde_json::json!({
-                        stringify!($holds): $crate::recording::kept::Own::keep($of)?
-                    })),)+)?
+                    $($($name::$holds $(($($of),+))? $({ $($field),+ })? => {
+                        let held = $crate::recording::kept::record([
+                            $($((stringify!($of), $crate::recording::kept::Own::keep($of)),)+)?
+                            $($((
+                                stringify!($field),
+                                $crate::recording::kept::Own::keep($field),
+                            ),)+)?
+                        ]);
+                        $crate::recording::kept::under(stringify!($holds), held)
+                    })+)?
                     _ => Err($crate::recording::kept::Unkept::of::<Self>()),
                 }
             }
@@ -344,8 +355,14 @@ macro_rules! own_variants {
                 $(if from == stringify!($plain) {
                     return Some($name::$plain);
                 })*
-                $($(if let Some($of) = from.get(stringify!($holds)) {
-                    return $crate::recording::kept::Own::back($of).map($name::$holds);
+                $($(if let Some(held) = from.get(stringify!($holds)) {
+                    return Some($name::$holds $((
+                        $($crate::recording::kept::Own::back(held.get(stringify!($of))?)?,)+
+                    ))? $({
+                        $($field: $crate::recording::kept::Own::back(
+                            held.get(stringify!($field))?
+                        )?,)+
+                    })?);
                 })+)?
                 None
             }
@@ -353,7 +370,61 @@ macro_rules! own_variants {
     };
 }
 
-pub(crate) use {own_record, own_variants};
+/// Writes, in the [`Commands`] of a group of DukUI's own, the ID of each
+/// command and how a recording holds what it carries: a list of the IDs with
+/// the commands, whose fields have the names given here.
+macro_rules! own_commands {
+    ($($id:literal => $name:ident $(($($of:ident),+))? $({ $($field:ident),+ })?),+ $(,)?) => {
+        fn id(&self) -> &'static str {
+            match self {
+                $(Self::$name { .. } => $id,)+
+            }
+        }
+
+        fn write_down(&self) -> Result<serde_json::Value, $crate::recording::kept::Unkept> {
+            if !$crate::recording::KEPT {
+                return Err($crate::recording::kept::Unkept::of::<Self>());
+            }
+            match self {
+                $(Self::$name $(($($of),+))? $({ $($field),+ })? => {
+                    $crate::recording::kept::record([
+                        $($((stringify!($of), $crate::recording::kept::Own::keep($of)),)+)?
+                        $($((
+                            stringify!($field),
+                            $crate::recording::kept::Own::keep($field),
+                        ),)+)?
+                    ])
+                })+
+            }
+        }
+
+        fn read_down(
+            id: &str,
+            kept: &serde_json::Value,
+        ) -> Result<Self, $crate::recording::kept::Unfit> {
+            match id {
+                $($id if $crate::recording::KEPT => Ok(Self::$name $(($(
+                    $crate::recording::kept::field(
+                        kept,
+                        stringify!($of),
+                        $crate::recording::kept::Own::back,
+                    )?,
+                )+))? $({ $(
+                    $field: $crate::recording::kept::field(
+                        kept,
+                        stringify!($field),
+                        $crate::recording::kept::Own::back,
+                    )?,
+                )+ })?),)+
+                _ => {
+                    // No command of the group may carry anything.
+                    let _ = kept;
+                    Err($crate::recording::kept::Unfit::NoCommand)
+                }
+            }
+        }
+    };
+}
 
 /// The types whose form is that of a command's argument.
 macro_rules! own_by_value {
@@ -371,6 +442,22 @@ macro_rules! own_by_value {
 }
 
 own_by_value!(bool, i32, i64, u32, u64, f64, String, Date, DateTime, Duration, Url);
+
+/// The types of DukUI's own whose form is serde's.
+macro_rules! own_by_serde {
+    ($($kind:ty),* $(,)?) => {$(
+        impl $crate::recording::kept::Own for $kind {
+            fn keep(&self) -> Result<serde_json::Value, $crate::recording::kept::Unkept> {
+                serde_json::to_value(self)
+                    .map_err(|_| $crate::recording::kept::Unkept::of::<$kind>())
+            }
+
+            fn back(from: &serde_json::Value) -> Option<$kind> {
+                <$kind as serde::Deserialize>::deserialize(from).ok()
+            }
+        }
+    )*};
+}
 
 /// The whole numbers that are no command's argument.
 macro_rules! own_numbers {
@@ -452,19 +539,65 @@ impl<T: Own> Own for Option<T> {
 /// A list of a type of DukUI's own, but for bytes, which are text.
 macro_rules! own_lists {
     ($($kind:ty),* $(,)?) => {$(
-        impl Own for Vec<$kind> {
-            fn keep(&self) -> Result<Json, Unkept> {
-                self.iter().map(Own::keep).collect::<Result<Vec<Json>, Unkept>>().map(Json::Array)
+        impl $crate::recording::kept::Own for Vec<$kind> {
+            fn keep(&self) -> Result<serde_json::Value, $crate::recording::kept::Unkept> {
+                self.iter().map($crate::recording::kept::Own::keep).collect()
             }
 
-            fn back(from: &Json) -> Option<Vec<$kind>> {
-                from.as_array()?.iter().map(Own::back).collect()
+            fn back(from: &serde_json::Value) -> Option<Vec<$kind>> {
+                $crate::recording::kept::list(from, $crate::recording::kept::Own::back)
             }
         }
     )*};
 }
 
-own_lists!(FileRef, String, Url, (Range<usize>, String));
+pub(crate) use {own_by_serde, own_commands, own_lists, own_record, own_variants};
+
+own_lists!(u32, FileRef, String, Url, (Range<usize>, String));
+
+impl<T: Own, E: Own> Own for Result<T, E> {
+    fn keep(&self) -> Result<Json, Unkept> {
+        match self {
+            Ok(value) => under("Ok", value.keep()),
+            Err(error) => under("Err", error.keep()),
+        }
+    }
+
+    fn back(from: &Json) -> Option<Result<T, E>> {
+        answer(from, T::back, E::back)
+    }
+}
+
+impl<T: Own> Own for Box<T> {
+    fn keep(&self) -> Result<Json, Unkept> {
+        T::keep(self)
+    }
+
+    fn back(from: &Json) -> Option<Box<T>> {
+        T::back(from).map(Box::new)
+    }
+}
+
+impl<T: Own + Send + 'static> Own for Carried<T> {
+    fn keep(&self) -> Result<Json, Unkept> {
+        carried(self.look(Own::keep))
+    }
+
+    fn back(from: &Json) -> Option<Carried<T>> {
+        T::back(from).map(Carried::new)
+    }
+}
+
+/// What the window of a document read, whose types the app's desk knows.
+impl Own for Box<dyn Any + Send> {
+    fn keep(&self) -> Result<Json, Unkept> {
+        context::desk().ok_or(Unkept::of::<Self>())?.keep_read(&**self)
+    }
+
+    fn back(from: &Json) -> Option<Box<dyn Any + Send>> {
+        context::desk()?.read_back(from)
+    }
+}
 
 impl<A: Own, B: Own> Own for (A, B) {
     fn keep(&self) -> Result<Json, Unkept> {
@@ -518,6 +651,18 @@ impl Own for FileRef {
 
     fn back(from: &Json) -> Option<FileRef> {
         PathBuf::back(from).map(FileRef::handed)
+    }
+}
+
+/// Its path alone: what tells the file under another name is another in
+/// each run.
+impl Own for FileToken {
+    fn keep(&self) -> Result<Json, Unkept> {
+        Own::keep(&self.as_kept())
+    }
+
+    fn back(from: &Json) -> Option<FileToken> {
+        FileRef::back(from).map(|file| file.keep())
     }
 }
 

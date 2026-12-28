@@ -24,7 +24,7 @@ use std::fs::File;
 use std::io::Seek;
 use std::os::fd::OwnedFd;
 
-use dkv::develop::{News, id_of, is_developed};
+use dkv::develop::{FromFolder, News, id_of};
 use manifest::bundle::{Manifest, RunsWith};
 
 use super::folder::{self, Signed};
@@ -51,8 +51,8 @@ pub fn open(found: &Found, from: &str, places: &str) -> Result<Sealed, String> {
     if list != found.list || key != found.key {
         return Err(format!("{from}: another build was put there as it started: run it again"));
     }
-    if is_developed(&found.id) {
-        manifest.id.0 = id_of(&manifest.id.0);
+    if let Some(what) = FromFolder::of(&found.id) {
+        manifest.id.0 = id_of(&manifest.id.0, what);
     }
     if manifest.full_id() != found.id {
         return Err(format!("{from}: its manifest is {}'s", manifest.full_id()));

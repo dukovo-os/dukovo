@@ -104,6 +104,9 @@ pub(crate) struct Service {
     /// The files that the app follows.
     #[cfg(any(target_os = "linux", target_os = "radix"))]
     follows: follows::Follows,
+    /// How a stand-in saves, which serves no filesystem.
+    #[cfg(test)]
+    saves: OnceLock<stand_in::Saves>,
 }
 
 /// What an answer brings: files, each with a descriptor if one came.
@@ -132,6 +135,8 @@ impl Service {
             confined,
             #[cfg(any(target_os = "linux", target_os = "radix"))]
             follows: follows::Follows::default(),
+            #[cfg(test)]
+            saves: OnceLock::new(),
         })
     }
 
@@ -201,6 +206,18 @@ impl Service {
         file.ok_or(NotDone::Refused(Refused::NotYours))
     }
 
+    /// Has `made`, which the app made beside the file at `path`, take that
+    /// file's place. The two are on different drives as likely as not: docd
+    /// copies the one over the other as it is asked for the rename.
+    #[cfg_attr(not(test), expect(clippy::unused_self, reason = "a test's saves in its own way"))]
+    pub(super) fn save(&self, made: &Path, path: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(saves) = self.saves.get() {
+            return saves.save(made, path);
+        }
+        std::fs::rename(made, path)
+    }
+
     /// `files`, with what docd says of those that it serves and that nothing
     /// was said of yet. Without its answer they stay as they are.
     pub(super) fn tells_of(self: &Arc<Service>, files: Vec<FileRef>) -> Vec<FileRef> {
@@ -228,7 +245,8 @@ impl Service {
     /// the app `app`, and waits until the copy is there to stay.
     pub(crate) fn keep_version(&self, path: &Path, why: Kept, app: &str) -> Result<(), NotDone> {
         let app = self.said(app);
-        match self.begin(apps::Ask::Keep { file: text(path)?, why, app }, &[])?.answer()?.0 {
+        let keep = apps::Ask::Keep { file: text(path)?, why, beside: false, app };
+        match self.begin(keep, &[])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),
         }
@@ -243,7 +261,7 @@ impl Service {
         app: &str,
     ) -> Result<(), NotDone> {
         let app = self.said(app);
-        let keep = apps::Ask::Keep { file: text(path)?, why: Kept::LeftOut, app };
+        let keep = apps::Ask::Keep { file: text(path)?, why: Kept::LeftOut, beside: true, app };
         match self.begin(keep, &[left_out])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),

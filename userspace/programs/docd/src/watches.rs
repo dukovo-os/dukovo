@@ -28,7 +28,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use file_job::files::reach;
+use file_job::files::way_of_app;
 use file_job::system::System;
 use file_job::why::why;
 use file_work::apps::{Answer, Refused};
@@ -39,6 +39,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::watch::{Changed, Watch, Watched};
 
 use crate::desk::Conn;
+use crate::documents::Common;
 use crate::hands::Hands;
 use crate::outbox::Outbox;
 use crate::process::thread;
@@ -107,18 +108,22 @@ pub struct Watches {
 struct Shared {
     watch: Watch,
     hands: Hands,
+    /// The person's home.
+    home: String,
     asked: Mutex<Asked>,
 }
 
 impl Watches {
-    /// Follows nothing yet. `hands` has what each app may know of, and `ends`
+    /// Follows nothing yet. `common` has what each app may know of, and `ends`
     /// is told of each request that is over and that the app did not close.
     ///
     /// # Errors
     ///
     /// When there can be no more watches or threads.
-    pub fn new(hands: Hands, ends: impl Fn(Asker) + Send + 'static) -> io::Result<Watches> {
-        let shared = Arc::new(Shared { watch: Watch::new()?, hands, asked: Mutex::default() });
+    pub fn new(common: Common, ends: impl Fn(Asker) + Send + 'static) -> io::Result<Watches> {
+        let Common { hands, home, .. } = common;
+        let shared =
+            Arc::new(Shared { watch: Watch::new()?, hands, home, asked: Mutex::default() });
         let (until, closes) = UnixStream::pair()?;
         let tells = Arc::clone(&shared);
         thread("watches", move || tells.tell_until(&closes, &ends))?;
@@ -186,9 +191,9 @@ impl Shared {
         let on = On { above, within: watches(place).ok() };
         // The watches follow links, and an app is to hear of nothing that it
         // does not have.
-        if let Err(error) = reach(&System, folder) {
+        if let Err(why) = way_of_app(&System, place, &self.home) {
             self.stop(&self.asked(), on, place);
-            return Err(error);
+            return Err(why.into());
         }
         Ok(on)
     }

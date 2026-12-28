@@ -100,6 +100,8 @@ pub enum Lost {
     NotSaved(String),
     /// The program that showed did not answer.
     Hangs,
+    /// The program that showed ended by itself.
+    Stopped(Ended),
     /// The next one ended as it did it again.
     Ended(Ended),
     /// It did not come to an end with it.
@@ -322,6 +324,7 @@ impl<S: Starts> Screen<S> {
         let saves = self.next.as_ref().filter(is_saving).and_then(|next| next.until);
         self.keeps = None;
         if !goes_on {
+            self.recorded = false;
             self.held.clear();
         }
         self.begin(which, goes_on);
@@ -335,6 +338,14 @@ impl<S: Starts> Screen<S> {
             front.tell(Tell::Save(self.starts.recording()));
             (next.step, next.until) = (Step::Saves, Some(now + SAVES_MOST));
         } else {
+            // Nothing was written down before the program was gone. The
+            // person was done with one that they closed.
+            let lost = match &self.trouble {
+                Some(Trouble::Ended(ended)) => Some(Lost::Stopped(ended.clone())),
+                Some(Trouble::NotStarted(why)) => Some(Lost::NotSaved(why.clone())),
+                _ => None,
+            };
+            self.keeps = lost.map(Kept::Nothing);
             self.leave(now);
         }
     }
@@ -357,11 +368,11 @@ impl<S: Starts> Screen<S> {
         self.next = Some(Next { side, goes_on, step, until: None, played: false });
     }
 
-    /// Ends what runs over `trouble`. The last picture stays.
+    /// Ends what runs over `trouble`. The last picture stays, and so does
+    /// what was written down, for the build after this one.
     fn fail(&mut self, trouble: Trouble) {
         self.next = None;
         self.past.end();
-        self.recorded = false;
         self.held.clear();
         if let Some(front) = &mut self.front {
             front.runs = None;
@@ -405,9 +416,8 @@ impl<S: Starts> Screen<S> {
     }
 
     /// Has the next program begin as the app does, since what was done is
-    /// `lost`.
+    /// `lost` for it.
     fn forget(&mut self, lost: Lost, now: Instant) {
-        self.recorded = false;
         self.keeps = Some(Kept::Nothing(lost));
         self.leave(now);
     }
@@ -524,7 +534,7 @@ impl<S: Starts> Screen<S> {
                 front.scene.question = None;
                 let by_itself = front.runs.take().is_some();
                 match step {
-                    Some(Step::Saves) => self.forget(Lost::Ended(ended), now),
+                    Some(Step::Saves) => self.forget(Lost::Stopped(ended), now),
                     Some(Step::Leaves) => self.open(now),
                     Some(Step::Plays | Step::Opens) => {}
                     None if by_itself && ended.good => self.fail(Trouble::Closed),

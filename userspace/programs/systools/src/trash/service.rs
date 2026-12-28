@@ -85,6 +85,16 @@ impl Service {
         }
     }
 
+    /// Takes all files back that the app `app` was handed, whichever maker's
+    /// it is.
+    pub(crate) fn take_back_all(&mut self, app: &str) -> Result<(), Fail> {
+        let all = apps::Manage::TakeBack { app: app.into(), files: Vec::new() };
+        match self.manage(all)? {
+            apps::Answer::Ok => Ok(()),
+            _ => Err(fail("the file service answered out of turn".into())),
+        }
+    }
+
     /// What the apps have in their hands.
     pub(crate) fn held(&mut self) -> Result<Vec<apps::Held>, Fail> {
         let asked = self.ask(Ask::Manage(apps::Manage::Held { app: None }))?;

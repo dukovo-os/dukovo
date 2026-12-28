@@ -327,7 +327,7 @@ impl Outside {
             move || sharing::say(&authd, me, &touched)
         })?;
         let (common, keeper) = common(&person, &state, desktop, &to)?;
-        let watches = Watches::new(common.hands.clone(), {
+        let watches = Watches::new(common.clone(), {
             let to = to.clone();
             move |(conn, id)| send(&to, Heard::Listed { conn, id })
         })?;

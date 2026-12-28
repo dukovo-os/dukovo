@@ -203,11 +203,17 @@ impl Handing {
         // An app gets no file by having it opened, nor the right to change
         // one: both are the person's to give. A copy is its own.
         let own = by.filter(|by| !entry.copy && With::of(&opener.launcher).app == by.id);
-        let has = |change| own.is_none_or(|by| self.common.hands.has(by, &entry.place, change));
-        if !has(false) {
+        let has = |by| self.common.hands.has(by, &entry.place, false);
+        if !own.is_none_or(has) {
             return Err(NotOpenedWhy::Asks);
         }
-        let change = entry.change && opener.change && !read_only && has(true);
+        // Another app gets to change what the desktop goes by only from one
+        // that may.
+        let may_change = |by| {
+            self.may_change(by, &entry.place) || own.is_none() && !self.is_guarded(&entry.place)
+        };
+        let may_change = entry.copy || by.is_none_or(may_change);
+        let change = entry.change && opener.change && !read_only && may_change;
         let entry = self.with_related(Entry { change, ..entry }, &opener.related, by);
         Ok((opener, entry))
     }

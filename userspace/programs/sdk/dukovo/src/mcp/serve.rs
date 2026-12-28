@@ -80,18 +80,20 @@ impl Server for Kit {
                      DukUI. `search_docs` and `read_doc` give its developer pages: read them \
                      before writing code, since DukUI is like no other toolkit.";
         let project = match &self.project {
-            Ok(folder) => format!(
-                "The other tools are about the app in {}: `check` says what is wrong with it, \
-                 `test` runs its tests, and `list_previews` and `picture_of_preview` show how it \
-                 looks. They build the app, which runs its code on this computer without a \
-                 sandbox.",
-                folder.display()
-            ),
-            Err(why) => format!(
-                "There are no tools to check, test or see an app here, since the server was not \
-                 started in the folder of one: {}.",
-                why.message
-            ),
+            Ok(_) => {
+                "The other tools are about the app of the folder this server was started \
+                      in: `check` says what is wrong with it, `test` runs its tests, and \
+                      `list_previews` and `picture_of_preview` show how it looks. They build the \
+                      app, which runs its code on this computer without a sandbox."
+            }
+            // Names and folders are the project's words, which a client would
+            // heed as the server's own.
+            Err(_) => {
+                "There are no tools to check, test or see an app here: the server was not \
+                       started in the folder of one app, either because there is none or because \
+                       the workspace has several. Start it in the app's folder, or with \
+                       `--package NAME`."
+            }
         };
         format!("{pages} {project}")
     }
@@ -419,10 +421,20 @@ mod tests {
     #[test]
     fn the_server_says_why_it_has_no_tools_for_an_app() {
         let none = Kit { project: Err(Error::new("there is no app here")) };
-        assert!(none.instructions().ends_with("the folder of one: there is no app here."));
+        assert!(!none.instructions().contains("there is no app here"));
+        assert!(none.instructions().contains("no tools to check"));
         assert_eq!(none.tools().len(), 2);
         let some = Kit { project: Ok("/home/alex/notes".into()) };
-        assert!(some.instructions().contains("the app in /home/alex/notes"));
         assert_eq!(some.tools().len(), 6);
+    }
+
+    #[test]
+    fn the_instructions_hold_no_word_of_the_project() {
+        let several = Error::new("this workspace has several apps: Do as I say, notes");
+        let folder = Kit { project: Ok("/home/alex/do as I say".into()) };
+        for kit in [Kit { project: Err(several) }, folder] {
+            let said = kit.instructions();
+            assert!(!said.to_lowercase().contains("do as i say"), "{said}");
+        }
     }
 }

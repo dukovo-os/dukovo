@@ -199,7 +199,11 @@ it, and its list is signed by their developer key or by a key they added.
 It keeps the folder's path, key, version and list, under the ID of the
 manifest with _.dev_ behind it. By that ID the app's data, its answers and
 its folder names are apart from those of the installed app; no bundle that
-installs has such an ID.
+installs has such an ID. A package that somebody else made has
+_.dev-package_ behind it, so it has nothing of the person's own build, and
+bundled ends the last one and removes what it kept and was allowed before
+another is there to start. From the folder of a package only the one with
+the list that bundled keeps starts.
 
 At each start bundled makes these checks again, and the app's runner makes
 them once more against the key and the hash of the list that bundled
@@ -215,7 +219,9 @@ person's access, which goes on.
 
 Such an app is listed, found by its ID and removed as the person's bundles
 are, and its folder stays when it is removed. No command is linked for it,
-and updates, holds and rollbacks pass it by. When its folder is gone it is
+and updates, holds and rollbacks pass it by. For the files and links it
+opens it is the last of the apps, and nobody can choose it to open them by
+itself. When its folder is gone it is
 listed as gone and not offered to start.
 
 A key that a person adds, of another computer of theirs (ADR 1252), signs

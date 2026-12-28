@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 use dukui_platform::files::sync_folder;
 
 use super::streams::DocumentReader;
-use crate::file::STAGED;
+use crate::file::{STAGED, within};
 use crate::{FileError, FileErrorKind, RelativePath};
 
 /// How many hidden names are tried for one member.
@@ -118,6 +118,7 @@ pub struct PackageWriter {
 impl PackageWriter {
     /// Writes to `folder`, which is made if it is not there.
     pub(super) fn to(folder: PathBuf) -> Result<PackageWriter, FileError> {
+        within::reaches(&folder)?;
         fs::create_dir_all(&folder)?;
         Ok(PackageWriter { folder, staged: VecDeque::new(), stays: BTreeSet::new() })
     }

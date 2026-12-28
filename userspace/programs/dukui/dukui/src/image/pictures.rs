@@ -196,6 +196,9 @@ pub(crate) type Reader = Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send>;
 
 #[derive(Debug, Default)]
 struct State {
+    /// The first picture that was missing from what [`Pictures::at_once`]
+    /// is for, by its name.
+    missing: Option<String>,
     budget: usize,
     used: usize,
     /// Counts lookups, to order the entries by when they were shown.
@@ -257,7 +260,14 @@ pub(crate) struct Pictures {
     waker: RefCell<Option<Waker>>,
     /// For a view that no window shows, which is drawn once: until when a
     /// picture is read and decoded by the lookup that asks for it.
-    at_once: Option<Instant>,
+    at_once: Option<AtOnce>,
+}
+
+/// Pictures that are read by the thread that asks for them.
+#[derive(Clone, Copy, Debug)]
+struct AtOnce {
+    /// When it stops reading, or none where every picture is waited for.
+    until: Option<Instant>,
 }
 
 impl std::fmt::Debug for Pictures {
@@ -282,10 +292,25 @@ impl Pictures {
     }
 
     /// The same for a view that is drawn once, on a thread that may wait:
-    /// every picture is there at the lookup that asks for it, until `until`.
-    /// From then on none is read, and a placeholder stands for each.
-    pub(crate) fn at_once(self, until: Instant) -> Pictures {
-        Pictures { at_once: Some(until), ..self }
+    /// every picture is there at the lookup that asks for it. Where `until`
+    /// is given, none is read from then on, and a placeholder stands for
+    /// each.
+    pub(crate) fn at_once(self, until: Option<Instant>) -> Pictures {
+        Pictures { at_once: Some(AtOnce { until }), ..self }
+    }
+
+    /// Takes that what was drawn has nothing, or a placeholder, where the
+    /// picture of `source` should be. Only [`Pictures::at_once`] keeps it:
+    /// elsewhere the picture may come yet.
+    pub(crate) fn is_missing(&self, source: &ImageSource) {
+        if self.at_once.is_some() {
+            self.state.borrow_mut().missing.get_or_insert_with(|| name(source));
+        }
+    }
+
+    /// The first picture that was missing, by its name.
+    pub(crate) fn missing(&self) -> Option<String> {
+        self.state.borrow().missing.clone()
     }
 
     /// The same pictures with nothing read yet, whose files are others now.
@@ -716,8 +741,8 @@ impl Pictures {
                 Box::new(move || drawn(Header::still(width, height), within, draw))
             }
         };
-        if let Some(until) = self.at_once {
-            if Instant::now() >= until {
+        if let Some(AtOnce { until }) = self.at_once {
+            if until.is_some_and(|until| Instant::now() >= until) {
                 return false;
             }
             // The channel lives as long as these pictures, so it takes it.
@@ -861,6 +886,16 @@ fn key(source: &ImageSource) -> Option<Key> {
         Source::Asset(name) => Some(Key::Asset(Arc::clone(name))),
         Source::Loaded(load) => Some(Key::Loaded(load.key().to_owned())),
         Source::Drawn(draw) => Some(Key::Drawn(draw.key().to_owned())),
+    }
+}
+
+/// What the person knows the picture of `source` as.
+fn name(source: &ImageSource) -> String {
+    match source.source() {
+        Source::Held(_) => String::new(),
+        Source::Asset(name) => name.to_string(),
+        Source::Loaded(load) => load.name(),
+        Source::Drawn(draw) => draw.key().to_owned(),
     }
 }
 

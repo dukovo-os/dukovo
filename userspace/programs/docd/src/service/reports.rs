@@ -324,6 +324,7 @@ impl Service {
         };
         job.steps = steps;
         job.ledger.clone_from(&order.plan.ledger);
+        job.through_none = order.plan.through_none;
         if leaves && job.is_back() {
             job.rest.clone_from(&order.steps);
         }

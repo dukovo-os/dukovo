@@ -27,7 +27,7 @@ use super::{Finding, Level, SOURCE_MAX, Source, Spot, spot_in, unrecorded};
 use crate::advice::Place;
 use crate::packages::{self, Part};
 use crate::preview::{programs, running, until_stopped};
-use crate::say::printable;
+use crate::say::{Tone, printable};
 use crate::{Env, outside, work};
 
 /// What every clock says, so that the same project has the same findings on
@@ -138,6 +138,8 @@ pub(super) fn look(
     let mut languages: BTreeSet<String> = messages.into_iter().map(|m| m.language).collect();
     languages.remove(&Shown::default().language);
     let looks = looks(&languages);
+    // The build takes minutes, and without a terminal no line of progress says so.
+    env.say.news(Tone::Faint, "building", "the previews, for this computer", &[]);
     let shown = until_stopped(env, |stop| show(env, &app, &resources, &looks, timed, stop));
     // The line is gone before anything else is said, such as why it failed.
     env.say.progress("");

@@ -27,6 +27,10 @@ output it writes, a line each, how far it is, what it asks, what it left out
 and the steps to undo it. If standard output closes, it stops as if it were
 told to.
 
+A person may come to a folder by a link, so the links on the way to a file are
+followed as the work begins, and from then on it goes through none. The plan for
+work that an app asked for says that it goes through none from the first.
+
 With a _descriptor_, the number of one that was left open for it, the plan alone
 comes on standard input, and what is said while it runs on that descriptor.
 A job as root is only done this way: its plan comes from authd, which checked

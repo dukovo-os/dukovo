@@ -433,3 +433,25 @@ fn an_sdk_that_is_only_partly_there_is_not_called_good() {
     scratch.write(&format!("1.0/rust/{}", app_build::kit::WHOLE), &"0".repeat(64));
     assert!(matches!(sdk_in(&folder, None), Sdk::Here { .. }));
 }
+
+#[test]
+fn a_mac_whose_rustup_is_not_on_the_path_is_told_to_add_it() {
+    let mac = Fake::new(System::MacOs).file("/opt/homebrew/opt/rustup/bin/rustup", "");
+    let row = checks::rust(&mac, None);
+    assert_eq!(row.state, State::Missing);
+    assert!(row.text.contains("not on PATH"), "{}", row.text);
+    assert_eq!(
+        shown(&row),
+        "echo 'export PATH=\"/opt/homebrew/opt/rustup/bin:$PATH\"' >> ~/.zprofile, then open a new terminal"
+    );
+}
+
+#[test]
+fn an_old_clang_is_told_what_brings_a_newer_one() {
+    let mac = Fake::new(System::MacOs).program("clang -dumpversion", "17.0.0\n");
+    assert_eq!(shown(&checks::c_compiler(&mac, true)), "brew install llvm");
+    let mac = mac.program("/opt/homebrew/opt/llvm/bin/clang -dumpversion", "21.1.0\n");
+    assert_eq!(checks::c_compiler(&mac, true).state, State::Good);
+    let linux = ubuntu().program("clang -dumpversion", "18.1.3\n");
+    assert_eq!(shown(&checks::c_compiler(&linux, true)), "sudo apt install clang-20");
+}

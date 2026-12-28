@@ -43,7 +43,11 @@ written can be written until the program ends.
   until all of the new is on the disk. After a write that failed, or that a crash
   cut off, the file gets back what it held, unless somebody has changed it since.
   While that cannot be done, as on a drive that was pulled out, docd keeps what it
-  held and tries again, and a later docd does too.
+  held and tries again, and a later docd does too. Just before the new file takes
+  the place of the old one docd looks at that again: what another program made of
+  it meanwhile stays, and the app hears EBUSY. An error of the last step, which
+  writes out the name, is the app's to hear too. The new file has the time of
+  what the app wrote, so that the app knows it again.
 - **What an app makes beside a file goes with the run.** Under any other name
   than the file's own it lies in docd's folder, since the app was handed the file
   and not the folder it is in. docd cannot tell such a file from the ones that
@@ -62,11 +66,19 @@ written can be written until the program ends.
 - **A folder that was handed over is handed whole**, but does not show what
   programs keep in the person's home, such as `~/.ssh`, unless that very folder
   was chosen. The way to a file goes through folders alone and never through a
-  link, and no link can be made there. Nor does the Trash follow one for an app.
+  link, and no link can be made there. A job for an app goes through none either:
+  its order says so, and file-job holds to it as it works. docd looks at a file
+  that is to be moved once more when nobody changes it any longer.
+- **The versions that docd keeps are shown to no app**, by whatever name a drive
+  finds their folder. One function says so for all that an app names by its path.
 - **What the desktop runs or goes by stays as it is** (ADR 1214), and so does
   the folder of docd, in whatever folder they were handed over: docd follows the
   links on the way to them, for a person who keeps their settings elsewhere.
-  Only a settings file that the person chose itself is the app's to change.
+  Only a settings file that the person chose itself is the app's to change. That
+  holds for what an app has docd do as well: such a file is not moved, nothing is
+  moved or put back to where one would be, and an app that offers or opens one
+  gives nobody the right to change it. Capitals do not count in these names, and
+  a folder is guarded by whatever name its drive finds it.
 - **An app can say in its manifest what goes along with a file**: a film's
   subtitles by the same name, or the folder that a project lies in, if that is a
   folder of its own. The chooser says that it comes too. When an app opens a

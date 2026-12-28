@@ -27,6 +27,8 @@ pub mod asks;
 pub mod folder;
 pub mod opened;
 
+use manifest::unseen::hides_characters;
+
 use super::minisign::PublicKey;
 use super::registry::{Installed, Place, checked_full_id, checked_hex, fields, lines, number};
 
@@ -48,20 +50,15 @@ pub const FROM_MAX: usize = 64;
 pub const FROM_UNNAMED: &str = "another computer";
 
 /// Checks the name of the computer a key came from, which a notification
-/// and a list show: a line of 1 to [`FROM_MAX`] characters with no control
-/// character, and none that changes how the text around it is laid out.
+/// and a list show: a line of 1 to [`FROM_MAX`] characters, each of which
+/// shows, so that no two names look alike and none looks empty.
 ///
 /// # Errors
 ///
 /// When `name` is none.
 pub fn check_from(name: &str) -> Result<(), String> {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}')
-            || matches!(c, '\u{2060}'..='\u{206f}' | '\u{61c}' | '\u{feff}')
-    };
     let fits = (1..=FROM_MAX).contains(&name.chars().count());
-    if !fits || name.trim() != name || name.chars().any(hidden) {
+    if !fits || name.trim() != name || hides_characters(name) {
         return Err(format!(
             "{name:?} is not the name of a computer: 1 to {FROM_MAX} characters on one line"
         ));
@@ -409,7 +406,8 @@ mod tests {
             assert_eq!(check_from(name), Ok(()), "{name}");
         }
         let long = "n".repeat(FROM_MAX + 1);
-        for name in ["", " ", "a\tb", "a\nb", "a\u{1b}[2J", "a\u{202e}b", " a", &long] {
+        let hides = ["a\u{1b}[2J", "a\u{202e}b", "a\u{ad}b", "\u{3164}", "\u{2800}"];
+        for name in ["", " ", "a\tb", "a\nb", " a", &long].into_iter().chain(hides) {
             assert!(check_from(name).is_err(), "{name:?}");
         }
     }

@@ -70,7 +70,11 @@ fn package_in(built: &Path) -> Result<PathBuf> {
 /// file the project gives it are as the project has them, and there is no
 /// other but its program, an icon of the system's set and the licenses of
 /// what it is made of.
-fn hold_to(project: &Project, folder: &Path) -> std::result::Result<(), String> {
+///
+/// # Errors
+///
+/// What is not so, in words that follow the bundle's name.
+pub fn hold_to(project: &Project, folder: &Path) -> std::result::Result<(), String> {
     let read =
         |path: PathBuf| std::fs::read(&path).map_err(|why| format!("{}: {why}", path.display()));
     let wanted = manifest_of(project).map_err(|error| error.message)?;

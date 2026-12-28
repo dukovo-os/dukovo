@@ -171,6 +171,15 @@ impl Trace {
         shown.then_some(&callers.of)
     }
 
+    /// A record was not written, which the next one says. It may have held
+    /// what is mapped to run, so that is told of again.
+    fn loses(&self) {
+        self.lost.store(true, Ordering::Relaxed);
+        if let Some(Callers { of: CallersOf::Calls(code), .. }) = &self.callers {
+            code.moved.store(true, Ordering::Relaxed);
+        }
+    }
+
     /// The program counter, stack pointer and frame pointer of `process`'s
     /// running thread, whose call was refused, if its record is to show
     /// them: the first time it is refused as `words` and `place` say from
@@ -427,7 +436,7 @@ fn new_record(trace: &Trace) -> Option<alloc::vec::Vec<u8, Kmalloc>> {
     let words = trace.callers.as_ref().is_some_and(|c| matches!(c.of, CallersOf::Calls(_)));
     let room = TRACE_RECORD_MAX as usize + if words { WORDS_ROOM } else { 0 };
     if bytes.try_reserve_exact(room).is_err() {
-        trace.lost.store(true, Ordering::Relaxed);
+        trace.loses();
         return None;
     }
     zeros(&mut bytes, TraceRecord::SIZE);
@@ -784,7 +793,7 @@ fn write(
     match trace.pipe.write_keeping(&Slice(&bytes), keep, !wait) {
         Ok(_) => {}
         Err(status) if is_gone(status) => leave(process, trace),
-        Err(_) => trace.lost.store(true, Ordering::Relaxed),
+        Err(_) => trace.loses(),
     }
 }
 

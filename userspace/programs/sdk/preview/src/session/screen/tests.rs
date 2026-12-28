@@ -451,6 +451,53 @@ fn a_change_that_ends_the_app_at_once_keeps_the_last_picture() {
 }
 
 #[test]
+fn what_was_done_outlasts_a_build_that_ends_as_it_opens() {
+    let mut rig = Rig::playing();
+    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
+    rig.ends(1, true);
+    rig.ends(2, false);
+    rig.asked();
+    rig.build("quick");
+    let plays = |number| told(number, Tell::Play("steps".into()));
+    assert_eq!(rig.asked(), [(3, started("quick", false)), plays(3), shown(3)]);
+    // This one ends as it does it again, and once more without it.
+    rig.ends(3, false);
+    rig.ends(4, false);
+    rig.asked();
+    rig.build("quick");
+    assert_eq!(rig.asked(), [(5, started("quick", false)), plays(5), shown(5)]);
+    rig.says(5, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
+    rig.paints(5, 8);
+    assert_eq!((rig.color(), rig.screen.kept(), rig.screen.trouble()), (8, None, None));
+}
+
+#[test]
+fn what_an_app_took_with_it_as_it_ended_by_itself_is_said() {
+    let mut rig = Rig::showing();
+    let ended = rig.ends(1, false);
+    rig.build("quick");
+    rig.paints(2, 8);
+    assert_eq!(rig.screen.kept(), Some(&Kept::Nothing(Lost::Stopped(ended))));
+
+    let mut rig = Rig::showing();
+    rig.screen.starts.broken = true;
+    rig.build("quick");
+    rig.screen.starts.broken = false;
+    rig.build("quick");
+    rig.ends(1, true);
+    rig.paints(3, 8);
+    let lost = Lost::NotSaved("there is no such program".into());
+    assert_eq!(rig.screen.kept(), Some(&Kept::Nothing(lost)));
+
+    // An app that the person closed was done with.
+    let mut rig = Rig::showing();
+    rig.ends(1, true);
+    rig.build("quick");
+    rig.paints(2, 8);
+    assert_eq!(rig.screen.kept(), None);
+}
+
+#[test]
 fn a_recording_the_next_build_does_otherwise_or_not_at_all_is_said() {
     let mut rig = Rig::playing();
     rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: Some(4) });

@@ -21,7 +21,7 @@ the same for every app, in `dukovo run` as well as once it is installed.
 | A window, sounds, the clipboard, its own folder | It has them. |
 | A file | The person picks, drops or opens it. That is the consent, for that file alone. |
 | The internet, a folder of the person's, a port | `bundle.toml` asks, with your reason. |
-| The location, a camera | The app [asks as it needs it](../../handbook/src/dukui-permissions.md), and the system's card shows your reason. |
+| The location, a camera | The app [asks as it needs it](../../handbook/src/dukui-permissions.md), with your reason. On a Dukovo no question shows yet, and the app is told that nobody was asked. |
 | Something of the administrator's | It does not. |
 
 [What an app can use](page:reference/services) has every line.
@@ -39,7 +39,8 @@ it, and on its page. An app that asks for little is installed more.
 {{#include ../../../userspace/programs/sdk/app-build/src/bundle/guide_app.toml:optional}}
 ```
 
-- `dukovo run` says at the end what the app asks for and has not used.
+- `dukovo run` says at the end what the app asks for and has not used in its last five
+  runs.
 - A version that asks for more than the last one waits for the person's yes.
 
 ## Only your version

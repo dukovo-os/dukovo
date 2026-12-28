@@ -64,6 +64,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.140"
 # What a package holds, and what changed in a folder sent to a machine.
 sha2 = { version = "0.10.9", default-features = false }
+# The Unix socket of QEMU's control, which the standard library does not have
+# on Windows, and does not connect to with a limit (MIT OR Apache-2.0).
+socket2 = "0.6.5"
 tar = { version = "0.4", default-features = false }
 # The runtime russh runs on (MIT).
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "io-util", "sync", "signal", "macros"] }
@@ -82,11 +85,6 @@ zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 # which the standard library does not have.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", default-features = false, features = ["fs", "process", "std"] }
-
-# The Unix socket of QEMU's control, which the standard library does not have
-# on Windows (MIT OR Apache-2.0).
-[target.'cfg(windows)'.dependencies]
-socket2 = "0.6.5"
 
 [dev-dependencies]
 # The stream of connections the tests' SSH agent takes.

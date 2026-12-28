@@ -176,7 +176,8 @@ listed = false
 *bundled*(8) gives a person the launchers of their own bundles and of
 everyone's (LAUNCHERS), and those of the apps that run from their
 developer's folder (*bundle*(1), DEVELOPING). The menus mark these with a
-wrench on the icon, *(developing)* behind the name and the folder under it.
+wrench on the icon, *(developing)* behind the name, or *(package)* behind
+that of a package that somebody else made, and the folder under it.
 
 # YOUR OWN
 

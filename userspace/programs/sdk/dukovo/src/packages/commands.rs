@@ -22,6 +22,7 @@ use crate::cli::{Command, Given, Group, flag};
 use crate::machine;
 use crate::outside;
 use crate::permissions;
+use crate::project::init::with_line_ends_of;
 use crate::say::{Tone, size_in_words};
 use crate::work;
 
@@ -267,7 +268,7 @@ fn set_in_bundle(path: &std::path::Path, sdk: Number) -> Result<()> {
         *new.decor_mut() = old.decor().clone();
     }
     document["sdk"] = new;
-    outside::replace(path, document.to_string().as_bytes())
+    outside::replace(path, with_line_ends_of(&text, document.to_string()).as_bytes())
 }
 
 fn remove(env: &Env, given: &Given) -> Result<()> {
