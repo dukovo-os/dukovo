@@ -6,7 +6,10 @@
 //! folder of her home to QEMU's network, to read and write, and to the
 //! host's address alone, only to read, and once more to no network;
 //! share(1) refuses a network that is not one, and alice can neither
-//! turn NFS on nor have authd start a worker. `share nfs on` starts
+//! turn NFS on nor have authd start a worker. Two more shares have a link
+//! at the end of their paths, or on the way, by the time that nfsd starts:
+//! a share is its own folder and no link leads out of it, so the host can
+//! mount neither, and the root does not list them. `share nfs on` starts
 //! nfsd, and QEMU's user network reaches it through a port of the host's
 //! loopback forwarded to its port 2049. The host's kernel mounts the
 //! shares over NFS 4.2, as root, with sudo where the test does not run as
@@ -40,7 +43,7 @@ const BIG_SIZE: usize = 4 * 1024 * 1024;
 
 pub const CASE: Case = Case {
     name: "nfsd",
-    about: "nfsd and share against the host's Linux NFS client through a port QEMU forwards: folders shared to a network and to one address, read-write and read-only; the shares the host may reach listed at the root; root served as no one and refused a write; as alice's number, files read, written, renamed, linked, locked and copied back after a new mount over NFS 4.2; a write to the read-only share refused; share nfs off closing the port (ADR 0343)",
+    about: "nfsd and share against the host's Linux NFS client through a port QEMU forwards: folders shared to a network and to one address, read-write and read-only; the shares the host may reach listed at the root, and none whose folder is a link by then; root served as no one and refused a write; as alice's number, files read, written, renamed, linked, locked and copied back after a new mount over NFS 4.2; a write to the read-only share refused; share nfs off closing the port (ADR 0343)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // Every service, as on a machine, netd setting the card up by DHCP.
@@ -57,8 +60,11 @@ pub const CASE: Case = Case {
 };
 
 /// The parts nfsdtest prints before the host's turn, and after it.
-const BEFORE: &[&str] = &["accounts", "sharing", "on", "host"];
+const BEFORE: &[&str] = &["accounts", "sharing", "links", "on", "host"];
 const AFTER: &[&str] = &["off"];
+
+/// The shares that have a link in their paths when nfsd starts.
+const LINKED: &[&str] = &["Moved", "Within"];
 
 /// What alice does on the host, in the mounts of Public and Readonly
 /// given as `$1` and `$2`, with the host's files in `$3`.
@@ -235,6 +241,15 @@ fn host(dir: &Path, port: u16) -> Result<(), String> {
     if !names.contains(&"Public") || !names.contains(&"Readonly") || names.contains(&"Private") {
         return Err(format!("the root listed {names:?}, not Public and Readonly alone"));
     }
+    // A share is its own folder: one with a link in its path is not there.
+    for share in LINKED {
+        if names.contains(share) {
+            return Err(format!("the root listed {share}, whose folder is a link by now"));
+        }
+        if Mount::new(share, port, &dir.join("linked")).is_ok() {
+            return Err(format!("the host mounted {share}, whose folder is a link by now"));
+        }
+    }
     drop(root);
 
     let public = Mount::new("Public", port, &dir.join("public"))?;
@@ -270,7 +285,7 @@ fn nfsd(vm: &mut Vm, case: &Case) -> Result<(), String> {
     let dir = dir();
     // A mount an earlier run left behind goes first.
     if not_root.is_none() {
-        for name in ["root", "public", "readonly"] {
+        for name in ["root", "public", "readonly", "linked"] {
             let at = dir.join(name).to_string_lossy().into_owned();
             let _ = run(as_root(&["umount", "-f", "-l", &at]), &format!("unmount {at}"));
         }

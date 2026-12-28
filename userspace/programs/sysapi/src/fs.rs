@@ -430,6 +430,23 @@ pub fn may_access(path: &Path, mode: c_int) -> bool {
     unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0 }
 }
 
+/// What the folder at `path` is, if it is one that is reached through no
+/// link: for a server whose folder is that very one, and not what a link
+/// at its place, or on the way to it, leads to.
+///
+/// # Errors
+///
+/// `NotADirectory` for anything but a folder and for a path that has a link
+/// or `..` in it, or does not begin at the top; else what finding it fails
+/// with.
+pub fn own_folder(path: &Path) -> io::Result<std::fs::Metadata> {
+    if path.canonicalize()? != path {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+    let is = std::fs::symlink_metadata(path)?;
+    if is.is_dir() { Ok(is) } else { Err(io::Error::from_raw_os_error(libc::ENOTDIR)) }
+}
+
 /// Runs `work` in the working folder `folder`, and gives the process the
 /// working folder it had again after, whatever `work` gives: for a call
 /// that takes a path and has no form beneath a folder's descriptor, such
@@ -602,8 +619,8 @@ pub fn forget_pages(file: impl AsFd) -> io::Result<()> {
 mod tests {
     use super::{
         Link, Lock, Time, access, check_access, copy_xattrs, copy_xattrs_or, in_folder, lock,
-        make_fifo, may_access, open_at, set_mode, set_times, set_xattr, stat_at, statvfs, unlock,
-        xattr, xattr_names,
+        make_fifo, may_access, open_at, own_folder, set_mode, set_times, set_xattr, stat_at,
+        statvfs, unlock, xattr, xattr_names,
     };
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -619,6 +636,23 @@ mod tests {
         let missing = open_at(&folder, c"missing", libc::O_RDONLY).unwrap_err();
         assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
         assert_eq!(stat_at(&folder, c"missing").unwrap_err().raw_os_error(), Some(libc::ENOENT));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_its_own_is_reached_through_no_link() {
+        let dir = scratch("own-folder").canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/file"), b"").unwrap();
+        std::os::unix::fs::symlink("a", dir.join("link")).unwrap();
+        let ino = std::fs::metadata(dir.join("a/b")).unwrap().ino();
+        assert_eq!(own_folder(&dir.join("a/b")).unwrap().ino(), ino);
+        for path in ["link", "link/b", "a/file", "a/../a"] {
+            let error = own_folder(&dir.join(path)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory, "{path}");
+        }
+        let error = own_folder(&dir.join("missing")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

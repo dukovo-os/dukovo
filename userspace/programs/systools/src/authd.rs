@@ -2889,13 +2889,13 @@ impl Authd {
             }
             None => (signin::nobody(), Vec::new()),
         };
-        let folders = nfs_folders();
-        match signin::start_nfs(names, &user, &groups, [&requests, &answers, &log], &folders) {
+        let shares = nfs_shares();
+        match signin::start_nfs(names, &user, &groups, [&requests, &answers, &log], &shares) {
             Ok(process) => {
                 audit!(
                     "started an NFS worker as {} for number {uid}, with {} shares: process {process}",
                     user.name,
-                    folders.len()
+                    shares.len()
                 );
                 (Answer::Done(user.name), now)
             }
@@ -3611,16 +3611,11 @@ impl Authd {
     }
 }
 
-/// The shares NFS serves, those of shares.toml(5) that name networks:
-/// each one's key and folder.
-fn nfs_folders() -> Vec<(u64, String)> {
+/// The shares NFS serves, those of shares.toml(5) that name networks.
+fn nfs_shares() -> Vec<manifest::shares::Share> {
     let Ok(text) = fs::read_to_string(manifest::shares::PATH) else { return Vec::new() };
     let Ok(all) = manifest::shares::from_toml(&text) else { return Vec::new() };
-    all.shares
-        .into_iter()
-        .filter(|share| !share.nfs.is_empty())
-        .map(|share| (manifest::shares::nfs_key(&share.name), share.folder))
-        .collect()
+    all.shares.into_iter().filter(|share| !share.nfs.is_empty()).collect()
 }
 
 /// The terminal a share session's records name (ADR 0228), as Samba's
