@@ -1298,14 +1298,10 @@ fn answer_directory(
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
-            let removing = if notify::watched() {
-                notices::before_remove(vfs()?, &who, &dir.at, path.as_str()?)
+            if notify::watched() {
+                notices::remove(vfs()?, &who, &dir.at, path.as_str()?).map_err(fs::status)?;
             } else {
-                None
-            };
-            vfs()?.remove(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
-            if let Some(removing) = removing {
-                notices::removed(&removing);
+                vfs()?.remove(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
             }
             answer(label, 0, [0; 8])
         }

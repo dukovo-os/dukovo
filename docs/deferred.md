@@ -978,7 +978,7 @@ machine asks for them.
 | Btrfs: trim as blocks are freed (`discard`), small files inline, compression of small files, a per-CPU compression workspace, removing empty block groups, deleting a subvolume in the background, scrubbing in a thread of its own, a log of fsyncs a path at a time, tree blocks read whole | storage design note, ADRs 0130, 0158 |
 | Btrfs, volumes that Linux made: a file with its data in its extent item (inline) takes a page that nothing counted when it first grows past a page, so on a disk without a free page the sync fails until something is removed. Where data and metadata share block groups (`--mixed`), small files can fill the disk until removals fail and it is read-only | Dukovo makes neither (ADR 1343). The first: convert the extent before the file's pages wait. The second: count what small tree blocks take of the extent tree |
 | Btrfs RAID5 and RAID6 | Never planned (storage design note) |
-| Removing a subvolume with a file of it open, or the default subvolume | ADR 0138 |
+| Removing a subvolume with a file of it open or watched, or the default subvolume | ADR 0138 |
 | Btrfs send streams of version 2 (compressed data sent as it is, `fallocate`, file flags), sent and received | ADR 0462 |
 | `subvolume send -c` (clone sources), and the sender finding data a file shares with another to send as a clone | ADR 0462 |
 | `subvolume receive` finding a stream's parent anywhere on the filesystem, through its UUID tree, rather than in the folder received into | ADR 0462 |
