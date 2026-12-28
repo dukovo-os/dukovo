@@ -1,0 +1,82 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+What a program is to free() comes from malloc(): the lines of getline() and
+getdelim(), the text of open_memstream() and the path that realpath() makes.
+They came from the C library's own heap, which is not malloc()'s in a program
+that has a malloc() of its own. realpath() also says when there is no memory
+for the path. Meant for upstream.
+
+--- a/options/ansi/generic/stdio.cpp
++++ b/options/ansi/generic/stdio.cpp
+@@ -2090,7 +2090,7 @@
+ 
+ 		// Double the size of the buffer (but make sure it's at least 1024)
+ 		capacity = (capacity >= 1024) ? capacity * 2 : 1024;
+-		buffer = reinterpret_cast<char *>(getAllocator().reallocate(*line, capacity));
++		buffer = reinterpret_cast<char *>(realloc(*line, capacity));
+ 		if (!buffer) {
+ 			errno = ENOMEM;
+ 			return -1;
+--- a/options/posix/generic/posix_stdlib.cpp
++++ b/options/posix/generic/posix_stdlib.cpp
+@@ -269,7 +269,7 @@
+ 			return nullptr;
+ 		}
+ 		if(!out) {
+-			out = reinterpret_cast<char *>(getAllocator().allocate(strlen(resolved) + 1));
++			out = reinterpret_cast<char *>(malloc(strlen(resolved) + 1));
+ 			if(!out) {
+ 				errno = ENOMEM;
+ 				return nullptr;
+@@ -477,8 +477,13 @@
+ 		return nullptr;
+ 	}
+ 
+-	if(!out)
+-		out = reinterpret_cast<char *>(getAllocator().allocate(resolv.size()));
++	if(!out) {
++		out = reinterpret_cast<char *>(malloc(resolv.size()));
++		if(!out) {
++			errno = ENOMEM;
++			return nullptr;
++		}
++	}
+ 	strcpy(out, resolv.data());
+ 	return out;
+ }
+--- a/options/posix/include/mlibc/posix-file-io.hpp
++++ b/options/posix/include/mlibc/posix-file-io.hpp
+@@ -1,6 +1,8 @@
+ #ifndef MLIBC_POSIX_FILE_IO_HPP
+ #define MLIBC_POSIX_FILE_IO_HPP
+ 
++#include <stdlib.h>
++
+ #include <frg/span.hpp>
+ #include <frg/vector.hpp>
+ #include <mlibc/file-io.hpp>
+@@ -25,6 +27,14 @@
+ 	off_t _max_size = 0;
+ };
+ 
++// Memory that the program frees with free(): it comes from the program's
++// malloc(), which may be one of its own.
++struct ProgramAllocator {
++	void *allocate(size_t size) { return malloc(size); }
++	void free(void *ptr) { ::free(ptr); }
++	void deallocate(void *ptr, size_t) { ::free(ptr); }
++};
++
+ struct memstream_mem_file final : public mem_file {
+ 	memstream_mem_file(char **ptr, size_t *sizeloc, int flags, void (*do_dispose)(abstract_file *) = nullptr);
+ 
+@@ -50,7 +60,7 @@
+ 	char **_bufloc;
+ 	size_t *_sizeloc;
+ 
+-	frg::vector<char, MemoryAllocator> _buf = {getAllocator()};
++	frg::vector<char, ProgramAllocator> _buf = {ProgramAllocator{}};
+ };
+ 
+ struct fmemopen_mem_file final : public mem_file {
