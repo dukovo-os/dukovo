@@ -442,7 +442,7 @@ impl Preview {
         let text = parts::text_of::<Preview>(&self.peek, self.name(), front);
         let holds = || parts::holds::<Preview>(&self.peek, self.name(), self.now, units);
         if let Some(whole) = text.or_else(holds) {
-            return Some(whole.width(Length::Fill).height(Length::Fill));
+            return Some(whole);
         }
         Some(stack![self.card()?.center()].width(Length::Fill).height(Length::Fill))
     }
