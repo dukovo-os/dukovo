@@ -958,7 +958,7 @@ machine asks for them.
 | --- | --- |
 | Names relative to a working folder whose path is longer than `PATH_MAX` (4,096 bytes): the C library joins a relative path to the working folder it keeps, as the kernel keeps none, so `mkdir` or `open` of a short name in such a folder fails with `ENAMETOOLONG`, where Linux resolves it from the folder (Go's `TestGetwdDeep`, `userspace/go/skips.txt`) | ADR 0350 |
 | A name cache for path lookups | storage design note |
-| Shared writable mappings of files other than `/dev/shm`'s, and `msync`, which SQLite's WAL between connections and its memory-mapped I/O need (ADR 0511) | posix design note, ADRs 0110, 0490, 0511, `lab/tests/services/sqlite-skips.txt` |
+| Shared writable mappings of files other than `/dev/shm`'s, and `msync`, which SQLite's WAL between connections and its memory-mapped I/O need (ADR 0511). In a container, a program that uses SQLite with a WAL ends with "disk I/O error", `rpm` and `dnf` among them, so a container of Fedora or Red Hat installs no packages | posix design note, ADRs 0110, 0490, 0511, `lab/tests/services/sqlite-skips.txt` |
 | Read-ahead in the background; write clustering; `O_DIRECT` for files | storage design note, ADR 0133 |
 | FAT read-ahead | storage design note |
 | FAT, exFAT and NTFS reading a node without holding the table of those in use, so that one that waits for memory meanwhile does not keep the clean pages of the files on its disk | `radix_vfs::nodes` |
