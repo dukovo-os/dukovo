@@ -583,8 +583,9 @@ fn what_is_there(vm: &mut Vm) -> String {
 /// Restarts into the staged update, and waits for it to prove itself.
 fn try_update(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
     restart(vm)?;
+    vm.expect("spark: started slot b, @system.b")?;
     vm.expect("spark: brought the settings up to date with this release: ")?;
-    started(vm, 'b')?;
+    vm.expect("; tty1 is shown")?;
     vm.expect(&format!("sysupdate: slot B (Dukovo {version}) is an update being tried"))?;
     vm.expect(&format!(
         "sysupdate: slot B (Dukovo {version}) proved itself: it is now the default, and slot A \
