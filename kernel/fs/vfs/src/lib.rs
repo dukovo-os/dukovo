@@ -71,6 +71,28 @@ pub use radix_block::mem::{self, KArc, KVec, NoMemory};
 /// The longest name in a directory, in bytes of UTF-8.
 pub const NAME_MAX: usize = 255;
 
+/// A name as a folder's listing gives it, of the bytes `raw` that a disk or
+/// another computer has for it. Names are UTF-8 here: where one is not, U+FFFD
+/// stands for what cannot be read, and nothing is found by that. So whoever
+/// lists the folder hears of the file, though it cannot be opened. `room` is
+/// for such a name, which ends where it would be longer than [`NAME_MAX`].
+pub fn listed_name<'a>(raw: &'a [u8], room: &'a mut [u8; NAME_MAX]) -> &'a str {
+    if let Ok(name) = core::str::from_utf8(raw) {
+        return name;
+    }
+    let mut len = 0;
+    let unread = |chunk: &core::str::Utf8Chunk<'_>| {
+        (!chunk.invalid().is_empty()).then_some(char::REPLACEMENT_CHARACTER)
+    };
+    let letters = raw.utf8_chunks().flat_map(|chunk| chunk.valid().chars().chain(unread(&chunk)));
+    for letter in letters {
+        let Some(to) = room.get_mut(len..len + letter.len_utf8()) else { break };
+        letter.encode_utf8(to);
+        len += letter.len_utf8();
+    }
+    core::str::from_utf8(&room[..len]).unwrap_or_default()
+}
+
 /// The longest path a call takes, in bytes.
 pub const PATH_MAX: usize = 4096;
 
@@ -756,6 +778,21 @@ pub type ListFn<'a> = &'a mut dyn FnMut(u64, &str, Kind) -> bool;
 pub trait Node: Send + Sync + Any {
     /// What it is.
     fn stat(&self) -> Stat;
+
+    /// Has [`Node::stat_kept`] up to date for a program that wants to know
+    /// what it is, through a file it holds open if `is_open`: a filesystem
+    /// that a program serves asks that program then each time, by what it
+    /// opened, as another computer may have changed the file. By default
+    /// there is nobody to ask. The status is not the answer itself: carried in
+    /// a `Result` it cost every `fstatat` some 100 instructions.
+    ///
+    /// # Errors
+    ///
+    /// Where [`Node::stat`] can only give what was last known: what the
+    /// file is cannot be read, or who serves it has gone.
+    fn ask(&self, _is_open: bool) -> Result<()> {
+        Ok(())
+    }
 
     /// What it is, as its filesystem knows it without asking anyone: a
     /// filesystem that a program serves gives what the program last said,

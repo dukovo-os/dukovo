@@ -2097,8 +2097,8 @@ impl BtrfsNode {
             }
             for entry in Entries::of(data) {
                 let entry = entry?;
-                // Radix's names are UTF-8; others are left out (Phase 10b).
-                let Ok(name) = core::str::from_utf8(entry.name) else { continue };
+                let mut room = [0; radix_vfs::NAME_MAX];
+                let name = radix_vfs::listed_name(entry.name, &mut room);
                 let kind = match entry.kind {
                     Some(kind) => kind,
                     None => self.open_entry(&entry.location)?.kind(),

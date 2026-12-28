@@ -34,6 +34,10 @@ is the root, as */..* is */*). This is how WASI's preopened directories
 and Capsicum's *openat* work. A walk crosses into whatever is mounted on
 a directory it passes through, and *..* crosses back.
 
+A name on a disk or another computer that is not UTF-8 is listed with
+U+FFFD in place of what cannot be read, so that whoever lists the
+directory hears of the file. No path leads to it.
+
 A *symbolic link* holds a path, its target, which the walk follows in
 its place. A relative target goes on from the link's directory; one that
 starts with */* goes on from the directory the walk started from, as if

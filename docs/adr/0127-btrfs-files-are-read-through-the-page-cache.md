@@ -55,8 +55,9 @@ and a Linux one by Dukovo.
 - **Directories** find a name by its hash (`DIR_ITEM`, whose item holds
   every name of that hash) and list in the order the names were made
   (`DIR_INDEX`), as Linux's `readdir` does; a listing's cursor is the
-  next index. Names that are not UTF-8 are left out of listings, as
-  Radix's names are UTF-8. An entry that names a subvolume leads to its
+  next index. Radix's names are UTF-8. One on the disk that is not is
+  listed with U+FFFD in place of what cannot be read, and is not found
+  by that. An entry that names a subvolume leads to its
   top directory; a subvolume being deleted (no references left) is not
   found.
 - **Files are read through the page cache.** A page's backing finds the
