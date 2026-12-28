@@ -51,9 +51,20 @@ what the person was never asked.
   Settings, that itself was started so. These two are a list of their own: a
   program that offers something is not for that reason one that may start
   others.
+- **Atlas is started so whatever it is started for.** What the desktop's menus
+  have it do, the preview of a file included, goes by the window server as a
+  press on its icon does: the link lies in the person's runtime folder, and a
+  page of Atlas's launcher leads to it (`file_kit::asked`). Settings starts Atlas
+  itself, and goes on without a window while that Atlas runs, since a program
+  whose starter ended says nothing of who that was.
 - **A program that something else started is not used and not replaced.** The
   client is told that the person has to close it and open it from the desktop.
   It may hold their work.
+- **The program hears which app the client is.** actionsd says with each call
+  the ID and the key of the app whose sandbox the client runs in, or that is
+  above a client of another login session. It knows them from the kernel's
+  report and takes no client's word. The program holds what it does for that
+  client to what the app may do itself. An app of others is not told.
 - **A start for a client is the desktop's.** windowd has sessiond start the
   launcher as it starts an app for a client: with its window behind the
   person's, or with none (`DUKUI_STARTED_FOR=client`).

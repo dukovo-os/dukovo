@@ -18,7 +18,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use dukui::CommandArg;
-use file_work::plan::Seen;
+use file_work::plan::{Moment, Seen};
 use file_work::{is_in, split};
 use serde::{Deserialize, Serialize};
 
@@ -45,6 +45,10 @@ pub struct Known {
     /// What tells it from another file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<Seen>,
+    /// When it was made, if its drive says so: some give the number of a file
+    /// that is gone to the next that is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Moment>,
     /// Where it was, for one in the Trash.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thrown: Option<Thrown>,
@@ -61,7 +65,7 @@ impl Known {
     /// The file at `path` with what tells it from another.
     #[must_use]
     pub fn at(path: impl Into<String>, seen: Option<Seen>) -> Known {
-        Known { path: path.into(), seen, thrown: None }
+        Known { path: path.into(), seen, made: None, thrown: None }
     }
 
     /// The path at which a person knows it: for one in the Trash the one that
@@ -80,10 +84,12 @@ impl Known {
     /// Whether `now`, which is at the same path, is this very file, whatever
     /// is in it by now. One in the Trash stays as it is, and a name there is
     /// free for another file once the Trash was emptied.
-    fn is(&self, now: &Known) -> bool {
+    #[must_use]
+    pub fn is(&self, now: &Known) -> bool {
         let (Some(was), Some(is)) = (&self.seen, &now.seen) else { return false };
         let same = if self.thrown.is_some() { was == is } else { was.same_file(is) };
-        same && self.thrown == now.thrown
+        let made_apart = self.made.zip(now.made).is_some_and(|(was, is)| was != is);
+        same && !made_apart && self.thrown == now.thrown
     }
 }
 
@@ -349,6 +355,18 @@ mod tests {
         assert_ne!(other, first);
         assert_eq!(numbers.find(first), None);
         assert_eq!(path_of(&numbers, other), Some("/a/plan.txt"));
+    }
+
+    #[test]
+    fn a_file_that_was_made_at_another_time_is_another() {
+        let made = |at: Option<i64>| Known {
+            made: at.map(|at| Moment(at, 0)),
+            ..Known::at("/a/plan.txt", seen(7))
+        };
+        assert!(made(Some(1)).is(&made(Some(1))));
+        assert!(!made(Some(1)).is(&made(Some(2))));
+        // Not every drive says when.
+        assert!(made(None).is(&made(Some(2))) && made(Some(1)).is(&made(None)));
     }
 
     #[test]
