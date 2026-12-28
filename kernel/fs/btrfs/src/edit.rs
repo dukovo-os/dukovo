@@ -12,6 +12,8 @@
 //!
 //! [`Block::check`]: crate::tree
 
+use radix_vfs::mem::NoMemory;
+
 use crate::csum::{CSUM_SIZE, CsumType};
 use crate::format::{Key, u32_at, u64_at};
 use crate::tree::{Block, HEADER_SIZE, ITEM_SIZE, PTR_SIZE, Root};
@@ -52,6 +54,24 @@ impl Block {
     /// A block of `bytes`, at `bytenr`.
     pub(crate) fn from_bytes(bytenr: u64, bytes: radix_vfs::mem::KVec<u8>) -> Block {
         Block { bytenr, bytes }
+    }
+
+    /// An empty block of `nodesize` bytes that starts from `header`, that
+    /// of another block of the filesystem, for the UUIDs in it;
+    /// [`Block::set_header`] fills in the rest.
+    pub(crate) fn empty(header: &[u8; HEADER_SIZE], nodesize: u32) -> Result<Block, NoMemory> {
+        let mut bytes = crate::zeroed(nodesize as usize)?;
+        bytes[..HEADER_SIZE].copy_from_slice(header);
+        let mut block = Block::from_bytes(0, bytes);
+        block.set_nritems(0);
+        Ok(block)
+    }
+
+    /// Its header.
+    pub(crate) fn header(&self) -> [u8; HEADER_SIZE] {
+        let mut header = [0; HEADER_SIZE];
+        header.copy_from_slice(&self.bytes[..HEADER_SIZE]);
+        header
     }
 
     /// Its bytes.

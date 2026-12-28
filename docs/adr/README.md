@@ -172,7 +172,7 @@ their pull requests conflicted.
 | [0151](0151-btrfs-replays-the-log-of-fsyncs-linux-leaves-at-mount.md) | Btrfs replays the log of fsyncs Linux leaves, at mount | Accepted |
 | [0152](0152-swap-to-linux-swap-areas-from-a-thread-of-its-own.md) | Swap to Linux's swap areas, from a thread of its own | Accepted |
 | [0153](0153-btrfs-on-several-disks-mounts-with-one-missing-and-warns.md) | Btrfs on several disks mounts with one missing, and warns | Accepted |
-| [0154](0154-btrfs-writes-a-log-of-fsyncs-as-linux-does.md) | Btrfs writes a log of fsyncs, as Linux does | Accepted |
+| [0154](0154-btrfs-writes-a-log-of-fsyncs-as-linux-does.md) | Btrfs writes a log of fsyncs, as Linux does | Accepted; the places of its logs since [1347](1347-logs-of-fsyncs-take-turns-in-two-places.md) |
 | [0155](0155-btrfs-replaces-a-disk-by-rebuilding-onto-it-with-a-scrub.md) | Btrfs replaces a disk by rebuilding onto it with a scrub | Accepted |
 | [0156](0156-a-disk-requests-thread-is-woken-from-its-slot.md) | A disk request's thread is woken from its slot, and a lending takes nothing from the heap | Accepted |
 | [0157](0157-a-disks-health-is-read-through-a-request-of-its-own.md) | A disk's health is read through a request of its own | Accepted |

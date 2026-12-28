@@ -23,6 +23,7 @@
 //! directory.
 
 use radix_block::cache::BlockCache;
+pub(crate) use radix_vfs::mem::zeroed;
 use radix_vfs::mem::{self, KBox, KVec};
 use radix_vfs::{Error, Result};
 
@@ -92,16 +93,6 @@ struct Sequence {
     partitions: [Partition; MAX_PARTITIONS],
     count: usize,
     logical: Option<KVec<u8>>,
-}
-
-/// `len` zero bytes on the heap.
-pub(crate) fn zeroed(len: usize) -> Result<KVec<u8>> {
-    let mut bytes = mem::vec_with_capacity(len)?;
-    while bytes.len() < len {
-        // Room was made above.
-        let _ = bytes.push_within_capacity(0);
-    }
-    Ok(bytes)
 }
 
 impl Volume {

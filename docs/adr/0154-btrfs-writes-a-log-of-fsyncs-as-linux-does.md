@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0154. Btrfs writes a log of fsyncs, as Linux does
 
-- Status: Accepted
+- Status: Accepted; the places of its logs since [1347](1347-logs-of-fsyncs-take-turns-in-two-places.md)
 - Date: 2026-10-28
 
 ## Context

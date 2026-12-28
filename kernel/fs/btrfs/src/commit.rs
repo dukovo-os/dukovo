@@ -79,6 +79,8 @@ impl Writer {
     }
 
     fn commit_inner(&mut self, volume: &Volume) -> Result<()> {
+        let nodesize = u64::from(volume.superblock().nodesize);
+        self.logging.give_back_spare(&mut self.space, nodesize)?;
         self.write_quotas(volume)?;
         self.catch_up(volume)?;
         let sb = self.write_blocks(volume)?;
@@ -89,7 +91,6 @@ impl Writer {
             self.space.unpin(start, len)?;
         }
         // The superblock names no log now.
-        let nodesize = u64::from(volume.superblock().nodesize);
         self.logging.committed(&mut self.space, nodesize)?;
         self.grown_committed();
         self.generation += 1;

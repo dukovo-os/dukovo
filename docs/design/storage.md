@@ -672,10 +672,11 @@ disk is kept for the one that replaces it (ADR 1344).
   extended attributes, its extents in the ranges the transaction changed
   (holes as hole items) and the checksums of the data the transaction
   wrote, for every file fsynced since the commit, as a log tree per
-  subvolume under a log root tree, in new blocks no tree counts; the
+  subvolume under a log root tree, in blocks no tree counts; the
   disk's cache is flushed and the primary superblock, naming the log, is
-  written through. The log before is free again then, and the commit
-  drops the log. Anything else (a new or renamed file, a directory, a
+  written through. The next log takes the blocks of the one before that,
+  so a transaction's logs take turns in two places (ADR 1347), and the
+  commit drops them. Anything else (a new or renamed file, a directory, a
   log past four leaves) commits.
 - `space::Space` reads every block group and its free ranges from the
   free-space tree at the first write, kept as extents or bitmaps; the
