@@ -1599,14 +1599,19 @@ as an administrator. No client is offered the second:
 ## The store
 
 admind keeps what the console must not lose with a restart in one SQLite
-file, _/system/state/admind/store.db_ (ADR 0516): the journal of what
+file, _/system/state/admind/store-2.db_ (ADR 0516): the journal of what
 changed, the versions of the files the journal names, and the tasks. The
 file is mode 0600, in a folder that is 0700. It uses SQLite's rollback
 journal and not a write-ahead log, so that *admin put-back* (*admin*(8)),
 which reads the file as root in a process of its own, needs nothing but the
 file. admind is the only program that writes it. The file's version is
 SQLite's *user\_version*: admind brings an older file up to date when it
-starts, and refuses a file that a newer admind made.
+starts, and refuses a file that a newer admind made. The number in the
+file's name is that version. At the first start after an update from a
+release before 1.0.0-alpha.2, admind copies that release's file,
+_store.db_, and leaves it as it was, so that the console of that release
+still has its journal and tasks if the system goes back to it (ADR 1364).
+What that console writes then stays in _store.db_.
 
 When the file cannot be opened, admind says why in the log and goes on:
 people sign in and the actions run, but no change has a row, an action that
@@ -2199,7 +2204,7 @@ _/system/live/spark/read_
 	Spark's read socket, which answers anyone, for the trials being run
 	and the ones Spark undid (Trying a change, What changed).
 
-_/system/state/admind/store.db_
+_/system/state/admind/store-2.db_
 	The store: the journal, the versions of the files it names, and the
 	tasks (The store). Mode 0600; admind is the only program that writes it,
 	and *admin put-back* (*admin*(8)), as root, reads it.

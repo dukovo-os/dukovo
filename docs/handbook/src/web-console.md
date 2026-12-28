@@ -6625,9 +6625,11 @@ each sign-in and how it was proved, each wrong proof, unlock, and change
 of a second step, and never a password, code or cookie.
 
 What changed and the tasks are in the console's own store, one file,
-`/system/state/admind/store.db`, which only the console writes and only
+`/system/state/admind/store-2.db`, which only the console writes and only
 root reads (mode 0600). `admin put-back` reads it as root while the console
-has it open. It keeps no more than this:
+has it open. The `store.db` beside it is what a release before
+1.0.0-alpha.2 left. An update copies it once and leaves it for the way
+back to that release. The store keeps no more than this:
 
 | What | How much |
 | --- | --- |

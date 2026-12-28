@@ -624,7 +624,12 @@ fn try_broken(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
     ))?;
     vm.expect("spark: the settings from before the update are back")?;
     start(vm, 'a')?;
-    vm.expect(&format!("sysupdate: the update in slot B (Dukovo {version}) did not prove itself"))
+    vm.expect(&format!("sysupdate: the update in slot B (Dukovo {version}) did not prove itself"))?;
+    // It says why on the screen's bottom line until a key is pressed, which
+    // would stand below alice's prompt.
+    vm.expect_screen(&["failed its health check: nobody can sign in"])?;
+    vm.press(&["shift"])?;
+    vm.expect_screen_without("changes --failed says")
 }
 
 /// Turns the graphical sign-in on, as the installer's Desktop edition has
@@ -650,6 +655,16 @@ fn desktop(vm: &mut Vm) -> Result<(), String> {
     vm.type_text(&format!("{}\n", release::PASSWORD))?;
     let session = opened(vm, "alice")?;
     vm.expect(&format!("sessiond: session {session} is in front"))
+}
+
+/// Checks that no start so far had a console that could not open its store:
+/// each release opens the one of its own (ADR 1364).
+fn console_store(vm: &Vm) -> Result<(), String> {
+    let log = vm.log();
+    match log.lines().find(|line| line.contains("the console keeps no journal")) {
+        Some(line) => Err(format!("a console without its store: {line}")),
+        None => Ok(()),
+    }
 }
 
 /// Fills the machine, updates it, goes back, and updates again; on a
@@ -750,6 +765,7 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &[&format!("Running:  slot A, Dukovo {old}"), "Next start: slot A"],
     )?;
     check(vm, 3, false)?;
+    console_store(vm)?;
 
     // The update again, over the slot the first one left, and broken.
     stage(vm, &version)?;
@@ -766,7 +782,8 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
     sign_in(vm)?;
     answer_within(vm, "$", &as_root("poweroff"), COMMAND_SECONDS)?;
     vm.expect("spark: asked to power off the machine")?;
-    vm.expect_exit(QEMU_EXIT_POWER_OFF)
+    vm.expect_exit(QEMU_EXIT_POWER_OFF)?;
+    console_store(vm)
 }
 
 #[cfg(test)]
