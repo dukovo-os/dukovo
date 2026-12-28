@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "An administrator sets the clock with timedatectl set-time, which the kernel log notes, the real-time clock follows and timedatectl shows; a time before 1980 and one that is not a time are refused; an ordinary account cannot set it"
+about = "An administrator sets the clock with timedatectl set-time, which the kernel log notes, the real-time clock follows and timedatectl shows, as not synchronized; a time before 1980 and one that is not a time are refused; an ordinary account cannot set it"
 time = "3m"
 
 [[step]]
@@ -19,7 +19,10 @@ expect = "setting the clock: Operation not permitted"
 [[step]]
 run = "sh -c 'timedatectl set-time \"2031-06-15 08:30:00\" && date -u \"+%Y-%m-%d %H:%M\" && timedatectl'"
 root = true
-expect = ["2031-06-15 08:3", "Universal time: Sun 2031-06-15 08:3", "RTC time: Sun 2031-06-15 08:3"]
+expect = ["2031-06-15 08:3", "Universal time: Sun 2031-06-15 08:3", "RTC time: Sun 2031-06-15 08:3", "System clock synchronized: no"]
+[[step]]
+run = "timedatectl timesync-status"
+expect = "Synchronized: no; set by hand at 2031-06-15 08:3"
 [[step]]
 run = "sh -c 'dmesg | grep \"Time: timedatectl set the clock to 2031-06-15 08:30:00 UTC\"'"
 root = true
