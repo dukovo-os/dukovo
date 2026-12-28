@@ -26,7 +26,6 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -39,6 +38,7 @@ use sysapi::{net, numbered, poll, terminal};
 use super::args::{Invocation, parse};
 use super::run;
 use crate::hull::exec;
+use crate::stand_in;
 
 /// Names the arguments of the monitor, joined by [`SEPARATOR`], for the
 /// process that is to run it.
@@ -146,9 +146,7 @@ impl Fixture {
         for folder in ["bundle", "persist", "exits"] {
             fs::create_dir_all(dir.join(folder)).expect("the test folders are made");
         }
-        let script = dir.join("runtime");
-        fs::write(&script, runtime).expect("the runtime script is written");
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("its mode");
+        stand_in::program(&dir.join("runtime"), runtime);
         Fixture { dir, _lock: lock }
     }
 

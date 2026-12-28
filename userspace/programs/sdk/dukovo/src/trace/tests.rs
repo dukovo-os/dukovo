@@ -203,17 +203,14 @@ fn times_are_as_short_as_they_are_read() {
 /// `code` says.
 #[cfg(unix)]
 fn stand_in(folder: &Scratch, code: u8) -> window::Ready {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let program = folder.0.join("dukovo-trace");
     let told = folder.0.join("told");
     let text = format!(
-        "#!/bin/sh\nread -r one\necho '\"again\"'\nread -r two\nprintf '%s\\n' \"$one\" \"$two\" \
+        "read -r one\necho '\"again\"'\nread -r two\nprintf '%s\\n' \"$one\" \"$two\" \
          \"$DUKUI_RESOURCES\" > {}\nexit {code}\n",
         told.display()
     );
-    std::fs::write(&program, text).unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::machine::testing::script(&program, &text);
     window::Ready { program, resources: "/sdk/dev".into() }
 }
 
