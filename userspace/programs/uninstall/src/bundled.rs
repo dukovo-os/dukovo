@@ -330,7 +330,7 @@ mod tests {
             // A shell writes it: what this process has open for writing is
             // open for a moment in whatever another test starts just then,
             // and does not run (ETXTBSY).
-            let write = r##"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""##;
+            let write = r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#;
             let mut shell = Command::new("/bin/sh");
             shell.args(["-c", write]).arg(&elevate).arg(script);
             assert!(shell.status().unwrap().success());
