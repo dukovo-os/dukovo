@@ -389,7 +389,7 @@ fn files_have_the_rights_and_times_of_the_archive_but_no_more_than_the_person_gi
     run(&model, &unpack(), &to(HOME), Choice::LeaveOut);
     let facts = |path: &str| model.now().facts_of(&format!("/users/dana/a/{path}")).unwrap();
     for (path, kind, mode) in
-        [("in", Kind::Folder, 0o700), ("in/run", Kind::File, 0o755), ("in/mine", Kind::File, 0o600)]
+        [("in", Kind::Folder, 0o700), ("in/run", Kind::File, 0o755), ("in/mine", Kind::File, 0o400)]
     {
         let facts = facts(path);
         assert_eq!((facts.kind, facts.mode), (kind, mode), "{path}");
@@ -561,7 +561,7 @@ fn a_cut_off_unpacking_goes_on() {
         Job::new(&model, &mut starter, &plan).run(&to(DISK), Vec::new());
         let Some(cut) = model.cut.lock().unwrap().take() else { return };
         let mut items = to(DISK);
-        if let Some((_, to)) = starter.named.into_iter().next() {
+        if let Some((_, to, _)) = starter.named.into_iter().next() {
             items[0] = Item::going(AT, to);
         }
         let model = Model::new(cut);

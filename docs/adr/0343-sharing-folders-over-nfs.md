@@ -74,7 +74,10 @@ client is not root here.
   share is reached as knfsd reaches an export, whatever its ancestors'
   modes, and nothing else is reached at all: no `..` and no symbolic
   link leads out of the shares, nor from one share into another, which
-  may be read-only or kept from the client's network. A change to
+  may be read-only or kept from the client's network. authd goes along a
+  share's path one part at a time, and each has to be a folder itself: a
+  share is its own folder, and one that a link would lead to is left out,
+  which authd's log says. A change to
   shares.toml is read within a second, and the workers are started
   again for the shares as they are.
 - **Handles that last.** A filehandle is the share's key, the file's

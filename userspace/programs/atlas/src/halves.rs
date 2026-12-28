@@ -75,6 +75,12 @@ impl Halves {
         self.lists_of(place).filter_map(Listed::rows_mut)
     }
 
+    /// Whether the one in use is at the right.
+    #[must_use]
+    pub fn is_on_right(&self) -> bool {
+        self.on_right
+    }
+
     /// Uses the pane `id`, if it is one of these.
     pub fn turn_to(&mut self, id: PaneId) {
         if let Some(right) = &self.right

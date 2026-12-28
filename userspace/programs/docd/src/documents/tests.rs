@@ -10,7 +10,7 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, symlink};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
-use file_work::plan::Moment;
+use file_work::plan::{Moment, Seen};
 use folder_server::{Changes, FileType, TimeOrNow};
 
 use super::nodes::ROOT;
@@ -351,15 +351,76 @@ fn a_file_that_was_half_written_in_place_holds_what_it_did() {
     // The drive of this one is not there now.
     half(3, "home/work/c.txt", "old");
     fs::remove_file(world.path("home/work/c.txt")).unwrap();
-    assert!(!save::put_back(run.as_ref()));
+    assert!(!save::put_back(run.as_ref(), false));
     assert_eq!(world.text("home/work/a.txt"), "old");
     assert_eq!(world.text("home/work/b.txt"), "new and mo");
     let mut left: Vec<_> =
         fs::read_dir(&run).unwrap().map(|file| file.unwrap().file_name()).collect();
     left.sort_unstable();
     assert_eq!(left, ["old-3", "over-3"]);
-    save::tidy(world.path("store").as_ref());
+    // Nothing else has what that file held, so it is kept until the drive is
+    // there again.
+    world.write("store/7/1", "made by the app");
+    tidy(world.path("store").as_ref())();
+    assert_eq!(world.text("store/7/old-3"), "old");
+    assert!(fs::metadata(world.path("store/7/1")).is_err());
+    world.write("home/work/c.txt", "new and mo");
+    tidy(world.path("store").as_ref())();
+    assert_eq!(world.text("home/work/c.txt"), "old");
     assert!(fs::metadata(&run).is_err());
+}
+
+#[test]
+fn a_file_that_somebody_mended_after_a_write_failed_stays_as_it_is() {
+    let world = World::new("mended");
+    let run = world.path("store/7");
+    fs::create_dir(&run).unwrap();
+    for (number, name) in [(1, "mended.txt"), (2, "shorter.txt"), (3, "as-left.txt")] {
+        let place = world.path(&format!("home/work/{name}"));
+        fs::write(&place, "new and mo").unwrap();
+        fs::write(format!("{run}/old-{number}"), "old").unwrap();
+        fs::write(format!("{run}/over-{number}"), &place).unwrap();
+        let left = Seen::from(&fs::metadata(&place).unwrap());
+        fs::write(format!("{run}/left-{number}"), serde_json::to_vec(&left).unwrap()).unwrap();
+    }
+    let change = |name: &str, text: &str, when: SystemTime| {
+        world.write(name, text);
+        let file = File::options().write(true).open(world.path(name)).unwrap();
+        file.set_modified(when).unwrap();
+    };
+    change("home/work/mended.txt", "mended", SystemTime::now() + Duration::from_mins(1));
+    // An older copy of it that was put in its place keeps its time.
+    std::thread::sleep(Duration::from_millis(20));
+    change("home/work/shorter.txt", "a copy", SystemTime::now() - Duration::from_hours(9));
+    // New rights are no new content.
+    let rights = fs::Permissions::from_mode(0o600);
+    fs::set_permissions(world.path("home/work/as-left.txt"), rights).unwrap();
+    assert!(save::put_back(run.as_ref(), false));
+    assert_eq!(world.text("home/work/mended.txt"), "mended");
+    assert_eq!(world.text("home/work/shorter.txt"), "a copy");
+    assert_eq!(world.text("home/work/as-left.txt"), "old");
+    assert_eq!(fs::read_dir(&run).unwrap().count(), 0);
+}
+
+#[test]
+fn a_file_whose_second_write_is_cut_off_holds_what_it_did() {
+    let world = World::new("second-write");
+    let run = world.path("store/7");
+    fs::create_dir(&run).unwrap();
+    let place = world.path("home/work/a.txt");
+    fs::write(&place, "new and mo").unwrap();
+    fs::write(format!("{run}/old-1"), "old").unwrap();
+    fs::write(format!("{run}/over-1"), &place).unwrap();
+    // The first write failed long ago, and left it so.
+    let left = Seen::from(&fs::metadata(&place).unwrap());
+    fs::write(format!("{run}/left-1"), serde_json::to_vec(&left).unwrap()).unwrap();
+    let over = File::options().write(true).open(format!("{run}/over-1")).unwrap();
+    over.set_modified(SystemTime::now() - Duration::from_hours(9)).unwrap();
+    save::writes_again(run.as_ref(), "1").unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    fs::write(&place, "newer a").unwrap();
+    assert!(save::put_back(run.as_ref(), false));
+    assert_eq!(world.text("home/work/a.txt"), "old");
 }
 
 #[test]
@@ -636,7 +697,7 @@ fn what_a_crash_leaves_is_removed() {
         world.write(&format!("home/work/{name}"), "half");
         fs::write(format!("{store}/{known}"), world.path(&format!("home/work/{name}"))).unwrap();
     }
-    tidy(world.path("store").as_ref());
+    tidy(world.path("store").as_ref())();
     assert_eq!(fs::read_dir(world.path("store")).unwrap().count(), 0);
     let mut left: Vec<_> = fs::read_dir(world.path("home/work"))
         .unwrap()
@@ -644,6 +705,42 @@ fn what_a_crash_leaves_is_removed() {
         .collect();
     left.sort();
     assert_eq!(left, [other, "a.txt".into()]);
+}
+
+#[test]
+fn a_file_that_was_saved_since_is_not_put_back() {
+    let mut world = World::new("saved-since");
+    world.write("home/work/a.txt", "new and mo");
+    fs::create_dir(world.path("store/9")).unwrap();
+    world.write("store/9/old-1", "old");
+    world.write("store/9/over-1", &world.path("home/work/a.txt"));
+    let number = world.hand("home/work/a.txt", true);
+    let _ = world.make(number, "x", "whole");
+    world.tree.rename((number, "x"), (number, "a.txt"), true).unwrap();
+    tidy(world.path("store").as_ref())();
+    assert_eq!(world.text("home/work/a.txt"), "whole");
+}
+
+#[test]
+fn a_part_on_a_drive_that_is_not_there_is_removed_once_it_is() {
+    let mut world = World::new("part-away");
+    let part = file_work::names::part("a.txt", 0x646f_6364, 5);
+    let place = format!("home/drive/{part}");
+    // Of a run before, and of one that ends now.
+    fs::create_dir(world.path("store/9")).unwrap();
+    for run in ["store/9", "store/1"] {
+        world.write(&format!("{run}/part-5"), &world.path(&place));
+    }
+    tidy(world.path("store").as_ref())();
+    let after = Tree::new(world.common.clone(), app("org.two", 3), world.path("store/3").into(), 0);
+    drop(std::mem::replace(&mut world.tree, after.unwrap()));
+    let is_known = |run: &str| fs::exists(world.path(&format!("{run}/part-5"))).unwrap();
+    assert!(is_known("store/9") && is_known("store/1"));
+    fs::create_dir(world.path("home/drive")).unwrap();
+    world.write(&place, "half");
+    tidy(world.path("store").as_ref())();
+    assert!(!fs::exists(world.path(&place)).unwrap());
+    assert!(!is_known("store/9") && !is_known("store/1"));
 }
 
 #[test]

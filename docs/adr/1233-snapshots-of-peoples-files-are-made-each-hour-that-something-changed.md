@@ -44,7 +44,8 @@ The service wakes each hour already, to see whether the day has its snapshot.
   below 20 percent, and none while less than 5 percent of the disk is free. On
   a disk that is that full, the snapshots kept for their hour alone go, the
   oldest first and whichever place they are of, until 5 percent is free.
-  Those of days and weeks stay.
+  Those of days and weeks stay. A snapshot that cannot be made holds back
+  neither the pruning nor this: it is tried once more after them.
 
 - **`snap set` changes the counts**, and the web console's Snapshots page does
   so with it: `hourly`, `daily` and `weekly`. It keeps the file's comments and
@@ -53,7 +54,9 @@ The service wakes each hour already, to see whether the day has its snapshot.
 - **Who may read a snapshot does not change** (ADR 0461): a file is readable
   in one to those who could read it when it was made, and apps see none. A
   version that is put back in the place of the present file has the rights of
-  that file, so one that was made private since stays private.
+  that file, so one that was made private since stays private. A folder that
+  is gone and comes back with a version has the rights it has in the
+  snapshot, and all of it is one job, which one Undo takes back.
 
 ## Consequences
 

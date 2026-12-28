@@ -130,12 +130,17 @@ pub(super) fn same_tree(node: &NodeRef, host: &Path, inodes: &mut BTreeMap<(u64,
     let ours = entries(&**node).unwrap();
     let theirs: BTreeSet<String> = std::fs::read_dir(host)
         .unwrap()
-        .filter_map(|entry| entry.unwrap().file_name().into_string().ok())
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(ours.keys().cloned().collect::<BTreeSet<_>>(), theirs, "in {}", host.display());
     for (name, kind) in ours {
         let path = host.join(&name);
-        let meta = std::fs::symlink_metadata(&path).unwrap();
+        // One whose name is not UTF-8 is listed, and not found by that.
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            assert_eq!((name.as_str(), kind), ("bad-\u{fffd}-name", Kind::File));
+            assert_eq!(node.lookup(&name).err(), Some(Error::NotFound));
+            continue;
+        };
         let child = node.lookup(&name).unwrap();
         let stat = child.stat();
         assert_eq!(kind, host_kind(&meta), "{}", path.display());

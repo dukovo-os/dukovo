@@ -38,6 +38,9 @@ pub struct Asked {
     /// Whether it puts versions from before back, for which what is there
     /// now makes room with no question.
     pub makes_room: bool,
+    /// Whether it moves files that were cut and are on the clipboard until
+    /// docd has taken it.
+    pub cut: bool,
 }
 
 /// What follows work that is done.
@@ -49,11 +52,9 @@ pub enum Then {
     Rest,
     /// The person gives a name to what it made.
     Name,
-    /// The files with these paths go into the folder it made, which the
-    /// person then gives a name.
-    Fill(Vec<String>),
-    /// These versions from before go back into the folders it made.
-    Return(Vec<Planned>),
+    /// These files, whose items say nothing of where they go, go into the
+    /// folder it made, which the person then gives a name.
+    Fill(Vec<Planned>),
 }
 
 impl Asked {
@@ -70,6 +71,7 @@ impl Asked {
             administrator: false,
             draft: None,
             makes_room: false,
+            cut: false,
         }
     }
 
@@ -96,6 +98,12 @@ impl Asked {
     #[must_use]
     pub fn drafted(self, draft: Draft) -> Asked {
         Asked { draft: Some(draft), ..self }
+    }
+
+    /// The same, which moves what was `cut`, if it was.
+    #[must_use]
+    pub fn of_cut(self, cut: bool) -> Asked {
+        Asked { cut, ..self }
     }
 
     /// Undoing what was done last, asked for in `place`.
@@ -148,11 +156,36 @@ impl Working {
         self.next
     }
 
+    /// The number of the work that was asked for last, or 0.
+    #[must_use]
+    pub fn last(&self) -> u64 {
+        self.next
+    }
+
     /// The work with the number `number` is in docd's list as `job`.
     pub fn began(&mut self, number: u64, job: u64) {
         if let Some((_, asked)) = self.all.iter_mut().find(|(other, _)| *other == number) {
             asked.job = Some(job);
         }
+    }
+
+    /// Whether files are to leave the clipboard, now that docd has taken the
+    /// work with the number `number`. It says so once.
+    pub fn takes_cut(&mut self, number: u64) -> bool {
+        let work = self.all.iter_mut().find(|(other, _)| *other == number);
+        work.is_some_and(|(_, asked)| std::mem::take(&mut asked.cut))
+    }
+
+    /// Something else was put on the clipboard: it stays there, whatever docd
+    /// takes from now on.
+    pub fn clipboard_changed(&mut self) {
+        self.all.iter_mut().for_each(|(_, asked)| asked.cut = false);
+    }
+
+    /// Whether docd has yet to take work that moves what was cut.
+    #[must_use]
+    pub fn moves_cut(&self) -> bool {
+        self.all().any(|asked| asked.cut)
     }
 
     /// The job that the window with the work opens for, if it does, now that
@@ -255,6 +288,20 @@ mod tests {
         assert_eq!(working.opens_window_for(copy, &jobs), Some(7));
         jobs.hear(JobsNews::Off(7));
         assert_eq!(working.opens_window_for(copy, &jobs), None);
+    }
+
+    #[test]
+    fn what_was_cut_is_docd_s_from_when_it_takes_the_work() {
+        let mut working = Working::default();
+        let copy = working.add(asked(&Act::Copy));
+        assert!(!working.moves_cut() && !working.takes_cut(copy));
+        let moves = working.add(asked(&Act::Move).of_cut(true));
+        assert!(working.moves_cut());
+        assert!(working.takes_cut(moves) && !working.takes_cut(moves), "it leaves once");
+        assert!(!working.moves_cut());
+        let moves = working.add(asked(&Act::Move).of_cut(true));
+        working.clipboard_changed();
+        assert!(!working.takes_cut(moves), "what was cut since stays");
     }
 
     #[test]

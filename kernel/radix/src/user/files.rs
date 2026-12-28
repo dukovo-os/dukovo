@@ -1333,6 +1333,7 @@ fn answer_directory(
             let follow = !a.flags.contains(PathFlags::NO_FOLLOW);
             vfs()?
                 .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
+                    node.ask(false).map_err(fs::status)?;
                     put_status(&me, dir.name.map.as_ref(), mount, node, a.buffer)
                 })
                 .map_err(fs::status)??;
@@ -3275,6 +3276,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             // A view's folder shows the directory under it (ADR 0640).
             let below = file.at.under();
             let at = below.as_ref().unwrap_or(&file.at);
+            at.node.ask(true).map_err(fs::status)?;
             put_status(&me, file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
             answer(label, 0, [0; 8])
         }
@@ -5187,7 +5189,7 @@ fn refused_as_not_permitted(err: radix_vfs::Error) -> radix_abi::Status {
 
 /// Writes what `node`, on `mount`, is to the caller's `buffer` as a
 /// FileStatus, as a capability with the user map `map` shows it to the
-/// caller `me`.
+/// caller `me`, who asked first ([`radix_vfs::Node::ask`]).
 fn put_status(
     me: &Caller,
     map: Option<&UserMapRef>,
@@ -5221,9 +5223,10 @@ pub(super) fn status_given(
     let map = dir.name.map.as_ref();
     vfs()?
         .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
-            status_bytes(&me, map, mount, node)
+            node.ask(false).map_err(fs::status)?;
+            Ok(status_bytes(&me, map, mount, node))
         })
-        .map_err(fs::status)
+        .map_err(fs::status)?
 }
 
 /// The target of the symbolic link `path` names beneath the directory
@@ -5251,7 +5254,8 @@ pub(super) fn link_given(found: &Found, path: &[u8]) -> Result<Option<radix_vfs:
 }
 
 /// What `node`, on `mount`, is, as a FileStatus, as a capability with
-/// the user map `map` shows it to the caller `me` ([`shown`]).
+/// the user map `map` shows it to the caller `me` ([`shown`]), who asked
+/// first ([`radix_vfs::Node::ask`]).
 fn status_bytes(
     me: &Caller,
     map: Option<&UserMapRef>,
@@ -5259,7 +5263,7 @@ fn status_bytes(
     node: &NodeRef,
 ) -> [u8; directory::FileStatus::SIZE] {
     use directory::FileStatus as S;
-    let (mut stat, mount) = (node.stat(), mount.id);
+    let (mut stat, mount) = (node.stat_kept(), mount.id);
     let access = shown(me, map, node, &mut stat);
     let mut bytes = [0u8; S::SIZE];
     for (at, value) in [

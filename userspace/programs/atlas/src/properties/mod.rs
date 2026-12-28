@@ -473,6 +473,10 @@ impl Properties {
         self.read_versions(cx);
         if std::mem::take(&mut self.stale) {
             self.read_again(cx);
+        } else if !self.work.renames() {
+            for rights in std::mem::take(&mut self.work.waits) {
+                self.change(rights, cx);
+            }
         }
     }
 

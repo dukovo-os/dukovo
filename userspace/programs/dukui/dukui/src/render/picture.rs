@@ -18,13 +18,13 @@ use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::image::{Alpha, Image};
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{Pixels, Renderer};
-use dukui_tokens::{Resolved, Token};
+use dukui_tokens::Token;
 
 use super::{FrameWorkers, Painter};
 use crate::element::Element;
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::print::Kit;
-use crate::style::Scheme;
+use crate::style::{Scheme, built_in};
 use crate::widget::Constraints;
 use crate::window_tree::apart::Apart;
 use crate::window_tree::env::Env;
@@ -184,19 +184,9 @@ pub(crate) fn still_env(kit: &Kit, scheme: Option<Scheme>) -> Env {
     let look = kit.look();
     let pictures = Pictures::new(look.bundle.clone(), DEFAULT_BUDGET);
     let shared = kit.shared(pictures.at_once(Instant::now() + PICTURES));
-    let tokens = |scheme: Scheme| {
-        Rc::new(match scheme {
-            of_person if of_person == look.scheme => look.tokens.clone(),
-            Scheme::Dark => Resolved::built_in().clone(),
-            Scheme::Light => Resolved::built_in_light().clone(),
-            Scheme::HighContrast => Resolved::built_in_high_contrast().clone(),
-        })
-    };
     let scheme = scheme.unwrap_or(look.scheme);
-    let mut env = Env::new(scheme, tokens(scheme), &shared);
-    for other in [Scheme::Dark, Scheme::Light].into_iter().filter(|other| *other != scheme) {
-        env.add_scheme(other, tokens(other));
-    }
+    let tokens = if scheme == look.scheme { &look.tokens } else { built_in(scheme) };
+    let mut env = Env::new(scheme, Rc::new(tokens.clone()), &shared);
     // Nothing moves in a picture, and nothing is behind it to shine through.
     env.reduce_motion = true;
     env.reduce_transparency = true;

@@ -28,6 +28,12 @@ pub const MEDIUM: Duration = Duration::from_millis(160);
 /// The token duration for large changes such as a page moving in (`--duration-long`, 240 ms).
 pub const LONG: Duration = Duration::from_millis(240);
 
+/// How long before its end a timed motion has arrived, in nanoseconds. What it shows by then
+/// looks like the target. [`SHORT`] is six refreshes at 60 Hz, twelve at 120 Hz and 24 at 240 Hz,
+/// to the nanosecond, and a frame's time is known less well than that. Without this it would be
+/// chance whether a fade on such a screen draws one frame more, which looks like the last.
+const NEAR_END: u64 = 1_000_000;
+
 /// The shortest spring response, in seconds. A shorter one asks for a stiffness that a frame
 /// cannot show.
 const MIN_RESPONSE: f64 = 0.02;
@@ -467,8 +473,9 @@ impl Moving {
     ///
     /// Before the start, or with none, it shows `from` and the start velocity and has not
     /// settled; an instant change has already arrived. A timed motion ignores the start
-    /// velocity, since a curve has its own. Once settled the value is exactly the target and
-    /// the velocity 0, so the last frame is the same pixels on every machine.
+    /// velocity, since a curve has its own, and has settled a millisecond before its duration is
+    /// over. Once settled the value is exactly the target and the velocity 0, so the last frame
+    /// is the same pixels on every machine.
     #[must_use]
     pub fn sample(&self, time: u64) -> Sample {
         let arrived = Sample { value: self.target, velocity: 0.0, settled: true };
@@ -493,7 +500,7 @@ impl Moving {
     /// The sample of a timed motion `elapsed` nanoseconds after its start.
     fn sample_timed(&self, duration: Duration, elapsed: u64) -> Sample {
         let length = u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
-        if elapsed >= length {
+        if elapsed.saturating_add(NEAR_END) >= length {
             return Sample { value: self.target, velocity: 0.0, settled: true };
         }
         let progress = nanos(elapsed) / nanos(length);
@@ -834,19 +841,41 @@ mod tests {
     }
 
     #[test]
-    fn timed_motions_reach_the_target_exactly_at_their_duration() {
+    fn timed_motions_reach_the_target_just_before_their_duration() {
         for (motion, duration) in
             [(Motion::Short, SHORT), (Motion::Medium, MEDIUM), (Motion::Long, LONG)]
         {
             assert_eq!(motion.duration(), Some(duration));
             let moving = timed(motion, 3.7, 91.3);
-            let length = u64::try_from(duration.as_nanos()).unwrap();
-            let before = moving.sample(1_000 + length - 1);
+            let end = 1_000 + u64::try_from(duration.as_nanos()).unwrap() - NEAR_END;
+            let before = moving.sample(end - 1);
             assert!(!before.settled);
-            assert!((before.value - 91.3).abs() < 1e-6);
-            let at = moving.sample(1_000 + length);
+            assert!((before.value - 91.3).abs() < 0.01, "{motion:?} jumps at its end");
+            let at = moving.sample(end);
             assert_eq!(at, Sample { value: 91.3, velocity: 0.0, settled: true });
             assert_eq!(moving.sample(u64::MAX), at);
+        }
+    }
+
+    #[test]
+    fn a_fade_draws_as_many_frames_whichever_refresh_it_begins_with() {
+        const SECOND: u64 = 1_000_000_000;
+        for (rate, frames) in [(60, 6), (120, 12), (240, 24)] {
+            // When a refresh is, and when a frame that is planned for it is thought to show: a
+            // period after the one before, to the nearest nanosecond.
+            let shown = |count: u64| count * SECOND / rate;
+            let planned = |count: u64| shown(count - 1) + (SECOND + rate / 2) / rate;
+            for first in 1..=6 {
+                for start in [shown(first), planned(first)] {
+                    let mut fade = Moving::new(Motion::Short, 0.0, 0.0, 1.0, 0.002);
+                    fade.start_at(start);
+                    let last = |time: &dyn Fn(u64) -> u64| {
+                        (0..100).find(|count| fade.sample(time(first + count)).settled)
+                    };
+                    assert_eq!(last(&shown), Some(frames), "{rate} Hz from {first}");
+                    assert_eq!(last(&planned), Some(frames), "{rate} Hz from {first}, planned");
+                }
+            }
         }
     }
 

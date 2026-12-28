@@ -21,6 +21,7 @@ mod shown;
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::process::Child;
 
 use dukui::Attributes;
 use dukui::prelude::*;
@@ -93,7 +94,7 @@ enum StorageCommand {
     /// Atlas shows what uses the space of the drive at this path.
     UsesSpace(String),
     /// It started, or why not.
-    Opened(Result<(), String>),
+    Opened(Result<Carried<Child>, String>),
     /// The drive with this name is to be taken out.
     Eject(String),
     /// It is, though its Trash still takes room on it.
@@ -435,7 +436,7 @@ impl Component for Storage {
                 self.drives.ask_room();
             }
             StorageCommand::UsesSpace(path) => self.uses_space(path, cx),
-            StorageCommand::Opened(Ok(())) => {}
+            StorageCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
             StorageCommand::Opened(Err(why)) => {
                 self.trouble = Some(t!("atlas-not-opened", why = why));
             }

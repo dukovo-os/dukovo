@@ -18,6 +18,7 @@ use file_work::{is_plain, ledger};
 use super::{Does, JOBS_MAX, Service};
 use crate::desk::{Conn, Desk, Open, check};
 use crate::jobs::{For, Halted, Job, Order, Stage};
+use crate::who::AppKey;
 
 impl Service {
     pub(super) fn greeted(&mut self, conn: Conn, hello: Hello) {
@@ -154,7 +155,7 @@ impl Service {
             Ask::EndLook { folder } => {
                 if let Some(job) = self.jobs.look_at(conn, &folder) {
                     let number = job.doing.id;
-                    self.end_look(number);
+                    self.end_job(number);
                 }
                 self.answer(conn, id, Answer::Ok);
             }
@@ -218,15 +219,35 @@ impl Service {
 
     fn begin(&mut self, conn: Conn, id: u32, mut work: Work) -> Result<(), Refusal> {
         self.has_room()?;
+        if let Some(app) = work.client.as_ref().and_then(|client| client.app.as_ref()) {
+            self.keeps_out_of_hands(app, &work)?;
+        }
         // The plan is written down, and what the job does is seen by others.
         let password = work.act.take_password();
         let mut order = self.items(work.act, work.items.items);
         order.plan.check = work.check;
-        order.client = work.client;
+        order.client = work.client.map(|client| client.name);
         order.plan.ledger = work.ledger.map(|name| ledger::path(&self.person.home, &name));
         let number = self.work((conn, id), order, For::New)?;
         if let Some(job) = self.jobs.get_mut(number) {
             job.password = password;
+        }
+        Ok(())
+    }
+
+    /// Refuses `work` that is done for `app` if it puts something where that
+    /// app has files: what an app has done through another program is held to
+    /// what is in its own hands.
+    fn keeps_out_of_hands(&self, app: &AppKey, work: &Work) -> Result<(), Refusal> {
+        let hands = &self.apps.common.hands;
+        for Item { path, to, .. } in &work.items.items {
+            let place = match to {
+                Some(to) if hands.would_have(app, to) => to,
+                // Only the Trash knows where it goes.
+                None if work.act == Act::PutBack => path,
+                _ => continue,
+            };
+            return Err(Refusal::Handed(place.clone()));
         }
         Ok(())
     }
@@ -274,12 +295,13 @@ impl Service {
         }
     }
 
-    /// Ends the look into folders that is the job `number`.
-    fn end_look(&mut self, number: u64) {
+    /// Ends the job `number`, wherever it is. One that was cut off runs no
+    /// more, and is the person's to go on with or to leave.
+    fn end_job(&mut self, number: u64) {
         let Some(job) = self.jobs.get_mut(number) else { return };
         if matches!(job.stage, Stage::New | Stage::Asking) {
             self.give_up(number);
-        } else if !job.stopping {
+        } else if job.stage == Stage::Alive && !job.stopping {
             job.stopping = true;
             self.does.push(Does::Tell { job: number, word: Word::Stop });
         }
@@ -287,23 +309,26 @@ impl Service {
 
     /// Takes that a connection ended. What it asked for goes on, but for
     /// what an administrator has not allowed yet: a prompt whose window is
-    /// gone would puzzle whoever sees it.
+    /// gone would puzzle whoever sees it. Nor does work for an AI client,
+    /// which nobody can tell what became of it: it would ask for it again.
     pub(super) fn left(&mut self, conn: Conn) {
         self.desks.remove(&conn);
         self.apps_closed(|asker| asker.0 == conn);
-        let (mut given_up, mut looks) = (Vec::new(), Vec::new());
+        let (mut given_up, mut ends) = (Vec::new(), Vec::new());
         for job in self.jobs.iter_mut() {
             if matches!(&job.is_for, For::Look { conn: whose, .. } if *whose == conn) {
-                looks.push(job.doing.id);
+                ends.push(job.doing.id);
             } else if job.asker.is_some_and(|(whose, _)| whose == conn) {
                 job.asker = None;
-                if job.administrator && matches!(job.stage, Stage::New | Stage::Asking) {
+                if job.doing.client.is_some() {
+                    ends.push(job.doing.id);
+                } else if job.administrator && matches!(job.stage, Stage::New | Stage::Asking) {
                     given_up.push(job.doing.id);
                 }
             }
         }
-        for look in looks {
-            self.end_look(look);
+        for job in ends {
+            self.end_job(job);
         }
         for job in given_up {
             self.give_up(job);
@@ -396,6 +421,10 @@ impl Service {
         number: u64,
         administrator: bool,
     ) -> Result<(), Refusal> {
+        if self.jobs.iter().any(|job| job.instead_of == Some(number)) {
+            // It is on its way already, and the row goes as it begins.
+            return Err(Refusal::NoJob);
+        }
         let job = self.jobs.get(number).ok_or(Refusal::NoJob)?;
         let administrator = administrator || job.administrator;
         let password = job.password.clone();

@@ -54,9 +54,9 @@ use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, BarRoom, Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct,
-    FrameState, Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role,
-    Shortcut, Size, Spots, TextInputEvent, TextInputState, Wait, Why, WindowAnswer, WindowId,
-    WindowOptions, WindowState,
+    FrameState, Hints, Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Rect,
+    Role, Shortcut, Size, Spots, TextInputEvent, TextInputState, Wait, Why, WindowAnswer, WindowId,
+    WindowOptions, WindowState, look_among,
 };
 
 mod drag;
@@ -844,6 +844,10 @@ impl Platform for Headless {
             self.events.clear();
         }
         self.events.drain(..).collect()
+    }
+
+    fn look(&self) -> Option<&Look> {
+        look_among(&self.events)
     }
 
     fn unsaved(&mut self, serial: u32, window: WindowId) {

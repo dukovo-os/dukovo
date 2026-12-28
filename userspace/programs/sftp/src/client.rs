@@ -45,8 +45,10 @@ pub struct Client<S> {
     stream: S,
     /// The number of the last request.
     last: u32,
-    /// The requests that have no answer yet.
+    /// The requests that have no answer yet, and those whose answer nobody
+    /// waits for.
     waiting: HashSet<u32>,
+    unheard: HashSet<u32>,
     is_over: bool,
     extensions: Extensions,
     read_part: u32,
@@ -98,6 +100,7 @@ impl<S: Stream> Client<S> {
             stream,
             last: 0,
             waiting: HashSet::new(),
+            unheard: HashSet::new(),
             is_over: false,
             extensions: Extensions::default(),
             read_part: PART,
@@ -180,12 +183,16 @@ impl<S: Stream> Client<S> {
 
     /// The next answer, to whichever request that waits.
     fn receive(&mut self) -> Result<(u32, Reply), Errno> {
-        let packet = self.receive_packet()?;
-        let (number, reply) = Reply::read(&packet).map_err(|_| self.end())?;
-        if !self.waiting.remove(&number) {
-            return Err(self.end());
+        loop {
+            let packet = self.receive_packet()?;
+            let (number, reply) = Reply::read(&packet).map_err(|_| self.end())?;
+            if self.waiting.remove(&number) {
+                return Ok((number, reply));
+            }
+            if !self.unheard.remove(&number) {
+                return Err(self.end());
+            }
         }
-        Ok((number, reply))
     }
 
     /// Asks `request`, with nothing else on the way, and takes of the answer
@@ -264,6 +271,18 @@ impl<S: Stream> Client<S> {
 
     pub(crate) fn close(&mut self, handle: &[u8]) -> Result<(), Errno> {
         self.done(Request::Close(handle))
+    }
+
+    /// Closes what was only read, and does not wait for the answer: it would
+    /// say nothing that matters. A server that owes many is waited for.
+    pub(crate) fn let_go(&mut self, handle: &[u8]) -> Result<(), Errno> {
+        if self.unheard.len() >= PARTS_AT_ONCE {
+            return self.close(handle);
+        }
+        let number = self.send(Request::Close(handle))?;
+        self.waiting.remove(&number);
+        self.unheard.insert(number);
+        Ok(())
     }
 
     pub(crate) fn lstat(&mut self, path: &[u8]) -> Result<Attrs, Errno> {

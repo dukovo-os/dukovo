@@ -9,6 +9,9 @@
 //! looked at first is chance. So what is missing in a folder is only noted
 //! ([`Taking::missing`]) and taken out of the index at the end
 //! ([`Taking::settle`]), when nothing that was moved is left to be found.
+//!
+//! A link to a folder shows as a folder, and has nothing in it: what is
+//! behind it is found where it is ([`is_behind_link`]).
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, Metadata};
@@ -16,7 +19,7 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use file_work::join;
+use file_work::{is_in, join, split};
 use finding::class::Class;
 use finding::text::may_have_words;
 use finding::walk::leads_to_folder;
@@ -147,7 +150,7 @@ impl Taking {
         let Some(mut folder) = store.thing(id)? else { return Ok(()) };
         let Some(path) = store.path(&folder)? else { return Ok(()) };
         let enters = rules.enters(&path);
-        if enters == Enters::Not {
+        if enters == Enters::Not || is_behind_link(rules, &path) {
             return self.empty(store, id);
         }
         // Its time before its names: what comes in between is seen the next
@@ -360,6 +363,24 @@ impl Taking {
             store.listed(id, time)?;
         }
         Ok(())
+    }
+}
+
+/// Whether `path`, or a folder on the way to it from the top of `rules` that
+/// it is in, is a link. What is only reached through a link is not opened,
+/// watched or taken into the index.
+pub fn is_behind_link(rules: &Rules, path: &str) -> bool {
+    let tops = rules.tops();
+    let Some(top) = tops.iter().find(|top| is_in(path, top)) else { return false };
+    let mut at = path;
+    loop {
+        if fs::symlink_metadata(at).is_ok_and(|about| about.is_symlink()) {
+            return true;
+        }
+        match split(at) {
+            Some((above, _)) if at != top => at = above,
+            _ => return false,
+        }
     }
 }
 

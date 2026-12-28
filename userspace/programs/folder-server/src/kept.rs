@@ -11,8 +11,12 @@
 //! The kernel looks at each folder on the way to a file, for every file that
 //! a path names. What those looks found is kept as well, or a file would cost
 //! as many questions as there are folders above it.
+//!
+//! What is kept is for showing. Who opens a file asks the server, and so does
+//! every look at that name from there on ([`Kept::ask_again`]), or a file
+//! that another computer saved since the listing would pass for the old one.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::hash::Hash;
 use std::time::{Duration, Instant};
@@ -33,6 +37,8 @@ struct Folder<V> {
     since: Instant,
     used: Instant,
     files: HashMap<OsString, V>,
+    /// Which of the files the server is asked about all the same.
+    asked: HashSet<OsString>,
 }
 
 /// What a look at `name` in `folder`, a folder itself, found.
@@ -80,22 +86,37 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
             folders.remove(&oldest);
         }
         let now = Instant::now();
-        folders.insert(folder, Folder { since: now, used: now, files });
+        folders.insert(folder, Folder { since: now, used: now, files, asked: HashSet::new() });
         self.folders = folders;
     }
 
-    /// What `name` in `folder` is, if that is kept. A name that a kept
-    /// folder does not have may be there all the same: another program made
-    /// it since, or the server takes the letters of a name as equal.
+    /// What `name` in `folder` is, if that is kept and the server need not be
+    /// [asked again](Kept::ask_again). A name that a kept folder does not
+    /// have may be there all the same: another program made it since, or the
+    /// server takes the letters of a name as equal.
     pub fn find(&mut self, folder: &K, name: &OsStr) -> Option<&V> {
         if !self.is_good(self.folders.get(folder)?) {
             self.folders.remove(folder);
             return None;
         }
         let kept = self.folders.get_mut(folder)?;
+        if kept.asked.contains(name) {
+            return None;
+        }
         let found = kept.files.get(name)?;
         kept.used = Instant::now();
         Some(found)
+    }
+
+    /// Has the server be asked about `name` in the folders that `is_in`
+    /// picks, until they are listed again: what a listing said of it is too
+    /// old to go by. The name itself stays known.
+    pub fn ask_again(&mut self, is_in: impl Fn(&K) -> bool, name: &OsStr) {
+        for (folder, kept) in &mut self.folders {
+            if is_in(folder) && kept.files.contains_key(name) {
+                kept.asked.insert(name.to_owned());
+            }
+        }
     }
 
     /// Keeps what a look at `name` in `folder` found just now, if that is a
@@ -135,6 +156,7 @@ impl<K: Eq + Hash + Clone, V> Kept<K, V> {
             if !is_in(folder) {
                 return true;
             }
+            kept.asked.remove(name);
             let found = kept.files.remove(name);
             let has_it = found.is_some();
             was = found.or(was.take());
@@ -180,6 +202,23 @@ mod tests {
         assert_eq!(kept.find(&"photos", OsStr::new("a")), Some(&1));
         assert_eq!(kept.changed(|folder| *folder == "music", OsStr::new("B")), None);
         assert_eq!(kept.find(&"music", OsStr::new("b")), None, "`B` may be `b` there");
+    }
+
+    #[test]
+    fn a_name_that_is_asked_again_is_known_and_not_told() {
+        let name = OsStr::new;
+        let mut kept = Kept::new(Duration::from_secs(60));
+        let files = || ["a", "b"].into_iter().map(|name| (name.into(), 1)).collect();
+        kept.put("music", files());
+        kept.ask_again(|folder| *folder == "music", name("a"));
+        kept.ask_again(|folder| *folder == "music", name("c"));
+        assert_eq!(kept.find(&"music", name("a")), None);
+        assert_eq!(kept.find(&"music", name("b")), Some(&1));
+        assert_eq!(kept.changed(|folder| *folder == "music", name("a")), Some(1));
+        assert_eq!(kept.find(&"music", name("b")), Some(&1), "the others stay");
+        kept.ask_again(|_| true, name("b"));
+        kept.put("music", files());
+        assert_eq!(kept.find(&"music", name("b")), Some(&1), "it was listed again");
     }
 
     #[test]

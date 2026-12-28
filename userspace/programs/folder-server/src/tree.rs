@@ -99,7 +99,7 @@ impl Tree {
     fn start(&self, files: Box<dyn Files>) -> PlaceId {
         let mut inner = self.lock();
         let id = PlaceId(inner.next());
-        inner.places.insert(id, Place::start(files));
+        inner.places.insert(id, Place::new(files));
         id
     }
 
@@ -158,7 +158,7 @@ impl Tree {
             inner.names(TOP).clear();
             inner.places.drain().map(|(_, place)| place).collect()
         };
-        places.iter().for_each(|place| place.end());
+        places.iter().for_each(Place::end);
         let until = Instant::now() + within;
         for place in places {
             place.wait_ended(until);

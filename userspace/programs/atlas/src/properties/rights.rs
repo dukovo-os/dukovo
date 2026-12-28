@@ -310,8 +310,13 @@ impl Properties {
         Some(col![fold, grid].spacing(7.0))
     }
 
-    /// Has docd give `rights` to all of them.
-    fn change(&mut self, rights: Rights, cx: &mut Cx<Properties>) {
+    /// Has docd give `rights` to all of them, once they have the name that is
+    /// being given.
+    pub(super) fn change(&mut self, rights: Rights, cx: &mut Cx<Properties>) {
+        if self.work.renames() {
+            self.work.waits.push(rights);
+            return;
+        }
         let items: Vec<_> = self.things_with_rights().map(|thing| thing.item(None)).collect();
         if !items.is_empty() {
             self.ask(Act::Rights(rights), items, After::Reread, cx);

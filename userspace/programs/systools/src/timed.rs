@@ -746,8 +746,24 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         // Until the next round is due, or a signal asks for something.
         wake.wait(Some(wait));
     }
-    let _ = fs::remove_file(PID);
+    ended(STATUS, PID);
     Ok(0)
+}
+
+/// Leaves the files at `status` and `pid` as they are to be while timed does
+/// not run.
+fn ended(status: &str, pid: &str) {
+    not_synchronized(status, "timed ended");
+    let _ = fs::remove_file(pid);
+}
+
+/// Says in the file at `status` that the clock is not synchronized, because
+/// of `why`. Others go by that: docd(8) counts no days and empties no Trash
+/// by a clock that may be wrong.
+pub(crate) fn not_synchronized(status: &str, why: &str) -> bool {
+    let now = i64::try_from(now_ns() / 1_000_000_000).unwrap_or(0);
+    let when = util::time_text(now, "%F %T UTC", true);
+    write_file(status, &format!("Synchronized: no; {why} at {when}\n"))
 }
 
 #[cfg(test)]
@@ -779,6 +795,22 @@ mod tests {
         assert_eq!(host_port("[2001:db8::1]:4460", 1), ("2001:db8::1".into(), 4460));
         assert_eq!(host_port("2001:db8::1", 123), ("2001:db8::1".into(), 123));
         assert_eq!(host_port("pool.ntp.org", 123), ("pool.ntp.org".into(), 123));
+    }
+
+    #[test]
+    fn a_clock_that_timed_keeps_no_longer_is_not_synchronized() {
+        let folder = std::env::temp_dir().join(format!("timed-ended-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let [status, pid] =
+            ["status", "pid"].map(|name| folder.join(name).to_str().unwrap().to_owned());
+        fs::write(&status, "Synchronized: yes, at 2026-11-01 12:00:00 UTC, from time.example\n")
+            .unwrap();
+        fs::write(&pid, "12\n").unwrap();
+        ended(&status, &pid);
+        let text = fs::read_to_string(&status).unwrap();
+        assert!(text.starts_with("Synchronized: no; timed ended at "), "{text}");
+        assert!(!Path::new(&pid).exists());
+        fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

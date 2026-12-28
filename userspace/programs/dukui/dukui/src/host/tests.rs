@@ -143,14 +143,22 @@ fn opened(size: Size) -> (AppHost<Headless>, Tracer) {
 
 /// The counter's window opened with `options` and `shared`.
 fn opened_as(options: WindowOptions, shared: Shared) -> (AppHost<Headless>, Tracer) {
+    opened_on(Headless::default(), options, shared)
+}
+
+/// The same on `platform`.
+fn opened_on(
+    platform: Headless,
+    options: WindowOptions,
+    shared: Shared,
+) -> (AppHost<Headless>, Tracer) {
     at(10);
     ran();
     let add = button(CountCommand::Add);
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root =
         runtime.open_root(Counter { count: 0, add: add.clone(), take: button(CountCommand::Take) });
-    let host =
-        AppHost::open_for_test(Headless::default(), runtime, root, options, shared, clock).unwrap();
+    let host = AppHost::open_for_test(platform, runtime, root, options, shared, clock).unwrap();
     (host, add)
 }
 
@@ -315,6 +323,20 @@ fn the_commands_are_asked_whether_they_can_run_only_after_a_batch_ran_or_the_vie
     click(&mut host, (10.0, 10.0));
     host.turn().unwrap();
     assert!(ASKED.get() > asked, "the add ran");
+}
+
+#[test]
+fn the_first_window_opens_in_the_look_that_was_told_by_then() {
+    let mut platform = Headless::default();
+    for scheme in [Scheme::HighContrast, Scheme::Light] {
+        platform.push(Event::Look(Look { scheme, text_size: 150, ..Look::default() }));
+    }
+    let (host, _) = opened_on(platform, WindowOptions::default(), Shared::for_tests());
+    let env = host.windows[0].tree.env();
+    assert_eq!((env.scheme, env.text_size), (Scheme::Light, 1.5));
+    // The app hears of it all the same, as the desktop does of its panels'.
+    let told = host.app.platform.look().map(|look| look.scheme);
+    assert_eq!(told, Some(Scheme::Light));
 }
 
 #[test]

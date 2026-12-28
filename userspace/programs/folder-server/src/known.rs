@@ -8,7 +8,37 @@
 //! make a file that never was, so the size and the times have to be the ones
 //! that this side knows of.
 
+use std::time::{Duration, Instant};
+
 use crate::Errno;
+
+/// What the answer to opening a file said of it, for the look that follows.
+/// Whoever looks after they read or wrote wants to hear whether the file
+/// changed under them, which this cannot tell.
+#[derive(Clone, Copy, Debug)]
+pub struct Said<V> {
+    what: Option<V>,
+    until: Instant,
+}
+
+impl<V: Clone> Said<V> {
+    /// `what` was said just now, and is good for `keeps`.
+    #[must_use]
+    pub fn new(what: V, keeps: Duration) -> Said<V> {
+        Said { what: Some(what), until: Instant::now() + keeps }
+    }
+
+    /// What was said, if the server need not be asked again.
+    #[must_use]
+    pub fn get(&self) -> Option<V> {
+        self.what.clone().filter(|_| Instant::now() < self.until)
+    }
+
+    /// Notes that something was read or written, or may have changed.
+    pub fn forget(&mut self) {
+        self.what = None;
+    }
+}
 
 /// What is known of an open file.
 #[derive(Clone, Copy, Debug, Default)]
@@ -111,6 +141,16 @@ mod tests {
         let newer = Known::new(Some(10), Some(5), Some(2));
         assert_eq!(known.clone().is_again(&newer), Err(libc::ESTALE));
         assert_eq!(known.clone().is_again(&Known::default()), Ok(()), "it does not say");
+    }
+
+    #[test]
+    fn what_opening_said_is_good_until_something_is_read_or_its_time_is_over() {
+        let mut said = Said::new(5, Duration::from_secs(60));
+        assert_eq!(said.get(), Some(5));
+        assert_eq!(said.get(), Some(5));
+        said.forget();
+        assert_eq!(said.get(), None);
+        assert_eq!(Said::new(5, Duration::ZERO).get(), None);
     }
 
     #[test]

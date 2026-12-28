@@ -39,6 +39,9 @@ in tabs, or in windows of their own, as _new_in_ of *files.json*(5) says.
 While Atlas runs, they go to it in the same way, and a folder that its
 window has open already shows in the tab it has.
 
+Atlas comes back after a sign out with its windows, their tabs and the two
+halves of each.
+
 These have a new window of their own each time:
 
 *atlas://home*
@@ -67,7 +70,8 @@ With *atlas://by-size* beside them, folders open with the largest first, with
 brings in its photos opens.
 *atlas://choose/*_N_, *atlas://names/*_N_, *atlas://following/*_N_ and
 *atlas://do/*... are for the desktop, which opens the chooser of files and what
-*docd*(8) has to ask the person by them.
+*docd*(8) has to ask the person by them. *atlas://asked/*_N_ is the link that the
+desktop has put into _$XDG_RUNTIME_DIR/atlas-asked/N_.
 
 Atlas has no options. An argument that begins with _-_ is passed over, up
 to a _--_, after which every argument is a _place_.
@@ -134,11 +138,19 @@ with the running work shows what takes longer, where you can stop it, and
 _Ctrl+Z_ in Atlas takes it back.
 
 A client reaches your home, the folder For everyone and drives. It has nothing
-that is hidden and nothing that is on another computer or a phone. It cannot
-read what is in a file through Atlas, empty the Trash, delete for good, change
-who may use a file, share, or eject a drive, and nothing it asks for opens the
-administrator's prompt. Where a name is taken, what it makes gets a number
-behind its name.
+that is hidden and nothing that is on another computer or a phone. Of what is in
+a file it gets the lines that have the words it searched for, and no more. It
+cannot empty the Trash, delete for good, change who may use a file, share, or
+eject a drive, and nothing it asks for opens the administrator's prompt. Where a
+name is taken, what it makes gets a number behind its name.
+
+A client works on no link, but on the file that it leads to. The card for a file
+that is to be opened names the app that opens it, and the card for work in a
+folder that you share with other computers says that they see it.
+
+A client that is an app itself is not handed a file in this way. One opens with
+that app only if you gave the app that file before, and nothing is put among the
+files that it has (*docd*(8)).
 
 Atlas has to be opened from the desktop for this. One that was started in a
 terminal answers no client.
@@ -168,6 +180,11 @@ ones used most:
 :  To the Trash, delete for good
 |  _Ctrl+Z_, _Ctrl+Y_
 :  Undo, redo
+
+While a text is typed, _Ctrl+Z_ and _Ctrl+Y_ are about that text, and the other
+keys for files do nothing. With the keyboard in the sidebar the arrows move,
+_Enter_ and _Space_ open, _F2_ renames a favorite and _Delete_ takes it out of
+the sidebar.
 
 *F2* with several files chosen opens a sheet that renames them together:
 words replaced, words added before or after the name, or numbered names

@@ -4,15 +4,22 @@
 //! Tabs, windows, and two folders side by side.
 
 use dukui::Cx;
+use dukui::drag::{DragData, DropData, DropOperation};
 use file_kit::places::Where;
 use settings_file::files::NewIn;
 
-use crate::commands::{About, OnTab};
+use crate::commands::{About, AtlasCommand, OnTab};
 use crate::common::CommonCommand;
 use crate::halves::Halves;
 use crate::pane::{Left, Pane};
+use crate::saved::{self, Carried};
 use crate::tabs::{Beside, TabId, Tabs};
 use crate::window::Atlas;
+
+/// The tab that was dropped, if `data` is of one.
+pub(crate) fn carried_of(data: &DropData) -> Option<Carried> {
+    serde_json::from_str(&data.own::<String>()?).ok()
+}
 
 impl Atlas {
     /// The tab that `about` is of, or the one that shows.
@@ -32,11 +39,64 @@ impl Atlas {
             OnTab::Close => self.close_tab(tab, cx),
             OnTab::MoveTo(at) => self.tabs.move_to(tab, at),
             OnTab::Dropped(data) => {
+                if let Some(carried) = carried_of(&data) {
+                    let at = self.tabs.place(tab).unwrap_or(usize::MAX);
+                    self.tab_dropped(&carried, at, cx);
+                    return;
+                }
                 let place = self.tabs.get(tab).map(|tab| tab.holds.used().place().clone());
                 if let Some(place) = place {
                     self.drop_on(&place, &data, cx);
                 }
             }
+            // One that another window took is that window's now.
+            OnTab::Dragged(true) if self.kept_tab.take() != Some(tab) => self.give_up_tab(tab, cx),
+            OnTab::Dragged(_) => self.kept_tab = None,
+            OnTab::LetGo => self.tab_to_window(tab, cx),
+        }
+    }
+
+    /// What a drag of the tab `tab` carries.
+    pub(crate) fn tab_drag(&self, tab: TabId) -> DragData {
+        let Some(found) = self.tabs.get(tab) else { return DragData::nothing() };
+        let carried = Carried {
+            window: self.number,
+            id: tab.0,
+            tab: saved::tab_of(found.pinned, &found.holds),
+        };
+        let Ok(carried) = serde_json::to_string(&carried) else { return DragData::nothing() };
+        DragData::own(carried)
+            .operations(&[DropOperation::Move])
+            .on_done(move |done| AtlasCommand::Tab(tab, OnTab::Dragged(done.is_some())))
+            .on_dropped_outside(move || AtlasCommand::Tab(tab, OnTab::LetGo))
+    }
+
+    /// The tab that was dragged here as `carried` says is to stand at the
+    /// place `at`.
+    pub(crate) fn tab_dropped(&mut self, carried: &Carried, at: usize, cx: &mut Cx<Atlas>) {
+        if carried.window == self.number {
+            let id = TabId(carried.id);
+            self.kept_tab = Some(id);
+            self.tabs.move_to(id, at);
+            return;
+        }
+        if self.chooser.is_some() {
+            return;
+        }
+        let halves = saved::halves_of(&carried.tab, &self.common.get());
+        self.note_opened(&halves, cx);
+        let id = self.tabs.take_in(halves, at);
+        self.tabs.pin(id, carried.tab.pinned);
+        self.wake(cx);
+    }
+
+    /// Lets go of the tab `tab`, which another window has taken: it is not
+    /// one to open again, and the window goes with the last.
+    fn give_up_tab(&mut self, tab: TabId, cx: &mut Cx<Atlas>) {
+        if self.tabs.take_out(tab).is_some() {
+            self.wake(cx);
+        } else {
+            cx.close_window();
         }
     }
 
@@ -135,6 +195,13 @@ impl Atlas {
         }
     }
 
+    /// Has the tab `tab` stand `by` places further along the row.
+    pub(super) fn shift_tab(&mut self, tab: TabId, by: isize) {
+        if let Some(at) = self.tabs.place(tab) {
+            self.tabs.move_to(tab, at.saturating_add_signed(by));
+        }
+    }
+
     pub(super) fn duplicate_tab(&mut self, tab: TabId, cx: &mut Cx<Atlas>) {
         if let Some(twin) = self.tabs.get(tab).map(|tab| tab.holds.twin()) {
             self.tabs.show(tab);
@@ -146,6 +213,8 @@ impl Atlas {
     pub(super) fn tab_to_window(&mut self, tab: TabId, cx: &mut Cx<Atlas>) {
         if let Some(mut halves) = self.tabs.take_out(tab) {
             halves.rest();
+            // Its next window counts its work from the beginning.
+            halves.iter_mut().for_each(Pane::has_no_work);
             cx.open_window(self.beside(halves));
             self.wake(cx);
         }

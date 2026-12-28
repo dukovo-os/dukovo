@@ -91,6 +91,9 @@ pub mod init {
     pub const MAX_PAGES: u32 = 1 << 22;
 }
 
+/// `GETATTR`'s bit that says that it names an open file.
+pub const GETATTR_FH: u32 = 1 << 0;
+
 /// `SETATTR`'s bits that say what it sets.
 #[allow(missing_docs)]
 pub mod set {
@@ -140,6 +143,7 @@ pub mod errno {
     pub const ENOTCONN: i32 = 107;
     pub const ETIMEDOUT: i32 = 110;
     pub const EHOSTUNREACH: i32 = 113;
+    pub const ESTALE: i32 = 116;
     pub const EDQUOT: i32 = 122;
 }
 

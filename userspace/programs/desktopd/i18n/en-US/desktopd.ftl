@@ -130,6 +130,8 @@ kind-in = { $kind } in { $folder }
 # The last line of the files that were found, which opens Atlas's search.
 all-files-with = All files with “{ $words }”
 in-atlas = in Atlas
+# The same where the search did not look at everything that may fit.
+in-atlas-not-all = Not everything was looked at · in Atlas
 # What is said of a file or folder that shows large.
 folder-holds = { $count ->
     [1] { $kind } · 1 item, { $size }

@@ -40,7 +40,9 @@ much a part of that app as a dialog of its own.
   passes the name on with what it asks. Only the person's own programs can put a
   window on another's, so no app can stand in front of another. A chooser of an
   app that the person is not working in waits on that app's window and takes no
-  key.
+  key. One whose window is not there, as when the app closed it meanwhile, takes
+  no key by itself either: windowd asks it to close, and docd tells the app that
+  nothing was chosen.
 - **There is one for each window at a time**, whoever asks for it, and at most
   eight for one app. It closes with that window or with the app.
 - **What was meant for the app does nothing in the chooser.** The window comes up

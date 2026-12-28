@@ -1452,7 +1452,8 @@ impl Node for Ext4Node {
                 if e.offset < skip || e.name == b"." || e.name == b".." {
                     return true;
                 }
-                let Ok(name) = core::str::from_utf8(e.name) else { return true };
+                let mut room = [0; radix_vfs::NAME_MAX];
+                let name = radix_vfs::listed_name(e.name, &mut room);
                 let kind = match inode::kind_of_dirent(e.kind) {
                     Some(kind) => kind,
                     None => {

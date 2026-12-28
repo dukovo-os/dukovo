@@ -1249,7 +1249,7 @@ nfs-kerberos userspace/programs/systools/src/netd.rs userspace/programs/systools
 nfsd kernel/net/ userspace/posix/nfsdtest.c userspace/programs/acl/ userspace/programs/nfsd/
 nfsd userspace/programs/systools/src/dig.rs userspace/programs/systools/src/mount.rs
 nfsd userspace/programs/systools/src/netd.rs userspace/programs/systools/src/share.rs
-nfsd userspace/programs/systools/src/signals.rs
+nfsd userspace/programs/systools/src/signals.rs userspace/programs/systools/src/signin/share_view.rs
 nginx ports/curl/ ports/nginx/ ports/openssl/ tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
 nginx tools/xtask/src/ports.rs userspace/programs/dkv/ userspace/programs/manifest/
 nginx userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/

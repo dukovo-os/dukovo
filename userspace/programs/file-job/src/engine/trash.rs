@@ -8,10 +8,10 @@ use std::io;
 use std::sync::Arc;
 
 use file_work::names::{self, NAME_MAX};
-use file_work::plan::{Item, Step};
+use file_work::plan::{Act, Item, Step};
 use file_work::said::Why;
 use file_work::trash::{ENDING, FILES, IN_HOME, INFO, Info, on_drive};
-use file_work::{is_in, join, split};
+use file_work::{is_in, join, places, split};
 
 use super::make::{give_file, give_folder};
 use super::moves::{How, Went};
@@ -202,7 +202,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             return Ok(Ok(at));
         }
         self.gone.insert(self.hash(&path));
-        let seen = if bin.carries { self.seen_at(&at) } else { Some(facts.seen) };
+        let seen = if bin.carries {
+            self.seen_at(&at)
+        } else if self.known_drive(from).keeps_numbers() {
+            Some(facts.seen)
+        } else {
+            self.seen_at(&at).or(Some(facts.seen))
+        };
         if let Some(seen) = seen {
             self.touched.insert((seen.dev, seen.ino));
             self.note(Step::Trashed { from: path, at: at.clone(), seen });
@@ -304,6 +310,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 Err(e) => match e.raw_os_error() {
                     Some(libc::EEXIST) => thrown = names::next_within(&thrown, folder, ROOM),
                     Some(libc::EXDEV) => return Ok(Err(Why::NoTrash)),
+                    _ if self.has_no_room(&e) => return Ok(Err(Why::NoTrash)),
                     _ => {
                         let left = self.open.left.len();
                         if self.failed(&path, None, &e)? == Next::LeftOut {
@@ -316,9 +323,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(Err(Why::Taken))
     }
 
+    /// Whether `error` says that a Trash has no room even for the few bytes
+    /// that note where a file was. Whoever deletes something then may do that
+    /// to make room, so it is as if there was no Trash: it can go for good.
+    fn has_no_room(&self, error: &io::Error) -> bool {
+        self.plan.act == Act::Trash && why(error) == Why::Full
+    }
+
     /// Takes the row back that [`Job::failed`] made after the first `len`,
     /// and gives its reason to whoever says it.
-    fn unsaid(&mut self, len: usize) -> Why {
+    pub(super) fn unsaid(&mut self, len: usize) -> Why {
         if self.open.left.len() > len {
             return self.open.left.pop().map_or(Why::NoTrash, |left| left.why);
         }
@@ -362,6 +376,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 }
             };
             self.drop_copy(&bin.files, &copy);
+            if self.has_no_room(&e) {
+                return Ok(Err(Why::NoTrash));
+            }
             let left = self.open.left.len();
             if self.failed(&from.path_of(name), None, &e)? == Next::LeftOut {
                 return Ok(Err(self.unsaid(left)));
@@ -432,6 +449,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         for name in names {
             let facts = match files.facts(&source.folder, &name) {
                 Ok(Some(facts)) => facts,
+                Ok(None) if names::is_unread(&name) => return Ok(Err(because(Why::Unnamed))),
                 Ok(None) => continue,
                 Err(e) => return Ok(Err(e)),
             };
@@ -518,16 +536,17 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let mut items = Vec::new();
         let mut alone = Vec::new();
         for bin in &bins {
-            let names = self.files.names(&bin.files).unwrap_or_default();
+            let mut names = self.files.names(&bin.files).unwrap_or_default();
             let info = self.files.names(&bin.info).unwrap_or_default();
-            let known: HashSet<&str> = names.iter().map(String::as_str).collect();
-            let of = |note: &String| Some(note.strip_suffix(ENDING)?.to_owned());
-            alone.push(
-                info.iter()
-                    .filter_map(of)
-                    .filter(|name| !known.contains(&**name))
-                    .collect::<Vec<_>>(),
-            );
+            let mut noted: HashSet<&str> =
+                info.iter().filter_map(|note| note.strip_suffix(ENDING)).collect();
+            // One that is not whole is on its way in, or is found by the
+            // record of its job. Nothing says where it was.
+            names.retain(|name| !names::is_part(name) || noted.contains(&**name));
+            for name in &names {
+                noted.remove(&**name);
+            }
+            alone.push(noted.into_iter().map(str::to_owned).collect::<Vec<_>>());
             items.extend(names.iter().map(|name| Item::new(join(&bin.path, name))));
         }
         self.act(&items)?;
@@ -564,6 +583,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(&item.path, None, Why::Missing);
             return Ok(());
         };
+        let going = Item::going(&*item.path, &*to);
+        let keeper = places::in_the_way(&self.plan.act, &going, &self.plan.person.home);
+        if item.to.is_none()
+            && !self.as_root()
+            && let Some(keeper) = keeper
+        {
+            self.leave(&item.path, None, Why::Kept(keeper));
+            return Ok(());
+        }
         let Some((folder, _)) = split(&to) else {
             self.leave(&item.path, Some(&to), Why::Name);
             return Ok(());

@@ -23,7 +23,7 @@ use smb::{Account, Fault, Shown, SmbFs};
 use crate::keys::Keys;
 use crate::secrets::{Secrets, passphrase_of, password_of};
 use crate::ssh::{self, LetIn, SshStream};
-use crate::trouble::Trouble;
+use crate::trouble::{Again, Trouble};
 
 /// How long one address of a computer is tried, and how many are.
 const TRY: Duration = Duration::from_secs(5);
@@ -45,7 +45,8 @@ pub struct Way {
     pub address: Address,
     /// Where the computer said it is.
     pub at: Option<IpAddr>,
-    /// Whether to come as a guest.
+    /// Whether to come as a guest: as nobody, or by the name that the address
+    /// has, for which the computer has a guest's session.
     pub is_guest: bool,
 }
 
@@ -74,6 +75,10 @@ pub struct Opened {
     /// The names of the folder there that is the person's home, where an
     /// address without a folder leads.
     pub home: Vec<String>,
+    /// What keeps the files from connecting again, once they tried.
+    pub again: Again,
+    /// Whether the computer took the person for a guest.
+    pub is_guest: bool,
 }
 
 /// What connecting takes: whom for, and what they know.
@@ -224,13 +229,15 @@ impl Connector {
                 let share = way.address.folder.first().ok_or(Trouble::Failed(Why::NoFolder))?;
                 let share = smb::Share::connect(&account, share, left(until))
                     .map_err(|fault| smb_trouble(&fault, way.is_guest))?;
-                given.is_right.set(true);
+                let is_guest = share.is_guest();
+                given.is_right.set(!is_guest);
                 let (protocol, is_encrypted) = (share.protocol(), share.is_encrypted());
                 let (uid, gid) = (self.owner.uid, self.owner.gid);
                 let shown = Shown { uid, gid, file_mode: 0o600, dir_mode: 0o700 };
                 let files = SmbFs::new(share, "", shown, false, KEEPS);
                 let files = files.seen_at(seen_at.unwrap_or_default());
-                Ok(Opened { files: Box::new(files), protocol, is_encrypted, home: Vec::new() })
+                let (files, again) = (Box::new(files), Again::default());
+                Ok(Opened { files, protocol, is_encrypted, home: Vec::new(), again, is_guest })
             }
             Kind::Nfs => {
                 let (stream, _) = self.reach(way, until).map_err(Trouble::Failed)?;
@@ -256,12 +263,15 @@ impl Connector {
                 let protocol = format!("NFS 4.{}", client.minor());
                 let files = nfs::NfsFs::new(client, &root, false, KEEPS);
                 let files = files.seen_at(seen_at.unwrap_or_default(), &target);
-                let files = Box::new(files);
-                Ok(Opened { files, protocol, is_encrypted: false, home: Vec::new() })
+                let (files, again) = (Box::new(files), Again::default());
+                let (is_encrypted, home, is_guest) = (false, Vec::new(), false);
+                Ok(Opened { files, protocol, is_encrypted, home, again, is_guest })
             }
             Kind::Sftp => {
                 let first = Some(self.ssh(way, given, until)?);
-                let way = Ssh { connector: self.clone(), way: way.clone(), first };
+                let again = Again::default();
+                let (connector, way) = (self.clone(), way.clone());
+                let way = Ssh { connector, way, first, again: again.clone() };
                 let files = SftpFs::new(way, "/".into(), self.owner, KEEPS, until);
                 let files = files.map_err(Trouble::of)?.seen_at(seen_at.unwrap_or_default());
                 let home = files.home().iter().filter(|name| *name != OsStr::new("/"));
@@ -269,7 +279,8 @@ impl Connector {
                 // A home whose name is no text is reached from the top.
                 let home = home.collect::<Option<_>>().unwrap_or_default();
                 let protocol = "SFTP".into();
-                Ok(Opened { files: Box::new(files), protocol, is_encrypted: true, home })
+                let files = Box::new(files);
+                Ok(Opened { files, protocol, is_encrypted: true, home, again, is_guest: false })
             }
         }
     }
@@ -280,8 +291,10 @@ impl Connector {
         let host = if name.contains(':') { format!("[{name}]") } else { name };
         let addr = format!("{host}:{}", way.address.port.unwrap_or(Kind::Smb.port()));
         if way.is_guest {
-            let (user, password, domain) = Default::default();
-            return Ok(Account { addr, user, password, domain });
+            let user = way.address.user.clone().unwrap_or_default();
+            let password = self.password(way, given).filter(|_| !user.is_empty());
+            let password = password.map_or_default(|password| password.0);
+            return Ok(Account { addr, user, password, domain: String::new() });
         }
         let user = way.address.user.as_deref().ok_or(Trouble::SignIn { is_wrong: false })?;
         let password = self.password(way, given).ok_or(Trouble::SignIn { is_wrong: false })?;
@@ -350,7 +363,9 @@ impl Connector {
         if way.address.kind != Kind::Smb {
             return false;
         }
-        let way = Way { is_guest: true, ..way.clone() };
+        let mut way = Way { is_guest: true, ..way.clone() };
+        // As nobody: the name may have a password.
+        way.address.user = None;
         let until = Instant::now() + GUESTS_WITHIN;
         let Ok(account) = self.account(&way, &Given::default(), until) else { return false };
         match way.address.folder.first() {
@@ -365,6 +380,7 @@ struct Ssh {
     connector: Connector,
     way: Way,
     first: Option<SshStream>,
+    again: Again,
 }
 
 impl sftp::Server for Ssh {
@@ -375,6 +391,7 @@ impl sftp::Server for Ssh {
             return Ok(first);
         }
         let connected = self.connector.ssh(&self.way, &Given::default(), until);
+        self.again.note(connected.as_ref().err().cloned());
         connected.map_err(|trouble| trouble.errno())
     }
 }

@@ -12,7 +12,9 @@
 //! Every path goes through here, one that a client said and one that the
 //! disk or an index gave. The links on its way are followed first, one after
 //! the other, for none of them may lead out; and no step is taken onto
-//! another computer, which might not answer.
+//! another computer, which might not answer. Each step goes by the name that
+//! the folder lists, and by no other that the drive takes for it, since what
+//! is hidden and which file is which is told by the names.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -192,6 +194,16 @@ fn may_look(path: &str, folder: &str, name: &str, roots: &[&str]) -> Result<(), 
     if is_hidden(name, &hidden_in(folder)) { Err(Beyond::Hidden) } else { Ok(()) }
 }
 
+/// Whether the folder at `folder` lists `name`, letter for letter.
+fn lists(folder: &str, name: &str) -> io::Result<bool> {
+    for entry in fs::read_dir(folder)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// `path` without links; the last part is followed if `through` says so.
 /// With `roots` nothing is looked at that a client does not reach in one of
 /// them: the answer is the same whether it is there or not.
@@ -224,6 +236,9 @@ fn resolved(
         }
         let is_last = left.iter().all(|part| part.is_empty() || part == ".");
         let kind = fs::symlink_metadata(&next)?.file_type();
+        if !mounts.has_one_name(&at) && !lists(&at, &part)? {
+            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+        }
         if !kind.is_symlink() || is_last && !through {
             at = next;
             continue;
@@ -258,6 +273,33 @@ mod tests {
             Err(Beyond::Fails(error)) => format!("{:?}", error.kind()),
             Err(why) => format!("{why:?}"),
         }
+    }
+
+    #[test]
+    fn a_name_that_its_folder_does_not_list_leads_nowhere() {
+        // The kernel has a folder for each thread, and lists those of whole
+        // programs.
+        let resolved = |number: i64| {
+            let status = format!("/proc/{number}/status");
+            assert!(fs::exists(&status).unwrap());
+            match resolved(&status, false, &Mounts::default(), None) {
+                Ok(path) => path == status,
+                Err(Beyond::Fails(error)) if error.kind() == io::ErrorKind::NotFound => false,
+                Err(why) => panic!("{why:?}"),
+            }
+        };
+        assert!(resolved(std::process::id().into()));
+        let (tell, hears) = std::sync::mpsc::channel();
+        let (end, waits) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let itself = fs::read_link("/proc/thread-self").unwrap();
+            tell.send(itself.file_name().unwrap().to_str().unwrap().parse().unwrap()).unwrap();
+            // It ends when the test does.
+            let _ = waits.recv();
+        });
+        assert!(!resolved(hears.recv().unwrap()));
+        drop(end);
+        other.join().unwrap();
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 //! A round of the `snap` service (ADR 0461, ADR 1233): the snapshots that
 //! are due, then each place pruned, then room made on a disk that is nearly
-//! full.
+//! full, then the snapshots that could not be made before, once more.
 //!
 //! A place gets one snapshot a day whatever else is so. The others, one
 //! for each hour in which something in the place changed, are a comfort,
@@ -57,37 +57,96 @@ fn say(line: &str) {
     let _ = writeln!(out, "snap: {line}").and_then(|()| out.flush());
 }
 
+/// What a round does to the places, which the tests stand in for.
+trait Disks {
+    /// A place to keep snapshots of.
+    type Place;
+
+    /// The place at `path`, with whether a snapshot of it is due; none for
+    /// one not on Btrfs.
+    fn look(&mut self, path: &str) -> Result<Option<(Self::Place, bool)>, Fail>;
+
+    /// Makes a snapshot of `place`.
+    fn make(&mut self, place: &Self::Place) -> Result<(), Fail>;
+
+    /// Removes the snapshots of `place` that are not kept.
+    fn prune(&mut self, place: &Self::Place) -> Result<(), Fail>;
+
+    /// Removes hourly snapshots of `places` from disks that are nearly full.
+    fn make_room(&mut self, places: &[Self::Place]) -> Result<(), Fail>;
+}
+
+/// The places on Btrfs, as they are at `now`, kept by `rule`.
+struct Btrfs {
+    rule: Rule,
+    now: u64,
+}
+
+impl Disks for Btrfs {
+    type Place = Place;
+
+    fn look(&mut self, path: &str) -> Result<Option<(Place, bool)>, Fail> {
+        if subvolume::info(Path::new(path)).is_ok_and(|info| info.is_none()) {
+            return Ok(None);
+        }
+        let place = place(Path::new(path))?;
+        let snaps = snapshots(&place)?;
+        let changed = subvolume::info(&place.top)?.map_or(0, |info| info.changed_transaction);
+        let spare = || Ok(has_power(charge().as_ref()) && !is_nearly_full(&place)?);
+        let due = is_due(&snaps, self.now, changed, self.rule.hourly > 0, spare)?;
+        Ok(Some((place, due)))
+    }
+
+    fn make(&mut self, place: &Place) -> Result<(), Fail> {
+        let name = create(place, None)?;
+        say(&format!("{}: made {}", place.top.display(), place.shown.join(name).display()));
+        Ok(())
+    }
+
+    fn prune(&mut self, place: &Place) -> Result<(), Fail> {
+        for name in prune(place, self.rule)? {
+            say(&format!("{}: removed {name}", place.top.display()));
+        }
+        Ok(())
+    }
+
+    fn make_room(&mut self, places: &[Place]) -> Result<(), Fail> {
+        make_room(places, self.rule)
+    }
+}
+
 /// One round. A place that is not there, or fails, is skipped and told of;
 /// a place not on Btrfs, as on the live system, is passed over. Returns
 /// whether every place was done.
 pub(super) fn round(settings: &Settings, told: &mut Told) -> bool {
-    let now = util::now_ns();
-    let (mut places, mut done) = (Vec::new(), true);
-    for path in &settings.places {
-        let result = one_place(path, settings.rule, now).map(|place| places.extend(place));
-        done &= told.hear(path, result);
-    }
-    told.hear("", make_room(&places, settings.rule)) && done
+    let mut btrfs = Btrfs { rule: settings.rule, now: util::now_ns() };
+    round_on(&mut btrfs, &settings.places, told)
 }
 
-/// The round of the place at `path`: its snapshot if one is due, then the
-/// pruning. Returns the place, or none for one not on Btrfs.
-fn one_place(path: &str, rule: Rule, now: u64) -> Result<Option<Place>, Fail> {
-    if subvolume::info(Path::new(path)).is_ok_and(|info| info.is_none()) {
-        return Ok(None);
+/// The round of the places at `paths`: for each its snapshot if one is due,
+/// then its pruning, and at the end room made on the disks. A snapshot that
+/// could not be made, as on a full disk, holds back neither: it is tried once
+/// more after them.
+fn round_on<D: Disks>(disks: &mut D, paths: &[String], told: &mut Told) -> bool {
+    let (mut places, mut rounds, mut done) = (Vec::new(), Vec::new(), true);
+    for path in paths {
+        match disks.look(path) {
+            Ok(Some((place, due))) => {
+                let made = !due || disks.make(&place).is_ok();
+                let pruned = disks.prune(&place);
+                rounds.push((path, places.len(), made, pruned));
+                places.push(place);
+            }
+            Ok(None) => done &= told.hear(path, Ok(())),
+            Err(fail) => done &= told.hear(path, Err(fail)),
+        }
     }
-    let place = place(Path::new(path))?;
-    let snaps = snapshots(&place)?;
-    let changed = subvolume::info(&place.top)?.map_or(0, |info| info.changed_transaction);
-    let spare = || Ok(has_power(charge().as_ref()) && !is_nearly_full(&place)?);
-    if is_due(&snaps, now, changed, rule.hourly > 0, spare)? {
-        let name = create(&place, None)?;
-        say(&format!("{path}: made {}", place.shown.join(name).display()));
+    let room = disks.make_room(&places);
+    for (path, at, made, pruned) in rounds {
+        let again = if made { Ok(()) } else { disks.make(&places[at]) };
+        done &= told.hear(path, again.and(pruned));
     }
-    for name in prune(&place, rule)? {
-        say(&format!("{path}: removed {name}"));
-    }
-    Ok(Some(place))
+    told.hear("", room) && done
 }
 
 /// Whether a place with the snapshots `snaps` gets one at `now`: the first
@@ -223,6 +282,53 @@ mod tests {
         assert!(!has_power(Some(&charge(19, State::Discharging, false))));
         assert!(has_power(Some(&charge(3, State::Charging, true))));
         assert!(has_power(Some(&charge(3, State::Discharging, true))));
+    }
+
+    /// Disks that note what is done to them, on which no snapshot can be
+    /// made until `frees` was asked for.
+    #[derive(Default)]
+    struct Full {
+        frees: &'static str,
+        done: Vec<String>,
+    }
+
+    impl Disks for Full {
+        type Place = String;
+
+        fn look(&mut self, path: &str) -> Result<Option<(String, bool)>, Fail> {
+            Ok(Some((path.to_string(), true)))
+        }
+
+        fn make(&mut self, place: &String) -> Result<(), Fail> {
+            let is_free = self.done.iter().any(|done| done == self.frees);
+            self.done.push(format!("make {place}"));
+            if is_free { Ok(()) } else { Err(util::fail(format!("{place}: full"))) }
+        }
+
+        fn prune(&mut self, place: &String) -> Result<(), Fail> {
+            self.done.push(format!("prune {place}"));
+            Ok(())
+        }
+
+        fn make_room(&mut self, places: &[String]) -> Result<(), Fail> {
+            self.done.push(format!("room {}", places.join(" ")));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_place_whose_snapshot_cannot_be_made_is_pruned_and_gets_room_then_tries_again() {
+        let paths = ["/a".to_string(), "/b".to_string()];
+        let mut told = Told::default();
+        let mut disks = Full { frees: "room /a /b", ..Full::default() };
+        assert!(round_on(&mut disks, &paths, &mut told));
+        let expected =
+            ["make /a", "prune /a", "make /b", "prune /b", "room /a /b", "make /a", "make /b"];
+        assert_eq!(disks.done, expected);
+        // One that still cannot be made is told of.
+        let mut disks = Full { frees: "never", ..Full::default() };
+        assert!(!round_on(&mut disks, &paths, &mut told));
+        assert_eq!(told.0.len(), 2);
     }
 
     #[test]

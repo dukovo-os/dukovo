@@ -43,6 +43,20 @@ pub struct Order {
     pub client: Option<String>,
 }
 
+impl Order {
+    /// Takes that the copy of the item at `path` got the name `to`, or that
+    /// the item was packed there with the sum `sum`, for a job that goes on.
+    pub fn named(&mut self, path: &str, to: &str, sum: Option<u64>) {
+        let named = |item: &&mut Item| (item.free || sum.is_some()) && item.path == path;
+        if let Some(item) = self.items.iter_mut().find(named) {
+            if item.free {
+                (item.to, item.free) = (Some(to.to_owned()), false);
+            }
+            item.sum = sum;
+        }
+    }
+}
+
 /// What a job is for.
 #[derive(Debug, PartialEq, Eq)]
 pub enum For {
@@ -143,15 +157,20 @@ pub struct Job {
     pub instead_of: Option<u64>,
     /// When it began: on the wall, and by the clock that is never set.
     pub began: (Moment, Duration),
-    /// All that it is to do, until that is written down.
+    /// All that it is to do, until that is on the disk.
     pub order: Option<Arc<Order>>,
     /// When its record was added to last, if it has one.
     pub noted: Option<Duration>,
+    /// How far it was when that was written down last.
+    pub far: Option<Progress>,
+    /// From when on its record may be tried again, if it could not be
+    /// written.
+    pub tries: Duration,
     /// Whether it goes on from its record: it was cut off before.
     pub goes_on: bool,
-    /// The items that got another name than was asked for, until there is a
-    /// record.
-    pub named: Vec<(String, String)>,
+    /// The items that got another name than was asked for or were packed, each
+    /// with its name and its sum, until there is a record on the disk.
+    pub named: Vec<(String, String, Option<u64>)>,
     /// The password for its archives, which is written down nowhere.
     pub password: Option<Password>,
     /// How far on its way it is.
@@ -214,6 +233,8 @@ impl Job {
             began: now,
             order: Some(Arc::new(order)),
             noted: None,
+            far: None,
+            tries: Duration::ZERO,
             goes_on: false,
             named: Vec::new(),
             password: None,

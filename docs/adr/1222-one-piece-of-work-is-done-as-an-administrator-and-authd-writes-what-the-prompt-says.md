@@ -35,8 +35,8 @@ locked is typed.
   rights. docd, the person's file service (ADR 1220), sends its plan to
   authd, authd asks, and `file-job` does that one plan as root and ends. The
   next job is asked for anew. Looking into a closed folder is such a job too:
-  it lists names, sizes and dates for the one connection that asked, for five
-  minutes at the most, and opens no file.
+  it lists names, sizes and dates in that folder and those inside for the one
+  connection that asked, for five minutes at the most, and opens no file.
 - **authd takes the question from a docd that it started itself**, which it
   knows by the process at the other end of the connection, and only for an
   administrator who sits at a screen session of theirs. The prompt opens on
@@ -44,12 +44,26 @@ locked is typed.
   screen, and `elevate` is there.
 - **authd writes every word of the prompt from the plan**: what is done, with
   how many files, their names, from where to where. Then it says what else it
-  means: that it changes the system for everyone, that everyone may change
-  the files from then on, that something leaves a folder that is closed to
-  the person, that a name is in use already, that nothing brings a deleted
-  file back. Only names are anyone else's. They are cut to a length, and a
-  character that shows nothing, turns the text around or closes a quotation
-  mark is written out, so that no name can carry on authd's sentence.
+  means: that it changes the system for everyone, that everyone may change the
+  files from then on, that something is closed to the person and may be open to
+  others where it goes, that a name is in use already, that nothing brings a
+  deleted file back. What belongs to the system and what is closed to the
+  person is listed first, whatever is done with it. Only names are anyone
+  else's. They are cut to a length, and a character that shows nothing, turns
+  the text around or closes a quotation mark is written out, so that no name
+  can carry on authd's sentence.
+- **Every right that a job gives is said**: whom the files belong to
+  afterwards, which people and groups may do what, that a program runs as its
+  owner or its group, that what is in a folder is closed to others. Ownership
+  and the right to change come first, and of these what is the system's. The
+  group that everyone here is in counts as everyone. An undo is said in the
+  same way: that a file had such rights before is only docd's word, and the
+  prompt does not repeat it. A plan with more kinds of rights than fit in two
+  lines of the prompt is refused, since nobody can say yes to what they are
+  not told.
+- **What comes out of a Trash lies in one**, the person's or somebody else's,
+  in a home or on a drive, by its path. The prompt says whose it is. Anything
+  else that a plan calls so is refused, by docd and by authd.
 - **A child of authd's reads the plan, not authd.** authd has everyone's keys
   in its memory and answers every sign-in, so it neither waits for docd to
   write nor opens one of the files. The child is root with the tree alone: no
@@ -64,6 +78,13 @@ locked is typed.
   while the prompt is open gets nothing done with the new one, and the job
   says that it left it out. The times that docd wrote are thrown away. The
   job walks by descriptor, one part of a path at a time, and follows no link.
+  An item that is in all of this as it was noted is the one that was shown,
+  also when its time is after the yes, as with the files of a camera whose
+  clock is ahead. For what is in a folder the time of change tells: whatever
+  has one after the yes is left out. A time that this computer's clock has not
+  come to yet was set before, by another clock, and says nothing against the
+  file; only in the folder of another computer, which has a clock of its own,
+  that file is left out too.
 - **A refusal before the yes says nothing about the disk.** Root sees into
   folders that are closed to the person. If authd refused a plan because a
   file is not there, any program of the person's could ask what is in them.
@@ -126,6 +147,9 @@ locked is typed.
 - A file that a service rewrites every second is left out of an
   administrator's job, since it is another by the time of the yes. The job
   names it, and it can be tried again.
+- FAT and exFAT keep no time that only the kernel sets, and number a file by
+  its place in the folder. So a file there is known by its place, its size and
+  its date alone, and what lies in a folder there by its date.
 - A job that needs an administrator cannot be started from an SSH session
   through docd.
 - `file-job` is a program that runs as root on a plan that began in a

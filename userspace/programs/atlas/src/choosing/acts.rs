@@ -283,7 +283,7 @@ impl Atlas {
                 if let [folder] = &chosen[..]
                     && folder.is_folder()
                 {
-                    let folder = folder.name.clone();
+                    let folder = folder.key.clone();
                     self.open_in_chooser(&[folder], cx);
                     return;
                 }

@@ -95,7 +95,7 @@ use crate::{
     Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct, FrameTiming, Hints,
     Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Presenter, Scheme,
     Shortcut, Size, Spots, Subpixel, TextInputState, Wait, Why, WindowAnswer, WindowColor,
-    WindowId, WindowOptions,
+    WindowId, WindowOptions, look_among,
 };
 
 /// What `CLOCK_MONOTONIC` is called in `wp_presentation.clock_id`.
@@ -303,6 +303,9 @@ impl Wayland {
         while !link.proceed()? {
             link.queue.blocking_dispatch(&mut link.told).map_err(dispatching)?;
         }
+        // What was told in the meantime has the look in it, for the first
+        // window ([`Platform::look`]).
+        link.gather()?;
         Ok(Wayland { link: Some(link), next_window: 1 })
     }
 
@@ -659,6 +662,10 @@ impl Platform for Wayland {
     fn events(&mut self) -> Vec<Event> {
         let link = self.link.as_mut().filter(|link| link.is_ready());
         link.map_or_else(Vec::new, |link| link.told.events.drain(..).collect())
+    }
+
+    fn look(&self) -> Option<&Look> {
+        self.link.as_ref().and_then(|link| look_among(&link.told.events))
     }
 
     fn reconnect(&mut self) -> Result<(), PlatformError> {

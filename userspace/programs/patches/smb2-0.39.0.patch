@@ -1,0 +1,238 @@
+SPDX-FileCopyrightText: 2025-2026 David Veszelovszki
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: MIT OR Apache-2.0
+
+smb2 encrypts a session only where the server demands it, which few do as
+they come. MS-SMB2 3.2.4.1.8 lets the client decide, so this gives
+ClientConfig `encryption`: a session is then encrypted wherever the server
+can, with the cipher that it chose, and each time it is made again. The
+client says that it can encrypt, which SMB 3.0 and 3.0.2 ask of it before
+they say so of themselves.
+
+It also tells the GUID and the capabilities that the client sent, with
+which a caller asks the server what the two of them agreed on
+(FSCTL_VALIDATE_NEGOTIATE_INFO).
+
+diff -ruN a/src/client/connection.rs b/src/client/connection.rs
+--- a/src/client/connection.rs	2026-12-27 23:55:52.786185729 +0000
++++ b/src/client/connection.rs	2026-12-27 23:56:48.926394899 +0000
+@@ -1430,6 +1430,7 @@
+     CIPHER_AES_256_CCM, CIPHER_AES_256_GCM, COMPRESSION_LZ4, HASH_ALGORITHM_SHA512,
+     SIGNING_AES_CMAC, SIGNING_AES_GMAC, SIGNING_HMAC_SHA256,
+ };
++use crate::msg::session_setup::SessionFlags;
+ use crate::msg::transform::{
+     CompressionTransformHeader, TransformHeader, COMPRESSION_ALGORITHM_LZ4,
+     COMPRESSION_PROTOCOL_ID, SMB2_COMPRESSION_FLAG_NONE, TRANSFORM_PROTOCOL_ID,
+@@ -1575,6 +1576,12 @@
+     },
+ }
+ 
++/// The capabilities this client says it has in NEGOTIATE.
++pub const CLIENT_CAPABILITIES: u32 = Capabilities::DFS
++    | Capabilities::LEASING
++    | Capabilities::LARGE_MTU
++    | Capabilities::ENCRYPTION;
++
+ /// Parameters established during negotiate.
+ #[derive(Debug, Clone)]
+ pub struct NegotiatedParams {
+@@ -1966,6 +1973,9 @@
+     compression_enabled: AtomicBool,
+     /// Whether the client wants compression (from config).
+     compression_requested: AtomicBool,
++    /// Whether the client wants encryption of a server that can but does
++    /// not demand it (from config).
++    encryption_requested: AtomicBool,
+     /// Preauth integrity hash (for SMB 3.1.1 key derivation). Mutated during
+     /// negotiate and session setup; both happen on one task before any clone
+     /// is expected to observe it.
+@@ -2084,6 +2094,7 @@
+             write_lateness_hint: StdMutex::new(None),
+             compression_enabled: AtomicBool::new(false),
+             compression_requested: AtomicBool::new(true),
++            encryption_requested: AtomicBool::new(false),
+             preauth_hasher: StdMutex::new(PreauthHasher::new()),
+             dfs_trees: StdMutex::new(HashSet::new()),
+             ipc_tree: StdMutex::new(None),
+@@ -3010,9 +3021,7 @@
+ 
+         let request = NegotiateRequest {
+             security_mode: SecurityMode::new(SecurityMode::SIGNING_ENABLED),
+-            capabilities: Capabilities::new(
+-                Capabilities::DFS | Capabilities::LEASING | Capabilities::LARGE_MTU,
+-            ),
++            capabilities: Capabilities::new(CLIENT_CAPABILITIES),
+             client_guid,
+             dialects: Dialect::ALL.to_vec(),
+             negotiate_contexts,
+@@ -3606,6 +3615,34 @@
+         &self.inner.server_name
+     }
+ 
++    /// The GUID this client names itself by in NEGOTIATE.
++    pub fn client_guid(&self) -> Guid {
++        self.inner.client_guid
++    }
++
++    /// Set whether a session is encrypted wherever the server can.
++    pub fn set_encryption_requested(&mut self, requested: bool) {
++        self.inner
++            .encryption_requested
++            .store(requested, Ordering::Release);
++    }
++
++    /// Whether to encrypt a session of `flags` that the server does not
++    /// demand to be: the client may (MS-SMB2 3.2.4.1.8). A guest's session
++    /// has no key that is a secret.
++    pub(crate) fn encrypts_unasked(&self, flags: SessionFlags) -> bool {
++        let can = self.params().is_some_and(|params| match params.dialect {
++            Dialect::Smb3_1_1 => params.cipher.is_some(),
++            Dialect::Smb3_0 | Dialect::Smb3_0_2 => {
++                params.capabilities.contains(Capabilities::ENCRYPTION)
++            }
++            _ => false,
++        });
++        can && self.inner.encryption_requested.load(Ordering::Acquire)
++            && !flags.is_guest()
++            && !flags.is_null()
++    }
++
+     /// Set whether the client wants compression.
+     pub fn set_compression_requested(&mut self, requested: bool) {
+         self.inner
+diff -ruN a/src/client/mod.rs b/src/client/mod.rs
+--- a/src/client/mod.rs	2026-12-27 23:55:52.786650197 +0000
++++ b/src/client/mod.rs	2026-12-27 23:56:04.953878280 +0000
+@@ -143,6 +143,10 @@
+     /// Incompressible data (photos, videos) is sent uncompressed automatically.
+     /// Default: true.
+     pub compression: bool,
++    /// Encrypt the session wherever the server can (SMB 3.x), not only
++    /// where it demands it. A guest's session never is.
++    /// Default: false.
++    pub encryption: bool,
+     /// Enable DFS (Distributed File System) path resolution.
+     ///
+     /// When `true`, operations that receive a DFS referral response
+@@ -238,6 +242,7 @@
+             domain,
+             auto_reconnect,
+             compression,
++            encryption,
+             dfs_enabled,
+             dfs_target_overrides,
+             dfs_target_policy,
+@@ -253,6 +258,7 @@
+             .field("domain", domain)
+             .field("auto_reconnect", auto_reconnect)
+             .field("compression", compression)
++            .field("encryption", encryption)
+             .field("dfs_enabled", dfs_enabled)
+             .field("dfs_target_overrides", dfs_target_overrides)
+             .field("dfs_target_policy", dfs_target_policy)
+@@ -299,6 +305,7 @@
+             domain: String::new(),
+             auto_reconnect: false,
+             compression: true,
++            encryption: false,
+             dfs_enabled: true,
+             dfs_target_overrides: std::collections::HashMap::new(),
+             dfs_target_policy: DfsTargetPolicy::default(),
+@@ -323,6 +330,7 @@
+     addr: String,
+     connect_options: crate::transport::ConnectOptions,
+     compression: bool,
++    encryption: bool,
+     username: String,
+     password: String,
+     domain: String,
+@@ -366,6 +374,7 @@
+             addr,
+             connect_options: config.connect_options(),
+             compression: config.compression,
++            encryption: config.encryption,
+             username: config.username.clone(),
+             password: config.password.clone(),
+             domain: config.domain.clone(),
+@@ -398,6 +407,7 @@
+ 
+     async fn reauthenticate(&self, conn: &mut Connection) -> Result<()> {
+         conn.set_compression_requested(self.compression);
++        conn.set_encryption_requested(self.encryption);
+         conn.negotiate().await?;
+         // `Session::setup` publishes the new session onto the connection, so
+         // an `SmbClient` that has one cached picks the new keys up.
+@@ -617,6 +627,7 @@
+ 
+         let mut conn = Connection::connect_with(&config.addr, config.connect_options()).await?;
+         conn.set_compression_requested(config.compression);
++        conn.set_encryption_requested(config.encryption);
+         // Before NEGOTIATE, so the handshake itself is bounded by it.
+         conn.set_response_timeout(config.response_timeout);
+         conn.negotiate().await?;
+@@ -1611,6 +1622,7 @@
+         // Create new connection to target.
+         let mut conn = Connection::connect_with(target_addr, self.config.connect_options()).await?;
+         conn.set_compression_requested(self.config.compression);
++        conn.set_encryption_requested(self.config.encryption);
+         // The primary's deadline as it stands now, not the config's: the
+         // consumer may have tuned it since `connect`. Before NEGOTIATE, so a
+         // target that accepts and never answers can't hang the call.
+diff -ruN a/src/client/session.rs b/src/client/session.rs
+--- a/src/client/session.rs	2026-12-27 23:55:52.786888965 +0000
++++ b/src/client/session.rs	2026-12-27 23:56:48.932322626 +0000
+@@ -308,7 +308,8 @@
+         let should_sign = params.signing_required
+             || !setup_resp2.session_flags.is_guest() && !setup_resp2.session_flags.is_null();
+ 
+-        let should_encrypt = setup_resp2.session_flags.encrypt_data();
++        let should_encrypt = setup_resp2.session_flags.encrypt_data()
++            || conn.encrypts_unasked(setup_resp2.session_flags);
+ 
+         // Activate signing on the connection.
+         if should_sign {
+@@ -578,7 +579,8 @@
+         let should_sign = params.signing_required
+             || !setup_resp.session_flags.is_guest() && !setup_resp.session_flags.is_null();
+ 
+-        let should_encrypt = setup_resp.session_flags.encrypt_data();
++        let should_encrypt = setup_resp.session_flags.encrypt_data()
++            || conn.encrypts_unasked(setup_resp.session_flags);
+ 
+         if should_sign {
+             conn.activate_signing(signing_key.clone(), signing_algorithm);
+@@ -1047,6 +1049,33 @@
+         });
+     }
+ 
++    #[tokio::test]
++    async fn a_session_is_encrypted_unasked_only_where_wanted_and_possible() {
++        let mock = Arc::new(MockTransport::new());
++        let mut conn =
++            Connection::from_transport(Box::new(mock.clone()), Box::new(mock), "test-server");
++        let (account, guest) = (SessionFlags(0), SessionFlags(SessionFlags::IS_GUEST));
++        set_test_params(&mut conn, Dialect::Smb3_0);
++        let params = conn.params().unwrap().clone();
++        let can = NegotiatedParams {
++            capabilities: Capabilities::new(Capabilities::ENCRYPTION),
++            ..params
++        };
++        conn.set_test_params(can.clone());
++        assert!(!conn.encrypts_unasked(account));
++        conn.set_encryption_requested(true);
++        assert!(conn.encrypts_unasked(account));
++        assert!(!conn.encrypts_unasked(guest));
++        for dialect in [Dialect::Smb2_1, Dialect::Smb3_1_1] {
++            conn.set_test_params(NegotiatedParams { dialect, ..can.clone() });
++            assert!(!conn.encrypts_unasked(account), "{dialect}");
++        }
++        let cipher = Some(crate::crypto::encryption::Cipher::Aes128Gcm);
++        let dialect = Dialect::Smb3_1_1;
++        conn.set_test_params(NegotiatedParams { dialect, cipher, ..can });
++        assert!(conn.encrypts_unasked(account));
++    }
++
+     // ── The final SESSION_SETUP response has to prove itself ──
+     //
+     // Everything below plays the server's half of NTLM well enough to sign

@@ -435,7 +435,11 @@ fn tell_of_photos(shared: &Shared<Device>, path: &str, to: &UnixStream) -> io::R
         told.is_ok()
     });
     told?;
-    Ok(looked.map_or_else(|error| Say::Refused(why(error)), |()| Say::Done))
+    Ok(match looked {
+        Ok(0) => Say::Done,
+        Ok(left_out) => Say::AllBut(left_out as u64),
+        Err(error) => Say::Refused(why(error)),
+    })
 }
 
 /// What `error` means to a person.
@@ -444,7 +448,7 @@ fn why(error: Error) -> Why {
         Error::Said(crate::ptp::response::ACCESS_DENIED) => Why::Denied,
         Error::Said(crate::ptp::response::INVALID_OBJECT_HANDLE) => Why::Missing,
         Error::Unplugged => Why::DriveGone,
-        Error::Said(_) | Error::TimedOut | Error::Broken => Why::Unreadable,
+        Error::Said(_) | Error::TimedOut | Error::Broken | Error::NotEmpty => Why::Unreadable,
     }
 }
 

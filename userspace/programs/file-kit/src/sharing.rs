@@ -148,6 +148,16 @@ pub fn from_here(household: &Household, shares: &Path) -> Vec<FromHere> {
     all.into_values().collect()
 }
 
+/// What the computer shares on the network, by the file `shares`, of the
+/// things at `paths` and of all that lies in them: each share ends when they
+/// are renamed, moved or thrown away. A path is one with no link on the way.
+#[must_use]
+pub fn ends_with(paths: &[&str], shares: &Path) -> Vec<Share> {
+    let mut all = written(shares).shares;
+    all.retain(|share| paths.iter().any(|path| is_in(&share.folder, path)));
+    all
+}
+
 /// The words for share(1) that end the share `name`.
 #[must_use]
 pub fn end(name: &str) -> Vec<String> {
@@ -226,10 +236,13 @@ impl Found {
         over_smb().filter(|share| share.folder != self.folder.path).collect()
     }
 
-    /// How the folder is shared on the network, if it is.
+    /// How the folder is shared on the network, if it is. One that has the
+    /// name of a folder that was shared is not that folder.
     #[must_use]
     pub fn share(&self) -> Option<&Share> {
-        self.shares.shares.iter().find(|share| share.folder == self.folder.path)
+        let is_it =
+            |share: &&Share| share.folder == self.folder.path && share.is_of(self.folder.seen.ino);
+        self.shares.shares.iter().find(is_it)
     }
 
     /// With whom it is shared now, and how it would be on the network at

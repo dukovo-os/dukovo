@@ -130,7 +130,9 @@ impl Atlas {
 
     /// Chooses the rows whose names fit `pattern`, and no others.
     fn choose_fitting(&mut self, pattern: &str) {
+        let after = self.working.last();
         let pane = self.halves_mut().used_mut();
+        pane.chose(after);
         let fitting = pane.rows().map_or_default(|rows| rows.fitting(pattern));
         pane.chosen_mut().select_keys(fitting);
     }

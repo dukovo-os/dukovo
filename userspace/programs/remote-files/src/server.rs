@@ -201,6 +201,7 @@ impl Server {
                 opened.files.end();
                 return Say::Failed(Why::NoAnswer);
             }
+            let way = Way { is_guest: opened.is_guest, ..way };
             let path = self.places.connected(way, opened, ask.sign_in.is_some());
             path.map(|path| (path, names))
         };

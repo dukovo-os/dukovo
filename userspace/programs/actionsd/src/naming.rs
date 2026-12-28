@@ -152,13 +152,17 @@ pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
     if command.user != facts.account || client.user != facts.account {
         return refused(Refused::OtherAccount);
     }
-    if facts.session == 0 || client.login != facts.session || command.login != facts.session {
-        return Ok(remote(client, facts));
-    }
+    let is_remote =
+        facts.session == 0 || client.login != facts.session || command.login != facts.session;
     match owner(above, facts)? {
+        // What the system does for it is held to the app all the same.
+        Some(Above::App { run, .. }) if is_remote => {
+            Ok(Named { inside: Some(run.app.clone()), ..remote(client, facts) })
+        }
+        None if ends_in_a_runner(above, facts.account) => refused(Refused::AppUnknown),
+        _ if is_remote => Ok(remote(client, facts)),
         Some(Above::App { run, first }) => Ok(in_app(command, client, run, first, facts)),
         Some(Above::Terminal { window }) => Ok(in_terminal(command, client, above, window, facts)),
-        None if ends_in_a_runner(above, facts.account) => refused(Refused::AppUnknown),
         None => refused(Refused::NoOwner),
     }
 }
@@ -199,8 +203,14 @@ fn ends_in_a_runner(above: &[Process], account: u32) -> bool {
 fn in_app(command: &Process, client: &Process, run: &Run, first: bool, facts: &Facts<'_>) -> Named {
     let app = App { id: run.app.id.clone(), name: run.name.clone() };
     let owner = Owner::App(run.app.clone());
-    let named =
-        |identity, shown| Named { identity, owner, local: true, shown, name: run.name.clone() };
+    let named = |identity, shown| Named {
+        identity,
+        owner,
+        inside: None,
+        local: true,
+        shown,
+        name: run.name.clone(),
+    };
     let declared = run.launched && client.file.is_some_and(|file| run.clients.contains(&file));
     if !first || !declared {
         return Named {
@@ -245,6 +255,7 @@ fn in_terminal(
         return Named {
             identity: Identity::Typed { shell: client.number },
             owner: Owner::Terminal,
+            inside: None,
             local: true,
             name: format!("What you type in {} window {window}", terminal.name),
             shown: Client::Typed { terminal, window },
@@ -253,6 +264,7 @@ fn in_terminal(
     Named {
         identity: process(client),
         owner: Owner::Terminal,
+        inside: None,
         local: true,
         name: clients_of(&terminal.name),
         shown: program(client, terminal, true),
@@ -279,6 +291,7 @@ fn remote(client: &Process, facts: &Facts<'_>) -> Named {
     Named {
         identity: process(client),
         owner: Owner::Remote,
+        inside: None,
         local: false,
         name: format!("A client {how}"),
         shown: Client::Remote {

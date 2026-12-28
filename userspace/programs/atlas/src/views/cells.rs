@@ -51,7 +51,8 @@ fn marks_of(
     item: &Item,
 ) -> impl Iterator<Item = Mark> + use<> {
     let folder = atlas.listed(list).and_then(|listed| listed.folder_of(item));
-    let served = folder.is_some_and(|folder| common.household().serves(|| item.path(folder)));
+    let served =
+        folder.is_some_and(|folder| common.household().serves(item.inode(), || item.path(folder)));
     marks::of(item, served)
 }
 

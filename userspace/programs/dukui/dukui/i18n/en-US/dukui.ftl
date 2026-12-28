@@ -154,6 +154,8 @@ dukui-shortcuts-group-code = Code
 dukui-shortcuts-group-media = Media
 # The clipboard (section 16.5).
 dukui-clipboard-nothing-to-paste = There is nothing on the clipboard that can be pasted here.
+# A key that does nothing while the focus is in a text (section 9.6).
+dukui-keys-while-typing = That key does nothing here while you type.
 # Undo and redo (section 9.10).
 dukui-undo-nothing-to-undo = There is nothing to undo.
 dukui-undo-nothing-to-redo = There is nothing to redo.

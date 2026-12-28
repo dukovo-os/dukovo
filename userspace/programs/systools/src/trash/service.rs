@@ -256,6 +256,9 @@ fn refused(why: &Refusal) -> Fail {
         Refusal::Kept(path) => {
             format!("{}: the system looks after this, so nothing was done", shown(path))
         }
+        Refusal::Handed(path) => {
+            format!("{}: the app that asks has files there", shown(path))
+        }
         Refusal::TooMany => "the file service has too much to do: try again later".into(),
         Refusal::TooLong => "these are too many at once".into(),
         Refusal::NotLast | Refusal::NoJob | Refusal::Words => {
@@ -275,6 +278,7 @@ pub(crate) fn why(why: &Why) -> &str {
         Why::Full => "there is no room left on the drive",
         Why::ReadOnly => "the drive can only be read",
         Why::Name => "the drive cannot have this name",
+        Why::Unnamed => "its name cannot be read here",
         Why::TooLarge => "it is too large for the drive",
         Why::InUse => "a program is using it",
         Why::Changed => "it was changed meanwhile",
@@ -290,6 +294,7 @@ pub(crate) fn why(why: &Why) -> &str {
         Why::ServerGone => "the other computer does not answer",
         Why::Kept(_) => "the system looks after this",
         Why::Archive(_) => "it is an archive that cannot be unpacked",
+        Why::NotBack => "not all that was packed into it is back",
         Why::Other(words) => words,
     }
 }

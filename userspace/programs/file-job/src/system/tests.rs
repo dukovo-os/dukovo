@@ -224,3 +224,16 @@ fn a_copy_of_real_files_is_whole_and_an_undo_puts_it_in_the_trash() {
     let thrown = folder.at("home/.local/share/Trash/files/to/far/run");
     assert_eq!(fs::read_to_string(thrown).unwrap(), "run");
 }
+
+/// ext4 says that it is full where an attribute is too large for it. Making
+/// room does not help then, so nobody is asked to.
+#[test]
+fn an_attribute_that_is_too_large_is_not_kept() {
+    for code in [libc::ENOSPC, libc::E2BIG, libc::ERANGE] {
+        let mut not_kept = Vec::new();
+        kept(as_too_large(error(code)), NotKept::Notes, &mut not_kept).unwrap();
+        assert_eq!(not_kept, [NotKept::Notes]);
+    }
+    let broken = kept(as_too_large(error(libc::EIO)), NotKept::Notes, &mut Vec::new());
+    assert_eq!(errno(&broken.unwrap_err()), libc::EIO);
+}

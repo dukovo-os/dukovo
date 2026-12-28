@@ -19,6 +19,8 @@ use folder_server::{
     ANSWER_MAX, Changes, Errno, FileAttr, FileType, Files, KEEPS, Made, ROOT, Who,
 };
 
+use smbd::testing::{PASSWORD, Plays};
+
 use crate::share::{Account, Share};
 use crate::{Shown, SmbFs, shares};
 
@@ -29,6 +31,8 @@ struct Relay {
     addr: SocketAddr,
     streams: Arc<Mutex<Vec<TcpStream>>>,
     silent: Arc<AtomicBool>,
+    /// It has the client offer nothing after SMB 3.0.2.
+    lowers: Arc<AtomicBool>,
 }
 
 /// Passes on what `from` sends, or drops it while `silent`.
@@ -46,11 +50,21 @@ impl Relay {
     fn to(server: SocketAddr) -> Relay {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let relay = Relay { addr, streams: Arc::default(), silent: Arc::default() };
+        let relay =
+            Relay { addr, streams: Arc::default(), silent: Arc::default(), lowers: Arc::default() };
         let (streams, silent) = (relay.streams.clone(), relay.silent.clone());
+        let lowers = relay.lowers.clone();
         thread::spawn(move || {
-            for client in listener.incoming().flatten() {
-                let server = TcpStream::connect(server).unwrap();
+            for mut client in listener.incoming().flatten() {
+                let mut server = TcpStream::connect(server).unwrap();
+                if lowers.load(Ordering::SeqCst) {
+                    let mut length = [0; 4];
+                    client.read_exact(&mut length).unwrap();
+                    let mut request = vec![0; u32::from_be_bytes(length) as usize];
+                    client.read_exact(&mut request).unwrap();
+                    smbd::testing::change_dialect(&mut request, 0x0311, 0x0302);
+                    server.write_all(&[&length[..], &request].concat()).unwrap();
+                }
                 let ends = [&client, &server].map(|end| end.try_clone().unwrap());
                 streams.lock().unwrap().extend(ends);
                 let (back_from, back_to) =
@@ -79,11 +93,15 @@ struct Server {
 
 impl Server {
     fn new(name: &str) -> Server {
+        Server::playing(name, Plays::default())
+    }
+
+    fn playing(name: &str, plays: Plays) -> Server {
         let folder = std::env::temp_dir().join(format!("smb-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         let folder = fs::canonicalize(&folder).unwrap();
-        let relay = Relay::to(smbd::testing::serve(&folder).unwrap());
+        let relay = Relay::to(smbd::testing::serve_as(&folder, plays).unwrap());
         Server { folder, relay }
     }
 
@@ -101,7 +119,7 @@ impl Server {
     }
 
     fn files_kept(&self, answer_max: Duration, keeps: Duration) -> SmbFs {
-        let account = self.account(smbd::testing::PASSWORD);
+        let account = self.account(PASSWORD);
         let mut share = Share::connect_and_wait(&account, "Docs", ANSWER_MAX, answer_max).unwrap();
         // Every call that may not be repeated looks first.
         share.stale_after = Duration::ZERO;
@@ -189,6 +207,38 @@ fn a_look_at_a_folder_answers_the_next_until_something_in_it_changes() {
 }
 
 #[test]
+fn what_was_saved_after_a_file_was_listed_is_told_as_the_server_has_it() {
+    let server = Server::new("saved");
+    let on_disk = |file: &str| server.folder.join(file);
+    fs::write(on_disk("f"), b"old").unwrap();
+    let mut files = server.files_kept(ANSWER_MAX, Duration::from_secs(60));
+    files.list(WHO, ROOT).unwrap();
+    fs::write(on_disk("f"), b"newer").unwrap();
+    let f = files.look_up(WHO, ROOT, name("f")).unwrap().ino;
+    let handle = files.open(WHO, f, libc::O_RDONLY).unwrap();
+    let opened = files.look_through(WHO, f, handle).unwrap();
+    assert_eq!((opened.ino, opened.size, opened.kind), (f, 5, FileType::RegularFile));
+    assert_eq!(files.read(handle, 0, 100).unwrap(), b"newer");
+    let read = files.look_through(WHO, f, handle).unwrap();
+    assert_eq!(FileAttr { atime: opened.atime, ..read }, opened, "only it was read since");
+    // It grows while it is copied.
+    fs::write(on_disk("f"), b"newer still").unwrap();
+    assert_eq!(files.look_through(WHO, f, handle).unwrap().size, 11);
+    // Another file takes its place, and is not taken for the open one.
+    fs::write(on_disk("saved"), b"the newest").unwrap();
+    fs::rename(on_disk("saved"), on_disk("f")).unwrap();
+    files.list(WHO, ROOT).unwrap();
+    let new = files.look_up(WHO, ROOT, name("f")).unwrap();
+    assert_eq!(new.size, 10);
+    assert_ne!(new.ino, f);
+    let opened = files.open(WHO, new.ino, libc::O_RDONLY).unwrap();
+    assert_eq!(files.read(opened, 0, 100).unwrap(), b"the newest");
+    assert_eq!(files.read(handle, 0, 100).unwrap(), b"newer still");
+    assert_eq!(files.look_up(WHO, ROOT, name("f")).unwrap().ino, new.ino);
+    files.end();
+}
+
+#[test]
 fn renaming_replaces_only_when_asked_and_what_is_removed_is_gone() {
     let server = Server::new("rename");
     let mut files = server.files(folder_server::ANSWER_MAX);
@@ -217,7 +267,7 @@ fn a_wrong_password_is_refused_and_a_server_that_is_not_there_is_lost() {
     let server = Server::new("refused");
     let refused = Share::connect(&server.account("wrong"), "Docs", ANSWER_MAX).err().unwrap();
     assert!(refused.is_refused() && !refused.is_lost(), "{refused}");
-    let listed = shares(&server.account(smbd::testing::PASSWORD), ANSWER_MAX).unwrap();
+    let listed = shares(&server.account(PASSWORD), ANSWER_MAX).unwrap();
     assert!(listed.iter().any(|share| share.name == "Docs"));
     let unused = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let account = Account { addr: unused.to_string(), ..server.account("any") };
@@ -271,4 +321,28 @@ fn a_server_that_stops_answering_ends_a_call_in_time() {
     let asked = Instant::now();
     files.end();
     assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
+}
+
+#[test]
+fn a_session_is_encrypted_where_the_server_can_and_does_not_ask_for_it() {
+    for (name, is_older) in [("asks-nothing", false), ("asks-nothing-older", true)] {
+        let server = Server::playing(name, Plays { asks_nothing: true, is_older });
+        let mut files = server.files(folder_server::ANSWER_MAX);
+        create(&mut files, ROOT, "f", b"data");
+        server.relay.restart();
+        assert_eq!(names(&mut files, ROOT), ["f"]);
+        let share = Share::connect(&server.account(PASSWORD), "Docs", ANSWER_MAX).unwrap();
+        assert!(share.is_encrypted());
+        assert_eq!(share.protocol(), if is_older { "SMB 3.0.2" } else { "SMB 3.1.1" });
+    }
+}
+
+#[test]
+fn a_share_is_not_used_when_the_dialects_were_changed_on_the_way() {
+    let server = Server::new("lowered");
+    server.relay.lowers.store(true, Ordering::SeqCst);
+    let account = server.account(PASSWORD);
+    assert!(Share::connect(&account, "Docs", ANSWER_MAX).is_err());
+    server.relay.lowers.store(false, Ordering::SeqCst);
+    assert!(Share::connect(&account, "Docs", ANSWER_MAX).is_ok());
 }

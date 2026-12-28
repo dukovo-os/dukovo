@@ -171,6 +171,10 @@ pub struct Item {
     /// the person asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free: bool,
+    /// Of a folder that is copied: that it alone is made, with its own
+    /// rights, and nothing that is in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
     /// The file as it was when the person asked: one that is another file
     /// now, or was changed since, is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,13 +186,19 @@ pub struct Item {
     /// or a link, is at `to`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    /// What an earlier run that packed it said of it as it went in, by
+    /// [`Named`](crate::said::Report::Named): one with another sum by now is
+    /// not thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sum: Option<u64>,
 }
 
 impl Item {
     /// An item that is only a path.
     #[must_use]
     pub fn new(path: impl Into<String>) -> Item {
-        Item { path: path.into(), to: None, free: false, seen: None, into: None, entry: None }
+        let (path, to, free) = (path.into(), None, false);
+        Item { path, to, free, alone: false, seen: None, into: None, entry: None, sum: None }
     }
 
     /// An item that goes to `to`.

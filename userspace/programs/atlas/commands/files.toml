@@ -69,8 +69,7 @@ args = [{ name = "value", type = "native" }]
 value = "value"
 
 [internal.opens]
-args = [{ name = "value", type = "result", of = "string" }]
-value = "value"
+args = [{ name = "0", type = "file-id" }, { name = "1", type = "native" }]
 
 [queries.places]
 description = "The folders that every person has, such as Documents and Downloads, and how many drives there are."
@@ -101,7 +100,7 @@ returns = "client-details"
 
 [queries.search]
 flags = ["sensitive", "local"]
-description = "The files in a folder, however deep, or in the whole home, whose name or content has some words."
+description = "The files in a folder, however deep, or in the whole home, whose name or content has some words. Of a file that has them inside it gives the line."
 args = [{ name = "words", type = "string" }, { name = "folder", type = "option", of = "looked-at" }]
 returns = "client-matches"
 

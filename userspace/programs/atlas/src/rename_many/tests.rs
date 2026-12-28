@@ -58,6 +58,20 @@ fn numbered_names_show_beside_the_old_ones_as_they_are_typed() {
 }
 
 #[test]
+fn numbers_go_by_the_order_of_the_rows() {
+    let scratch = Scratch::new();
+    let mut app = sheet(&scratch, &["a.txt", "b.txt", "c.txt"]);
+    // They stay chosen as the rows are put in another order.
+    app.press("Escape");
+    app.click(Role::ColumnHeader, "Name");
+    app.settle();
+    app.press("F2");
+    typed(&mut app, "Name", "Lake {n}");
+    app.expect(Role::ListItem, "c.txt becomes Lake 1.txt");
+    app.expect(Role::ListItem, "a.txt becomes Lake 3.txt");
+}
+
+#[test]
 fn the_sheet_looks_as_drawn_and_fits_a_small_screen() {
     let scratch = Scratch::new();
     let mut app = sheet(&scratch, &["IMG_1.jpg", "IMG_2.jpg", "IMG_3.jpg"]);

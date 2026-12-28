@@ -27,6 +27,7 @@ use crate::kept::Kept as KeptLooks;
 use crate::pane::Left;
 use crate::pictured::Pictured;
 use crate::scratch::Scratch;
+use crate::window::tests::atlas_of;
 
 /// A remote-files that gives the answers it was given, in turn.
 pub(crate) struct Played {
@@ -344,4 +345,16 @@ fn a_look_at_the_page_asks_who_was_asked_before() {
     others.stand([waits, asks_who, is_there, is_gone].into());
     // Nobody looked into the first, and the second would only ask again.
     assert_eq!(others.asked(), ["/network/nas/media", "/network/nas/backups"]);
+}
+
+#[test]
+fn a_computers_page_has_only_what_can_be_done_there_and_is_under_network() {
+    let home = Scratch::new();
+    let mut app = atlas_of(home.common(), Where::Folder("/network/nas".into()));
+    app.settle();
+    for gone in ["New", "Share", "Paste", "Cut", "Rename", "Move to Trash"] {
+        app.expect_none(Role::Button, gone);
+        app.expect_none(Role::PopupButton, gone);
+    }
+    assert!(app.find(Role::TreeItem, "Network").is_selected());
 }

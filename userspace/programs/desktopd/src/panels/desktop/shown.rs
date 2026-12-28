@@ -172,8 +172,9 @@ impl Desktop {
             Id::File(name) => {
                 let Some(item) = self.item(name) else { return set("text-x-generic") };
                 let folder = self.folder.as_ref().and_then(Folder::path);
-                let served =
-                    folder.is_some_and(|folder| files.household().serves(|| item.path(folder)));
+                let served = folder.is_some_and(|folder| {
+                    files.household().serves(item.inode(), || item.path(folder))
+                });
                 let own = files.picture(&item.path(&files.folder()));
                 let own = pictures::icon_of(item, set(kinds::icon(item)), own, side);
                 marks::laid_on(own, side, marks::of(item, served))

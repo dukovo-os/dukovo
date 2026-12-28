@@ -27,6 +27,9 @@ pub enum Why {
     ReadOnly,
     /// The drive refuses the name.
     Name,
+    /// Its name is no text, so nothing can open it
+    /// ([`is_unread`](crate::names::is_unread)).
+    Unnamed,
     /// The drive holds no file of that size.
     TooLarge,
     /// A program is using it.
@@ -59,6 +62,9 @@ pub enum Why {
     Other(String),
     /// It was to come out of an archive, or go into one.
     Archive(Trouble),
+    /// It is an archive, and not all that was packed into it is back: it may
+    /// be all there is of that.
+    NotBack,
 }
 
 /// Something that was left out.
@@ -325,13 +331,17 @@ pub enum Report {
     /// How far it is.
     Progress(Progress),
     /// The folder at `path`, which was to get the next free name, is copied
-    /// to `to`. Whoever has the job go on after a power cut has the item go
-    /// there: it would get another name again.
+    /// to `to`, or the item at `path` is in the archive `to`. Whoever has the
+    /// job go on after a power cut has the item go there, with this sum: it
+    /// would get another name again.
     Named {
         /// The item.
         path: String,
         /// What its copy is called.
         to: String,
+        /// The [`sum`](crate::plan::Item::sum) of an item that was packed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sum: Option<u64>,
     },
     /// Names that were taken, once there is nothing else left to do. After
     /// the last group it waits for an [`Answer`].

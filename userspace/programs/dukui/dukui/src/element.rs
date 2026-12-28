@@ -304,7 +304,7 @@ impl<C> Element<C> {
             name: inner.name.take(),
             offers: std::mem::take(&mut inner.offers),
             models: std::mem::take(&mut inner.models),
-            modifiers: std::mem::take(&mut inner.modifiers),
+            modifiers: std::mem::replace(&mut inner.modifiers, Modifiers::none()),
             children: Vec::new(),
             from_iterator: false,
             made: inner.made,
@@ -350,7 +350,9 @@ impl<C> fmt::Debug for Element<C> {
 }
 
 impl Node {
-    fn wraps(&self) -> bool {
+    /// Whether it only stands around the element it is about, as a badge and
+    /// a context menu do.
+    pub(crate) fn wraps(&self) -> bool {
         matches!(&self.kind, Kind::Widget(kind) if kind.wraps())
     }
 

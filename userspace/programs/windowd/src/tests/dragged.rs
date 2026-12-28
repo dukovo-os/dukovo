@@ -178,6 +178,7 @@ fn another_program_s_window_hears_nothing_of_a_drag_for_the_program_s_own() {
     // Let go there, the drag is dropped nowhere, and the pointer is the
     // other's window's again: the release is no window's.
     world.button(BTN_LEFT, false);
+    assert_eq!(world.next_of_drag(&dragging), Heard::DropPerformed);
     world.copy_is_over(&dragging);
     let heard = world.told(&other);
     assert!(heard.iter().any(|heard| matches!(heard, Heard::Enter(..))), "{heard:?}");
@@ -186,7 +187,7 @@ fn another_program_s_window_hears_nothing_of_a_drag_for_the_program_s_own() {
 }
 
 #[test]
-fn a_drag_let_go_over_no_window_is_canceled() {
+fn a_drag_let_go_over_no_window_is_said_to_be_let_go_and_canceled() {
     let mut world = World::one_screen();
     let program = world.window_of(Kind::Own, 7);
     let (left, top) = middle(SIZE);
@@ -195,6 +196,7 @@ fn a_drag_let_go_over_no_window_is_canceled() {
     world.point(5, 5);
     assert_eq!(world.next_of_drag(&program), Heard::DragLeave);
     world.button(BTN_LEFT, false);
+    assert_eq!(world.next_of_drag(&program), Heard::DropPerformed);
     assert_eq!(world.next_of_drag(&program), Heard::CopyOver);
 }
 

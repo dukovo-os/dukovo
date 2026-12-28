@@ -8,6 +8,7 @@ use std::fs;
 use std::io::ErrorKind;
 
 use dukui::prelude::*;
+use file_kit::menus::Does;
 use file_kit::paste::path_of;
 use file_kit::places::Where;
 use file_kit::settings::Change;
@@ -18,7 +19,7 @@ use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::Left;
 use crate::questions::Question;
-use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of};
+use crate::sidebar::{OnSidebar, Row, favorite_words, group, is_new, place_of, row_of};
 use crate::tabs::Beside;
 use crate::window::Atlas;
 
@@ -32,12 +33,26 @@ impl Atlas {
             OnSidebar::News(path, news) => {
                 self.sidebar.hear(&path, news, cx);
                 self.note_home(cx);
+                self.look_for_favorites(cx);
             }
             OnSidebar::TrashNews(news) => {
                 self.sidebar.hear_trash(news, cx);
+                self.look_for_favorites(cx);
                 self.common.get().drives().ask_room();
             }
-            OnSidebar::Press(row) => self.press_row(&row, cx),
+            OnSidebar::Press(row) => {
+                self.press_row(&row, cx);
+                self.sidebar.at = Some(row);
+            }
+            OnSidebar::Walk(row) => {
+                self.sidebar.at = Some(row);
+                cx.keep_view();
+            }
+            OnSidebar::Keyboard(has) => {
+                self.sidebar.has_keyboard = has;
+                cx.keep_view();
+            }
+            OnSidebar::Gone(paths) => self.sidebar.gone = paths,
             OnSidebar::Middle(row) => {
                 let place = place_of(&row, &self.common.get());
                 if let Some(place) = place {
@@ -55,6 +70,29 @@ impl Atlas {
                 let place = self.used().place().clone();
                 self.add_favorites(&About::Place(place), cx);
             }
+        }
+    }
+
+    /// Whether a key is about the sidebar and not about the files: the
+    /// keyboard is there. While something is open in front it is not.
+    pub(crate) fn is_in_sidebar(&self) -> bool {
+        self.sidebar.has_keyboard && !self.is_covered
+    }
+
+    /// Does `does` with the row of the sidebar that the keyboard is on: a
+    /// favorite and a kept search have a name that can be another, and can be
+    /// taken out. Nothing there is a file to do anything else with.
+    pub(crate) fn act_in_sidebar(&mut self, does: &Does, cx: &mut Cx<Atlas>) {
+        let row = row_of(self.used().place(), &self.common.get());
+        let Some(row @ (Row::Favorite(_) | Row::Search(_))) = self.sidebar.at.clone().or(row)
+        else {
+            return;
+        };
+        let Some(place) = place_of(&row, &self.common.get()) else { return };
+        match does {
+            Does::Trash => self.remove_favorites(&About::Place(place), cx),
+            Does::Rename => self.rename_favorite(&About::Place(place), cx),
+            _ => {}
         }
     }
 
@@ -80,16 +118,29 @@ impl Atlas {
         }
     }
 
+    /// Finds out which favorites have no folder. A drive may be slow to say.
+    fn look_for_favorites(&self, cx: &mut Cx<Atlas>) {
+        let common = self.common.get();
+        let favorites = common.files().sidebar.favorites.iter();
+        let mut paths: Vec<_> = favorites.map(|one| one.path.clone()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let gone = move || {
+            paths.retain(|path| is_gone(path));
+            paths
+        };
+        let said = |paths| AtlasCommand::Sidebar(OnSidebar::Gone(paths));
+        cx.spawn_blocking(gone, said).replacing("favorites");
+    }
+
     fn press_row(&mut self, row: &Row, cx: &mut Cx<Atlas>) {
         let place = place_of(row, &self.common.get());
         match (row, place) {
             (Row::Favorite(path), Some(place)) => {
                 // Whether it is there is asked apart: its drive may be slow.
                 let (path, from) = (path.to_string(), self.used().list());
-                let is_gone = move || {
-                    let there = fs::metadata(&path);
-                    there.is_err_and(|why| why.kind() == ErrorKind::NotFound)
-                };
+                let is_gone = move || is_gone(&path);
                 let then = move |is_gone| AtlasCommand::ToFavorite { place, from, is_gone };
                 cx.spawn_blocking(is_gone, then).replacing(FAVORITE);
             }
@@ -105,14 +156,14 @@ impl Atlas {
         match place {
             Where::Folder(path) if is_gone => {
                 let words = favorite_words(&path, &self.common.get());
-                self.question = Some(Question::FavoriteGone { path, words });
+                self.asks(Question::FavoriteGone { path, words });
             }
             place => self.use_goes(place, Left::default(), cx),
         }
     }
 
     fn unfold(&mut self, rows: &Keys<Row>, cx: &mut Cx<Atlas>) {
-        let groups = [Row::Favorites, Row::Home, Row::Computer];
+        let groups = [Row::Favorites, Row::Home, Row::Computer, Row::Network];
         let folded = groups.iter().filter(|row| !rows.contains(row)).filter_map(group);
         cx.send(&self.kept, KeptCommand::Folded(folded.map(str::to_owned).collect()));
         let open = rows.iter().filter_map(|row| match row {
@@ -226,4 +277,9 @@ impl Atlas {
         };
         words.unwrap_or_else(crate::words::none)
     }
+}
+
+/// Whether nothing is at `path`, as far as can be told.
+fn is_gone(path: &str) -> bool {
+    fs::metadata(path).is_err_and(|why| why.kind() == ErrorKind::NotFound)
 }

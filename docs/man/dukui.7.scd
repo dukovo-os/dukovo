@@ -239,6 +239,12 @@ completion are each a step. The step is named by what it did, as in
 _Undo Typing_ and _Undo Paste_, and an undo puts the caret where the text
 came back and selects it.
 
+Every text field keeps such steps of its own, up to a hundred, for as long
+as it shows, and says when there is nothing to undo; the key goes no
+further. Where the app records what is typed among the steps of the
+window, Undo takes the last step of the window. A password field keeps no
+steps.
+
 ## NUMBER FIELDS
 
 A number field shows its number in the person's language, with their

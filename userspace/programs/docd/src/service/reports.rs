@@ -49,11 +49,13 @@ impl Service {
             }
             Report::Before(limits) => job.halted = Some(Halted::Before(Box::new(limits))),
             Report::Progress(progress) => job.progress = Some(progress),
-            Report::Named { path, to } => {
+            Report::Named { path, to, sum } => {
+                if job.order.is_some() {
+                    job.named.push((path.clone(), to.clone(), sum));
+                }
                 if job.noted.is_some() {
-                    self.does.push(Does::Note { job: number, note: Note::Named { path, to } });
-                } else {
-                    job.named.push((path, to));
+                    let note = Note::Named { path, to, sum };
+                    self.does.push(Does::Note { job: number, note });
                 }
                 return;
             }
@@ -146,7 +148,14 @@ impl Service {
         job.stopping = false;
         let touched = Touched::of(&job.doing.act, &job.steps);
         self.does.extend(touched.map(Does::Shared));
-        let act = (!job.steps.is_empty()).then_some(number);
+        // An act keeps the number of the job that did it first. What an undo
+        // did is done again, and not undone.
+        let act = match &job.is_for {
+            For::Undo(_) => None,
+            For::Redo(done) => Some(done.doing.id),
+            _ => Some(number),
+        };
+        let act = act.filter(|_| !job.steps.is_empty());
         let (went, made) = match &job.asker {
             Some(_) => made(&job.steps, &job.items),
             None => (Vec::new(), Vec::new()),
@@ -201,6 +210,7 @@ impl Service {
         } else {
             BTreeSet::new()
         };
+        self.history.worked_in(&places, self.now.wall);
         let files = self.history.at(&places);
         match &job.is_for {
             For::Undo(done) => {
@@ -304,7 +314,7 @@ impl Service {
         let Some(job) = self.jobs.get_mut(number).filter(|job| job.stage == Stage::CutOff) else {
             return;
         };
-        let Some(Loaded { order, steps }) = loaded else {
+        let Some(Loaded { order, steps }) = loaded.or_else(|| known(job)) else {
             // Nobody knows any more what it was to do.
             let asker = job.asker.take();
             let end = super::asked::nothing_done(job);
@@ -335,6 +345,17 @@ impl Service {
             self.add(Order { plan, ..order }, For::Clear, None);
         }
     }
+}
+
+/// What the job was to do and did, as far as docd knows without a record: all
+/// of it, if that could not be written.
+fn known(job: &Job) -> Option<Loaded> {
+    let mut order = Order::clone(job.order.as_deref()?);
+    order.plan.going_on = true;
+    for (path, to, sum) in &job.named {
+        order.named(path, to, *sum);
+    }
+    Some(Loaded { order, steps: job.steps.clone() })
 }
 
 /// Where the first of `items` are now that `steps` moved, and the paths of the

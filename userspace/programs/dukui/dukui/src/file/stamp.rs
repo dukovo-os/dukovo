@@ -176,7 +176,7 @@ impl FileRef {
         }
         let Some(handle) = self.handle() else { return false };
         let path = system::path_of(&handle);
-        path.is_ok_and(|path| file_work::trash::is_in_one(&path.to_string_lossy()))
+        path.is_ok_and(|path| file_work::trash::holds(&path.to_string_lossy()))
     }
 
     /// Whether there is a file now. It reads the disk.

@@ -13,7 +13,7 @@ use super::copy::{Taken, To};
 use super::{At, Done, Job, as_new};
 use crate::files::{Facts, Files, Held, Kind};
 use crate::talk::Talk;
-use crate::why::{because, is_unsupported};
+use crate::why::{because, error, is_unsupported};
 
 /// The permissions a new folder and a new file ask for, as with every other
 /// program: the person's umask and the folder's access list say what of it
@@ -209,7 +209,12 @@ pub(super) fn nothing(kind: Kind) -> Facts {
 }
 
 /// Has the new folder `name` have the permissions `mode`, or those it was
-/// made with, and gives it to `owner` if there is one.
+/// made with, and gives it to `owner` if there is one. It has to be empty, as
+/// a new one is: only what this job made changes its owner.
+///
+/// # Errors
+///
+/// `ENOTDIR` for a folder with something in it.
 pub(super) fn give_folder<F: Files>(
     files: &F,
     folder: &F::Folder,
@@ -221,6 +226,9 @@ pub(super) fn give_folder<F: Files>(
         return Ok(());
     }
     let made = files.enter(folder, name)?;
+    if !files.names(&made)?.is_empty() {
+        return Err(error(libc::ENOTDIR));
+    }
     let facts = files.facts_of(Held::Folder(&made))?;
     let dress = as_new(mode.unwrap_or(facts.mode), owner, &facts);
     files.dress(None, Held::Folder(&made), &dress).map(|_| ())

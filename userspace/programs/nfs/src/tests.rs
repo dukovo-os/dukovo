@@ -47,12 +47,17 @@ struct Mounted {
 /// The files of the server at `addr`'s folder Music, mounted with `add`
 /// and ending each call `within`.
 fn files_at(addr: SocketAddr, add: &str, within: Option<Duration>) -> NfsFs {
+    files_kept(addr, add, within, KEEPS)
+}
+
+/// [`files_at`], with what the server says kept for `keeps`.
+fn files_kept(addr: SocketAddr, add: &str, within: Option<Duration>, keeps: Duration) -> NfsFs {
     let mut options = Options { within, ..Options::default() };
     options.add(&format!("soft,timeo=50,port={}", addr.port())).unwrap();
     options.add(add).unwrap();
     let target = Target::parse("127.0.0.1:/Music").unwrap();
     let (client, root) = connect(&target, &options, &caller()).unwrap();
-    NfsFs::new(client, &root, options.read_only, KEEPS)
+    NfsFs::new(client, &root, options.read_only, keeps)
 }
 
 /// nfsd sharing a fresh folder as Music, mounted with `options`.
@@ -248,6 +253,78 @@ fn a_listing_answers_the_looks_that_follow_it() {
     let other = Who { uid: who.uid + 1, ..who };
     fs.look_up(other, ROOT, name("a")).unwrap();
     assert_eq!(fs.client().sequence(), asked + 2);
+}
+
+#[test]
+fn what_was_saved_after_a_file_was_listed_is_told_as_the_server_has_it() {
+    let dir = tempdir("saved");
+    let addr = nfsd::testing::serve(&[("Music", dir.clone())]).unwrap();
+    let mut fs = files_kept(addr, "", None, Duration::from_secs(60));
+    let who = me();
+    fs::write(dir.join("f"), b"old").unwrap();
+    fs.list(who, ROOT).unwrap();
+    fs::write(dir.join("f"), b"newer").unwrap();
+    let f = fs.look_up(who, ROOT, name("f")).unwrap().ino;
+    let handle = fs.open(who, f, libc::O_RDONLY).unwrap();
+    assert_eq!(fs.look_through(who, f, handle).unwrap().size, 5);
+    assert_eq!(fs.read(handle, 0, 100).unwrap(), b"newer");
+    // It grows while it is copied.
+    fs::write(dir.join("f"), b"newer still").unwrap();
+    assert_eq!(fs.look_through(who, f, handle).unwrap().size, 11);
+    fs.close(handle).unwrap();
+    // The old file has another name, and a newer one its place.
+    fs.list(who, ROOT).unwrap();
+    fs::rename(dir.join("f"), dir.join("f~")).unwrap();
+    fs::write(dir.join("f"), b"the newest").unwrap();
+    assert_eq!(fs.look_up(who, ROOT, name("f")).unwrap().ino, f, "as it was listed");
+    assert_eq!(fs.open(who, f, libc::O_RDONLY), Err(libc::ESTALE));
+    let new = fs.look_up(who, ROOT, name("f")).unwrap();
+    assert_eq!(new.size, 10);
+    assert_ne!(new.ino, f);
+    let handle = fs.open(who, new.ino, libc::O_RDONLY).unwrap();
+    assert_eq!(fs.read(handle, 0, 100).unwrap(), b"the newest");
+    // The kernel does not open it once more while it is open.
+    fs::rename(dir.join("f~"), dir.join("f")).unwrap();
+    fs.list(who, ROOT).unwrap();
+    assert_eq!(fs.look_up(who, ROOT, name("f")).unwrap().ino, f);
+    fs.end();
+}
+
+#[test]
+fn the_file_that_gets_a_new_name_is_the_one_that_has_the_old() {
+    let dir = tempdir("renamed-over");
+    let addr = nfsd::testing::serve(&[("Music", dir.clone())]).unwrap();
+    let mut fs = files_kept(addr, "", None, Duration::from_secs(60));
+    let who = me();
+    fs::write(dir.join("f"), b"old").unwrap();
+    fs.list(who, ROOT).unwrap();
+    // An editor leaves the old file as its backup.
+    fs::rename(dir.join("f"), dir.join("f~")).unwrap();
+    fs::write(dir.join("f"), b"newer").unwrap();
+    fs.rename(who, (ROOT, name("f")), (ROOT, name("g")), false).unwrap();
+    assert_eq!(fs::read(dir.join("g")).unwrap(), b"newer");
+    assert_eq!(fs::read(dir.join("f~")).unwrap(), b"old");
+    // What was listed as a file may be a folder by now.
+    fs.list(who, ROOT).unwrap();
+    fs::rename(dir.join("g"), dir.join("kept")).unwrap();
+    fs::create_dir(dir.join("g")).unwrap();
+    fs.rename(who, (ROOT, name("g")), (ROOT, name("folder")), false).unwrap();
+    assert!(dir.join("folder").is_dir());
+    fs.end();
+}
+
+#[test]
+fn a_file_that_was_renamed_is_opened_all_the_same() {
+    let Mounted { mut fs, dir, who } = mounted("renamed-open");
+    let f = put(&mut fs, "f", b"data");
+    fs.rename(who, (ROOT, name("f")), (ROOT, name("g")), false).unwrap();
+    fs::write(dir.join("f"), b"another").unwrap();
+    let handle = fs.open(who, f, libc::O_RDONLY).unwrap();
+    assert_eq!(fs.read(handle, 0, 100).unwrap(), b"data");
+    fs::rename(dir.join("g"), dir.join("h")).unwrap();
+    let again = fs.open(who, f, libc::O_RDONLY).unwrap();
+    assert_eq!(fs.read(again, 0, 100).unwrap(), b"data");
+    fs.end();
 }
 
 #[test]

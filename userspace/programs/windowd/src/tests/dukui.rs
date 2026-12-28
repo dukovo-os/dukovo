@@ -451,6 +451,21 @@ fn alt_and_f4_ask_the_window_to_close() {
 }
 
 #[test]
+fn a_dialog_of_another_program_s_window_that_is_not_there_is_asked_to_close() {
+    let (mut world, app, _) = with_window();
+    let (dialog, told) = ask(&mut world, &app, |pump| {
+        let options = WindowOptions {
+            size: SIZE,
+            over: Some("no such window".to_owned()),
+            ..WindowOptions::default()
+        };
+        let dialog = pump.platform.open(&options).unwrap();
+        (dialog, pump.until(|event| matches!(event, Event::Close(_))))
+    });
+    assert_eq!(told.last(), Some(&Event::Close(dialog)));
+}
+
+#[test]
 fn a_window_that_is_maximized_or_snapped_to_a_side_is_configured_so() {
     let (mut world, app, window) = with_window();
     world.chord(KEY_LEFTMETA, KEY_UP);

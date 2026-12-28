@@ -13,6 +13,7 @@
 #[cfg(test)]
 pub(crate) mod tests;
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 
 use dukui::prelude::*;
@@ -40,7 +41,7 @@ use crate::opening::OnOpening;
 use crate::opening::install::Installing;
 use crate::opening::with::OpenWith;
 use crate::packing::Packing;
-use crate::pane::{Left, Pane, PaneId, With};
+use crate::pane::{Front, Left, Pane, PaneId, With};
 use crate::parts;
 use crate::pictured::Pictured;
 use crate::preview::{self, Peek};
@@ -48,9 +49,10 @@ use crate::programs;
 use crate::questions::Question;
 use crate::recent_row::OnLately;
 use crate::rename_many::{OnNames, RenameMany};
+use crate::saved;
 use crate::sharing::Sharing;
 use crate::sidebar::Sidebar;
-use crate::tabs::{Beside, Tabs};
+use crate::tabs::{Beside, TabId, Tabs};
 use crate::uninstalling::Uninstalling;
 use file_kit::work::Working;
 
@@ -87,6 +89,11 @@ pub enum Sheet {
 
 /// One window.
 pub struct Atlas {
+    /// Which window it is among those of this run.
+    pub(crate) number: u64,
+    /// The tab that was dragged to another place in this window's own row,
+    /// which the end of the drag leaves alone.
+    pub(crate) kept_tab: Option<TabId>,
     pub(crate) common: Shared<Common>,
     pub(crate) kept: Shared<Kept>,
     pub(crate) pictured: Shared<Pictured>,
@@ -104,11 +111,18 @@ pub struct Atlas {
     pub(crate) pictures: Vec<Wanted>,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
+    /// What came to be asked while that is open, for when it is answered.
+    pub(crate) questions: VecDeque<Question>,
     /// The names that are being typed for files, a favorite or a drive.
     pub(crate) sheet: Option<Sheet>,
     /// The files of which the person is asked what becomes of them, in a
     /// menu where they were dropped.
     pub(crate) asking: Option<Asking>,
+    /// Whether a menu or a dialog is open in front of the window.
+    pub(crate) is_covered: bool,
+    /// Whether a chooser is open for a file or a folder that something is to
+    /// be done with.
+    pub(crate) asks_for_file: bool,
     /// What went wrong, until it is read.
     pub(crate) trouble: Option<Text>,
     /// The instant that dates are said beside: this day's.
@@ -148,11 +162,23 @@ impl Atlas {
         halves: Halves,
         chooser: Option<Box<Chooser>>,
     ) -> Atlas {
+        Atlas::of_tabs(common, kept, Tabs::of(halves), chooser)
+    }
+
+    /// The same with the tabs `tabs`.
+    pub(crate) fn of_tabs(
+        common: Shared<Common>,
+        kept: Shared<Kept>,
+        tabs: Tabs<Halves>,
+        chooser: Option<Box<Chooser>>,
+    ) -> Atlas {
         let mut atlas = Atlas {
+            number: saved::number(),
+            kept_tab: None,
             common,
             kept,
             pictured: Shared::of_app(),
-            tabs: Tabs::of(halves),
+            tabs,
             sidebar: Sidebar::new(),
             lately: None,
             hidden: None,
@@ -160,8 +186,11 @@ impl Atlas {
             asker: Asker::default(),
             pictures: Vec::new(),
             question: None,
+            questions: VecDeque::new(),
             sheet: None,
             asking: None,
+            is_covered: false,
+            asks_for_file: false,
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
@@ -335,11 +364,12 @@ impl Atlas {
 
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
         // Whatever a person does in a pane is done in the one they use from
-        // then on.
-        if !matches!(said, Said::LookedUntil(_) | Said::Thrown(_)) {
+        // then on. What was read for it no person did.
+        if !matches!(said, Said::LookedUntil(_) | Said::Thrown(_) | Said::Moments(_)) {
             self.halves_mut().turn_to(id);
         }
         match said {
+            Said::Turned => {}
             Said::Sized(points) => self.sized(id, points, cx),
             Said::Go(to) => self.go(id, to, Left::default(), cx),
             Said::Walk(along, steps) => {
@@ -410,6 +440,9 @@ impl Atlas {
 
     fn obey(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
         match command {
+            AtlasCommand::Key(does) if does.is_for_files() && self.is_in_sidebar() => {
+                self.act_in_sidebar(&does, cx);
+            }
             AtlasCommand::Key(does) => self.act(does, &About::Chosen, cx),
             AtlasCommand::Line(line, about) => self.act(line.does, &about, cx),
             AtlasCommand::Came(opened) => came(opened, cx),
@@ -421,11 +454,10 @@ impl Atlas {
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
             AtlasCommand::HasWindow(process, has) => {
-                if let Some(question) = self.question.as_mut().filter(|_| has) {
-                    question.can_show(process);
-                }
+                let questions = self.question.iter_mut().chain(&mut self.questions);
+                questions.filter(|_| has).for_each(|question| question.can_show(process));
             }
-            AtlasCommand::Ask(question) => self.question = Some(question),
+            AtlasCommand::Ask(question) => self.asks(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
             AtlasCommand::AskNames { job, count, is_answered } => {
                 if !is_answered {
@@ -454,8 +486,24 @@ impl Atlas {
             }
             AtlasCommand::Opens(menu) => cx.show_menu(menu),
             AtlasCommand::Nothing => {}
-            AtlasCommand::SendTo(act, folder) => self.send_there(&act, folder, cx),
-            AtlasCommand::PointLink(path, to) => self.point_link(path, to, cx),
+            AtlasCommand::Covered(is_covered) => {
+                self.is_covered = is_covered;
+                let front = self.front();
+                if front != Front::Menu {
+                    self.halves_mut().iter_mut().for_each(|pane| pane.uncovered(front, cx));
+                }
+                cx.keep_view();
+            }
+            AtlasCommand::SendTo(act, held, folder) => {
+                self.asks_for_file = false;
+                if let Some(folder) = folder {
+                    self.send_to(&act, &held, &folder, cx);
+                }
+            }
+            AtlasCommand::PointLink(link, to) => {
+                self.asks_for_file = false;
+                self.point_link(link, to, cx);
+            }
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
             AtlasCommand::Packing(said) => self.in_packing(said, cx),
@@ -549,6 +597,8 @@ impl Component for Atlas {
             _ => {}
         }
         let refusal = match command {
+            // What cannot be done with the files is said of no row there.
+            AtlasCommand::Key(does) if does.is_for_files() && self.is_in_sidebar() => None,
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
             AtlasCommand::Choosing(OnChoosing::Accept(_)) => self.cannot_accept(),

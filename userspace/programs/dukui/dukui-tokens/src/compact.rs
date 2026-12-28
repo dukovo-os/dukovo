@@ -111,11 +111,11 @@ impl Resolved {
                 None => later.push((name.to_owned(), value)),
             }
         }
-        let built_in = Resolved::built_in();
-        let values = values
-            .into_iter()
-            .zip(built_in.values())
-            .map(|(value, built)| value.unwrap_or_else(|| built.clone()));
+        // The built-in theme is long, and the window server's file lacks
+        // nothing: an app that starts does not wait for it.
+        let values = values.into_iter().enumerate().map(|(place, value)| {
+            value.unwrap_or_else(|| Resolved::built_in().values()[place].clone())
+        });
         Ok(Resolved::with_later(values.collect(), later))
     }
 }

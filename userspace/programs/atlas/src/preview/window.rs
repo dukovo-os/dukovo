@@ -431,7 +431,7 @@ impl Preview {
     /// What a reader says of the file.
     fn said(&self) -> Text {
         let common = self.common.get();
-        let is_served = common.household().serves(|| self.path());
+        let is_served = common.household().serves(self.item().inode(), || self.path());
         names::read_out(self.item(), is_served, self.now, common.units())
     }
 

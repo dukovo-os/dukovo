@@ -268,8 +268,7 @@ impl ListWidget {
             && !held.control
         {
             let index = self.item_at(row);
-            let gesture = if held.shift { Gesture::Extend(index) } else { Gesture::Only(index) };
-            self.select(cx, gesture);
+            self.lands_on(cx, index, held.shift);
         }
         cx.relayout();
         Handled::Yes
@@ -294,6 +293,24 @@ impl ListWidget {
         if let Some(act) = self.selected_by(gesture) {
             cx.send(act);
         }
+    }
+
+    /// Sends what a key that put the keyboard on the item `index` does there,
+    /// where it `extends` the selection or not.
+    pub(super) fn lands_on(&self, cx: &mut EventCx<'_>, index: usize, extends: bool) {
+        let act =
+            if extends { self.selected_by(Gesture::Extend(index)) } else { self.comes_to(index) };
+        if let Some(act) = act {
+            cx.send(act);
+        }
+    }
+
+    /// What the keyboard does as it comes to the item `index` by an arrow or by
+    /// letters: it selects it alone, unless `.on_walk` has a command for it.
+    fn comes_to(&self, index: usize) -> Option<Act> {
+        let snapshot = self.snapshot.as_ref()?;
+        let walked = self.source.walk(snapshot, index);
+        walked.or_else(|| self.selected_by(Gesture::Only(index)))
     }
 
     fn selected_by(&self, gesture: Gesture) -> Option<Act> {
@@ -512,7 +529,7 @@ impl ListWidget {
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
         let entry = self.put_cursor(index)?;
         self.bring_into_sight(entry);
-        self.selected_by(Gesture::Only(index))
+        self.comes_to(index)
     }
 }
 
