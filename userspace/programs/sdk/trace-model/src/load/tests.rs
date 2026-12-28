@@ -4,7 +4,7 @@
 use dkv::trace::{self, HEAD, Lost, Part, Place, Writer};
 
 use crate::tests::{WINDOWS, call, trace};
-use crate::{Loader, Loss, Thing, To, read, sample};
+use crate::{Call, Loader, Loss, Thing, To, read, sample};
 
 #[test]
 fn a_trace_is_read_whole_however_it_comes_in_pieces() {
@@ -127,4 +127,19 @@ fn threads_past_the_last_that_is_kept_share_that() {
     let trace = loader.finish();
     assert_eq!(trace.threads.len(), crate::THREADS_MOST);
     assert_eq!(trace.calls.last().unwrap().thread as usize, crate::THREADS_MOST - 1);
+}
+
+#[test]
+fn the_data_of_a_call_that_is_one_too_many_goes_with_it() {
+    let mut loader = Loader::default();
+    loader.trace.calls = vec![Call::default(); crate::CALLS_MOST - 1];
+    let mut writer = Writer::default();
+    for output in [b"kept", b"gone"] {
+        writer.put(&call(To::File, [1, 0], 500, 10));
+        writer.put(&Part::Data { input: &[], output });
+    }
+    loader.push(&writer.take()).unwrap();
+    let data = &loader.trace.data;
+    assert_eq!(&*data[&(crate::CALLS_MOST as u32 - 1)].1, b"kept");
+    assert_eq!((data.len(), loader.left_out[0]), (1, 1));
 }

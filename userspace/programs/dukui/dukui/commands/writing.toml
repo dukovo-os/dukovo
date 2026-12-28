@@ -1,0 +1,6 @@
+format = 1
+prefix = "writing"
+
+[internal.wrote]
+args = [{ name = "value", type = "bool" }]
+value = "value"

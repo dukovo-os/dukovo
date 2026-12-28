@@ -275,6 +275,7 @@ status-kept-up-to-since = Kept up to step { $step } of { $steps }: { $why }
 status-kept-otherwise = After step { $step } the app went another way than before
 status-kept-nothing-since = Shown from its beginning: { $why }
 status-kept-nothing-hung = Shown from its beginning: the app before did not answer
+status-kept-nothing-stopped = Shown from its beginning: the app had ended by itself
 status-kept-nothing-ended = Shown from its beginning: the app ended as it did the steps again
 status-kept-nothing-endless = Shown from its beginning: the steps took too long to do again
 status-variants =

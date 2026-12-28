@@ -168,6 +168,7 @@ fn kept_words(kept: &Kept) -> Text {
                 t!("status-kept-nothing-since", why = why.as_str())
             }
             Lost::Hangs => t!("status-kept-nothing-hung"),
+            Lost::Stopped(_) => t!("status-kept-nothing-stopped"),
             Lost::Ended(_) => t!("status-kept-nothing-ended"),
             Lost::Endless => t!("status-kept-nothing-endless"),
         },

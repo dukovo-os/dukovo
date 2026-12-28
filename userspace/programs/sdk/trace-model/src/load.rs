@@ -204,6 +204,8 @@ impl Loader {
                     to: call.to,
                 });
             }
+            // That of a call that was left out goes with it.
+            Part::Data { .. } if self.left_out[0] > 0 => {}
             Part::Data { input, output } => {
                 let more = input.len() + output.len();
                 let call = trace.calls.len().checked_sub(1);

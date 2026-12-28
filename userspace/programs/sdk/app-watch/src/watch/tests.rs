@@ -755,6 +755,43 @@ mod with_a_script {
     }
 
     #[test]
+    fn code_that_does_not_build_is_built_again_once_its_folder_is_back() {
+        let project = project("watch-gone-wrong", false);
+        project.main("wrong");
+        project.begins(&["src/main.rs"]);
+        assert_eq!(project.fails()[0].message, "wrong");
+        let (src, aside) = (project.folder.path(), project.folder.path().with_extension("aside"));
+        fs::rename(src, &aside).unwrap();
+        project.fails();
+        fs::rename(&aside, src).unwrap();
+        project.begins(&[]);
+        assert_eq!(project.fails()[0].message, "wrong");
+        project.is_silent();
+    }
+
+    #[test]
+    fn a_change_whose_build_failed_while_the_folder_was_gone_is_built_once_it_is_back() {
+        let project = project("watch-gone-during", false);
+        project.hold();
+        project.main("two");
+        project.begins(&["src/main.rs"]);
+        project.started(2);
+        let (src, aside) = (project.folder.path(), project.folder.path().with_extension("aside"));
+        fs::rename(src, &aside).unwrap();
+        project.fails();
+        // The build does not find what was saved.
+        let main = aside.join("src/main.rs");
+        fs::write(&main, "wrong").unwrap();
+        fs::remove_file(aside.join("target/hold")).unwrap();
+        project.fails();
+        fs::write(&main, "two").unwrap();
+        fs::rename(&aside, src).unwrap();
+        project.begins(&[]);
+        assert_eq!(project.ends(), "two");
+        project.is_silent();
+    }
+
+    #[test]
     fn a_watch_that_ends_stops_its_build_and_leaves_no_program() {
         let mut project = project("watch-end", false);
         project.hold();
