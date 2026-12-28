@@ -207,6 +207,31 @@ pub struct Done {
     pub unread: u64,
     /// Whether the index does not have all names yet.
     pub half: bool,
+    /// How many folders that were walked through could not be read, or not
+    /// to their end.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub unlisted: u64,
+    /// The path of the first of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_unlisted: Option<String>,
+    /// How many files that may have the words in quotes were not read to
+    /// see whether they do.
+    #[serde(skip_serializing_if = "is_none_of")]
+    pub unproved: u64,
+}
+
+#[expect(clippy::trivially_copy_pass_by_ref, reason = "serde gives a reference")]
+fn is_none_of(count: &u64) -> bool {
+    *count == 0
+}
+
+impl Done {
+    /// Whether something that may fit was not looked at: a folder, or a file
+    /// for the words in quotes.
+    #[must_use]
+    pub fn has_missed(&self) -> bool {
+        self.unlisted > 0 || self.unproved > 0
+    }
 }
 
 /// How the index is.

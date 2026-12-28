@@ -13,5 +13,8 @@
   "not_indexed": ["/volumes/a"],
   "names_only": ["/users/ana/site/src"],
   "unread": 3,
-  "names_missing": false
+  "names_missing": false,
+  "folders_unread": 0,
+  "first_folder_unread": null,
+  "unchecked_for_quotes": 0
 }

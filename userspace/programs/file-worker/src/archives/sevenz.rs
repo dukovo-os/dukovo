@@ -69,13 +69,20 @@ fn thing(entry: &ArchiveEntry, block: Option<&Block>) -> Thing {
         Some(0o100_000 | 0) | None => What::File,
         Some(_) => What::Special,
     };
+    // Some programs for Windows write their own separators. On a Unix a
+    // backslash is a letter like any other, and so it stays in a name that
+    // has a Unix's mode or the other kind of separator.
+    let path = if mode.is_none() && !entry.name.contains('/') {
+        entry.name.replace('\\', "/")
+    } else {
+        entry.name.clone()
+    };
     let changed = entry.has_last_modified_date.then(|| {
         let ticks = u64::from(entry.last_modified_date);
         i64::try_from(ticks / 10_000_000).unwrap_or(i64::MAX) - BEFORE_1970
     });
     Thing {
-        // Some programs for Windows write their own separators.
-        path: entry.name.replace('\\', "/").into_bytes(),
+        path: path.into_bytes(),
         unicode: true,
         mode,
         what,

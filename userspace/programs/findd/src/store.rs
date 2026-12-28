@@ -29,8 +29,10 @@ use file_work::is_in;
 use finding::class::Class;
 use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, Row, params};
 
-/// The version of the tables, `PRAGMA user_version`.
-const VERSION: i64 = 1;
+/// The version of the tables and of what is taken into them,
+/// `PRAGMA user_version`. An index of version 1 may hold what is behind
+/// links.
+const VERSION: i64 = 2;
 
 /// How long one connection waits for another.
 const BUSY: Duration = Duration::from_secs(5);
@@ -529,6 +531,14 @@ impl Store {
         // Whoever changes what a file is says that it waits, so it is the
         // table of words itself that is asked.
         self.conn.prepare_cached("DELETE FROM words WHERE rowid = ?1")?.execute([id])?;
+        Ok(())
+    }
+
+    /// Takes the words away that files which wait to be read had before,
+    /// for where they are not read.
+    pub fn forget_stale_words(&self) -> Result<()> {
+        let sql = "DELETE FROM words WHERE rowid IN (SELECT id FROM things WHERE inside = 1)";
+        self.conn.prepare_cached(sql)?.execute([])?;
         Ok(())
     }
 
