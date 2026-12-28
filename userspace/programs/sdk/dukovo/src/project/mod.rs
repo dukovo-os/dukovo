@@ -22,6 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use app_build::bundle::sdk_of_this_release;
+use app_build::system_commands;
 use app_build::{Context, Error, Result};
 use sdk_index::Number;
 use serde_json::json;
@@ -290,6 +291,17 @@ pub fn id_of(name: &str, given: Option<&str>) -> Result<String> {
     manifest::bundle::check_id(&id)
         .map_err(|why| Error::new(why).hint("An ID is given with `--id org.example.notes`."))?;
     Ok(id)
+}
+
+/// Refuses the ID whose last part, which names the app's command, is one of
+/// the system's own commands: a Dukovo would not install the app.
+pub fn free_command(id: &str) -> Result<()> {
+    let last = id.rsplit('.').next().unwrap_or(id);
+    if system_commands::has(last) {
+        return Err(Error::new(format!("the command `{last}` is one of the system's own"))
+            .hint("Give the project another name, or another last part with `--id`."));
+    }
+    Ok(())
 }
 
 /// The SDK's number: what `--sdk` says, or that of this release of

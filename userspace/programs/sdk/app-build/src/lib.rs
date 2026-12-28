@@ -33,7 +33,7 @@ pub mod patches;
 pub mod project;
 pub mod recorded;
 pub mod stage;
-mod system_commands;
+pub mod system_commands;
 pub mod toolchain;
 
 pub use error::{Context, Error, Result};

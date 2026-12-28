@@ -14,12 +14,14 @@
 //! It does so when it has to: the program that was built holds a hash of how
 //! each part is declared ([`Facts::offers`]), and those of the time the
 //! folder was last right are kept among the builds. A run does not wait for
-//! the tests ([`behind`]); what is packed does ([`before_packing`]), and a
-//! job packs nothing whose folder in the repository is of another code.
+//! the tests ([`behind`]); what is packed does ([`before_packing`]), as does
+//! a command that the folder's own errors would stop, and a job packs nothing
+//! whose folder in the repository is of another code.
 
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use app_build::facts::{self, Facts};
@@ -35,7 +37,9 @@ use crate::pack::Staged;
 use crate::say::{self, Tone, printable};
 use crate::work::{self, Ready};
 
-/// The file among the builds that says of which code the folder is.
+/// How the file among the builds begins that says of which code an app's
+/// folder is; the app's ID ends it, since the apps of a workspace share the
+/// builds.
 const NOTE: &str = "commands-of";
 /// How the names of the tests begin that compare the folder with the code.
 const TESTS: &str = "commands_folder_holds_";
@@ -70,6 +74,9 @@ struct Offered {
     declared: String,
     /// Whether the folder has each command of the code.
     has_all: bool,
+    /// How many command groups the code has, each with a test that compares
+    /// it.
+    groups: usize,
 }
 
 impl Offered {
@@ -89,9 +96,10 @@ impl Offered {
         let dukui = facts.dukui.as_deref().unwrap_or_default();
         Ok(Some(Offered {
             folder: project.folder.join(COMMANDS),
-            note: builds.join(NOTE),
+            note: builds.join(format!("{NOTE}-{}", project.bundle.id)),
             declared: digest(format!("{dukui}\n{}", parts.concat()).as_bytes()),
             has_all: commands.all(|(_, id)| known.contains(id)),
+            groups: parts.iter().filter(|part| part.starts_with("commands ")).count(),
         }))
     }
 
@@ -112,6 +120,27 @@ impl Offered {
     fn noted(&self, state: State) -> Result<String> {
         let folder = digest(&files(&self.folder)?.concat());
         Ok(format!("{state:?}\n{}\n{folder}\n", self.declared))
+    }
+
+    /// Refuses a run of the tests that did not compare each command group,
+    /// whose output is `stdout`: Cargo succeeds with none at all.
+    fn compared_all(&self, stdout: &[u8]) -> Result<()> {
+        let said = String::from_utf8_lossy(stdout);
+        let ran: BTreeSet<&str> = said
+            .lines()
+            .filter_map(|line| line.strip_prefix("test ")?.strip_suffix(" ... ok"))
+            .filter(|name| name.contains(TESTS))
+            .collect();
+        if ran.len() >= self.groups {
+            return Ok(());
+        }
+        Err(Error::new(format!(
+            "commands/ was not compared with the code: the app has {} command groups, and {} of \
+             their tests ran. A target with `test = false`, or a group that is compiled out of \
+             tests, hides them.",
+            self.groups,
+            ran.len()
+        )))
     }
 
     /// Writes down that the folder is `state` as it is.
@@ -157,7 +186,8 @@ fn files(folder: &Path) -> Result<Vec<Vec<u8>>> {
 /// write it.
 fn tests(ready: &Ready, writes: bool) -> Command {
     let mut tests = ready.cargo().host("test");
-    tests.args([TESTS, "--", "--test-threads=1"]).stdin(Stdio::null());
+    // What it says is read, whatever the person's settings have it look like.
+    tests.args(["--color", "never", TESTS, "--", "--test-threads=1"]).stdin(Stdio::null());
     if writes {
         tests.envs([WRITES]);
     } else {
@@ -218,27 +248,40 @@ pub fn before_packing(env: &Env, project: &Project, program: &Path, ready: &Read
     let writes = !say::in_a_job();
     let before = files(&offered.folder)?;
     env.say.news(Tone::Faint, "comparing", "commands/ with what the code declares", &[]);
-    let compare = || tests(ready, writes).output().context(|| "running cargo".to_string());
-    let mut said = compare()?;
-    if writes && said.status.success() && files(&offered.folder)? != before {
-        // Where a type is written depends on the other files, so new ones may
-        // leave one that the next look writes again.
-        said = compare()?;
-    }
-    if !said.status.success() {
-        let error = differs(&said.stdout, &said.stderr);
-        return Err(if writes {
+    let compare =
+        || tests(ready, writes).output().map(Some).context(|| "running cargo".to_string());
+    settle(&offered, compare).map_err(|error| {
+        if writes {
             error
         } else {
             error.hint("A job writes nothing: do it on your computer, and commit what it changes.")
-        });
-    }
-    offered.keep(State::Right)?;
+        }
+    })?;
     let changed = files(&offered.folder)? != before;
     if changed {
         env.say.done("wrote", "commands/, as the code declares it now");
     }
     Ok(changed)
+}
+
+/// Has `run`, a run of the tests, bring the folder of `offered` up to date or
+/// compare it, and notes it as right once each group was compared. Whether
+/// that was done: not if `run` was stopped, which it says with none.
+fn settle(offered: &Offered, mut run: impl FnMut() -> Result<Option<Output>>) -> Result<bool> {
+    let before = files(&offered.folder)?;
+    let Some(mut said) = run()? else { return Ok(false) };
+    if said.status.success() && files(&offered.folder)? != before {
+        // Where a type is written depends on the other files, so new ones may
+        // leave one that the next look writes again.
+        let Some(again) = run()? else { return Ok(false) };
+        said = again;
+    }
+    if !said.status.success() {
+        return Err(differs(&said.stdout, &said.stderr));
+    }
+    offered.compared_all(&said.stdout)?;
+    offered.keep(State::Right)?;
+    Ok(true)
 }
 
 /// The folder of an app whose tests all run: they write it, unless this is a
@@ -332,11 +375,17 @@ pub fn behind(env: &Env, staged: &Staged, then: &'static str) -> Result<Option<B
 /// stopped, which [`Behind`] does.
 fn write(env: &Env, offered: &Offered, going: &Mutex<Going>) -> Result<bool> {
     let ready = work::ready(env)?;
-    let mut tests = tests(&ready, true);
+    settle(offered, || run_beside(&ready, going))
+}
+
+/// One run of the tests that write the folder, which `going` can stop. None if
+/// it did.
+fn run_beside(ready: &Ready, going: &Mutex<Going>) -> Result<Option<Output>> {
+    let mut tests = tests(ready, true);
     let (stdout, stderr) = {
         let mut going = lock(going);
         if matches!(*going, Going::Over) {
-            return Ok(false);
+            return Ok(None);
         }
         let mut child = tests.spawn().context(|| "running cargo".to_string())?;
         let pipes = (child.stdout.take(), child.stderr.take());
@@ -347,15 +396,18 @@ fn write(env: &Env, offered: &Offered, going: &Mutex<Going>) -> Result<bool> {
     let stderr = std::thread::spawn(move || read_all(stderr));
     let stdout = read_all(stdout);
     let stderr = stderr.join().unwrap_or_default();
-    let Going::Cargo(mut child) = std::mem::replace(&mut *lock(going), Going::Over) else {
-        return Ok(false);
+    let mut child = {
+        let mut going = lock(going);
+        match std::mem::replace(&mut *going, Going::Ahead) {
+            Going::Cargo(child) => child,
+            other => {
+                *going = other;
+                return Ok(None);
+            }
+        }
     };
     let status = child.wait().context(|| "waiting for cargo".to_string())?;
-    if !status.success() {
-        return Err(differs(&stdout, &stderr));
-    }
-    offered.keep(State::Right)?;
-    Ok(true)
+    Ok(Some(Output { status, stdout, stderr }))
 }
 
 fn lock(going: &Mutex<Going>) -> MutexGuard<'_, Going> {
@@ -394,6 +446,7 @@ mod tests {
             note: folder.0.join(NOTE),
             declared: declared.into(),
             has_all,
+            groups: 0,
         }
     }
 
@@ -473,5 +526,60 @@ mod tests {
     #[ignore = "a program that another test starts"]
     fn stands_in_for_cargo() {
         std::thread::sleep(std::time::Duration::from_mins(1));
+    }
+
+    /// A run of the tests that compares the groups `named` and leaves `file`
+    /// in the folder of `app`.
+    #[cfg(unix)]
+    fn run_of(app: &Scratch, named: &[&str], file: &str) -> Option<Output> {
+        use std::os::unix::process::ExitStatusExt;
+        app.write("commands/note.toml", file);
+        let stdout: String =
+            named.iter().flat_map(|name| ["test a::", TESTS, name, " ... ok\n"]).collect();
+        let status = std::process::ExitStatus::from_raw(0);
+        Some(Output { status, stdout: stdout.into_bytes(), stderr: Vec::new() })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_the_tests_changed_is_looked_at_again_before_it_is_right() {
+        let folder = Scratch::new("offers-again");
+        folder.write("commands/note.toml", "old");
+        let mut app = offered(&folder, "code", true);
+        app.groups = 2;
+        let mut runs = 0;
+        let done = settle(&app, || {
+            runs += 1;
+            Ok(run_of(&folder, &["a", "b"], if runs == 1 { "half" } else { "whole" }))
+        });
+        assert!(done.unwrap());
+        assert_eq!(runs, 2);
+        assert_eq!(app.state().unwrap(), State::Right);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_no_test_compared_is_not_noted_as_right() {
+        let folder = Scratch::new("offers-none");
+        folder.write("commands/note.toml", "old");
+        let mut app = offered(&folder, "code", true);
+        app.groups = 1;
+        let why = settle(&app, || Ok(run_of(&folder, &[], "old"))).unwrap_err();
+        assert!(why.message.contains("0 of their tests ran"), "{why}");
+        assert_eq!(app.state().unwrap(), State::Unsure);
+    }
+
+    #[test]
+    fn each_app_of_a_workspace_has_its_own_note() {
+        let note = |id: &str| {
+            let folder = Scratch::new(&format!("offers-note-{id}"));
+            folder.write("Cargo.toml", "[package]\nname = \"notes\"\nversion = \"0.1.0\"\n");
+            folder.write("bundle.toml", &format!("id = \"{id}\"\nname = \"N\"\nicon = \"accessories-calculator\"\nsdk = \"1.1\"\n"));
+            let project = Project::read(&folder.0).unwrap();
+            let mut facts = Facts::default();
+            facts.offers.insert(("notes".into(), "commands note".into()), "1".into());
+            Offered::of(&project, &folder.0.join("builds"), &facts).unwrap().unwrap().note
+        };
+        assert_ne!(note("org.example.one").file_name(), note("org.example.two").file_name());
     }
 }
