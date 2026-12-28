@@ -7,6 +7,7 @@
 
 use std::sync::Arc;
 
+use file_work::names::is_unread;
 use file_work::plan::Item;
 use file_work::said::Why;
 
@@ -68,13 +69,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.listen()?;
             let path = inner.path_of(&name);
             // A person's own go by their names alone, with one call each.
-            if !self.as_root() && kind.is_some_and(|kind| kind != Kind::Folder) {
+            let is_file = kind.is_some_and(|kind| kind != Kind::Folder);
+            if !self.as_root() && is_file && !is_unread(&name) {
                 empty &= self.delete_one(&inner, &name, &path, false)?;
                 continue;
             }
             match self.tried(&path, None, |files| files.facts(&inner.folder, &name))? {
                 Some(Some(facts)) => {
                     empty &= self.delete(&inner, &name, &facts, depth + 1)?;
+                }
+                Some(None) if is_unread(&name) => {
+                    self.leave(&path, None, Why::Unnamed);
+                    empty = false;
                 }
                 Some(None) => {}
                 None => empty = false,

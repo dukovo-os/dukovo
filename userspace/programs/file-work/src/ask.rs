@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
+use crate::apps::AppKey;
 use crate::archive::Password;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
@@ -152,10 +153,21 @@ pub struct Work {
     /// for a copy or a move, by its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
-    /// The AI client whose call it is done for, by the name that the person
-    /// knows it by.
+    /// The AI client whose call it is done for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client: Option<String>,
+    pub client: Option<Client>,
+}
+
+/// An AI client that a program does work for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Client {
+    /// The name that the person knows it by.
+    pub name: String,
+    /// The app that it is, or runs in. What an app has done through another
+    /// program is held to what is in its own hands: nothing is put where it
+    /// has files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppKey>,
 }
 
 impl Work {
@@ -178,6 +190,11 @@ impl Work {
         let items = rest.pop_front().unwrap_or_default();
         (Work { items, ..self }, rest)
     }
+}
+
+impl Client {
+    /// The most bytes of a name, which stands in a line of a menu.
+    pub const NAME_MAX: usize = 200;
 }
 
 /// Items of a work, as many as a line holds.
@@ -314,6 +331,9 @@ pub enum Refusal {
     /// It belongs to the system or is an installed app ([`crate::places`]):
     /// this is the first such item.
     Kept(String),
+    /// It would be put, as this path, where the app that it is done for
+    /// ([`Client::app`]) has files: the person gives an app its files.
+    Handed(String),
     /// An administrator would have to allow it, and that did not come to
     /// be.
     NotAllowed(Refused),
@@ -383,7 +403,10 @@ impl Doing {
     /// What doing `act` with `items` is about, before it has a number.
     #[must_use]
     pub fn of(act: &Act, items: &[Item]) -> Doing {
-        let first = items.first();
+        // A folder that is made alone holds what the others are.
+        let mut about = items.iter().filter(|item| !item.alone);
+        let first = about.next();
+        let count = u64::from(first.is_some()) + about.count() as u64;
         let above = |path: &str| split(path).map(|(above, _)| above.to_owned());
         let to = first.and_then(|item| item.to.as_deref());
         // What these make is not what they are about.
@@ -393,7 +416,7 @@ impl Doing {
         Doing {
             id: 0,
             act: act.clone(),
-            count: items.len() as u64,
+            count,
             first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
             from: first.and_then(|item| above(&item.path)),
             to: to.and_then(|to| if whole { Some(to.to_owned()) } else { above(to) }),

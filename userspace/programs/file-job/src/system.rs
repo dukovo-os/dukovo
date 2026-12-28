@@ -245,7 +245,7 @@ impl Files for System {
             let is_copied = |name: &OsStr| is_note(name) || lists && is_list(name);
             let copied = sysapi::fs::copy_xattrs_or(from, to, is_copied, |name, e| {
                 let what = if is_list(name) { NotKept::Rights } else { NotKept::Notes };
-                kept(Err(e), what, &mut not_kept)
+                kept(as_too_large(e), what, &mut not_kept)
             });
             kept(copied, NotKept::Notes, &mut not_kept)?;
         }
@@ -361,6 +361,13 @@ impl Files for System {
         Unpacking::start(file, name, how)
     }
 
+    fn now(&self) -> Moment {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        // A clock from before 1970 gives every file the first moment.
+        let now = now.unwrap_or_default();
+        Moment(i64::try_from(now.as_secs()).unwrap_or(i64::MAX), now.subsec_nanos())
+    }
+
     fn wall_clock(&self) -> String {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let seconds = now.map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(0));
@@ -398,6 +405,16 @@ fn if_any(value: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
         Ok(value) => Ok(Some(value)),
         Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// The error of an attribute that a drive did not take: one that is too large
+/// for it is refused. ext4 and Btrfs say then that they are full, and what
+/// is written next says so if they are.
+fn as_too_large(e: io::Error) -> io::Result<()> {
+    match errno(&e) {
+        libc::ENOSPC | libc::E2BIG | libc::ERANGE => Err(error(libc::EOPNOTSUPP)),
+        _ => Err(e),
     }
 }
 

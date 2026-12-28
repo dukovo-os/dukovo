@@ -4,13 +4,14 @@
 //! Each act once, where nothing goes wrong.
 
 use acl::{Acl, Entry, NO_ID, Tag};
+use file_work::archive::{Format, Pack};
 use file_work::places::Keeper;
 use file_work::plan::{May, Moment, Rights, Whom};
 use file_work::trash::Info;
 
 use super::*;
 use crate::bins;
-use crate::files::{Files, Lists};
+use crate::files::{Files, Lists, reach};
 
 #[test]
 fn a_folder_is_copied_with_all_in_it_and_comes_back_off() {
@@ -36,9 +37,30 @@ fn a_folder_is_copied_with_all_in_it_and_comes_back_off() {
     let new = model.now().facts_of("/volumes/DISK/photos/far/b.jpg").unwrap();
     assert_eq!((old.seen.modified, old.mode), (new.seen.modified, new.mode));
     assert_eq!((came.ended.done, came.ended.of), (5, 5));
-    assert!(matches!(&came.steps[..], [Step::Made { path, .. }] if path == "/volumes/DISK/photos"));
+    // One step says all of it, for as long as it was not said.
+    assert!(matches!(&came.steps[0], Step::Made { path, .. } if path == "/volumes/DISK/photos"));
     let back = undo(&model, came.steps);
     assert_eq!((back.left, model.now().tree()), (Vec::new(), before));
+}
+
+/// The kernel lists a file whose name is no text, and nothing opens it.
+#[test]
+fn a_file_whose_name_cannot_be_read_is_said_and_stays() {
+    let folder = format!("{HOME}/old");
+    let unread = format!("{folder}/br\u{fffd}n");
+    let packs = Pack { format: Format::Zip, locked: false, password: None, throw: true };
+    for (act, stays) in [(Act::Copy, 2), (Act::Move, 1), (Act::Delete, 1), (Act::Pack(packs), 2)] {
+        let mut computer = computer(1);
+        computer.put(&format!("{folder}/a"), file("text"));
+        computer.put(&unread, file("other"));
+        let model = Model::new(computer);
+        let items = [Item::going(&*folder, format!("{DISK}/old"))];
+        let came = run(&model, &plan(act.clone()), &items, Choice::LeaveOut);
+        let mut left = came.left.iter().map(|left| (&*left.path, &left.why));
+        assert!(left.any(|left| left == (&*unread, &Why::Unnamed)), "{act:?}");
+        let names = model.names(&reach(&model, &folder).unwrap()).unwrap();
+        assert_eq!(names.len(), stays, "{act:?}");
+    }
 }
 
 /// A folder with files, a link, a folder in it and one closed to its owner.
@@ -319,6 +341,30 @@ fn a_folder_is_copied_beside_itself_and_never_into_itself() {
         assert_eq!(copy(item).left, [left]);
     }
     assert_eq!(list(&model, HOME), all);
+}
+
+/// A drive on which capitals do not count has one folder by many names.
+#[test]
+fn a_folder_goes_not_into_itself_by_another_of_its_names() {
+    let mut computer = computer(1);
+    computer.put("/volumes/STICK/a/b/c", file("c"));
+    let model = Model::new(computer);
+    let all = list(&model, STICK);
+    for act in [Act::Copy, Act::Move] {
+        for (to, free) in [("A/B/a", true), ("A/a", true), ("A", false)] {
+            let to = format!("{STICK}/{to}");
+            let from = format!("{STICK}/a");
+            if act == Act::Move && !free {
+                // Only its name changes.
+                continue;
+            }
+            let item = Item { free, ..Item::going(&from, &to) };
+            let left = run(&model, &plan(act.clone()), &[item], Choice::KeepBoth).left;
+            let why = Why::IntoItself;
+            assert_eq!(left, [Left { path: from, to: Some(to), why, entry: None }], "{act:?}");
+            assert_eq!(list(&model, STICK), all);
+        }
+    }
 }
 
 /// A folder or file made from the menu goes again with an undo only while
@@ -725,7 +771,10 @@ fn what_is_copied_next_is_read_while_a_stick_is_written_out() {
     let ahead = |computer: &Computer, from: &str, to: &str| {
         let going = |name: &str| Item::going(format!("{from}/{name}"), format!("{to}/{name}"));
         let model = Model::new(computer.clone());
-        let came = run(&model, &plan(Act::Copy), &[going("in"), going("last")], Choice::LeaveOut);
+        let mut starter = Starter { is_still: true, ..Starter::new(&model, Choice::LeaveOut) };
+        let items = [going("in"), going("last")];
+        Job::new(&model, &mut starter, &plan(Act::Copy)).run(&items, Vec::new());
+        let came = Came::of(starter.said);
         assert!(came.left.is_empty(), "{:?}", came.left);
         let mut after = model.now().clone();
         (std::mem::take(&mut after.ahead), after)

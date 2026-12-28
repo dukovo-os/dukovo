@@ -68,6 +68,8 @@ pub enum Ask {
     },
     /// Opens files, at most [`OPEN_AT_ONCE`], with the apps the person has
     /// for them: answered with [`Answer::Left`] once the desktop was told.
+    /// For a confined app the desktop starts them only while the person
+    /// works in a window of that app.
     Open {
         /// The files.
         files: Vec<String>,
@@ -503,6 +505,16 @@ pub enum Offered {
     Made(String),
 }
 
+/// An app, whichever of its versions and however often it runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct AppKey {
+    /// Its ID.
+    pub id: String,
+    /// The key that signed it: another publisher's app of the same ID is
+    /// another app.
+    pub key: String,
+}
+
 /// Files to be opened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
@@ -514,6 +526,10 @@ pub struct Open {
     /// Only to be read, whatever the app could do with them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The app that it is done for, if a program outside a sandbox does it
+    /// for one: it is as if that app asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<AppKey>,
 }
 
 /// An app, and which of its launchers if it has several.
@@ -562,8 +578,14 @@ pub enum Answer {
     Recent(Group<Recent>),
     /// What goes along with files.
     Along(Vec<Along>),
-    /// Start this app.
-    Start(Start),
+    /// Start an app.
+    Start {
+        /// Which, and with what files.
+        start: Start,
+        /// The ID of the confined app that asks for it, with [`Ask::Open`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// Start the chooser with this number.
     Chooser(u64),
     /// The list of recent files is another than before.
@@ -757,6 +779,9 @@ pub enum NotOpenedWhy {
     /// It is a program, a script, a package or a launcher, whose kind this
     /// is: the person says what is done with it (ADR 1228).
     Acts(String),
+    /// It would go to the app that asks, which does not have it: the person
+    /// gives an app its files.
+    Asks,
     /// What became of the file.
     Failed(Why),
 }

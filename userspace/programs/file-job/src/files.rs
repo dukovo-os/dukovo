@@ -104,6 +104,14 @@ impl Drive {
         self.names != Names::Windows
     }
 
+    /// Whether a file on it has the same number wherever it is on the drive.
+    /// FAT and exFAT number one by where its name is, so another name gives
+    /// it another number.
+    #[must_use]
+    pub fn keeps_numbers(&self) -> bool {
+        self.names != Names::Windows
+    }
+
     /// Whether `now`, the drive of the same folder, is one that is there. A
     /// stick that was pulled out can stay attached for a moment, but its
     /// disk is no longer known.
@@ -338,6 +346,9 @@ pub trait Files: Sync {
     /// Has a worker unpack the archive `file`, whose name is `name`.
     fn unpack(&self, file: &Self::File, name: &str, how: Unpack) -> io::Result<Unpacking>;
 
+    /// The moment it is, by the clock that this computer's drives give their
+    /// files' times by.
+    fn now(&self) -> Moment;
     /// The day and time on the wall, as a Trash writes it:
     /// `2026-12-23T17:04:09`.
     fn wall_clock(&self) -> String;

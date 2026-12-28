@@ -126,6 +126,8 @@ struct Open<F: Files> {
     /// How long it is, and up to where it was written.
     size: u64,
     written: u64,
+    /// The rights that it has in the end, as far as the umask lets it.
+    mode: Option<u32>,
     changed: Option<i64>,
 }
 
@@ -444,7 +446,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             What::File => {
                 // The person's umask holds for it. Bits that have it run as
                 // somebody else are never taken from an archive.
-                let mode = goal.mode(thing.mode).map_or(0o666, |mode| mode & 0o777 | 0o600);
+                let rights = goal.mode(thing.mode);
+                let mode = rights.map_or(0o666, |mode| mode & 0o777 | 0o600);
                 let made = self.tried(&shown, None, |files| {
                     make_new(files, &at.folder, &new, replaces, |name| {
                         files.create(&at.folder, name, mode)
@@ -453,7 +456,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 let Some((file, name)) = made else { return Ok(None) };
                 self.came_out(goal, &path, &new, &name);
                 let changed = thing.changed;
-                return Ok(Some(Open { at, name, path, file, size: 0, written: 0, changed }));
+                let (size, written, mode) = (0, 0, rights);
+                return Ok(Some(Open { at, name, path, file, size, written, mode, changed }));
             }
             What::Link(target) => self.make_link(goal, target, (&at, &path, &new, &shown))?,
             What::Same(first) | What::Copy(first) => {
@@ -559,7 +563,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.not_kept(vec![NotKept::Names]);
         }
         let (at, path, changed) = (Arc::clone(at), path.to_owned(), Some(facts.seen.modified.0));
-        let mut copy = Open { at, name, path, file, size: 0, written: 0, changed };
+        let mut copy = Open { at, name, path, file, size: 0, written: 0, mode: None, changed };
         loop {
             self.listen()?;
             let at = copy.size;
@@ -661,7 +665,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     /// Finishes a file, or takes it away again if it did not all come.
     fn end_file(&mut self, goal: &Goal<F>, open: Open<F>, how: Option<Failed>) -> Done<()> {
-        let Open { at, name, path, file, size, written, changed } = open;
+        let Open { at, name, path, file, size, written, mode, changed } = open;
         let shown = file_work::join(&goal.path, &path);
         if let Some(why) = how {
             self.leave(&shown, None, trouble(why));
@@ -676,12 +680,14 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             if !goal.marks.is_empty() {
                 files.mark(&file, &goal.marks)?;
             }
-            if let Some(changed) = changed {
+            if changed.is_some() || mode.is_some() {
                 let facts = files.facts_of(Held::File(&file))?;
-                let time = Moment(changed, 0);
-                let mode = facts.mode & 0o777;
+                let time = changed.map(|changed| Moment(changed, 0));
+                let (accessed, modified) =
+                    time.map_or((facts.accessed, facts.seen.modified), |time| (time, time));
+                let mode = facts.mode & 0o777 & mode.unwrap_or(0o777);
                 let lists = ListsFrom::Folder;
-                let dress = Dress { mode, owner: None, lists, accessed: time, modified: time };
+                let dress = Dress { mode, owner: None, lists, accessed, modified };
                 files.dress(None, Held::File(&file), &dress)?;
             }
             if saves { files.save(&file) } else { Ok(()) }
@@ -780,7 +786,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         }
         self.given.insert(self.hash(&path), self.hash(&archive));
-        self.talk.say(Report::Named { path: archive, to: path.clone() });
+        self.talk.say(Report::Named { path: archive, to: path.clone(), sum: None });
         if let Some(seen) = self.seen_at(&path) {
             self.note(Step::Made { path, seen });
         }

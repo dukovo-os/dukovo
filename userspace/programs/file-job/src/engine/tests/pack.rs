@@ -4,12 +4,15 @@
 //! Packing. What the job wrote is read again by what unpacks the archives
 //! of others.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use file_inside::unpack::What as Inside;
-use file_work::archive::{Format, Pack};
+use file_work::archive::{Format, Pack, Trouble as Unfit};
 
 use super::chance::{COUNT, check_kept, check_same, contents, grow, many};
 use super::unpack::is_clean;
 use super::*;
+use crate::engine::{DEPTH_MAX, ZIP_MEMBERS_MOST, ZIP_NAMES_MOST};
 use crate::pack::tests::read;
 
 const TO: &str = "/users/dana/a.zip";
@@ -176,19 +179,18 @@ fn a_folder_with_a_file_saved_since_it_was_packed_does_not_go() {
         computer.trouble = Some((at, Trouble::Cut));
         let model = Model::new(computer);
         let mut starter = Starter::new(&model, Choice::LeaveOut);
-        Job::new(&model, &mut starter, &pack_away()).run(&into(TO, &ITEMS), Vec::new());
-        model.cut.lock().unwrap().take().expect("the job is longer")
+        let mut items = into(TO, &ITEMS);
+        Job::new(&model, &mut starter, &pack_away()).run(&items, Vec::new());
+        starter.name(&mut items);
+        (model.cut.lock().unwrap().take().expect("the job is longer"), items)
     };
-    let is_whole = |computer: &Computer| computer.what(TO).is_some();
-    let whole = (1..).find(|at| is_whole(&cut_at(*at))).unwrap();
-    let stopped = cut_at(whole);
+    let whole = (1..).find(|at| cut_at(*at).0.what(TO).is_some()).unwrap();
+    let is_said = |(_, items): &(_, Vec<Item>)| items.iter().all(|item| item.sum.is_some());
+    let (stopped, named) = (whole..).map(cut_at).find(is_said).unwrap();
     let begins = stopped.calls + 1;
     let going = Plan { going_on: true, ..pack_away() };
-    let named = ITEMS.map(|path| Item::going(path, TO));
-    let runs = [
-        (some_files(), whole + 1, pack_away(), into(TO, &ITEMS)),
-        (stopped, begins, going, named.into()),
-    ];
+    let runs =
+        [(some_files(), whole + 1, pack_away(), into(TO, &ITEMS)), (stopped, begins, going, named)];
     for (computer, at, plan, items) in runs {
         // One of a few by chance writes to the file, and does no more.
         let saved = (0..200).find_map(|seed| {
@@ -209,6 +211,94 @@ fn a_folder_with_a_file_saved_since_it_was_packed_does_not_go() {
         );
         assert_eq!(now.what("/users/dana/notes"), None, "what did not change goes");
     }
+}
+
+/// Somebody saves a file once it is in the archive but before that is whole,
+/// and then the power goes: once the packing goes on, only the sum that was
+/// said of it tells that the file is another one.
+#[test]
+fn what_was_saved_while_it_was_packed_stays_when_the_packing_goes_on() {
+    static CUT_AT: AtomicU64 = AtomicU64::new(0);
+    const LONG: &str = "/users/dana/trip/deep/long";
+    let packs = |trouble| {
+        let mut computer = some_files();
+        computer.trouble = Some(trouble);
+        let model = Model::new(computer);
+        let mut items = into(TO, &ITEMS);
+        let mut starter = Starter::new(&model, Choice::LeaveOut);
+        Job::new(&model, &mut starter, &pack_away()).run(&items, Vec::new());
+        starter.name(&mut items);
+        let cut = model.cut.lock().unwrap().take();
+        cut.map(|cut| (cut, items))
+    };
+    let is_said = |at: &u64| {
+        let (_, items) = packs((*at, Trouble::Cut)).expect("the job is longer");
+        items.iter().all(|item| item.sum.is_some())
+    };
+    let said = (1..).find(is_said).unwrap();
+    CUT_AT.store(said, Ordering::Relaxed);
+    let save = |computer: &mut Computer| {
+        computer.write_new(LONG, b"saved".to_vec());
+        computer.trouble = Some((CUT_AT.load(Ordering::Relaxed), Trouble::Cut));
+    };
+    let mut stayed = 0;
+    for at in 1..said {
+        let Some((cut, items)) = packs((at, Trouble::Does(save))) else { continue };
+        let model = Model::new(cut);
+        let came = run(&model, &Plan { going_on: true, ..pack_away() }, &items, Choice::LeaveOut);
+        let is_in = held(&model.now(), TO, None).contains(&"trip/deep/long = saved".to_owned());
+        let stays = model.now().what(LONG).is_some();
+        assert!(is_in || stays, "saved at {at}: {:?}", came.left);
+        stayed += u32::from(stays);
+    }
+    assert!(stayed > 0);
+}
+
+#[test]
+fn an_archive_stays_when_not_all_that_is_in_it_is_back() {
+    for empties in [false, true] {
+        let model = Model::new(some_files());
+        let came = run(&model, &pack_away(), &into(TO, &ITEMS), Choice::LeaveOut);
+        if empties {
+            let trashed = came.steps.iter().find_map(|step| match step {
+                Step::Trashed { from, at, .. } if from == "/users/dana/notes" => Some(at),
+                _ => None,
+            });
+            model.now().take(trashed.unwrap());
+        }
+        let back = undo(&model, came.steps);
+        let why: Vec<_> = back.left.iter().map(|left| (&*left.path, left.why.clone())).collect();
+        assert_eq!(model.now().what(TO).is_some(), empties, "{why:?}");
+        assert_eq!(why.contains(&(TO, Why::NotBack)), empties, "{why:?}");
+        assert!(model.now().what("/users/dana/trip/deep/long").is_some());
+    }
+}
+
+/// What was downloaded is asked about before it is opened, also when it went
+/// into an archive and came out again.
+#[test]
+fn an_archive_came_from_where_what_is_in_it_came_from() {
+    let marks = vec![("user.xdg.origin.url", b"https://example.org/run".to_vec())];
+    for marked in ["/users/dana/trip/deep/long", "/users/dana/notes"] {
+        let mut computer = some_files();
+        computer.give_marks(marked, marks.clone());
+        let model = Model::new(computer);
+        run(&model, &pack(Format::Zip), &into(TO, &ITEMS), Choice::LeaveOut);
+        assert_eq!(model.now().marks_of(TO), marks, "{marked}");
+    }
+}
+
+/// Unpacking takes no path with more parts.
+#[test]
+fn nothing_goes_in_that_would_not_come_out_again() {
+    let mut computer = computer(1);
+    let deep = format!("/users/dana/trip{}", "/in".repeat(DEPTH_MAX - 2));
+    computer.put(&format!("{deep}/last"), file("1"));
+    computer.put(&format!("{deep}/in/more"), file("2"));
+    let model = Model::new(computer);
+    let came = run(&model, &pack(Format::Zip), &into(TO, &ITEMS[..1]), Choice::LeaveOut);
+    let left: Vec<_> = came.left.iter().map(|left| (&*left.path, left.why.clone())).collect();
+    assert_eq!(left, [(&*format!("{deep}/in/more"), Why::TooDeep)]);
 }
 
 #[test]
@@ -376,11 +466,7 @@ fn a_cut_off_packing_goes_on() {
         let mut starter = Starter::new(&model, Choice::LeaveOut);
         Job::new(&model, &mut starter, &plan).run(&items, Vec::new());
         let Some(cut) = model.cut.lock().unwrap().take() else { return };
-        for (path, to) in starter.named {
-            for item in items.iter_mut().filter(|item| item.path == path) {
-                *item = Item::going(&*path, &*to);
-            }
-        }
+        starter.name(&mut items);
         let model = Model::new(cut);
         let goes_on = !rng.one_in(4);
         let plan = Plan { going_on: goes_on, clearing: !goes_on, ..plan };
@@ -435,4 +521,29 @@ fn what_others_change_meanwhile_is_whole_or_left_out() {
         undo(&model, came.steps);
         check("undo");
     });
+}
+
+/// A ZIP file that could not be opened again is not begun, and no file goes.
+#[test]
+fn what_is_too_much_for_one_zip_file_is_not_packed() {
+    let mut many = computer(1);
+    many.put("/users/dana/trip", folder());
+    for number in 0..ZIP_MEMBERS_MOST {
+        many.put(&format!("/users/dana/trip/{number}"), file(""));
+    }
+    // A file and the folder it is in are two members, with their names.
+    let mut long = computer(1);
+    long.put("/users/dana/trip", folder());
+    let name = "n".repeat(200);
+    for number in 0..ZIP_NAMES_MOST / 200 {
+        long.put(&format!("/users/dana/trip/{number}{name}"), file(""));
+    }
+    for computer in [many, long] {
+        let model = Model::new(computer);
+        let before = model.now().tree();
+        let came = run(&model, &pack_away(), &into(TO, &ITEMS[..1]), Choice::LeaveOut);
+        let left: Vec<_> = came.left.iter().map(|left| (&*left.path, left.why.clone())).collect();
+        assert_eq!(left, [(TO, Why::Archive(Unfit::TooMany))]);
+        assert_eq!(model.now().tree(), before);
+    }
 }
