@@ -127,7 +127,8 @@ license = "MIT OR Apache-2.0"
 
 # PDF files. The patch has its decoders of JPEG and GIF without the features
 # DukUI goes without: those of one processor, which are unsafe code, and
-# the palettes that only writing a GIF needs.
+# the palettes that only writing a GIF needs. It also has a gradient around
+# a point give back the memory that writing it takes.
 [[crate]]
 name = "krilla"
 version = "0.8.2"

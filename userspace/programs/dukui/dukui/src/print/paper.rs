@@ -74,6 +74,9 @@ pub struct Paper {
     scale: f64,
     numbers: Option<bool>,
     kit: Option<Kit>,
+    /// While a PDF is written, its first page and its title.
+    first_page: usize,
+    title: Option<Arc<str>>,
 }
 
 impl Paper {
@@ -84,7 +87,16 @@ impl Paper {
     pub const A4: Paper = Paper::of(Size::new(595.28, 841.89));
 
     const fn of(sheet: Size) -> Paper {
-        Paper { sheet, margin: USUAL_MARGIN, color: true, scale: 1.0, numbers: None, kit: None }
+        Paper {
+            sheet,
+            margin: USUAL_MARGIN,
+            color: true,
+            scale: 1.0,
+            numbers: None,
+            kit: None,
+            first_page: 0,
+            title: None,
+        }
     }
 
     /// Paper of another size, in points, 72 to the inch. A side is held
@@ -243,6 +255,25 @@ impl Paper {
     /// The fonts and words its text is set in.
     pub(crate) fn kit(&self) -> Kit {
         self.kit.clone().unwrap_or_else(Kit::current)
+    }
+
+    /// The same paper for the pages of a PDF called `title`, of which the
+    /// job's page `first_page` is written first.
+    pub(super) fn written(mut self, first_page: usize, title: &str) -> Paper {
+        self.first_page = first_page;
+        self.title = Some(title.into());
+        self
+    }
+
+    /// The first of the job's pages in what is written, or the job's first
+    /// where nothing is.
+    pub(super) fn first_page(&self) -> usize {
+        self.first_page
+    }
+
+    /// The title of the PDF that is written, or nothing where none is.
+    pub(super) fn title(&self) -> &str {
+        self.title.as_deref().unwrap_or_default()
     }
 
     /// The same paper with a shaper of its own, for one of several threads

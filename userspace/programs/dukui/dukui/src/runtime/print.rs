@@ -12,6 +12,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use super::chooser::part_node;
+use super::noting::Asking;
 use super::{Instance, Root, Runtime};
 use crate::chain::{Chain, DialogKind};
 use crate::command::{AnyCommand, Commands, Route};
@@ -131,6 +132,7 @@ impl Runtime {
         };
         if let Some(By { asker, chain, reply }) = self.end_print(window) {
             let command = chain.making(|| reply(outcome));
+            self.note_answer(Asking::Print { window }, asker, &*command);
             self.send_answer(asker, command, chain);
         }
         if let Some(root) = self.roots.get_mut(&window) {
@@ -141,6 +143,12 @@ impl Runtime {
     /// Ends the sheet over `window`, if there is one.
     pub(super) fn close_print(&mut self, window: InstanceId) {
         drop(self.end_print(window));
+    }
+
+    /// Ends the sheet over `window`, and gives who waits for its answer and
+    /// in which chain.
+    pub(super) fn take_print(&mut self, window: InstanceId) -> Option<(Address, Arc<Chain>)> {
+        self.end_print(window).map(|by| (by.asker, by.chain))
     }
 
     /// Ends the sheet over `window` and gives back who waits for it.

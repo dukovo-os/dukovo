@@ -17,7 +17,7 @@ use krilla::configure::{Accessibility, ConfigurationBuilder};
 
 use crate::font::tests::{coords, varied};
 use crate::read::Pdf;
-use crate::{About, Document, Error, MadeAt, Page, Placed, SCALE};
+use crate::{About, Document, Error, MadeAt, Page, Placed, SCALE, unless_it_panics};
 
 const LETTER: Size = Size::new(612.0, 792.0);
 const BLACK: Color = Color::rgb8(0x1b, 0x24, 0x30);
@@ -398,6 +398,40 @@ fn a_picture_and_an_emoji_are_gray_on_a_gray_page() {
     assert_eq!((gray.drawn(0).1, plain.drawn(0).1), (2, 1));
     assert_eq!((gray.gray(0), plain.lines(0)), (true, vec!["*".to_owned()]));
     assert_eq!(gray.tree(), "P *\n");
+}
+
+#[test]
+fn a_font_that_names_a_color_it_does_not_have_draws_its_glyphs_in_one() {
+    // The palette's list is cut to its first color: how many there are
+    // is the fourth number of the table.
+    let mut font = COLORS.to_vec();
+    let entry = font.windows(4).position(|tag| tag == b"CPAL").unwrap();
+    let table = u32::from_be_bytes(font[entry + 8..entry + 12].try_into().unwrap()) as usize;
+    font[table + 6..table + 8].copy_from_slice(&1_u16.to_be_bytes());
+    let font = Font::new(Arc::new(font), 0).unwrap();
+    let glyphs = (0..40).map(|at| Glyph { id: at, x: 0.0, y: 0.0 }).collect();
+    let of: Vec<_> = iter::repeat_n(0..1, 40).collect();
+    let run = GlyphRun::new(font, 40.0, glyphs).standing_for("*".into(), of);
+    let scene = drawn(|painter| {
+        painter.transform(Transform::translate(Vector::new(72.0, 100.0)), |painter| {
+            painter.glyphs(&run, BLACK, Antialias::Gray);
+        });
+    });
+    let mut document = Document::new(about());
+    document.page(&Page { size: LETTER, gray: false, scenes: &[placed(&scene)] }).unwrap();
+    assert_eq!(Pdf::read(&document.finish().unwrap()).pages(), 1);
+}
+
+#[test]
+fn a_panic_of_krilla_s_is_an_error_also_with_a_page_half_drawn() {
+    let drawn = unless_it_panics(|| -> Result<(), Error> {
+        let mut document = krilla::Document::new();
+        let mut page = document.start_page();
+        let mut surface = page.surface();
+        surface.push_isolated();
+        panic!("a font that makes no sense")
+    });
+    assert!(matches!(drawn, Err(Error::File(_))));
 }
 
 #[test]
