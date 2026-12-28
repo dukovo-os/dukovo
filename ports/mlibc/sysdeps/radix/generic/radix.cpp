@@ -408,7 +408,13 @@ int from_root(Path *path) {
 		return ENOENT;
 	// What resolve leaves beneath a descriptor is the caller's own string,
 	// never `own`, which this writes.
-	return from_root(fd, path->text, path->len, path);
+	size_t joined = join(path->own, len, path->text, path->len);
+	if(!joined)
+		return ENAMETOOLONG;
+	path->dir = SLOT_ROOT;
+	path->text = path->own;
+	path->len = joined;
+	return 0;
 }
 
 int named_descriptor(const char *path, size_t len, size_t *end) {

@@ -44,7 +44,8 @@ from such a name, as it leads to a directory like any other.
   between two filesystems fails with EXDEV too, and at once: the directory's path
   is only noted, and by now it may lead to another one with other files. A path
   that does lead out is tried again only if the noted path still leads to the
-  descriptor's directory, by filesystem and file number.
+  descriptor's directory, by filesystem and file number. One that starts with
+  `..` goes by the noted path as before (ADR 0089).
 - **A path that starts from no descriptor of the caller's never fails with
   EBADF.** Without a root, or beneath a descriptor that is not open, there is
   no such file: ENOENT, which libraries expect of a path. What is beneath a
