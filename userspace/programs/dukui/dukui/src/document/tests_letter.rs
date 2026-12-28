@@ -51,7 +51,8 @@ impl Document for Letter {
 
     fn write(&self, kind: &FileKind) -> Result<Vec<u8>, DocumentError> {
         if self.0.contains("<slow>") {
-            std::thread::sleep(Duration::from_millis(30));
+            // Longer than a busy computer keeps the test from its next step.
+            std::thread::sleep(Duration::from_millis(400));
         }
         if self.0.contains("<nowhere>") || (self.0.contains("<full>") && *kind != LETTER) {
             return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());

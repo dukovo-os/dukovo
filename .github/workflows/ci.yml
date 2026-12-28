@@ -1908,12 +1908,14 @@ jobs:
       - name: Take the developer key
         run: dukovo key use "$RUNNER_TEMP/sdk/developer.key"
 
+      # On macOS only the reproducible one is the other hosts' (ADR 1241).
       - name: The counter, packed
         run: |
           mkdir "$RUNNER_TEMP/apps" "$RUNNER_TEMP/dkv"
           cd "$RUNNER_TEMP/apps"
           dukovo new counter --from counter
           cd counter
+          dukovo pack --reproducible --out "$RUNNER_TEMP/dkv/reproducible.dkv"
           dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
 
       # Neither opens a window, which these computers may have no screen for.
@@ -1950,7 +1952,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sdk-counter-${{ matrix.name }}
-          path: ${{ runner.temp }}/dkv/counter.dkv
+          path: ${{ runner.temp }}/dkv
           retention-days: 3
 
       # From here on this is the job of an app's repository, as `dukovo new
@@ -2025,9 +2027,11 @@ jobs:
 
       - name: Compare the counter of the three hosts
         run: |
-          sha256sum counters/*/counter.dkv
-          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-macOS/counter.dkv
-          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-Windows/counter.dkv
+          sha256sum counters/*/*.dkv
+          cd counters
+          cmp sdk-counter-Linux/reproducible.dkv sdk-counter-macOS/reproducible.dkv
+          cmp sdk-counter-Linux/reproducible.dkv sdk-counter-Windows/reproducible.dkv
+          cmp sdk-counter-Linux/counter.dkv sdk-counter-Windows/counter.dkv
 
   # The one check main's ruleset requires: it passes when every job above
   # passed, or was skipped on purpose, so that a job can be added, renamed

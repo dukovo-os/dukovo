@@ -234,13 +234,18 @@ app's name, version and SDK.
 *permissions remove* _name_
 	Takes the permission _name_ out of _bundle.toml_.
 
-*pack* [*--out* _file_]
+*pack* [*--out* _file_] [*--reproducible*]
 	Looks for what *check* does, builds the app for release and writes the
-	signed _.dkv_, the same bytes on every system. If the code offers scripts
-	and AI clients something else than the _commands_ folder says, it writes
-	the folder first, or refuses where the *CI* variable is set. For an app that is
-	published with a page, the pictures of its previews marked
-	*#[dukui::preview(page)]* are beside it, in _target/dukovo/page/_.
+	signed _.dkv_. If the code offers scripts and AI clients something else
+	than the _commands_ folder says, it writes the folder first, or refuses
+	where the *CI* variable is set. For an app that is published with a
+	page, the pictures of its previews marked *#[dukui::preview(page)]* are
+	beside it, in _target/dukovo/page/_.
+
+	The same project gives the same bytes on Linux and Windows. With
+	*--reproducible* it gives the same on macOS too, where the compiler
+	otherwise chooses other instructions for some functions. The app then
+	costs the processor a little more, most of all where it reads pictures.
 
 *publish* [*--notes* _file_] [*--test*] [*--first*] [*--built* _folder_] [*--key* _file_]
 	Puts out the version _Cargo.toml_ names, where *[publish]* in

@@ -8,8 +8,10 @@
 //! ([`crate::key`]) and packed. The same project packed on another computer
 //! is the same file, byte for byte: the files are sorted, their times are
 //! fixed and their modes are decided by what they hold, never by the file
-//! system. The time written in it is that of `SOURCE_DATE_EPOCH`, or the
-//! start of 1980.
+//! system. On macOS the compiler can make other code of a function, unless
+//! the build is told to leave out what does ([`Profile::Reproducible`]). The
+//! time written in the file is that of `SOURCE_DATE_EPOCH`, or the start of
+//! 1980.
 //!
 //! The builds' folder, `target/dukovo/`, keeps the manifest of the last
 //! version packed and what it weighs, in `packed/`, so that the next one can
@@ -60,8 +62,12 @@ pub const PACK: Command = Command {
     brief: "one signed file",
     help: "Checks the app, builds it for release and makes its .dkv file, signed with your\n\
            developer key. `bundle install` on a Dukovo installs it. The same project makes\n\
-           the same file on every computer.",
-    flags: &[flag("out", Some("FILE"), "where the file goes, instead of target/dukovo/")],
+           the same file on every computer with Linux or Windows, and with --reproducible\n\
+           on a Mac too.",
+    flags: &[
+        flag("out", Some("FILE"), "where the file goes, instead of target/dukovo/"),
+        flag("reproducible", None, "the same file on every system, for a slower app"),
+    ],
     words: &[],
     run: Some(pack),
 };
@@ -464,7 +470,8 @@ pub fn file_name(project: &Project, version: &str) -> String {
 
 /// `dukovo pack`.
 fn pack(env: &Env, given: &Given) -> Result<()> {
-    let staged = stage_app(env, Profile::Release, For::Pack)?;
+    let profile = if given.has("reproducible") { Profile::Reproducible } else { Profile::Release };
+    let staged = stage_app(env, profile, For::Pack)?;
     let (id, version) = (&staged.project.bundle.id, staged.project.version()?);
     let mut weight = staged.weigh(env)?;
     let key = key::of_app(env, &staged.project)?;
