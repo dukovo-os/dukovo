@@ -9,6 +9,8 @@
 mod data;
 mod outline;
 
+use dukui_tokens::Resolved;
+
 pub use data::DataColor;
 pub use dukui_platform::Scheme;
 pub use dukui_render::color::{Color, ColorError, ColorSpace};
@@ -17,3 +19,12 @@ pub use dukui_tokens::{NamedColor, Token};
 pub use outline::{Border, ControlSize, Corner, Elevation, Outline};
 
 pub(crate) use outline::token_size;
+
+/// The built-in theme's tokens in `scheme`.
+pub(crate) fn built_in(scheme: Scheme) -> &'static Resolved {
+    match scheme {
+        Scheme::Dark => Resolved::built_in(),
+        Scheme::Light => Resolved::built_in_light(),
+        Scheme::HighContrast => Resolved::built_in_high_contrast(),
+    }
+}

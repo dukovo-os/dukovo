@@ -62,6 +62,7 @@ pub mod text_input;
 #[cfg(any(target_os = "radix", feature = "wayland"))]
 pub mod wayland;
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
 use std::sync::Arc;
@@ -666,6 +667,14 @@ impl Look {
     }
 }
 
+/// The newest look among `events`.
+fn look_among(events: &VecDeque<Event>) -> Option<&Look> {
+    events.iter().rev().find_map(|event| match event {
+        Event::Look(look) => Some(look),
+        _ => None,
+    })
+}
+
 /// What the platform tells the app.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -974,6 +983,12 @@ pub trait Platform {
 
     /// The events that came since this was last asked, in their order.
     fn events(&mut self) -> Vec<Event>;
+
+    /// The newest look among the events that wait to be taken, so that the
+    /// app's first window opens in it. The event is told as any other.
+    fn look(&self) -> Option<&Look> {
+        None
+    }
 
     /// Begins to connect to the window server again, after a wait found
     /// it gone. [`Event::Connected`] says when windows can open; a wait
