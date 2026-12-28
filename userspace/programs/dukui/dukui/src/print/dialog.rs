@@ -22,6 +22,7 @@ mod view;
 use std::cell::Cell;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use choices::{Choices, Field, ONE_PAGE, SOME_PAGES};
@@ -29,7 +30,7 @@ use job::{Counted, Setting};
 
 pub(crate) use job::Job;
 
-use super::sheets::Next;
+use super::sheets::{NUMBER_MARGIN, Next};
 use super::{PrintJob, PrintOutcome};
 use crate::command::{Attributes, Commands, Keyed, KeyedMake, SetsValue};
 use crate::document::paper;
@@ -70,7 +71,8 @@ pub(crate) enum Cmd {
     Save,
     Chosen(Option<FileRef>),
     Went(usize, usize),
-    Written(Result<(), Text>),
+    /// The file was written, or the writing was called off before it was.
+    Written(Result<bool, Text>),
     Stop,
     Cancel,
 }
@@ -200,6 +202,9 @@ fn message(name: &str) -> Text {
 /// The sheet's state.
 pub(crate) struct Sheet {
     job: Job,
+    /// What the job is called, read before another thread has the job: the UI
+    /// thread does not wait for it while the pages are counted.
+    name: Text,
     /// The window's title, which names a job that has no name.
     window: String,
     choices: Choices,
@@ -220,8 +225,12 @@ pub(crate) struct Sheet {
     /// About how many bytes the file has, once they are known.
     weight: Option<u64>,
     more: bool,
-    /// How many sheets are written, of how many.
+    /// How many sheets are written, of how many, until the writing has said
+    /// how it ended.
     saving: Option<(usize, usize)>,
+    /// Set for the writing to stop, which it does unless the file is in its
+    /// place already.
+    called_off: Arc<AtomicBool>,
     /// Why nothing was saved.
     refused: Option<Text>,
     /// docd, which knows the paper that the person chose.
@@ -232,6 +241,7 @@ impl Sheet {
     /// The sheet for `job`. `service` knows the paper that the person chose.
     pub(crate) fn new(job: Box<dyn PrintJob>, service: Option<Arc<Service>>) -> Sheet {
         let choices = Choices::new(job.numbered());
+        let name = job.name();
         let job = Job::new(job);
         let printing = choices.printing().unwrap_or_else(|| {
             unreachable!("a sheet opens with every page chosen, which names some")
@@ -241,6 +251,7 @@ impl Sheet {
         Sheet {
             setting: Arc::new(Setting::new(job.clone(), printing)),
             job,
+            name,
             window: String::new(),
             choices,
             unread: false,
@@ -253,6 +264,7 @@ impl Sheet {
             weight: None,
             more: false,
             saving: None,
+            called_off: Arc::default(),
             refused: None,
             service,
         }
@@ -345,7 +357,7 @@ impl Sheet {
 
     /// What the PDF is called: the job's name, or the window's title.
     fn title(&self, cx: &Cx<Sheet>) -> String {
-        let name = cx.words(&self.setting.name());
+        let name = cx.words(&self.name);
         if name.trim().is_empty() { self.window.clone() } else { name }
     }
 
@@ -358,15 +370,19 @@ impl Sheet {
     }
 
     /// Writes the PDF to `file`, which is as it was until all of it is done.
+    /// The task answers whether it wrote it.
     fn write(&mut self, file: FileRef, cx: &mut Cx<Sheet>) {
         let (setting, title) = (Arc::clone(&self.setting), self.title(cx));
         let sender = cx.sender();
         self.saving = Some((0, self.sheets().unwrap_or(1)));
+        self.called_off = Arc::default();
+        let called_off = Arc::clone(&self.called_off);
         cx.spawn_blocking_with_progress(
             move |progress| {
                 let mut told = Instant::now();
+                let called_off = || called_off.load(Ordering::Relaxed) || progress.is_canceled();
                 let written = setting.write(title, |done, all| {
-                    if progress.is_canceled() {
+                    if called_off() {
                         return Next::Nothing;
                     }
                     if told.elapsed() >= OFTEN {
@@ -376,10 +392,10 @@ impl Sheet {
                     Next::Sheet
                 });
                 match written.map_err(|error| error.reason())? {
-                    Some(bytes) if !progress.is_canceled() => {
-                        file.write_blocking(&bytes).map_err(|error| error.reason())
+                    Some(bytes) => {
+                        file.write_unless(&bytes, called_off).map_err(|error| error.reason())
                     }
-                    _ => Ok(()),
+                    None => Ok(false),
                 }
             },
             Cmd::Written,
@@ -387,15 +403,20 @@ impl Sheet {
         .replacing("save");
     }
 
-    /// Ends the writing, if there is one, and returns whether there was.
-    fn stop(&mut self, cx: &mut Cx<Sheet>) -> bool {
-        let saving = self.saving.take().is_some();
-        if saving {
-            cx.cancel("save");
-            cx.announce(message("stopped"));
-            self.refused = Some(message("stopped"));
+    /// Whether the person stopped the writing and it has not answered yet.
+    fn is_stopping(&self) -> bool {
+        self.saving.is_some() && self.called_off.load(Ordering::Relaxed)
+    }
+
+    /// Asks the writing to end. What became of the file is said when it
+    /// answers. One that waits for a drive may not answer for long, so the
+    /// second time the sheet goes at once.
+    fn stop(&self, cx: &mut Cx<Sheet>) {
+        if self.called_off.swap(true, Ordering::Relaxed) {
+            cx.print_done(PrintOutcome::Canceled);
+        } else {
+            cx.announce(message("stopping"));
         }
-        saving
     }
 
     /// The next of [`ZOOMS`] past the page's size now, or the one before.
@@ -472,8 +493,19 @@ impl Component for Sheet {
             Cmd::ZoomIn if self.zoom_past(true).is_none() => unavailable("at-largest"),
             Cmd::ZoomOut if self.zoom_past(false).is_none() => unavailable("at-smallest"),
             Cmd::Save | Cmd::More if self.saving.is_some() => unavailable("busy"),
+            Cmd::Numbers(_) if self.setting.printing.paper.margin() < NUMBER_MARGIN => {
+                unavailable("no-room-for-numbers")
+            }
             Cmd::Save if self.unread => unavailable("which-unread"),
-            Cmd::Save if self.sheets() == Some(0) => unavailable("nothing"),
+            Cmd::Save if self.sheets() == Some(0) => {
+                let pages = self.counted.map_or(0, |counted| counted.pages);
+                if pages == 0 {
+                    unavailable("nothing")
+                } else {
+                    let pages = i64::try_from(pages).unwrap_or(i64::MAX);
+                    CommandState::unavailable(message("past-end").arg("pages", pages))
+                }
+            }
             Cmd::Choose(..) | Cmd::Typed(_) | Cmd::Numbers(_) if self.saving.is_some() => {
                 unavailable("busy")
             }
@@ -528,25 +560,25 @@ impl Component for Sheet {
                     self.saving = Some((done, all));
                 }
             }
-            Cmd::Written(Ok(())) => {
+            Cmd::Written(Ok(true)) => {
                 if self.saving.take().is_some() {
                     cx.print_done(PrintOutcome::Printed);
                 }
+            }
+            Cmd::Written(Ok(false)) => {
+                self.saving = None;
+                cx.announce(message("stopped"));
+                self.refused = Some(message("stopped"));
             }
             Cmd::Written(Err(reason)) => {
                 self.saving = None;
                 cx.announce(reason.clone());
                 self.refused = Some(reason);
             }
-            Cmd::Stop => {
-                self.stop(cx);
-            }
             // Escape ends the writing first, and the sheet stays.
-            Cmd::Cancel => {
-                if !self.stop(cx) {
-                    cx.print_done(PrintOutcome::Canceled);
-                }
-            }
+            Cmd::Stop | Cmd::Cancel if self.saving.is_some() => self.stop(cx),
+            Cmd::Stop => {}
+            Cmd::Cancel => cx.print_done(PrintOutcome::Canceled),
         }
     }
 }

@@ -18,6 +18,7 @@ use file_work::said::Why;
 use file_work::versions::{self, Keeper as By, Kept, NoVersions};
 
 use crate::file::service::{NotDone, Service};
+use crate::recording::kept::{own_by_serde, own_lists, own_record, own_variants};
 use crate::stored::store::OWN;
 use crate::{DateTime, FileRef, Text, log};
 
@@ -30,6 +31,9 @@ pub(crate) struct Version {
     pub(crate) by: MadeBy,
 }
 
+own_record!(Version { id, moment, size, by });
+own_lists!(Version);
+
 /// Who made a version, and when in the person's work.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MadeBy {
@@ -37,7 +41,12 @@ pub(crate) enum MadeBy {
     App(String, Kept),
     /// The computer's hourly copies.
     Computer,
+    /// Nobody knows who.
+    Found,
 }
+
+own_variants!(MadeBy { Computer, Found; App(app, why) });
+own_by_serde!(Kept);
 
 /// The versions there are, the last one first, and why no more are kept, if
 /// none are.
@@ -103,6 +112,7 @@ impl Keep for Docd {
                     by: match (version.by, version.why) {
                         (By::App(app), why) => MadeBy::App(app, why.unwrap_or(Kept::Saved)),
                         (By::Computer, _) => MadeBy::Computer,
+                        (By::Found, _) => MadeBy::Found,
                     },
                 });
                 (versions.collect(), none.as_ref().map(no_versions))

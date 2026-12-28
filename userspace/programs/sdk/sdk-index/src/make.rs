@@ -31,7 +31,8 @@ use crate::{ARCHIVE, Entry, INDEX_TAG, is_name};
 
 /// The roles below the root, with how many days each is good for. The
 /// index is files of a release, with no server to sign it each day, so the
-/// timestamp lasts a month: `ob sdk --index` signs it again before then.
+/// timestamp lasts a month: `ob sdk --index --renew` signs it again before
+/// then.
 pub const EXPIRES: [(&str, i64); 3] = [("targets", 182), ("snapshot", 182), ("timestamp", 30)];
 
 /// How many days a root made here is good for, as the catalog's.
@@ -341,6 +342,19 @@ fn listed(repository: &Path, root: &Root) -> Result<(BTreeMap<String, Value>, u6
     Ok((targets.map(|(path, target)| (path.clone(), listing(target))).collect(), version))
 }
 
+/// What the index of the folder `repository` lists, each path with its
+/// file's SHA-256 in hex: nothing when there is no index.
+///
+/// # Errors
+///
+/// If it cannot be read, or the root of `keys` did not sign it.
+pub fn listing_of(repository: &Path, keys: &Keys) -> Result<BTreeMap<String, String>> {
+    let root = Signed::<Root>::parse(&keys.root).map_err(|why| format!("the root: {why}"))?;
+    let (listed, _) = listed(repository, &root.signed)?;
+    let sha256 = |info: &Value| info["hashes"]["sha256"].as_str().unwrap_or_default().to_string();
+    Ok(listed.into_iter().map(|(path, info)| (path, sha256(&info))).collect())
+}
+
 /// A target as targets metadata lists it.
 fn listing(target: &TargetFile) -> Value {
     let hashes: serde_json::Map<String, Value> =
@@ -455,7 +469,7 @@ pub fn archive_name(part: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Channel, Package};
+    use crate::Package;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("sdk-index-{name}-{}", std::process::id()));
@@ -476,7 +490,6 @@ mod tests {
         let entry = Entry::Package(Package {
             sdk: "1.1".parse().unwrap(),
             part: part.into(),
-            channel: Channel::Stable,
             unpacked,
             dukovo: "1.0.0".into(),
             rust: None,

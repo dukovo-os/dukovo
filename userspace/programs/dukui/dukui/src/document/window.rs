@@ -24,6 +24,7 @@ use super::disk::{self, Found, Moved};
 use super::doc::{Doc, DocChange};
 use super::drafts::{About, Draft, Drafts};
 use super::open::{Act, Held, NotAs, Open, Saves, Touched, short_name};
+use super::raw::Raw;
 use super::recent::{self, Recent, RecentCmd};
 use super::saving::Saving;
 use super::title::TitleSheet;
@@ -31,6 +32,7 @@ use super::versions::Versions;
 use crate::command::CommandState;
 use crate::file::Stamp;
 use crate::file::service::Service;
+use crate::file::within;
 use crate::ids::InstanceId;
 use crate::part::Part;
 use crate::print::{Paper, PrintOutcome};
@@ -72,7 +74,7 @@ impl<T> Source<T> {
 pub(crate) enum Came<T> {
     /// A file, with why the draft that had more could not be read, if it was
     /// read in its place.
-    File(FileRef, Found<T>, Option<DocumentError>),
+    File(FileRef, Box<Found<T>>, Option<DocumentError>),
     Draft(Box<CameDraft<T>>),
     /// There is nothing any more, and the window has a new document.
     Nothing,
@@ -81,12 +83,13 @@ pub(crate) enum Came<T> {
 }
 
 pub(crate) struct CameDraft<T> {
-    id: String,
-    value: T,
-    about: About,
-    written: Option<DateTime>,
+    pub(super) id: String,
+    pub(super) value: T,
+    pub(super) raw: Raw,
+    pub(super) about: About,
+    pub(super) written: Option<DateTime>,
     /// Its file, with what that is now if it is there.
-    file: Option<(FileRef, Option<Stamp>)>,
+    pub(super) file: Option<(FileRef, Option<Stamp>)>,
 }
 
 /// What the window shows.
@@ -276,10 +279,10 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
                     self.not_done("draft-unread", error.reason());
                 }
                 let id = self.desk.new_draft();
-                (Open::of_file(file, found, self.desk.means(id)), None)
+                (Open::of_file(file, *found, self.desk.means(id)), None)
             }
             Came::Draft(came) => {
-                let CameDraft { id, value, about, written, file } = *came;
+                let CameDraft { id, value, about, written, file, .. } = *came;
                 let number = file.is_none().then(|| self.desk.number(Some(about.number)));
                 let about = About { number: number.as_ref().map_or(1, Number::get), ..about };
                 self.note = written
@@ -309,7 +312,11 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
 
     /// Takes up which file the document has now.
     fn known_by_its_file(&mut self, cx: &mut Cx<Self>) {
-        let file = self.doc().and_then(Doc::file);
+        self.is_known_by(self.doc().and_then(Doc::file), cx);
+    }
+
+    /// The window is known by `file` from now on.
+    fn is_known_by(&mut self, file: Option<FileRef>, cx: &mut Cx<Self>) {
         cx.rekey_window(file.clone().map(UniqueKey::new));
         if let Some(file) = file.as_ref().filter(|_| !self.is_private()) {
             cx.send(&Shared::<Recent>::of_app(), recent::opened(file));
@@ -385,7 +392,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
     }
 
     fn save(&mut self, cx: &mut Cx<Self>) {
-        if self.saves(|saves| saves.saving.asks_where()).unwrap_or(false) {
+        if self.saves(Saves::asks_where).unwrap_or(false) {
             self.ask_where(cx);
         } else {
             self.act(Act::Save, cx);
@@ -396,7 +403,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
     /// one could.
     fn prints(&self) -> bool {
         match self.doc() {
-            Some(doc) => doc.get().print_job().is_some(),
+            Some(doc) => doc.0.get().prints(),
             None => T::default().print_job().is_some(),
         }
     }
@@ -495,8 +502,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
     /// program changed too.
     fn keep_both(&self, cx: &mut Cx<Self>) {
         let Some(file) = self.file.clone() else { return };
-        let (asks, kind) =
-            self.saves(|saves| (saves.saving.asks_where(), saves.kind)).unwrap_or_default();
+        let (asks, kind) = self.saves(|saves| (saves.asks_where(), saves.kind)).unwrap_or_default();
         if asks {
             // A file of this kind is no place for it.
             return self.ask_where(cx);
@@ -593,7 +599,7 @@ fn came<T: Document>(source: Source<T>, drafts: Option<&Drafts>) -> Came<T> {
             Err((file, error)) => Came::Not(Some(file), error),
         },
         Source::Draft(id, file) => {
-            let draft = drafts.map(|drafts| drafts.draft(&id));
+            let draft = drafts.and_then(|drafts| drafts.draft(&id));
             match (draft.filter(|draft| draft.written().is_some()), file) {
                 (Some(draft), file) => came_of_draft(&draft, file),
                 (None, Some(token)) => came(Source::File(token.into()), None),
@@ -607,7 +613,7 @@ fn came<T: Document>(source: Source<T>, drafts: Option<&Drafts>) -> Came<T> {
 
 fn came_of_file<T: Document>(file: FileRef) -> Came<T> {
     match disk::read(&file) {
-        Ok(found) => Came::File(file, found, None),
+        Ok(found) => Came::File(file, Box::new(found), None),
         Err(error) => Came::Not(Some(file), error),
     }
 }
@@ -615,7 +621,7 @@ fn came_of_file<T: Document>(file: FileRef) -> Came<T> {
 /// What `draft` holds, or `token`'s file if the draft does not say its own.
 fn came_of_draft<T: Document>(draft: &Draft, token: Option<FileToken>) -> Came<T> {
     let (about, value) = (draft.about(), draft.read::<T>());
-    let value = match (value, about.file.clone().or(token)) {
+    let (value, raw) = match (value, about.file.clone().or(token)) {
         (Ok(value), _) => value,
         // The person has the file all the same, and the draft stays.
         (Err(error), Some(token)) => {
@@ -634,9 +640,11 @@ fn came_of_draft<T: Document>(draft: &Draft, token: Option<FileToken>) -> Came<T
         Err((file, _)) => (file, None),
     });
     if let Some((file, Some(now))) = &file
-        && about.stamp.as_ref() != Some(&now.keep())
-        && let Some(kind) = disk::kind_written::<T>(file)
-        && disk::holds(file, kind, &value)
+        && !about.may_not_last
+        && (about.writes.as_ref() == Some(&now.keep())
+            || about.stamp.as_ref() != Some(&now.keep())
+                && disk::kind_written::<T>(file)
+                    .is_some_and(|kind| disk::holds(file, kind, &value)))
     {
         // The app ended after it had written the file and before the draft
         // was gone.
@@ -644,7 +652,7 @@ fn came_of_draft<T: Document>(draft: &Draft, token: Option<FileToken>) -> Came<T
         return came_of_file(file.clone());
     }
     let (id, written) = (draft.id().to_owned(), draft.written());
-    Came::Draft(Box::new(CameDraft { id, value, about, written, file }))
+    Came::Draft(Box::new(CameDraft { id, value, raw, about, written, file }))
 }
 
 /// The file `token` names, or where it was and why it cannot be opened.
@@ -669,8 +677,7 @@ pub(super) fn moved(
     }
     let into = folder.map(FileRef::path).or_else(|| at.parent().map(PathBuf::from));
     let to = into.unwrap_or_default().join(name.map_or_else(|| file.name(), str::to_owned));
-    crate::file::rename_to_a_free_name(&at, &to)
-        .map_err(|error| FileError::from(error).reason())?;
+    crate::file::rename_to_a_free_name(&at, &to).map_err(|error| error.reason())?;
     Ok(FileRef::at(to))
 }
 
@@ -685,11 +692,12 @@ pub(super) fn as_name(words: &str) -> String {
 /// A name beside `file` that no file has, for one the app makes there, or a
 /// folder for a package: none where it may make none, and asks the person
 /// instead.
-fn free_name_beside(file: &FileRef, is_package: bool) -> Option<FileRef> {
+pub(super) fn free_name_beside(file: &FileRef, is_package: bool) -> Option<FileRef> {
     if !file.has_neighbors() {
         return None;
     }
     let path = file.path();
+    within::reaches(&path).ok()?;
     let mut name = file.name();
     for _ in 0..MOST_NAMES {
         name = file_work::names::next(&name, false);
@@ -761,6 +769,9 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
                 self.stood(cx);
             }
             Cmd::File(FileChange::Renamed(file)) => {
+                // It is the same file, which the window is known by, also in a
+                // recording, where a file is no more than its path.
+                self.file = Some(file.clone());
                 self.act(Act::Moved(Moved { file, stamps: None }), cx);
             }
             Cmd::File(FileChange::Changed | FileChange::Removed) => self.act(Act::Look, cx),
@@ -823,7 +834,13 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
                     self.moves(None, Some(folder), cx);
                 }
             }
-            Cmd::Moved(Ok(moved)) => self.act(Act::Moved(moved), cx),
+            Cmd::Moved(Ok(moved)) => {
+                // Whether the watch told of the new name before or tells of
+                // it later: which of the two it was, a recording, where a
+                // file is no more than its path, could not tell.
+                self.is_known_by(Some(moved.file.clone()), cx);
+                self.act(Act::Moved(moved), cx);
+            }
             Cmd::Moved(Err(why)) => self.not_done("not-moved", why),
             Cmd::Revert => {
                 self.title_done(cx);
@@ -874,7 +891,7 @@ impl<T: Document, C: Component> Component for DocumentWindow<T, C> {
             Cmd::Back => self.asks = false,
             Cmd::SaveAndClose(way) => {
                 self.asks = false;
-                let asks = self.saves(|saves| saves.saving.asks_where()).unwrap_or(false);
+                let asks = self.saves(Saves::asks_where).unwrap_or(false);
                 let is_choice = asks || way == Way::KeepBoth;
                 self.closing = Some(if is_choice { Closing::Choice } else { Closing::InFile });
                 match way {

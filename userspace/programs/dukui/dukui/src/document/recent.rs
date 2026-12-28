@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::place;
 use crate::command::Attributes;
 use crate::cx::ModelCx;
+use crate::recording::kept::own_commands;
 use crate::stored::StoredFile;
 use crate::{
     Commands, DateTime, FileRef, FileToken, Model, ModelCommands, Shared, Stored, Text, context,
@@ -103,12 +104,10 @@ pub(crate) enum RecentCmd {
 }
 
 impl Commands for RecentCmd {
-    fn id(&self) -> &'static str {
-        match self {
-            RecentCmd::Opened(..) => "dukui-recent.opened",
-            RecentCmd::Gone(_) => "dukui-recent.gone",
-            RecentCmd::Clear => "dukui-recent.clear",
-        }
+    own_commands! {
+        "dukui-recent.opened" => Opened(file, folder),
+        "dukui-recent.gone" => Gone(file),
+        "dukui-recent.clear" => Clear,
     }
 
     fn attributes(&self) -> Attributes {

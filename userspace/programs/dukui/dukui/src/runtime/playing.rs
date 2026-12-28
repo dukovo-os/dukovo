@@ -67,6 +67,10 @@ impl Runtime {
         self.input.clear();
         self.later.clear();
         self.now = (self.clock)();
+        if !whole && matches!(goes_on, GoesOn::AsNext | GoesOn::Apart) {
+            // What the app made after this part had the numbers that follow.
+            self.rng = Rng::from_system();
+        }
         // The times of the runs of edits are the recording's.
         for step in &mut self.history {
             step.run = None;
@@ -342,6 +346,10 @@ impl Runtime {
                 let (_, pick) = self.emoji_asks.remove(pick.ok_or_else(not_asked)?);
                 let (to, _, chain) = pick.answer(None);
                 (to, chain)
+            }
+            Asked::Print { window } => {
+                let root = self.root_of(*window)?;
+                self.take_print(root).ok_or_else(not_asked)?
             }
         };
         let command = self.read_told(to, told)?;

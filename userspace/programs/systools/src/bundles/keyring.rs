@@ -10,7 +10,8 @@
 //! Only the keyring's set, get, list and remove pass, and the runner asks
 //! authd for them as you: no sign-in, password or account, and no unlock
 //! or lock. Each name the app says is an entry of its own, `app ID NAME`
-//! in your keyring, and it lists its own alone, by the names it gave. With
+//! in your keyring, or `app ID HASH NAME` for a package that somebody else
+//! made (see [`owner`]), and it lists its own alone, by the names it gave. With
 //! `keyring.shared`, which you give with a warning on the trusted prompt,
 //! the names pass as they are: the app reaches every entry, as your own
 //! programs do.
@@ -24,7 +25,7 @@
 //! may already be running by then; what it asks waits on the socket.
 //!
 //! Where to start when it misbehaves: `keyring list` outside the sandbox
-//! shows an app's entries as `app ID NAME`. When the runner cannot serve
+//! shows an app's entries under these names. When the runner cannot serve
 //! the keyring it says so on the standard error, and the app runs without
 //! it, finding authd unreachable. When a request fails although authd
 //! did it (a secret kept, but `keyring set` saying it was not), suspect a
@@ -36,6 +37,7 @@ use std::sync::mpsc::{self, Sender};
 
 use accounts::request::{Answer, REQUEST_MAX, Request};
 use accounts::wipe;
+use manifest::bundle::FromFolder;
 
 use crate::account::ask;
 
@@ -82,9 +84,20 @@ impl Drop for Served {
     }
 }
 
-/// Serves the keyring of the app `id` in `folder`, which the caller made
-/// as theirs alone, mode 0700, so that no one else reaches it; with
-/// `shared`, every entry. The socket takes connections at once, but they
+/// Whose entries those of the app `id` are, whose files are those of `list`:
+/// the app's. A package that somebody else made has one ID with every other
+/// of that app (ADR 1244), so the first half of its list's hash stands behind
+/// that, and it finds nothing that another package kept.
+pub fn owner(id: &str, list: &str) -> String {
+    match FromFolder::of(id) {
+        Some(FromFolder::Package) => format!("{id} {}", &list[..list.floor_char_boundary(32)]),
+        _ => id.to_string(),
+    }
+}
+
+/// Serves the keyring of the app `id`, or of its [`owner`], in `folder`,
+/// which the caller made as theirs alone, mode 0700, so that no one else
+/// reaches it; with `shared`, every entry. The socket takes connections at once, but they
 /// are answered only after [`Served::open`].
 pub fn serve(folder: String, id: &str, shared: bool) -> Result<Served, String> {
     let path = format!("{folder}/{SOCKET}");
@@ -208,6 +221,18 @@ mod tests {
             own.told(false, refused),
             Answer::Refused("your keyring has no entry token".into())
         );
+    }
+
+    #[test]
+    fn a_package_of_somebody_else_finds_nothing_that_another_kept() {
+        let (one, other) = ("ab".repeat(32), "cd".repeat(32));
+        let id = "org.example.notes.dev-package";
+        assert_eq!(owner(id, &one), format!("{id} {}", "ab".repeat(16)));
+        assert_ne!(owner(id, &one), owner(id, &other));
+        // What a person develops or installed keeps its entries.
+        for id in ["org.example.notes", "org.example.notes.dev", "org.example.notes@2"] {
+            assert_eq!(owner(id, &one), id);
+        }
     }
 
     #[test]

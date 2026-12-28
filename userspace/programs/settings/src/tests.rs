@@ -1525,6 +1525,17 @@ fn an_app_in_the_making_and_a_computer_are_removed_after_a_question() {
 }
 
 #[test]
+fn the_folder_of_an_app_in_the_making_opens_in_atlas_while_it_is_there() {
+    let mut stage = a_developer("exit 0");
+    stage.app.expect_none(Role::Button, "Show its folder org.example.loan.dev");
+    stage.app.click(Role::Button, "Show its folder Notes");
+    stage.app.settle();
+    // The test's machine has no launcher of Atlas, which the page says.
+    stage.app.find_containing(Role::Status, "Atlas did not open the folder");
+    assert_eq!(asked(&stage), "");
+}
+
+#[test]
 fn developing_here_is_turned_off_as_an_administrator_and_a_refusal_is_said() {
     let mut stage = a_developer("echo 'elevate: you are not an administrator' >&2; exit 1");
     stage.app.click(Role::ComboBox, "Developing apps here");

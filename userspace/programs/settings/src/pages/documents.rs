@@ -178,6 +178,8 @@ impl Commands for KeptCommand {
             | KeptCommand::Icons(_)
             | KeptCommand::Done(_)
             | KeptCommand::Opened(_) => Attributes::new().internal(),
+            // What goes is gone for good, so Enter does not run it.
+            KeptCommand::Do(_) => Attributes::new().destructive(),
             _ => Attributes::new(),
         }
     }
@@ -327,7 +329,8 @@ impl Component for Kept {
                     // One that was saved meanwhile is not asked about.
                     let is_there = |drafted: &Drafted| {
                         let is_it = |its: &Drafted| {
-                            (&its.app, &its.draft.id) == (&drafted.app, &drafted.draft.id)
+                            (&its.app, &its.key, &its.draft.id)
+                                == (&drafted.app, &drafted.key, &drafted.draft.id)
                         };
                         drafts.iter().any(is_it)
                     };
@@ -345,9 +348,7 @@ impl Component for Kept {
                 let work = async move {
                     match question {
                         Question::Clear(app) => docd.clear_versions(app).await,
-                        Question::Delete(drafted) => {
-                            docd.drop_draft(drafted.app, drafted.draft.id).await
-                        }
+                        Question::Delete(drafted) => docd.drop_draft(drafted).await,
                     }
                 };
                 cx.spawn(work, KeptCommand::Done);

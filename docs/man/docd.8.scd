@@ -43,13 +43,17 @@ Atlas's chooser, opened with it, or dropped or pasted there.
 It finds such a file at _/documents/7/NAME_, where 7 is a number that is that
 app's alone, and reads and saves it there as any other file (ADR 1225). A new
 version of a file is put in place of the old one whole, with the old one's
-rights and where it came from. An app that may only read gets an error when it
-writes. What an app makes beside such a file under another name is docd's to
-keep until the app ends and goes with it: to save under another name, an app
-asks for a place by the chooser. A folder that was handed over is there with all in it, but for links
-that lead out of it and for what programs keep in the person's home, such as
-_~/.ssh_. What the desktop runs or goes by, such as its settings, can be read
-there but not changed.
+rights and where it came from, and with the time of what the app wrote. If
+another program changes the file while that takes place, its work stays and the
+app gets an error. An app that may only read gets an error when it writes. What
+an app makes beside such a file under another name is docd's to keep until the
+app ends and goes with it: to save under another name, an app asks for a place
+by the chooser. A folder that was handed over is there with all in it, but for
+links that lead out of it and for what programs keep in the person's home, such
+as _~/.ssh_. What the desktop runs or goes by, such as its settings, can be
+read there but not changed, by whatever name it is reached, and no work that
+the app asks for moves it or puts anything in its place. Nor does the app hand
+it on to be changed.
 
 What an app has in its hands it keeps, over restarts too, until the person takes
 it back in *settings*(1), on the page *Default apps*. That works at once,
@@ -76,7 +80,7 @@ folder that it has, move it to the Trash and take it out again. No file is ever
 replaced by that, and an app cannot change what a file is: a name keeps its
 ending and gets no dot at its start. What the app has open goes on at the new
 place. Such a move is a job like any other: it is in the list if it takes long,
-and the person can undo it.
+and the person can undo it. The work that an app asks for goes through no link.
 
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
@@ -86,7 +90,9 @@ by a ticket: a word that nobody can guess, good for one use within 30 seconds
 
 When an app says so, docd keeps a copy of a document as it is on the disk (ADR
 1250): before the first change since it was opened, when the person presses
-Save, and when they go on after a pause. The app hears that there is a version
+Save, and when they go on after a pause. What the person leaves out of a
+document, as when they take what another program wrote instead, the app gives to
+docd, which keeps it as a version too. The app hears that there is a version
 once the copy is written out, and one that is the same as the last is not kept
 twice. docd lists them for the app and gives it one to read.
 
@@ -106,17 +112,31 @@ Not all of them stay:
 - one for each week before that.
 
 The versions of one document take ten times its size at the most, where a
-small one counts as a megabyte, and are 10,000 at the most. Those of one app
-take 5 % of a drive at the most, or what *versions.percent* of
+small one counts as a megabyte, and are 10,000 at the most. If one more is too
+many, the oldest of the app that keeps it go before those of other apps. Those
+of one app, those that the computer made, and those that were found again (see
+below) take 5 % of a drive at the most, or what *versions.percent* of
 *documents.json*(5) says; the oldest go first, and the newest one of a document
-is the last to go. A document that is larger than that has none. How old a
-version is goes by a clock that *timed*(8) has set: while the clock is wrong,
-none goes for its age.
+is the last to go. That holds for versions that come from another drive as well.
+A document that is larger than that has none.
+How old a version is goes by a clock that *timed*(8) has set: while the clock is
+wrong, none goes for its age.
 
 Once a day docd looks through all versions. Those of an app go when it has not
 been installed for 30 days, or at once when the person says so in
 *settings*(1). With *versions.keep* of *documents.json*(5) *false* docd keeps
 no new ones, and those that there are stay.
+
+A document whose list is lost, as on a stick that was pulled out while it was
+written, keeps its versions: docd makes the list again, also where it cannot be
+written, as on a drive that is full. As long as docd runs, it remembers which
+file they are of. After that nothing says so but their content: a program outside
+a sandbox gets them for a file that holds what the last version does, and an app
+in a sandbox does not. *settings*(1) counts those of which nobody knows the app,
+and clears them, as those of an unknown app. On the drive of another computer
+docd waits for a day before it takes a list for lost that it never saw. A drive
+with so many versions that their lists would take more than 256 MB of memory is
+not read, and the log says so.
 
 # WHAT WAS NEVER SAVED
 

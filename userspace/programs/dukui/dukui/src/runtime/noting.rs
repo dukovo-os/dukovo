@@ -180,6 +180,7 @@ impl Runtime {
             Asking::Permission(kind) => kind.keep().ok().map(Asked::Permission),
             Asking::SignIn => Some(Asked::SignIn),
             Asking::Emoji { window: root } => window(root).map(|window| Asked::Emoji { window }),
+            Asking::Print { window: root } => window(root).map(|window| Asked::Print { window }),
         };
         if let Some(asked) = asked {
             past.note(Input::Answer { asked, command: Told::of(command) });
@@ -343,4 +344,5 @@ pub(crate) enum Asking {
     Permission(crate::permission::PermissionKind),
     SignIn,
     Emoji { window: InstanceId },
+    Print { window: InstanceId },
 }

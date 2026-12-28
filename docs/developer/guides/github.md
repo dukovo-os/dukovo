@@ -29,6 +29,10 @@ different and with the package to try:
 $ dukovo run notes-1.3.0-pr12.dkv
 ```
 
+It runs apart from your own build, with nothing of its data. Try the app of somebody
+you do not know on a test machine that holds nothing else, `dukovo run --name tried
+FILE.dkv`, and remove that machine after with `dukovo machine remove tried`.
+
 What `dukovo check` says shows at its line in the pull request too.
 
 ## Before the first tag

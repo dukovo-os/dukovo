@@ -1,0 +1,17 @@
+format = 1
+prefix = "recorded-letter"
+
+[internal.say]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.put]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.print]
+uses = ["print"]
+
+[internal.printed]
+args = [{ name = "value", type = "native" }]
+value = "value"

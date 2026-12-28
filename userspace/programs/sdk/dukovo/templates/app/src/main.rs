@@ -1,3 +1,7 @@
+//! A counter: a number, and the commands that change it.
+
+#![forbid(unsafe_code)]
+
 use dukui::prelude::*;
 
 #[derive(Default)]

@@ -149,6 +149,8 @@ pub struct Job {
     pub free: bool,
     /// The path of its ledger, if it has one.
     pub ledger: Option<String>,
+    /// Whether its paths go through no link ([`Plan::through_none`]).
+    pub through_none: bool,
     /// Who asked for it, and under which number.
     pub asker: Option<(Conn, u32)>,
     /// The process that did.
@@ -227,6 +229,7 @@ impl Job {
             check: order.plan.check,
             free,
             ledger: order.plan.ledger.clone(),
+            through_none: order.plan.through_none,
             asker: None,
             program: 0,
             instead_of: None,

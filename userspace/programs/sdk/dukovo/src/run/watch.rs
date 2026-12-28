@@ -595,7 +595,8 @@ impl<'a> Follower<'a> {
         // One that was ended before it heard has left what it was to begin
         // with. One that ended by itself is not gone back to, as its
         // recording may be what ends it.
-        self.goes_on = run.stopped && (outcome.heard || self.goes_on);
+        let was_kept = outcome.heard || self.goes_on;
+        self.goes_on = run.stopped && was_kept;
         self.unkept.clone_from(&outcome.unkept);
         let code = code?;
         let Some(machine) = self.machine.as_ref().filter(|_| !self.over) else { return Ok(()) };
@@ -610,6 +611,9 @@ impl<'a> Follower<'a> {
         }
         // A command says by its code what it found, which is no bad end.
         let is_bad = code != 0 && !(app.kind == Kind::Command && end.is_some());
+        if !run.stopped && is_bad && was_kept {
+            self.unkept = Some("the version before it ended by itself".into());
+        }
         // One that was told to end for the next version ends by a signal,
         // and still says why if it fell over that.
         if !run.stopped && !outcome.started && code != 0 {
@@ -666,10 +670,10 @@ impl<'a> Follower<'a> {
         }
         let word = if has_window { "shown" } else { "started" };
         let change = run.change.clone();
-        let played = run.log.played().cloned().map(|played| match (played, self.unkept.take()) {
-            (Played::Not { .. }, Some(error)) => Played::Not { error },
+        let played = match (run.log.played().cloned(), self.unkept.take()) {
+            (None | Some(Played::Not { .. }), Some(error)) => Some(Played::Not { error }),
             (played, _) => played,
-        });
+        };
         self.say_there(&change, word, played.as_ref());
     }
 

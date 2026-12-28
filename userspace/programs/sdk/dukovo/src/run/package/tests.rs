@@ -58,6 +58,7 @@ fn a_package_is_unpacked_with_the_key_that_signed_it() {
     let key = key::get(&env).unwrap();
     let (_, package) = Package::unpack(&env, &key, &file).unwrap();
     assert_eq!(package.signer, Some(other.public().encoded()));
+    assert_eq!(package.what, FromFolder::Package);
     assert_eq!((package.id.as_str(), package.name.as_str()), ("org.example.counter", "Counter"));
     assert!(package.folder.starts_with(env.home.data()));
     assert_eq!(fs::read_to_string(package.folder.join("bin/counter")).unwrap(), "#!/bin/sh\n");
@@ -74,7 +75,7 @@ fn a_package_that_nobody_signed_is_unpacked_and_said_to_be_so() {
     let file = unsigned_package(&folder);
     let key = key::get(&env).unwrap();
     let (_, package) = Package::unpack(&env, &key, &file).unwrap();
-    assert_eq!(package.signer, None);
+    assert_eq!((package.signer, package.what), (None, FromFolder::Package));
     let checked = signed::check_folder(&package.folder).unwrap();
     assert_eq!(checked.key, key.public);
     let left: Vec<_> = fs::read_dir(env.home.data().join("run"))
@@ -83,6 +84,33 @@ fn a_package_that_nobody_signed_is_unpacked_and_said_to_be_so() {
         .filter(|name| name.starts_with("signed-"))
         .collect();
     assert!(left.is_empty(), "the signed copy is removed: {left:?}");
+}
+
+#[test]
+fn a_package_of_ones_own_is_unpacked_where_the_ones_of_others_are_not() {
+    let folder = Scratch::new("package-own-key");
+    let env = env(&folder);
+    let key = key::get(&env).unwrap();
+    let file = signed_package(&folder, key.secret());
+    let (_own, own) = Package::unpack(&env, &key, &file).unwrap();
+    assert_eq!(own.what, FromFolder::Build);
+    let file = signed_package(&folder, &SecretKey::generate(&[7; 40]).unwrap());
+    // Neither waits for the other.
+    let (_others, others) = Package::unpack(&env, &key, &file).unwrap();
+    assert_eq!(own.id, others.id);
+    assert_ne!(own.folder, others.folder);
+    assert_ne!(own.target, others.target);
+}
+
+#[test]
+fn a_package_of_somebody_else_never_runs_under_the_id_of_its_release() {
+    let folder = Scratch::new("package-release-id");
+    let env = env(&folder);
+    let file = signed_package(&folder, &SecretKey::generate(&[7; 40]).unwrap());
+    let line = ["run", "--release-id", "counter.dkv"].map(String::from);
+    let (_, given) = crate::cli::read(crate::commands::COMMANDS, &line).unwrap();
+    let error = run(&env, &given, &file).unwrap_err();
+    assert_eq!(error.message, "--release-id is for a build of your own");
 }
 
 /// The package of the project in `project`, staged, signed and packed as

@@ -20,9 +20,6 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 use window_protocols::client::ScreenNumbers;
 use window_protocols::screens::SCREENS;
 
-/// How long the window server has to take the requests.
-pub const PATIENCE: Duration = Duration::from_secs(2);
-
 /// What the window server said.
 #[derive(Debug, Default)]
 struct Heard {

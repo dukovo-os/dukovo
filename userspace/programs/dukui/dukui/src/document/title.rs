@@ -20,14 +20,16 @@ use super::doc::Doc;
 use super::place;
 use crate::access;
 use crate::command::{Attributes, CommandState, Commands, SetsValue};
-use crate::element::{Element, ElementKind, IntoElement, Kind};
+use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::format;
 use crate::layout::{Align, Arrangement, Length, arrange, spacer};
 use crate::popover::Popover;
+use crate::recording::kept::own_commands;
 use crate::render::Painter;
 use crate::style::Token;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, Key, KeyPhase, LayoutCx,
+    Named, PaintCx, UpdateCx,
 };
 use crate::{
     Component, Cx, DateTime, FileKind, FileRef, Text, button, choice, icon, text, text_field,
@@ -80,16 +82,14 @@ pub(super) enum TitleCmd {
 }
 
 impl Commands for TitleCmd {
-    fn id(&self) -> &'static str {
-        match self {
-            TitleCmd::Name(_) => "dukui-title.name",
-            TitleCmd::Counted(..) => "dukui-title.counted",
-            TitleCmd::Rename => "dukui-title.rename",
-            TitleCmd::Cancel => "dukui-title.cancel",
-            TitleCmd::Elsewhere(_) => "dukui-title.elsewhere",
-            TitleCmd::Versions => "dukui-title.versions",
-            TitleCmd::CopyAsNew => "dukui-title.copy-as-new",
-        }
+    own_commands! {
+        "dukui-title.name" => Name(name),
+        "dukui-title.counted" => Counted(all, today),
+        "dukui-title.rename" => Rename,
+        "dukui-title.cancel" => Cancel,
+        "dukui-title.elsewhere" => Elsewhere(elsewhere),
+        "dukui-title.versions" => Versions,
+        "dukui-title.copy-as-new" => CopyAsNew,
     }
 
     fn attributes(&self) -> Attributes {
@@ -342,8 +342,15 @@ impl AnyWidget for Sheet {
         cx.paint_children(painter);
     }
 
-    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
-        Handled::No
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Event::Key(key) = event else { return Handled::No };
+        if key.phase() != KeyPhase::Down || *key.key() != Key::Named(Named::Escape) {
+            return Handled::No;
+        }
+        // Wherever the keyboard is in the sheet: the window takes a sheet
+        // that is closed in another way for a name that is meant.
+        cx.send(Act::own(TitleCmd::Cancel));
+        Handled::Yes
     }
 
     fn accessibility(&self, _cx: &AccessCx, _node: &mut access::Node) {}

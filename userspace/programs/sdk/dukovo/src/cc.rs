@@ -21,8 +21,16 @@ use app_build::identity::{Maps, OUT_DIR_NAME};
 /// built with.
 pub const OLDEST: u32 = 20;
 
-/// Names Clang goes by, the plainest first.
-const NAMES: [&str; 4] = ["clang", "clang-22", "clang-21", "clang-20"];
+/// Names Clang goes by, the plainest first, then where Homebrew keeps the one
+/// it does not put on the path.
+const NAMES: [&str; 6] = [
+    "clang",
+    "clang-22",
+    "clang-21",
+    "clang-20",
+    "/opt/homebrew/opt/llvm/bin/clang",
+    "/usr/local/opt/llvm/bin/clang",
+];
 
 /// The variable that names another Clang.
 pub const OTHER: &str = "DUKOVO_CLANG";

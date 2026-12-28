@@ -3,14 +3,15 @@
 
 //! The computer's own files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use acl::{ACCESS, DEFAULT};
 use file_inside::unpack::Unpacking;
@@ -24,7 +25,7 @@ use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
 use crate::files::{
-    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights,
+    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights, stores_in,
 };
 use crate::why::error;
 
@@ -32,6 +33,23 @@ use crate::why::error;
 const READ_AHEAD: usize = 1 << 20;
 /// The largest file FAT holds: its sizes have 32 bits.
 const FAT_FILE_MAX: u64 = (1 << 32) - 1;
+
+/// For how long the list of a drive's top counts at the most while the time of
+/// its last change is the same: another drive may have its number since.
+const LISTED_FOR: Duration = Duration::from_secs(2);
+
+/// The folders of versions at the top of a drive ([`Files::stores`]).
+#[derive(Clone, Debug)]
+struct Listed {
+    names: Vec<String>,
+    /// When something of the top was changed last before that.
+    changed: Moment,
+    at: Instant,
+}
+
+/// Those of the drives that apps have files on, by the numbers of their tops:
+/// each way of an app to a file asks for them.
+static STORES: Mutex<BTreeMap<(u64, u64), Listed>> = Mutex::new(BTreeMap::new());
 
 /// The files of the computer this runs on.
 #[derive(Clone, Copy, Debug, Default)]
@@ -106,6 +124,24 @@ impl Files for System {
         };
         let tops: BTreeSet<String> = mounts.iter().filter_map(here).collect();
         tops.into_iter().collect()
+    }
+
+    fn stores(&self, top: &Dir) -> io::Result<Vec<String>> {
+        let facts = self.facts_of(Held::Folder(top))?;
+        let is_so = |listed: &Listed| {
+            listed.changed == facts.seen.changed && listed.at.elapsed() < LISTED_FOR
+        };
+        let known = STORES.lock().unwrap_or_else(PoisonError::into_inner).get(&facts.id()).cloned();
+        if let Some(listed) = known.filter(is_so) {
+            return Ok(listed.names);
+        }
+        let at = Instant::now();
+        let names = stores_in(self, top)?;
+        let listed = Listed { names: names.clone(), changed: facts.seen.changed, at };
+        let mut stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+        stores.retain(|_, listed| listed.at.elapsed() < LISTED_FOR);
+        stores.insert(facts.id(), listed);
+        Ok(names)
     }
 
     fn room(&self, folder: &Dir) -> Option<u64> {

@@ -74,6 +74,8 @@ pub(super) struct Developed {
     pub name: String,
     /// Its folder, from the person's home.
     pub folder: String,
+    /// The whole path of that, as Atlas is started in it.
+    pub path: PathBuf,
     /// Whether the folder is there.
     pub there: bool,
     /// How much its own data is, once that is measured.
@@ -147,9 +149,11 @@ fn apps_of(said: &Value, home: &Path) -> Vec<Developed> {
         let name = words(&row["name"]);
         // Of an app whose folder is gone only the ID is known.
         let name = if name.is_empty() || name == "?" { id.clone() } else { name };
-        let folder = launchers::from_home(&words(from.get("folder")?), home);
+        let folder = from.get("folder")?;
+        let path = PathBuf::from(folder.as_str()?);
+        let folder = launchers::from_home(&words(folder), home);
         let there = from.get("there").and_then(Value::as_bool).unwrap_or(true);
-        Some(Developed { id, name, folder, there, data: None, network: false, icon: None })
+        Some(Developed { id, name, folder, path, there, data: None, network: false, icon: None })
     };
     list(&said["bundles"]).filter_map(app).take(SHOWN_MOST).collect()
 }
@@ -291,6 +295,7 @@ mod tests {
         let show = |app: &Developed| (app.name.clone(), app.folder.clone(), app.there);
         assert_eq!(show(&apps[0]), ("Notes".into(), "~/notes".into(), true));
         assert_eq!(show(&apps[1]), ("org.example.loan.dev".into(), "/srv/loan".into(), false));
+        assert_eq!(apps[0].path, Path::new("/users/dana/notes"));
         assert_eq!(apps.len(), 2);
     }
 

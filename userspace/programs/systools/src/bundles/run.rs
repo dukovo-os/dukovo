@@ -1490,8 +1490,9 @@ fn start_chosen(
     // 0396), from a folder of the person's alone. Without it, the program
     // runs and finds authd unreachable.
     let keyring = format!("{tmp}.keyring-{}", std::process::id());
+    let owner = super::keyring::owner(&found.id, &found.list);
     let served = own_folder(&keyring, uid)
-        .and_then(|()| super::keyring::serve(keyring, &found.id, given.keyring_shared))
+        .and_then(|()| super::keyring::serve(keyring, &owner, given.keyring_shared))
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
     let mut env = environment(&user, &folders.own.path, &by.caller);

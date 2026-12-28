@@ -40,8 +40,9 @@ somebody leaves it out.
   the catalog.
 - **What was read and written is left out where it is first seen.** The
   runner on the computer the app runs on drops it before anything is sent
-  or kept. `--data` keeps the first of each. Paths and addresses stay, as a
-  trace without them says nothing, and the window and the manual say so.
+  or kept. `--data` keeps the first of each, in a file that its owner alone
+  may read. Paths and addresses stay, as a trace without them says nothing,
+  and the window and the manual say so.
 - **The app is waited for by nobody.** A thread of the runner does nothing
   but empty the kernel's trace into memory, up to a bound. What comes past
   that is dropped and counted, and the counts are in the trace: a window

@@ -43,8 +43,10 @@ or by an update, and nothing of it may find its way into one.
 - **`machine-awake SECONDS SEED` brings a machine taken up into the
   present.** It sets the clock and gives the kernel 32 random bytes. The
   kernel has seeded itself by then where the hypervisor has a VM Generation
-  ID (ADR 1253); the bytes are for one that has none. Both commands are for
-  `developer`, over SSH.
+  ID (ADR 1253); the bytes are for one that has none. A build that is sent
+  to a machine that was not used for a minute has the clock set first, as
+  the machine's stands still while the developer's computer sleeps. Both
+  commands are for `developer`, over SSH.
 - **Everything the image has that others do not is in
   `tools/xtask/src/sdk/machine.rs`**, and its programs in
   `userspace/programs/sdk/test-machine`. The tables below list it all.

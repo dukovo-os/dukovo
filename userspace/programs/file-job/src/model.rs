@@ -123,6 +123,9 @@ pub struct DiskKind {
     pub remote: bool,
     /// Whether it is FAT: capitals do not count, no links, rights or owners.
     pub fat: bool,
+    /// Another name by which it finds a file with FAT, and the one that it
+    /// lists.
+    pub also: Option<(&'static str, &'static str)>,
     /// Whether several files are copied at once.
     pub quick: bool,
 }
@@ -432,7 +435,13 @@ impl Computer {
     /// The name in `names` that is `name` to the drive.
     fn known(disk: &Disk, names: &BTreeMap<String, u64>, name: &str) -> Option<String> {
         if disk.kind.fat {
-            return names.keys().find(|known| known.eq_ignore_ascii_case(name)).cloned();
+            let is_it = |known: &&String| {
+                let is_short = || short_name(known).eq_ignore_ascii_case(name);
+                known.eq_ignore_ascii_case(name)
+                    || name.contains('~') && is_short()
+                    || disk.kind.also == Some((name, known))
+            };
+            return names.keys().find(is_it).cloned();
         }
         names.contains_key(name).then(|| name.to_owned())
     }
@@ -768,6 +777,13 @@ impl Model {
     }
 }
 
+/// The short name by which a drive with FAT finds the first of those that
+/// begin as `name` does.
+fn short_name(name: &str) -> String {
+    let letters = name.chars().filter(char::is_ascii_alphanumeric).take(6);
+    letters.map(|letter| letter.to_ascii_uppercase()).chain("~1".chars()).collect()
+}
+
 impl Files for Model {
     type Folder = Handle;
     type File = Handle;
@@ -818,7 +834,15 @@ impl Files for Model {
     }
 
     fn real(&self, path: &str) -> io::Result<String> {
-        reach(self, path).map(|_| path.to_owned())
+        let mut real = String::from("/");
+        for part in path.split('/').filter(|part| !part.is_empty()) {
+            let next = file_work::join(&real, part);
+            real = match self.now().what(&next) {
+                Some(What::Link(target)) => target.clone(),
+                _ => next,
+            };
+        }
+        reach(self, &real).map(|_| real)
     }
 
     fn disks(&self, folders: &[String]) -> BTreeSet<String> {
@@ -845,7 +869,7 @@ impl Files for Model {
         let Some((top, disk, source)) = here.max_by_key(|(top, ..)| top.len()) else {
             return Drive::default();
         };
-        let DiskKind { clones, removable, remote, fat, quick } = disk.kind;
+        let DiskKind { clones, removable, remote, fat, quick, .. } = disk.kind;
         Drive {
             source,
             top: top.clone(),

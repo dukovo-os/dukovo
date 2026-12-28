@@ -11,6 +11,7 @@
 //! or one that was put there by hand, and counts as missing.
 
 use std::fs::{self, File, TryLockError};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use app_build::kit::WHOLE;
@@ -21,6 +22,28 @@ pub(crate) fn whole(folder: &Path) -> Option<String> {
     let text = fs::read_to_string(folder.join(WHOLE)).ok()?;
     let hash = text.trim();
     (hash.len() == 64).then(|| hash.to_string())
+}
+
+/// Marks the package in `folder`, which has all its files, as whole; `hash`
+/// is its own. The files are on the disk before the mark is: a computer that
+/// loses its power would else have the mark, and files without their bytes.
+///
+/// One call has the system write all it holds, since a package has thousands
+/// of files and a call for each takes longer than fetching them. Windows has
+/// such a call for administrators alone, so there only the mark is waited
+/// for.
+pub(crate) fn mark_whole(folder: &Path, hash: &str) -> Result<()> {
+    let mark = folder.join(WHOLE);
+    let write = || {
+        #[cfg(target_os = "linux")]
+        rustix::fs::syncfs(File::open(folder)?)?;
+        #[cfg(all(unix, not(target_os = "linux")))]
+        rustix::fs::sync();
+        let mut file = File::create(&mark)?;
+        file.write_all(hash.as_bytes())?;
+        file.sync_all()
+    };
+    write().context(|| format!("writing {}", mark.display()))
 }
 
 /// Takes away the folder `path`, if it is there.
@@ -157,7 +180,8 @@ mod tests {
         let held = dir.join("held");
         fs::create_dir_all(&held).unwrap();
         fs::write(held.join("file"), "").unwrap();
-        fs::write(dir.join(WHOLE), "a".repeat(64)).unwrap();
+        assert_eq!(whole(&dir), None);
+        mark_whole(&dir, &"a".repeat(64)).unwrap();
         assert!(whole(&dir).is_some());
         let may_write = |yes: bool| {
             #[cfg(unix)]

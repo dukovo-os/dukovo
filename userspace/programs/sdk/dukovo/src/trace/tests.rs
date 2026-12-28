@@ -153,9 +153,10 @@ fn the_lines_of_the_code_are_put_into_the_file_of_a_run() {
     writer.put(&Part::Call(Call { stack: 1, ..call }));
 
     let path = folder.0.join("target").join(FILE);
-    let mut kept = Kept::begin(&path).unwrap();
+    let mut kept = Kept::begin(&path, false).unwrap();
     kept.put(&writer.take());
-    let (file, trace) = kept.finish(Some(&program)).unwrap();
+    let (file, trace, wrong) = kept.finish(Some(&program)).unwrap();
+    assert!(wrong.is_none(), "{wrong:?}");
     assert_eq!(file, path);
     let first = &places[0];
     let cost = &trace.costliest(1)[0];
@@ -165,15 +166,60 @@ fn the_lines_of_the_code_are_put_into_the_file_of_a_run() {
     assert_eq!(read(&path).unwrap().costliest(1)[0].place, Some(place));
 }
 
+/// The folder of the test below, in the process that may write short files
+/// alone.
+#[cfg(target_os = "linux")]
+const FULL_IN: &str = "DUKOVO_TEST_FULL_IN";
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_disk_without_room_for_a_piece_costs_that_piece_and_not_the_lines_after_it() {
+    use dkv::trace::{Call, Part, Writer};
+
+    use crate::run::frames;
+
+    let Some(folder) = std::env::var_os(FULL_IN).map(PathBuf::from) else {
+        let folder = Scratch::new("trace-full");
+        frames::tests::build(&folder, &[]);
+        // A write past the limit is cut there, as on a full disk, once its
+        // signal is ignored.
+        let limited = "trap '' XFSZ; ulimit -f 64; exec \"$0\" \"$@\"";
+        let name = std::thread::current().name().unwrap().to_string();
+        let mut again = std::process::Command::new("sh");
+        again.args(["-c", limited]).arg(std::env::current_exe().unwrap()).args(["--exact", &name]);
+        let ran = again.env(FULL_IN, &folder.0).output().unwrap();
+        assert!(ran.status.success(), "{}", String::from_utf8_lossy(&ran.stdout));
+        return;
+    };
+    let program = folder.join("notes");
+    let (stack, places) = frames::tests::said(&program);
+    let mut writer = Writer::default();
+    writer.put(&Part::Text("file.read"));
+    writer.put(&Part::Stack(stack));
+    writer.put(&Part::Call(Call { took_ns: 7, name: 1, stack: 1, ..Call::default() }));
+    let path = folder.join(FILE);
+    let mut kept = Kept::begin(&path, false).unwrap();
+    kept.put(&writer.take());
+    (0..100_000).for_each(|_| writer.put(&Part::Text("a file with a name")));
+    kept.put(&writer.take());
+    let (_, trace, wrong) = kept.finish(Some(&program)).unwrap();
+    assert!(wrong.is_some());
+    let kept = read(&path).unwrap();
+    for trace in [&trace, &kept] {
+        let place = trace.costliest(1)[0].place.unwrap();
+        assert_eq!((place.file, place.line), (&*places[0].file, places[0].line));
+    }
+}
+
 #[test]
 fn a_new_trace_leaves_the_file_of_the_one_a_window_shows() {
     let folder = Scratch::new("trace-anew");
     let path = folder.0.join(FILE);
-    let mut kept = Kept::begin(&path).unwrap();
+    let mut kept = Kept::begin(&path, false).unwrap();
     kept.put(&sample::bytes()[HEAD.len()..]);
     kept.finish(None).unwrap();
     let shown = File::open(&path).unwrap();
-    Kept::begin(&path).unwrap();
+    Kept::begin(&path, false).unwrap();
     assert_eq!(trace_model::read(shown).unwrap().calls_made(), 8214);
     assert_eq!(std::fs::read(&path).unwrap_or_default().len(), HEAD.len());
 }

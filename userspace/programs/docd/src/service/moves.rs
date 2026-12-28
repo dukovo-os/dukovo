@@ -132,13 +132,15 @@ impl Service {
         };
         let folder = |path| split(path).map(|(folder, _)| folder);
         let (act, item) = match &moves {
-            Moves { from, back: true, .. } => (Act::PutBack, Item::new(from)),
+            // To where docd saw that it may go, whatever its note says later.
+            Moves { from, to, back: true } => (Act::PutBack, Item::going(from, to)),
             Moves { from, to, .. } if folder(from) == folder(to) => {
                 (Act::Rename, Item::going(from, to))
             }
             Moves { from, to, .. } => (Act::Move, Item::going(from, to)),
         };
-        let order = self.items(act, vec![item]);
+        let mut order = self.items(act, vec![item]);
+        order.plan.through_none = moving.who.app().is_some();
         match self.has_room().and_then(|()| self.work(asker, order, For::New)) {
             Ok(number) => {
                 self.apps.moves.insert(number, Moving { moves, ..moving });

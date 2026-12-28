@@ -204,6 +204,14 @@ impl TestApp {
         self.versions.is_off.store(true, Ordering::Relaxed);
     }
 
+    /// What the kept versions of `file` hold, the last one first.
+    #[cfg(test)]
+    pub(crate) fn versions_of(&self, file: &TestFile) -> Vec<Vec<u8>> {
+        let kept = locked(&self.versions.kept);
+        let of_file = kept.iter().rev().filter(|held| held.path == file.path());
+        of_file.map(|held| held.bytes.clone()).collect()
+    }
+
     /// Has another program keep a version of `file` as it is now, as the
     /// computer's hourly copies do.
     pub fn keep_hourly_version(&mut self, file: &TestFile) {

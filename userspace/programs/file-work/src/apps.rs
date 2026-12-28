@@ -95,14 +95,17 @@ pub enum Ask {
     /// Keeps a version of a file as it is on the disk now. Answered with
     /// [`Answer::Ok`] once the copy is on the disk to stay, also when the
     /// last version is the same already, and with [`Refused::NotKept`] when
-    /// there is none. With [`Kept::LeftOut`] a descriptor may come with the
-    /// line, of a file that holds what the person left out: it is kept
-    /// instead, since it never was in the file itself.
+    /// there is none.
     Keep {
         /// The file.
         file: String,
         /// Why now.
         why: Kept,
+        /// Whether a descriptor comes with the line, of a file that holds
+        /// what is kept instead: what the person left out, where that never
+        /// was in the file itself. It is [`Refused::NotYours`] if none comes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        beside: bool,
         /// The ID of the app that asks, which only a program outside a
         /// sandbox says itself: docd knows a confined app's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -281,7 +284,7 @@ pub enum Manage {
     /// Deletes the versions that an app kept, on the drives that are here:
     /// answered with [`Answer::Ok`] once they are gone.
     ClearVersions {
-        /// The app's ID.
+        /// The app's ID, as in [`AppUse`](crate::versions::AppUse).
         app: String,
     },
     /// What the apps have that was never saved, the last changed first:
@@ -293,6 +296,10 @@ pub enum Manage {
     DropDraft {
         /// The app's ID.
         app: String,
+        /// The key of its publisher, as [`Drafted`] has it. Without one it is
+        /// the draft of each app with that ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
         /// The draft's.
         id: String,
     },
@@ -306,6 +313,7 @@ impl Ask {
             Ask::Offer(offer) => {
                 offer.files.iter().filter(|file| matches!(file, Offered::Made(_))).count()
             }
+            Ask::Keep { beside, .. } => usize::from(*beside),
             _ => 0,
         }
     }
@@ -1009,8 +1017,12 @@ mod tests {
         };
         for (asks, said) in [
             (
-                Ask::Keep { file: file(), why: Kept::Resumed, app: None },
+                Ask::Keep { file: file(), why: Kept::Resumed, beside: false, app: None },
                 r#"{"keep":{"file":"/documents/3/a.txt","why":"resumed"}}"#,
+            ),
+            (
+                Ask::Keep { file: file(), why: Kept::LeftOut, beside: true, app: None },
+                r#"{"keep":{"file":"/documents/3/a.txt","why":"left-out","beside":true}}"#,
             ),
             (Ask::Versions { file: file() }, r#"{"versions":{"file":"/documents/3/a.txt"}}"#),
             (
@@ -1041,7 +1053,7 @@ mod tests {
             ),
             (Manage::Drafts, r#""drafts""#),
             (
-                Manage::DropDraft { app: "org.one".into(), id: "u3".into() },
+                Manage::DropDraft { app: "org.one".into(), key: None, id: "u3".into() },
                 r#"{"drop-draft":{"app":"org.one","id":"u3"}}"#,
             ),
         ] {
@@ -1055,7 +1067,7 @@ mod tests {
             why: None,
             by: Keeper::Computer,
         };
-        let drafted = Drafted { app: "org.one".into(), draft };
+        let drafted = Drafted { app: "org.one".into(), key: String::new(), draft };
         for (answers, beside, said) in [
             (
                 Answer::Version(version),

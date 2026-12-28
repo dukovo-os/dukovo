@@ -48,6 +48,7 @@ pub mod zones;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use manifest::bundle::FromFolder;
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
 use smithay::desktop::{PopupManager, Space, Window, WindowSurfaceType};
@@ -1953,7 +1954,7 @@ impl Windows {
             launcher: None,
             named: false,
             elevated: elevated(&window),
-            developed: developed(&window),
+            developed: developed(&window).is_some(),
             restore: Restore::default(),
             fills: if shape == Shape::Full { screen.1 } else { work },
             zone: None,
@@ -2641,11 +2642,10 @@ pub fn elevated(window: &Window) -> bool {
     kind.is_some_and(|kind| kind.elevated())
 }
 
-/// Whether the program of `window` is of an app that runs from its
+/// What the app of the program of `window` is, if it runs from its
 /// developer's folder, as the ID says that its runner gave.
-fn developed(window: &Window) -> bool {
-    let kind = window.wl_surface().and_then(|surface| clients::kind_of(&surface));
-    kind.is_some_and(|kind| kind.developed())
+fn developed(window: &Window) -> Option<FromFolder> {
+    window.wl_surface().and_then(|surface| clients::kind_of(&surface))?.developed()
 }
 
 /// The title of `window`: the one its program gave it, or none. That of an
@@ -2658,7 +2658,10 @@ fn title_of(window: &Window) -> String {
         let title = role.and_then(|role| role.lock().ok()?.title.clone());
         title.unwrap_or_default()
     });
-    if developed(window) { titled(&title, TITLE_MOST) } else { title }
+    match developed(window) {
+        Some(what) => titled(&title, what.mark(), TITLE_MOST),
+        None => title,
+    }
 }
 
 #[cfg(test)]

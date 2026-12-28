@@ -82,9 +82,7 @@ impl Desk {
         }
         let key = SecretKey::generate(&[7; 40]).unwrap();
         let desk = Desk { folder, key: key.public() };
-        desk.write("bin/gh", GH);
-        let mode = fs::Permissions::from_mode(0o755);
-        fs::set_permissions(desk.at("bin/gh"), mode).unwrap();
+        desk.program("bin/gh", GH);
         desk.write(
             "gitconfig",
             &format!(
@@ -108,6 +106,12 @@ impl Desk {
 
     fn write(&self, path: &str, text: &str) {
         fs::write(self.at(path), text).unwrap();
+    }
+
+    /// Writes a script that is run as a program.
+    fn program(&self, path: &str, script: &str) {
+        self.write(path, script);
+        fs::set_permissions(self.at(path), fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn read(&self, path: &str) -> String {
@@ -320,6 +324,8 @@ fn what_a_version_is_made_of_is_all_in_its_commit() {
     desk.write("app/share/my.secret", "sand\n");
     let why = desk.refused(&["publish"]);
     assert!(why.contains("Git ignores share/my.secret"), "{why}");
+    let said = desk.dukovo(&["pack"]);
+    assert!(said.contains("Git does not know: share/my.secret"), "{said}");
     fs::remove_file(desk.at("app/share/my.secret")).unwrap();
     desk.dukovo(&["publish"]);
 }
@@ -646,6 +652,136 @@ fn a_job_with_the_key_publishes_what_one_without_it_built() {
     let why = all(&refused);
     assert!(!refused.status.success() && why.contains("has another manifest"), "{why}");
     assert_eq!(names(&versions(&address)), ["1.1.0", "1.0.0"]);
+}
+
+#[test]
+fn a_job_without_the_key_packs_an_app_whose_key_moved() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    fs::write(desk.at("github/pages"), "").unwrap();
+    desk.version("1.0.0", "github", &address);
+    desk.dukovo(&["publish"]);
+    desk.write("new-key", &SecretKey::generate(&[8; 40]).unwrap().file("Alex", &[0; 32]));
+    desk.dukovo(&["key", "use", "../new-key", "--replace"]);
+    desk.dukovo(&["key", "move"]);
+    let moved = desk.read("app/bundle.toml").replace("1.0.0", "1.1.0");
+    desk.write("app/bundle.toml", &moved);
+    desk.commit("Version 1.1.0");
+    desk.git(&["push", "--quiet", "origin", "main"]);
+    desk.git(&["tag", "v1.1.0"]);
+
+    let packed = desk.keyless_job(&["pack", "--out", "../built/dunes.dkv"]).output().unwrap();
+    assert!(all(&packed).contains("an update of the app it is not"), "{}", all(&packed));
+    said(&packed);
+    let mut job = desk.keyless_job(&["publish", "--built", "../built"]);
+    said(&job.env("DUKOVO_KEY", desk.read("new-key")).output().unwrap());
+    assert_eq!(names(&versions(&address)), ["1.1.0", "1.0.0"]);
+    // Who has the version before the move gets this one.
+    let mut git = desk.command("git");
+    git.arg("--git-dir").arg(desk.at("dunes.git")).args(["show", "gh-pages:dunes.dkv"]);
+    fs::write(desk.at("dunes.dkv"), git.output().unwrap().stdout).unwrap();
+    let package = fs::File::open(desk.at("dunes.dkv")).unwrap();
+    let checked = dkv::signed::unpack(&package, None).unwrap();
+    let links = dkv::rollover::read(&desk.read("app/rollover")).unwrap();
+    let signed_at = checked.signed_at();
+    dkv::rollover::chain(&links, ID, &desk.key, &checked.key, signed_at).unwrap();
+}
+
+#[test]
+fn a_feed_that_is_gone_is_not_begun_anew_without_a_word() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    for version in ["1.0.0", "1.1.0"] {
+        desk.version(version, "github", &address);
+        desk.dukovo(&["publish"]);
+    }
+    desk.dukovo(&["publish", "--withdraw", "1.1.0", "--because", "It loses pictures."]);
+    // A computer that never signed the feed, and pages that lost it.
+    fs::remove_dir_all(desk.at("home/dukovo/config/published")).unwrap();
+    desk.there(&["update-ref", "refs/heads/gh-pages", "gh-pages^"]);
+    desk.version("1.2.0", "github", &address);
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("the pages of alex/dunes have no feed"), "{why}");
+    assert!(why.contains("versions of the app in its releases"), "{why}");
+    assert!(why.contains("dukovo publish --first"), "{why}");
+    assert_eq!(desk.there(&["log", "--format=%s", "gh-pages"]), "Our domain\n");
+
+    // The test versions of an app that is out begin beside it, and the
+    // developer may say that the app's own feed begins too.
+    desk.dukovo(&["publish", "--test"]);
+    desk.dukovo(&["publish", "--first"]);
+    assert_eq!(names(&versions(&address)), ["1.2.0"]);
+}
+
+#[test]
+fn a_version_whose_number_was_out_with_another_file_is_not_put_out_again() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    desk.version("1.0.0", "github", &address);
+    desk.dukovo(&["publish"]);
+    fs::remove_dir_all(desk.at("home/dukovo/config/published")).unwrap();
+    desk.there(&["update-ref", "refs/heads/gh-pages", "gh-pages^"]);
+    desk.write("app/share/dunes.txt", "other sand\n");
+    desk.commit("Other sand");
+    let why = desk.refused(&["publish", "--first"]);
+    assert!(why.contains("the release v1.0.0 has another dunes-1.0.0.dkv"), "{why}");
+    assert!(why.contains("Give the app a higher version."), "{why}");
+    assert_eq!(desk.there(&["log", "--format=%s", "gh-pages"]), "Our domain\n");
+
+    // Nor is one that is out taken as whole when its release has another.
+    desk.write("app/share/dunes.txt", "sand\n");
+    desk.commit("The same sand");
+    desk.dukovo(&["publish", "--first"]);
+    desk.write("github/releases/v1.0.0/files/dunes-1.0.0.dkv", "another");
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("the release v1.0.0 has another dunes-1.0.0.dkv"), "{why}");
+}
+
+#[test]
+fn what_is_published_is_of_the_commit_it_began_with() {
+    let desk = Desk::new();
+    let address = desk.on_github();
+    desk.version("1.0.0", "github", &address);
+    // The developer goes on working while the version is made.
+    desk.write(
+        "github/meanwhile",
+        "echo \"more sand\" >share/more.txt\n\
+         git add share\n\
+         git commit --quiet --message \"More sand\"\n",
+    );
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("the project is at another commit than when this began"), "{why}");
+    assert_eq!(desk.there(&["log", "--format=%s", "gh-pages"]), "Our domain\n");
+    assert!(!desk.at("github/releases").exists());
+
+    // Nor is one of a file that is there only while it is packed.
+    desk.write("github/meanwhile", "echo \"red sand\" >share/red.txt\n");
+    desk.program(
+        "bin/git",
+        "#!/bin/sh\n\
+         case \"$*\" in\n\
+         status*) test ! -e target/dukovo/bundle || rm -f share/red.txt ;;\n\
+         esac\n\
+         PATH=${PATH#*:} exec git \"$@\"\n",
+    );
+    fs::remove_dir_all(desk.at("app/target")).unwrap();
+    let why = desk.refused(&["publish"]);
+    assert!(why.contains("what was packed has share/red.txt, which the project does"), "{why}");
+    fs::remove_file(desk.at("github/meanwhile")).unwrap();
+    desk.dukovo(&["publish"]);
+    assert_eq!(names(&versions(&address)), ["1.0.0"]);
+}
+
+#[test]
+fn a_build_is_asked_for_only_where_there_is_one() {
+    let desk = Desk::new();
+    desk.version("1.0.0", "../site", "http://127.0.0.1:1/");
+    for way in [&["--renew"][..], &["--built", "../built"], &["--withdraw", "1.0.0"]] {
+        let why = desk.refused(&[&["publish", "--reproducible"], way].concat());
+        assert!(why.contains("--reproducible is for a version that is built here"), "{why}");
+    }
+    desk.dukovo(&["publish", "--reproducible", "--first"]);
+    assert!(desk.at("site/dunes.dkv").exists());
 }
 
 #[test]

@@ -13,7 +13,13 @@ use std::sync::Arc;
 use crate::file::read_at;
 
 /// A document's file to read, from its start.
-pub struct DocumentReader(BufReader<Placed>);
+pub struct DocumentReader(Source);
+
+enum Source {
+    File(BufReader<Placed>),
+    /// What a recording holds of a file.
+    Memory(Cursor<Vec<u8>>),
+}
 
 /// An open file with a place of its own in it. A copy of a descriptor shares
 /// the one the system keeps, and two tasks may read one file at a time.
@@ -44,7 +50,11 @@ impl Seek for Placed {
 
 impl DocumentReader {
     pub(super) fn new(file: impl Into<Arc<File>>) -> DocumentReader {
-        DocumentReader(BufReader::new(Placed { file: file.into(), at: 0 }))
+        DocumentReader(Source::File(BufReader::new(Placed { file: file.into(), at: 0 })))
+    }
+
+    pub(super) fn of_memory(bytes: Vec<u8>) -> DocumentReader {
+        DocumentReader(Source::Memory(Cursor::new(bytes)))
     }
 
     /// How many bytes the file has.
@@ -53,7 +63,10 @@ impl DocumentReader {
     ///
     /// The system's.
     pub fn size(&self) -> io::Result<u64> {
-        Ok(self.0.get_ref().file.metadata()?.len())
+        match &self.0 {
+            Source::File(file) => Ok(file.get_ref().file.metadata()?.len()),
+            Source::Memory(bytes) => Ok(bytes.get_ref().len() as u64),
+        }
     }
 }
 
@@ -65,17 +78,26 @@ impl fmt::Debug for DocumentReader {
 
 impl Read for DocumentReader {
     fn read(&mut self, part: &mut [u8]) -> io::Result<usize> {
-        self.0.read(part)
+        match &mut self.0 {
+            Source::File(file) => file.read(part),
+            Source::Memory(bytes) => bytes.read(part),
+        }
     }
 
     fn read_to_end(&mut self, bytes: &mut Vec<u8>) -> io::Result<usize> {
-        self.0.read_to_end(bytes)
+        match &mut self.0 {
+            Source::File(file) => file.read_to_end(bytes),
+            Source::Memory(memory) => memory.read_to_end(bytes),
+        }
     }
 }
 
 impl Seek for DocumentReader {
     fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.0.seek(to)
+        match &mut self.0 {
+            Source::File(file) => file.seek(to),
+            Source::Memory(bytes) => bytes.seek(to),
+        }
     }
 }
 

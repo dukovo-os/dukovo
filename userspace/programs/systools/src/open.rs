@@ -32,6 +32,7 @@ use launchers::openers::{self, At, Opener, Openers};
 
 use crate::args::{Arg, Args};
 use crate::bundles;
+use crate::bundles::names;
 use crate::bundles::protocol::{Answer, Request};
 use crate::elevate;
 use crate::trash::service::{self, Service};
@@ -424,7 +425,7 @@ fn every() -> Result<Vec<Openers>, Fail> {
 }
 
 /// The app that `word` names among those of `kinds`: by its launcher, its
-/// bundle, the last part of that or what people call it.
+/// bundle, the short name of that or what people call it.
 fn named(word: &str, kinds: &[Openers]) -> Result<Opener, Fail> {
     let all = || kinds.iter().flat_map(|kind| &*kind.apps);
     let bundle =
@@ -432,7 +433,7 @@ fn named(word: &str, kinds: &[Openers]) -> Result<Opener, Fail> {
     let by: [&dyn Fn(&Opener) -> bool; 4] = [
         &|opener| opener.launcher == word,
         &|opener| bundle(opener).as_deref() == Some(word),
-        &|opener| bundle(opener).is_some_and(|id| id.rsplit('.').next() == Some(word)),
+        &|opener| bundle(opener).is_some_and(|id| names::short(&id) == word),
         &|opener| opener.name.eq_ignore_ascii_case(word),
     ];
     for is_it in by {

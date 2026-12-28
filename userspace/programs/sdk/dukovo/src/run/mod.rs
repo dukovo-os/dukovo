@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use app_build::bundle::{Bundle, Kind};
 use app_build::cargo::Profile;
 use app_build::{Context, Error, Result};
+use dkv::develop::{FromFolder, id_of};
 use serde_json::json;
 
 use crate::Env;
@@ -54,6 +55,9 @@ use self::log::{Log, Outcome, Shown};
 /// The folder of apps below the person's home on the machine. An app keeps
 /// its folder, so that the next run sends only what changed.
 const THERE: &str = ".cache/dukovo";
+/// The word that has `bundle develop` run an app apart from the developer's
+/// own build of it.
+const PACKAGE: &str = "--package";
 /// The recording an app begins with, in its bundle's folder.
 const RECORDING: &str = "dukovo-replay.jsonl";
 /// The files one run can hand to the app: more is a mistake in a script.
@@ -71,7 +75,8 @@ pub const RUN: Command = Command {
     brief: "run it on a Dukovo (--watch follows the code)",
     help: "Builds the app, runs it from its folder on the test machine and shows what it\n\
            writes. What follows -- is given to the app. Ctrl+C stops it. With FILE.dkv,\n\
-           runs that package instead, signed with your key.",
+           runs that package instead, signed with your key. One that you did not sign\n\
+           yourself runs apart from your own build, with no data and nothing allowed.",
     flags: &[
         flag("watch", None, "follow the code: build, send and start it again at each change"),
         flag("on", Some("MACHINE"), "a computer `machine add` kept, or another test machine"),
@@ -212,12 +217,31 @@ struct App {
     /// What it asks for. None where its `bundle.toml` is not at hand, and
     /// then there is no advice to give.
     asked: Option<Vec<Asked>>,
+    /// Whether it is a build of the developer's, or a package that they did
+    /// not sign.
+    what: FromFolder,
 }
 
 impl App {
     /// The folder of what `dukovo` keeps about the app.
     fn keep(&self) -> PathBuf {
         self.target.join("dukovo")
+    }
+
+    /// Its folder on a machine. A package has another than the developer's
+    /// own build, which would else start as what is there.
+    fn there(&self) -> String {
+        format!("{THERE}/{}", apart(&self.id, self.what))
+    }
+}
+
+/// What tells the app `id` apart, which is `what`, in the names of folders:
+/// its ID for the developer's own build, and for a package the ID it runs
+/// under.
+fn apart(id: &str, what: FromFolder) -> String {
+    match what {
+        FromFolder::Build => id.to_string(),
+        FromFolder::Package => id_of(id, what),
     }
 }
 
@@ -374,7 +398,8 @@ impl Ready {
         let place = Where::of(env, given, &bundle.sdk, std::env::consts::OS)?;
         // A mistake in the project is said before anything is fetched or
         // started.
-        pack::stop_on_errors(env, &check::of_project(&folder)?.findings, For::Run)?;
+        let read = check::of_project(&folder)?;
+        pack::stop_before_build(env, &read, For::Run, pack::writes_the_folder(env))?;
         // Both are needed before the two threads of a build start, which then
         // ask nothing and make nothing twice.
         let key = key::get(env)?;
@@ -447,6 +472,7 @@ fn app_of(staged: Staged, bundle: &Bundle, asked: Option<Vec<Asked>>) -> Result<
         program: staged.program,
         target,
         asked,
+        what: FromFolder::Build,
     })
 }
 
@@ -504,7 +530,8 @@ fn develop(
 ) -> Result<Ran> {
     let asks = options.asks(app.kind, false);
     let words = with(asks, send(machine, app, options, true)?);
-    let trace = options.trace.map(|_| Kept::begin(&app.keep().join(trace::FILE))).transpose()?;
+    let begin = |watched: Watched| Kept::begin(&app.keep().join(trace::FILE), watched.data);
+    let trace = options.trace.map(begin).transpose()?;
     drop(making);
 
     let turn = Turn::take(&app.keep(), machine.name())?;
@@ -534,7 +561,16 @@ fn say_end(
 ) -> Result<Option<u8>> {
     let stopped = machine.interrupted();
     if !outcome.started && !stopped && code != 0 {
-        return Err(not_started(machine.name()));
+        let error = not_started(machine.name());
+        return Err(if app.what == FromFolder::Package && is_usage(&outcome.log) {
+            error.hint(format!(
+                "Its Dukovo does not know `bundle develop {PACKAGE}`, which keeps a package you \
+                 did not sign apart from your own build. `system-update` there brings it up to \
+                 date."
+            ))
+        } else {
+            error
+        });
     }
     advise(env, app, outcome.end.is_some(), &outcome.seen.end())?;
     if stopped {
@@ -574,9 +610,12 @@ fn send(
     options: &Options<'_>,
     first: bool,
 ) -> Result<Vec<String>> {
-    let there = format!("{THERE}/{}", app.id);
+    let there = app.there();
     machine.send(&app.folder, &there)?;
     let mut words = ["bundle", "develop", &there, "--news"].map(String::from).to_vec();
+    if app.what == FromFolder::Package {
+        words.push(PACKAGE.into());
+    }
     if options.fresh && first {
         words.push("--fresh".into());
     }
@@ -620,6 +659,12 @@ fn seen_before(env: &Env, app: &App) -> Seen {
 /// itself.
 fn not_started(machine: &str) -> Error {
     Error::new(format!("the app did not start on {machine}"))
+}
+
+/// Whether what bundle(1) said is how it is used, its answer to a word that
+/// it does not know.
+fn is_usage(said: &[String]) -> bool {
+    said.iter().any(|line| line.contains("Usage: bundle "))
 }
 
 /// The exit code of `run` after the app ended badly or with `code`: that of

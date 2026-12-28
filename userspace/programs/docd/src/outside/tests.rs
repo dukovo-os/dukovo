@@ -705,7 +705,12 @@ fn an_app_keeps_moves_and_gets_back_its_file_and_the_versions_stay_with_it() {
         panic!("no ticket")
     };
     one.app(apps::Ask::Take { ticket, change: true });
-    let keep = |file: &str| apps::Ask::Keep { file: file.into(), why: Kept::Saved, app: None };
+    let keep = |file: &str| apps::Ask::Keep {
+        file: file.into(),
+        why: Kept::Saved,
+        beside: false,
+        app: None,
+    };
     let count =
         |one: &mut Program, file: &str| match one.app(apps::Ask::Versions { file: file.into() }) {
             apps::Answer::Versions(versions) => versions.rows.rows.len(),
@@ -763,7 +768,7 @@ fn an_app_keeps_moves_and_gets_back_its_file_and_the_versions_stay_with_it() {
     else {
         panic!("no drafts")
     };
-    assert_eq!(group.rows, [Drafted { app: "org.one".into(), draft }]);
+    assert_eq!(group.rows, [Drafted { app: "org.one".into(), key: "0a".into(), draft }]);
 
     // They go with the file, and not before it is gone for good.
     person.does(Act::Trash, vec![Item::new(computer.home("old"))]);
@@ -781,6 +786,36 @@ fn an_app_keeps_moves_and_gets_back_its_file_and_the_versions_stay_with_it() {
         assert!(Instant::now() < until, "they stay");
         thread::sleep(Duration::from_millis(5));
     }
+    computer.ends();
+}
+
+#[test]
+fn what_a_person_leaves_out_is_kept_whether_it_comes_with_the_line_or_is_in_the_file() {
+    let mut computer = Computer::new("left-out");
+    fs::write(computer.home("a.txt"), "theirs").unwrap();
+    fs::write(computer.home("draft"), "mine").unwrap();
+    let mut person = computer.connect();
+    let file = computer.home("a.txt");
+    let keep = |beside| {
+        let (file, app) = (file.clone(), Some("org.one".into()));
+        Ask::App(apps::Ask::Keep { file, why: Kept::LeftOut, beside, app })
+    };
+    let mine = File::open(computer.home("draft")).unwrap();
+    let ok = Answer::App(apps::Answer::Ok);
+    assert_eq!(person.asks_with(keep(true), &[mine.into()]).0, ok);
+    // The same connection goes on.
+    assert_eq!(person.asks_with(keep(false), &[]).0, ok);
+    let apps::Answer::Versions(versions) = person.app(apps::Ask::Versions { file: file.clone() })
+    else {
+        panic!("no versions")
+    };
+    let kept = versions.rows.rows.into_iter().map(|version| {
+        assert_eq!(version.why, Some(Kept::LeftOut));
+        let read = Ask::App(apps::Ask::Version { file: file.clone(), id: version.id });
+        let [kept] = <[OwnedFd; 1]>::try_from(person.asks_with(read, &[]).1).unwrap();
+        io::read_to_string(File::from(kept)).unwrap()
+    });
+    assert_eq!(kept.collect::<Vec<_>>(), ["theirs", "mine"]);
     computer.ends();
 }
 

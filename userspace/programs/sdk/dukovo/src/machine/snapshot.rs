@@ -89,6 +89,9 @@ const SOCKET_PATH_MAX: usize = 100;
 const LOCK_LOOKS: usize = 10;
 /// The time between two of them.
 const LOCK_PAUSE: Duration = Duration::from_millis(20);
+/// How long the guest's clock is taken to go right after the machine was
+/// used last. It stands still while this computer sleeps.
+const CLOCK_TIME: Duration = Duration::from_mins(1);
 /// How much of `qemu.log` an error repeats.
 const LOG_SAID: usize = 2000;
 /// How much of QEMU's reason for keeping no snapshot is repeated.
@@ -172,6 +175,17 @@ impl Files {
         Ok(file)
     }
 
+    /// The same, which says that it waits if somebody has the machine, as a
+    /// first boot takes minutes. It is `called` so.
+    fn lock_or_say(&self, called: &str, say: Say) -> Result<File> {
+        if let Some(lock) = self.look_for_lock("lock")? {
+            return Ok(lock);
+        }
+        let text = format!("for another `dukovo` that starts or stops {called}");
+        say.news(Tone::Faint, "waiting", &text, &[]);
+        self.lock()
+    }
+
     /// Says that the machine is used until what it gives is dropped, so that
     /// it does not end itself meanwhile.
     ///
@@ -192,8 +206,14 @@ impl Files {
     ///
     /// If the folder cannot be read.
     pub fn alone(&self) -> Result<Option<File>> {
+        self.look_for_lock("inuse")
+    }
+
+    /// The lock of the file `name`, held until dropped, if nobody has it for
+    /// longer than a look takes.
+    fn look_for_lock(&self, name: &str) -> Result<Option<File>> {
         for _ in 0..LOCK_LOOKS {
-            if let Some(file) = self.try_lock("inuse")? {
+            if let Some(file) = self.try_lock(name)? {
                 return Ok(Some(file));
             }
             std::thread::sleep(LOCK_PAUSE);
@@ -276,7 +296,8 @@ pub struct Made {
     image: (u64, u64),
     /// The firmware's code, by its size and time.
     firmware: (u64, u64),
-    /// The developer key the machine was given.
+    /// The developer key the machine was given, without the comment of its
+    /// file: that has this computer's name, which may change.
     developer_key: String,
 }
 
@@ -378,8 +399,8 @@ impl Ask for Nobody {
 pub fn start(files: &Files, tools: &Tools, asked: &Start, say: Say) -> Result<Client> {
     let began = Instant::now();
     files.make()?;
-    let _lock = files.lock()?;
-    if let Some((running, mut control)) = alive(files) {
+    let _lock = files.lock_or_say(&asked.called(), say)?;
+    if let Some((running, mut control)) = alive(files)? {
         if running.ready && resume(files, &mut control)? {
             fits(&running, asked)?;
             drop(control);
@@ -460,7 +481,7 @@ pub fn end_without_window(files: &Files, tools: &Tools, asked: &Start) -> Result
     }
     let Some(_alone) = files.alone()? else { return Ok(()) };
     let _lock = files.lock()?;
-    match alive(files) {
+    match alive(files)? {
         Some((running, control)) if running.headless => quit(files, &running, control),
         _ => Ok(()),
     }
@@ -511,7 +532,7 @@ fn made_with(tools: &Tools, asked: &Start) -> Result<Made> {
         cpus: asked.cpus.unwrap_or(CPUS),
         image: stamp(&asked.image)?,
         firmware: stamp(&tools.firmware.code)?,
-        developer_key: asked.developer_key.clone(),
+        developer_key: asked.developer_key.lines().last().unwrap_or_default().to_string(),
     })
 }
 
@@ -522,15 +543,29 @@ impl Running {
     }
 }
 
-/// The QEMU that runs this machine and answers, with a connection to it. A
-/// note of one that is gone, or whose address now serves another, is no
-/// machine.
-fn alive(files: &Files) -> Option<(Running, Qmp)> {
-    let running = files.running()?;
-    let mut control = Qmp::connect(&running.control).ok()?;
-    let uuid = control.execute("query-uuid", &json!({})).ok()?;
-    let ours = uuid.get("UUID").and_then(Value::as_str) == Some(running.uuid.as_str());
-    ours.then_some((running, control))
+/// The QEMU that runs this machine, with a connection to it. A note of one
+/// that is gone, or whose address now serves another, is no machine.
+///
+/// # Errors
+///
+/// If it is there and does not answer: it keeps its memory and the disk, and
+/// without its note nothing would find it again.
+fn alive(files: &Files) -> Result<Option<(Running, Qmp)>> {
+    let Some(running) = files.running() else { return Ok(None) };
+    let asked = Qmp::connect(&running.control)
+        .and_then(|mut control| Ok((control.execute("query-uuid", &json!({}))?, control)));
+    match asked {
+        Ok((uuid, control)) => {
+            let ours = uuid.get("UUID").and_then(Value::as_str) == Some(running.uuid.as_str());
+            Ok(ours.then_some((running, control)))
+        }
+        Err(_) if Qmp::listens(&running.control) => Err(Error::new(format!(
+            "the test machine does not answer: QEMU is process {}",
+            running.pid
+        ))
+        .hint("It may go on by itself. If it does not, end that process.")),
+        Err(_) => Ok(None),
+    }
 }
 
 /// Wakes a machine that was paused or suspended. False if it cannot go on,
@@ -574,7 +609,7 @@ fn is_full(control: &mut Qmp) -> Result<bool> {
 /// Why the machine does not answer, if that is this computer's full disk.
 #[must_use]
 pub fn stopped_for_room(files: &Files) -> Option<Error> {
-    let (_, mut control) = alive(files)?;
+    let (_, mut control) = alive(files).ok()??;
     is_full(&mut control).ok()?.then(|| full_disk(files))
 }
 
@@ -723,6 +758,20 @@ fn awake(client: &Client) -> Result<()> {
     let words = words(&["machine-awake", &now().to_string(), &seed]);
     let output = client.capture(&words, &[], BACK_TIME)?;
     expect_success("machine-awake", &output)
+}
+
+/// Sets the guest's clock again if the machine was used last so long ago that
+/// this computer may have slept since.
+///
+/// # Errors
+///
+/// If the machine does not answer.
+pub fn keep_time(files: &Files, client: &Client) -> Result<()> {
+    if files.idle_for() >= CLOCK_TIME {
+        awake(client)?;
+        files.used();
+    }
+    Ok(())
 }
 
 /// A disk over the image, variables of the firmware, the setup disk and the
@@ -890,7 +939,7 @@ pub fn stop(files: &Files) -> Result<bool> {
 }
 
 fn stop_locked(files: &Files) -> Result<bool> {
-    let Some((running, control)) = alive(files) else {
+    let Some((running, control)) = alive(files)? else {
         forget_running(files);
         return Ok(false);
     };
@@ -904,7 +953,7 @@ fn quit(files: &Files, running: &Running, mut control: Qmp) -> Result<()> {
     let _ = control.execute("quit", &json!({}));
     drop(control);
     let began = Instant::now();
-    while Qmp::connect(&running.control).is_ok() {
+    while Qmp::listens(&running.control) {
         if began.elapsed() > Duration::from_secs(10) {
             return Err(Error::new(format!(
                 "the test machine does not end: QEMU is process {}",
@@ -969,12 +1018,13 @@ pub fn remove(files: &Files) -> Result<u64> {
 
 /// Watches the machine, looking every `every`, and ends it if whoever
 /// started it is gone before it was ready, or once nothing has used it for
-/// `idle`. Returns when that machine runs no more, or has a window, which a
-/// person closes.
+/// `idle`. One that does not answer is asked again at each look, as nothing
+/// else would end it. Returns when that machine runs no more, or has a window,
+/// which a person closes.
 ///
 /// # Errors
 ///
-/// If it cannot be ended.
+/// If its folder cannot be read.
 pub fn keep(files: &Files, idle: Duration, every: Duration) -> Result<()> {
     let Some(watched) = files.running() else { return Ok(()) };
     loop {
@@ -988,8 +1038,10 @@ pub fn keep(files: &Files, idle: Duration, every: Duration) -> Result<()> {
             return Ok(());
         }
         let left = in_use.is_some() && lock.is_some();
-        if left && (!running.ready || files.idle_for() >= idle) {
-            stop_locked(files)?;
+        let ends = left && (!running.ready || files.idle_for() >= idle);
+        // This fails only while its QEMU is there: of one that is gone the
+        // note is removed.
+        if ends && stop_locked(files).is_ok() {
             return Ok(());
         }
     }
@@ -1008,7 +1060,7 @@ pub fn screen(files: &Files, to: &Path) -> Result<()> {
         return Err(idle());
     }
     let _lock = files.lock()?;
-    let Some((_, mut control)) = alive(files) else {
+    let Some((_, mut control)) = alive(files)? else {
         return Err(idle());
     };
     let arguments = json!({ "filename": to.display().to_string(), "format": "png" });
@@ -1034,7 +1086,8 @@ pub fn state(files: &Files) -> State {
     let Ok(lock) = files.lock_file("lock") else { return State::Stopped };
     for _ in 0..LOCK_LOOKS {
         match lock.try_lock() {
-            Ok(()) if alive(files).is_some() => return State::Running,
+            // One that does not answer runs as well.
+            Ok(()) if !matches!(alive(files), Ok(None)) => return State::Running,
             Ok(()) | Err(TryLockError::Error(_)) => return State::Stopped,
             Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
         }
@@ -1234,6 +1287,57 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_that_does_not_answer_is_not_forgotten() {
+        let s = setting("silent");
+        s.start(&s.asked()).unwrap();
+        let real = s.files.running().unwrap();
+        // It takes connections and says nothing, as a QEMU that is held.
+        let silent = s.folder.path().join("silent");
+        let _listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+        Running { control: silent, ..real.clone() }.note(&s.files).unwrap();
+        for ended in [stop(&s.files).map(drop), s.start(&s.asked()).map(drop)] {
+            let error = ended.unwrap_err();
+            assert!(error.message.contains(&format!("process {}", real.pid)), "{error}");
+            assert_eq!(s.files.running().unwrap().uuid, real.uuid);
+        }
+        assert_eq!(state(&s.files), State::Running);
+        real.note(&s.files).unwrap();
+        assert!(stop(&s.files).unwrap(), "it answers again");
+    }
+
+    #[test]
+    fn a_start_says_that_it_waits_for_another() {
+        let s = setting("waits");
+        s.files.make().unwrap();
+        let lock = s.files.lock().unwrap();
+        let other = std::thread::spawn(move || {
+            std::thread::sleep(LOCK_PAUSE * 20);
+            drop(lock);
+        });
+        let (client, said) =
+            hold(|| start(&s.files, &s.tools, &s.asked(), Say::uncolored(Form::Lines)).map(drop));
+        client.unwrap();
+        other.join().unwrap();
+        assert!(
+            said[0].contains("another `dukovo` that starts or stops the test machine"),
+            "{said:?}"
+        );
+    }
+
+    #[test]
+    fn a_machine_that_was_not_used_for_a_while_has_its_clock_set_again() {
+        let s = setting("clock");
+        let client = s.start(&s.asked()).unwrap();
+        let set = || s.guest().iter().filter(|line| *line == "machine-awake").count();
+        keep_time(&s.files, &client).unwrap();
+        assert_eq!(set(), 0, "it was set as the machine started");
+        fs::write(s.files.at("used"), (now() - CLOCK_TIME.as_secs()).to_string()).unwrap();
+        keep_time(&s.files, &client).unwrap();
+        keep_time(&s.files, &client).unwrap();
+        assert_eq!(set(), 1);
+    }
+
+    #[test]
     fn a_full_disk_is_said_with_what_reset_gives_back() {
         let s = setting("full");
         s.start(&s.asked()).unwrap();
@@ -1300,6 +1404,48 @@ mod tests {
         drop(starting);
         keeper.join().unwrap();
         assert_eq!(state(&s.files), State::Stopped);
+    }
+
+    #[test]
+    fn a_keeper_asks_a_machine_that_does_not_answer_again() {
+        let s = setting("asks");
+        s.start(&s.asked()).unwrap();
+        let real = s.files.running().unwrap();
+        let silent = s.folder.path().join("silent");
+        let listener = std::os::unix::net::UnixListener::bind(&silent).unwrap();
+        Running { control: silent, ..real.clone() }.note(&s.files).unwrap();
+        let files = s.files.clone();
+        let keeper = std::thread::spawn(move || {
+            keep(&files, Duration::ZERO, LOCK_PAUSE * 10).unwrap();
+        });
+        // It asks, and is given no answer.
+        let (asked, _) = listener.accept().unwrap();
+        let lock = loop {
+            assert!(!keeper.is_finished(), "it gave up");
+            if let Some(lock) = s.files.try_lock("lock").unwrap() {
+                break lock;
+            }
+            std::thread::sleep(LOCK_PAUSE);
+        };
+        real.note(&s.files).unwrap();
+        drop((asked, listener, lock));
+        keeper.join().unwrap();
+        assert_eq!(state(&s.files), State::Stopped);
+        assert!(s.fake.lines("qmp.log").contains(&"quit ".into()));
+    }
+
+    #[test]
+    fn a_computer_that_changes_its_name_keeps_the_snapshot() {
+        let s = setting("renamed");
+        s.start(&s.asked()).unwrap();
+        stop(&s.files).unwrap();
+        let renamed = KEY.replace("laptop", "desk");
+        s.start(&Start { developer_key: renamed, ..s.asked() }).unwrap();
+        assert!(s.fake.args(1).contains(&"-loadvm".into()));
+        stop(&s.files).unwrap();
+        let other = "untrusted comment: laptop\nRWOTHER\n".to_string();
+        s.start(&Start { developer_key: other, ..s.asked() }).unwrap();
+        assert!(!s.fake.args(2).contains(&"-loadvm".into()), "another key is another machine");
     }
 
     #[test]

@@ -140,3 +140,5 @@ pub enum PrintOutcome {
     /// It could not be printed, and why.
     Failed(Words),
 }
+
+crate::recording::kept::own_variants!(PrintOutcome { Printed, Canceled; Failed(why) });

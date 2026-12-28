@@ -12,6 +12,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "accounts"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+]
+
+[[package]]
+name = "acl"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
+]
+
+[[package]]
 name = "actions"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -559,6 +574,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "docd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "acl",
+ "file-inside",
+ "file-job",
+ "file-types",
+ "file-work",
+ "folder-server",
+ "launchers",
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -810,6 +846,28 @@ dependencies = [
  "serde",
  "serde_json",
  "sysapi",
+]
+
+[[package]]
+name = "file-job"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "acl",
+ "aes 0.9.3",
+ "cbc",
+ "ctr 0.10.1",
+ "file-inside",
+ "file-types",
+ "file-work",
+ "hmac 0.13.0",
+ "libc",
+ "lzma-rust2",
+ "pbkdf2 0.13.0",
+ "sha1",
+ "sha2 0.11.1",
+ "sysapi",
+ "zlib-rs",
+ "zstd",
 ]
 
 [[package]]
@@ -3075,8 +3133,10 @@ dependencies = [
  "actionsd",
  "authenticode",
  "consent",
+ "docd",
  "dukui",
  "dukui-actions-protocol",
+ "dukui-pdf",
  "dukui-render",
  "dukui-text",
  "fatmap",

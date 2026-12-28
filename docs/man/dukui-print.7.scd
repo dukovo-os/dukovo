@@ -64,11 +64,14 @@ _print::Text::new(&document)_
 _print::Table::new(headers, rows)_
 	Rows with the headers over each page. The columns share the page's
 	width by what is in them, and a column of numbers stands at its end. A
-	row stays on one page.
+	row stays on one page. A table with more columns than fit side by side,
+	each half an inch wide at the least, is drawn smaller as a whole, to a
+	quarter of its size at the least, and the sheet says so.
 
 _print::Picture::new(source)_
 	One picture on one page, as large as fits. *.description(..)* says
-	what is on it to who cannot see it.
+	what is on it to who cannot see it; without it the job's name is read,
+	or else the title of the PDF.
 
 _print::View::new(make)_
 	A view, as a window would show it: see below.
@@ -103,6 +106,10 @@ keeps it whole, if a page has room for it.
 A view that is wider than the paper is made smaller until it fits, to a
 quarter of its size at the least. The sheet says so.
 
+Each page waits for its pictures, however long they take to be read. Where one
+of a page that is written cannot be read, and *.failed(..)* gives nothing in its
+place, no PDF is made, and the error names the picture.
+
 # A JOB OF YOUR OWN
 
 ```
@@ -126,7 +133,8 @@ impl PrintJob for Labels {
 
 DukUI calls it on another thread, for one page at a time and in any order: the
 page that the person looks at comes first. A job without pages cannot be
-saved, and the sheet says that there is nothing to print.
+saved: the sheet says that there is nothing to print, and _pdf::write_ gives
+an error.
 
 A page is measured in points, 72 to the inch, from its top left corner.
 
@@ -198,7 +206,9 @@ fn cover(orders: Vec<Order>) -> Image {
 ```
 
 It is drawn in the look the person has set, or in the one that *.scheme(..)*
-names, with nothing behind it unless *.background(..)* says what.
+names, with nothing behind it unless *.background(..)* says what. A picture
+in the view that has not been read after five seconds, and any after it, is
+left to its placeholder.
 
 # WHAT THE PERSON SEES
 
@@ -219,14 +229,17 @@ will be. In a small window, or with large text, the choices stand alone.
 |  Enter
 :  asks where to save the file
 |  Escape
-:  stops the saving, or closes the sheet
+:  stops the saving, or closes the sheet; a second time, closes it at once
 
-_Some of them_ takes pages and ranges: _1-3, 5_.
+_Some of them_ takes pages and ranges, in the digits of any script: _1-3, 5_.
+Where all of them are past the last page, the sheet says how many there are.
+With no margins there is no room for page numbers, and their box is dimmed.
 
 Only the pages in sight are drawn, so a document of thousands of pages opens
 as quickly as a short one. A save shows how far it is and can be stopped. The
 file is there once all of it is written, and one that is stopped or fails
-leaves what was there before.
+leaves what was there before. A stop that comes when the file is in its place
+already changes nothing, and the print ends as saved.
 
 # TESTING
 

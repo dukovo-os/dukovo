@@ -94,11 +94,9 @@ impl Scene {
                 let unpacked = make::pack(&folder, &file).unwrap();
                 let rust = (made.part == "rust")
                     .then(|| Rust { channel: NIGHTLY.into(), download: 1_000_000 });
-                let sdk: Number = made.sdk.parse().unwrap();
                 let entry = Entry::Package(Package {
-                    sdk,
+                    sdk: made.sdk.parse().unwrap(),
                     part: made.part.into(),
-                    channel: sdk.channel(),
                     unpacked,
                     dukovo: made.dukovo.into(),
                     rust,
@@ -467,6 +465,21 @@ fn install_brings_what_the_index_has_another_of() {
     assert!(scene.sdk("1.0/dev/new").is_file() && !scene.sdk("1.0/dev/icons").exists());
     let none = install_on(&env, &outside, Some("9.9".parse().unwrap()), false).unwrap_err();
     assert!(none.message.contains("there is no SDK 9.9"), "{none}");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_sdk_of_a_beta_is_for_those_alone_who_follow_the_betas() {
+    let scene = Scene::new("beta");
+    let beta = Number::of_version("1.1.0-beta.1").unwrap().to_string();
+    scene.publish(&[rust_package("1.0"), dev("1.0"), rust_package(&beta), dev(&beta)]);
+    let outside = Outside { rustup: scene.rustup(&format!("{NIGHTLY}-x\n")), ..scene.outside() };
+    let env = scene.env(true);
+    install_on(&env, &outside, None, false).unwrap();
+    assert_eq!(store::folders(&scene.dir.join("home/sdk")), ["1.0"]);
+    use_on(&env, &outside, "beta").unwrap();
+    install_on(&env, &outside, None, false).unwrap();
+    assert_eq!(store::folders(&scene.dir.join("home/sdk")), ["1.0", "1.1-beta.1"]);
 }
 
 #[test]
