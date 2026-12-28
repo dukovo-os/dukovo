@@ -5,7 +5,8 @@ What a program is to free() comes from malloc(): the lines of getline() and
 getdelim(), the text of open_memstream() and the path that realpath() makes.
 They came from the C library's own heap, which is not malloc()'s in a program
 that has a malloc() of its own. realpath() also says when there is no memory
-for the path. Meant for upstream.
+for the path. The allocator's own functions are weak, so that such a program
+links with the static library too. Meant for upstream.
 
 --- a/options/ansi/generic/stdio.cpp
 +++ b/options/ansi/generic/stdio.cpp
@@ -18,6 +19,64 @@ for the path. Meant for upstream.
  		if (!buffer) {
  			errno = ENOMEM;
  			return -1;
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -124,7 +124,9 @@
+ 	__mlibc_rand_engine.seed(s);
+ }
+ 
+-void *aligned_alloc(size_t alignment, size_t size) {
++// The allocator is weak: a program that is linked with the static library may
++// have one of its own.
++[[gnu::weak]] void *aligned_alloc(size_t alignment, size_t size) {
+ 	void *ptr;
+ 
+ 	// The alignment must be a power of two; the size may be any, as C17
+@@ -146,7 +148,7 @@
+ 	return ptr;
+ 
+ }
+-void *calloc(size_t count, size_t size) {
++[[gnu::weak]] void *calloc(size_t count, size_t size) {
+ 	// we want to ensure that count*size > SIZE_MAX doesn't happen
+ 	// to prevent overflowing, we divide both sides of the inequality by size and check with that
+ 	if(size && count > (SIZE_MAX / size)) {
+@@ -974,7 +976,7 @@
+ 
+ } // namespace
+ 
+-void free(void *ptr) {
++[[gnu::weak]] void free(void *ptr) {
+ #if !MLIBC_DEBUG_ALLOCATOR
+ 	if(cachePut(ptr))
+ 		return;
+@@ -982,7 +984,7 @@
+ 	freeToPool(ptr, __builtin_return_address(0));
+ }
+ 
+-void *malloc(size_t size) {
++[[gnu::weak]] void *malloc(size_t size) {
+ #if !MLIBC_DEBUG_ALLOCATOR
+ 	if(auto block = cacheTake(size))
+ 		return block;
+@@ -990,7 +992,7 @@
+ 	return mallocFromPool(size);
+ }
+ 
+-void *realloc(void *ptr, size_t size) {
++[[gnu::weak]] void *realloc(void *ptr, size_t size) {
+ 	auto nptr = getAllocator().reallocate(ptr, size);
+ 	// realloc(ptr, 0) frees ptr and returns a null pointer; any other
+ 	// null pointer means memory ran out.
+@@ -1003,7 +1005,7 @@
+ 	return nptr;
+ }
+ 
+-int posix_memalign(void **out, size_t align, size_t size) {
++[[gnu::weak]] int posix_memalign(void **out, size_t align, size_t size) {
+ 	if(align < sizeof(void *))
+ 		return EINVAL;
+ 	if(align & (align - 1)) // Make sure that align is a power of two.
 --- a/options/posix/generic/posix_stdlib.cpp
 +++ b/options/posix/generic/posix_stdlib.cpp
 @@ -269,7 +269,7 @@
