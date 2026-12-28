@@ -330,13 +330,6 @@ impl WindowHost {
     pub(super) fn send_list_commands<P: Platform>(&mut self, app: &mut Common<P>) {
         let now = (app.clock)();
         let mut sent = self.tree.sized();
-        let age = self.age(app);
-        let (sends, said) = self.tree.widget_sends(age);
-        sent.extend(sends);
-        for said in said {
-            let words = self.tree.env().text(&said);
-            self.tree.say(words, crate::access::Politeness::Polite);
-        }
         self.tree.each_list(|path, list| {
             sent.extend(list.take_sends(now).into_iter().map(|act| (path.to_vec(), act)));
         });
@@ -684,7 +677,7 @@ impl WindowHost {
                         if folded.get(at).is_some_and(|items| items.contains(&index)) {
                             return None;
                         }
-                        source.item_name(component, &snapshot, index).map(|name| env.text(&name))
+                        source.item_name(component, &snapshot, index).map(|name| env.text_of(name))
                     };
                     let taken = || match reads {
                         Reads::Slice => began.elapsed(),

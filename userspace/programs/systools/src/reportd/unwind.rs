@@ -5,9 +5,8 @@
 //! from the program counter, stack pointer and frame pointer the record
 //! holds and the copy of the stack it holds, with each program's call
 //! frame information (`.eh_frame`) and, where an address has none, the
-//! chain of frame pointers; then each address named from the names packed
-//! in the file, as the system's own programs have them (ADR 1359), or else
-//! from its symbol tables (`.symtab` and `.dynsym`), as far as it has any.
+//! chain of frame pointers; then each address named from the file's
+//! symbol table (`.symtab`, else `.dynsym`), as far as it has one.
 //!
 //! Only addresses and names come out: the stack's bytes are read here and
 //! nowhere else, and go with the record. The files are read from the
@@ -19,7 +18,6 @@ use std::collections::HashMap;
 use std::fs::File;
 use std::sync::Arc;
 
-use function_names::Function;
 use gimli::{
     BaseAddresses, CfaRule, EhFrame, EhFrameHdr, EndianSlice, LittleEndian, ParsedEhFrameHdr,
     Register, RegisterRule, UnwindContext, UnwindSection,
@@ -93,22 +91,28 @@ impl Frame {
     }
 }
 
+/// A function: its start, its size, and its name as the file has it. The name
+/// is made readable when it is asked for: a few bytes of a symbol can stand
+/// for a megabyte of a readable one.
+type Function = (u64, u64, String);
+
 /// The functions `symbols` name, by address, each once, up to the one whose
-/// name would make them more than `most` bytes. A name is made readable only
-/// when it is asked for: a few bytes of a symbol can stand for a megabyte of
-/// a readable one.
+/// name would make them more than `most` bytes.
 fn functions_of<'a>(
     symbols: impl Iterator<Item = (u64, u64, &'a str)>,
     most: usize,
 ) -> Vec<Function> {
     let mut kept = 0;
-    let functions = symbols
+    let mut functions: Vec<Function> = symbols
         .take_while(|(_, _, name)| {
             kept += name.len() + size_of::<Function>();
             kept <= most
         })
-        .map(|(start, size, name)| (start, size, name.to_string()));
-    function_names::sorted(functions.collect())
+        .map(|(start, size, name)| (start, size, name.to_string()))
+        .collect();
+    functions.sort_by_key(|f| (f.0, std::cmp::Reverse(f.1)));
+    functions.dedup_by_key(|f| f.0);
+    functions
 }
 
 /// An ELF file, read for unwinding and naming.
@@ -150,23 +154,18 @@ impl Elf {
             Some((section.data().ok()?.to_vec(), section.address()))
         };
         let text = elf.section_by_name(".text").map_or(0, |s| s.address());
-        let packed = section(function_names::SECTION)
-            .and_then(|(bytes, _)| function_names::unpack(&bytes, NAMES_MAX));
-        let functions = packed.unwrap_or_else(|| {
-            let symbols = elf
-                .symbols()
-                .chain(elf.dynamic_symbols())
-                .filter(|s| s.kind() == SymbolKind::Text && s.address() != 0)
-                .filter_map(|s| Some((s.address(), s.size(), s.name().ok()?)));
-            functions_of(symbols, NAMES_MAX)
-        });
+        let symbols = elf
+            .symbols()
+            .chain(elf.dynamic_symbols())
+            .filter(|s| s.kind() == SymbolKind::Text && s.address() != 0)
+            .filter_map(|s| Some((s.address(), s.size(), s.name().ok()?)));
         let build_id = elf.build_id().ok().flatten().map(super::server::hex);
         Ok(Elf {
             segments,
             eh_frame: section(".eh_frame"),
             eh_frame_hdr: section(".eh_frame_hdr"),
             text,
-            functions,
+            functions: functions_of(symbols, NAMES_MAX),
             build_id,
         })
     }
@@ -632,23 +631,10 @@ mod tests {
         for (size, read) in [(16, true), (SECTION_MAX + 1, false)] {
             let mut how = File::options();
             let file = how.read(true).write(true).create(true).truncate(true).open(&path).unwrap();
-            file.write_all_at(&with_section(".eh_frame", size), 0).unwrap();
+            file.write_all_at(&with_eh_frame(size), 0).unwrap();
             file.set_len(0x1000 + size).unwrap();
             assert_eq!(Elf::read(file).unwrap().eh_frame.is_some(), read, "{size}");
         }
-        std::fs::remove_file(&path).unwrap();
-    }
-
-    #[test]
-    fn the_names_packed_in_a_file_name_its_functions() {
-        let function = (0x2000, 16, "_ZN4sync5start17h0123456789abcdefE".to_owned());
-        let packed = function_names::pack(vec![function]).unwrap();
-        let mut bytes = with_section(function_names::SECTION, packed.len() as u64);
-        bytes.extend(packed);
-        let path = std::env::temp_dir().join(format!("unwind-names-{}", std::process::id()));
-        std::fs::write(&path, bytes).unwrap();
-        let elf = Elf::read(File::open(&path).unwrap()).unwrap();
-        assert_eq!(elf.function(0x2004), Some(("sync::start".into(), 4)));
         std::fs::remove_file(&path).unwrap();
     }
 
@@ -657,9 +643,9 @@ mod tests {
         Elf { segments, eh_frame: None, eh_frame_hdr: None, text: 0, functions, build_id: None }
     }
 
-    /// The start of an ELF file with the section `name` of `size` bytes at
+    /// The start of an ELF file with an `.eh_frame` of `size` bytes at
     /// 0x1000.
-    fn with_section(name: &str, size: u64) -> Vec<u8> {
+    fn with_eh_frame(size: u64) -> Vec<u8> {
         let mut bytes = vec![0u8; 0x1000];
         let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
         // Of 64 bits, for x86-64, with three section headers at 0x100, of
@@ -668,10 +654,8 @@ mod tests {
         put(16, &[2, 0, 62, 0, 1]);
         put(40, &0x100u64.to_le_bytes());
         put(52, &[64, 0, 56, 0, 0, 0, 64, 0, 3, 0, 1, 0]);
-        let names = format!("\0.names\0{name}\0");
-        put(0x80, names.as_bytes());
-        for (n, name, kind, at, size) in
-            [(1, 1u32, 3u32, 0x80u64, names.len() as u64), (2, 8, 1, 0x1000, size)]
+        put(0x80, b"\0.names\0.eh_frame\0");
+        for (n, name, kind, at, size) in [(1, 1u32, 3u32, 0x80u64, 18u64), (2, 8, 1, 0x1000, size)]
         {
             let header = 0x100 + n * 64;
             put(header, &name.to_le_bytes());

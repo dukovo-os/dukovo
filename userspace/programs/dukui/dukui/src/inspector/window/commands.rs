@@ -25,7 +25,7 @@ use crate::layout::{Align, Arrangement, Edge, Length, Space, arrange, scroll, sp
 use crate::menu::{ContextMenu, item};
 use crate::recording::past::Whose;
 use crate::render::Painter;
-use crate::widget::PointerPhase;
+use crate::widget::{KeyPhase, PointerPhase};
 use crate::{
     Cx, FileRequest, Text, button, canvas, context_menu, info_bar, table, table_column, text,
 };
@@ -291,7 +291,7 @@ impl Inspector {
             .on_key(move |key| {
                 let held = key.modifiers();
                 let of_shortcut = held.control || held.alt || held.logo || held.shift;
-                if of_shortcut {
+                if key.phase() == KeyPhase::Up || of_shortcut {
                     return None;
                 }
                 let to = match key.key() {

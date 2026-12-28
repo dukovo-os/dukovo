@@ -188,10 +188,7 @@ impl TestApp {
         self.press_button(at, Button::Primary, modifiers);
     }
 
-    /// Clicks the element of `role` named `name` twice, the second time as
-    /// soon as the first: a double click however slow the machine is. Two
-    /// clicks with [`TestApp::advance`] between them are two single ones once
-    /// it is longer than a double click may take.
+    /// Clicks the element of `role` named `name` twice.
     ///
     /// # Panics
     ///
@@ -371,12 +368,9 @@ impl TestApp {
 
     /// Sets the layout of the keyboard the test types on, over the US
     /// layout's, so a test reaches `Ctrl+Z` by the key a Russian or a
-    /// French person presses (ADR 1033), and a view's
-    /// [`KeyCode::label`](crate::widget::KeyCode::label) is that layout's.
+    /// French person presses (ADR 1033).
     pub fn set_layout(&mut self, layout: KeyboardLayout) {
         self.layout = layout;
-        self.give_prints();
-        self.settle_if_started();
     }
 
     /// Sends the key of `chord` down and up, with the modifiers held.
@@ -435,18 +429,6 @@ impl TestApp {
         self.tap_at(at);
     }
 
-    /// Has a finger tap the element of `role` named `name` twice, the second
-    /// time as soon as the first, as [`TestApp::double_click`] clicks it.
-    ///
-    /// # Panics
-    ///
-    /// When no one element of `role` is named `name`.
-    pub fn double_tap(&mut self, role: Role, name: &str) {
-        let at = self.middle_of(role, name);
-        self.tap_at(at);
-        self.tap_at(at);
-    }
-
     /// Has a finger tap the window at `at`, in points. A tap beside a small
     /// control is the nearest control's. A tap where a popup that takes the
     /// pointer is lands on the popup.
@@ -459,8 +441,7 @@ impl TestApp {
     }
 
     /// Has a finger hold the element of `role` named `name`, at its
-    /// middle, for as long as a [`long_press`](crate::long_press) of it takes
-    /// or its context menu to open, and lift.
+    /// middle, for long enough to open its context menu, and lift.
     ///
     /// # Panics
     ///
@@ -490,10 +471,6 @@ impl TestApp {
         (x, y): (f64, f64),
         down: bool,
     ) {
-        if down {
-            self.press_brings_the_window();
-            self.turn();
-        }
         let time = self.input_time();
         self.engine_mut().host.touch(window, (x - left, y - top), down, time);
     }
@@ -615,9 +592,6 @@ impl TestApp {
         }
         if let PointerKind::Button { pressed, .. } = kind {
             self.button_down = pressed;
-            if pressed {
-                self.press_brings_the_window();
-            }
         }
         let engine = self.engine_mut();
         let (window, (left, top)) =
@@ -636,16 +610,6 @@ impl TestApp {
             let left = PointerEvent { kind: PointerKind::Leave, ..event };
             platform.push(Event::Pointer(left));
             self.carry_drag(PointerKind::Move, (x, y), held);
-        }
-    }
-
-    /// Gives the window the keyboard that another program's has, as windowd
-    /// does before it tells the window of a press.
-    fn press_brings_the_window(&mut self) {
-        let engine = self.engine_mut();
-        let window = engine.window();
-        if engine.host.shown().is_without_keyboard() {
-            engine.host.platform_mut().push(Event::Focus { window, focused: true });
         }
     }
 
@@ -672,13 +636,9 @@ impl TestApp {
         self.settle();
     }
 
-    /// When input comes, on the frames' clock, as the platform stamps it: by
-    /// the test's clock, so that two presses are a double press or not at
-    /// every run alike. Where the frames wait for a screen
-    /// ([`TestApp::frames`]), it comes as they do, by the machine's.
-    pub(super) fn input_time(&self) -> Duration {
-        let engine = self.engine();
-        Duration::from_nanos(if self.real_frames { engine.now() } else { engine.input_time() })
+    /// When input comes, on the frames' clock, as the platform stamps it.
+    pub(super) fn input_time(&mut self) -> Duration {
+        Duration::from_nanos(self.engine_mut().now())
     }
 }
 

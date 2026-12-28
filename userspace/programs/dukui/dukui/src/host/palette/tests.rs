@@ -268,32 +268,6 @@ fn enter_in_the_shortcuts_window_runs_nothing() {
     assert!(ran().is_empty());
 }
 
-/// A window with nothing in it that takes the focus.
-struct Reads;
-
-impl Component for Reads {
-    type Command = Pad;
-
-    fn view(&self) -> Element<Pad> {
-        crate::text(Text::verbatim("Only words")).into_element()
-    }
-
-    fn run(&mut self, _command: Pad, _cx: &mut Cx<Reads>) {}
-}
-
-/// The shortcuts window opens as the palette closes, and is not placed
-/// against the surface that was the palette's.
-#[test]
-fn the_palette_opens_the_shortcuts_window_over_a_window_with_no_focus() {
-    let mut app = TestApp::showing(Reads);
-    open(&mut app);
-    type_in(&mut app, "keyboard shortcuts");
-    app.press("Enter");
-    app.expect(Role::Dialog, "Keyboard Shortcuts");
-    app.press("Escape");
-    app.expect_none(Role::Dialog, "Keyboard Shortcuts");
-}
-
 /// A window whose one button opens the palette.
 struct Asks;
 

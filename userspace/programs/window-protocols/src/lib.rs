@@ -43,7 +43,6 @@ pub mod reader;
 pub mod screens;
 pub mod session;
 pub mod shell;
-pub mod tabs;
 pub mod taskbar;
 pub mod test_input;
 pub mod title_bar;

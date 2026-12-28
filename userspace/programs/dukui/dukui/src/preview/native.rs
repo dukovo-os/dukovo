@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use dukui_host::report::HOME;
 use dukui_host::shown::{Allowed, Shown};
 use dukui_host::window::{self, Show};
-use dukui_host::{Dress, Icon, Kit, Stage};
+use dukui_host::{Dress, Kit, Stage};
 use dukui_platform::{Size, WindowOptions};
 
 #[cfg(not(target_os = "macos"))]
@@ -42,28 +42,21 @@ const FIRST: Size = Size { width: 960, height: 640 };
 
 /// Runs the app that `make` makes in a window with the system's own frame,
 /// and returns once its last window closed. The window's ID for the system
-/// is `id`, its icon is the SVG or PNG image `icon` where the system shows
-/// one of the window's own, and what the app stores goes into `data`. The app
-/// is made on a thread of its own, since macOS keeps the program's first for
-/// the window.
+/// is `id`, and what the app stores goes into `data`. The app is made on a
+/// thread of its own, since macOS keeps the program's first for the window.
 ///
-/// Only the windows of `dukovo preview` and `dukovo trace` start so. What an
-/// app is allowed on Dukovo by its person is allowed here, and what only
-/// Dukovo has, as its notifications, is not there.
+/// Only `dukovo preview` starts so. What an app is allowed on Dukovo by its
+/// person is allowed here, and what only Dukovo has, as its notifications,
+/// is not there.
 ///
 /// # Errors
 ///
 /// When there is no desktop to show a window on, or it goes, and when the
 /// app has no window.
-pub fn launch(
-    id: &str,
-    icon: &[u8],
-    data: PathBuf,
-    make: impl FnOnce() -> App + Send + 'static,
-) -> Result {
+pub fn launch(id: &str, data: PathBuf, make: impl FnOnce() -> App + Send + 'static) -> Result {
     settings::follow_computer();
     // It is no app of the project in the current folder.
-    let show = showing(id, Dress::Bare, Kit { icon: Icon::new(icon.to_vec()), ..kit() });
+    let show = showing(id, Dress::Bare, Kit { icon: None, ..kit() });
     let ran = window::show(show, move |stage| kept(make(), stage, data));
     ran.unwrap_or_else(|error| Err(not_shown(id, &error)))
 }

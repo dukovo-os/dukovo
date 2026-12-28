@@ -269,31 +269,6 @@ remove one, choose **Uninstall** in its menu. You are asked first, and can
 say what becomes of its data. The files of an app are not moved or renamed
 by hand, as it would not start any more.
 
-## What you make in an app
-
-A letter, a drawing or a list has a window with its name in the title. Apps
-made with Dukovo's toolkit save it for you two seconds after you stop typing.
-A dot before the name says that something is not in the file yet.
-
-Press the name to give it another, to move it to another folder, or to see
-when it was saved. What you have not named yet is kept as well: close the
-lid, sign out or lose power, and it is there when you open the app again.
-**Settings**, **Apps**, **Documents** lists what was never saved, with
-**Open** and **Delete**.
-
-To go back to how it was, choose **File**, **Revert to...**. The document as
-it is now stands at the left, an earlier version at the right, and the line
-below has a mark for each. **Restore this one** takes it back, and **Undo**
-undoes that. Apps keep all versions of the last day, one an hour for a week,
-one a day for a month, and one a week after that. The same page of Settings
-says how much room they take, and clears them.
-
-If you would rather say yourself when a document is saved, choose **When I
-press Save** there. You are then asked when you close a window with changes.
-
-**File**, **Print or save as PDF...** makes a PDF of it. Dukovo drives no
-printer yet.
-
 ## Who may use it
 
 Choose a file or folder and press **Alt+Enter** for its **Properties**.

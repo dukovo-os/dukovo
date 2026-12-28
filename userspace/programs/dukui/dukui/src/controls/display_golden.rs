@@ -23,14 +23,12 @@ use super::display_tests::*;
 use super::golden::sheets;
 use super::tests::{Cmd, E};
 use super::{
-    CanvasCx, avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, status_page,
-    swatch, text,
+    avatar, avatar_stack, calendar, canvas, card, image, keys_label, meter, status_page, swatch,
+    text,
 };
 use crate::format::PersonName;
 use crate::image::{Alpha, Image, ImageSource};
 use crate::layout::Length;
-use crate::render::Painter;
-use crate::style::Border;
 use crate::time::settings::{begin_batch, forget_batches, set_zone_for_test};
 use crate::time::{Date, TimeZone};
 use crate::{IntoElement, Presence, Text, col, row};
@@ -103,16 +101,6 @@ fn avatars_in_their_variants() {
 
 #[test]
 fn cards_in_their_variants() {
-    let scene = || {
-        let draw = |painter: &mut Painter<'_>, view: &CanvasCx<'_, '_>| {
-            let all = Rect::new(Point::new(0.0, 0.0), view.size());
-            painter.fill(&all, view.color(Token::Accent));
-        };
-        canvas::<Cmd>(draw).height(Length::Fixed(30.0))
-    };
-    let level = |name: &'static str| {
-        card(text(Text::verbatim(name))).picture(scene()).width(Length::Fixed(84.0))
-    };
     let view: E = col![
         card(col![
             text(Text::verbatim("Notes")).heading(),
@@ -121,11 +109,10 @@ fn cards_in_their_variants() {
         card(row![text(Text::verbatim("Open")), super::button(Cmd::Save)].spacing(8.0))
             .on_activate(Cmd::Pin(true)),
         card(text(Text::verbatim("Locked"))).on_activate(Cmd::Locked(false)),
-        row![level("First").border(Border::Chosen), level("Second")].spacing(12.0),
     ]
     .padding(10.0)
     .spacing(12.0);
-    sheets("card", Size::new(200.0, 268.0), &view);
+    sheets("card", Size::new(200.0, 190.0), &view);
 }
 
 #[test]
@@ -160,11 +147,6 @@ fn calendars_in_their_variants() {
     let view: crate::element::Element<Day> =
         col![calendar(day(15), Day::Show).marked([day(3), day(15), day(24)]),].padding(8.0);
     sheets("calendar", Size::new(226.0, 190.0), &view);
-    // December 9 is today, so the days after it are faint.
-    let tiles: crate::element::Element<Day> =
-        col![calendar(day(7), Day::Show).marked([day(1), day(2), day(7), day(9)]).tiles()]
-            .padding(8.0);
-    sheets("calendar-tiles", Size::new(345.0, 292.0), &tiles);
 }
 
 #[test]
@@ -267,20 +249,4 @@ fn the_rating_example_in_its_variants() {
             .padding(8.0)
             .spacing(8.0);
     sheets("rating", Size::new(110.0, 90.0), &view);
-}
-
-#[test]
-fn badges_of_words_in_their_variants() {
-    use super::{BadgeTone, badge};
-    let one = |words: &'static str, tone| badge(Text::verbatim(words)).tone(tone);
-    let view: E = col![
-        one("today", BadgeTone::Muted),
-        one("gold frame", BadgeTone::Highlighted),
-        one("solved", BadgeTone::Ok),
-        one("almost full", BadgeTone::Warning),
-        one("damaged", BadgeTone::Danger),
-    ]
-    .padding(8.0)
-    .spacing(8.0);
-    sheets("badge_words", Size::new(130.0, 160.0), &view);
 }

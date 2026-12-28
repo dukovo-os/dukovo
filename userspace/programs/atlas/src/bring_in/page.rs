@@ -130,7 +130,7 @@ impl Page<'_> {
         }));
         let below = row![line, shown].spacing(Space::Related).align(Align::End);
         let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
-        let room = Inset::vertical(8.0).horizontal(AROUND).bottom(6.0);
+        let room = Inset::of(8.0, AROUND).bottom(6.0);
         ground(Ground::Head, head.padding(room))
     }
 
@@ -170,7 +170,7 @@ impl Page<'_> {
         let words = text(words).width(Length::Fill);
         let line = row![sized(icon::decorative("dialog-warning"), 16.0), words, again];
         let line = line.spacing(Space::Related).align(Align::Center);
-        Some(ground(Ground::Head, line.padding(Inset::vertical(7.0).horizontal(AROUND))))
+        Some(ground(Ground::Head, line.padding(Inset::of(7.0, AROUND))))
     }
 
     /// The photos by day.

@@ -656,40 +656,10 @@ keywords = ["sd", "card", "memory", "flash"]
 size = 48
 
 [[icon]]
-name = "media-frame-next"
-shows = "A blue ball with a bar and a triangle after it, the next frame of what is held"
-keywords = ["video", "animation", "game", "step", "forward"]
-size = 16
-
-[[icon]]
-name = "media-frame-previous"
-shows = "A blue ball with a bar and a triangle before it, the frame before in what is held"
-keywords = ["video", "animation", "game", "step", "back"]
-size = 16
-
-[[icon]]
 name = "media-optical"
 shows = "An optical disc"
 keywords = ["cd", "dvd", "bluray", "disc"]
 size = 48
-
-[[icon]]
-name = "media-playback-pause"
-shows = "A blue ball with two bars, for holding what plays"
-keywords = ["hold", "stop", "wait", "video", "music", "game"]
-size = 16
-
-[[icon]]
-name = "media-playback-start"
-shows = "A blue ball with a triangle, for playing"
-keywords = ["play", "resume", "video", "music", "game"]
-size = 16
-
-[[icon]]
-name = "media-skip-backward"
-shows = "A blue ball with a bar and two triangles pointing at it, for the beginning"
-keywords = ["start", "again", "rewind", "first", "previous"]
-size = 16
 
 [[icon]]
 name = "message-rfc822"

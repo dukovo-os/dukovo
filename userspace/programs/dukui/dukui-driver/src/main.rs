@@ -110,12 +110,6 @@
 //!   and may start a program's fling, and says `fingers up`; `fingers 0 0`
 //!   does the same. Both end with status 1 if the window server's test
 //!   input is older than version 5.
-//! - `mouse DX DY [REPORTS]`: moves a mouse by DX counts right and DY down
-//!   in each of that many reports, one if none is given, 8,000 a second as
-//!   the fastest mice for games do, and says `mouse DX DY REPORTS in N ms`.
-//!   The pointer goes as the person's speed for mice has it, and a program
-//!   that holds the pointer hears the counts. Ends with status 1 if the
-//!   window server's test input is older than version 7.
 //! - `tell NAME LINE...`: writes the words, joined with single spaces, to
 //!   the socket of the `dukui-test` window called NAME. It does not
 //!   connect to the desktop.
@@ -153,7 +147,6 @@ usage: dukui-driver windows
        dukui-driver drag ROLE NAME to ROLE NAME
        dukui-driver scroll up|down|left|right [CLICKS]
        dukui-driver fingers DX DY|up
-       dukui-driver mouse DX DY [REPORTS]
        dukui-driver tell NAME LINE";
 
 fn main() -> ExitCode {

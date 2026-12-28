@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 struct Player {
@@ -129,18 +128,4 @@ fn copying_and_storage_are_named() {
     let mut app = TestApp::showing(Library);
     app.expect(Role::ProgressBar, "Copying songs");
     app.expect(Role::Meter, "Storage used");
-}
-
-#[test]
-fn the_volume_is_read_as_a_slider() {
-    let mut app = TestApp::new(slider_picture());
-    roles::hold(&mut app, &[("slider", Role::Slider, "Volume")]);
-}
-
-#[test]
-fn what_goes_on_and_what_is_full_are_told_apart() {
-    let mut app = TestApp::new(progress_picture());
-    let elements =
-        [("progress", Role::ProgressBar, "Copying songs"), ("meter", Role::Meter, "Storage used")];
-    roles::hold(&mut app, &elements);
 }

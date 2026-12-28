@@ -17,10 +17,10 @@ use super::views::parts::{Acts, Backing, Face, Lie, Spot, Takes, at, backed, lis
 use super::views::{app_name, hidden, icon, spoken, title};
 use super::{over, own_picture, points};
 use crate::desk::{Desk, DeskCommand, PreviewCommand, ViewCommand};
-use crate::look::{Face as PlateFace, Ground, cross, ground, plate, unsaved, words};
+use crate::look::{Face as PlateFace, Ground, cross, ground, plate, words};
 use crate::pictures::Own;
 use crate::previews::{
-    Arrangement, BESIDE, Card, LIST_WIDE, arrange, card_size, picture_box, scrolled_to, start_of,
+    AROUND_PICTURE, Arrangement, BESIDE, Card, LIST_WIDE, arrange, card_size, scrolled_to, start_of,
 };
 use crate::taskbar::Which;
 use crate::taskbar::titles::Laid;
@@ -39,11 +39,6 @@ const INSET: f64 = 7.0;
 /// How high a card's title is, and where its picture's box starts.
 const TITLE: f64 = 20.0;
 const PICTURE_TOP: f64 = INSET + TITLE + 5.0;
-
-/// The line under the picture of a window that shows something not saved: how
-/// high it is, and the room before its words.
-const UNSAVED: f64 = 19.0;
-const UNSAVED_INSET: f64 = 4.0;
 
 /// The room between the pictures of a group's windows.
 const BETWEEN: f64 = 2.0;
@@ -160,10 +155,9 @@ fn shown(desk: &Desk, entry: &Entry, room: Size) -> Element<PreviewsCommand> {
     if entry.minimized || entry.stuck { shown.opacity(DIMMED) } else { shown }
 }
 
-/// The title of `entry`, after a dot where what it shows is not saved.
-fn marked_title(entry: &Entry) -> Text {
-    let title = title(entry);
-    if entry.edited { t!("window-edited-title", title = title) } else { title }
+/// The picture box of a card of the size `card`.
+fn boxed(card: Size) -> Size {
+    Size::new(card.width - AROUND_PICTURE.width, card.height - AROUND_PICTURE.height)
 }
 
 /// The picture of `entry` in a card's box.
@@ -196,31 +190,23 @@ fn group_picture(desk: &Desk, entries: &[Entry], within: Size) -> Placed {
     entries.iter().map(part).collect()
 }
 
-/// A card: `icon` and `title` over the box of `pictures`, which is as large
-/// as `within`, over that what it shows is not saved where it is `edited`.
+/// A card: `icon` and `title` over the box of `pictures`.
 fn card(
     icon: Element<PreviewsCommand>,
     title: Text,
-    (within, pictures): (Size, Placed),
-    edited: bool,
+    pictures: Placed,
     size: Size,
 ) -> Element<PreviewsCommand> {
     let title_left = INSET + SMALL_ICON + CARD_GAP;
     let title_width = size.width - title_left - INSET - CLOSE.width - CARD_GAP;
     // The windows of a screen lie the same whichever way its words run.
+    let within = boxed(size);
     let pictures = backed(Backing::Picture, at(within, false, pictures));
-    let mut parts = vec![
+    let parts = vec![
         (rect(INSET, INSET, SMALL_ICON, TITLE), Lie::Middle, icon),
         (rect(title_left, INSET, title_width, TITLE), Lie::Start, words(title).into_element()),
         (rect(INSET, PICTURE_TOP, within.width, within.height), Lie::Fill, pictures),
     ];
-    if edited {
-        let under = PICTURE_TOP + within.height;
-        let width = within.width - 2.0 * UNSAVED_INSET;
-        let line = unsaved(t!("not-saved-yet"));
-        let place = rect(INSET + UNSAVED_INSET, under, width, UNSAVED);
-        parts.push((place, Lie::Start, line.into_element()));
-    }
     at(size, true, parts)
 }
 
@@ -275,13 +261,6 @@ impl PreviewsPanel {
         open.map_or_else(Vec::new, |open| desk.cards(open.screen, &open.which))
     }
 
-    /// The window that `card` of the open previews shows.
-    fn window_of(desk: &Desk, card: Card) -> Option<Entry> {
-        let Card::Window(id) = card else { return None };
-        let open = desk.previews()?;
-        desk.previewed(open.screen, &open.which).into_iter().find(|entry| entry.id == id)
-    }
-
     /// Where the middle of the button `which` lies along the taskbar, from
     /// its start, in the screen's points.
     fn center(&self, desk: &Desk, which: &Which) -> f64 {
@@ -303,10 +282,7 @@ impl PreviewsPanel {
         let text = system::accessibility().text_size();
         let within = |length: u32, around: f64| ((f64::from(length) - around) / text).max(0.0);
         let room = Size::new(within(width, around.0), within(height, around.1));
-        let mut card = card_size(desk.settings().previews.size);
-        if cards.iter().any(|&card| Self::window_of(desk, card).is_some_and(|entry| entry.edited)) {
-            card.height += UNSAVED;
-        }
+        let card = card_size(desk.settings().previews.size);
         let arrangement = arrange(cards.len().max(1), self.first, room, card);
         let size = (points(arrangement.size.width), points(arrangement.size.height));
         let center = desk.previews().map_or(0.0, |open| self.center(desk, &open.which));
@@ -323,16 +299,17 @@ impl PreviewsPanel {
         list: bool,
         size: Size,
     ) -> Option<(Element<PreviewsCommand>, Text, usize)> {
-        let within = picture_box(desk.settings().previews.size);
         match card_of {
-            Card::Window(_) => {
-                let entry = Self::window_of(desk, card_of)?;
-                let (icon, title) = (icon(desk, &entry, SMALL_ICON), marked_title(&entry));
+            Card::Window(id) => {
+                let open = desk.previews()?;
+                let entry =
+                    desk.previewed(open.screen, &open.which).into_iter().find(|e| e.id == id);
+                let entry = entry?;
+                let icon = icon(desk, &entry, SMALL_ICON);
                 let content = if list {
-                    row(icon, title, size)
+                    row(icon, title(&entry), size)
                 } else {
-                    let picture = picture(desk, &entry, within);
-                    card(icon, title, (within, picture), entry.edited, size)
+                    card(icon, title(&entry), picture(desk, &entry, boxed(size)), size)
                 };
                 Some((content, spoken(&entry), 1))
             }
@@ -344,8 +321,7 @@ impl PreviewsPanel {
                 let content = if list {
                     row(icon, title, size)
                 } else {
-                    let pictures = group_picture(desk, &entries, within);
-                    card(icon, title, (within, pictures), false, size)
+                    card(icon, title, group_picture(desk, &entries, boxed(size)), size)
                 };
                 Some((content, name, count))
             }

@@ -1,6 +1,0 @@
-format = 1
-prefix = "court"
-
-[internal.set-playing]
-args = [{ name = "value", type = "bool" }]
-value = "value"

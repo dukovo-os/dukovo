@@ -18,7 +18,6 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
-use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::rc::Rc;
 
@@ -194,18 +193,16 @@ pub enum KeyedMake<C> {
 
 /// Lets a component's views show the commands of the group `G`, which run
 /// where `G` runs: `#[commands(uses(NoteCommand))]` on a window's
-/// commands lets its controls offer the notes model's, and
-/// `#[commands(uses(WindowCommand))]` on a part's those of the window that
-/// holds it. It adds no variant, so the component's `run` never sees a `G`.
-/// Every group uses itself.
+/// commands lets its controls offer the notes model's. It adds no
+/// variant, so the window's `run` never sees a `G`. Every group uses
+/// itself.
 #[diagnostic::on_unimplemented(
     message = "the views of `{Self}` cannot hold commands of `{G}`",
     note = "add `uses({G})` to the group's `#[commands(..)]`"
 )]
 pub trait Uses<G: Commands>: Commands {
     /// Where a `G` held in a view of `Self` goes: `Route::Own` for a
-    /// group's own commands, `Route::model::<G>()` for a model's and
-    /// `Route::holder::<G>()` for a component's.
+    /// group's own commands, `Route::model::<G>()` for a model's.
     #[doc(hidden)]
     fn route() -> Route;
 }
@@ -230,76 +227,13 @@ pub enum Route {
         /// The model's type's name, for a debug build's message.
         name: &'static str,
     },
-    /// To the root component of the window, which has this group: what DukUI
-    /// shows in the view of a part of its own.
-    Window {
-        /// The group's type.
-        group: TypeId,
-    },
-    /// To the nearest component whose commands these are among those that
-    /// hold the one whose view holds it.
-    Holder {
-        /// The type of the group.
-        group: TypeId,
-        /// Its name, for a debug build's message.
-        name: &'static str,
-    },
 }
 
 impl Route {
-    /// The route of a command of the group `G` of a component.
-    #[must_use]
-    pub fn holder<G: Commands>() -> Route {
-        Route::Holder { group: TypeId::of::<G>(), name: std::any::type_name::<G>() }
-    }
-
     /// The route of a command of the model group `G`.
     #[must_use]
     pub fn model<G: ModelCommands>() -> Route {
         Route::Model { model: TypeId::of::<G::Model>(), name: std::any::type_name::<G::Model>() }
-    }
-
-    /// The route of a command of the group `G` that the window's root
-    /// component has.
-    pub(crate) fn window<G: Commands>() -> Route {
-        Route::Window { group: TypeId::of::<G>() }
-    }
-}
-
-/// A group that `uses(..)` names, to tell a model's from a component's: the
-/// derive writes `(&&Used::<G>::NAMED).route()` with both traits in scope,
-/// which is resolved as [`Probe`](crate::text::Probe) is.
-#[doc(hidden)]
-pub struct Used<G>(PhantomData<fn() -> G>);
-
-impl<G: Commands> Used<G> {
-    /// The group `G`.
-    pub const NAMED: Used<G> = Used(PhantomData);
-}
-
-/// The route to a group of a model.
-#[doc(hidden)]
-pub trait OfModel {
-    /// The route.
-    fn route(&self) -> Route;
-}
-
-impl<G: ModelCommands> OfModel for &Used<G> {
-    fn route(&self) -> Route {
-        Route::model::<G>()
-    }
-}
-
-/// The route to any other group, which a component has.
-#[doc(hidden)]
-pub trait OfHolder {
-    /// The route.
-    fn route(&self) -> Route;
-}
-
-impl<G: Commands> OfHolder for Used<G> {
-    fn route(&self) -> Route {
-        Route::holder::<G>()
     }
 }
 

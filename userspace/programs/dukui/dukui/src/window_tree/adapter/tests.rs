@@ -94,7 +94,7 @@ fn leaf(id: u32, node: Node) -> AccessNode {
     AccessNode {
         id,
         path: vec![usize::try_from(id).unwrap()],
-        node: node.into(),
+        node,
         bounds: Rect::new(Point::new(2.0, 4.0), Size::new(30.0, 10.0)),
         offers: Vec::new(),
         sends: None,
@@ -162,6 +162,8 @@ fn every_role_reaches_the_reader_as_section_17_8_names_it() {
             "TextField" => "Field",
             "ListItem" => "Item",
             "TabList" => "Tabs",
+            // The reader has no role for a splitter and says nothing for it.
+            "Separator" => "Unknown",
             same => same,
         };
         let read = tree.node(id).map(|node| format!("{:?}", node.role));
@@ -244,29 +246,6 @@ fn a_node_s_words_value_level_reason_actions_and_commands_reach_the_reader() {
         (play.states.as_slice(), play.reason.as_str()),
         (&[tree::State::Disabled][..], "Nothing to play")
     );
-}
-
-#[test]
-fn the_reader_is_on_the_part_the_keyboard_works_on_while_its_widget_has_it() {
-    let part = |id: u32, focused: bool| {
-        let mut square = with_role(Role::Cell);
-        if focused {
-            square.set_state(State::Focused);
-        }
-        AccessNode { path: vec![2], part: Some(id.into()), ..leaf(id, square) }
-    };
-    let mut row = AccessNode { path: vec![2], part: Some(3), ..leaf(3, with_role(Role::Row)) };
-    row.children = vec![part(4, false), part(5, true)];
-    let mut board = leaf(2, with_role(Role::Group));
-    board.children = vec![row];
-    let nodes = [board, leaf(6, with_role(Role::Button))];
-    let mut adapter = Adapter::new();
-    let mut focus = |on| {
-        let update = adapter.update(&nodes, ("Notes", SIZE), Some(on), &Env::for_tests());
-        update.map(|update| update.focus)
-    };
-    assert_eq!(focus(2), Some(NodeId(5)));
-    assert_eq!(focus(6), Some(NodeId(6)), "another widget has the keyboard");
 }
 
 #[test]
@@ -429,24 +408,4 @@ fn what_is_said_is_a_live_node_as_urgent_as_asked() {
         assert_eq!(said.live(), Some(live));
         assert_eq!(said.label(), Some("Disk full"));
     }
-}
-
-#[test]
-fn a_dialog_with_a_new_root_is_sent_with_the_parts_that_are_as_before() {
-    let (env, mut adapter) = (Env::for_tests(), Adapter::new());
-    let mut tile = leaf(3, with_role(Role::Button));
-    tile.part = Some(1);
-    let framed = |role: Role| {
-        let mut frame = leaf(2, with_role(role));
-        frame.children = vec![tile.clone()];
-        frame
-    };
-    let mut sent = |frame: AccessNode| {
-        let update = adapter.update_dialog(&[frame], &[], ("Notes", true), None, &env);
-        let mut ids: Vec<_> = update.expect("a change").nodes.iter().map(|(id, _)| id.0).collect();
-        ids.sort_unstable();
-        ids
-    };
-    assert_eq!(sent(framed(Role::Dialog)), [2, 3]);
-    assert_eq!(sent(framed(Role::Group)), [2, 3, super::dialog_root().0]);
 }

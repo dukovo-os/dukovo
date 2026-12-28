@@ -35,7 +35,6 @@ use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::machine::{self, Machine, Stream, Wanted};
-use crate::offers;
 use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
@@ -137,7 +136,6 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     pictures::forget(&pictures)?;
     let mut tests = ready.cargo().host("test");
     tests.envs([pictures.variable()]);
-    let offers = offers::Tested::by(&mut tests, &ready)?;
     let keep = ready.cargo().folder();
     let explored = time.map(|_| explore::Explorers::new(&keep)).transpose()?;
     if let Some(explored) = &explored {
@@ -146,7 +144,6 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     let mut results = host_tests(tests, name, &given.rest, |results, line| {
         hear(env, results, line, "here");
     })?;
-    offers.end(env, &ready)?;
     if let (Some(time), Some(explored)) = (time, explored) {
         explore::go_on(env, &pictures, &keep, explored.all()?, time, &mut results)?;
     }

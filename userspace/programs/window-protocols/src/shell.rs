@@ -579,8 +579,6 @@ pub mod state {
     pub const EVERYWHERE: u32 = 512;
     /// Its size is not to be changed.
     pub const FIXED: u32 = 1024;
-    /// Another tab of its frame shows in its place.
-    pub const BEHIND: u32 = 2048;
 }
 
 /// What a surface lies over.
@@ -1057,7 +1055,6 @@ mod tests {
             ("state.stuck", state::STUCK),
             ("state.everywhere", state::EVERYWHERE),
             ("state.fixed", state::FIXED),
-            ("state.behind", state::BEHIND),
         ];
         let area_entries = [];
         let keys_entries = [

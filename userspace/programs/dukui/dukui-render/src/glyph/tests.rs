@@ -48,7 +48,6 @@ pub(crate) fn run(text: &str, x: f32, y: f32, antialias: Antialias) -> Run {
         one_position: false,
         color: AlphaColor::BLACK,
         antialias,
-        spelled: None,
     }
 }
 
@@ -416,7 +415,6 @@ fn color_run(code: u32, color: AlphaColor<Srgb>) -> Run {
         one_position: false,
         color,
         antialias: Antialias::Gray,
-        spelled: None,
     }
 }
 
@@ -486,9 +484,10 @@ fn a_glyph_without_color_layers_stays_coverage() {
     assert!(placed.coverage.rgba.is_none());
     assert_eq!(placed.coverage.depth, 1);
     let color_face = font();
-    assert!(!color_face.in_colors(3));
+    assert!(!color_face.paints_in_color(3));
     assert!(
-        color_font().in_colors(color_font().face().charmap().map('\u{f0e00}').unwrap().to_u32())
+        color_font()
+            .paints_in_color(color_font().face().charmap().map('\u{f0e00}').unwrap().to_u32())
     );
 }
 
@@ -617,7 +616,7 @@ fn a_glyph_whose_paint_graph_skrifa_refuses_is_drawn_from_its_outline() {
     let id = font.face().charmap().map('\u{f0e01}').unwrap().to_u32();
     for damage in [Damage::UnknownFormat, Damage::LayersPastTheList] {
         let broken = Font::new(Arc::new(color_data_with_broken_graph(id, damage)), 0).unwrap();
-        assert!(!broken.in_colors(id));
+        assert!(!broken.paints_in_color(id));
         let mut run = color_run(0xf0e01, BLACK);
         run.font = broken;
         let placed = cache().place(&run, 1.0).remove(0);

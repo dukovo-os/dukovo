@@ -102,10 +102,6 @@ pub enum Border {
     Strong,
     /// The 2 px focus ring (`focus`).
     Focus,
-    /// The ring of the one that is chosen among things that show themselves,
-    /// such as levels or wallpapers (`highlight`). The focus ring stands
-    /// outside it.
-    Chosen,
 }
 
 impl Border {
@@ -115,7 +111,6 @@ impl Border {
             Border::Normal => ("border", 1.0),
             Border::Strong => ("control", 1.0),
             Border::Focus => ("focus", 2.0),
-            Border::Chosen => ("highlight", 2.5),
         }
     }
 }
@@ -123,9 +118,6 @@ impl Border {
 /// Names the height that `.shadow(..)` draws an element at, as the theme's shadow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Elevation {
-    /// On its ground, with no shadow: also what is `.lifted(..)` and draws a
-    /// shadow of its own, as one under a whole run of cards.
-    Flat,
     /// Raised a little above its ground: a card.
     Raised,
     /// Floating over the content: a popover.
@@ -137,12 +129,9 @@ pub enum Elevation {
 impl Elevation {
     /// The token of its shadow. The spec has one shadow, `--shadow`, for
     /// dialogs and menus, so each height draws it (docs/deferred.md).
-    pub(crate) fn token(self) -> Option<&'static str> {
+    pub(crate) fn token(self) -> &'static str {
         match self {
-            Elevation::Flat => None,
-            Elevation::Raised | Elevation::Floating | Elevation::Overlay => {
-                Some("elevation.dialog")
-            }
+            Elevation::Raised | Elevation::Floating | Elevation::Overlay => "elevation.dialog",
         }
     }
 }
@@ -158,9 +147,6 @@ pub enum ControlSize {
     Regular,
     /// Larger.
     Large,
-    /// As large as the buttons over a picture or a game are, which are read
-    /// from farther away.
-    Scene,
 }
 
 /// The size token `name` in logical pixels. Every token of the spec has a

@@ -76,10 +76,6 @@ struct Desk {
 }
 
 impl Machine for Desk {
-    fn terminal(&self, _: &[String]) -> Result<i32> {
-        unreachable!("nothing here runs in a terminal")
-    }
-
     fn name(&self) -> &str {
         "the test machine"
     }
@@ -817,10 +813,6 @@ fn what_a_starting_machine_says_waits_for_the_first_build() {
 struct Shared(Arc<Desk>);
 
 impl Machine for Shared {
-    fn terminal(&self, _: &[String]) -> Result<i32> {
-        unreachable!("nothing here runs in a terminal")
-    }
-
     fn name(&self) -> &str {
         self.0.name()
     }

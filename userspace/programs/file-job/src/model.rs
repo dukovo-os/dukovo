@@ -1055,20 +1055,6 @@ impl Files for Model {
         })
     }
 
-    fn become_like(&self, from: &Handle, to: &Handle) -> io::Result<()> {
-        self.changing(to.dev, |computer| {
-            let from = computer.get(*from)?.clone();
-            computer.change(*to, |node| {
-                (node.owner, node.mode) = (from.owner, from.mode);
-                (node.lists, node.marks) = (from.lists, from.marks);
-            })
-        })
-    }
-
-    fn sync(&self, held: Held<'_, Model>) -> io::Result<()> {
-        self.call()?.save(of(held).dev)
-    }
-
     fn dress_link(&self, folder: &Handle, name: &str, dress: &Dress) -> io::Result<Vec<NotKept>> {
         self.changing(folder.dev, |computer| {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;

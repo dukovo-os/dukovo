@@ -4,10 +4,7 @@
 //! `testing::run` on a component and on a model, each with commands written
 //! as `#[derive(Commands)]` will write them.
 
-use std::time::Duration;
-
-use super::{TestApp, run, run_as, run_at, with_workers};
-use crate::access::Role;
+use super::{run, run_as, run_at, with_workers};
 use crate::element::test_kind::boxed;
 use crate::feedback::{Haptic, Sound};
 use crate::layout::Edge;
@@ -15,7 +12,6 @@ use crate::pool::workers;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, DateTime, Element, Model, ModelCommands,
     ModelCx, Origin, PermissionKind, PermissionRequest, PermissionState, Priority, Shared, Text,
-    col,
 };
 
 #[derive(Default)]
@@ -289,78 +285,4 @@ fn with_workers_sets_the_pool_size_for_its_closure_only() {
     assert_eq!(with_workers(3, workers), 3);
     assert_eq!(with_workers(0, workers), 1, "a pool has one worker at least");
     assert_eq!(workers(), outside);
-}
-
-/// What `snapshot` panics with in an app that `set` turned from the default
-/// look.
-fn refusal_of_a_snapshot(set: fn(&mut TestApp)) -> String {
-    let mut app = TestApp::showing(Inspector { draft: Shared::new(Draft::default()) });
-    set(&mut app);
-    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        app.snapshot("never-written");
-    }));
-    let refused = refused.expect_err("the snapshot would be of another look");
-    refused.downcast_ref::<&str>().map_or_else(
-        || refused.downcast_ref::<String>().cloned().unwrap_or_default(),
-        |words| (*words).to_owned(),
-    )
-}
-
-#[test]
-fn a_snapshot_after_a_look_was_set_names_snapshot_in() {
-    for set in [(|app| app.set_text_size(200)) as fn(&mut TestApp), |app| {
-        app.set_direction(dukui_text::Direction::RightToLeft);
-    }] {
-        let message = refusal_of_a_snapshot(set);
-        assert!(message.contains("snapshot_in"), "{message}");
-    }
-}
-
-/// A button that notes both clocks of its batch.
-#[derive(Default)]
-struct Watch {
-    seen: Vec<(DateTime, Duration)>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-struct Note;
-
-impl Commands for Note {
-    fn id(&self) -> &'static str {
-        "watch.note"
-    }
-
-    fn attributes(&self) -> Attributes {
-        Attributes::new()
-    }
-
-    fn message(&self) -> Option<Text> {
-        Some(Text::verbatim("Note"))
-    }
-}
-
-impl Component for Watch {
-    type Command = Note;
-
-    fn view(&self) -> Element<Note> {
-        let spans = self.seen.windows(2).map(|two| (two[1].1 - two[0].1).as_secs());
-        let spans: Vec<String> = spans.map(|seconds| seconds.to_string()).collect();
-        col![crate::button(Note), crate::text(Text::data(&format!("spans {}", spans.join(" "))))]
-    }
-
-    fn run(&mut self, _: Note, cx: &mut Cx<Watch>) {
-        self.seen.push((cx.now(), cx.steady()));
-    }
-}
-
-#[test]
-fn the_steady_clock_of_a_command_goes_on_by_the_test_s_advance_alone() {
-    let mut app = TestApp::showing(Watch::default());
-    app.click(Role::Button, "Note");
-    app.advance(Duration::from_secs(3));
-    app.click(Role::Button, "Note");
-    // The wall's clock set back an hour takes no time from the other one.
-    app.set_now("2020-01-01T00:00:00Z".parse().expect("an instant"));
-    app.click(Role::Button, "Note");
-    app.expect(Role::Label, "spans 3 0");
 }

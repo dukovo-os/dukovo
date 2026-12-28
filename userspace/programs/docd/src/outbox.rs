@@ -126,12 +126,6 @@ impl Outbox {
         self.changed.notify_all();
     }
 
-    /// Whether nobody reads what is put there any more.
-    #[must_use]
-    pub fn is_closed(&self) -> bool {
-        self.waiting().closed
-    }
-
     /// Writes what is put there to `to`, until there is no more to come or
     /// nobody reads it.
     pub fn write_to(&self, to: &UnixStream) {

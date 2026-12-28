@@ -7,7 +7,7 @@ use dukui::layout::{Point, Rect};
 use dukui::prelude::*;
 use dukui::render::StrokeStyle;
 
-use super::{beside, shown};
+use super::beside;
 
 pub struct Choices {
     checked: bool,
@@ -83,10 +83,6 @@ impl Component for Choices {
                 choice(self.size, ChoicesCommand::Segment).segmented(),
                 choice(self.size, ChoicesCommand::LockedSize).segmented(),
             ),
-            shown(
-                t!("caption-segmented-narrow"),
-                choice(self.size, ChoicesCommand::Segment).segmented().width(Length::Fixed(84.0)),
-            ),
             beside(
                 t!("caption-dropdown"),
                 choice(self.size, ChoicesCommand::Drop).combo(),
@@ -133,9 +129,7 @@ impl Component for Choices {
 /// A choice whose items the app draws: a square of each size, with a frame
 /// around the chosen one.
 fn drawn(size: Size, make: fn(Size) -> ChoicesCommand) -> impl IntoElement<ChoicesCommand> + use<> {
-    // A square's size is its name.
-    let squares = choice(size, make).describe(|_| Text::verbatim(""));
-    squares.drawn(move |its: &Size| {
+    choice(size, make).drawn(move |its: &Size| {
         let (its, chosen) = (*its, *its == size);
         canvas(move |painter, cx| {
             let side = match its {

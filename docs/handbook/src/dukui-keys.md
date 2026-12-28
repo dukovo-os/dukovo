@@ -18,8 +18,7 @@ good place to start, and keys for your own widgets.
 Tab and Shift+Tab move through the controls in reading order, which is the order of your view.
 A list, toolbar, set of tabs or radio group is one stop, and the arrows move inside it.
 Enter and Space press the focused control, Escape closes a popup or cancels a dialog, and
-menus and buttons get access keys. [Keys and roles](../../developer/guides/element-keys.md)
-has the keys of every element.
+menus and buttons get access keys.
 
 ## Where the focus is
 

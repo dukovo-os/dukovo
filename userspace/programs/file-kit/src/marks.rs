@@ -9,7 +9,9 @@
 //! what somebody is about to do. Each has words, for its tip and for a
 //! screen reader.
 
-use dukui::{Text, t};
+use dukui::layout::Anchor;
+use dukui::prelude::*;
+use dukui::{Commands, icon};
 
 use crate::kinds::Kind;
 use crate::list::{Item, What};
@@ -37,16 +39,18 @@ pub enum Mark {
 }
 
 impl Mark {
-    /// Its picture, by its name in the system's set.
+    /// Its picture, by its name in the system's set. The set's emblems are
+    /// a small badge in the corner of an empty picture, to be laid over the
+    /// whole of an icon: drawn as small as a mark they are a dot.
     #[must_use]
     pub fn icon(self) -> &'static str {
         match self {
-            Mark::Link => "emblem-symbolic-link",
+            Mark::Link => Kind::Link.icon(),
             Mark::Broken => "dialog-warning",
             Mark::Closed => "dialog-blocked",
             Mark::Downloaded => "document-save",
-            Mark::Locked => "emblem-locked",
-            Mark::Shared => "emblem-shared",
+            Mark::Locked => "lock",
+            Mark::Shared => "system-users",
         }
     }
 
@@ -83,11 +87,84 @@ pub fn of(item: &Item, is_served: bool) -> impl Iterator<Item = Mark> + use<> {
     link.into_iter().chain(broken).chain(others.into_iter().flatten().flatten()).take(MOST)
 }
 
+/// The icon `picture`, so many `points` large, with `marks` at its foot: the
+/// one that matters most at its start and a second one at its end, where the
+/// people of what is shared always are.
+#[must_use]
+pub fn laid_on<C: Commands>(
+    picture: Element<C>,
+    points: f64,
+    marks: impl Iterator<Item = Mark>,
+) -> Element<C> {
+    // A mark can be read on the smallest icon, and stays a small part of a
+    // large one.
+    let side = Length::Fixed((points / 2.0).clamp(9.0, 32.0));
+    marks.enumerate().fold(picture, |picture, (nth, mark)| {
+        let is_first = nth == 0 && mark != Mark::Shared;
+        let corner = if is_first { Anchor::BottomStart } else { Anchor::BottomEnd };
+        let own = icon::icon(mark.icon(), mark.words()).width(side).height(side);
+        picture.overlay(own, corner)
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use dukui::Attributes;
+    use dukui::testing::TestApp;
+
     use super::*;
     use crate::list::{Access, May};
     use crate::scratch::{facts, item};
+
+    /// Folders of four sizes with each mark alone and with the pairs that
+    /// there are most.
+    struct Marked;
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Nothing {}
+
+    impl Commands for Nothing {
+        fn id(&self) -> &'static str {
+            match *self {}
+        }
+
+        fn attributes(&self) -> Attributes {
+            match *self {}
+        }
+    }
+
+    impl Component for Marked {
+        type Command = Nothing;
+
+        fn view(&self) -> Element<Nothing> {
+            let marks: [&[Mark]; 8] = [
+                &[Mark::Link],
+                &[Mark::Broken],
+                &[Mark::Closed],
+                &[Mark::Downloaded],
+                &[Mark::Locked],
+                &[Mark::Shared],
+                &[Mark::Locked, Mark::Shared],
+                &[Mark::Link, Mark::Closed],
+            ];
+            let rows = [16.0, 24.0, 48.0, 64.0].map(|points| {
+                let side = Length::Fixed(points);
+                let folder = move || icon::decorative("folder").width(side).height(side);
+                let marked = marks.map(|marks| laid_on(folder(), points, marks.iter().copied()));
+                row(marked).spacing(Space::Related)
+            });
+            col(rows).spacing(Space::Related).into_element()
+        }
+
+        fn run(&mut self, command: Nothing, _: &mut Cx<Marked>) {
+            match command {}
+        }
+    }
+
+    #[test]
+    fn each_mark_is_a_picture_of_its_own_on_an_icon_of_any_size() {
+        TestApp::showing(Marked).snapshot("marks");
+    }
 
     fn marks(what: What, access: Option<Access>) -> Vec<Mark> {
         let mut facts = facts(0, 0);

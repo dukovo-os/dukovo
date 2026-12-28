@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::{
     Claim, DragEnd, Modifiers, Platform, PlatformError, PointerEvent, PointerKind, Role, Source,
-    Spots, TabPlace, WindowId, WindowOptions,
+    Spots, WindowId, WindowOptions,
 };
 
 use super::clock::ClockHeard;
@@ -35,7 +35,6 @@ use super::{AppHost, Common, WindowHost};
 use crate::context;
 use crate::log;
 use crate::render::Layering;
-use crate::system::{self, Feature};
 use crate::time::settings::reread_zone;
 
 /// How long the app waits before each try to connect, the last of them
@@ -210,7 +209,6 @@ impl<P: Platform> AppHost<P> {
         self.session_again();
         let app = &mut self.app;
         (app.render, app.reports) = render_with(app.platform.presenter()?, &app.event_loop)?;
-        system::report(Feature::PointerLock, app.platform.holds_pointers());
         app.runtime.attach_clipboard(app.platform.clipboard());
         app.runtime.shortcuts.propose_again();
         // It was told nothing of the taskbar button either.
@@ -222,8 +220,6 @@ impl<P: Platform> AppHost<P> {
             let window = &mut self.windows[index];
             if window.open {
                 window.enter();
-                // The thread before this one has ended, with its games' loops.
-                window.loops_ended(&mut self.app);
                 window.open_again(&mut self.app, &self.options, owner)?;
             }
         }
@@ -254,13 +250,9 @@ impl WindowHost {
             modifiers: Modifiers::default(),
             time: Duration::ZERO,
         };
-        self.pointer_lock.person_left();
-        self.pointer_free(app);
         self.pointer(app, &nowhere);
         self.pointer.cursor = None;
         self.had_keyboard = context::window_let_go(self.public);
-        self.tree.keyboard_away(true);
-        self.tell_focus_within(app);
         self.dismiss_popups(app);
         self.carry_out_effects(app);
         self.focus_moved(app);
@@ -296,8 +288,6 @@ impl WindowHost {
             role: owner.map_or(base.role, |parent| Role::Dialog { parent, modal: false }),
             above: self.state.above,
             hints: self.hints,
-            // Each has its place among the tabs with its lasting name.
-            tabs: self.tabs.again(),
             // The keyboard is to be in the window it was in, whichever
             // app's that is.
             claim: (!self.had_keyboard).then_some(Claim::Nobody),
@@ -308,8 +298,6 @@ impl WindowHost {
         {
             log::info(format_args!("the window could not fill its screen again: {error}"));
         }
-        // It hears of its place where that is another than the first.
-        self.tabs.place = TabPlace::default();
         self.layering = Layering::default();
         self.base = None;
         self.planner = Planner::default();

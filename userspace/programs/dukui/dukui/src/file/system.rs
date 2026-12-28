@@ -5,9 +5,8 @@
 //! many names it has, and reads and writes at a place.
 
 use std::ffi::OsString;
-use std::fs::{self, File, FileType, Metadata};
+use std::fs::{File, FileType, Metadata};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt};
 use std::path::PathBuf;
@@ -33,19 +32,13 @@ pub(super) fn waits(kind: FileType) -> bool {
 }
 
 /// Reads up to `part` of `file` from `at`, wherever others read it.
-pub(crate) fn read_at(file: &File, part: &mut [u8], at: u64) -> io::Result<usize> {
+pub(super) fn read_at(file: &File, part: &mut [u8], at: u64) -> io::Result<usize> {
     file.read_at(part, at)
 }
 
 /// Writes all of `part` to `file` from `at`.
 pub(super) fn write_all_at(file: &File, part: &[u8], at: u64) -> io::Result<()> {
     file.write_all_at(part, at)
-}
-
-/// Where the open `file` is now, where the system says so: Dukovo and
-/// Linux do.
-pub(super) fn path_of(file: &File) -> io::Result<PathBuf> {
-    fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))
 }
 
 /// The path of these `bytes`, which any are on a Unix.

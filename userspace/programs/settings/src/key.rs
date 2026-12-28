@@ -1,15 +1,15 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The names of the settings: which of the four files a key is in, and the
+//! The names of the settings: which of the three files a key is in, and the
 //! settings that the files give together.
 
 use std::path::PathBuf;
 
 use serde_json::Value;
 use settings_file::desktop::{self, Desktop, Whose};
+use settings_file::files;
 use settings_file::windows::{self, Windows};
-use settings_file::{documents, files};
 
 use crate::computer::Computer;
 
@@ -22,13 +22,11 @@ pub enum File {
     Windows,
     /// files.json(5), Atlas's and the Trash's.
     Files,
-    /// documents.json(5), which is for every app that has documents.
-    Documents,
 }
 
 impl File {
     /// Every one.
-    pub const ALL: [File; 4] = [File::Desktop, File::Windows, File::Files, File::Documents];
+    pub const ALL: [File; 3] = [File::Desktop, File::Windows, File::Files];
 }
 
 /// The name of a setting, as `GROUP.KEY`, or a word for a group that is
@@ -41,8 +39,6 @@ pub enum Key {
     Windows(&'static str),
     /// A key of files.json(5), such as `trash.days`.
     Files(&'static str),
-    /// A key of documents.json(5), such as `versions.keep`.
-    Documents(&'static str),
 }
 
 impl Key {
@@ -53,7 +49,6 @@ impl Key {
             Key::Desktop(_) => File::Desktop,
             Key::Windows(_) => File::Windows,
             Key::Files(_) => File::Files,
-            Key::Documents(_) => File::Documents,
         }
     }
 
@@ -61,9 +56,7 @@ impl Key {
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {
-            Key::Desktop(name) | Key::Windows(name) | Key::Files(name) | Key::Documents(name) => {
-                name
-            }
+            Key::Desktop(name) | Key::Windows(name) | Key::Files(name) => name,
         }
     }
 
@@ -81,7 +74,6 @@ impl Key {
             Key::Desktop(name) => Desktop::keys().any(|key| key == name),
             Key::Windows(name) => windows::takes(name).is_some(),
             Key::Files(name) => files::Files::keys().any(|key| key == name),
-            Key::Documents(name) => documents::Documents::keys().any(|key| key == name),
         }
     }
 
@@ -125,8 +117,6 @@ pub struct Files {
     pub windows: (PathBuf, PathBuf),
     /// The system's files.json and the person's.
     pub files: (PathBuf, PathBuf),
-    /// The system's documents.json and the person's.
-    pub documents: (PathBuf, PathBuf),
     /// The folder of the person's own launchers, and of the system's.
     pub launchers: (PathBuf, PathBuf),
     /// How long each startup app took, which the desktop keeps.
@@ -148,7 +138,6 @@ impl Files {
             desktop: (desktop::SYSTEM.into(), home.join(desktop::PERSONAL)),
             windows: (windows::SYSTEM.into(), home.join(windows::PERSONAL)),
             files: (files::SYSTEM.into(), home.join(files::PERSONAL)),
-            documents: (documents::SYSTEM.into(), home.join(documents::PERSONAL)),
             launchers: (home.join(launchers::own::PERSONAL), launchers::DIR.into()),
             times: home.join(TIMES),
             bundled: BUNDLED.into(),
@@ -164,7 +153,6 @@ impl Files {
             desktop: (folder.join("system/desktop.json"), folder.join(desktop::PERSONAL)),
             windows: (folder.join("system/windowd.json"), folder.join(windows::PERSONAL)),
             files: (folder.join("system/files.json"), folder.join(files::PERSONAL)),
-            documents: (folder.join("system/documents.json"), folder.join(documents::PERSONAL)),
             launchers: (folder.join(launchers::own::PERSONAL), folder.join("system/launchers")),
             times: folder.join(TIMES),
             bundled: folder.join("bundled"),
@@ -180,7 +168,6 @@ impl Files {
             File::Desktop => &self.desktop.1,
             File::Windows => &self.windows.1,
             File::Files => &self.files.1,
-            File::Documents => &self.documents.1,
         }
     }
 
@@ -191,7 +178,6 @@ impl Files {
             File::Desktop => &self.desktop.0,
             File::Windows => &self.windows.0,
             File::Files => &self.files.0,
-            File::Documents => &self.documents.0,
         }
     }
 }
@@ -205,8 +191,6 @@ pub struct Held {
     pub windows: Windows,
     /// What files.json does.
     pub files: files::Files,
-    /// What documents.json does.
-    pub documents: documents::Documents,
 }
 
 impl Held {
@@ -218,7 +202,6 @@ impl Held {
             File::Desktop => drop(self.desktop.lay("desktop.json", text, whose)),
             File::Windows => self.windows.lay(text, whose),
             File::Files => drop(self.files.lay("files.json", text, whose)),
-            File::Documents => drop(self.documents.lay("documents.json", text, whose)),
         }
     }
 
@@ -230,7 +213,6 @@ impl Held {
             Key::Desktop(name) => self.desktop.value(name).unwrap_or(Value::Null),
             Key::Windows(name) => self.windows.value(name),
             Key::Files(name) => self.files.value(name).unwrap_or(Value::Null),
-            Key::Documents(name) => self.documents.value(name).unwrap_or(Value::Null),
         }
     }
 
@@ -241,7 +223,6 @@ impl Held {
             Key::Desktop(name) => self.desktop.is_fixed(name),
             Key::Windows(name) => self.windows.is_fixed(name),
             Key::Files(name) => self.files.is_fixed(name),
-            Key::Documents(name) => self.documents.is_fixed(name),
         }
     }
 }

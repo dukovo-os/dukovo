@@ -640,22 +640,6 @@ impl Store {
         apps
     }
 
-    /// The app with the ID `id`, by which bundled(8) and docd(8) know it: a
-    /// bundle by its own, whichever launchers it has, and a program of the
-    /// system's by its launcher's.
-    #[must_use]
-    pub fn app_of(&self, id: &str) -> Option<App> {
-        let its = |app: &App| app.id.split_once('/').map_or(&*app.id, |(bundle, _)| bundle) == id;
-        self.apps().into_iter().find(|app| !app.own && its(app))
-    }
-
-    /// What the app with the ID `id` is called: its ID when it is not there
-    /// any more.
-    #[must_use]
-    pub fn called(&self, id: &str) -> Text {
-        self.app_of(id).map_or_else(|| Text::data(id), |app| Text::data(&app.name))
-    }
-
     /// Writes the launcher `own`, here and not on another thread: its file
     /// is small. A new one takes no file's place, not even that of one that
     /// did not read: its row opens under the name it got.

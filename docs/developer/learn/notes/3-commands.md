@@ -76,7 +76,7 @@ Add the two labels to the messages:
 
 ## Try it
 
-Run `dukovo test`, then `dukovo run`. Press Ctrl+N: a note called
+Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. Press Ctrl+N: a note called
 "Untitled" appears. Press Delete and it is gone. Open the File and Edit menus to
 find both commands with their keys.
 

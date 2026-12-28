@@ -72,11 +72,3 @@ value = "value"
 [internal.locked-notes]
 args = [{ name = "value", type = "native" }]
 value = "value"
-
-[internal.key]
-args = [{ name = "value", type = "option", of = "key-code" }]
-value = "value"
-
-[internal.locked-key]
-args = [{ name = "value", type = "option", of = "key-code" }]
-value = "value"

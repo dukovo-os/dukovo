@@ -58,34 +58,6 @@ this one. **Make a Test of This** writes a test that begins at that step.
 When the code does not build, the last picture stays, and the compiler's
 message stands below it. A press on it opens your editor at the line.
 
-### A game
-
-An app that shows a [game](dukui-games.md) has a bar over it and a line below.
-A fault that needs a fast hand can be looked at slowly there:
-
-- **F8** holds the game and has it go on, **F7** shows the next frame and
-  Shift+F7 the one before. They work while you play. The bar has the same, and
-  a pace from a tenth of the game's speed to twice.
-- **The line below** goes back over the last minute. It shows the frames as
-  they were drawn and plays nothing again, so no sound is heard and no command
-  is sent. Play from there shows what followed, and then the game goes on where
-  you held it.
-- **Show redrawn parts** marks what each frame drew again. Beside the line
-  stand how many parts that were, how much of the window, and how long the
-  frame took. A game that has one marble roll and draws the whole window again
-  is seen here at once.
-- **Start the game again** makes the loop anew from the input its view gives
-  it. The app around it stays as it is; F5 starts that again too.
-
-A game whose canvas is `.recorded()` shows the number its chance is made from,
-if its input has a field named `seed`, and writes down how it is played, for a
-[test of that fault](dukui-games.md#a-fault-that-comes-once-in-a-hundred-games).
-After a change of the code a game begins again, at the pace it had, and held if
-it was.
-
-The game does not hear that you held it: no time passes for it, and it is not
-told that it lost the keyboard.
-
 `dukovo preview --png FOLDER` opens no window and writes the pictures.
 
 ## What happens when you save

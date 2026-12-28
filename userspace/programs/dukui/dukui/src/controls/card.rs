@@ -14,11 +14,6 @@
 //! event a child handles never reaches the card. A card without a command
 //! is a group.
 //!
-//! With `.over_scene()` the card is a plate that holds words over a picture
-//! or a game: a ground of its own shows a little of the scene, and is solid
-//! when the person wants less transparency. `.picture(element)` puts a
-//! picture at the card's top, up to its edges; its content stands under it.
-//!
 //! A status page is for a whole page or pane, such as a folder with
 //! nothing in it, a search that found nothing or a lost connection: an
 //! icon, a heading, a description and its commands' buttons, centered in
@@ -51,12 +46,6 @@ use crate::widget::{
 /// Room between a card's edge and its content.
 const CARD_PADDING: f64 = 12.0;
 
-/// Room round the content of a card with a picture: under the picture, at
-/// the sides and at the foot.
-const UNDER_PICTURE: f64 = 7.0;
-const BESIDE_CONTENT: f64 = 10.0;
-const CONTENT_FOOT: f64 = 9.0;
-
 /// Room between a status page's edge and its content.
 const PAGE_PADDING: f64 = 24.0;
 
@@ -74,26 +63,18 @@ const DESCRIPTION_WIDTH: f64 = 360.0;
 /// A card, as `card(content)` makes it.
 pub struct Card<C> {
     content: Rc<Node>,
-    picture: Option<Rc<Node>>,
     act: Option<Act>,
-    over_scene: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: std::marker::PhantomData<fn() -> C>,
 }
 
 /// Puts `content` on a raised ground.
-///
-/// `.padding(..)` on a card is room inside it, between its ground's edge and
-/// its content. Room round a card, as off the window's edge, is the padding
-/// of what holds it: `col![card(content)].padding(..)`.
 #[track_caller]
 pub fn card<C>(content: impl IntoElement<C>) -> Card<C> {
     Card {
         content: content.into_element().node,
-        picture: None,
         act: None,
-        over_scene: false,
         made: MadeAt::here(),
         _commands: std::marker::PhantomData,
     }
@@ -109,38 +90,16 @@ impl<C> Card<C> {
         self.act = Some(Act::new(Rc::new(command), C::route()));
         self
     }
-
-    /// Shows `picture` at the card's top, as wide as the card and up to its
-    /// edges, as a card stands for a level, an album or a wallpaper. The
-    /// picture says how high it is, and an image of another shape covers its
-    /// place with `.fit(Fit::Cover)`.
-    #[must_use]
-    pub fn picture(mut self, picture: impl IntoElement<C>) -> Card<C> {
-        self.picture = Some(picture.into_element().node);
-        self
-    }
-
-    /// For a card over a picture or a game: words on it stay easy to read
-    /// over anything, and a little of what is under it shows.
-    #[must_use]
-    pub fn over_scene(mut self) -> Card<C> {
-        self.over_scene = true;
-        self
-    }
 }
 
 impl<C> IntoElement<C> for Card<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let ground = if self.over_scene { Ground::Plate } else { Ground::Pane };
-        let corner = if self.over_scene { Corner::Window } else { Corner::Balloon };
-        let kind = PanelKind { act: self.act, ground };
-        let children = [Some(self.content), self.picture];
-        let children = children.into_iter().flatten().map(Element::from_rc).collect();
-        Element::new(Kind::Widget(Rc::new(kind)), children, false)
+        let kind = PanelKind { act: self.act, page: false };
+        Element::new(Kind::Widget(Rc::new(kind)), vec![Element::from_rc(self.content)], false)
             .made(made)
             .shadow(Elevation::Raised)
-            .clip(Outline::Rounded(corner))
+            .clip(Outline::Rounded(Corner::Balloon))
     }
 }
 
@@ -210,7 +169,7 @@ impl<C: 'static> IntoElement<C> for StatusPage<C> {
             parts.push(arrange(Arrangement::Wrap, self.commands).spacing(PAGE_SPACING));
         }
         let content = arrange(Arrangement::Col, parts).align(Align::Center).spacing(PAGE_SPACING);
-        let kind = PanelKind { act: None, ground: Ground::None };
+        let kind = PanelKind { act: None, page: true };
         Element::new(Kind::Widget(Rc::new(kind)), vec![content, icon], false).made(made)
     }
 }
@@ -242,48 +201,15 @@ fn lay_out_page(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
     size
 }
 
-/// Lays out a card's picture over its whole width, and the content under
-/// it. A card higher than both has its room at the foot.
-fn lay_out_under_picture(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-    let beside = 2.0 * BESIDE_CONTENT;
-    let wide = room.max.width;
-    let content = |high: f64| Constraints::loose(Size::new((wide - beside).max(0.0), high));
-    let width = if wide.is_finite() && room.min.width >= wide {
-        wide
-    } else {
-        let content = cx.measure(0, content(room.max.height)).width + beside;
-        let picture = cx.measure(1, Constraints::loose(room.max)).width;
-        picture.max(content).max(room.min.width).min(wide)
-    };
-    let across = Constraints { min: Size::new(width, 0.0), max: Size::new(width, room.max.height) };
-    let picture = cx.measure(1, across);
-    cx.place(1, Point::new(0.0, 0.0), picture);
-    let around = picture.height + UNDER_PICTURE + CONTENT_FOOT;
-    let content = cx.measure(0, content((room.max.height - around).max(0.0)));
-    cx.place(0, Point::new(BESIDE_CONTENT, picture.height + UNDER_PICTURE), content);
-    room.fit(Size::new(width, around + content.height))
-}
-
-/// What a panel's content is on.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Ground {
-    /// Nothing of its own: a status page.
-    None,
-    /// The pane color: a card.
-    Pane,
-    /// The theme's plate: a card over a scene.
-    Plate,
-}
-
 #[derive(Clone)]
 struct PanelKind {
     act: Option<Act>,
-    ground: Ground,
+    page: bool,
 }
 
 impl ElementKind for PanelKind {
     fn name(&self) -> &'static str {
-        if self.ground == Ground::None { "status_page" } else { "card" }
+        if self.page { "status_page" } else { "card" }
     }
 
     fn command(&self) -> Option<&Act> {
@@ -295,60 +221,14 @@ impl ElementKind for PanelKind {
             .act
             .as_ref()
             .map_or(Shown { available: true, reason: None }, |act| Shown::of(cx.env, act));
-        Box::new(Panel { kind: self.clone(), pictured: false, shown, touch: Touch::default() })
+        Box::new(Panel { kind: self.clone(), shown, touch: Touch::default() })
     }
 }
 
 struct Panel {
     kind: PanelKind,
-    /// Whether it lies a picture out, too.
-    pictured: bool,
     shown: Shown,
     touch: Touch,
-}
-
-impl Panel {
-    /// How much of the text's color its ground takes on: a card that is one
-    /// target answers the pointer.
-    fn tint(&self) -> f32 {
-        match (self.kind.act.is_some() && self.shown.available, self.touch.face()) {
-            (true, Face::Pressed) => 0.14,
-            (true, Face::Hover) => 0.07,
-            _ => 0.0,
-        }
-    }
-
-    fn paint_pane(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let (bounds, radius) = (cx.edges(), cx.token_size("corner.balloon"));
-        let ground = cx.color(if cx.high_contrast() { Token::Background } else { Token::Pane });
-        let ground = Color::mix(ground, cx.color(Token::Text), self.tint());
-        painter.fill(&RoundedRect::new(bounds, radius), ground);
-        Panel::paint_pane_edge(cx, painter);
-    }
-
-    fn paint_pane_edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let (bounds, radius) = (cx.edges(), cx.token_size("corner.balloon"));
-        let edge = RoundedRect::new(bounds.inset(0.5), radius);
-        let line = if cx.high_contrast() { 2.0 } else { 1.0 };
-        painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(line));
-    }
-
-    fn paint_plate(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let (bounds, radius) = (cx.edges(), cx.token_size("corner.window"));
-        let fill = cx.color_named("plate.fill");
-        let fill = if cx.reduce_transparency() { fill.with_alpha(1.0) } else { fill };
-        let fill = Color::mix(fill, cx.color(Token::Text), self.tint());
-        painter.fill(&RoundedRect::new(bounds, radius), fill);
-        Panel::paint_plate_edge(cx, painter);
-    }
-
-    fn paint_plate_edge(cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let (bounds, radius) = (cx.edges(), cx.token_size("corner.window"));
-        for (inset, color) in [(0.5, "plate.border"), (1.5, "plate.line")] {
-            let edge = RoundedRect::new(bounds.inset(inset), (radius - inset).max(0.0));
-            painter.stroke(&edge, cx.color_named(color), &StrokeStyle::new(1.0));
-        }
-    }
 }
 
 impl AnyWidget for Panel {
@@ -379,12 +259,8 @@ impl AnyWidget for Panel {
         if cx.len() == 0 {
             return room.fit(Size::new(0.0, 0.0));
         }
-        if self.kind.ground == Ground::None {
+        if self.kind.page {
             return lay_out_page(cx, room);
-        }
-        self.pictured = cx.len() == 2;
-        if self.pictured {
-            return lay_out_under_picture(cx, room);
         }
         let around = 2.0 * CARD_PADDING;
         let inner =
@@ -395,18 +271,25 @@ impl AnyWidget for Panel {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        match self.kind.ground {
-            Ground::None => {}
-            Ground::Pane => self.paint_pane(cx, painter),
-            Ground::Plate => self.paint_plate(cx, painter),
+        if !self.kind.page {
+            let bounds = cx.bounds();
+            let outline = RoundedRect::new(bounds, cx.token_size("corner.balloon"));
+            let ground = if cx.high_contrast() {
+                cx.color(Token::Background)
+            } else {
+                cx.color(Token::Pane)
+            };
+            let tint = match (self.kind.act.is_some() && self.shown.available, self.touch.face()) {
+                (true, Face::Pressed) => 0.14,
+                (true, Face::Hover) => 0.07,
+                _ => 0.0,
+            };
+            painter.fill(&outline, Color::mix(ground, cx.color(Token::Text), tint));
+            let edge = RoundedRect::new(bounds.inset(0.5), cx.token_size("corner.balloon"));
+            let line = if cx.high_contrast() { 2.0 } else { 1.0 };
+            painter.stroke(&edge, cx.color(Token::Border), &StrokeStyle::new(line));
         }
         cx.paint_children(painter);
-        // A picture goes up to the card's edges, and over the line there.
-        match self.kind.ground {
-            Ground::Pane if self.pictured => Panel::paint_pane_edge(cx, painter),
-            Ground::Plate if self.pictured => Panel::paint_plate_edge(cx, painter),
-            Ground::None | Ground::Pane | Ground::Plate => {}
-        }
     }
 
     fn focus(&self) -> Focus {

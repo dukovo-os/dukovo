@@ -207,19 +207,8 @@ code = ["Cx::authenticate"]
 note = "The call answers at once with why. Open the page with `Cx::open_url` and take the code in a field."
 
 [[service]]
-what = "Windows of documents, which save themselves and keep earlier versions"
-code = ["App::documents", "dukui::Document"]
-since = "1.0"
-page = "../man/dukui-documents.7.scd"
-used-by = "userspace/programs/sdk/examples/src/guides/documents.rs"
-
-[[service]]
-what = "Printing, and saving pages as a PDF"
-code = ["Cx::print", "dukui::pdf::write"]
-since = "1.0"
-note = "The person sees the pages and saves them as a PDF. Dukovo drives no printer yet, and the code stays as it is when it does."
-page = "../man/dukui-print.7.scd"
-used-by = "userspace/programs/sdk/examples/src/guides/printing.rs"
+what = "Printing"
+note = "Save a file that a person can print."
 
 [[service]]
 what = "Where the computer is"

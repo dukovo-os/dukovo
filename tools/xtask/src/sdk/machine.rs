@@ -89,7 +89,8 @@ pub const OURS: [&str; 7] = [
 /// What the image leaves out of a release's system, by its path below
 /// `/system`, and why. A path that is not there fails the build, so that
 /// the list names nothing that went.
-const LEFT_OUT: [(&str, &str); 12] = [
+const LEFT_OUT: [(&str, &str); 13] = [
+    ("tests", "the programs and data of the tree's own boot tests"),
     ("commands/dukovo-install", "the machine is not installed anywhere"),
     ("resources/man/man8/dukovo-install.8", "its page"),
     ("commands/ipmitool", "a virtual machine has no management controller"),
@@ -499,7 +500,7 @@ mod tests {
     fn leaving_out_what_is_not_there_fails() {
         let dir = scratch("left-out");
         let why = leave_out(&dir).unwrap_err().to_string();
-        assert!(why.contains("leaving commands/dukovo-install out of the test machine"), "{why}");
+        assert!(why.contains("leaving tests out of the test machine"), "{why}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

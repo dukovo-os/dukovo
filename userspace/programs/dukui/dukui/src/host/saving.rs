@@ -41,7 +41,6 @@ use super::{AppHost, WindowHost};
 use crate::DateTime;
 use crate::chain::{self, Mark, SavedMark};
 use crate::context;
-use crate::document::Stopped;
 use crate::ids::InstanceId;
 use crate::keep::{Here, Place};
 use crate::layout::Splits;
@@ -55,7 +54,7 @@ use crate::stored::encode::{Tree, Unknown};
 use crate::stored::store::{FileId, OWN};
 #[cfg(feature = "testing")]
 use crate::testing::Ending;
-use crate::window::{MakeRoot, UniqueKey, WindowId as PublicId, WindowKind, WindowSpec};
+use crate::window::{MakeRoot, WindowId as PublicId, WindowSpec};
 
 /// How long after a command the windows are saved.
 const SAVE_AFTER: Duration = Duration::from_secs(30);
@@ -80,10 +79,6 @@ const PLACES: &str = "places";
 /// Says that a restore is under way: it holds the name of its list.
 const MARKER: &str = "restoring";
 
-/// Says that an app with documents runs: it holds when that began. A start
-/// that finds it follows an end that was not the app's own.
-const RUNNING: &str = "running";
-
 /// What a window is saved as.
 #[derive(Default)]
 pub(super) struct Lasting {
@@ -96,13 +91,6 @@ pub(super) struct Lasting {
     /// What its component kept in the app's last run under keys that this
     /// build of the app does not know.
     unknown: Option<Unknown>,
-}
-
-impl Lasting {
-    /// The options the window opened with.
-    pub(super) fn spec(&self) -> &WindowSpec {
-        &self.spec
-    }
 }
 
 /// A window of the app's last run, as it opens again.
@@ -206,53 +194,10 @@ fn load_windows(disk: &Disk, now: DateTime) -> SavedWindows {
     saved
 }
 
-/// `saved` with a window for each draft of the app's documents that none of
-/// them has.
-fn with_drafts(saved: SavedWindows) -> SavedWindows {
-    match context::desk() {
-        Some(desk) => desk.with_drafts(saved),
-        None => saved,
-    }
-}
-
 impl<P: Platform> AppHost<P> {
-    /// An app with documents runs: its desk is told how the last run ended.
-    fn begin_run(&mut self) {
-        let Some(desk) = context::desk() else { return };
-        let now = self.app.runtime.now();
-        let up = Duration::from_nanos((self.app.clock)());
-        let marker = self.app.runtime.store().folder().join(OWN).join(RUNNING);
-        desk.last_run(fs::read_to_string(&marker).ok().map(|began| {
-            let began: Option<DateTime> = began.trim().parse().ok();
-            let was_off = began.is_some_and(|began| began + up < now);
-            if was_off { Stopped::Computer } else { Stopped::App }
-        }));
-        self.note_run();
-    }
-
-    /// Notes that an app with documents runs, until [`AppHost::end_run`].
-    pub(super) fn note_run(&mut self) {
-        if context::desk().is_none() {
-            return;
-        }
-        let now = self.app.runtime.now().to_string();
-        let folder = self.app.runtime.store().folder().join(OWN);
-        let noted = fs::create_dir_all(&folder).and_then(|()| fs::write(folder.join(RUNNING), now));
-        logged("that the app runs could not be noted", noted);
-    }
-
-    /// The app ends, or may at any time from now on, with nothing lost.
-    pub(super) fn end_run(&mut self) {
-        if context::desk().is_some() {
-            let marker = self.app.runtime.store().folder().join(OWN).join(RUNNING);
-            logged("that the app ended could not be noted", fs::remove_file(marker));
-        }
-    }
-
     /// Reads what the last run saved, and opens its windows again, the one
     /// the person used last on behalf of whom `claim` says.
     pub(super) fn open_saved(&mut self, claim: Option<&Claim>) {
-        self.begin_run();
         let now = self.app.runtime.now();
         self.app.runtime.load_emoji();
         let store = self.app.runtime.store();
@@ -267,8 +212,7 @@ impl<P: Platform> AppHost<P> {
                 logged("the windows that were not restored could not be set aside", set_aside);
             }
             logged("a restore's record could not be removed", fs::remove_file(&marker));
-            let held = load_windows(&Disk::new(own_file(&data, HELD)), now);
-            self.saving.held = with_drafts(held);
+            self.saving.held = load_windows(&Disk::new(own_file(&data, HELD)), now);
             if !self.saving.held.windows.is_empty() {
                 log::info(format_args!(
                     "the app's windows were not opened again: it quit while it was opening them. \
@@ -280,10 +224,7 @@ impl<P: Platform> AppHost<P> {
         }
         let store = self.app.runtime.store();
         let windows = store.disk(&format!("{OWN}/{WINDOWS}"));
-        let mut saved = load_windows(&windows, now);
-        if interrupted.is_none() {
-            saved = with_drafts(saved);
-        }
+        let saved = load_windows(&windows, now);
         self.saving.files = Some((store.own(windows), store.own(places)));
         self.restore(saved, WINDOWS, claim);
     }
@@ -415,12 +356,7 @@ impl<P: Platform> AppHost<P> {
         }
         let root = self.app.runtime.made_with(chain::window_marks(marks), make);
         let returning = Some(Returning { place, unknown });
-        or_logged(self.open_window(
-            public,
-            root,
-            &spec,
-            Opening { owner, returning, claim, beside: None },
-        ));
+        or_logged(self.open_window(public, root, &spec, Opening { owner, returning, claim }));
         if !self.windows.iter().any(|window| window.root == root) {
             return None;
         }
@@ -498,20 +434,6 @@ impl<P: Platform> AppHost<P> {
         };
         let numbered = (2_u32..).map(|number| format!("{whole} {number}"));
         std::iter::once(whole.clone()).chain(numbered).find(|name| !taken(name))
-    }
-
-    /// The window at `index` shows something else from now on, which `key`
-    /// tells from others: it opens again as that, by another name.
-    pub(super) fn is_now_of(&mut self, index: usize, key: Option<UniqueKey>) {
-        let root = self.windows[index].root;
-        let kind = self.windows[index].lasting.kind.clone();
-        let name = self.lasting_name(root, &kind);
-        let lasting = &mut self.windows[index].lasting;
-        lasting.spec.unique = key;
-        if name != lasting.name {
-            lasting.name = name;
-            self.rename_window(index);
-        }
     }
 
     /// Tells windowd the name of the window at `index` after its component
@@ -633,7 +555,6 @@ impl<P: Platform> AppHost<P> {
     /// sign in. The app may end at any time from now on. A list saved
     /// while a window that has closed for the sign-out was open stands.
     pub(super) fn save_for_sign_out(&mut self) {
-        self.games_leave();
         if !self.session.closed_some(self.open_count()) {
             self.save_windows();
         }
@@ -651,7 +572,6 @@ impl<P: Platform> AppHost<P> {
     pub(super) fn save_at_quit(&mut self) {
         let list = (!self.session.is_closing()).then(Vec::new);
         self.write_saved(list);
-        self.end_run();
         self.end_restore();
     }
 
@@ -729,12 +649,6 @@ impl<P: Platform> AppHost<P> {
             Ending::Quit => {
                 self.app.asks.push(AppAsk::Quit);
                 self.turn()?;
-                // A window may close only once its last write is done.
-                while !self.is_quiet() {
-                    let left = self.wake_in();
-                    self.wait(std::time::Instant::now() + left)?;
-                    self.turn()?;
-                }
                 for window in self.windows.iter_mut().filter(|window| window.open) {
                     window.enter();
                     window.close(&mut self.app);
@@ -777,8 +691,6 @@ impl WindowHost {
     }
 
     fn with_splits(&self, place: Place) -> Place {
-        let game = self.lasting.spec.kind == WindowKind::Game;
-        let full_screen = game.then_some(self.full_screen);
-        Place { splits: self.here.splits.borrow().to_save(), full_screen, ..place }
+        Place { splits: self.here.splits.borrow().to_save(), ..place }
     }
 }

@@ -121,7 +121,7 @@ fn a_folder_is_shared_with_people_here_and_the_way_to_it_opened() {
     stage.add("family");
     stage.app.expect(Role::Label, "Can open it from Shared with me");
     stage.app.expect(Role::Label, "3 people");
-    stage.app.expect(Role::Label, "It is in alex, which is closed to some of them.");
+    stage.app.expect(Role::Label, "It is in the folder alex, which is closed to them.");
     stage.app.click(Role::ComboBox, "family");
     stage.app.click(Role::ListItem, "Can change");
     stage.app.settle();

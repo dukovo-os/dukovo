@@ -184,12 +184,10 @@ impl Fonts {
         self.shared.problem.as_ref()
     }
 
-    /// Noto Sans with what plain English is written in (the printable ASCII
-    /// letters, those of words such as “café”, the marks ‘ ’ “ ” ‹ › – — … · •
-    /// × ÷ ± − ° © ® ™, the fractions ¼ ½ ¾ ⅒, the signs £ € ¢ and the narrow
-    /// spaces), Noto Sans Arabic with the Arabic letters and digits, and
-    /// JetBrains Mono with ASCII, three combining marks and the ellipsis,
-    /// built into the program, so text lays out the same on every machine.
+    /// Noto Sans with the printable ASCII letters, Noto Sans Arabic with
+    /// the Arabic letters and digits, and JetBrains Mono with ASCII, three
+    /// combining marks and the ellipsis, built into the program, so text
+    /// lays out the same on every machine.
     ///
     /// # Panics
     ///

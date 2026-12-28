@@ -31,19 +31,7 @@ pub struct Contents {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct WrittenTree {
-    /// The page before the others, which lists them all.
-    pub index: Option<WrittenIndex>,
     pub group: Vec<WrittenGroup>,
-}
-
-/// A page that is made of the names of its tree and what each is for.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct WrittenIndex {
-    pub title: String,
-    pub at: String,
-    /// What stands before the list.
-    pub words: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -67,8 +55,6 @@ pub struct Written {
     /// Its file, from the top of the tree; `docs/developer/<at>.md` when
     /// nothing is said.
     from: Option<String>,
-    /// What it is for, in one sentence, for the page that lists its tree.
-    words: Option<String>,
     /// The name in the bar, when it is not its group's.
     pub tab: Option<String>,
     /// The pages that belong under it.
@@ -97,32 +83,7 @@ impl WrittenTree {
             title: group.title.clone(),
             entries: group.page.iter().map(Written::entry).collect(),
         };
-        let mut groups: Vec<Group> = self.group.iter().map(group).collect();
-        if let (Some(index), Some(first)) = (&self.index, groups.first_mut()) {
-            let title = index.title.clone();
-            first.entries.insert(0, Entry { title, path: index.at.clone(), under: Vec::new() });
-        }
-        Tree { groups }
-    }
-
-    /// The Markdown of the page that lists the tree, when it has one.
-    ///
-    /// # Errors
-    ///
-    /// If a page does not say what it is for.
-    pub fn listed(&self) -> Result<Option<(&WrittenIndex, String)>> {
-        let Some(index) = &self.index else { return Ok(None) };
-        let mut text = format!("{}\n", index.words.trim());
-        for group in &self.group {
-            text.push_str(&format!("\n## {}\n\n", group.title));
-            for page in &group.page {
-                let words = page.words.as_ref().ok_or_else(|| {
-                    Error::new(format!("contents.toml: say what {} is for, in `words`", page.at))
-                })?;
-                text.push_str(&format!("- [{}](page:{})\\\n  {words}\n", page.title, page.at));
-            }
-        }
-        Ok(Some((index, text)))
+        Tree { groups: self.group.iter().map(group).collect() }
     }
 }
 

@@ -1,7 +1,0 @@
-format = 1
-prefix = "game-kept"
-owner = "model"
-
-[internal.keep]
-args = [{ name = "value", type = "u64" }]
-value = "value"

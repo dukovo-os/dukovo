@@ -60,9 +60,6 @@ pub enum Token {
     Border,
     /// The borders of controls.
     Control,
-    /// What stands out over a scene: the ring around what was chosen in it,
-    /// a day that is done. It is the color of a prominent button.
-    Highlight,
     /// One of the twelve named colors the person chooses from. Each keeps
     /// 3:1 with the grounds of every scheme.
     Label(NamedColor),
@@ -133,12 +130,12 @@ impl NamedColor {
 }
 
 /// The place of `label.1` in [`SPECS`].
-const FIRST_LABEL: usize = 83;
+const FIRST_LABEL: usize = 67;
 
 impl Token {
     /// Every public token, in the order of [`SPECS`], which begins with
     /// them.
-    pub const ALL: [Token; 24] = [
+    pub const ALL: [Token; 23] = [
         Token::Text,
         Token::Muted,
         Token::Instruction,
@@ -162,7 +159,6 @@ impl Token {
         Token::Sunken,
         Token::Border,
         Token::Control,
-        Token::Highlight,
     ];
 
     /// The token's name in a theme file and in the compact form.
@@ -197,7 +193,6 @@ impl Token {
             Token::Sunken => 20,
             Token::Border => 21,
             Token::Control => 22,
-            Token::Highlight => 23,
         }
     }
 }
@@ -224,7 +219,7 @@ const fn time(name: &'static str) -> Spec {
 }
 
 /// Every token, in the fixed order of the compact form.
-pub const SPECS: [Spec; 120] = [
+pub const SPECS: [Spec; 104] = [
     color("text"),
     color("muted"),
     color("instruction"),
@@ -248,7 +243,6 @@ pub const SPECS: [Spec; 120] = [
     color("sunken"),
     color("border"),
     color("control"),
-    color("highlight"),
     color("button.fill.1"),
     color("button.fill.2"),
     color("button.fill.3"),
@@ -264,21 +258,6 @@ pub const SPECS: [Spec; 120] = [
     color("button.pressed.3"),
     color("button.pressed.4"),
     color("button.pressed.border"),
-    color("button.prominent.1"),
-    color("button.prominent.2"),
-    color("button.prominent.3"),
-    color("button.prominent.4"),
-    color("button.prominent.border"),
-    color("button.prominent.text"),
-    color("segment.chosen.1"),
-    color("segment.chosen.2"),
-    color("segment.chosen.3"),
-    color("segment.chosen.4"),
-    color("segment.chosen.border"),
-    color("segment.chosen.text"),
-    color("plate.fill"),
-    color("plate.border"),
-    color("plate.line"),
     color("item.hover.1"),
     color("item.hover.2"),
     color("item.hover.border"),

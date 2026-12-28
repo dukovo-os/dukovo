@@ -15,7 +15,7 @@ use crate::error::Result;
 ///
 /// When there is no desktop, and when the app has no window.
 #[cfg(all(feature = "window", debug_assertions, not(target_os = "macos")))]
-pub(super) fn run(app: App, _waits: bool) -> Result {
+pub(super) fn run(app: App) -> Result {
     crate::preview::native::run(app)
 }
 
@@ -26,7 +26,7 @@ pub(super) fn run(app: App, _waits: bool) -> Result {
 /// Always.
 #[cfg(not(all(feature = "window", debug_assertions, not(target_os = "macos"))))]
 #[expect(clippy::needless_pass_by_value, reason = "the desktop runs what it is given")]
-pub(super) fn run(app: App, _waits: bool) -> Result {
+pub(super) fn run(app: App) -> Result {
     Err(Error::new(
         format!("{} cannot start: it is an app for Dukovo's desktop", app.id),
         "`dukovo run` starts it on a Dukovo computer, and `dukovo preview` shows it here",

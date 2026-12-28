@@ -64,7 +64,7 @@ pub(super) fn menu_of(off: &[&str], on: &[&str], bar: bool) -> Vec<Entry<'static
 pub(super) struct Line {
     words: String,
     check: Check,
-    pub(super) off: bool,
+    off: bool,
     chosen: bool,
     pub(super) at: Rectangle<i32, Logical>,
 }
@@ -110,7 +110,7 @@ impl World {
         self.settle();
     }
 
-    pub(super) fn clicks(&mut self, words: &str) {
+    fn clicks(&mut self, words: &str) {
         self.points_at(words);
         self.button(BTN_LEFT, true);
         self.button(BTN_LEFT, false);
@@ -124,7 +124,7 @@ impl World {
     }
 
     /// Turns for `ms` milliseconds of the kernel's clock.
-    pub(super) fn passes(&mut self, ms: u64) {
+    fn passes(&mut self, ms: u64) {
         for _ in 0..ms / 2 {
             self.turn();
         }

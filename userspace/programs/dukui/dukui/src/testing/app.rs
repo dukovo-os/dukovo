@@ -41,12 +41,11 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::shell::Screen;
 use dukui_platform::{
-    Area, Event, Headless, Look, Role as ShellRole, Size, WindowId, WindowOptions, WindowState,
+    Event, Headless, Look, Role as ShellRole, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::scene::Scene;
 
 use crate::app::{Begin, Folders};
-use crate::document::Keep;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
@@ -68,7 +67,6 @@ use crate::{
     ids::Address,
 };
 
-use super::documents::TestVersions;
 use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
 
@@ -176,8 +174,6 @@ pub struct TestApp {
     pub(super) engine: Option<Engine>,
     /// The test's clock, which `cx.now()` reads.
     pub(super) clock: Rc<Cell<DateTime>>,
-    /// The earlier versions of its documents.
-    pub(super) versions: Arc<TestVersions>,
     /// The look the window is given: its scheme, text size and languages.
     pub(super) look: Look,
     /// The direction the test lays the window out in, over the one the
@@ -230,18 +226,13 @@ pub(super) struct Engine {
     pub(super) host: AppHost<Headless>,
     /// How far the frames' clock is ahead of the monotonic clock.
     ahead: u64,
-    /// The frames' clock as the app started, which the times of the person's
-    /// input are counted from.
-    began: u64,
-    /// How far the test has moved this app's clock since then.
-    advanced: u64,
     /// The scene of the last frame built, by which a new one is counted.
     seen: Option<Arc<Scene>>,
     /// The refresh at which the screen last showed what it was handed.
     beat: u64,
     /// The animation clock, in nanoseconds, which element motions are
     /// drawn at, sampled at its last whole refresh.
-    pub(super) animation: u64,
+    animation: u64,
     /// While `frame_times` runs: when each frame built started and
     /// finished being built, in order.
     pub(super) builds: Option<Vec<(u64, u64)>>,
@@ -268,7 +259,6 @@ impl TestApp {
             streams: Vec::new(),
             engine: None,
             data: TestFolder::new(Rc::clone(&clock)),
-            versions: Arc::new(TestVersions::new(clock.get())),
             clock,
             look: Look { text_size: 100, ..Look::default() },
             direction: None,
@@ -319,11 +309,9 @@ impl TestApp {
 
     /// Runs the app until nothing is left to do: the commands its input
     /// and tasks send, the tasks those start, the frames that show what
-    /// they changed, and its elements' motions and the numbers that count to
-    /// their ends, on the animation clock. The test's clock does not move, so `cx.now()`
-    /// reads the same and no timer fires. A game's loop that asks for frames
-    /// draws one, so what it sends of what was done arrives, and goes on with
-    /// [`TestApp::advance`].
+    /// they changed, and its elements' motions to their ends, on the
+    /// animation clock. The test's clock does not move, so `cx.now()`
+    /// reads the same and no timer fires.
     ///
     /// # Panics
     ///
@@ -343,23 +331,10 @@ impl TestApp {
     /// What still went on, when it does not settle.
     pub(super) fn try_settle(&mut self) -> Result<(), String> {
         self.try_settle_work()?;
-        let mut played = false;
         for _ in 0..MOTION_ROUNDS_MOST {
             let engine = self.engine_mut();
-            if engine.host.settle_widgets() {
-                self.try_settle_work()?;
-            }
-            let engine = self.engine_mut();
-            let Some(end) = engine.host.motions_end(REFRESH) else {
-                if played || !engine.host.wants_loop_frames() {
-                    return Ok(());
-                }
-                played = true;
-                engine.animation = (engine.animation / REFRESH + 1) * REFRESH;
-                engine.host.shown_mut().set_motion_clock(engine.animation);
-                engine.run_loops();
-                self.try_settle_work()?;
-                continue;
+            let Some(end) = engine.host.shown().tree().motions_end(REFRESH) else {
+                return Ok(());
             };
             engine.animation = engine.animation.max(end.div_ceil(REFRESH) * REFRESH);
             engine.host.shown_mut().set_motion_clock(engine.animation);
@@ -383,7 +358,6 @@ impl TestApp {
     /// What still went on, when it does not end.
     fn try_settle_work(&mut self) -> Result<(), String> {
         self.start();
-        self.versions.set_now(self.clock.get());
         let deadline = Instant::now() + self.settle_most;
         self.engine_mut().host.runtime_mut().look_at_watched();
         let mut last_ran = (self.engine().host.batches(), Instant::now());
@@ -403,9 +377,7 @@ impl TestApp {
             if engine.host.runtime().has_input() {
                 continue;
             }
-            // A task that waits for the test's administrator has done its part.
-            let waits = engine.host.runtime().asks_awaited();
-            let tasks = engine.host.tasks_left().saturating_sub(idle + waits);
+            let tasks = engine.host.tasks_left().saturating_sub(idle);
             if tasks == 0 && engine.host.runtime().has_arrivals() {
                 continue;
             }
@@ -414,7 +386,6 @@ impl TestApp {
                     continue;
                 }
                 self.check_chains();
-                self.check_focus();
                 self.show_on_screen(deadline);
                 return Ok(());
             }
@@ -509,9 +480,7 @@ impl TestApp {
     /// language's unless `formats` names another; every view is built again
     /// as it is on any change of language. The extensions of `formats` say
     /// what the person has of the clock, the week and the order of a date,
-    /// as in `en-US-u-hc-h12-fw-sun` (dukovo-look(7)). Until a test calls it,
-    /// they are those of English in the United States, whose week starts on
-    /// Sunday, with a clock of 24 hours. The app reads in the first of
+    /// as in `en-US-u-hc-h12-fw-sun` (dukovo-look(7)). The app reads in the first of
     /// them it is translated into, by the files of the crate's own `i18n`
     /// folder, else in English.
     pub fn set_languages(&mut self, languages: &[&str], formats: &str) {
@@ -542,9 +511,8 @@ impl TestApp {
     ///
     /// The clock stops on the way at each moment a timer of the app is due,
     /// at each of the person's midnights, and at each refresh while the app
-    /// draws an animation by `frames` or a game's loop does, and the app
-    /// settles there, so what they send comes as often as it would on a
-    /// machine. To jump over a long time, use [`TestApp::set_now`].
+    /// draws an animation by `frames`, and the app settles there, so what
+    /// they send comes as often as it would on a machine. To jump over a long time, use [`TestApp::set_now`].
     ///
     /// # Panics
     ///
@@ -577,7 +545,7 @@ impl TestApp {
         let step = engine.host.drag_wakes_in().and_then(|step| now.checked_add(step));
         let wakes = engine.host.runtime_mut().wakes_at();
         let wakes = step.map_or(wakes, |step| step.min(wakes));
-        if !(engine.host.wants_frames() || engine.host.wants_loop_frames()) {
+        if !engine.host.wants_frames() {
             return Some(wakes);
         }
         let refresh = Duration::from_nanos(REFRESH - engine.animation % REFRESH);
@@ -614,11 +582,6 @@ impl TestApp {
     ///
     /// What still went on, when the app does not settle.
     fn try_move_on(&mut self, by: Duration) -> Result<(), String> {
-        if self.engine.is_some() {
-            // A display shows what was built in the time that goes by, however
-            // long the render thread takes for it here.
-            self.show_on_screen(Instant::now() + self.settle_most);
-        }
         let later = self.clock.get().checked_add(by);
         self.clock.set(later.expect("it is no later than the end of the way"));
         let way = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
@@ -627,13 +590,11 @@ impl TestApp {
             let nanos = u64::try_from(by.as_nanos()).unwrap_or(u64::MAX);
             let last = engine.animation / REFRESH;
             engine.animation = engine.animation.saturating_add(nanos);
-            engine.advanced = engine.advanced.saturating_add(nanos);
             engine.pass(nanos);
             let frame = engine.animation / REFRESH;
             engine.host.shown_mut().set_motion_clock(frame * REFRESH);
             if frame != last {
                 engine.host.queue_frames(frame, REFRESH);
-                engine.run_loops();
             }
             self.try_settle_work()?;
         }
@@ -867,23 +828,6 @@ impl TestApp {
         self.run_from(crate::Origin::App, command);
     }
 
-    /// Runs the standard command `standard` as the person does from a menu:
-    /// what is nearest the focus and handles it runs it, or DukUI does for
-    /// its own, as those of the Window group.
-    ///
-    /// # Panics
-    ///
-    /// When nothing in the window handles it, and when it cannot run now,
-    /// naming the reason.
-    pub fn run_standard(&mut self, standard: crate::Standard) {
-        self.start();
-        self.show();
-        if let Err(why) = self.engine_mut().host.run_standard(standard) {
-            panic!("{} does not run: {why}", Commands::id(&standard));
-        }
-        self.settle();
-    }
-
     fn run_from<C: Commands>(&mut self, origin: crate::Origin, command: C) {
         self.start();
         let engine = self.engine_mut();
@@ -1009,11 +953,7 @@ impl TestApp {
             size: Size { width, height },
             ..WindowOptions::default()
         };
-        if let Some(desk) = crate::context::desk() {
-            desk.keep_by(Some(Arc::clone(&self.versions) as Arc<dyn Keep>));
-        }
         runtime.use_test_permissions();
-        runtime.asks_for_test = Some(Vec::new());
         runtime.look_by_hand();
         for key in self.streams.drain(..) {
             runtime.stand_in(key);
@@ -1038,7 +978,6 @@ impl TestApp {
         // Element motions run on the test's animation clock, flat on the
         // UI thread, so a snapshot draws them where that clock has them.
         host.platform_mut().push(Event::Look(self.look.clone()));
-        host.platform_mut().push(Event::KeyPrints(self.layout.prints()));
         if let Some(ready) = self.ready.take() {
             ready(&mut host);
         }
@@ -1058,7 +997,7 @@ impl TestApp {
                 host.take_over(rehearsed, self.goes_on).map(|how| played = Some(how))
             }
             Some(windows) if panels.is_empty() => {
-                host.open_first(windows, self.asked.take().unwrap_or_default()).map(drop)
+                host.open_first(windows, self.asked.take().unwrap_or_default())
             }
             _ => {
                 host.start_motion_clock();
@@ -1080,8 +1019,6 @@ impl TestApp {
         self.engine = Some(Engine {
             host,
             ahead: 0,
-            began: frames_clock(),
-            advanced: 0,
             seen: None,
             beat: 0,
             animation: 0,
@@ -1139,12 +1076,6 @@ impl TestApp {
         // The scene is the window's; the test reads only the layers.
         drop(tree.paint());
         tree.take_scroll_layers()
-    }
-
-    /// The games' views in the window.
-    #[cfg(test)]
-    pub(crate) fn games(&mut self) -> Vec<crate::game::link::Game> {
-        self.engine_mut().host.shown_mut().tree_mut().games()
     }
 
     /// The pictures of the window and of the layers its lists draw into,
@@ -1205,13 +1136,7 @@ impl TestApp {
                 continue;
             }
             let engine = self.engine_mut();
-            let Some(due) = engine.host.due() else {
-                // What a game's loop was told, it answers at once.
-                if engine.run_loops() {
-                    continue;
-                }
-                return;
-            };
+            let Some(due) = engine.host.due() else { return };
             let now = engine.now();
             if due <= now {
                 continue;
@@ -1259,8 +1184,7 @@ impl TestApp {
     }
 
     /// For a test app with real frames, waits until the screen has shown
-    /// the last frame built of each window, as a display would at its
-    /// refreshes.
+    /// the last frame built, as a display would at its refreshes.
     fn show_on_screen(&mut self, deadline: Instant) {
         if !self.real_frames {
             return;
@@ -1280,7 +1204,7 @@ impl TestApp {
         }
     }
 
-    pub(super) fn settle_if_started(&mut self) {
+    fn settle_if_started(&mut self) {
         if self.engine.is_some() {
             self.settle_work();
         }
@@ -1291,14 +1215,6 @@ impl TestApp {
     pub(super) fn apply_look(&mut self) {
         self.give_look();
         self.settle_if_started();
-    }
-
-    /// Tells the running app what the keys of its layout print.
-    pub(super) fn give_prints(&mut self) {
-        let prints = self.layout.prints();
-        if let Some(engine) = &mut self.engine {
-            engine.host.platform_mut().push(Event::KeyPrints(prints));
-        }
     }
 
     /// Gives the running window what [`TestApp::apply_look`] does, which the
@@ -1332,24 +1248,10 @@ impl Engine {
         sysapi::time::monotonic_ns().saturating_add(self.ahead)
     }
 
-    /// When what the person does now comes, on the frames' clock: later than
-    /// what they did before by as much as the test moved the clock between,
-    /// however long the machine took for it.
-    pub(super) fn input_time(&self) -> u64 {
-        self.began.saturating_add(self.advanced)
-    }
-
     /// Moves the frames' clock on by `nanos`.
     pub(super) fn pass(&mut self, nanos: u64) {
         self.ahead = self.ahead.saturating_add(nanos);
         AHEAD.set(self.ahead);
-    }
-
-    /// Runs the games' loops that want a frame at the refresh the animation
-    /// clock is at, and those that were told something once more. Returns
-    /// whether one drew.
-    fn run_loops(&mut self) -> bool {
-        self.host.run_loops(self.animation / REFRESH * REFRESH)
     }
 
     /// Counts a frame the host built since the last look, and records
@@ -1372,19 +1274,17 @@ impl Engine {
         }
     }
 
-    /// Whether the screen has shown the last frame built of each window in
-    /// sight, or passed over it. The render thread joins a frame into one
-    /// still waiting to be drawn, so the last frame is the newest record
-    /// built since it started.
+    /// Whether the screen has shown the last frame built, or passed over
+    /// it. The render thread joins a frame into one still waiting to be
+    /// drawn, so the last frame is the newest record built since it
+    /// started.
     fn all_shown(&self) -> bool {
-        self.host.windows().iter().filter(|window| window.is_in_sight()).all(|window| {
-            let Some((start, _)) = window.last_built() else { return true };
-            let timeline = self.host.timeline_of(window.window());
-            let last = timeline.iter().rev().find(|record| record.build.is_some());
-            last.is_some_and(|last| {
-                last.build.is_some_and(|(began, _)| began >= start)
-                    && (last.presented.is_some() || last.discarded)
-            })
+        let Some((start, _)) = self.host.shown().last_built() else { return true };
+        let timeline = self.host.timeline();
+        let last = timeline.iter().rev().find(|record| record.build.is_some());
+        last.is_some_and(|last| {
+            last.build.is_some_and(|(began, _)| began >= start)
+                && (last.presented.is_some() || last.discarded)
         })
     }
 
@@ -1411,7 +1311,7 @@ impl Engine {
 
 /// Reads and finds in one of a test app's windows.
 pub struct TestWindow<'a> {
-    pub(super) app: &'a mut TestApp,
+    app: &'a mut TestApp,
 }
 
 impl TestWindow<'_> {
@@ -1439,20 +1339,6 @@ impl TestWindow<'_> {
         let engine = self.app.engine_mut();
         let window = engine.window();
         engine.host.platform_mut().push(Event::Close(window));
-        self.app.settle();
-    }
-
-    /// Presses its title in the title bar, below which the window of a
-    /// document shows the sheet with its name and folder. The window server
-    /// tells of it, so it does nothing in a window whose title opens nothing.
-    pub fn press_title(&mut self) {
-        let engine = self.app.engine_mut();
-        let window = engine.window();
-        let opens = engine.host.platform().hints(window).is_some_and(|hints| hints.opens);
-        if opens {
-            let at = Area { x: 34, y: -26, width: 90, height: 20 };
-            engine.host.platform_mut().push(Event::TitlePressed { window, at });
-        }
         self.app.settle();
     }
 
@@ -1495,25 +1381,6 @@ impl TestWindow<'_> {
     pub fn is_above(&self) -> bool {
         let engine = self.app.engine();
         engine.host.platform().is_above(engine.window())
-    }
-
-    /// The windows that share its frame as tabs, in the order of their tabs,
-    /// each by the number [`TestApp::window`] has it by. A window with a
-    /// frame of its own gives itself alone.
-    #[must_use]
-    pub fn tabs(&self) -> Vec<usize> {
-        let engine = self.app.engine();
-        let windows = engine.host.windows();
-        let place = |id| windows.iter().position(|window| window.window() == id);
-        engine.host.platform().tabs(engine.window()).into_iter().filter_map(place).collect()
-    }
-
-    /// Whether a game's view in it holds the pointer
-    /// ([`GameCanvas::pointer_lock`](crate::GameCanvas::pointer_lock)).
-    #[must_use]
-    pub fn pointer_locked(&self) -> bool {
-        let engine = self.app.engine();
-        engine.host.platform().pointer_holder() == Some(engine.window())
     }
 
     /// Whether its title bar shows that it has changes not saved

@@ -3,11 +3,8 @@
 
 //! The Sliders page.
 
-use std::time::Duration;
-
 use dukui::prelude::*;
-use dukui::style::NamedColor;
-use dukui::{CanvasCx, progress};
+use dukui::progress;
 
 use super::{beside, shown};
 
@@ -19,23 +16,6 @@ pub struct Sliders {
 
 /// The size the marked slider is built with.
 const BUILT: u32 = 40;
-
-/// The shares of the track at which its chapters end.
-const CHAPTERS: [f64; 3] = [0.24, 0.66, 1.0];
-
-/// Draws a track with a gap between one chapter and the next.
-fn draw_chapters(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>) {
-    let size = cx.size();
-    let mut from = 0.0;
-    for (at, end) in CHAPTERS.into_iter().enumerate() {
-        let (start, width) = (size.width * from, size.width * (end - from) - 3.0);
-        let left = if cx.right_to_left() { size.width - start - width } else { start };
-        let part = Rect::new(Point::new(left, size.height / 2.0 - 3.0), Size::new(width, 6.0));
-        let color = if at == 1 { Token::Accent } else { Token::Muted };
-        painter.fill(&RoundedRect::new(part, 3.0), cx.color(color));
-        from = end;
-    }
-}
 
 impl Default for Sliders {
     fn default() -> Sliders {
@@ -64,10 +44,6 @@ impl Component for Sliders {
                 slider(50, SlidersCommand::Locked).range(0..=100),
             ),
             shown(
-                t!("caption-value-shown"),
-                slider(self.level, SlidersCommand::Level).range(0..=100).value_shown(),
-            ),
-            shown(
                 t!("caption-marked"),
                 slider(self.size, SlidersCommand::Size)
                     .range(28..=72)
@@ -82,23 +58,10 @@ impl Component for Sliders {
                     })
             ),
             shown(
-                t!("caption-drawn-track"),
-                slider(self.level, SlidersCommand::Level)
-                    .range(0..=100)
-                    .track_drawn(&(), draw_chapters)
-            ),
-            shown(
                 t!("caption-meter"),
                 meter(f64::from(self.level), 0.0..=100.0)
                     .high(80.0)
                     .accessible_name(t!("sliders-meter"))
-            ),
-            shown(
-                t!("caption-runs-out"),
-                meter(1.0, 0.0..=1.0)
-                    .fill_color(NamedColor::Purple)
-                    .runs_out(Duration::from_secs(30))
-                    .accessible_name(t!("sliders-shield"))
             ),
             shown(
                 t!("caption-progress"),

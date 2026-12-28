@@ -30,7 +30,6 @@ use app_watch::alive::Heard;
 use app_watch::pictures::{Difference, Pictures};
 use app_watch::previews::{self, Program, Stop};
 use app_watch::{News, Opening, Problem, Project, Wanted, Watch};
-use dukui_host::game::Plays;
 use dukui_host::report::Listed;
 use dukui_host::shown::Shown;
 use dukui_host::wire::Wants;
@@ -169,8 +168,6 @@ pub struct Session<S: Starts = Apps> {
     project: Project,
     resources: PathBuf,
     post: Post<Event>,
-    /// What a clock on the wall shows.
-    now: fn() -> SystemTime,
     /// What the threads do that is waited for at the end.
     at_work: AtWork,
     /// Dropped before the watches, which clear away the files of its
@@ -280,7 +277,6 @@ impl<S: Starts> Session<S> {
             project: opening.project,
             resources: opening.resources,
             post,
-            now: SystemTime::now,
             at_work: at_work.clone(),
             screen: Screen::new(starts),
             watch: None,
@@ -307,14 +303,6 @@ impl<S: Starts> Session<S> {
             golden,
             shows_golden: false,
         }
-    }
-
-    /// The same with `now` for the clock on the wall, whose window looks the
-    /// same whenever it is drawn.
-    #[cfg(test)]
-    pub(crate) fn with_clock(mut self, now: fn() -> SystemTime) -> Session<S> {
-        self.now = now;
-        self
     }
 
     /// The app's project.
@@ -420,14 +408,14 @@ impl<S: Starts> Session<S> {
         if self.screen.number() != shown {
             self.reread = None;
             let change = self.coming.take();
-            self.since = Some(Since { at: (self.now)(), change });
+            self.since = Some(Since { at: SystemTime::now(), change });
             // It is started again, and shows the app as it was, for as long
             // as it shows, however many builds come.
             for watch in self.watch.iter().chain(&self.app) {
                 self.screen.program().inspect(|program| watch.hold(program));
             }
         } else if painted && shown == Some(number) && self.reread.is_some() {
-            self.since = Some(Since { at: (self.now)(), change: self.reread.take() });
+            self.since = Some(Since { at: SystemTime::now(), change: self.reread.take() });
         }
         errand
     }
@@ -768,11 +756,6 @@ impl<S: Starts> Session<S> {
     /// Presses a notification of the app's, or a button of it.
     pub fn press(&mut self, notice: &str, button: Option<usize>) {
         self.screen.press(notice, button);
-    }
-
-    /// The person has the app's game do `plays`.
-    pub fn game(&self, plays: Plays) {
-        self.screen.game(plays);
     }
 
     /// The person `wants` something of the element at this place of the

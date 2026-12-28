@@ -9,13 +9,11 @@
 //! once and broken again. And the names of a list of files are cut with
 //! one and the same ellipsis.
 
-use std::num::NonZeroU8;
 use std::ops::Range;
 use std::sync::Arc;
 
 use parley::Layout;
 
-use super::columns::Columns;
 use super::{Context, Ellipsis, build};
 use crate::style::{Direction, Options, TextStyle, Weight};
 
@@ -41,7 +39,6 @@ struct Shaped {
     style: TextStyle,
     direction: Direction,
     language: Option<String>,
-    tab_stops: Option<NonZeroU8>,
     weights: Vec<(Range<usize>, Weight)>,
     scale: f64,
     generation: u64,
@@ -55,7 +52,6 @@ impl Shaped {
             style: shaping.style.clone(),
             direction: shaping.options.direction,
             language: shaping.options.language.clone(),
-            tab_stops: shaping.options.tab_stops,
             weights: shaping.weights.to_vec(),
             scale: shaping.scale,
             generation: shaping.generation,
@@ -68,7 +64,6 @@ impl Shaped {
             && self.style == *shaping.style
             && self.direction == shaping.options.direction
             && self.language == shaping.options.language
-            && self.tab_stops == shaping.options.tab_stops
             && self.weights == shaping.weights
             && self.scale.to_bits() == shaping.scale.to_bits()
             && self.generation == shaping.generation
@@ -81,8 +76,6 @@ pub(super) struct Kept {
     text: Option<(Shaped, Layout<()>)>,
     /// With the family of the run it stands beside, whose font it takes.
     ellipsis: Option<(Shaped, Option<String>, Ellipsis)>,
-    /// With the text the digit was measured for, whose bytes do not count.
-    columns: Option<(Shaped, Columns)>,
 }
 
 /// Calls `f` with the text of `shaping` shaped, its lines to be broken.
@@ -118,21 +111,4 @@ pub(super) fn ellipsis(
     let made = make(cx)?;
     cx.kept.ellipsis = Some((Shaped::of(shaping), family.map(str::to_owned), made.clone()));
     Some(made)
-}
-
-/// The columns `shaping`'s text is set in, which `make` measures unless they
-/// are the last ones again.
-pub(super) fn columns(
-    cx: &mut Context,
-    shaping: Shaping<'_>,
-    make: impl FnOnce(&mut Context) -> Columns,
-) -> Columns {
-    if let Some((shaped, columns)) = &cx.kept.columns
-        && shaped.is(shaping)
-    {
-        return *columns;
-    }
-    let made = make(cx);
-    cx.kept.columns = Some((Shaped::of(shaping), made));
-    made
 }

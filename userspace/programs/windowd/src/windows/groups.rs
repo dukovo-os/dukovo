@@ -87,31 +87,6 @@ impl<W: Clone + PartialEq> Groups<W> {
         self.last
     }
 
-    /// `window` is in the place of `old` from now on: they are tabs of one
-    /// frame.
-    pub(super) fn stands_for(&mut self, window: &W, old: &W) {
-        self.forget(window);
-        if let Some(member) = self.members.iter_mut().find(|member| member.window == *old) {
-            member.window = window.clone();
-        }
-    }
-
-    /// `window` came back into a frame with others, which one of them has a
-    /// group for: that goes on waiting if there is none but that frame.
-    pub(super) fn shares_frame(&mut self, window: &W) {
-        let number = self.kept(window);
-        self.forget(window);
-        if self.count(number) == 1 {
-            let left = self.members.iter_mut().filter(|left| left.number == number);
-            left.for_each(|left| left.waits = true);
-        }
-    }
-
-    /// `window` is in no group.
-    pub(super) fn forget(&mut self, window: &W) {
-        self.members.retain(|member| member.window != *window);
-    }
-
     fn put(&mut self, window: W, number: u32, waits: bool) {
         self.members.retain(|member| member.window != window);
         self.members.push(Member { window, number, waits });
@@ -265,8 +240,7 @@ impl Windows {
         let neighbors: Vec<Neighbor<Window>> = self
             .by_use()
             .into_iter()
-            .filter(|other| other.screen == screen && other.desk == desk)
-            .filter(|other| !other.behind && other.window != window)
+            .filter(|other| other.screen == screen && other.desk == desk && other.window != window)
             .filter_map(|other| {
                 let (window, minimized) = (other.window.clone(), other.minimized);
                 Some(Neighbor { window, zone: other.zone?, minimized })

@@ -6,7 +6,6 @@
 //! reach them and through a window tree where a test must hold the
 //! pointer's path.
 
-use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -18,7 +17,6 @@ use crate::access::{Action, Role, State};
 use crate::command::{AnyCommand, float_range, in_range};
 use crate::element::{Element, IntoElement};
 use crate::layout::{Point, Rect, Size};
-use crate::style::Token;
 use crate::testing::TestApp;
 use crate::widget::{Event, PointerPhase, pointer};
 use crate::window_tree::WindowTree;
@@ -148,10 +146,6 @@ enum Shape {
     /// The volume in steps of 2 from 0 to 200, whose page is five steps,
     /// with a mark at 75 and words at its ends.
     Marked,
-    /// The same with a track that the app draws.
-    Drawn,
-    /// The same with its value after the track.
-    Numbered,
 }
 
 struct Mixer {
@@ -181,9 +175,7 @@ impl Component for Mixer {
                 .range(Duration::ZERO..=Duration::from_secs(240))
                 .into_element(),
             Shape::Muffled => slider(self.volume, Gauge::Muffle).range(0.0..=10.0).into_element(),
-            Shape::Marked => marked(self.volume).into_element(),
-            Shape::Drawn => drawn(self.volume).into_element(),
-            Shape::Numbered => marked(self.volume).value_shown().into_element(),
+            Shape::Marked => marked(self.volume),
         };
         col![shown].into_element()
     }
@@ -221,7 +213,7 @@ impl Component for Mixer {
 }
 
 /// A slider at `volume` with all that a view can add to one.
-fn marked(volume: f64) -> super::Slider<Gauge, Gauge, f64> {
+fn marked(volume: f64) -> Element<Gauge> {
     slider(volume, Gauge::Volume)
         .range(0.0..=200.0)
         .step(2.0)
@@ -232,21 +224,7 @@ fn marked(volume: f64) -> super::Slider<Gauge, Gauge, f64> {
             let words = if volume == 75.0 { "as built" } else { "changed" };
             Text::data(&format!("{volume}, {words}"))
         })
-}
-
-/// The same with a track in two colors, which change at its mark.
-fn drawn(volume: f64) -> super::Slider<Gauge, Gauge, f64> {
-    marked(volume).track_drawn(&(), |painter, cx| {
-        let size = cx.size();
-        let marked = size.width * 75.0 / 200.0;
-        let (from, to) =
-            if cx.right_to_left() { (size.width - marked, size.width) } else { (0.0, marked) };
-        let part = |from: f64, to: f64| {
-            Rect::new(Point::new(from, size.height / 2.0 - 3.0), Size::new(to - from, 6.0))
-        };
-        painter.fill(&part(0.0, size.width), cx.color(Token::Muted));
-        painter.fill(&part(from, to), cx.color(Token::Accent));
-    })
+        .into_element()
 }
 
 /// The value the reader gives the slider named `name`.
@@ -604,32 +582,10 @@ fn the_fill_starts_at_the_right_in_a_right_to_left_window() {
     assert!(!is_blue(&data, 200, left, middle));
 }
 
-/// A slider at `value` with its value after the track, "40, as built" at the
-/// mark.
-fn numbered(value: f64) -> super::Slider<Gauge, Gauge, f64> {
-    let said = |value: f64| {
-        Text::data(&if value == 40.0 { "40, as built".to_owned() } else { format!("{value}") })
-    };
-    slider(value, Gauge::Volume).range(0.0..=100.0).mark(40.0).said(said).value_shown()
-}
-
-#[test]
-fn the_track_is_beside_the_value_in_a_right_to_left_window() {
-    let mut env = Env::for_tests();
-    env.direction = Direction::RightToLeft;
-    let mut window = WindowTree::new(env);
-    window.show(&element(numbered(50.0)).node);
-    window.layout(Size::new(300.0, 30.0));
-    let data = pixels(&mut window, 300, 30);
-    let place = window.node(&[0]).unwrap().place;
-    let middle = (place.height() / 2.0) as u16;
-    assert!(is_blue(&data, 300, place.right() as u16 - 8, middle), "the track starts at the right");
-}
-
 // What the reader is given.
 
 fn reader_node(window: &mut WindowTree) -> crate::access::Node {
-    window.access_nodes().into_iter().next().expect("the slider has a node").node.as_ref().clone()
+    window.access_nodes().into_iter().next().expect("the slider has a node").node
 }
 
 #[test]
@@ -780,7 +736,7 @@ fn the_tip(window: &WindowTree) -> Option<(crate::widget::SurfaceKind, crate::Te
     let declared = declared.into_iter().next()?;
     let crate::element::Kind::Widget(kind) = &declared.surface.content.kind else { return None };
     let any: &dyn std::any::Any = &**kind;
-    let tip = any.downcast_ref::<crate::controls::tip::Tip>()?;
+    let tip = any.downcast_ref::<super::tip::ValueTip>()?;
     Some((declared.surface.kind, tip.words.clone()))
 }
 
@@ -942,82 +898,10 @@ fn a_mark_outside_the_range_is_none() {
     assert_eq!(slider.spanned().mark, None);
 }
 
-#[test]
-fn a_value_after_the_track_takes_room_that_stays_the_same_as_it_changes() {
-    let pressed_from = |value: f64| {
-        let mut window = WindowTree::new(Env::for_tests());
-        let percent = |value: f64| Text::data(&format!("{value}%"));
-        let shown = slider::<Gauge, _, _>(value, Gauge::Volume).range(0.0..=100.0).said(percent);
-        window.show(&element(shown.value_shown()).node);
-        window.layout(Size::new(300.0, 100.0));
-        let middle = place(&window).center();
-        sent(&window.event(&pointer(PointerPhase::Down, middle)))[0].0
-    };
-    // A press at one place gives one value, though "5%" is narrower than
-    // "100%", and the middle of the widget is past the middle of the track.
-    assert!(near(pressed_from(5.0), pressed_from(100.0)));
-    assert!(pressed_from(5.0) > 55.0);
-}
-
-#[test]
-fn the_words_of_the_mark_move_nothing_as_the_thumb_reaches_it() {
-    let pressed_from = |value: f64| {
-        let mut window = WindowTree::new(Env::for_tests());
-        window.show(&element(numbered(value)).node);
-        window.layout(Size::new(300.0, 100.0));
-        let middle = place(&window).center();
-        sent(&window.event(&pointer(PointerPhase::Down, middle)))[0].0
-    };
-    assert!(near(pressed_from(5.0), pressed_from(40.0)));
-}
-
-#[test]
-fn a_slider_that_starts_to_show_its_value_makes_room_for_it() {
-    let mut window = WindowTree::new(Env::for_tests());
-    let plain = || slider::<Gauge, _, _>(20.0, Gauge::Volume).range(0.0..=100.0);
-    window.show(&element(plain()).node);
-    window.layout(Size::new(300.0, 100.0));
-    window.show(&element(plain().value_shown()).node);
-    window.layout(Size::new(300.0, 100.0));
-    let middle = place(&window).center();
-    let went_to = sent(&window.event(&pointer(PointerPhase::Down, middle)))[0].0;
-    assert!(went_to > 52.0, "{went_to}");
-}
-
-#[cfg(feature = "testing")]
-#[test]
-fn a_slider_with_its_value_after_the_track_in_its_variants() {
-    let mut app = TestApp::showing(Mixer::new(Shape::Numbered));
-    app.resize(460, 60);
-    app.snapshot_in("slider-value", crate::testing::Variants::ALL);
-}
-
 #[cfg(feature = "testing")]
 #[test]
 fn a_slider_with_a_mark_and_words_in_its_variants() {
     let mut app = TestApp::showing(Mixer::new(Shape::Marked));
     app.resize(360, 60);
     app.snapshot_in("slider-mark", crate::testing::Variants::ALL);
-}
-
-#[test]
-fn a_drawn_track_spans_the_way_of_the_thumbs_middle() {
-    let seen = Rc::new(Cell::new(Size::default()));
-    let mut window = WindowTree::new(Env::for_tests());
-    let slider = slider::<Gauge, _, _>(0.0, Gauge::Volume).range(0.0..=100.0);
-    let width = Rc::clone(&seen);
-    let slider = slider.track_drawn(&(), move |_, cx| width.set(cx.size()));
-    window.show(&element(slider).node);
-    window.layout(Size::new(300.0, 30.0));
-    let _ = pixels(&mut window, 300, 30);
-    let place = place(&window);
-    assert_eq!(seen.get(), Size::new(place.width() - super::THUMB, place.height()));
-}
-
-#[cfg(feature = "testing")]
-#[test]
-fn a_slider_with_a_drawn_track_in_its_variants() {
-    let mut app = TestApp::showing(Mixer::new(Shape::Drawn));
-    app.resize(360, 60);
-    app.snapshot_in("slider-drawn", crate::testing::Variants::ALL);
 }

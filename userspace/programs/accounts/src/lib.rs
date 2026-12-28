@@ -90,6 +90,12 @@ pub const REMOVED: &str = "/users/.removed";
 pub const APP_DATA: &str = "/users/.app-data";
 /// The socket authd answers at.
 pub const SOCKET: &str = "/system/live/authd/socket";
+/// What came of the session authd starts for nobody as it starts itself, to
+/// see whether a person could sign in (ADR 1363): [`SIGN_IN_WORKS`], or a
+/// line that says why not. Not there until the check ended.
+pub const SIGN_IN_CHECK: &str = "/system/live/authd/sign-in-check";
+/// What [`SIGN_IN_CHECK`] says when a session starts and ends as it should.
+pub const SIGN_IN_WORKS: &str = "works\n";
 /// Where homes are: `/users/<name>`.
 pub const USERS: &str = "/users";
 /// The shell an account gets: nukesh(1), Dukovo's own.

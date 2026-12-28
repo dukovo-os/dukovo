@@ -1,9 +1,8 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# Atlas's preview (launchers(5), atlas(1)): what opens pictures and archives
-# until a person chooses another app for them. Texts open in the editor, and
-# the preview is there to look at them. Unlisted: there is
+# Atlas's preview (launchers(5), atlas(1)): what opens pictures, texts and
+# archives until a person chooses another app for them. Unlisted: there is
 # nothing to see in it without a file. It names the pictures it can draw and
 # the archives it can unpack, and not their groups, so that no file opens in
 # it that it has nothing to show of.

@@ -151,25 +151,6 @@ impl KeyEvent {
     }
 }
 
-/// What each key that prints a character shows on the person's layout, by
-/// its code (radix-input(2)): the character it types with no modifier held,
-/// and the accent of a dead key. A key that types none has no entry.
-pub type KeyPrints = std::collections::BTreeMap<u32, char>;
-
-/// The codes of the keys a layout prints a character on: the rows of the
-/// main block, and the three keys that only some keyboards have.
-pub const PRINTING: [std::ops::RangeInclusive<u32>; 7] =
-    [2..=13, 16..=27, 30..=41, 43..=53, 86..=86, 89..=89, 124..=124];
-
-/// What a key prints whose first keysym is `keysym`, if it prints anything.
-#[must_use]
-pub fn print_of(keysym: u32, character: Option<char>) -> Option<char> {
-    dead_of(keysym)
-        .map(Dead::spacing)
-        .or(character)
-        .filter(|character| !character.is_control() && !character.is_whitespace())
-}
-
 /// The keysym of the Paste key (`XF86XK_Paste` of XF86keysym.h).
 const PASTE: u32 = 0x1008_ff6d;
 

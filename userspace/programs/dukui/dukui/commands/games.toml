@@ -1,6 +1,0 @@
-format = 1
-prefix = "games"
-
-[internal.fire-first]
-args = [{ name = "value", type = "option", of = "key-code" }]
-value = "value"

@@ -7,7 +7,6 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 struct Folders {
@@ -90,10 +89,4 @@ fn tree_children_picture() -> App {
 fn an_open_folder_shows_what_it_holds() {
     let mut app = TestApp::showing(Folders::default());
     app.expect(Role::TreeItem, "Receipts");
-}
-
-#[test]
-fn the_folders_are_read_as_a_tree() {
-    let mut app = TestApp::new(tree_picture());
-    roles::hold(&mut app, &[("tree", Role::Tree, "Folders")]);
 }

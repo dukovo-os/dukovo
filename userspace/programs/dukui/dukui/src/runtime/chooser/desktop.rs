@@ -12,7 +12,7 @@
 //! the person was done, DukUI's own chooser opens in its place, so that an
 //! app is always answered by the person.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 
 use file_work::apps::{self, Choose, How, Refused};
@@ -20,7 +20,7 @@ use file_work::apps::{self, Choose, How, Refused};
 use super::{Ask, Asking, By, Choosers, Mode, Runtime};
 use crate::chooser::kind_name;
 use crate::file::FileRef;
-use crate::file::service::{NotDone, Open, OpenLink, Service};
+use crate::file::service::{Closer, NotDone, Service};
 use crate::ids::InstanceId;
 use crate::log;
 use crate::task::Event;
@@ -48,6 +48,37 @@ pub(crate) struct Chosen {
     window: InstanceId,
     number: u64,
     files: Result<Vec<FileRef>, NotDone>,
+}
+
+/// The connection by which a chooser is open, which closes it as it is
+/// dropped. It is there once docd was reached.
+#[derive(Default)]
+struct Open(Arc<Mutex<Link>>);
+
+#[derive(Default)]
+enum Link {
+    #[default]
+    Awaited,
+    There(
+        #[cfg_attr(
+            any(target_os = "linux", target_os = "radix"),
+            expect(dead_code, reason = "it is held to be dropped")
+        )]
+        Closer,
+    ),
+    /// Nobody waits any more.
+    Closed,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        *locked(&self.0) = Link::Closed;
+    }
+}
+
+fn locked(link: &Mutex<Link>) -> MutexGuard<'_, Link> {
+    // Each change is one assignment.
+    link.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Away {
@@ -94,11 +125,16 @@ fn told(ask: &Ask, window: String, words: &dyn Fn(&Text) -> String) -> Choose {
 fn chosen(
     service: &Arc<Service>,
     choose: Choose,
-    link: &OpenLink,
+    link: &Mutex<Link>,
 ) -> Result<Vec<FileRef>, NotDone> {
     let choosing = service.choose(choose)?;
-    if !link.holds(choosing.closer()?) {
-        return Ok(Vec::new());
+    let closer = choosing.closer()?;
+    {
+        let mut link = locked(link);
+        if matches!(*link, Link::Closed) {
+            return Ok(Vec::new());
+        }
+        *link = Link::There(closer);
     }
     choosing.wait()
 }
@@ -137,7 +173,7 @@ impl Runtime {
         }
         let choose = told(&away.ask, name, words);
         let (number, open) = (away.number, Open::default());
-        let (link, inbox) = (open.link(), Arc::clone(self.tasks.inbox()));
+        let (link, inbox) = (Arc::clone(&open.0), Arc::clone(self.tasks.inbox()));
         away.stage = Stage::Asked { _open: open };
         let ask = move || {
             let files = chosen(&service, choose, &link);

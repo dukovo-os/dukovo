@@ -19,7 +19,6 @@ use crate::folder::{FolderType, TypeRef, Types};
 use crate::layout::Transform;
 use crate::task::{Report, TaskEnd};
 use crate::time::{Date, HourCycle, Time, TimeZone, Weekday};
-use crate::widget::KeyCode;
 use crate::{Changed, DateTime, Decimal, Keys, Text, Url};
 
 /// A value a person, a script or a client can give a command: a field of
@@ -106,7 +105,6 @@ builtin! {
     TimeZone => "time-zone",
     Weekday => "weekday",
     HourCycle => "hour-cycle",
-    KeyCode => "key-code",
     Decimal => "decimal",
     Url => "url",
     Color => "color",

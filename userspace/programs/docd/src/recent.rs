@@ -95,20 +95,6 @@ impl Recents {
         files.iter().take_while(|recent| recent.at >= since).cloned().collect()
     }
 
-    /// Takes that the file at `from` is at `to` now.
-    pub fn follow(&self, from: &str, to: &str) {
-        let mut files = self.files();
-        if !files.iter().any(|recent| recent.path == from) {
-            return;
-        }
-        files.retain(|recent| recent.path != to);
-        for recent in files.iter_mut().filter(|recent| recent.path == from) {
-            to.clone_into(&mut recent.path);
-        }
-        drop(files);
-        self.changed();
-    }
-
     /// Takes the files at `places` off the list, or all if there are none.
     pub fn forget(&self, places: &[String]) {
         let mut files = self.files();
@@ -161,12 +147,9 @@ mod tests {
         assert_eq!(paths(&recents, None, KEPT_FOR + 3), ["/a"]);
         used("/c", KEPT_FOR + 3);
         assert_eq!(recents.to_write().len(), 1);
-        recents.follow("/c", "/e");
-        recents.follow("/c", "/f");
-        assert_eq!(paths(&recents, None, KEPT_FOR + 3), ["/e"]);
-        recents.forget(&["/e".into()]);
+        recents.forget(&["/c".into()]);
         assert!(recents.to_write().is_empty());
-        assert_eq!(hears.try_iter().count(), 6);
+        assert_eq!(hears.try_iter().count(), 5);
 
         let many: Vec<String> = (0..RECENT_MAX + 3).map(|number| format!("/{number}")).collect();
         recents.used(&many, None, Moment(9, 0));

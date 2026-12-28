@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use app_watch::alive::{Ended, Heard};
 use app_watch::previews::Program;
-use dukui_host::game::Plays;
 use dukui_host::shown::Shown;
 use dukui_host::wire::{Say, Tell, Wants};
 use dukui_host::{Input, Room};
@@ -426,15 +425,6 @@ impl<S: Starts> Screen<S> {
     fn take_over(&mut self) {
         let Some(next) = self.next.take() else { return };
         let side = next.side;
-        // The same game of another build is as slow as it was, and held if it
-        // was.
-        let game = self.front.as_ref().and_then(|front| front.scene.game.as_ref());
-        if let Some(game) = game.filter(|_| next.goes_on) {
-            side.tell(Tell::Game(Plays::Speed(game.speed)));
-            if !game.plays {
-                side.tell(Tell::Game(Plays::On(false)));
-            }
-        }
         if let Some((x, y, modifiers)) = self.pointer {
             for kind in [PointerKind::Enter, PointerKind::Move] {
                 side.tell(Tell::Input(Input::Pointer { kind, x, y, modifiers }));
@@ -720,13 +710,6 @@ impl<S: Starts> Screen<S> {
         let Some(front) = &mut self.front else { return };
         front.scene.notices.retain(|notice| notice.id != id);
         front.tell(Tell::Pressed { id: id.to_owned(), button });
-    }
-
-    /// The person has the game that shows do `plays`.
-    pub fn game(&self, plays: Plays) {
-        if let Some(front) = &self.front {
-            front.tell(Tell::Game(plays));
-        }
     }
 
     /// The person `wants` something of the element at this place of the

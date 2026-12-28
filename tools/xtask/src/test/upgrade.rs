@@ -20,25 +20,38 @@
 //! releases' slots are there; a second account, bob
 //! (*user*), files in her home and a checksum of one, a hostname and a
 //! time zone (*hostname*, *timedatectl*), a setting of her shell, a
-//! service that is off until it is turned on, *sshd* (*service*), the
-//! health check's *stable* wait made 10 seconds, and an app she makes,
-//! packs and installs (*bundle*) from nothing the network gives. Each
-//! thing is checked on the old release's own console.
+//! service that is off until it is turned on, *sshd* (*service*), a key
+//! she signs in over SSH with, another processor share for *authd* in its
+//! service file, the health check's *stable* wait made 10 seconds, and an
+//! app she makes, packs and installs (*bundle*) from nothing the network
+//! gives. Each thing is checked on the old release's own console, and she
+//! signs in over SSH.
 //!
 //! A second disk holds a full repository of this build, signed by the
 //! fixture's keys and updating from the oldest fixture release, with no
 //! file left out, since the slot it is staged from is the old release's.
 //! *sysupdate stage* builds it into slot B, the restart tries it, and it
 //! proves itself; each thing is checked again, the app's data among them
-//! as its run counts on. *sysupdate verify* reads the slot back against
-//! the signed list. *sysupdate rollback --keep-settings* makes the old
-//! release the default; it starts, and each thing is checked once more.
-//! The update is staged and proved again, over the slot it left, every
-//! thing is checked a last time, and the machine powers off.
+//! as its run counts on. Spark has brought the settings up to date (ADR
+//! 1362): *authd*'s service file has what the new release needs of it, and
+//! the edit, and *netd*'s, never edited, is the new release's own.
+//! *sysupdate verify* reads the slot back against the signed list.
+//! *sysupdate rollback --keep-settings* makes the old release the default;
+//! it starts with the service files it had, and each thing is checked once
+//! more.
+//!
+//! The update is staged again, over the slot it left, and broken in the
+//! slot so that every service runs and nobody can sign in. Its health
+//! check finds that (BOOT-109, ADR 1363), and the machine is back in the
+//! old release by itself, where alice signs in and every thing is checked.
+//! Staged once more, the update proves itself, every thing is checked a
+//! last time, the graphical sign-in is turned on, and after a restart
+//! alice signs in at it. The machine powers off.
 
 use std::sync::OnceLock;
 
 use super::cases::crash_dump::answer_within;
+use super::cases::session_sign_in::{GRAPHICAL_LINES, opened, write_script};
 use super::cases::update_stage::{UPDATES, started};
 use super::*;
 use crate::fixture::release;
@@ -74,6 +87,15 @@ const FULL: &str = "full";
 /// The test update the repository is made as: this build under the
 /// version of `good`.
 const UPDATE: &str = "good";
+
+/// The machine's graphics card: a virtio one that is the VGA card too, as
+/// the graphical sign-in needs a card with a driver, and Dukovo 0.15.0 has
+/// a driver for none and shows its console on what the firmware leaves.
+const CARD: &[&str] = &["-vga", "none", "-device", "virtio-vga,id=gpu0,xres=1024,yres=768"];
+
+/// Where the services' files are, and the running release's own.
+const SERVICES: &str = "/system/settings/spark/services";
+const DEFAULT_SERVICES: &str = "/system/resources/default-settings/spark/services";
 
 /// How long a prompt may take after a start, in seconds: the machine is
 /// the old release's, under emulation too.
@@ -123,7 +145,7 @@ fn case(release: &str, bios: bool) -> Case {
     Case {
         name: leak(case_name(release, bios)),
         about: leak(format!(
-            "a machine installed from Dukovo {release}, under {firmware}, filled with accounts, files, settings, a service and an app, updates to this build, keeps all of it, rolls back to {release} keeping all of it, and updates again (ADR 0536)"
+            "a machine installed from Dukovo {release}, under {firmware}, filled with accounts, files, settings, a service and an app, updates to this build, keeps all of it and brings its settings up to date, rolls back to {release} keeping all of it, falls back by itself from an update nobody can sign in to, and updates again, to a sign-in at the console, over SSH and at the desktop (ADRs 0536, 1362 and 1363)"
         )),
         firmware: if bios { Firmware::Bios } else { Firmware::Uefi },
         media: Media::Disk,
@@ -134,7 +156,7 @@ fn case(release: &str, bios: bool) -> Case {
         reboot: true,
         image: TestImage::Fixture,
         cpu_model: None,
-        qemu: &[],
+        qemu: CARD,
         script: update_from_release,
         disks: UPGRADE_DISKS,
         second: None,
@@ -274,10 +296,6 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
     }
     let tree = staging.join("slot");
     image::stage_system(ctx, &built.kernel, &built.programs, &tree)?;
-    // As a release has them: an old release's sysupdate must be able to stage
-    // a system that lacks what is in the tests' folders (ADR 1361).
-    let tests = userspace::TESTS_DIR.strip_prefix("system/").expect("it is in the system");
-    remove_files(&tree.join(tests))?;
     let version = test_update_version(UPDATE);
     let about = slots::about::About { version: version.clone(), flags: String::new() };
     let path = tree.join(image::SLOT_STARTUP).join(image::SLOT_ABOUT);
@@ -293,19 +311,6 @@ pub fn make_full_repository(ctx: &Ctx, built: &Built, dir: &Path, cases: &[&Case
             needed >> 20,
             FULL_KIB >> 10
         );
-    }
-    Ok(())
-}
-
-/// Removes the files in `folder` and in the folders in it, which stay.
-fn remove_files(folder: &Path) -> Result<()> {
-    for entry in std::fs::read_dir(folder).context(|| format!("reading {}", folder.display()))? {
-        let path = entry.context(|| format!("reading {}", folder.display()))?.path();
-        if path.is_dir() && !path.is_symlink() {
-            remove_files(&path)?;
-        } else {
-            std::fs::remove_file(&path).context(|| format!("removing {}", path.display()))?;
-        }
     }
     Ok(())
 }
@@ -378,8 +383,10 @@ fn fill_steps() -> Vec<(String, Vec<&'static str>)> {
             as_root(
                 "sh -c 'echo \"white rabbit\" | user add --full-name \"Bob Builder\" bob; \
                  hostname studio; timedatectl set-timezone Europe/Berlin; printf \"stable = \
-                 10\\n\" > /system/settings/sysupdate/health.toml; service sshd enable; echo \
-                 \"filled: $((6 * 7))\"'",
+                 10\\n\" > /system/settings/sysupdate/health.toml; service sshd enable; sed -i \
+                 \"s/^cpu_weight.*/cpu_weight = 300/\" /system/settings/spark/services/authd.toml; \
+                 sha256sum /system/settings/spark/services/authd.toml > \
+                 /system/settings/authd.sha256; echo \"filled: $((6 * 7))\"'",
             ),
             vec!["filled: 42", "sshd is running"],
         ),
@@ -391,6 +398,14 @@ fn fill_steps() -> Vec<(String, Vec<&'static str>)> {
              false\\n' > .config/nukesh/settings.toml; echo \"made: $((6 * 7))\""
                 .into(),
             vec!["made: 42"],
+        ),
+        // The key she signs in to the machine itself with, over SSH.
+        (
+            "cd; mkdir -m 700 -p .ssh; ssh-keygen -q -t ed25519 -N '' -f .ssh/id_ed25519; cp \
+             .ssh/id_ed25519.pub .ssh/authorized_keys; chmod 600 .ssh/authorized_keys; echo \
+             \"key: $((6 * 7))\""
+                .into(),
+            vec!["key: 42"],
         ),
         // Her app: made, packed, installed and sealed, which counts its
         // runs in the data the system keeps for it.
@@ -471,11 +486,43 @@ fn check_steps(runs: u32) -> Vec<(String, Vec<String>)> {
                 .into(),
             vec!["app: 1".into(), format!("keep runs: {runs}")],
         ),
+        (
+            "ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null localhost 'echo \
+             \"over ssh: $(id -un) $((6 * 7))\"'"
+                .into(),
+            vec!["over ssh: alice 42".into()],
+        ),
     ]
 }
 
-/// Checks each thing the fill made, as the `runs`th time the app runs.
-fn check(vm: &mut Vm, runs: u32) -> Result<(), String> {
+/// What the service files are, on this build (`new`) or on the old
+/// release: *netd*'s, never edited, is the running release's own, and
+/// *authd*'s, whose processor share the fill edited, has the edit with what
+/// this build needs of it (`people`, for the sessions it starts, in place
+/// of the `domain` of older ones), and is the very file the fill left on
+/// the old release.
+fn service_files(new: bool) -> (String, [&'static str; 2]) {
+    let authd = if new {
+        format!(
+            "f={SERVICES}/authd.toml; grep -q \"^cpu_weight = 300\" $f && grep -q \"^people = \
+             true\" $f && ! grep -q ^domain $f && test -e $f.before"
+        )
+    } else {
+        "sha256sum -c /system/settings/authd.sha256 > /dev/null".into()
+    };
+    let look = format!(
+        "{authd} && echo \"authd file: $((6 * 7))\"; cmp {SERVICES}/netd.toml \
+         {DEFAULT_SERVICES}/netd.toml && echo \"netd file: $((6 * 7))\""
+    );
+    (as_root(&format!("sh -c '{look}'")), ["authd file: 42", "netd file: 42"])
+}
+
+/// Checks each thing the fill made, as the `runs`th time the app runs, on
+/// this build (`new`) or on the old release.
+fn check(vm: &mut Vm, runs: u32, new: bool) -> Result<(), String> {
+    let (command, shown) = service_files(new);
+    run_within(vm, &command, &shown, CHECK_SECONDS)
+        .map_err(|err| format!("check {runs}: {err}"))?;
     for (command, shown) in check_steps(runs) {
         let shown: Vec<&str> = shown.iter().map(String::as_str).collect();
         run_within(vm, &command, &shown, CHECK_SECONDS)
@@ -536,6 +583,7 @@ fn what_is_there(vm: &mut Vm) -> String {
 /// Restarts into the staged update, and waits for it to prove itself.
 fn try_update(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
     restart(vm)?;
+    vm.expect("spark: brought the settings up to date with this release: ")?;
     started(vm, 'b')?;
     vm.expect(&format!("sysupdate: slot B (Dukovo {version}) is an update being tried"))?;
     vm.expect(&format!(
@@ -543,6 +591,67 @@ fn try_update(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
          (Dukovo {old}) the previous version"
     ))?;
     sign_in(vm)
+}
+
+/// Breaks the staged update in slot B: a copy of the slot without `file`
+/// takes its place, as a slot is sealed read-only.
+fn break_update(vm: &mut Vm, file: &str) -> Result<(), String> {
+    let script = format!(
+        "d=$(dirname /volumes/*/@system.b); subvolume snapshot $d/@system.b $d/broken && rm \
+         $d/broken/{file} && subvolume delete $d/@system.b && subvolume snapshot -r $d/broken \
+         $d/@system.b && subvolume delete $d/broken && echo \"broken: $((6 * 7))\""
+    );
+    run(vm, &as_root(&format!("sh -c '{script}'")), &["broken: 42"])
+}
+
+/// What the update is broken by: from the first release whose *authd*
+/// asked for a domain of its own, by leaving its settings as they are,
+/// which nobody can sign in with; from the one before, whose settings do
+/// not stop a sign-in, by a missing *login*.
+fn broken_by(old: &str) -> &'static str {
+    if old == "0.15.0" { "commands/login" } else { "resources/default-settings.sum" }
+}
+
+/// Restarts into the broken update: every service runs, nobody can sign
+/// in, and the machine goes back to slot A by itself.
+fn try_broken(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
+    restart(vm)?;
+    vm.expect("spark: started slot b, @system.b")?;
+    vm.expect(&format!(
+        "sysupdate: slot B (Dukovo {version}) failed its health check: nobody can sign in: "
+    ))?;
+    vm.expect("(BOOT-109)")?;
+    vm.expect(&format!(
+        "sysupdate: the update gives up its tries; restarting into slot A (Dukovo {old})"
+    ))?;
+    vm.expect("spark: the settings from before the update are back")?;
+    start(vm, 'a')?;
+    vm.expect(&format!("sysupdate: the update in slot B (Dukovo {version}) did not prove itself"))
+}
+
+/// Turns the graphical sign-in on, as the installer's Desktop edition has
+/// it, restarts, and signs alice in at it.
+fn desktop(vm: &mut Vm) -> Result<(), String> {
+    write_script(vm, "~/graphical.sh", GRAPHICAL_LINES)?;
+    run(
+        vm,
+        &as_root(
+            "sh -c 'sh /users/alice/graphical.sh && service check sessiond consoled && echo \
+             \"graphical: $((6 * 7))\"'",
+        ),
+        &["graphical: 42"],
+    )?;
+    restart(vm)?;
+    vm.expect("spark: started slot b, @system.b")?;
+    // Her tile is the first: no one has signed in here yet, and the tiles
+    // go by name.
+    vm.expect("sessiond: the screens show the people")?;
+    vm.expect_anywhere("sessiond: inputd is back: ")?;
+    vm.press(&["ret"])?;
+    vm.expect("sessiond: the screens show the panel of alice")?;
+    vm.type_text(&format!("{}\n", release::PASSWORD))?;
+    let session = opened(vm, "alice")?;
+    vm.expect(&format!("sessiond: session {session} is in front"))
 }
 
 /// Fills the machine, updates it, goes back, and updates again; on a
@@ -567,8 +676,11 @@ fn update_from_release(vm: &mut Vm, case: &Case) -> Result<(), String> {
 /// each command run as root, sshd's lines, and each service that could
 /// not start; the last [`STORY_LINES`] of them.
 fn story(log: &str) -> String {
-    const MARKS: [&str; 7] = [
+    const MARKS: [&str; 10] = [
         "started slot",
+        "spark: brought",
+        "BOOT-109",
+        "sessiond:",
         "/system is",
         "sysupdate:",
         "could not start",
@@ -600,7 +712,7 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
     for (command, shown) in fill_steps() {
         run(vm, &command, &shown)?;
     }
-    check(vm, 1)?;
+    check(vm, 1, false)?;
 
     // The update, tried and proved, with all of it kept.
     vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vda at {UPDATES}"))?;
@@ -615,7 +727,7 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
             "Next start: slot B",
         ],
     )?;
-    check(vm, 2)?;
+    check(vm, 2, true)?;
     run(
         vm,
         &as_root(&format!("sysupdate verify {UPDATES}/{FULL}")),
@@ -639,12 +751,21 @@ fn update_and_back(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &as_root("sysupdate status"),
         &[&format!("Running:  slot A, Dukovo {old}"), "Next start: slot A"],
     )?;
-    check(vm, 3)?;
+    check(vm, 3, false)?;
 
-    // The update again, over the slot the first one left.
+    // The update again, over the slot the first one left, and broken.
+    stage(vm, &version)?;
+    break_update(vm, broken_by(old))?;
+    try_broken(vm, &version, old)?;
+    check(vm, 4, false)?;
+
+    // Whole, it proves itself, and the desktop signs a person in.
     stage(vm, &version)?;
     try_update(vm, &version, old)?;
-    check(vm, 4)?;
+    check(vm, 5, true)?;
+    desktop(vm)?;
+    vm.press(&["ctrl-alt-f1"])?;
+    sign_in(vm)?;
     answer_within(vm, "$", &as_root("poweroff"), COMMAND_SECONDS)?;
     vm.expect("spark: asked to power off the machine")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)

@@ -401,7 +401,7 @@ mod tests {
             "/system/settings/spark/services/.web.toml.edit",
             "/system/settings/a b",
             "/system/settings/a\nb",
-            "/system/state/spark/good/web.toml",
+            "/system/state/spark/last-good/web.toml",
             "system/settings/a",
         ] {
             assert!(check_path(path).is_err(), "{path:?}");

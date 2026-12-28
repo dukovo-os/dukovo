@@ -169,41 +169,15 @@ const PORT_EXTRA_ALLOW: &[&str] = &[
 /// links them, under a license their Cargo.toml does not name: each
 /// crate, the license that code adds, and the files in the crate that
 /// hold its notice. onig_sys builds Oniguruma, by K. Kosako, which uutils'
-/// `expr` matches regular expressions with; tree-sitter reads UTF-8 with
-/// three headers of ICU (ADR 1358).
-const BUNDLED_C: &[(&str, &str, &[&str])] = &[
-    ("onig_sys", "BSD-2-Clause", &["oniguruma/COPYING"]),
-    ("tree-sitter", "Unicode-DFS-2016", &["src/unicode/LICENSE"]),
-];
+/// `expr` matches regular expressions with.
+const BUNDLED_C: &[(&str, &str, &[&str])] = &[("onig_sys", "BSD-2-Clause", &["oniguruma/COPYING"])];
 
 /// Crates whose packages on crates.io carry no license file: the one their
 /// repository has at that version, which Dukovo's keeps (REUSE.toml says
 /// whose it is), as their licenses ask a binary's documentation to hold
 /// their notices.
-const KEPT_NOTICES: &[(&str, &str, &str)] = &[
-    ("boringtun", "0.7.1", "userspace/programs/systools/notices/LICENSE-boringtun.md"),
-    (
-        "tree-sitter-diff",
-        "0.1.0",
-        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-diff",
-    ),
-    (
-        "tree-sitter-html",
-        "0.23.2",
-        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-html",
-    ),
-    (
-        "tree-sitter-json",
-        "0.24.8",
-        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-json",
-    ),
-    ("tree-sitter-md", "0.5.4", "userspace/programs/code-parser/notices/LICENSE-tree-sitter-md"),
-    (
-        "tree-sitter-toml-ng",
-        "0.7.0",
-        "userspace/programs/code-parser/notices/LICENSE-tree-sitter-toml-ng",
-    ),
-];
+const KEPT_NOTICES: &[(&str, &str, &str)] =
+    &[("boringtun", "0.7.1", "userspace/programs/systools/notices/LICENSE-boringtun.md")];
 
 /// Names of the files in a source tree that hold license terms or notices.
 /// PATENTS is the patent grant that Go's tree and the golang.org/x modules

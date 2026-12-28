@@ -16,7 +16,7 @@ use dukui_host::wire::Tell;
 use dukui_host::{Cursor, Input, Room as Pixels};
 use window_parts::ground::measured;
 
-use super::live::{Playing, Sends, live};
+use super::live::{Sends, live};
 use super::stage::Stage;
 use crate::session::picture::Picture;
 use crate::session::screen::{Runs, past};
@@ -189,8 +189,7 @@ impl Past {
             point: None,
         };
         let name = t!("one-picture-name", title = shown.title.as_str());
-        let game = Playing::default();
-        Some(live(&shown.picture, size, shown.cursor, name, false, game, sends).id("picture"))
+        Some(live(&shown.picture, size, shown.cursor, name, false, sends).id("picture"))
     }
 }
 

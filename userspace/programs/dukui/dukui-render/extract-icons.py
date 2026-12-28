@@ -250,11 +250,6 @@ OWN = [
     (16, 'details-pane', 'A window with a pane at its bottom', 'details layout'),
     (16, 'developing', "A white wrench on blue, the mark of an app that runs from its developer's folder", 'developer wrench making folder sdk'),
     (16, 'insert-link', 'A page with a curved arrow', 'shortcut link'),
-    (16, 'media-frame-next', 'A blue ball with a bar and a triangle after it, the next frame of what is held', 'video animation game step forward'),
-    (16, 'media-frame-previous', 'A blue ball with a bar and a triangle before it, the frame before in what is held', 'video animation game step back'),
-    (16, 'media-playback-pause', 'A blue ball with two bars, for holding what plays', 'hold stop wait video music game'),
-    (16, 'media-playback-start', 'A blue ball with a triangle, for playing', 'play resume video music game'),
-    (16, 'media-skip-backward', 'A blue ball with a bar and two triangles pointing at it, for the beginning', 'start again rewind first previous'),
     (16, 'sidebar-pane', 'A window with a pane on its left side', 'sidebar places layout'),
     (48, 'starred', 'A yellow star for what the person likes best', 'favorite star best'),
 ]

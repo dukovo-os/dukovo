@@ -95,8 +95,6 @@ enum Kind {
         look: Choose,
         /// What a value is called that is none of these.
         by_hand: Option<fn(&str) -> Text>,
-        /// The one that counts while the key has no value.
-        unset: Option<fn() -> &'static str>,
     },
     /// Pictures to choose one of.
     Faces {
@@ -215,7 +213,7 @@ pub fn ticks(flags: impl IntoIterator<Item = (Key, Text)>) -> Row {
 #[must_use]
 pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str, Text)>) -> Row {
     let of = of.into_iter().collect();
-    row(Kind::Choice { key, of, look: Choose::Box, by_hand: None, unset: None }).label(label)
+    row(Kind::Choice { key, of, look: Choose::Box, by_hand: None }).label(label)
 }
 
 /// A slider with a field for its number. It takes what windowd.json(5) says
@@ -225,7 +223,7 @@ pub fn choice(key: Key, label: Text, of: impl IntoIterator<Item = (&'static str,
 pub fn slider(key: Key, label: Text) -> Row {
     let takes = match key {
         Key::Windows(name) => windows::takes(name),
-        Key::Desktop(_) | Key::Files(_) | Key::Documents(_) => None,
+        Key::Desktop(_) | Key::Files(_) => None,
     };
     let takes = match takes {
         Some(Takes::Whole { range: (least, most), step, .. }) => {
@@ -385,16 +383,6 @@ impl Row {
     pub fn by_hand(mut self, words: fn(&str) -> Text) -> Row {
         if let Kind::Choice { by_hand, .. } = &mut self.kind {
             *by_hand = Some(words);
-        }
-        self
-    }
-
-    /// A choice whose key neither file need have: `counts` says which of the
-    /// words it is then, such as the country's.
-    #[must_use]
-    pub fn unset(mut self, counts: fn() -> &'static str) -> Row {
-        if let Kind::Choice { unset, .. } = &mut self.kind {
-            *unset = Some(counts);
         }
         self
     }
@@ -631,18 +619,15 @@ impl Row {
                 let why = |key| self.why_not(key, store);
                 shown_flags(flags, *switch, store, why, self.spoken.as_ref())
             }
-            Kind::Choice { key, of, look, by_hand, unset } => {
-                let now = match (store.value(*key), unset) {
-                    (Value::Null, Some(counts)) => counts().to_owned(),
-                    (value, _) => word_of(&value),
-                };
+            Kind::Choice { key, of, look, by_hand } => {
+                let now = word_of(&store.value(*key));
                 let mut of: Vec<(&str, Text)> = of.clone();
                 if let Some(words) = by_hand
                     && !of.iter().any(|(word, _)| *word == now)
                 {
                     of.push((&now, words(&now)));
                 }
-                self.shown_choice(*key, &now, &of, *look, why.as_ref())
+                self.shown_choice(*key, &of, *look, store, why.as_ref())
             }
             Kind::Faces { key, of, built } => {
                 self.shown_faces(*key, of, *built, store, why.as_ref())
@@ -682,18 +667,19 @@ impl Row {
     fn shown_choice(
         &self,
         key: Key,
-        now: &str,
         of: &[(&str, Text)],
         look: Choose,
+        store: &Store,
         why: Option<&Text>,
     ) -> Element<WindowCommand> {
         let label = self.label.clone().unwrap_or_else(|| Text::verbatim(""));
+        let value = word_of(&store.value(key));
         let words = |word: &String| {
             let its = of.iter().find(|(its, _)| its == word);
             its.map_or_else(|| Text::data(word), |(_, words)| words.clone())
         };
         let make = set(key, label, why, false);
-        let choice = dukui::choice(now.to_owned(), move |value: String| make(key.value_of(&value)))
+        let choice = dukui::choice(value, move |value: String| make(key.value_of(&value)))
             .of(of.iter().map(|(word, _)| (*word).to_owned()))
             .label(words);
         let choice = match look {
@@ -724,7 +710,6 @@ impl Row {
         dukui::choice(value, move |value: String| make(value.into()))
             .of(of.iter().map(|(word, ..)| (*word).to_owned()))
             .label(words)
-            .describe(|_| Text::verbatim(""))
             .drawn(|word| match its(word) {
                 Some((_, name, sample)) => sample.drawn(name.clone(), *word == chosen),
                 None => Element::empty(),

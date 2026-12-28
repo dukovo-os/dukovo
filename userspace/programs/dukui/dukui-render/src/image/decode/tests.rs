@@ -432,6 +432,15 @@ const GREEN: [u8; 4] = [0, 255, 0, 255];
 const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 #[test]
+fn the_faintest_pixels_of_a_webp_frame_stay_over_a_clear_canvas() {
+    let faint = [255, 255, 255, 1];
+    let picture = vp8l(2, 2, &[faint; 4].concat());
+    let file = webp_file(&[vp8x(0x10 | 0x02, 2, 2), anim(0), anmf(0, 0, 2, 2, 50, &picture)]);
+    let mut frames = Frames::new(file.into(), None).unwrap();
+    assert_eq!(pixel(frames.next().unwrap().unwrap().image(), 1, 1), faint);
+}
+
+#[test]
 fn a_webp_reads_its_exif_and_profile() {
     let profile = moxcms::ColorProfile::new_display_p3().encode().unwrap();
     let file = webp_file(&[
@@ -447,15 +456,6 @@ fn a_webp_reads_its_exif_and_profile() {
     assert_eq!((image.width(), image.height()), (1, 2));
     assert_eq!(pixel(&image, 0, 0), RED);
     assert!(matches!(image.profile_used(), Profile::Icc(_)));
-}
-
-#[test]
-fn a_webp_frame_of_the_least_alpha_over_nothing_keeps_its_color() {
-    let faint = [255, 0, 0, 1];
-    let frame = anmf(0, 0, 1, 1, 100, &vp8l(1, 1, &faint));
-    let file = webp_file(&[vp8x(0x10 | 0x02, 1, 1), anim(1), frame]);
-    let mut frames = Frames::new(file.into(), None).unwrap();
-    assert_eq!(pixel(frames.next().unwrap().unwrap().image(), 0, 0)[3], 1);
 }
 
 #[test]

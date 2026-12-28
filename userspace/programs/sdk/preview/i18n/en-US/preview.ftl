@@ -44,12 +44,6 @@ preview-show-printed = What it printed
 preview-hide-printed = Close
 preview-follow = Follow the code
 preview-start-again = Start it again
-preview-play-game = Play
-preview-next-frame = Step
-preview-frame-before = Step back
-preview-show-frame = Show a frame
-preview-pace-game = Pace
-preview-begin-game = Start the game again
 preview-larger = Larger
 preview-smaller = Smaller
 preview-real-size = Real size
@@ -81,8 +75,6 @@ preview-shows-whole = All of it shows.
 preview-is-real-size = It has its real size.
 preview-is-gone = There is no preview with this name any more.
 preview-compares = The pictures are being compared.
-preview-has-no-game = The app shows no game.
-preview-is-first-frame = No frame before it is kept.
 preview-no-element = Nothing of the app is there now.
 
 preview-printed-title = What it printed
@@ -97,7 +89,6 @@ view-differences = Differences
 viewing-view = View
 viewing-list = List of previews
 viewing-panel = Shown with
-viewing-redrawn = Show redrawn parts
 
 ## What a preview is shown with
 
@@ -230,24 +221,6 @@ one-asks =
     }
 one-asks-preview = Preview: your answer is for this preview alone.
 one-notice-preview = Preview
-
-## The bar over a game, and the line below it
-
-pace-tenth = ⅒ speed
-pace-quarter = ¼ speed
-pace-half = ½ speed
-pace-full = Full speed
-pace-double = Double speed
-game-pace = Pace
-game-seed = Seed { $seed }
-game-line = Frame of the game
-game-frame = Frame { $frame }
-game-facts =
-    { NUMBER($took, minimumFractionDigits: 1, maximumFractionDigits: 1) } ms · { $count ->
-        [0] nothing drawn again
-        [one] { $count } part, { $percent }% of the window
-       *[other] { $count } parts, { $percent }% of the window
-    }
 
 ## What is wrong
 

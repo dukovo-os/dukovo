@@ -867,8 +867,6 @@ docd connects to authd and says one line of JSON in each *files* request:
   session, who is asked before a sign-out ends it.
 - *{"allow": {"program": N}}*: do the plan that comes with it as root (WORK AS
   AN ADMINISTRATOR), for the program _N_.
-- *{"write": {"program": N, "write": ...}}*: put the text that comes with it into
-  this file as root (A FILE AS AN ADMINISTRATOR), for the program _N_.
 - *{"shared": {"path": ..., "was": ..., "with": [N, ...]}}*: the access list
   of this folder of the person's names these accounts, or nobody any more. With
   _was_ it is the folder that was there before.
@@ -931,30 +929,6 @@ it. Each job is in the audit log, with the words of its prompt:
 
 ```
 alice allowed a job with files (password typed): process 812 does "Copy “hosts” into the system's settings?" (hosts, 1 KB; from Downloads to /system/settings; This changes how Dukovo works for everyone here.), for process 640
-```
-
-# A FILE AS AN ADMINISTRATOR
-
-An app's text goes over one file of the system's in a way of its own (ADR 1351).
-docd sends the text, by a descriptor of a sealed memory file, and says which file
-it found: its path, number, size and times, and a hash of what it holds. authd
-starts *authd --file-write*, a child that is root with the tree alone, in the
-person's domain. It opens the file itself, by a path with no link on the way, and
-refuses it when it is any other than docd said, when the person cannot read it,
-and when it belongs to Dukovo itself (ADR 1235). It copies both texts into its
-own memory and counts the lines. The prompt says the file's name and folder, how
-many lines are changed, added and removed, and which app asks. The app's name is
-the one authd has from its own note of the app's start.
-
-On the yes the same child writes, over the file that it has held open since. The
-new file is made beside the old one with its owner, group, rights, access list
-and extended attributes, is written out to the drive and takes the old one's
-name. When one of these cannot be kept, or the file was changed while the prompt
-was open, nothing is written, and docd is told which. Each such write is in the
-audit log as a job is:
-
-```
-alice allowed a job with files (password typed): process 812 does "Change a file of the system's settings?" (sshd_config, 1 line changed, 1 added; ...), for process 640
 ```
 
 # DRIVES
@@ -1589,6 +1563,13 @@ only it may name one, with the *people* domain it holds
 A command asked for with *elevate*(8) joins the login session of its asker,
 so a window it opens belongs to the screen session it shows in. A service
 and the kernel's own processes have none, and show *login: 0 none*.
+
+As it starts, authd starts one session for *nobody* that runs *true* and
+ends, to see whether a person could sign in, and writes the outcome to
+_/system/live/authd/sign-in-check_: *works*, or which step failed and why.
+It asks for no password, has no terminal and leaves no sign-in record, and
+no request starts it. The health check of *sysupdate*(8) reads the file, so
+that an update that nobody can sign in to goes back (BOOT-109, ADR 1363).
 
 *session-of* _N_ answers who a login session is, for root and *sessiond*:
 the account, the kind, the terminal, the start, and for *ssh* the client's

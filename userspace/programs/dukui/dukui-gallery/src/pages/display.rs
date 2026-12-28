@@ -3,11 +3,11 @@
 
 //! The Display page.
 
-use dukui::image;
+use dukui::image::{Alpha, Image};
 use dukui::prelude::*;
-use dukui::style::{Border, NamedColor};
+use dukui::style::NamedColor;
 
-use super::{beside, gradient, shown};
+use super::{beside, shown};
 
 #[derive(Default)]
 pub struct Display {
@@ -20,6 +20,12 @@ pub enum DisplayCommand {
     Open,
     /// Shows an unavailable card.
     Locked,
+}
+
+/// A small picture made here, so that the gallery ships no file.
+fn gradient() -> Image {
+    let pixels = (0..=255u8).flat_map(|red| [red, 0x66, 0x99, 0xff]).cycle().take(256 * 144 * 4);
+    Image::new(256, 144, pixels.collect(), Alpha::Straight).expect("4 bytes for each pixel")
 }
 
 impl Component for Display {
@@ -45,26 +51,7 @@ impl Component for Display {
                 card(text(t!("display-card"))).on_activate(DisplayCommand::Open),
                 card(text(t!("display-card"))).on_activate(DisplayCommand::Locked),
             ),
-            shown(
-                t!("caption-picture-card"),
-                card(text(t!("display-picture-card")))
-                    .picture(
-                        image::decorative(gradient()).fit(Fit::Cover).height(Length::Fixed(56.0)),
-                    )
-                    .width(Length::Fixed(140.0))
-                    .border(Border::Chosen),
-            ),
             shown(t!("caption-swatch"), swatch(NamedColor::Blue, t!("display-swatch"))),
-            shown(
-                t!("caption-badges"),
-                wrap![
-                    badge(t!("display-badge-muted")),
-                    badge(t!("display-badge-highlighted")).tone(BadgeTone::Highlighted),
-                    badge(t!("display-badge-ok")).tone(BadgeTone::Ok),
-                    badge(t!("display-badge-warning")).tone(BadgeTone::Warning),
-                    badge(t!("display-badge-danger")).tone(BadgeTone::Danger),
-                ]
-            ),
             shown(
                 t!("caption-placeholder"),
                 text(t!("display-placeholder")).placeholder_while(true)

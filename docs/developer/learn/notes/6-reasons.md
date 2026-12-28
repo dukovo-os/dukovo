@@ -56,7 +56,7 @@ it apart from other messages.
 
 ## Try it
 
-Run `dukovo test`, then `dukovo run`. The editor's place says
+Run `DUKUI_BLESS=1 dukovo test`, then `dukovo run`. The editor's place says
 "Pick a note, or make a new one". Delete is dimmed: rest the pointer on it to
 read why. Make a note and Delete becomes available.
 

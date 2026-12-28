@@ -82,39 +82,6 @@ fn a_language_the_catalog_has_is_used() {
 }
 
 #[test]
-fn an_escape_cut_short_before_a_letter_of_two_bytes_leaves_the_message_out() {
-    for escape in ["\\u0é", "\\U01F6日", "\\u"] {
-        let mut catalog = Catalog::new();
-        catalog.add("de", format!("note-hello = {{ \"{escape}\" }}\nnote-bye = Tschüss\n"));
-        let translations = Translations::new(&["de"], &catalog);
-        assert_eq!(plain(&translations.format(&greeting())), "Hello, Ana", "{escape}");
-        assert_eq!(translations.format(&Text::message("note-bye")), "Tschüss", "{escape}");
-    }
-}
-
-#[test]
-fn a_message_past_the_most_placeables_is_left_out_whatever_the_last_one_is() {
-    let hundred = "{ \"x\" }".repeat(100);
-    for last in ["{ $count }", "\"\\u0041\"", "5"] {
-        let mut catalog = Catalog::new();
-        catalog.add("de", format!("a = {hundred}\nbig = {{ {{ a }} }}{{ {{ {last} }} }}\n"));
-        let translations = Translations::new(&["de"], &catalog);
-        assert_eq!(translations.format(&Text::message("big")), "big", "{last}");
-    }
-}
-
-#[test]
-fn a_plural_with_more_digits_than_a_number_holds_has_a_form() {
-    let mut catalog = Catalog::new();
-    catalog.add(
-        "de",
-        "n = { NUMBER($count, minimumFractionDigits: 100) ->\n    [one] eins\n   *[other] mehr\n}\n",
-    );
-    let translations = Translations::new(&["de"], &catalog);
-    assert_eq!(translations.format(&Text::message("n").arg("count", 1.5)), "mehr");
-}
-
-#[test]
 fn a_message_falls_back_through_the_languages_in_order() {
     // French has the greeting only; German has both.
     let translations = Translations::new(&["fr", "de"], &catalog());
@@ -395,6 +362,20 @@ fn a_select_on_number_is_a_plural_whatever_its_keys() {
 fn a_file_that_is_not_fluent_fails() {
     let found = problems("note-hello = { \n");
     assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");
+}
+
+#[test]
+fn an_escape_cut_off_by_a_letter_of_any_length_fails_and_keeps_the_other_messages() {
+    for letter in ["g", "é", "€", "👍"] {
+        let file = format!("cut = {{ \"\\u00{letter}\" }}\nnote-hello = Hallo, {{ $name }}\n");
+        let found = problems(&file);
+        assert!(found.iter().any(|line| line.contains("is not valid Fluent")), "{found:?}");
+        let mut catalog = Catalog::new();
+        catalog.add("de", file);
+        let translations = Translations::new(&["de"], &catalog);
+        let hello = Text::message("note-hello").arg("name", "Ada");
+        assert_eq!(translations.format(&hello), "Hallo, \u{2068}Ada\u{2069}");
+    }
 }
 
 #[test]

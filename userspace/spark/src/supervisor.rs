@@ -1425,8 +1425,9 @@ impl Supervisor {
     }
 
     /// Service `name` as its file in the services directory says, or as
-    /// the last good copy of it says if the file does not read; what is
-    /// wrong with the file if neither does.
+    /// the last good copy of it says if the file does not read, or as the
+    /// file says without its override if there is no such copy; what is
+    /// wrong with the file if none does.
     fn load(&self, name: &str) -> Result<Service, String> {
         match services::read(&self.root, &self.dir, name) {
             Ok((spec, text)) => {
@@ -1436,8 +1437,20 @@ impl Supervisor {
                 Ok(Service::new(spec, text))
             }
             Err(err) => {
-                let (spec, good) = services::good(&self.root, name).ok_or_else(|| err.clone())?;
-                println!("spark: {err}; it runs its last good copy");
+                // At a release's first start there is no last good copy: the
+                // file may still read without the override over it.
+                let (spec, good) = match services::good(&self.root, name) {
+                    Some(good) => {
+                        println!("spark: {err}; it runs its last good copy");
+                        good
+                    }
+                    None => {
+                        let alone = services::read_alone(&self.root, &self.dir, name)
+                            .ok_or_else(|| err.clone())?;
+                        println!("spark: {err}; it runs without its override");
+                        alone
+                    }
+                };
                 let mut service = Service::new(spec, good);
                 service.complaint = Some(err);
                 Ok(service)

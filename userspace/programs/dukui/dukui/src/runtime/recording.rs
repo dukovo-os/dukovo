@@ -189,7 +189,7 @@ impl Runtime {
         wants: impl FnOnce(&Recorder, ModelId) -> bool,
     ) -> Vec<Field> {
         let Address::Model(model) = to else { return Vec::new() };
-        let (Some(record), Some(stored)) = (&mut self.recorder, self.stored_models.get(&model))
+        let (Some(record), Some(file)) = (&mut self.recorder, self.stored_models.get(&model))
         else {
             return Vec::new();
         };
@@ -197,7 +197,7 @@ impl Runtime {
             return Vec::new();
         }
         let began = Instant::now();
-        let Some(state) = self.store.state(stored.file) else { return Vec::new() };
+        let Some(state) = self.store.state(*file) else { return Vec::new() };
         let took = began.elapsed();
         let kind = self.models.get(&model).and_then(|entry| entry.model.upgrade());
         let Some(kind) = kind.map(|model| model.type_name()) else { return Vec::new() };

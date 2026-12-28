@@ -403,8 +403,6 @@ impl TaskRecord {
         W: FnOnce(Progress) -> O + Send + 'static,
         O: Into<V> + Send + 'static,
     {
-        // So that it lays out and writes pages as the app's windows would.
-        let work = crate::print::carried(work);
         let begin: Begin = Box::new(move |progress| {
             let work: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send> =
                 Box::new(move || Box::new(work(progress)) as Box<dyn Any + Send>);

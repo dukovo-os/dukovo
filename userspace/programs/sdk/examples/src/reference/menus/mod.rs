@@ -4,6 +4,5 @@
 //! Menus and bars.
 
 mod bars;
-mod clipping;
 mod icons;
 mod photos;

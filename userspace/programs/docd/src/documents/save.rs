@@ -230,7 +230,7 @@ pub(crate) fn copy(from: &File, to: &File, size: u64) -> io::Result<()> {
 }
 
 /// Writes the `size` bytes of `from` over what is in `to`.
-pub(crate) fn write_over(from: &File, to: &File, size: u64) -> io::Result<()> {
+fn write_over(from: &File, to: &File, size: u64) -> io::Result<()> {
     let mut piece = vec![0; PIECE];
     let mut at = 0;
     while at < size {

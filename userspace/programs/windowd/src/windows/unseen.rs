@@ -6,8 +6,7 @@
 //! A program draws nothing for a window nobody sees (xdg-shell's
 //! suspended state, windowd(1)). Nobody sees a window while the desktop
 //! is not in front, while it is minimized, while the desktop it is on
-//! is not the one its screen shows, while another tab shows in its place,
-//! and while the windows in front of
+//! is not the one its screen shows, and while the windows in front of
 //! it hide all of it on every screen it is on, unless a view of the
 //! desktop's shows it all the same ([`super::views`]). Whether they do is
 //! reckoned in rectangles of the desktop: what a window hides is the
@@ -96,9 +95,7 @@ impl Windows {
         let seen =
             |framed: &Framed| self.showing(&framed.window) || (in_front && self.in_a_view(framed));
         let not_shown = self.framed.iter().filter(|framed| !seen(framed));
-        // A tab that catches up with its frame is to draw.
-        let not_shown = not_shown
-            .filter(|framed| Some(&framed.window) != gone && !(in_front && framed.catches_up()));
+        let not_shown = not_shown.filter(|framed| Some(&framed.window) != gone);
         unseen.extend(not_shown.map(|framed| framed.window.clone()));
         unseen
     }

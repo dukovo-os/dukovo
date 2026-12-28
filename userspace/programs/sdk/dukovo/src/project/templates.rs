@@ -8,8 +8,8 @@
 //! the app `org.example.counter`, Counter, and is built as it stands for the
 //! developer site. That of a sample is in `userspace/programs/sdk/samples/`,
 //! a project that builds by itself. Both are built into the command, so it
-//! needs nothing from the disk to write them. `dukui new`, the tree's own
-//! tool, reads the app's templates from here too.
+//! needs nothing from the disk to write them. `dukui new`, the tree's own tool, reads the app's templates from
+//! here too.
 //!
 //! The list of the samples' files is written by hand; a test holds it to
 //! what the folders hold.
@@ -36,9 +36,8 @@ const GITIGNORE: &str = include_str!("../../templates/common/gitignore.in");
 const WORKFLOW: &str = include_str!("../../templates/github/dukovo.yml.in");
 const DEPENDABOT: &str = include_str!("../../templates/github/dependabot.yml.in");
 
-/// The samples that a service and a game begin as.
+/// The sample a service begins as.
 const SERVICE: &str = "hello-http";
-const GAME: &str = "comet";
 
 /// What a project is written with.
 #[derive(Clone, Debug)]
@@ -58,25 +57,17 @@ pub struct Sample {
     pub name: &'static str,
     /// Its files, by their paths in it with `/` between the parts.
     pub files: &'static [(&'static str, &'static str)],
-    /// Its files that are no text, such as the pictures its tests compare
-    /// with, which are copied as they are.
-    pub pictures: &'static [(&'static str, &'static [u8])],
 }
 
-/// A sample whose files are those named, below its folder: the text, and
-/// after `pictures` those that are not.
+/// A sample whose files are those named, below its folder.
 macro_rules! sample {
-    ($name:literal, [$($file:literal),+ $(,)?] $(, pictures [$($picture:literal),+])?) => {
+    ($name:literal, [$($file:literal),+ $(,)?]) => {
         Sample {
             name: $name,
             files: &[$((
                 $file,
                 include_str!(concat!("../../../samples/", $name, "/", $file)),
             )),+],
-            pictures: &[$($((
-                $picture,
-                include_bytes!(concat!("../../../samples/", $name, "/", $picture)).as_slice(),
-            )),+)?],
         }
     };
 }
@@ -99,27 +90,6 @@ pub const SAMPLES: &[Sample] = &[
         ]
     ),
     sample!(
-        "comet",
-        [
-            ".gitignore",
-            "Cargo.toml",
-            "README.md",
-            "bundle.toml",
-            "commands/kept.toml",
-            "commands/play.toml",
-            "i18n/en-US/main.ftl",
-            "icon.svg",
-            "src/look.rs",
-            "src/main.rs",
-            "src/previews.rs",
-            "src/rules.rs",
-            "src/tests.rs",
-            "src/world.rs",
-            "stages.toml",
-        ],
-        pictures["tests/golden/sky-in-high-contrast.png", "tests/golden/sky.png"]
-    ),
-    sample!(
         "counter",
         [
             ".gitignore",
@@ -132,22 +102,6 @@ pub const SAMPLES: &[Sample] = &[
         ]
     ),
     sample!("hello-http", [".gitignore", "Cargo.toml", "README.md", "bundle.toml", "src/main.rs"]),
-    sample!(
-        "markdown",
-        [
-            ".gitignore",
-            "Cargo.toml",
-            "README.md",
-            "bundle.toml",
-            "commands/markdown.toml",
-            "i18n/en-US/main.ftl",
-            "src/look.rs",
-            "src/main.rs",
-            "src/page.rs",
-            "src/previews.rs",
-            "src/tests.rs",
-        ]
-    ),
     sample!(
         "notes",
         [
@@ -227,18 +181,6 @@ pub fn sample(name: &str) -> Result<&'static Sample> {
 }
 
 impl Sample {
-    /// What it is, in the first sentence of its `README.md`.
-    pub fn what(&self) -> String {
-        let readme = self.files.iter().find(|(path, _)| *path == "README.md");
-        let told = readme
-            .map_or("", |(_, text)| text)
-            .lines()
-            .skip_while(|line| line.is_empty() || line.starts_with('#'));
-        let told: Vec<&str> = told.take_while(|line| !line.is_empty()).collect();
-        let told = told.join(" ").replace('`', "");
-        told.split_once(". ").map_or(told.clone(), |(first, _)| format!("{first}."))
-    }
-
     /// What kind of project it is, as its `bundle.toml` says.
     pub fn kind(&self) -> Result<Kind> {
         let bundle = self.files.iter().find(|(path, _)| *path == "bundle.toml");
@@ -332,7 +274,6 @@ pub fn files(kind: Kind, words: &Words) -> Result<Vec<(String, String)>> {
     let mut files = match kind {
         Kind::App => app(words),
         Kind::Command => command(words),
-        Kind::Game => sample(GAME)?.files_as(words)?,
         Kind::Service => sample(SERVICE)?.files_as(words)?,
         Kind::Files => files_only(words),
     };
@@ -340,19 +281,6 @@ pub fn files(kind: Kind, words: &Words) -> Result<Vec<(String, String)>> {
         files.push(("rust-toolchain.toml".to_string(), toolchain_file(&words.sdk)));
     }
     Ok(files)
-}
-
-/// The files of a new project that are no text: those of the sample it
-/// begins as.
-pub fn pictures(
-    kind: Kind,
-    from: Option<&'static Sample>,
-) -> Result<&'static [(&'static str, &'static [u8])]> {
-    Ok(match from {
-        Some(sample) => sample.pictures,
-        None if kind == Kind::Game => sample(GAME)?.pictures,
-        None => &[],
-    })
 }
 
 /// The `rust-toolchain.toml` that has Cargo and an editor use the toolchain
@@ -430,18 +358,12 @@ fn readme(title: &str, about: &str, commands: &str) -> String {
 /// The `bundle.toml` of a project of `kind`.
 pub fn bundle(kind: Kind, words: &Words) -> String {
     let (thing, icon, extra) = match kind {
-        // A new game has the sample's file: this is what an app says.
-        Kind::App | Kind::Game => (
+        Kind::App => (
             "app",
             "accessories-calculator",
             "\n# What the app asks of the person, each with the reason they read.\n\
              [permissions]\n\
-             # \"network.outbound\" = \"Syncs your notes with your own server.\"\n\n\
-             # The words people find the app by besides its name, and whether it also works in a\n\
-             # terminal, where there is no desktop (bundle.toml(5)).\n\
-             # [app]\n\
-             # keywords = [\"sums\", \"add up\"]\n\
-             # terminal = true",
+             # \"network.outbound\" = \"Syncs your notes with your own server.\"",
         ),
         Kind::Command => (
             "command",
@@ -559,25 +481,6 @@ mod tests {
     }
 
     #[test]
-    fn the_crates_a_new_app_optimizes_are_those_that_dukui_draws_with() {
-        let lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../host/Cargo.lock");
-        let lock = std::fs::read_to_string(lock).unwrap();
-        let (_, profile) = APP_CARGO.split_once("[profile.dev.package]\n").unwrap();
-        let named: Vec<&str> =
-            profile.lines().map_while(|line| line.strip_suffix(".opt-level = 2")).collect();
-        assert!(named.contains(&"dukui-render"), "{named:?}");
-        for name in named {
-            assert!(
-                lock.contains(&format!("name = \"{name}\"\n")),
-                "{name} is no crate of DukUI's"
-            );
-        }
-        let counter = SAMPLES.iter().find(|sample| sample.name == "counter").unwrap();
-        let (_, cargo) = counter.files.iter().find(|(path, _)| *path == "Cargo.toml").unwrap();
-        assert!(cargo.contains(profile.split("\n\n").next().unwrap()), "{cargo}");
-    }
-
-    #[test]
     fn the_samples_are_listed_as_their_folders_hold_them() {
         let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples");
         let held: Vec<String> = listing(&samples)
@@ -593,9 +496,7 @@ mod tests {
         let mut listed: Vec<String> = SAMPLES
             .iter()
             .flat_map(|sample| {
-                let pictures = sample.pictures.iter().map(|(path, _)| path);
-                let paths = sample.files.iter().map(|(path, _)| path).chain(pictures);
-                paths.map(move |path| format!("{}/{path}", sample.name))
+                sample.files.iter().map(|(path, _)| format!("{}/{path}", sample.name))
             })
             .collect();
         listed.sort();
@@ -684,8 +585,6 @@ mod tests {
                 .filter(|(path, _)| Path::new(path).extension().is_some_and(|end| end == "rs"));
             let tests: usize = sources.map(|(_, text)| text.matches("#[test]").count()).sum();
             assert!(tests >= 2, "{}", sample.name);
-            let what = sample.what();
-            assert!(what.ends_with('.') && (20..160).contains(&what.len()), "{what}");
         }
     }
 
@@ -711,12 +610,10 @@ mod tests {
             let has = |path: &str| files.iter().any(|(known, _)| known == path);
             assert_eq!(has("Cargo.toml"), kind.has_program(), "{kind:?}");
             assert_eq!(has("rust-toolchain.toml"), kind.has_program(), "{kind:?}");
-            let has_window = matches!(kind, Kind::App | Kind::Game);
-            assert_eq!(has("i18n/en-US/main.ftl"), has_window, "{kind:?}");
-            let bundle = files.iter().find(|(path, _)| path == "bundle.toml").unwrap();
-            let bundle: DocumentMut = bundle.1.parse().unwrap();
+            assert_eq!(has("i18n/en-US/main.ftl"), kind == Kind::App, "{kind:?}");
+            let bundle: DocumentMut = bundle(kind, &words("my-notes")).parse().unwrap();
             let named = bundle.get("kind").and_then(|kind| kind.as_str());
-            assert_eq!(named, (!has_window).then_some(kind.name()));
+            assert_eq!(named, (kind != Kind::App).then_some(kind.name()));
         }
     }
 
@@ -734,7 +631,7 @@ mod tests {
 
     #[test]
     fn every_kinds_bundle_toml_is_one_dukovo_reads_and_files_say_their_version() {
-        for kind in Kind::ALL.into_iter().filter(|kind| *kind != Kind::Game) {
+        for kind in Kind::ALL {
             let folder = crate::project::tests::scratch(&format!("bundle-{}", kind.name()));
             std::fs::write(folder.join("bundle.toml"), bundle(kind, &words("my-notes"))).unwrap();
             let read = app_build::bundle::Bundle::read(&folder);

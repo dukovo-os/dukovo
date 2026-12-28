@@ -27,9 +27,6 @@ use manifest::unseen::shown_as_is;
 /// The part of the system that an administrator changes by hand.
 const SETTINGS: &str = "/system/settings";
 
-/// The warning about a change to the system.
-pub(super) const FOR_EVERYONE: &str = "This changes how Dukovo works for everyone here.";
-
 /// The most characters of a name, and of a path, in the words.
 pub(in super::super) const NAME_MAX: usize = 40;
 const PATH_MAX: usize = 60;
@@ -234,7 +231,7 @@ fn files(things: &[&Thing], mixed: bool) -> Vec<String> {
 
 /// `name` in a line of the list, in quotation marks if it holds what could be
 /// taken for a word of the line's own.
-pub(super) fn listed_name(name: &str) -> String {
+fn listed_name(name: &str) -> String {
     if [",", " as ", " to "].iter().any(|word| name.contains(word)) || name.trim() != name {
         return quoted(name);
     }
@@ -300,7 +297,7 @@ fn warnings(things: &[&Thing], plan: &Plan) -> Vec<String> {
     let count = |is: fn(&Thing) -> bool| things.iter().filter(|thing| is(thing)).count();
     let one = things.len() == 1;
     if count(Thing::changes_the_system) > 0 {
-        lines.push(FOR_EVERYONE.to_owned());
+        lines.push("This changes how Dukovo works for everyone here.".to_owned());
     }
     match count(Thing::is_opened_to_all) {
         0 => {}
@@ -456,7 +453,7 @@ fn several<'a>(folders: impl Iterator<Item = &'a str>, names: &Names) -> Option<
 }
 
 /// The folder at `path` in a sentence.
-pub(super) fn folder_words(path: &str, names: &Names) -> String {
+fn folder_words(path: &str, names: &Names) -> String {
     if is_in(path, SETTINGS) {
         return "the system's settings".into();
     }
@@ -477,7 +474,7 @@ pub(super) fn folder_words(path: &str, names: &Names) -> String {
 
 /// The folder at `path` by where it is. In the person's own home, the
 /// folders each home has are called what the file manager calls them.
-pub(super) fn path_words(path: &str, names: &Names) -> String {
+fn path_words(path: &str, names: &Names) -> String {
     if path == names.home {
         return "your home".into();
     }

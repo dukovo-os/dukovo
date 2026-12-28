@@ -1,0 +1,8 @@
+Arch
+...KKKK...
+..DDDDDD..
+.D......D.
+D........D
+
+spiral mirror 03 04 05 06 12 13 14
+weave plain 15 16 17 21 28 30 39

@@ -33,7 +33,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::access::{self, Action, Role};
 use crate::controls::look::{
-    Emphasis, Face, LookState, Touch, button_face, control_height, face_ink, from_start,
+    Face, LookState, Touch, button_face, control_height, face_ink, from_start,
 };
 use crate::controls::text;
 use crate::element::{Element, ElementKind, IntoElement, Kind, Node};
@@ -418,7 +418,7 @@ impl AnyWidget for ActionWidget {
             let face = match self.kind.shape {
                 Shape::Button => {
                     let face = if self.kind.enabled { self.touch.face() } else { Face::Rest };
-                    button_face(cx, painter, bounds, face, Emphasis::Plain);
+                    button_face(cx, painter, bounds, face, false);
                     face
                 }
                 Shape::Item => {

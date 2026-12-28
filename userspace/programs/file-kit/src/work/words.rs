@@ -412,7 +412,6 @@ fn not_handed(refused: &hands::Refused) -> Text {
         | hands::Refused::NotAllowed
         | hands::Refused::NotYours
         | hands::Refused::NoTicket
-        | hands::Refused::NotKept(_)
         | hands::Refused::NoDesktop => t!("file-kit-refused-unclear"),
     }
 }
@@ -425,7 +424,6 @@ fn not_allowed(refused: &Refused) -> Text {
         Refused::NoScreen => t!("file-kit-refused-no-screen"),
         Refused::Busy => t!("file-kit-refused-busy"),
         Refused::Kept { keeper, .. } => kept(*keeper),
-        Refused::Changed => why(&Why::Changed),
         Refused::TooLong => t!("file-kit-refused-too-much"),
         Refused::Unclear(_) => t!("file-kit-refused-unclear"),
         Refused::Failed(words) => t!("file-kit-why-other", words = words.clone()),
@@ -440,6 +438,7 @@ pub fn kept(keeper: Keeper) -> Text {
         Keeper::App => t!("file-kit-kept-app"),
         Keeper::Home => t!("file-kit-kept-home"),
         Keeper::HomeFolder => t!("file-kit-kept-home-folder"),
+        Keeper::Device => t!("file-kit-kept-device"),
     }
 }
 

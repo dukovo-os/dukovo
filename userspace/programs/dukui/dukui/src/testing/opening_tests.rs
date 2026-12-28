@@ -475,39 +475,3 @@ fn a_window_comes_forward_for_the_person_and_behind_for_the_app_s_own_work() {
     app.run(Edit::Find(FileRef::chosen(plans.path().into())));
     assert_eq!(claim(&mut app, 3), Some(Claim::Person));
 }
-
-#[cfg(any(target_os = "linux", target_os = "radix"))]
-#[test]
-fn a_launch_that_waits_ends_as_the_window_of_its_file_closes() {
-    use crate::launch::single::{self, Joined, Service};
-
-    let mut app = TestApp::new(editor());
-    let folder = app.test_folder();
-    let [plans, notes] = files(&folder);
-    app.open_files([&notes]);
-    let runs = folder.path().join("runs");
-    std::fs::create_dir(&runs).unwrap();
-    let patience = std::time::Duration::from_secs(20);
-    let join = |request: &Request| {
-        single::join(&runs, "org.example.editor", request, &Service::Brought, patience).unwrap()
-    };
-    let Joined::App(serving) = join(&Request::default()) else { panic!("nobody else runs") };
-    app.engine_mut().host.serve(Some(serving));
-    let opened = Opened { files: vec![FileRef::chosen(plans.path().into())], ..Opened::default() };
-    let request = Request { opened, waits: true, ..Request::default() };
-    let at = runs.clone();
-    let launch = std::thread::spawn(move || {
-        single::join_and_wait(&at, "org.example.editor", &request, patience, || panic!("it runs"))
-    });
-    let begun = std::time::Instant::now();
-    while app.windows() < 2 {
-        assert!(begun.elapsed() < patience, "the file does not open");
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        app.settle();
-    }
-    assert!(!launch.is_finished());
-    app.window(1).close();
-    app.settle();
-    launch.join().unwrap().unwrap();
-    assert_eq!(app.windows(), 1);
-}

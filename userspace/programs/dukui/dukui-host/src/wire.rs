@@ -24,7 +24,6 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::desk::{Input, News};
-use crate::game::{Game, Plays};
 use crate::paint::Picture;
 use crate::server::ROOM_MOST;
 use crate::shown::Shown;
@@ -87,8 +86,6 @@ pub enum Tell {
         /// What.
         wants: Wants,
     },
-    /// The developer wants this of the game that shows.
-    Game(Plays),
     /// The app is to write what it recorded so far into this file.
     Save(PathBuf),
     /// The app is to play this recording, before anything of it shows. This
@@ -224,8 +221,6 @@ pub enum Say {
     Path(String),
     /// There is no element where one was asked for.
     NoElement,
-    /// It shows a game, which is so with this frame; or none any more.
-    Game(Option<Box<Game>>),
 }
 
 impl Say {
@@ -253,14 +248,13 @@ impl Say {
     }
 
     /// Whether nothing is lost when this is said and `before`, which was not
-    /// said yet, never is: of the steps the inspector goes through and of a
-    /// game's frames the last alone is shown, and a notification takes the
-    /// place of the one before it.
+    /// said yet, never is: of the steps the inspector goes through the last
+    /// alone is shown, and a notification takes the place of the one before
+    /// it.
     #[must_use]
     pub fn replaces(&self, before: &Say) -> bool {
         match (self, before) {
-            (Say::Past { .. } | Say::PastEnd, Say::Past { .. } | Say::PastEnd)
-            | (Say::Game(_), Say::Game(_)) => true,
+            (Say::Past { .. } | Say::PastEnd, Say::Past { .. } | Say::PastEnd) => true,
             (Say::Notice(Notice { id, .. }) | Say::NoticeGone(id), Say::Notice(before)) => {
                 *id == before.id
             }

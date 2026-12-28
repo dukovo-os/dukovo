@@ -46,10 +46,6 @@ use viewing::{View, Viewing, ViewingCommand};
 /// The app's ID.
 const ID: &str = "org.dukovo.trace";
 
-/// The icon of the window, where the system shows one of its own.
-#[cfg(not(target_os = "radix"))]
-const ICON: &[u8] = include_bytes!("../../icon.svg");
-
 /// The size the window has at first, in points.
 const FIRST_SIZE: Size = Size { width: 1230.0, height: 690.0 };
 /// The least it has: a few lanes, and what is chosen below them.
@@ -131,7 +127,7 @@ pub fn show(opening: Opening, link: Option<Link>) -> dukui::Result {
     #[cfg(not(target_os = "radix"))]
     {
         let data = opening.data.clone();
-        dukui::native::launch(ID, ICON, data, move || app(opening.clone(), link.clone()))
+        dukui::native::launch(ID, data, move || app(opening.clone(), link.clone()))
     }
 }
 

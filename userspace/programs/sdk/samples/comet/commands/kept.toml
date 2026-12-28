@@ -1,7 +1,0 @@
-format = 1
-prefix = "kept"
-owner = "model"
-
-[internal.keep]
-args = [{ name = "value", type = "native" }]
-value = "value"

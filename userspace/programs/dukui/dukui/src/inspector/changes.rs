@@ -169,7 +169,7 @@ mod tests {
         changes("Library", before, after)
             .into_iter()
             .map(|field| {
-                let says = english.format_plain(&field.says);
+                let says = english.format(&field.says).replace(['\u{2068}', '\u{2069}'], "");
                 format!("{}: {says}", field.name)
             })
             .collect()

@@ -185,9 +185,6 @@ pub enum Change {
         target: f64,
         /// How fast it moves at the start, if not as it moves now.
         velocity: Option<f64>,
-        /// How many nanoseconds it waits where it is, from the first frame
-        /// that has it: one of several that go one after another.
-        delay: u64,
     },
     /// A property set at once, as a finger moves it.
     Jump {
@@ -322,18 +319,17 @@ impl Layer {
     pub(crate) fn animate(
         &mut self,
         property: Property,
-        (motion, target, velocity, delay): (Motion, f64, Option<f64>, u64),
+        (motion, target, velocity): (Motion, f64, Option<f64>),
         time: u64,
     ) {
         let moving = &mut self.moving[property as usize];
-        let sent = match velocity {
+        *moving = match velocity {
             Some(velocity) => {
                 let here = moving.sample(time).value;
                 Moving::new(motion, here, velocity, target, moving.settle())
             }
             None => moving.retarget(time, motion, target),
         };
-        *moving = sent.with_delay(delay);
         self.owed[property as usize] = true;
     }
 
@@ -426,7 +422,7 @@ mod tests {
     #[test]
     fn a_motion_starts_at_the_first_frame_that_draws_it() {
         let mut layer = layer();
-        layer.animate(Property::X, (Motion::Medium, 100.0, None, 0), 0);
+        layer.animate(Property::X, (Motion::Medium, 100.0, None), 0);
         assert!(
             layer.sample(50 * FRAME, &mut Vec::new()) != Stir::Still,
             "a frame drawn late still starts it at its start"
@@ -445,12 +441,12 @@ mod tests {
     #[test]
     fn a_new_target_starts_from_where_the_motion_is_and_a_jump_lands_at_once() {
         let mut layer = layer();
-        layer.animate(Property::Opacity, (Motion::spring(0.3, 0.8), 0.0, None, 0), 0);
+        layer.animate(Property::Opacity, (Motion::spring(0.3, 0.8), 0.0, None), 0);
         layer.sample(0, &mut Vec::new());
         layer.sample(5 * FRAME, &mut Vec::new());
         let partway = layer.value(Property::Opacity);
         assert!(partway < 1.0 && partway > 0.0);
-        layer.animate(Property::Opacity, (Motion::spring(0.3, 0.8), 1.0, None, 0), 5 * FRAME);
+        layer.animate(Property::Opacity, (Motion::spring(0.3, 0.8), 1.0, None), 5 * FRAME);
         layer.sample(5 * FRAME, &mut Vec::new());
         assert_eq!(layer.value(Property::Opacity), partway, "no jump at the new target");
         layer.jump(Property::Opacity, 0.25);
@@ -461,8 +457,8 @@ mod tests {
     #[test]
     fn each_motion_s_arrival_is_told_once_and_a_still_property_tells_none() {
         let mut layer = layer();
-        layer.animate(Property::X, (Motion::Short, 10.0, None, 0), 0);
-        layer.animate(Property::Opacity, (Motion::Long, 0.5, None, 0), 0);
+        layer.animate(Property::X, (Motion::Short, 10.0, None), 0);
+        layer.animate(Property::Opacity, (Motion::Long, 0.5, None), 0);
         let mut arrived = Vec::new();
         let mut told = Vec::new();
         for frame in 0..60 {
@@ -497,7 +493,7 @@ mod tests {
     fn a_lifted_finger_settles_from_its_own_speed() {
         let mut layer = layer();
         layer.jump(Property::Y, 40.0);
-        layer.animate(Property::Y, (Motion::spring(0.4, 1.0), 0.0, Some(-2_000.0), 0), 0);
+        layer.animate(Property::Y, (Motion::spring(0.4, 1.0), 0.0, Some(-2_000.0)), 0);
         layer.sample(0, &mut Vec::new());
         layer.sample(FRAME, &mut Vec::new());
         assert!(layer.value(Property::Y) < 40.0 - 20.0, "it carried on toward the speed");

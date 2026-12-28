@@ -83,7 +83,7 @@ impl ColumnMenu {
             act: self.shared.act_for(layout.with_hidden(&meta.id, shows))?,
             label: Some(meta.title.clone()),
             check: Check::Mark(shows),
-            beside: None,
+            keys: None,
             state,
             own: Rc::default(),
         })
@@ -97,7 +97,7 @@ impl ColumnMenu {
             act: self.shared.act_for(next)?,
             label: Some(Text::message(label)),
             check: Check::None,
-            beside: None,
+            keys: None,
             state,
             own: Rc::default(),
         })

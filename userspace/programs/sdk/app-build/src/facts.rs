@@ -14,7 +14,7 @@
 //!
 //! A program is a file from outside, so every size and count is bounded.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -96,10 +96,6 @@ pub struct Facts {
     pub dukui: Option<String>,
     /// Its commands: the package that declares each, and its ID.
     pub commands: BTreeSet<(String, String)>,
-    /// How the code declares each part of what the app offers AI clients:
-    /// a hash, by the package that declares it and the part, such as
-    /// `commands note`. A DukUI older than these says none.
-    pub offers: BTreeMap<(String, String), String>,
     /// What it stores: each model's name and the version of its form.
     pub stored: BTreeSet<(String, u32)>,
     /// What it does that needs a permission.
@@ -167,9 +163,6 @@ fn records_into(facts: &mut Facts, section: &[u8]) {
             ["dukui", version] => facts.dukui = Some(version.to_string()),
             ["command", package, id] => {
                 facts.commands.insert((package.to_string(), id.to_string()));
-            }
-            ["offers", package, part, declared] => {
-                facts.offers.insert((package.to_string(), part.to_string()), declared.to_string());
             }
             ["stored", name, version] => {
                 if let Ok(version) = version.parse() {
@@ -337,15 +330,13 @@ pub(crate) mod tests {
     #[test]
     fn records_and_names_say_what_the_app_is_and_does() {
         let records = b"dukui\t1.0.0\ncommand\tnotes\tnote.new\nstored\tprefs\t2\n\
-                        offers\tnotes\tcommands note\t0f\nunknown\tx\nbad\x01\n";
+                        unknown\tx\nbad\x01\n";
         let names = b"\0_RNvNtCs1_5dukui12notification26dukovo_posts_notifications\0\
                       _RNvNtCs1_3std3net3tcpNtB5_9TcpStream7connect\0";
         let facts = read_bytes("records", &elf(&[(SECTION, records), (NAMES, names)])).unwrap();
         assert_eq!(facts.dukui.as_deref(), Some("1.0.0"));
         assert_eq!(facts.commands, [("notes".into(), "note.new".into())].into());
         assert_eq!(facts.stored, [("prefs".into(), 2)].into());
-        let part = ("notes".into(), "commands note".into());
-        assert_eq!(facts.offers, [(part, "0f".into())].into());
         assert_eq!(facts.uses, [Use::Notifications, Use::NetworkOutbound].into());
         assert!(facts.named);
     }

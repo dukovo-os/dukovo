@@ -18,10 +18,10 @@ use std::any::Any;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
+use dukui_render::geometry::{Point, RoundedRect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::StrokeStyle;
-use dukui_text::{Laid, Options, TextStyle, Weight};
+use dukui_text::{Laid, Options, TextStyle};
 use dukui_tokens::Token;
 
 use crate::Text;
@@ -30,7 +30,6 @@ use crate::command::{Commands, Uses};
 use crate::controls::button::button;
 use crate::controls::look::{at_start, control_height, from_start, paint_icon, text_options};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
-use crate::layout::{Align, Arrangement, Space, arrange};
 use crate::render::Painter;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
@@ -44,16 +43,6 @@ const GAP: f64 = 8.0;
 
 /// The least width the words get beside the button.
 const LEAST_WORDS: f64 = 120.0;
-
-/// The room at the edges of a strip, and between its words and its buttons.
-const STRIP_PADDING: Size = Size::new(12.0, 7.0);
-const STRIP_GAP: f64 = 10.0;
-
-/// The width of the line at a strip's start, which has the color of its
-/// kind, and how much of the accent color is in the ground of one that is
-/// nothing to worry about.
-const STRIP_EDGE: f64 = 3.0;
-const STRIP_TINT: f32 = 0.12;
 
 /// How serious the message of an info bar is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +99,7 @@ impl InfoKind {
 pub struct InfoBar<C> {
     kind: InfoKind,
     text: Text,
-    buttons: Vec<Element<C>>,
+    button: Option<Element<C>>,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -118,18 +107,17 @@ pub struct InfoBar<C> {
 /// A bar of the given `kind` that says `text`.
 #[track_caller]
 pub fn info_bar<C>(kind: InfoKind, text: impl Into<Text>) -> InfoBar<C> {
-    InfoBar { kind, text: text.into(), buttons: Vec::new(), made: MadeAt::here() }
+    InfoBar { kind, text: text.into(), button: None, made: MadeAt::here() }
 }
 
 impl<C> InfoBar<C> {
-    /// Gives the bar a button that sends `command`, such as Try Again. A
-    /// second one stands after the first.
+    /// Gives the bar a button that sends `command`, such as Try Again.
     #[must_use]
     pub fn command<G: Commands>(mut self, command: G) -> InfoBar<C>
     where
         C: Uses<G>,
     {
-        self.buttons.push(button(command).into_element());
+        self.button = Some(button(command).into_element());
         self
     }
 }
@@ -137,67 +125,25 @@ impl<C> InfoBar<C> {
 /// An info bar of DukUI's own, whose `button` is one of its own as well. It
 /// is a stop of F6's round, for it stands outside the app's view.
 pub(crate) fn own_info_bar<C>(kind: InfoKind, text: Text, button: Element<C>) -> Element<C> {
-    let kind = InfoBarKind { kind, lead: None, text, region: true, strip: false };
+    let kind = InfoBarKind { kind, text, region: true };
     Element::new(Kind::Widget(Rc::new(kind)), vec![button], false)
-}
-
-/// A strip across a window, from edge to edge under its command bar, that
-/// says `lead`, in bold, then `text`, with `buttons` at its end: what an app
-/// must say of the document in the window.
-pub(crate) fn strip<C>(
-    kind: InfoKind,
-    lead: Option<Text>,
-    text: Text,
-    buttons: Vec<Element<C>>,
-) -> Element<C> {
-    let kind = InfoBarKind { kind, lead, text, region: true, strip: true };
-    let buttons = (!buttons.is_empty())
-        .then(|| arrange(Arrangement::Wrap, buttons).spacing(STRIP_GAP).align(Align::Center));
-    Element::new(Kind::Widget(Rc::new(kind)), buttons.into_iter().collect(), false)
 }
 
 impl<C> IntoElement<C> for InfoBar<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let (kind, text) = (self.kind, self.text);
-        let kind = InfoBarKind { kind, lead: None, text, region: false, strip: false };
-        let mut buttons = self.buttons;
-        if buttons.len() > 1 {
-            // They wrap where the bar is narrow.
-            let together = arrange(Arrangement::Wrap, buttons).spacing(Space::Related);
-            buttons = vec![together];
-        }
-        Element::new(Kind::Widget(Rc::new(kind)), buttons, false).made(made)
+        let kind = InfoBarKind { kind: self.kind, text: self.text, region: false };
+        Element::new(Kind::Widget(Rc::new(kind)), self.button.into_iter().collect(), false)
+            .made(made)
     }
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct InfoBarKind {
     kind: InfoKind,
-    /// What it says first, in bold.
-    lead: Option<Text>,
     text: Text,
     /// Whether F6 goes to it.
     region: bool,
-    /// Whether it goes from edge to edge, with a line at its start in place
-    /// of the icon and the border.
-    strip: bool,
-}
-
-impl InfoBarKind {
-    fn says(&self) -> Text {
-        match &self.lead {
-            Some(lead) => Text::message("dukui-bar-lead-and-rest")
-                .arg("lead", lead.clone())
-                .arg("rest", self.text.clone()),
-            None => self.text.clone(),
-        }
-    }
-
-    /// The room at its edges, and between what it holds.
-    fn room(&self) -> (Size, f64) {
-        if self.strip { (STRIP_PADDING, STRIP_GAP) } else { (PADDING, GAP) }
-    }
 }
 
 impl ElementKind for InfoBarKind {
@@ -206,7 +152,7 @@ impl ElementKind for InfoBarKind {
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        cx.announce_as(self.says(), self.kind.politeness());
+        cx.announce_as(self.text.clone(), self.kind.politeness());
         Box::new(InfoBarWidget { kind: self.clone(), laid: None, icon_side: 0.0, words_top: 0.0 })
     }
 }
@@ -214,8 +160,7 @@ impl ElementKind for InfoBarKind {
 struct InfoBarWidget {
     kind: InfoBarKind,
     laid: Option<Arc<Laid>>,
-    /// The side the icon is drawn at, which the control size gives: 0 for a
-    /// strip, which has none.
+    /// The side the icon is drawn at, which the control size gives.
     icon_side: f64,
     /// Where the words start from the top of the bar.
     words_top: f64,
@@ -223,14 +168,8 @@ struct InfoBarWidget {
 
 impl InfoBarWidget {
     fn lay_out_words(&mut self, cx: &LayoutCx<'_>, width: f64) -> Size {
-        let words = cx.env().text(&self.kind.says());
-        let mut options = text_options(cx.env(), cx.inherited.direction, &Options::default());
-        if let Some(lead) = &self.kind.lead {
-            let lead = cx.env().text(lead);
-            if let Some(at) = words.find(&*lead) {
-                options.weights.push((at..at + lead.len(), Weight::Bold));
-            }
-        }
+        let words = cx.env().text(&self.kind.text);
+        let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
         let scale = cx.scale();
         let style = TextStyle::body();
         let first = cx.shaper().layout(&words, &style, &options, Some(width), scale);
@@ -243,52 +182,15 @@ impl InfoBarWidget {
         self.laid = Some(laid);
         size
     }
-
-    /// Where the words start from the start of the bar.
-    fn words_start(&self) -> f64 {
-        let (padding, gap) = self.kind.room();
-        padding.width + if self.kind.strip { 0.0 } else { self.icon_side + gap }
-    }
-
-    fn paint_words(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let Some(laid) = &self.laid else { return };
-        let bounds = cx.bounds();
-        let x = from_start(bounds, cx.direction(), self.words_start(), laid.size().width);
-        let top = bounds.top() + self.words_top.round();
-        laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
-    }
-
-    /// The ground of a strip, the line under it and the one at its start.
-    fn paint_strip(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>) {
-        let bounds = cx.bounds();
-        let (ground, edge) = match self.kind.kind.ground() {
-            (Some(ground), Some(edge)) => (cx.color(ground), cx.color(edge)),
-            _ => {
-                let accent = cx.color(Token::Accent);
-                (accent.with_alpha(STRIP_TINT), accent)
-            }
-        };
-        painter.fill(&RoundedRect::new(bounds, 0.0), ground);
-        let line = 1.0 + f64::from(cx.high_contrast());
-        let under = Rect::new(
-            Point::new(bounds.left(), bounds.bottom() - line),
-            Size::new(bounds.width(), line),
-        );
-        painter.fill(&RoundedRect::new(under, 0.0), cx.color(Token::Border));
-        let left = from_start(bounds, cx.direction(), 0.0, STRIP_EDGE);
-        let start =
-            Rect::new(Point::new(left, bounds.top()), Size::new(STRIP_EDGE, bounds.height()));
-        painter.fill(&RoundedRect::new(start, 0.0), edge);
-    }
 }
 
 impl AnyWidget for InfoBarWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<InfoBarKind>() else { return };
-        if *kind != self.kind {
+        if kind.kind != self.kind.kind || kind.text != self.kind.text {
             self.kind = kind.clone();
-            cx.announce_as(self.kind.says(), self.kind.kind.politeness());
+            cx.announce_as(self.kind.text.clone(), self.kind.kind.politeness());
             cx.relayout();
             cx.accessibility_changed();
         }
@@ -296,34 +198,34 @@ impl AnyWidget for InfoBarWidget {
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
         let width = if room.max.width.is_finite() { room.max.width } else { 320.0 };
-        let (padding, gap) = self.kind.room();
-        self.icon_side = if self.kind.strip { 0.0 } else { cx.icon_size() };
-        let start = self.words_start();
-        let control = control_height(cx.inherited.tokens, cx.control_size());
-        // A strip with nothing to press is as high as its words.
-        let least = if self.kind.strip { 0.0 } else { control + 2.0 * padding.height };
+        self.icon_side = cx.icon_size();
+        let least = control_height(cx.inherited.tokens, cx.control_size()) + 2.0 * PADDING.height;
         let mut button = Size::default();
         if cx.len() > 0 {
-            let row = Size::new((width - 2.0 * padding.width).max(0.0), room.max.height);
+            button = cx.measure(0, Constraints::loose(Size::new(width / 2.0, least)));
+        }
+        let across = width - 2.0 * PADDING.width - self.icon_side - GAP;
+        let beside = if cx.len() > 0 { button.width + GAP } else { 0.0 };
+        // A button that would leave the words too little room goes under
+        // them.
+        let stacked = cx.len() > 0 && across - beside < LEAST_WORDS;
+        if stacked {
+            // There it has the whole row for its label.
+            let row = Size::new((width - 2.0 * PADDING.width).max(0.0), least);
             button = cx.measure(0, Constraints::loose(row));
         }
-        let across = width - padding.width - start;
-        let beside = if cx.len() > 0 { button.width + gap } else { 0.0 };
-        // Buttons that take half of the bar, or leave the words too little
-        // room, go under them.
-        let stacked = cx.len() > 0 && (button.width > width / 2.0 || across - beside < LEAST_WORDS);
         let words =
             self.lay_out_words(cx, (if stacked { across } else { across - beside }).max(0.0));
         let height = if stacked {
-            words.height + gap + button.height + 2.0 * padding.height
+            words.height + GAP + button.height + 2.0 * PADDING.height
         } else {
-            least.max(words.height.max(button.height) + 2.0 * padding.height)
+            least.max(words.height + 2.0 * PADDING.height)
         };
-        self.words_top = if stacked { padding.height } else { (height - words.height) / 2.0 };
+        self.words_top = if stacked { PADDING.height } else { (height - words.height) / 2.0 };
         if cx.len() > 0 {
-            let left = width - padding.width - button.width;
+            let left = width - PADDING.width - button.width;
             let top = if stacked {
-                padding.height + words.height + gap
+                PADDING.height + words.height + GAP
             } else {
                 (height - button.height) / 2.0
             };
@@ -333,11 +235,6 @@ impl AnyWidget for InfoBarWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        if self.kind.strip {
-            self.paint_strip(cx, painter);
-            self.paint_words(cx, painter);
-            return cx.paint_children(painter);
-        }
         let bounds = cx.bounds();
         let radius = cx.token_size("corner.button");
         let (ground, border) = self.kind.kind.ground();
@@ -354,7 +251,12 @@ impl AnyWidget for InfoBarWidget {
         let direction = cx.direction();
         let place = at_start(bounds, direction, PADDING.width, self.icon_side);
         paint_icon(cx, painter, self.kind.kind.icon(), place);
-        self.paint_words(cx, painter);
+        if let Some(laid) = &self.laid {
+            let start = PADDING.width + self.icon_side + GAP;
+            let x = from_start(bounds, direction, start, laid.size().width);
+            let top = bounds.top() + self.words_top.round();
+            laid.paint(painter, Point::new(x, top), cx.color(Token::Text), Antialias::Gray);
+        }
         cx.paint_children(painter);
     }
 
@@ -368,6 +270,6 @@ impl AnyWidget for InfoBarWidget {
 
     fn accessibility(&self, _cx: &AccessCx, node: &mut access::Node) {
         node.set_role(self.kind.kind.role());
-        node.set_name(self.kind.says());
+        node.set_name(self.kind.text.clone());
     }
 }

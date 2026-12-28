@@ -14,7 +14,7 @@
 //! Spark reads a service's file again each time it starts the service.
 //! A file that does not read never takes a service down: Spark says which
 //! line is wrong and why, and runs the last copy that read, which it keeps
-//! in `/system/state/spark/good`. An old file of Phases 9 to 12,
+//! in `/system/state/spark/last-good`. An old file of Phases 9 to 12,
 //! `NAME.service` with lines of `key = value` (ADR 0101), is converted to
 //! `NAME.toml` with its comments, and kept as `NAME.service.old`.
 //!
@@ -52,7 +52,7 @@ use manifest::service::{
     self, DeviceAccess, Health, OVERRIDES, Oom, Override, PciId, Place, Ready, Reopen, Signal,
     Socket, Start,
 };
-use radix_rt::fs::Dir;
+use radix_rt::fs::{Dir, Error};
 use radix_rt::println;
 use spark_api::graph::Link;
 use spark_api::show;
@@ -64,8 +64,11 @@ pub use manifest::service::{Restart, check_name};
 /// A second, in nanoseconds, as the supervisor's times are.
 const SECOND: u64 = 1_000_000_000;
 
-/// Where Spark keeps the last copy of each service file that read.
-pub const GOOD: &str = "system/state/spark/good";
+/// Where Spark keeps the last copy of each service file that read. The
+/// releases up to 1.0.0-alpha.1 kept theirs in `good` beside it, which is
+/// left to them: a system that goes back to one finds the files its own
+/// Spark last read, whatever a newer release's files say (ADR 1362).
+pub const GOOD: &str = "system/state/spark/last-good";
 
 /// One service file, as Spark runs it.
 #[derive(Clone, Debug)]
@@ -385,10 +388,36 @@ pub(crate) fn write_new(dir: &Dir, path: &str, text: &str) -> Result<(), String>
 /// Writes `bytes` to `path` in `dir` whole or not at all, as
 /// [`write_new`] writes text.
 pub(crate) fn write_bytes(dir: &Dir, path: &str, bytes: &[u8]) -> Result<(), String> {
+    write_bytes_like(dir, path, bytes, path)
+}
+
+/// Gives the file at `path` in `dir` the owner, group and mode of the one
+/// at `like`, if that is there.
+pub(crate) fn give_access(dir: &Dir, path: &str, like: &str) -> Result<(), Error> {
+    match dir.stat(like) {
+        Ok(like) => {
+            dir.set_access(path, Some(like.owner), Some(like.group), None)?;
+            // On its own: a change of owner takes the set-user-ID bit away.
+            dir.set_access(path, None, None, Some(like.mode))
+        }
+        Err(err) if err.is(FileError::NotFound) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Writes `bytes` to `path` in `dir` as [`write_bytes`] does, with the
+/// owner, group and mode of the file at `like`, if that is there.
+pub(crate) fn write_bytes_like(
+    dir: &Dir,
+    path: &str,
+    bytes: &[u8],
+    like: &str,
+) -> Result<(), String> {
     let new = format!("{path}.new");
     dir.create(&new)
         .and_then(|file| {
             file.write_all_at(0, bytes)?;
+            give_access(dir, &new, like)?;
             // The new file's data must be on the disk before the rename,
             // and the rename on the disk after it.
             file.sync()?;
@@ -440,6 +469,14 @@ pub fn read(root: &Dir, dir: &str, name: &str) -> Result<(Spec, Texts), String> 
         None => format!("/{path}: {err}"),
     })?;
     Ok((spec, Texts { file, over }))
+}
+
+/// Service `name`'s file in `dir` without its override, if that reads.
+pub fn read_alone(root: &Dir, dir: &str, name: &str) -> Option<(Spec, Texts)> {
+    check_name(name).ok()?;
+    let file = read_text(root, &format!("{dir}/{name}.toml")).ok()??;
+    let spec = parse(name, &file, None).ok()?;
+    Some((spec, Texts { file, over: None }))
 }
 
 /// The last copy of service `name`'s file and override that read, if

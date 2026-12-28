@@ -301,16 +301,6 @@ with no row.
 	from it after a question. What you choose is kept by *bundled*(8). An
 	administrator chooses for everyone with *open*(1).
 
-*documents*
-	What the apps do with documents (*documents.json*(5)): whether these
-	save by themselves or when you press Save, and then also as you go to
-	another window. Under *Earlier versions*, whether new ones are kept, how
-	much of a drive those of one app may take, and what they take now, with
-	a bar and "Clear" for each app. *Never saved* lists what you wrote and
-	gave no name: "Open" starts the app, which shows it again, and "Delete"
-	deletes it after a question. *Paper* is the size that apps print on,
-	your country's until you choose.
-
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it
 	took to show its first window last, and a button that removes it.

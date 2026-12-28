@@ -32,8 +32,6 @@ Written for GTK 4 with libadwaita, in Rust with gtk4-rs 0.11 and libadwaita-rs 0
 | `glib::timeout_add_local` | `every`, `at` in `subscriptions` | Declared from state, not removed by hand |
 | `gio::Settings` | `#[derive(Stored, Settings)]` | A typed struct, no schema file |
 | `gtk::FileDialog` | `FileRef`, `cx.choose_file(..)` | The answer comes back as a command |
-| `gio::File`, your own File menu | `App::documents`, `Document` | A window, a menu and saving for each file |
-| `gtk::PrintOperation` | `cx.print(..)`, `pdf::write` | A view prints as it is, or your own pages |
 | gettext | Fluent files, `t!` | Messages have IDs, not source text |
 | `gtk::Accessible` properties | `.accessible_name(..)` | A button is named by its command |
 | Running the app | `#[dukui::preview]`, `dukovo preview` | Builds again as you save |

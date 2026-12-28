@@ -57,14 +57,6 @@ impl Shaper {
         Shaper::with_cache_bytes(fonts, CACHE_BYTES)
     }
 
-    /// A shaper with the same fonts, those added later included, and a cache
-    /// of its own, for a long text that no window shows: what the windows
-    /// keep stays kept.
-    #[must_use]
-    pub fn apart(&self) -> Shaper {
-        Shaper::new(self.shared.fonts.clone())
-    }
-
     pub(crate) fn with_cache_bytes(fonts: Fonts, bytes: usize) -> Shaper {
         let shared = Shared {
             fonts,

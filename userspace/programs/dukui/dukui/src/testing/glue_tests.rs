@@ -303,9 +303,7 @@ fn the_format_menu_lists_the_format_commands_the_window_handles() {
 #[test]
 fn the_window_menu_lists_the_window_commands_the_window_handles() {
     let mut app = app();
-    let items = open_menu(&mut app, "Window");
-    assert_eq!(items[..2], ["Minimize", "New Tab"], "the app's own, then DukUI's for tabs");
-    assert_eq!(items.last().map(String::as_str), Some("Merge All Windows"));
+    assert_eq!(open_menu(&mut app, "Window"), ["Minimize", "New Tab"]);
 }
 
 #[test]

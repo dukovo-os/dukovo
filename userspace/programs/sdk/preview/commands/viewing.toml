@@ -20,10 +20,5 @@ args = [{ name = "value", type = "bool" }]
 value = "value"
 shortcut = ["Shift+F9"]
 
-[commands.redrawn]
-description = "Whether what a game's frame drew again is marked in the picture."
-args = [{ name = "value", type = "bool" }]
-value = "value"
-
 [types.view]
 variants = ["one", "all", "reader", "differences"]

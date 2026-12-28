@@ -7,9 +7,6 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "radix")]
-use dukui_shared as _;
-
 use std::path::Path;
 use std::process::ExitCode;
 

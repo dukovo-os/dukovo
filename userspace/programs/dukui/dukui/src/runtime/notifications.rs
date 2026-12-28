@@ -187,7 +187,7 @@ impl Runtime {
         if lives {
             return Some(owner);
         }
-        self.runner_in_use(command.as_any().type_id()).map(Address::Instance)
+        self.window_running(command.as_any().type_id()).map(Address::Instance)
     }
 
     /// Withdraws the buttons that would now do nothing, after a component

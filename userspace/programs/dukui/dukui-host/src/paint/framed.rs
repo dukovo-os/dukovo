@@ -43,9 +43,6 @@ impl Face {
     fn look(&self) -> Look<'_> {
         Look {
             title: &self.bar.title,
-            // Windows share a frame only on Dukovo, whose window server
-            // draws the tabs.
-            tabs: None,
             acting: None,
             active: self.active,
             // Drawn over the general one, in its own colors.
@@ -53,9 +50,6 @@ impl Face {
             elevated: false,
             developed: false,
             edited: self.bar.edited,
-            // The app is not told of a press on its title here, so nothing
-            // says that one would open something.
-            opens: false,
             // The person's system keeps a window above others, or does not.
             kept: false,
             lit: Lit::on(self.bar.lit),

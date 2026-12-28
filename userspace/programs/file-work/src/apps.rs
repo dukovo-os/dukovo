@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! What docd(8) is asked about files in the hands of apps, and what it
-//! answers (ADRs 1221, 1225, 1226, 1227 and 1250).
+//! answers (ADRs 1221, 1225, 1226 and 1227).
 //!
 //! A program of the person's outside a sandbox comes by docd's own socket
 //! and names files by their paths. A confined app comes by a socket of its
@@ -22,8 +22,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::plan::{Moment, Seen};
 use crate::said::{Group, Why};
-use crate::versions::{Draft, Drafted, Kept, NoVersions, Version, Versions, VersionsUse};
-use crate::write::{Check, Hash, Mistake, NoSave, Saving};
 
 /// Where a confined app finds the files it was handed.
 pub const DOCUMENTS: &str = "/documents";
@@ -91,106 +89,6 @@ pub enum Ask {
     /// Answered with [`Answer::Ok`] at once, whatever the person says to
     /// that, who is asked once and never again.
     Wish,
-    /// Keeps a version of a file as it is on the disk now. Answered with
-    /// [`Answer::Ok`] once the copy is on the disk to stay, also when the
-    /// last version is the same already, and with [`Refused::NotKept`] when
-    /// there is none. With [`Kept::LeftOut`] a descriptor may come with the
-    /// line, of a file that holds what the person left out: it is kept
-    /// instead, since it never was in the file itself.
-    Keep {
-        /// The file.
-        file: String,
-        /// Why now.
-        why: Kept,
-        /// The ID of the app that asks, which only a program outside a
-        /// sandbox says itself: docd knows a confined app's.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        app: Option<String>,
-    },
-    /// The earlier versions of a file, whoever kept them: answered with
-    /// [`Answer::Versions`] groups.
-    Versions {
-        /// The file.
-        file: String,
-    },
-    /// One of them, to be read: answered with [`Answer::Version`].
-    Version {
-        /// The file.
-        file: String,
-        /// The version's ID.
-        id: String,
-    },
-    /// Gives a file that the asker may change another name, moves it to
-    /// another folder, or does both. Its versions, notes and rights go with
-    /// it. On another drive it is there written out before the old one goes.
-    /// Answered with [`Answer::Handed`], the file at its new place: a number
-    /// that was the file's alone goes with it, and what the app has open
-    /// stays open. A file that is on another drive now has to be opened again
-    /// to write to it.
-    ///
-    /// Nothing is ever replaced: a name that is taken is
-    /// [`Why::Taken`]. A confined app is told [`Refused::NotAllowed`] for a
-    /// name with another ending or with a full stop at its start, and
-    /// [`Refused::NotYours`] for a folder that it does not have.
-    Move {
-        /// The file.
-        file: String,
-        /// Its new name, if it gets one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        name: Option<String>,
-        /// The folder it goes to, if it goes to one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        folder: Option<String>,
-    },
-    /// Takes a file that the asker may change out of the Trash, back to
-    /// where it was: answered with [`Answer::Ok`], and the file is where the
-    /// app had it. Of several that were there, the one that went to the Trash
-    /// last. [`Why::Missing`] if there is none, and [`Why::Taken`] if
-    /// another file has its place.
-    PutBack {
-        /// The file, as the asker had it.
-        file: String,
-    },
-    /// All that an app has that was never saved, each time that is
-    /// something else, for the person to find it in Settings. Answered with
-    /// [`Answer::Dropped`]: what the person deleted there, which the app
-    /// deletes then and names no more.
-    Drafts {
-        /// The drafts. docd lists those changed last, up to
-        /// [`DRAFTS_MAX`](crate::versions::DRAFTS_MAX), and the beginning of
-        /// words that are long.
-        drafts: Vec<Draft>,
-        /// The ID of the app, as in [`Ask::Keep`].
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        app: Option<String>,
-    },
-    /// What the person chose for the documents of every app, in
-    /// documents.json(5), which a confined app cannot read: answered with
-    /// [`Answer::Settings`].
-    Settings,
-    /// Puts a text into a file that it may change and the person may not, by
-    /// an administrator's yes (ADR 1351). A program outside a sandbox names
-    /// the file's real path. The text comes beside, in a sealed
-    /// memory file of at most [`TEXT_MAX`](crate::write::TEXT_MAX) bytes.
-    /// Answered with [`Answer::Written`] or [`Answer::NotWritten`]. Closing
-    /// the connection takes the question from the screen.
-    Write {
-        /// The file.
-        file: String,
-        /// What it held when the app read it.
-        hash: Hash,
-    },
-    /// Puts back what such a file held before, by an administrator's yes
-    /// again, if it still holds what was written. Answered as
-    /// [`Ask::Write`] is.
-    Unwrite {
-        /// The number of [`Answer::Written`].
-        act: u64,
-    },
-    /// Has the program that reads such a file say what is wrong with the text
-    /// beside, which is in a memory file as for [`Ask::Write`]: answered with
-    /// [`Answer::Checked`]. No file is touched and nobody asked.
-    Check(Check),
 }
 
 /// What only a program outside a sandbox can ask.
@@ -279,27 +177,6 @@ pub enum Manage {
         #[serde(default, skip_serializing_if = "is_none")]
         before: u32,
     },
-    /// The room that earlier versions take, by app: answered with
-    /// [`Answer::VersionsUse`].
-    VersionsUse,
-    /// Deletes the versions that an app kept, on the drives that are here:
-    /// answered with [`Answer::Ok`] once they are gone.
-    ClearVersions {
-        /// The app's ID.
-        app: String,
-    },
-    /// What the apps have that was never saved, the last changed first:
-    /// answered with [`Answer::Drafts`] groups.
-    Drafts,
-    /// Takes a draft off that list. The app deletes it when it says the next
-    /// time what it has, unless the draft was changed since: then it is in
-    /// the list again. Answered with [`Answer::Ok`].
-    DropDraft {
-        /// The app's ID.
-        app: String,
-        /// The draft's.
-        id: String,
-    },
 }
 
 impl Ask {
@@ -310,7 +187,6 @@ impl Ask {
             Ask::Offer(offer) => {
                 offer.files.iter().filter(|file| matches!(file, Offered::Made(_))).count()
             }
-            Ask::Write { .. } | Ask::Check(_) => 1,
             _ => 0,
         }
     }
@@ -330,7 +206,6 @@ impl Answer {
     pub fn beside(&self) -> usize {
         match self {
             Answer::Handed(files) => files.descriptors(),
-            Answer::Version(_) => 1,
             _ => 0,
         }
     }
@@ -347,8 +222,7 @@ impl Group<Handed> {
 /// Words of this module where a line has them, among all that docd is asked
 /// and answers. Every app is linked with what asks for files, so that part
 /// reads and writes `Asked<Line<Ask>>` and `Answered<Line<Reply>>`, and an
-/// app has no code for words about jobs, the Trash and the like. One with
-/// documents reads `Answered<Line<DocumentReply>>` too.
+/// app has no code for words about jobs, the Trash and the like.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Line<T> {
@@ -368,68 +242,6 @@ pub enum Reply {
     Handed(Group<Handed>),
     /// As [`Answer::Ticket`].
     Ticket(String),
-}
-
-/// What the questions about an app's documents are answered with, from
-/// [`Ask::Keep`] to [`Ask::Settings`]: that part of [`Answer`]. Only
-/// [`Ask::Move`] is answered with a [`Reply`], since it hands a file over.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum DocumentReply {
-    /// As [`Answer::Refused`].
-    Refused(Refused),
-    /// As [`Answer::Ok`].
-    Ok,
-    /// As [`Answer::Versions`].
-    Versions(Versions),
-    /// As [`Answer::Version`].
-    Version(Version),
-    /// As [`Answer::Dropped`].
-    Dropped(Vec<String>),
-    /// As [`Answer::Settings`].
-    Settings(Settings),
-}
-
-/// What [`Ask::Write`], [`Ask::Unwrite`] and [`Ask::Check`] are answered
-/// with: that part of [`Answer`].
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SaveReply {
-    /// As [`Answer::Refused`].
-    Refused(Refused),
-    /// As [`Answer::Written`].
-    Written(u64),
-    /// As [`Answer::NotWritten`].
-    NotWritten(NoSave),
-    /// As [`Answer::Checked`].
-    Checked(Vec<Mistake>),
-}
-
-/// A part of [`Answer`] that an app reads.
-pub trait Beside {
-    /// How many descriptors come with the line.
-    fn beside(&self) -> usize;
-}
-
-impl Beside for Reply {
-    fn beside(&self) -> usize {
-        match self {
-            Reply::Handed(files) => files.descriptors(),
-            Reply::Refused(_) | Reply::Ticket(_) => 0,
-        }
-    }
-}
-
-impl Beside for SaveReply {
-    fn beside(&self) -> usize {
-        0
-    }
-}
-
-impl Beside for DocumentReply {
-    fn beside(&self) -> usize {
-        usize::from(matches!(self, DocumentReply::Version(_)))
-    }
 }
 
 #[expect(clippy::trivially_copy_pass_by_ref, reason = "serde passes a reference")]
@@ -567,65 +379,9 @@ pub enum Answer {
     Chooser(u64),
     /// The list of recent files is another than before.
     Recents,
-    /// The text is in the file, and [`Ask::Unwrite`] takes this number for
-    /// as long as docd has what was there before.
-    Written(u64),
-    /// It is not, and the file is as it was.
-    NotWritten(NoSave),
-    /// What a check found; none when the text can be used.
-    Checked(Vec<Mistake>),
     /// What the person is to choose there. [`Answer::Ok`] follows when the
     /// program that asked no longer waits, and the chooser closes.
     Choosing(Box<Choosing>),
-    /// The earlier versions of a file.
-    Versions(Versions),
-    /// One of them, whose descriptor comes with the line and can only be
-    /// read by.
-    Version(Version),
-    /// The IDs of the drafts that the person deleted.
-    Dropped(Vec<String>),
-    /// The room that versions take.
-    VersionsUse(VersionsUse),
-    /// What was never saved.
-    Drafts(Group<Drafted>),
-    /// What the person chose for documents.
-    Settings(Settings),
-}
-
-/// What the person chose for the documents of every app.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub struct Settings {
-    /// When documents are saved.
-    pub saves: Saves,
-    /// Whether one that is saved when asked is also saved as the person goes
-    /// to another window.
-    #[serde(default)]
-    pub when_leaving: bool,
-    /// The paper they print on; none for that of their country.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub paper: Option<Paper>,
-}
-
-/// When documents are saved.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Saves {
-    /// As the person works.
-    #[default]
-    ByItself,
-    /// When they say so.
-    WhenAsked,
-}
-
-/// A size of paper.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Paper {
-    /// 8.5 by 11 inches.
-    Letter,
-    /// 210 by 297 millimeters.
-    A4,
 }
 
 /// Why something was not done.
@@ -650,8 +406,6 @@ pub enum Refused {
     TooMany,
     /// There is no such app, or it opens no files.
     NoApp,
-    /// No version is kept of the file, and why.
-    NotKept(NoVersions),
     /// What became of the file itself.
     Failed(Why),
 }
@@ -680,18 +434,6 @@ pub struct Handed {
     /// not read, and what a program outside a sandbox is told.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub descriptor: bool,
-    /// The name of the person it belongs to, if it is somebody else's who
-    /// does not let this one change it: [`Handed::change`] is false then.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner: Option<String>,
-    /// How its text can be saved. Only an app is told, of a file it was
-    /// given a descriptor of and may change.
-    #[serde(default, skip_serializing_if = "is_free")]
-    pub saves: Saving,
-}
-
-fn is_free(saves: &Saving) -> bool {
-    *saves == Saving::Freely
 }
 
 /// What an app can use, now or again.
@@ -836,17 +578,10 @@ pub struct Choosing {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Answer, Ask, Beside, Choose, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
-        Offered, Paper, Refused, Reply, Saves, Settings,
-    };
+    use super::{Answer, Ask, Choose, Handed, How, Kind, Line, Manage, Offer, Offered};
+    use super::{Refused, Reply};
     use crate::ask;
-    use crate::plan::Moment;
     use crate::said::{Group, Why};
-    use crate::versions::{
-        Draft, Drafted, Keeper, Kept, NoVersions, Version, Versions, VersionsUse,
-    };
-    use crate::write::{Never, NoSave, Saving};
 
     fn line(ask: ask::Ask) -> String {
         serde_json::to_string(&ask::Asked { id: 7, ask }).unwrap()
@@ -884,8 +619,6 @@ mod tests {
             change: true,
             copy: false,
             descriptor: true,
-            owner: None,
-            saves: Saving::Freely,
         };
         let answer = |answer| serde_json::to_string(&ask::Answer::App(answer)).unwrap();
         assert_eq!(
@@ -894,10 +627,6 @@ mod tests {
                 r#"{"app":{"handed":{"rows":[{"path":"/documents/3/a.txt","#,
                 r#""place":"/users/dana/a.txt","change":true,"descriptor":true}]}}}"#
             )
-        );
-        assert_eq!(
-            answer(Answer::NotWritten(NoSave::Never(Never::Link("/a".into())))),
-            r#"{"app":{"not-written":{"never":{"link":"/a"}}}}"#
         );
         assert_eq!(
             answer(Answer::Refused(Refused::NotYours)),
@@ -922,14 +651,12 @@ mod tests {
         };
         let files = Group {
             rows: vec![Handed {
-                saves: Saving::Freely,
                 path: "/documents/3/a.txt".into(),
                 place: None,
                 folder: false,
                 change: false,
                 copy: false,
                 descriptor: true,
-                owner: None,
             }],
             more: true,
         };
@@ -938,143 +665,5 @@ mod tests {
         let refused = Refused::Failed(Why::Missing);
         assert_eq!(read(Answer::Refused(refused.clone())), Some(Reply::Refused(refused)));
         assert_eq!(read(Answer::Recents), None);
-    }
-
-    #[test]
-    fn an_app_with_documents_reads_the_answers_about_them() {
-        let read = |answer: &Answer| {
-            let line = ask::Answered { id: 0, answer: ask::Answer::App(answer.clone()) };
-            let line = serde_json::to_string(&line).unwrap();
-            let read = serde_json::from_str::<ask::Answered<Line<DocumentReply>>>(&line);
-            let Line::App(reply) = read.unwrap().answer;
-            assert_eq!(reply.beside(), answer.beside());
-            reply
-        };
-        let version = Version {
-            id: "7".into(),
-            moment: Moment(5, 0),
-            size: 1,
-            why: Some(Kept::Resumed),
-            by: Keeper::Computer,
-        };
-        let versions =
-            Versions { rows: Group { rows: vec![version.clone()], more: true }, none: None };
-        let refused = Refused::NotKept(NoVersions::Off);
-        let settings = Settings { saves: Saves::WhenAsked, ..Settings::default() };
-        for (answer, reply) in [
-            (Answer::Ok, DocumentReply::Ok),
-            (Answer::Refused(refused.clone()), DocumentReply::Refused(refused)),
-            (Answer::Versions(versions.clone()), DocumentReply::Versions(versions)),
-            (Answer::Version(version.clone()), DocumentReply::Version(version)),
-            (Answer::Dropped(vec!["u3".into()]), DocumentReply::Dropped(vec!["u3".into()])),
-            (Answer::Settings(settings), DocumentReply::Settings(settings)),
-        ] {
-            assert_eq!(read(&answer), reply);
-        }
-    }
-
-    #[test]
-    fn versions_and_drafts_are_asked_for_in_these_words() {
-        let file = || "/documents/3/a.txt".to_owned();
-        let draft = Draft {
-            id: "u3".into(),
-            title: "Untitled 3".into(),
-            detail: String::new(),
-            changed: Moment(5, 0),
-        };
-        for (asks, said) in [
-            (
-                Ask::Keep { file: file(), why: Kept::Resumed, app: None },
-                r#"{"keep":{"file":"/documents/3/a.txt","why":"resumed"}}"#,
-            ),
-            (Ask::Versions { file: file() }, r#"{"versions":{"file":"/documents/3/a.txt"}}"#),
-            (
-                Ask::Version { file: file(), id: "7".into() },
-                r#"{"version":{"file":"/documents/3/a.txt","id":"7"}}"#,
-            ),
-            (
-                Ask::Move { file: file(), name: Some("b.txt".into()), folder: None },
-                r#"{"move":{"file":"/documents/3/a.txt","name":"b.txt"}}"#,
-            ),
-            (Ask::PutBack { file: file() }, r#"{"put-back":{"file":"/documents/3/a.txt"}}"#),
-            (
-                Ask::Drafts { drafts: vec![draft.clone()], app: None },
-                r#"{"drafts":{"drafts":[{"id":"u3","title":"Untitled 3","changed":[5,0]}]}}"#,
-            ),
-            (Ask::Settings, r#""settings""#),
-        ] {
-            assert_eq!(serde_json::to_string(&asks).unwrap(), said);
-            assert_eq!(serde_json::from_str::<Ask>(said).unwrap(), asks);
-        }
-        for (asks, said) in [
-            (Manage::VersionsUse, r#""versions-use""#),
-            (
-                Manage::ClearVersions { app: "org.one".into() },
-                r#"{"clear-versions":{"app":"org.one"}}"#,
-            ),
-            (Manage::Drafts, r#""drafts""#),
-            (
-                Manage::DropDraft { app: "org.one".into(), id: "u3".into() },
-                r#"{"drop-draft":{"app":"org.one","id":"u3"}}"#,
-            ),
-        ] {
-            assert_eq!(serde_json::to_string(&asks).unwrap(), said);
-            assert_eq!(serde_json::from_str::<Manage>(said).unwrap(), asks);
-        }
-        let version = Version {
-            id: "7".into(),
-            moment: Moment(5, 0),
-            size: 1,
-            why: None,
-            by: Keeper::Computer,
-        };
-        let drafted = Drafted { app: "org.one".into(), draft };
-        for (answers, beside, said) in [
-            (
-                Answer::Version(version),
-                1,
-                r#"{"version":{"id":"7","moment":[5,0],"size":1,"by":"computer"}}"#,
-            ),
-            (Answer::Dropped(vec!["u3".into()]), 0, r#"{"dropped":["u3"]}"#),
-            (
-                Answer::Drafts(Group { rows: vec![drafted], more: false }),
-                0,
-                concat!(
-                    r#"{"drafts":{"rows":[{"app":"org.one","id":"u3","title":"Untitled 3","#,
-                    r#""changed":[5,0]}]}}"#
-                ),
-            ),
-            (
-                Answer::Settings(Settings::default()),
-                0,
-                r#"{"settings":{"saves":"by-itself","when-leaving":false}}"#,
-            ),
-            (
-                Answer::Settings(Settings {
-                    saves: Saves::WhenAsked,
-                    when_leaving: true,
-                    paper: Some(Paper::A4),
-                }),
-                0,
-                r#"{"settings":{"saves":"when-asked","when-leaving":true,"paper":"a4"}}"#,
-            ),
-            (
-                Answer::VersionsUse(VersionsUse::default()),
-                0,
-                r#"{"versions-use":{"apps":[],"bytes":0,"most":0}}"#,
-            ),
-            (
-                Answer::Refused(Refused::NotKept(NoVersions::Off)),
-                0,
-                r#"{"refused":{"not-kept":"off"}}"#,
-            ),
-        ] {
-            assert_eq!(serde_json::to_string(&answers).unwrap(), said);
-            assert_eq!(answers.beside(), beside);
-            assert_eq!(serde_json::from_str::<Answer>(said).unwrap(), answers);
-        }
-        // What a docd says that knows of no owners.
-        let handed: Handed = serde_json::from_str(r#"{"path":"/a"}"#).unwrap();
-        assert_eq!(handed.owner, None);
     }
 }

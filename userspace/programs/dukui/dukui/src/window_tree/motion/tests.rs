@@ -12,7 +12,7 @@ use dukui_render::motion::{MEDIUM, Motion as RenderMotion, Moving, SHORT};
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{CallingThread, Renderer};
 
-use super::{Channel, MotionBook};
+use super::Channel;
 use crate::col;
 use crate::element::{Element, IntoElement};
 use crate::layout::{
@@ -77,16 +77,17 @@ fn a_place_change_of_an_animated_row_starts_from_the_old_place_and_reaches_the_n
     // was and moves down by a row.
     assert_eq!(running(&window, 1, Channel::Y), Some(10.0));
     let row = child(&window, 1);
-    let drawn = super::transform(row, &window.motion).expect("drawn moved");
+    let drawn = super::transform(row, 0).expect("drawn moved");
     let corner = drawn.apply(row.place.origin);
     assert!((corner.y - 0.0).abs() < 1e-9, "at the old place: {corner:?}");
     window.set_motion_time(nanos(MEDIUM) / 2);
     let row = child(&window, 1);
-    let half = super::transform(row, &window.motion).expect("still moving").apply(row.place.origin);
+    let half =
+        super::transform(row, window.motion.now).expect("still moving").apply(row.place.origin);
     assert!(half.y > 0.0 && half.y < 10.0, "part-way: {half:?}");
     window.set_motion_time(nanos(MEDIUM));
     assert_eq!(running(&window, 1, Channel::Y), None);
-    assert!(super::transform(child(&window, 1), &window.motion).is_none());
+    assert!(super::transform(child(&window, 1), window.motion.now).is_none());
     assert!(window.motion.idle());
 }
 
@@ -558,11 +559,10 @@ fn a_lifted_element_painted_again_with_nothing_in_it_changed_keeps_its_pixels() 
     assert!(std::sync::Arc::ptr_eq(&first[0].scene, &again[0].scene), "the same pixels");
 }
 
-/// How far the drawn `node` has its corner from its center at `now`, and the
-/// angle of that line in degrees, clockwise on the screen.
+/// How far the drawn `node` puts its corner from its center at `now`,
+/// and the angle of that line in degrees, clockwise on the screen.
 fn corner_from_center(node: &Retained, now: u64) -> (f64, f64) {
-    let book = MotionBook { now, ..MotionBook::default() };
-    let drawn = super::transform(node, &book).expect("drawn scaled and turned");
+    let drawn = super::transform(node, now).expect("drawn scaled and turned");
     let (center, corner) = (drawn.apply(node.place.center()), drawn.apply(node.place.origin));
     let (dx, dy) = (corner.x - center.x, corner.y - center.y);
     (dx.hypot(dy), dy.atan2(dx).to_degrees())
@@ -628,7 +628,7 @@ fn an_animated_turn_moves_from_the_old_angle_to_the_new() {
         |degrees: f64| col![probe::<()>(20.0, 10.0).rotate(degrees).animate(Motion::Medium)];
     let mut window = changed(&turned(0.0), &turned(90.0));
     assert_eq!(running(&window, 0, Channel::Rotation), Some(90.0));
-    assert_eq!(super::transform(child(&window, 0), &window.motion), None, "it starts unturned");
+    assert_eq!(super::transform(child(&window, 0), 0), None, "it starts unturned");
     window.set_motion_time(nanos(MEDIUM) / 2);
     let (_, angle) = corner_from_center(child(&window, 0), window.motion.now);
     let turn = (angle - unturned()).rem_euclid(360.0);

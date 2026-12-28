@@ -13,7 +13,6 @@ use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt;
-use std::path::Path;
 use std::sync::Arc;
 
 use file_job::files::{Files, Held, Kind, reach};
@@ -22,20 +21,14 @@ use file_job::why::why;
 use file_work::apps::{Answer, Handed, Refused};
 use file_work::lines::grouped;
 use file_work::said::{Group, Why};
-use file_work::versions::is_store;
 use file_work::wire::BESIDE_MAX;
-use file_work::write::Saving;
 use file_work::{is_in, join, split};
 use sysapi::dir::{Dir, c_name};
-use sysapi::fs::may_access;
 
 use crate::bundled::Bundled;
-use crate::checks::Checks;
 use crate::documents::{COPIES, COPY, Common, copy, is_new, open_file};
 use crate::hands::Entry;
-use crate::saving::Saves;
 use crate::tickets;
-use crate::versions::Versions;
 use crate::who::{App, AppKey, Who};
 
 /// The most bytes the files have together that a program makes for one
@@ -49,12 +42,6 @@ pub struct Handing {
     pub common: Common,
     /// Who knows the apps.
     pub bundled: Arc<Bundled>,
-    /// The earlier versions of files.
-    pub versions: Versions,
-    /// What puts texts into files that the person may not change.
-    pub saves: Saves,
-    /// What has a text looked at before it is a file.
-    pub checks: Checks,
 }
 
 /// What a program is to have.
@@ -98,27 +85,6 @@ impl Given {
         }
     }
 
-    /// Whose the file is, if it is somebody else's and the person may not
-    /// change it.
-    fn owner(&self) -> Option<String> {
-        if self.entry.copy {
-            return None;
-        }
-        let place = self.place();
-        let (folder, name) = split(&place)?;
-        let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
-        let facts = facts.ok()??;
-        let owner = facts.owner.0;
-        if facts.kind != Kind::File
-            || owner == sysapi::process::uid()
-            || may_access(Path::new(&place), libc::W_OK)
-        {
-            return None;
-        }
-        let user = sysapi::users::user_by_id(owner).ok().flatten();
-        Some(user.map_or_else(|| owner.to_string(), |user| user.name))
-    }
-
     fn row(&self) -> Handed {
         Handed {
             path: self.path(),
@@ -128,8 +94,6 @@ impl Given {
             change: self.entry.change,
             copy: self.entry.copy,
             descriptor: false,
-            owner: None,
-            saves: Saving::Freely,
         }
     }
 
@@ -162,8 +126,7 @@ impl Handing {
         let tickets::File { place, change, copy } = file;
         let denied = || Refused::Failed(Why::Denied);
         let (folder, name) = split(&place).ok_or_else(denied)?;
-        let is_docds = is_in(&place, &self.common.state) || is_store(&place, &self.common.home);
-        if !copy && is_docds {
+        if !copy && is_in(&place, &self.common.state) {
             return Err(denied());
         }
         let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
@@ -254,25 +217,12 @@ impl Handing {
             let mut beside = Vec::new();
             let rows = group.into_iter().map(|given| {
                 let mut row = given.row();
-                row.owner = given.owner();
-                row.change &= row.owner.is_none();
-                let saves = || {
-                    if given.entry.change && !given.entry.copy && !row.folder {
-                        self.saves.saving(&given.place())
-                    } else {
-                        Saving::Freely
-                    }
-                };
-                let (Some(app), Some(number)) = (app, given.number) else {
-                    row.saves = saves();
-                    return row;
-                };
+                let (Some(app), Some(number)) = (app, given.number) else { return row };
                 if given.opens
                     && let Some(descriptor) = given.read()
                 {
                     beside.push(descriptor);
                     row.descriptor = true;
-                    row.saves = saves();
                     self.common.hands.is_open(app, number);
                 }
                 row

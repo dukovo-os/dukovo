@@ -314,20 +314,6 @@ fn the_previews_say_when_contents_are_hidden_and_dim_what_is_minimized() {
 }
 
 #[test]
-fn a_window_with_something_not_saved_says_so_under_its_picture() {
-    let windows = || {
-        let mut windows = three();
-        windows[1] = with(windows[1].clone(), state::EDITED);
-        desktop_with(windows)
-    };
-    let open = |stage: &mut Stage| {
-        rest_on(stage, WEB);
-        stage.app.expect(Role::ListItem, "Duke photos, Web, not saved yet");
-    };
-    pictures("previews-unsaved", windows, open);
-}
-
-#[test]
 fn more_than_twelve_windows_are_a_list_of_titles() {
     let many = || {
         let windows = (1..=13).map(|id| titled(id, "web", &format!("Folder {id}"))).collect();

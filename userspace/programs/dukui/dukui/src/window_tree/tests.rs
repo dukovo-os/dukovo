@@ -27,10 +27,7 @@ use crate::menu::Entry;
 use crate::render::Transform;
 use crate::style::{Border, Color, ControlSize, Elevation, Outline, Scheme};
 use crate::widget::probe::{Tracer, probe, reading};
-use crate::widget::{
-    Event, Focus, KeyEvent, KeySet, PointerButton, PointerEvent, PointerKind, PointerPhase,
-    pointer, wheel,
-};
+use crate::widget::{Event, Focus, KeyEvent, KeySet, PointerPhase, pointer, wheel};
 use crate::{Attributes, Commands, Text, col, menu, menu_bar, row};
 
 type E = Element<()>;
@@ -529,30 +526,6 @@ fn a_reader_s_asks_reach_the_widget_and_the_commands_its_element_offers() {
     assert_eq!(target.seen.borrow().len(), seen, "the probe offers none of these");
     assert!(window.perform(&ask(Asks::Focus, None)).handled, "every node takes the focus");
     assert!(matches!(target.seen.borrow().last(), Some(Event::Action(Action::Focus))));
-}
-
-#[test]
-fn a_press_that_nothing_takes_sends_the_command_of_what_it_is_outside_of() {
-    let control =
-        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(40.0, 20.0) };
-    let ground = || Tracer { handles: false, ..Tracer::new(40.0, 20.0) }.element::<Save>();
-    let view: Element<Save> =
-        col![control.element::<Save>(), ground().on_press_outside(Save), ground()].spacing(0.0);
-    let mut window = WindowTree::new(Env::for_tests());
-    window.show(&view.node);
-    window.layout(Size::new(100.0, 100.0));
-    let mut sent_at = |at: (f64, f64), button| {
-        let at = Point::new(at.0, at.1);
-        let press =
-            PointerEvent::builder(PointerKind::Mouse, PointerPhase::Down, at, Duration::ZERO);
-        window.event(&Event::Pointer(press.of_button(button, &[button]))).sent
-    };
-    let beside = sent_at((5.0, 55.0), PointerButton::Primary);
-    assert_eq!(beside.len(), 1);
-    assert_eq!(beside[0].0, [1], "it is the element's own command");
-    assert!(sent_at((5.0, 30.0), PointerButton::Primary).is_empty(), "the press is on it");
-    assert_eq!(sent_at((5.0, 5.0), PointerButton::Primary).len(), 1, "the control's own alone");
-    assert!(sent_at((5.0, 55.0), PointerButton::Secondary).is_empty(), "it opens a menu");
 }
 
 #[test]

@@ -4,7 +4,6 @@
 use std::sync::{Arc, Mutex};
 
 use dukui_host::Room;
-use dukui_host::game::Game;
 use dukui_host::wire::{Heard as Wire, Painted, Receiver, Sender};
 use dukui_platform::{Button, Rect};
 
@@ -250,28 +249,6 @@ fn what_the_person_does_meanwhile_goes_to_the_next_program() {
         .collect();
     let button = |pressed| PointerKind::Button { button: Button::Primary, pressed };
     assert_eq!(kinds, [PointerKind::Enter, PointerKind::Move, button(true), button(false)]);
-}
-
-#[test]
-fn a_game_is_as_slow_in_the_next_build_and_held_if_it_was() {
-    let mut rig = Rig::showing();
-    let game = Game { plays: false, speed: 25, ..Game::default() };
-    rig.says(1, Say::Game(Some(Box::new(game))));
-    rig.build("quick");
-    rig.says(1, Say::Saved { steps: 9 });
-    rig.says(2, Say::Played { kept: 9, steps: 9, stopped: None, differs: None });
-    rig.ends(1, true);
-    rig.asked();
-    rig.paints(2, 8);
-    let game = |plays| told(2, Tell::Game(plays));
-    assert_eq!(rig.asked()[..2], [game(Plays::Speed(25)), game(Plays::On(false))]);
-    // Another preview has a game of its own.
-    rig.says(2, Say::Game(Some(Box::default())));
-    rig.build("slow");
-    rig.ends(2, true);
-    rig.paints(3, 9);
-    let is_of_a_game = |asked: &(u64, Asked)| matches!(asked.1, Asked::Told(Tell::Game(_)));
-    assert!(!rig.asked().iter().any(is_of_a_game));
 }
 
 #[test]

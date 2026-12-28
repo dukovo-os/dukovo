@@ -141,11 +141,19 @@ fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
     assert!(line(&menu, &Does::Paste).refusal.is_some(), "the clipboard is empty");
     let menu = Around { pasting: Pasting::Files, ..around }.menu();
     assert_eq!(line(&menu, &Does::Paste).refusal, None);
-    // Nobody puts something into Dukovo's own folders by hand.
-    let window = Window::in_folder("/system/commands", []);
-    let menu = Around { pasting: Pasting::Files, ..window.around() }.menu();
-    for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
-        assert!(line(&menu, &does).refusal.is_some(), "{does:?}");
+    // Nobody puts something into Dukovo's own folders by hand, nor beside
+    // what another computer shares.
+    for shut in ["/system/commands", "/network/nas"] {
+        let window = Window::in_folder(shut, []);
+        let around = Around { pasting: Pasting::Files, ..window.around() };
+        for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
+            assert!(around.refusal(&does).is_some(), "{does:?} in {shut}");
+        }
+        let bar = Menu { name: "", row: Vec::new(), parts: around.bar() };
+        let offers_new = shut == "/system/commands";
+        for menu in [bar, around.menu()] {
+            assert_eq!(has(&menu, &Does::NewFolder), offers_new, "{shut}");
+        }
     }
 }
 
@@ -708,6 +716,10 @@ fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
         "/volumes/SANDISK",
         "/shared",
         "/processes/1",
+        "/network/nas",
+        "/network/nas/media",
+        "/network/nas:",
+        "/phones/Pixel 9",
     ];
     for folder in folders {
         let at = Where::Folder(folder.to_owned());

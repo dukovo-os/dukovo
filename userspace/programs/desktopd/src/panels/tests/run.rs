@@ -408,12 +408,12 @@ fn removed() -> Stage {
     let mut stage = added();
     stage.app.press("Escape");
     stage.menu();
-    stage.app.type_text("backup photos");
+    stage.app.type_text("backup");
     stage.app.click(Role::Button, "Add to the desktop");
     stage.app.settle();
     assert!(on_the_desktop(&mut stage));
     stage.menu();
-    stage.app.type_text("backup photos");
+    stage.app.type_text("backup");
     // The last line of what can be done with it is below the edge.
     stage.app.scroll(Role::Button, "Open", dukui::layout::Vector::new(0.0, 60.0));
     stage.app.click(Role::Button, "Remove");

@@ -24,7 +24,7 @@
 use crate::screen::Image;
 
 use super::super::*;
-use super::games_play::shown;
+use super::desktop_games::shown;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched, start};
 use super::desktop_terminal::window_shows;
 use super::desktop_windows::click;

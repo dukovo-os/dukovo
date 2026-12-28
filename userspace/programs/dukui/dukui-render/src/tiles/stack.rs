@@ -19,8 +19,7 @@ use vello_common::peniko::{Extend, Fill, ImageQuality, ImageSampler};
 use vello_common::pixmap::Pixmap;
 use vello_cpu::RenderContext;
 
-use super::board::Board;
-use super::{PixelRect, Pixels};
+use super::{PixelRect, Pixels, translate};
 use crate::geometry::Transform;
 use crate::scene::{Bounds, Scene};
 
@@ -163,39 +162,49 @@ pub(super) struct Opened {
     faded: bool,
 }
 
-/// Opens the groups `piece` is drawn in, on a board placed in the target's
-/// pixels: its clip, then its opacity. A group's members are drawn inside
-/// both until [`close`].
-pub(super) fn open(board: &mut Board<'_>, piece: &Piece<'_>) -> Opened {
-    let clipped = piece.clip.is_some();
-    if let Some(clip) = piece.clip {
-        board.push_clip(rect_of(clip));
-    }
+/// Opens the groups `piece` is drawn in, in the context of the tile whose
+/// top left is `origin`: its clip, then its opacity. A group's members are
+/// drawn inside both until [`close`].
+pub(super) fn open(context: &mut RenderContext, piece: &Piece<'_>, origin: (i32, i32)) -> Opened {
+    let clipped = if let Some(clip) = piece.clip {
+        context.set_transform(translate(origin.0, origin.1));
+        context.push_clip_rect(&rect_of(clip));
+        true
+    } else {
+        false
+    };
     let faded = piece.opacity < 1.0;
     if faded {
-        board.begin_group(|context| context.push_opacity_layer(piece.opacity));
+        context.push_opacity_layer(piece.opacity);
     }
     Opened { clipped, faded }
 }
 
 /// Closes what [`open`] opened.
-pub(super) fn close(board: &mut Board<'_>, opened: Opened) {
+pub(super) fn close(context: &mut RenderContext, opened: Opened) {
     if opened.faded {
-        board.end_group(RenderContext::pop_layer);
+        context.pop_layer();
     }
     if opened.clipped {
-        board.pop_clip();
+        context.pop_clip();
     }
 }
 
-/// Paints `picture` through `transform`.
-pub(super) fn paint_picture(context: &mut RenderContext, picture: &Picture, transform: Transform) {
+/// Paints `picture` through `transform` in the context of the tile whose
+/// top left is `origin`.
+pub(super) fn paint_picture(
+    context: &mut RenderContext,
+    picture: &Picture,
+    transform: Transform,
+    origin: (i32, i32),
+) {
     let affine = transform.to_kurbo();
     let whole = whole_offset(transform).is_some();
     let quality = if whole { ImageQuality::Low } else { ImageQuality::Medium };
     let sampler =
         ImageSampler { x_extend: Extend::Pad, y_extend: Extend::Pad, quality, alpha: 1.0 };
     let image = Image { image: ImageSource::Pixmap(Arc::clone(&picture.pixmap)), sampler };
+    context.set_transform(translate(origin.0, origin.1));
     context.set_fill_rule(Fill::NonZero);
     context.set_paint_transform(affine);
     context.set_paint(PaintType::Image(image));

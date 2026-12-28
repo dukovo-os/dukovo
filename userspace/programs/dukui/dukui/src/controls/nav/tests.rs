@@ -12,8 +12,7 @@ use super::{NavItem, nav_group, nav_item, nav_pane, nav_pane_within, nav_section
 use crate::access::Role;
 use crate::controls::tests::pixels;
 use crate::element::{Element, IntoElement};
-use crate::layout::{Length, Point, Rect, Size, scroll};
-use crate::style::{ControlSize, Token};
+use crate::layout::{Length, Size, scroll};
 use crate::testing::TestApp;
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env};
@@ -77,11 +76,7 @@ pub(super) enum Kind {
     Folders,
     /// Settings: two groups of pages and a page beside them.
     Groups,
-    /// A window's few pages, in large rows.
-    Large,
-    /// The same with pictures of the app's own in place of the icons.
-    Drawn,
-    /// The groups in a scroll that is this high.
+    /// The same in a scroll that is this high.
     Scrolled(f64),
 }
 
@@ -131,8 +126,7 @@ impl Component for Window {
                         ],
                     ),
                 ],
-            )
-            .into_element(),
+            ),
             Kind::Folders => nav_pane(
                 &self.place,
                 Cmd::Go,
@@ -143,38 +137,8 @@ impl Component for Window {
                     ]),
                     nav_item("go-home", Text::verbatim("Music"), Spot::Music),
                 ],
-            )
-            .into_element(),
-            Kind::Groups => nav_pane(&self.place, Cmd::Go, groups()).into_element(),
-            Kind::Large => {
-                let page = |name, spot| nav_item("go-home", Text::verbatim(name), spot);
-                let pages = [
-                    page("Network", Spot::Network),
-                    page("Display", Spot::Display),
-                    page("Sound", Spot::Sound),
-                ];
-                nav_pane(&self.place, Cmd::Go, pages).control_size(ControlSize::Large)
-            }
-            Kind::Drawn => {
-                let page = |name, spot: Spot, color| {
-                    nav_item("go-home", Text::verbatim(name), spot).icon_drawn(
-                        &color,
-                        move |painter, cx| {
-                            let size = cx.size();
-                            let third = Size::new(size.width * 0.4, size.height);
-                            let left = if cx.right_to_left() { size.width * 0.6 } else { 0.0 };
-                            let whole = Rect::new(Point::default(), size);
-                            painter.fill(&whole, cx.color(Token::Muted));
-                            painter.fill(&Rect::new(Point::new(left, 0.0), third), cx.color(color));
-                        },
-                    )
-                };
-                let pages = [
-                    page("Network", Spot::Network, Token::Accent),
-                    page("Display", Spot::Display, Token::Highlight),
-                ];
-                nav_pane(&self.place, Cmd::Go, pages).control_size(ControlSize::Large)
-            }
+            ),
+            Kind::Groups => nav_pane(&self.place, Cmd::Go, groups()),
             Kind::Scrolled(height) => {
                 scroll(nav_pane_within(height, &self.place, Cmd::Go, groups())).into_element()
             }
@@ -223,23 +187,6 @@ fn a_row_is_as_high_as_its_icon_where_controls_are_large() {
     app.set_idiom(Idiom::Couch);
     let mut top = |name| app.find(Role::ListItem, name).place().expect("a place")[1];
     assert!(top("Sound") - top("Display") >= 24, "{} {}", top("Sound"), top("Display"));
-}
-
-#[test]
-fn large_rows_stand_a_step_apart_and_large_text_makes_them_higher() {
-    let step = |app: &mut TestApp| {
-        let mut top = |name| app.find(Role::ListItem, name).place().expect("a place")[1];
-        top("Sound") - top("Display")
-    };
-    let mut app = app_of(Kind::Large, Spot::Network);
-    assert_eq!(step(&mut app), 36);
-    app.set_text_size(200);
-    assert_eq!(step(&mut app), 72);
-    app.press("Tab");
-    app.press("Down");
-    assert_eq!(focused(&mut app).as_deref(), Some("Display"));
-    app.press("Enter");
-    assert!(app.find(Role::ListItem, "Display").is_selected());
 }
 
 #[test]
@@ -433,7 +380,7 @@ fn a_pane_of_more_rows_than_it_holds_leaves_the_rest_out_and_logs_it_once() {
         .map(|_| nav_item("go-home", Text::verbatim("Row"), Spot::Music))
         .collect();
     crate::log::take();
-    let pane: Element<Cmd> = nav_pane(&Spot::Music, Cmd::Go, rows).into_element();
+    let pane: Element<Cmd> = nav_pane(&Spot::Music, Cmd::Go, rows);
     let list = &pane.node.children[0];
     assert_eq!(list.children.len(), super::MOST_ROWS);
     let written = crate::log::take();
@@ -591,7 +538,7 @@ fn right_and_left_open_and_close_a_group_and_enter_shows_a_page() {
 fn the_page_that_is_gone_to_looks_as_if_the_pane_had_opened_on_it() {
     let size = Size::new(320.0, 260.0);
     let shows = |window: &mut WindowTree, place: Spot| {
-        let pane: Element<Cmd> = nav_pane(&place, Cmd::Go, groups()).into_element();
+        let pane: Element<Cmd> = nav_pane(&place, Cmd::Go, groups());
         window.show(&pane.node);
         window.layout(size);
     };

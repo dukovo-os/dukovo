@@ -11,12 +11,10 @@
 # launchers, of what opens a file (ADR 1228), of what the programs that work
 # on files read of each other (ADR 1224) and of the insides of files (ADR
 # 1229), of what an SFTP server sends and what answers discoverd(8)'s
-# WS-Discovery (ADR 1231), of what phones and cameras send (ADR 1232), of the
-# walls that players of Rubble Rebound send each other, and of code that is
-# read for its colors (ADR 1358), run by `./ob test fuzz` with cargo-fuzz on
-# the pinned nightly. They build on the host, in a workspace and with a
-# Cargo.lock of their own, apart from the programs' for Radix and from their
-# host builds.
+# WS-Discovery (ADR 1231), and of what phones and cameras send (ADR 1232),
+# run by `./ob test fuzz` with cargo-fuzz on the pinned nightly. They build
+# on the host, in a workspace and with a Cargo.lock of their own, apart from
+# the programs' for Radix and from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -33,12 +31,10 @@ cargo-fuzz = true
 [dependencies]
 actionsd = { path = "../actionsd" }
 authenticode = { path = "../authenticode" }
-code-parser = { path = "../code-parser" }
 consent = { path = "../consent" }
 dukui = { path = "../dukui/dukui", features = ["unstable-dynamic"] }
 dukui-render = { path = "../dukui/dukui-render" }
 dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
-dukui-code-protocol = { path = "../dukui/dukui-code-protocol" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
 file-inside = { path = "../file-inside" }
@@ -73,7 +69,6 @@ sftp = { path = "../sftp" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 sysapi = { path = "../sysapi" }
 system-release = { path = "../system-release" }
-text-checks = { path = "../text/checks" }
 tuf = { path = "../tuf" }
 
 [features]
@@ -184,20 +179,6 @@ bench = false
 [[bin]]
 name = "seccomp-profile"
 path = "fuzz_targets/seccomp-profile.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "code-grammars"
-path = "fuzz_targets/code-grammars.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "code-protocol"
-path = "fuzz_targets/code-protocol.rs"
 test = false
 doc = false
 bench = false
@@ -363,13 +344,6 @@ test = false
 doc = false
 bench = false
 
-[[bin]]
-name = "rubble-wall"
-path = "fuzz_targets/rubble-wall.rs"
-test = false
-doc = false
-bench = false
-
 # Writes the seed corpus from the fixtures (`cargo run --bin seeds`).
 [[bin]]
 name = "seeds"
@@ -378,27 +352,11 @@ test = false
 doc = false
 bench = false
 
-[[bin]]
-name = "text-checks"
-path = "fuzz_targets/text-checks.rs"
-test = false
-doc = false
-bench = false
-
-[[bin]]
-name = "text-schema"
-path = "fuzz_targets/text-schema.rs"
-test = false
-doc = false
-bench = false
-
-# DukUI builds against the programs' patched copies of these, which
+# dukui-render builds against the programs' patched copies of these, which
 # `./ob crates` unpacks.
 [patch.crates-io]
-fluent-bundle = { path = "../patched/fluent-bundle-0.16.0" }
 fluent-syntax = { path = "../patched/fluent-syntax-0.12.0" }
 image-webp = { path = "../patched/image-webp-0.2.5" }
-krilla = { path = "../patched/krilla-0.8.2" }
 parley = { path = "../patched/parley-0.14.0" }
 resvg = { path = "../patched/resvg-0.50.0" }
 simplecss = { path = "../patched/simplecss-0.2.2" }

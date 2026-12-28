@@ -25,7 +25,6 @@ mod dragged;
 mod drawn;
 mod dukui;
 mod dukui_panels;
-mod dukui_tabs;
 mod feedback;
 mod find_window;
 mod foreign;
@@ -75,8 +74,6 @@ mod slides;
 mod snap;
 mod stuck;
 mod suspended;
-mod tab_bar;
-mod tabs;
 mod taskbar;
 #[cfg(feature = "test-input")]
 mod test_input;
@@ -608,11 +605,9 @@ fn look(active: bool) -> Look<'static> {
         elevated: false,
         developed: false,
         edited: false,
-        opens: false,
         kept: false,
         lit: Lit::NONE,
         pressed: None,
-        tabs: None,
     }
 }
 

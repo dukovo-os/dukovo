@@ -41,9 +41,8 @@ const BETWEEN: f64 = 8.0;
 pub(super) enum Told {
     /// Stored files are not being written.
     NotSaved(FileError),
-    /// A damaged file was renamed to `name`, and the copy of the day before
-    /// has taken its place or the defaults have.
-    SetAside { name: String, yesterday: bool },
+    /// A damaged file was renamed to this name.
+    SetAside(String),
     /// The windows of the last run did not open again, since the app quit
     /// while it was opening them.
     NotRestored,
@@ -117,9 +116,7 @@ impl Notices {
                 }
             }
             Notice::Written => self.told.retain(|told| !is_failure(told)),
-            Notice::SetAside { name, yesterday } => {
-                self.told.push(Told::SetAside { name, yesterday });
-            }
+            Notice::SetAside(name) => self.told.push(Told::SetAside(name)),
         }
     }
 
@@ -222,13 +219,9 @@ impl WindowHost {
                 Text::message("dukui-notice-not-saved").arg("reason", error.reason()),
                 button("dukui-notice-try-again", Answer::TryAgain),
             ),
-            Told::SetAside { name, yesterday } => own_info_bar(
+            Told::SetAside(name) => own_info_bar(
                 InfoKind::Warning,
-                Text::message(match yesterday {
-                    true => "dukui-notice-set-aside-yesterday",
-                    false => "dukui-notice-set-aside",
-                })
-                .arg("file", name.as_str()),
+                Text::message("dukui-notice-set-aside").arg("file", name.as_str()),
                 button("dukui-notice-seen", Answer::Seen),
             ),
             Told::NotRestored => own_info_bar(

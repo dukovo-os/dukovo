@@ -181,21 +181,6 @@ fn shared_out<T: Send>(
         .collect()
 }
 
-/// Runs `work`, which computes, on the CPU pool while this blocking thread
-/// waits for it. A thread that is no blocking one runs it itself.
-///
-/// # Panics
-///
-/// As `work` does.
-pub(crate) fn compute<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    let work = Mutex::new(Some(work));
-    let mut done = run_loop(super::priority(), 1, 1, &|_| {
-        let work = work.lock().unwrap_or_else(PoisonError::into_inner).take();
-        work.map(|work| work())
-    });
-    done.pop().flatten().unwrap_or_else(|| unreachable!("the one piece runs once"))
-}
-
 /// Runs a frame's `pieces` pieces at `Interactive` on at most as many
 /// threads as the app may use CPUs less two, the calling thread (which
 /// draws the frame) counted: on four CPUs, that thread and one helper
@@ -215,7 +200,7 @@ mod tests {
     use std::thread;
     use std::time::Duration;
 
-    use super::{compute, frame, run_loop};
+    use super::{frame, run_loop};
     use crate::Priority;
     use crate::pool::{Role, with_role, with_workers};
 
@@ -249,14 +234,6 @@ mod tests {
             run_loop(Priority::Utility, 8, 2, &|_| thread::current().id())
         });
         assert!(threads.iter().all(|thread| *thread != me));
-    }
-
-    #[test]
-    fn work_that_computes_leaves_a_blocking_thread_and_no_other() {
-        let me = thread::current().id();
-        let other = || compute(|| thread::current().id());
-        assert_eq!(other(), me);
-        assert_ne!(with_role(Role::Blocking, Priority::Utility, other), me);
     }
 
     #[test]

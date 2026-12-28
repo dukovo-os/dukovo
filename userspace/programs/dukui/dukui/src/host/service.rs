@@ -42,7 +42,6 @@ use crate::context;
 use crate::launch::Request;
 use crate::launch::single::Serving;
 use crate::log;
-use crate::window::WindowId as PublicId;
 
 /// How long the service may take to come once it was asked for. The window
 /// server passes on no more than one request of a connection in that time.
@@ -365,14 +364,9 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Opens what `request` asks for, the first of an app that was started
-    /// for a client: the windows of any start. Gives those of its files and
-    /// links.
-    pub(super) fn wake_quiet(&mut self, request: Request) -> Vec<PublicId> {
-        let mut opened = Vec::new();
-        self.end_quiet(|host, own| {
-            or_logged(host.open_first(own, request).map(|windows| opened = windows));
-        });
-        opened
+    /// for a client: the windows of any start.
+    pub(super) fn wake_quiet(&mut self, request: Request) {
+        self.end_quiet(|host, own| or_logged(host.open_first(own, request)));
     }
 
     /// Has the windows that the app's last run left open again, as a model of

@@ -3,8 +3,7 @@
 
 //! Golden images of the navigation pane in the 12 variants (see
 //! `testing::Variants`): Settings' pages in two sections with one marked,
-//! Files' folders as a tree, open and with a row closed, and pages with
-//! pictures of the app's own.
+//! and Files' folders as a tree, open and with a row closed.
 
 use super::tests::{Kind, Spot, app_of};
 use crate::access::Role;
@@ -40,18 +39,4 @@ fn a_pane_of_groups_in_its_variants() {
     let mut app = app_of(Kind::Groups, Spot::Projects);
     app.resize(320, 260);
     app.snapshot_in("nav-pane-groups", Variants::ALL);
-}
-
-#[test]
-fn a_pane_of_large_rows_in_its_variants() {
-    let mut app = app_of(Kind::Large, Spot::Display);
-    app.resize(420, 240);
-    app.snapshot_in("nav-pane-large", Variants::ALL);
-}
-
-#[test]
-fn a_pane_with_pictures_for_icons_in_its_variants() {
-    let mut app = app_of(Kind::Drawn, Spot::Display);
-    app.resize(320, 120);
-    app.snapshot_in("nav-pane-drawn", Variants::ALL);
 }

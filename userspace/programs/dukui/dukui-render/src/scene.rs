@@ -12,7 +12,6 @@
 //! already expanded into fills, so the renderer draws fills only.
 
 mod changes;
-mod sides;
 
 use std::sync::Arc;
 use std::vec::Vec;
@@ -23,8 +22,6 @@ use vello_common::paint::Image;
 use vello_common::peniko::{self, Compose, Fill as FillRule, Mix};
 
 use crate::glyph::{Antialias, Run};
-use crate::live::{LiveScene, Placed};
-use crate::sprite::{Sprite, halvings_for};
 
 /// Says how a group's pixels combine with what is under them: the sixteen
 /// modes of CSS Compositing, each composited source over.
@@ -216,17 +213,6 @@ impl Geometry {
             Self::Path(path) => path.control_box(),
         }
     }
-
-    /// It, if it is a rectangle whose sides lie on those of pixels, but for
-    /// the rounding of the sums they come from.
-    pub(crate) fn whole_pixels(&self) -> Option<Rect> {
-        const ROUNDING: f64 = 1e-6;
-        let Self::Rect(rect) = self else { return None };
-        let rect = rect.abs();
-        let sides = [rect.x0, rect.y0, rect.x1, rect.y1];
-        let on_pixels = sides.iter().all(|side| (side - side.round()).abs() < ROUNDING);
-        on_pixels.then(|| rect.round())
-    }
 }
 
 /// What fills an outline, in device pixels.
@@ -262,9 +248,6 @@ pub(crate) enum GroupKind {
     /// Moved by whole device pixels, right and down: what was recorded
     /// before, drawn again elsewhere ([`Scene::again`]).
     Moved { by: (i32, i32) },
-    /// Drawn as it is, and known by a number from one recording to the next,
-    /// so that what it holds is compared with what it held.
-    Part { id: u64 },
 }
 
 /// The start of a group; its contents follow it, up to its `End`.
@@ -287,52 +270,10 @@ pub(crate) struct Shadow {
     pub(crate) sigma: f64,
 }
 
-/// A sprite where a pose puts it.
-#[derive(Clone, Debug)]
-pub(crate) struct Posed {
-    pub(crate) sprite: Sprite,
-    /// From its own device pixels to the scene's.
-    pub(crate) to_scene: Affine,
-    /// What each channel of its pixels is multiplied by, in parts of 256.
-    pub(crate) factors: [u16; 4],
-    /// Whether it falls on what is beneath as light.
-    pub(crate) light: bool,
-}
-
-impl Posed {
-    /// The scene's pixels that its whole box can touch.
-    pub(crate) fn whole(&self) -> Bounds {
-        let (width, height) = self.sprite.pixels();
-        let own = Rect::new(0.0, 0.0, f64::from(width), f64::from(height));
-        Bounds::around(self.to_scene.transform_rect_bbox(own))
-    }
-
-    /// The box of what it draws, in its own pixels, with room around for all
-    /// that a sample blends with.
-    fn drawn(&self) -> Rect {
-        let Bounds { x0, y0, x1, y1 } = self.sprite.touched(self.halvings());
-        Rect::new(x0.into(), y0.into(), x1.into(), y1.into())
-    }
-
-    /// The scene's pixels that what it draws can touch.
-    fn touched(&self) -> Bounds {
-        Bounds::around(self.to_scene.transform_rect_bbox(self.drawn())).grown(-1)
-    }
-
-    /// How many times its pixels are halved before they are sampled.
-    pub(crate) fn halvings(&self) -> usize {
-        let [a, b, c, d, ..] = self.to_scene.as_coeffs();
-        halvings_for((a * d - b * c).abs().sqrt())
-    }
-}
-
 /// One thing a scene draws.
 #[derive(Clone, Debug)]
 pub(crate) enum Item {
     Fill(Fill, Bounds),
-    Sprite(Posed, Bounds),
-    /// What a loop draws, which is another scene in every frame.
-    Live(Placed, Bounds),
     Glyphs(Run, Bounds),
     Shadow(Shadow, Bounds),
     Begin(Group),
@@ -343,11 +284,7 @@ impl Item {
     /// The pixels it can touch.
     pub(crate) fn bounds(&self) -> Bounds {
         match self {
-            Self::Fill(_, bounds)
-            | Self::Sprite(_, bounds)
-            | Self::Live(_, bounds)
-            | Self::Glyphs(_, bounds)
-            | Self::Shadow(_, bounds) => *bounds,
+            Self::Fill(_, bounds) | Self::Glyphs(_, bounds) | Self::Shadow(_, bounds) => *bounds,
             Self::Begin(group) => group.bounds,
             Self::End => Bounds::EMPTY,
         }
@@ -372,16 +309,9 @@ pub(crate) fn reach(sigma: f64) -> i32 {
 #[derive(Clone, Debug)]
 pub struct Scene {
     scale: f64,
-    /// Whether every glyph in it is gray, as in a sprite and in what a loop
-    /// draws, which may be clear around what they draw.
-    pub(crate) gray: bool,
     pub(crate) items: Vec<Item>,
-    /// Whether a live scene was recorded in it.
-    has_live: bool,
     /// The `Begin`s not yet ended, innermost last, while recording.
     pub(crate) open: Vec<usize>,
-    /// What a scene for paper keeps besides.
-    pub(crate) paper: Option<Box<crate::paper::Paper>>,
     /// The words it draws, in the order they are drawn.
     #[cfg(feature = "testing")]
     pub(crate) words: Vec<crate::words::Words>,
@@ -399,11 +329,8 @@ impl Scene {
     pub fn new(scale: f64) -> Self {
         Self {
             scale,
-            gray: false,
             items: Vec::new(),
-            has_live: false,
             open: Vec::new(),
-            paper: None,
             #[cfg(feature = "testing")]
             words: Vec::new(),
             #[cfg(feature = "testing")]
@@ -411,13 +338,6 @@ impl Scene {
             #[cfg(feature = "testing")]
             around: 0,
         }
-    }
-
-    /// An empty scene as [`Scene::new`] makes, whose text is gray: one that
-    /// may be clear around what it draws, where LCD text can't be right.
-    #[must_use]
-    pub fn in_gray(scale: f64) -> Self {
-        Self { gray: true, ..Self::new(scale) }
     }
 
     /// The device pixels a logical pixel.
@@ -430,25 +350,6 @@ impl Scene {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
-    }
-
-    /// How many bytes it has at most: its items, their outlines and their
-    /// glyphs. Pictures, sprites and gradients are others' too, and are not
-    /// counted.
-    #[must_use]
-    pub fn bytes(&self) -> usize {
-        let outline = |geometry: &Geometry| match geometry {
-            Geometry::Rect(_) => 0,
-            Geometry::Path(path) => size_of_val(path.elements()),
-        };
-        let more = |item: &Item| match item {
-            Item::Fill(fill, _) => outline(&fill.geometry),
-            Item::Shadow(shadow, _) => outline(&shadow.geometry),
-            Item::Glyphs(run, _) => size_of_val(&*run.glyphs),
-            Item::Begin(Group { kind: GroupKind::Clip(clip), .. }) => outline(clip),
-            _ => 0,
-        };
-        self.items.capacity() * size_of::<Item>() + self.items.iter().map(more).sum::<usize>()
     }
 
     /// How many items it holds so far, groups still open included.
@@ -469,9 +370,7 @@ impl Scene {
     pub fn clear(&mut self, scale: f64) {
         self.scale = scale;
         self.items.clear();
-        self.has_live = false;
         self.open.clear();
-        self.paper = self.paper.is_some().then(Box::default);
         #[cfg(feature = "testing")]
         self.words.clear();
     }
@@ -538,49 +437,12 @@ impl Scene {
         }
     }
 
-    /// Records a sprite.
-    pub(crate) fn sprite(&mut self, posed: Posed) {
-        let bounds = posed.touched();
-        if !bounds.is_empty() && posed.factors[3] > 0 {
-            self.items.push(Item::Sprite(posed, bounds));
-        }
-    }
-
-    /// Records a live scene.
-    pub(crate) fn live(&mut self, placed: Placed) {
-        let own = placed.pixels();
-        let bounds = match placed.moved() {
-            // Its sides lie on those of pixels, so no edge of it is smoothed.
-            Some((x, y)) => own.shifted(x, y),
-            None => {
-                let [x1, y1] = [own.x1, own.y1].map(f64::from);
-                let own = Rect::new(0.0, 0.0, x1, y1);
-                Bounds::around(placed.to_scene.transform_rect_bbox(own))
-            }
-        };
-        if !bounds.is_empty() {
-            self.has_live = true;
-            self.items.push(Item::Live(placed, bounds));
-        }
-    }
-
-    /// The live scenes in it, in drawing order, each with how many pixels of
-    /// it show from its top left corner on.
-    pub fn lives(&self) -> impl Iterator<Item = (&LiveScene, (u16, u16))> {
-        let items = if self.has_live { self.items.as_slice() } else { &[] };
-        items.iter().filter_map(|item| match item {
-            Item::Live(placed, _) => Some((&placed.live, placed.size)),
-            _ => None,
-        })
-    }
-
     /// Whether glyphs recorded now are gray whatever smoothing they ask
     /// for. LCD text is drawn only where it can be right (section 36.2): at
     /// a scale under 1.5, and outside any layer or blur, which may fade it
     /// or show it over what is not opaque.
     pub(crate) fn grays_glyphs(&self) -> bool {
-        self.gray
-            || self.scale >= 1.5
+        self.scale >= 1.5
             || self.open.iter().any(|&begin| {
                 let Item::Begin(group) = &self.items[begin] else { return false };
                 matches!(group.kind, GroupKind::Layer { .. } | GroupKind::Blur { .. })
@@ -634,7 +496,7 @@ impl Scene {
             GroupKind::Clip(geometry) => {
                 contents.intersect(Bounds::around(geometry.bounding_box()))
             }
-            GroupKind::Layer { mask: None, .. } | GroupKind::Part { .. } => contents,
+            GroupKind::Layer { mask: None, .. } => contents,
             GroupKind::Layer { mask: Some(mask), .. } => {
                 contents.intersect(Bounds::around(mask.geometry.bounding_box()))
             }
@@ -643,7 +505,6 @@ impl Scene {
         };
         if bounds.is_empty() {
             self.items.truncate(begin);
-            self.untag_from(begin);
             #[cfg(feature = "testing")]
             self.words.retain(|words| words.items.end <= begin);
             return;
@@ -674,15 +535,10 @@ impl Scene {
     pub(crate) fn again(&mut self, items: &[Item], by: (i32, i32)) {
         self.begin(GroupKind::Moved { by });
         let start = self.items.len();
-        let mut has_live = self.has_live;
         self.items.extend(items.iter().map(|item| match item {
             Item::Begin(group) => Item::Begin(Group { end: group.end + start, ..group.clone() }),
-            item => {
-                has_live |= matches!(item, Item::Live(..));
-                item.clone()
-            }
+            item => item.clone(),
         }));
-        self.has_live = has_live;
         self.end();
     }
 }

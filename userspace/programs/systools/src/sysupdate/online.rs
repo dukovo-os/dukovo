@@ -1187,8 +1187,6 @@ pub fn mib(bytes: u64) -> String {
 }
 
 #[cfg(test)]
-mod known;
-#[cfg(test)]
 mod tests {
     use super::*;
 

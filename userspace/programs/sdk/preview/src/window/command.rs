@@ -10,7 +10,6 @@ use dukui::prelude::*;
 use dukui_host::Input;
 
 use super::editor::Spot;
-use super::game::Pace;
 use super::viewing::ViewingCommand;
 use super::with::WithCommand;
 use crate::session::Event;
@@ -67,25 +66,6 @@ pub enum PreviewCommand {
     /// Shows the preview from its beginning.
     #[command(standard = Refresh)]
     StartAgain,
-
-    /// Has the app's game go on, or holds it.
-    #[command(view, icon = "media-playback-start", shortcut = "F8")]
-    PlayGame(bool),
-    /// Has the held one show its next frame.
-    #[command(view, icon = "media-frame-next", shortcut = "F7")]
-    NextFrame,
-    /// Has it show the frame before.
-    #[command(view, icon = "media-frame-previous", shortcut = "Shift+F7")]
-    FrameBefore,
-    /// Holds it at the frame of this number.
-    #[command(view)]
-    ShowFrame(u64),
-    /// Has it go at this pace.
-    #[command(view)]
-    PaceGame(Pace),
-    /// Begins it again.
-    #[command(view, icon = "media-skip-backward")]
-    BeginGame,
 
     /// Draws the picture larger.
     #[command(standard = ZoomIn)]
@@ -174,9 +154,6 @@ pub enum PreviewCommand {
     /// place of the picture, in its pixels.
     #[command(internal)]
     PointAt(f64, f64),
-    /// Something else than the picture has the keyboard now, beside a game.
-    #[command(internal)]
-    LeftGame,
     /// The person leaves the picture by the keyboard.
     #[command(internal)]
     LeavePicture,

@@ -46,8 +46,6 @@ radix-fat = { path = "../../kernel/fs/fat", features = ["host"] }
 # The index of the image's fonts (dukovo-font-index(5)), written after the
 # font ports install and before the image is sealed.
 font-index = { path = "../../userspace/programs/font-index" }
-# The names of the image's programs' functions, packed (ADR 1359).
-function-names = { path = "../../userspace/programs/function-names" }
 # The account files and Argon2id hashes, for `ob image --user` (ADR 0218).
 accounts = { path = "../../userspace/programs/accounts", features = ["hash"] }
 # The settings of service files and the fields and permissions of

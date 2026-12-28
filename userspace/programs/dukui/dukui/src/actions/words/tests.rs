@@ -109,12 +109,6 @@ impl Component for Shelf {
                 on.text(Text::message("shelf-record"), Text::data(line));
             }
         }
-        if let ShelfCommand::Order { address, .. } = command
-            && address == "home"
-        {
-            on.instead_of("loans");
-            on.text(Text::message("shelf-record"), Text::data("the loans"));
-        }
         if let ShelfCommand::Note { .. } = command {
             on.text(Text::message("shelf-address"), Text::data(&self.address));
             on.data(Text::message("shelf-record"), &self.record);
@@ -380,19 +374,6 @@ fn what_acts_on_adds_is_lines_after_the_arguments_and_a_digest() {
     assert_eq!(shown.lines, lines);
     assert!(shown.acts_on.is_some());
     assert_eq!(card(&mut app, &note()).acts_on, shown.acts_on, "the same is read the same");
-}
-
-#[test]
-fn what_is_added_stands_instead_of_an_argument_that_the_digest_still_has() {
-    let order = |to: &str| {
-        let loans = vec![Loan { book: BookId(1), to: to.to_owned() }];
-        card(&mut app(), &ShelfCommand::Order { loans, address: "home".to_owned() })
-    };
-    let (one, other) = (order("Ada"), order("Bob"));
-    let lines = [line("Address", "home"), line("Record", "the loans")];
-    assert_eq!(one.lines, lines);
-    assert_eq!(one.lines, other.lines);
-    assert_ne!(one.acts_on, other.acts_on);
 }
 
 #[test]

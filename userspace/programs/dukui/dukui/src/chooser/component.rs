@@ -348,8 +348,8 @@ impl Chooser {
         }
         let chosen = self.filter.checked_sub(1);
         match chosen.and_then(|at| self.setup.kinds.get(at as usize)) {
-            Some(kind) => kind.takes(&entry.name, entry.kind),
-            None => self.setup.kinds.iter().any(|kind| kind.takes(&entry.name, entry.kind)),
+            Some(kind) => entry.kind.is(*kind),
+            None => self.setup.kinds.iter().any(|kind| entry.kind.is(*kind)),
         }
     }
 
@@ -820,7 +820,6 @@ impl Component for Chooser {
             enter: Some(Press::Act(own(enter))),
             width: None,
             default: Some(vec![0, row, 0]),
-            to_edges: false,
         };
         framed(kind, content)
     }

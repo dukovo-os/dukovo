@@ -207,31 +207,6 @@ fn a_room_says_its_size_and_its_class() {
     assert_eq!(Room::new(Size::new(599.0, 90.0)).class(), SizeClass::Compact);
 }
 
-/// A page that says the scale of its room.
-struct Scaled;
-
-impl Component for Scaled {
-    type Command = Nothing;
-
-    fn view(&self) -> Element<Nothing> {
-        responsive(|_: &Scaled, room: Room| text(format!("Scale {}", room.scale())).into_element())
-    }
-
-    fn run(&mut self, command: Nothing, _: &mut Cx<Scaled>) {
-        match command {}
-    }
-}
-
-#[test]
-fn a_room_has_the_scale_of_the_display_and_of_the_text() {
-    let mut app = TestApp::showing(Scaled);
-    app.expect(Role::Label, "Scale 1");
-    app.set_scale(2.0);
-    app.expect(Role::Label, "Scale 2");
-    app.set_text_size(150);
-    app.expect(Role::Label, "Scale 3");
-}
-
 #[derive(Clone, Debug, PartialEq)]
 enum Find {
     Look,

@@ -425,6 +425,8 @@ struct Authd {
     ends: lifecycle::Ends,
     /// The screen sessions (ADR 1120).
     screens: screens::Screens,
+    /// Whether a person could sign in, which it tries once (ADR 1363).
+    sign_in_check: sign_in_check::Check,
     /// The guest's erasing and its eraser (ADR 1126).
     guest: guest::Guest,
     /// The file services of the people with sessions (ADR 1220).
@@ -556,6 +558,7 @@ mod runs;
 mod screens;
 mod served;
 mod shared;
+mod sign_in_check;
 mod yes;
 
 /// Whether the first sign-in since authd started was noted.
@@ -1934,6 +1937,7 @@ impl Authd {
                 || self.server_ended(process, ended, now)
                 || self.drive_job_ended(process, now)
                 || self.tune_ended(process, ended)
+                || self.sign_in_check_ended(process, ended, now)
             {
                 continue;
             }
@@ -4493,6 +4497,7 @@ impl Authd {
             let guest_next = self.keep_guest(now);
             let files_next = self.keep_file_services(now);
             let served_next = self.keep_served_folders(now);
+            let check_next = self.keep_sign_in_check(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -4563,6 +4568,7 @@ impl Authd {
                 .chain(guest_next)
                 .chain(files_next)
                 .chain(served_next)
+                .chain(check_next)
                 .chain(self.screens.held_until())
                 .chain(self.screens.ending_look())
                 .min();
@@ -4735,10 +4741,6 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         Some(Arg::Long(name)) if name == file_service::CHECK_OPTION => {
             return file_service::check_and_run(args);
         }
-        // The child that writes one file (ADR 1351).
-        Some(Arg::Long(name)) if name == file_service::WRITE_OPTION => {
-            return file_service::check_and_write(args);
-        }
         // The child that reads a locked drive and tries the keys for it
         // (ADR 1223).
         Some(Arg::Long(name)) if name == drives::UNLOCK_OPTION => return drives::unlock(args),
@@ -4847,6 +4849,12 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         family: family::Family::default(),
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
+        // Rescue answers SSH's sign-ins alone, and no health check runs.
+        sign_in_check: if rescue::is_rescue() {
+            sign_in_check::Check::Done
+        } else {
+            sign_in_check::Check::Due(Instant::now())
+        },
         guest: guest::Guest::default(),
         file_services: file_service::FileServices::default(),
         shares: shared::Shares::default(),

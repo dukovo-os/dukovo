@@ -12,7 +12,6 @@
 
 #![forbid(unsafe_code)]
 
-pub mod code;
 pub mod phone;
 pub mod value;
 

@@ -40,7 +40,6 @@ use crate::boot::{self, Boot};
 use crate::grub::{self, Grub};
 use crate::identity::Ids;
 use crate::sdk::machine;
-use crate::userspace::For;
 use crate::{
     Context, Ctx, Error, Result, VERSION, kernel, lab, licenses, release, rootfs, userspace,
 };
@@ -260,9 +259,6 @@ pub struct Overrides {
     pub microcode: Option<String>,
     /// The serial number of a disk to add the disk check of (ADR 0122).
     pub disk_check: Option<String>,
-    /// Whether the programs that test the system are in it, which no image
-    /// for people has (ADR 1361).
-    pub tests: bool,
     /// An account to make in the root (ADR 0218).
     pub account: Option<Account>,
     /// The lab key and password a [`Kind::Lab`] image trusts (ADRs 0401
@@ -304,13 +300,7 @@ pub fn build_release(
     let carried = overrides.release.as_deref();
     let kernel = kernel::build(ctx, profile)?;
     // The lab's tests need systools' lab routes, which no other image has.
-    let whom = match kind {
-        Kind::Lab => For::Lab,
-        // The disk check is one of the test programs.
-        _ if overrides.tests || overrides.disk_check.is_some() => For::Tests,
-        _ => For::People,
-    };
-    let programs = userspace::build_for(ctx, profile, whom)?;
+    let programs = userspace::build_for(ctx, profile, kind == Kind::Lab)?;
     let (root, live) = (ctx.out.join("root.btrfs"), ctx.out.join("live.btrfs"));
     let rescue = ctx.out.join("rescue-staging");
     let menu = match kind {

@@ -35,8 +35,8 @@ use crate::access_keys::{self, AccessKey};
 use crate::command::{AnyCommand, Commands, Uses, label_message};
 use crate::controls::form::label_of;
 use crate::controls::look::{
-    Emphasis, Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink,
-    from_start, paint_icon, paint_triangle, same_act, underline,
+    Face, LookState, Shown, Touch, at_start, button_face, control_height, face_ink, from_start,
+    paint_icon, paint_triangle, same_act, underline,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
@@ -512,14 +512,6 @@ impl AnyWidget for BarWidget {
 
 /// What a menu button or a context menu takes as its menu: a [`Menu`], or
 /// a method of the component that builds it when it opens.
-///
-/// The method may also take an `Option<Point>`, for the menu of an element
-/// that draws several things: where the press was that opens the menu, from
-/// the element's corner as
-/// [`PointerEvent::position`](crate::widget::PointerEvent::position) says it. It is
-/// `None` when a key asks, when the reader asks on the whole element, and for
-/// a menu button's menu. When the reader asks on a part of a canvas, it is
-/// that part's middle.
 pub trait IntoMenuSource<C, M> {
     /// The menu's entries source.
     #[doc(hidden)]
@@ -535,12 +527,7 @@ enum MenuInner {
     Items(Rc<Vec<Spec>>),
     /// A component's method.
     Method(Rc<dyn super::spec::MenuSource>),
-    /// A component's method that is told where the press was.
-    AtPress(AtPress),
 }
-
-/// Makes the source of a menu that is asked for at a place, or by a key.
-type AtPress = Rc<dyn Fn(Option<Point>) -> Rc<dyn super::spec::MenuSource>>;
 
 /// Marks a menu given as a value.
 #[doc(hidden)]
@@ -549,10 +536,6 @@ pub struct AsValue;
 /// Marks a menu given as a method.
 #[doc(hidden)]
 pub struct AsMethod<T>(PhantomData<fn(&T)>);
-
-/// Marks a menu given as a method that takes the place of the press.
-#[doc(hidden)]
-pub struct AsMethodAtPress<T>(PhantomData<fn(&T)>);
 
 impl<C> IntoMenuSource<C, AsValue> for Menu<C> {
     fn into_source(self) -> MenuArg {
@@ -571,28 +554,7 @@ where
     }
 }
 
-impl<C, T, F> IntoMenuSource<C, AsMethodAtPress<T>> for F
-where
-    T: Component<Command = C>,
-    F: Fn(&T, Option<Point>) -> Menu<C> + 'static,
-{
-    fn into_source(self) -> MenuArg {
-        let build = Rc::new(self);
-        MenuArg(MenuInner::AtPress(Rc::new(move |press| {
-            let build = Rc::clone(&build);
-            let method = move |owner: &T| build(owner, press).specs;
-            Rc::new(Method { method, _owner: PhantomData })
-        })))
-    }
-}
-
 impl MenuArg {
-    /// A menu of `items`, for a control of DukUI's whose items have labels
-    /// of their own.
-    pub(crate) fn from_items(items: Vec<super::spec::Spec>) -> MenuArg {
-        MenuArg(MenuInner::Items(Rc::new(items)))
-    }
-
     /// A menu whose entries `source` builds each time it opens, for an
     /// element of the window's own that knows them only once it is laid
     /// out, as a command bar's More menu does.
@@ -610,15 +572,9 @@ impl MenuArg {
     }
 
     fn entries(&self) -> Entries {
-        self.entries_at(None)
-    }
-
-    /// The entries of a menu that was asked for with a press at `press`.
-    fn entries_at(&self, press: Option<Point>) -> Entries {
         match &self.0 {
             MenuInner::Items(items) => Entries::Items(Rc::clone(items)),
             MenuInner::Method(source) => Entries::Source(Rc::clone(source)),
-            MenuInner::AtPress(source_at) => Entries::Source(source_at(press)),
         }
     }
 
@@ -638,19 +594,13 @@ impl MenuArg {
             MenuInner::Method(source) => {
                 MenuInner::Method(Rc::new(WithDetails { source: Rc::clone(source) }))
             }
-            MenuInner::AtPress(source_at) => {
-                let source_at = Rc::clone(source_at);
-                MenuInner::AtPress(Rc::new(move |press| {
-                    Rc::new(WithDetails { source: source_at(press) })
-                }))
-            }
         })
     }
 
     fn offers(&self) -> Vec<Act> {
         match &self.0 {
             MenuInner::Items(items) => offers(&[items.as_slice()]),
-            MenuInner::Method(_) | MenuInner::AtPress(_) => Vec::new(),
+            MenuInner::Method(_) => Vec::new(),
         }
     }
 }
@@ -677,7 +627,6 @@ impl Clone for MenuArg {
         MenuArg(match &self.0 {
             MenuInner::Items(items) => MenuInner::Items(Rc::clone(items)),
             MenuInner::Method(source) => MenuInner::Method(Rc::clone(source)),
-            MenuInner::AtPress(source_at) => MenuInner::AtPress(Rc::clone(source_at)),
         })
     }
 }
@@ -941,8 +890,8 @@ impl AnyWidget for ButtonWidget {
             );
             let arrow =
                 Rect::new(Point::new(arrow_left, bounds.top()), Size::new(edge, bounds.height()));
-            button_face(cx, painter, main, face(self.touch), Emphasis::Plain);
-            button_face(cx, painter, arrow, face(self.arrow), Emphasis::Plain);
+            button_face(cx, painter, main, face(self.touch), false);
+            button_face(cx, painter, arrow, face(self.arrow), false);
             inks[1] = face_ink(cx, face(self.arrow), available);
         } else if self.kind.shape != Shape::Button {
             let state =
@@ -952,7 +901,7 @@ impl AnyWidget for ButtonWidget {
                 inks = [cx.item_ink(state); 2];
             }
         } else {
-            button_face(cx, painter, bounds, face(self.touch), Emphasis::Plain);
+            button_face(cx, painter, bounds, face(self.touch), false);
         }
         if self.kind.shape == Shape::Dots {
             let middle = bounds.center();
@@ -1158,7 +1107,6 @@ impl ElementKind for ContextKind {
             shell: Shell::default(),
             at: Rect::default(),
             below: false,
-            press: None,
             size: Size::default(),
             translations: Rc::clone(&cx.env.translations),
         })
@@ -1174,8 +1122,6 @@ struct ContextWidget {
     /// Whether the menu opens below `at`, or above it where there is no
     /// room, as one asked by key does, and not at its corner.
     below: bool,
-    /// The press that asked for the menu; none for a key or the reader.
-    press: Option<Point>,
     size: Size,
     translations: Rc<Translations>,
 }
@@ -1217,14 +1163,10 @@ impl AnyWidget for ContextWidget {
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<ContextKind>() else { return };
-        if self.kind.empty != kind.empty {
-            // The reader offers the menu on what it is around.
-            cx.accessibility_changed();
-        }
         self.kind = kind.clone();
         self.translations = Rc::clone(&cx.env.translations);
         if let Some(panel) = &mut self.shell.panel {
-            panel.replace(self.kind.menu.entries_at(self.press), &self.translations);
+            panel.replace(self.kind.menu.entries(), &self.translations);
         }
     }
 
@@ -1243,8 +1185,7 @@ impl AnyWidget for ContextWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        let press = self.press.map(|at| at + (cx.bounds().origin - Point::default()));
-        cx.paint_children_with_menu(self.shell.is_open(), press, painter);
+        cx.paint_children(painter);
     }
 
     fn wants_window(&self) -> bool {
@@ -1291,8 +1232,7 @@ impl AnyWidget for ContextWidget {
             return Handled::No;
         };
         (self.at, self.below) = asked;
-        self.press = pressed.then_some(self.at.origin);
-        self.shell.open(self.kind.menu.entries_at(self.press), &self.translations);
+        self.shell.open(self.kind.menu.entries(), &self.translations);
         cx.relayout();
         Handled::Yes
     }

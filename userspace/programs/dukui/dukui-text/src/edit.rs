@@ -31,18 +31,19 @@ mod tests;
 use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_render::geometry::{Point, Rect, Size};
 
-use geometry::{Affinity, Pos};
+use crate::Laid;
+use geometry::{Affinity, Para, Pos};
 use motion::Cx;
 use segment::Reader;
 use steps::Steps;
 
-pub use geometry::Block;
 pub use segment::{graphemes, is_break, word_starts};
-pub use stacked::{Over, ShownAs, Stacked};
+pub use stacked::{Over, Stacked};
 
 /// The width of the mark that shows a selected line break, as a share of
 /// its line's height.
@@ -241,36 +242,18 @@ fn floor_char(text: &str, offset: usize) -> usize {
 
 /// A control's laid-out paragraphs, which it lays out for its width as the
 /// core asks. Lengths are logical pixels in the control's text
-/// coordinates: the paragraphs are stacked from the first, whose top is 0.
-///
-/// A paragraph is one [`Block`], and a very long one may be several: parts
-/// that follow one another down where the text wraps, and that lie side by
-/// side on the paragraph's one line where it does not. A paragraph the
-/// control hides, in a fold, has no height; its blocks are asked for only
-/// by [`Layouts::block`].
+/// coordinates: each paragraph's layout starts at x 0 and at its top, the
+/// paragraphs stacked from the first.
 pub trait Layouts {
-    /// The block that shows `offset`. Of two parts that meet there, it is
-    /// the one that ends there when `ending`, and the other when not.
-    fn block(&mut self, offset: usize, ending: bool) -> Block;
+    /// The layout of `paragraph`, a range [`Source::paragraph`] gave, and
+    /// its top. The paragraph that holds the composition is laid out as
+    /// [`Editing::shown`] shows it.
+    fn laid(&mut self, paragraph: Range<usize>) -> (Arc<Laid>, f64);
 
-    /// The block nearest `at`: the first one above the text, the last one
-    /// below it. A gap between two paragraphs belongs to the one after it.
-    fn block_at(&mut self, at: Point) -> Block;
-
-    /// The block below `block`, or above it when not `down`: the one
-    /// nearest the x `across` where several lie side by side.
-    fn beside(&mut self, block: &Block, down: bool, across: f64) -> Option<Block>;
-
-    /// The block whose text comes after that of `block`.
-    fn after(&mut self, block: &Block) -> Option<Block>;
-
-    /// The block whose text comes before that of `block`.
-    fn before(&mut self, block: &Block) -> Option<Block>;
-
-    /// The blocks that reach into the heights `down` and, where they lie
-    /// side by side, the widths `across`, in the order of the text. There
-    /// is always one.
-    fn band(&mut self, down: Range<f64>, across: Range<f64>) -> Vec<Block>;
+    /// The paragraph whose layout reaches below `y`: the first one above
+    /// the text, the last one below it. A gap between two paragraphs
+    /// belongs to the one after it.
+    fn paragraph_at(&mut self, y: f64) -> Range<usize>;
 }
 
 /// Whether Left and Right move the cursor the way the arrow points or
@@ -588,7 +571,8 @@ impl Editing {
         layouts: &mut dyn Layouts,
         now: Duration,
     ) -> Option<Changes> {
-        let mut cx = Cx::new(Reader::new(source), layouts);
+        let shown = self.splice().place();
+        let mut cx = Cx::new(Reader::new(source), layouts, shown);
         self.prepare(&mut cx.reader);
         let changes = match intent {
             Intent::Type(text) => self.insert(&mut cx, &text, ChangeKind::Typing, now),
@@ -738,15 +722,6 @@ impl Editing {
         self.normalize();
     }
 
-    /// Puts the selections where the control's own part of the person's
-    /// typing leaves them, as between two brackets it put in: the run of
-    /// typing goes on.
-    pub fn place(&mut self, selections: Vec<Selection>, source: &dyn Source) {
-        let steps = self.steps.clone();
-        self.select(selections, source);
-        self.steps = steps;
-    }
-
     /// Selects the text `changes` brought, once made: where an undo or a
     /// redo puts the cursor. A deletion leaves a caret where its text was.
     pub fn select_changed(&mut self, changes: &Changes) {
@@ -825,51 +800,62 @@ impl Editing {
     #[must_use]
     pub fn caret(&self, source: &dyn Source, layouts: &mut dyn Layouts) -> Rect {
         let selection = self.selections[0];
-        let mut cx = Cx::new(Reader::new(source), layouts);
+        let splice = self.splice();
+        let mut cx = Cx::new(Reader::new(source), layouts, splice.place());
         let head = selection.head.min(cx.reader.len());
-        // The composition is in the block after a cursor between two.
-        let affinity =
-            if self.composition.is_some() { Affinity::Downstream } else { selection.affinity };
-        let para = cx.block(Pos { offset: head, affinity });
+        let para = cx.para_at(head);
         let (line, x) = match &self.composition {
             Some(composition) => {
                 let cursor =
                     composition.cursor.as_ref().map_or(composition.text.len(), |cursor| cursor.end);
                 para.place_local(para.local(head) + cursor, Affinity::Upstream)
             }
-            None => para.place(Pos { offset: head, affinity }),
+            None => para.place(Pos { offset: head, affinity: selection.affinity }),
         };
         let shape = para.line(line);
-        Rect::new(Point::new(x, para.at.y + shape.top), Size::new(0.0, shape.height))
+        Rect::new(Point::new(x, para.top + shape.top), Size::new(0.0, shape.height))
     }
 
-    /// The rectangles that show the selections in the blocks that reach
-    /// into the heights `down` and the widths `across`, the part of the text
-    /// in view, in the text coordinates; a selected line break shows as a
-    /// narrow mark at its line's end.
+    /// The rectangles that show the selections in the paragraphs between
+    /// the heights of `within`, the part of the text in view, in the text
+    /// coordinates; a selected line break shows as a narrow mark at its
+    /// line's end.
     #[must_use]
-    pub fn highlights(
-        &self,
-        layouts: &mut dyn Layouts,
-        down: Range<f64>,
-        across: Range<f64>,
-    ) -> Vec<Rect> {
+    pub fn highlights(&self, layouts: &mut dyn Layouts, within: Range<f64>) -> Vec<Rect> {
         let mut rects = Vec::new();
         if self.selections.iter().all(Selection::is_empty) {
             return rects;
         }
-        for block in layouts.band(down, across) {
-            let range = &block.range;
+        let splice = self.splice().place();
+        let mut range = layouts.paragraph_at(within.start);
+        loop {
+            let (laid, top) = layouts.laid(range.clone());
+            let height = laid.size().height;
+            let para = Para::new(range.clone(), laid, top, splice);
             for selection in &self.selections {
                 let selected = selection.range();
                 if selected.is_empty() || selected.end < range.start || selected.start > range.end {
                     continue;
                 }
-                rects.extend(block.rects(selected.clone()));
-                if selected.end > range.end && block.ends {
-                    rects.push(block.break_mark(BREAK_MARK));
+                let local = para.local(selected.start.max(range.start))
+                    ..para.local(selected.end.min(range.end));
+                for rect in para.laid.range_rects(local) {
+                    rects
+                        .push(Rect::new(Point::new(rect.origin.x, rect.origin.y + top), rect.size));
+                }
+                if selected.end > range.end {
+                    rects.push(para.break_mark(BREAK_MARK));
                 }
             }
+            let bottom = top + height;
+            if bottom >= within.end || height <= 0.0 {
+                break;
+            }
+            let next = layouts.paragraph_at(bottom);
+            if next.start <= range.start {
+                break;
+            }
+            range = next;
         }
         rects
     }
@@ -1250,9 +1236,9 @@ impl Splice {
         self.at.as_ref().map(|(head, ..)| *head)
     }
 
-    /// The bytes of the composition, while composing.
-    fn composed(&self) -> usize {
-        self.at.as_ref().map_or(0, |(_, composed, _)| composed.len())
+    /// The primary cursor and the composition's length, while composing.
+    fn place(&self) -> Option<(usize, usize)> {
+        self.at.as_ref().map(|(head, composed, _)| (*head, composed.len()))
     }
 }
 

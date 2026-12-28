@@ -5,175 +5,164 @@ meander(6) "Dukovo" "Dukovo Manual"
 
 # NAME
 
-meander - Meander, a snake game in a garden at night
+meander - a snake game in a window of the desktop
 
 # SYNOPSIS
 
-*meander*
-
-*meander* [*--text*] [*--plain*] [*--seed* _number_]
+*meander* [*--seed* _number_]
 
 *meander* *--help* | *--version*
 
 # DESCRIPTION
 
-meander leads a snake through a garden: the snake grows with each berry, a
-flower opens where it ate, and the game ends when it hits a wall or a
-body. Without an option it opens a window on the desktop (*desktop*(1)).
-With any option, or where no window can open, it plays in the terminal.
-Both have the same choices, results and game under way, and a game is in
-one place at a time.
+meander shows a window in the desktop (*desktop*(1)) and plays a snake
+game in it. The snake moves one cell at a time and grows by one for
+each piece of food it eats, worth 10 points. The game ends when its
+head hits a wall or its own body. The head may move into the cell the
+tail leaves on the same move. The first move waits for the first turning
+key, so that nobody crashes while reaching for the keyboard. Up to two
+turns wait for the next moves, so a quick turn up and then left is not
+lost; a turn that would send the snake back onto itself is ignored.
 
-It is the bundle *org.dukovo.meander* of the Dukovo catalog (*bundle*(1)).
-It asks to show windows and for nothing else: it has no network and no
-files but those in its own folder and the pictures you save.
+It is the bundle *org.dukovo.meander* of the Dukovo catalog
+(*bundle*(1)). Its command runs in the bundle's sandbox with one
+permission, to show windows. It has no network and no files but its own
+folder, where it keeps its best scores.
+
+There are two ways to play, chosen in the menu the program opens on.
 
 *Classic*
-	One garden for as long as you last: small, medium or large, with
-	walls or edges that wrap around, at three speeds, which rise every
-	five berries. After every fifth berry a golden one comes for a
-	short while, worth more the sooner it is eaten.
+	One board and one snake. The speed starts at 6 moves a second
+	(Relaxed), 9 (Normal) or 13 (Fast), and rises by one every 5 food,
+	up to 10, 15 or 20. The edges are walls, which end the game, or wrap
+	around, so that the snake comes back in on the other side; a dashed
+	line marks an edge that can be crossed. The board is Small (20 by 14
+	cells), Medium (28 by 20) or Large (40 by 28).
 
 *Mazes*
-	Twenty, in four gardens of five: hedges; water with bridges; gates
-	and one-way turnstiles; and night, where only what lies near a light
-	shows. Any maze reached can be started.
+	A run of ten mazes, played in order. Eating 12 food clears a maze
+	and starts the next. A run has 3 tries: a crash costs one and starts
+	the maze over from its start, and with none left the run ends. The
+	speed starts as chosen and rises by one every 4 food. The score
+	carries through the run: 10 points a food, 50 points times the
+	maze's number for clearing it, and 500 more for clearing all ten.
+	The run can start at any maze reached before.
 
-*Today's garden*
-	The same one for everybody, set by the date. A missed day can be
-	made up for a week.
-
-*Two players*
-	Two snakes at one keyboard, best of three rounds.
-
-Help with playing makes the game slower, gives a maze more tries, lets
-walled sides lead round or holds the snake before a crash. Games played
-with help are listed apart from the best ones. The window pauses by itself
-when it loses the keyboard; the snake then waits for the next turn.
+The window follows the desktop's scheme, dark, light or high contrast,
+and the cells stay whole pixels at any size of the window. The game
+pauses by itself when the window loses the keyboard, is minimized, or
+the window server is gone. A screen reader reads the menu as groups of
+choices and is told of the start, each speed step, a crash and its
+cause, a cleared maze, the final score and a new best.
 
 # OPTIONS
 
-*--text*
-	Plays in the terminal, also on a console or over SSH. The terminal
-	must be at least 58 columns wide, and larger for a larger garden.
-
-*--plain*
-	Plays in lines that are typed and printed, for a screen reader or a
-	terminal that cannot move its cursor.
-
 *--seed* _number_
-	Lays the berries of games in the terminal the same way every time.
+	Makes the food fall the same way in every game of the run, whatever
+	the machine. The number is a whole number from 0.
 
 *--help*
 	Says how meander is used.
 
 *--version*
-	Says which version it is.
+	Says which version of the bundle this is.
 
 # KEYS
 
-In the window. The keys that steer are kept by their place on the keyboard
-and can be changed in Preferences.
+In the menu, *Up* and *Down* move between the rows, *Left* and *Right*
+change the choice in the row, and *Enter* plays; on *Quit* it ends the
+program. The mouse works the menu too: a click on a choice chooses it,
+on *Play* plays and on *Quit* quits.
 
-[[ *Key*
-:[ *What it does*
-|  Arrows, W A S D, number pad 8 4 6 2
-:  Turn the snake. For two, W A S D turn Leaf and the arrows River.
-|  A press in the garden
-:  Turns the snake toward the pointer.
-|  Space, P
-:  Pause and go on.
-|  L
-:  Says where the berry is and what is ahead.
-|  Escape
-:  Goes home; the game is kept.
-|  Enter
-:  Presses the page's main button.
-|  Ctrl+R
-:  Starts again.
-|  Ctrl+S
-:  Saves the garden as a picture.
-|  F1
-:  Shows how to play.
-|  F11
-:  Fills the screen, or goes back.
+In a game:
 
-In a terminal:
+*Arrow keys*, *W A S D*, *number pad 8 4 6 2*
+	Turn the snake. The keys are read by their place on the keyboard, so
+	W A S D are under the same fingers on a French or a German layout.
 
-[[ *Key*
-:[ *What it does*
-|  Arrows, w a s d, 8 4 6 2
-:  Turn. For two, w a s d turn Leaf and the arrows River.
-|  Space
-:  Pauses and goes on.
-|  l
-:  Says where the berry is and what is ahead.
-|  Enter
-:  Starts, goes on, plays again.
-|  Escape
-:  Goes home; the game is kept.
-|  s
-:  On the home page, the statistics.
-|  ?
-:  Shows the keys.
-|  q
-:  On the home page, ends the program. So does Ctrl+C anywhere.
+*Space*
+	Pauses, and goes on.
 
-With *--plain* the commands are *up*, *down*, *left*, *right* (a number
-after one moves that far), an empty line, *where*, *status*, *go*, *new*
-(*new classic*, *new mazes*, *new today*), *pause*, *statistics*, *help*
-and *quit*.
+*Esc*
+	Pauses; in a pause, goes back to the menu, keeping the score if it
+	is a best.
+
+*L*
+	Says where the food is, as "Food 4 right, 2 up. Wall 6 ahead.",
+	through the screen reader.
+
+*F11*
+	Fills the screen, or goes back to the window.
+
+On the card that ends a game, a try or a maze, *Enter* does what its
+first button says (play again, try again, next level) and *Esc* goes
+back to the menu. The buttons can be clicked as well.
+
+The close button and *Alt+F4* close the window, and so do SIGINT and
+SIGTERM; the scores are saved first.
+
+# SCORES AND CHOICES
+
+meander keeps what it remembers in
+_~/app-data/meander/scores.json_: a best score for each of
+the 18 combinations of speed, edges and board in Classic, a best score
+for each speed in Mazes, the furthest maze reached, and the choices the
+menu last had, which are the choices it opens on.
+
+Each save reads the file again before it writes it, and keeps the
+higher of each score and of the furthest maze, so two copies of meander
+running at once lose nothing. A save writes a new file and renames it
+over the old one, so a file is whole or not changed. The choices are
+those of the copy that saves last.
+
+A file that cannot be read is renamed to _scores.json.bad_ beside it,
+meander says so once on its standard error, and it starts with no
+scores. If the scores seem to have vanished, look for that file.
 
 # ENVIRONMENT
 
-*NO_COLOR*
-	Set and not empty, the game in a terminal is drawn without color.
+*WAYLAND_DISPLAY*
+	The desktop's socket, which the desktop sets for a program of a
+	bundle that has the permission to show windows (*desktop*(1)).
 
-*TERM*
-	With *dumb*, only *--plain* plays.
+*HOME*
+	The folder the scores are kept in: the bundle's own folder, which
+	meander finds at _~/app-data/meander_. The system keeps it at
+	_/users/.app-data/NUMBER/meander_, for the person of that number, out
+	of other programs' reach (*radix-files*(7)).
 
 # FILES
 
-All of them are in _~/app-data/meander_, the bundle's own folder, which other
-programs do not reach.
+_~/app-data/meander/scores.json_
+	The scores and the last choices.
 
-_preferences.toml_
-	The choices, the keys and the help with playing.
+_~/app-data/meander/scores.json.bad_
+	A scores file that could not be read.
 
-_results.toml_
-	Best lists, days, counts and the last games.
-
-_results.yesterday.toml_
-	The results before the day's first change.
-
-_under-way.toml_
-	The game under way.
-
-_turn.lock_
-	Held locked while a game is played, so that it is in one place at a time.
-
-_turn.asked_
-	A request that the holder of the lock let go.
-
-_scores.json_
-	The best scores of the earlier version, read once.
-
-A file is written whole. A damaged one is put aside under a name that
-says so, such as _results.damaged.toml_, and the game says it.
+_/system/resources/fonts/_
+	The typefaces the words are written in. Where they are not
+	installed, the consoles' letters are used.
 
 # EXIT STATUS
 
-0 after the game is left. 1 when it cannot run, with the reason on
-standard error. 2 for an option meander does not take.
+0 when the window was closed or the program quit from its menu. 1, with
+the reason on standard error, if there is no desktop to show a window
+in, the window server went and none came in its place, or there is no
+folder to keep the scores in. 2 for an option meander does not know.
 
 # EXAMPLES
 
-Install it and play in the desktop, or over SSH:
+Install it, and start the desktop with it:
 
 ```
 bundle install meander
 desktop meander
-meander --text
+```
+
+A game in which the food falls the same way every time:
+
+```
+meander --seed 7
 ```
 
 # SEE ALSO

@@ -44,8 +44,6 @@ mod compare;
 mod facts;
 mod find;
 mod json;
-#[cfg(test)]
-mod known;
 mod layout;
 mod plan;
 mod record;

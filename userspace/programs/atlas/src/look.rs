@@ -34,7 +34,7 @@ pub use tag::{Tone, tag};
 /// The line at the foot of a window with what is said there and its buttons.
 #[must_use]
 pub fn foot<V: Commands>(content: impl IntoElement<V>) -> Element<V> {
-    ground(Ground::Area, content.padding(Inset::vertical(9.0).horizontal(14.0))).width(Length::Fill)
+    ground(Ground::Area, content.padding(Inset::of(9.0, 14.0))).width(Length::Fill)
 }
 
 /// White that lets all but `share` of what is under it through.

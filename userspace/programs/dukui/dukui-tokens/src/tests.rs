@@ -348,10 +348,6 @@ const LABEL_NAMES: [&str; 12] = [
 /// The grounds a page of an app is drawn on.
 const GROUNDS: [&str; 4] = ["background", "page", "pane", "area"];
 
-/// The fill of the chosen part of a segmented choice.
-const CHOSEN: [&str; 4] =
-    ["segment.chosen.1", "segment.chosen.2", "segment.chosen.3", "segment.chosen.4"];
-
 /// Every text and ground pair of the spec. The grounds of a control
 /// are the ones the widgets draw its label on; in high contrast a
 /// pressed button and a selected item draw black on their yellow
@@ -410,9 +406,6 @@ fn pairs(high_contrast: bool) -> Vec<Pair> {
     for ground in plain {
         pairs.push(Pair { text: "text", ground, least: BODY });
     }
-    for ground in CHOSEN {
-        pairs.push(Pair { text: "segment.chosen.text", ground, least: BODY });
-    }
     for ground in marked {
         let text = if high_contrast { "on-accent" } else { "text" };
         pairs.push(Pair { text, ground, least: BODY });
@@ -434,24 +427,6 @@ fn every_text_and_ground_pair_meets_wcag_in_every_scheme() {
         }
     }
     assert!(failed.is_empty(), "pairs below WCAG 2.2:\n{}", failed.join("\n"));
-}
-
-/// In the light scheme a dark line around the chosen part tells it, as it does
-/// for a pressed button.
-#[test]
-fn the_chosen_part_of_a_choice_stands_out_from_the_parts_beside_it() {
-    for table in [None, Some("high-contrast")] {
-        let resolved = scheme(table);
-        for chosen in CHOSEN {
-            for beside in ["button.fill.1", "button.fill.2", "button.fill.3", "button.fill.4"] {
-                let ratio = ratio(color(&resolved, chosen), color(&resolved, beside));
-                assert!(ratio >= LARGE, "{table:?}: {chosen} on {beside} is {ratio:.2}:1");
-            }
-        }
-    }
-    let light = scheme(Some("light"));
-    let line = color(&light, "segment.chosen.border");
-    assert!(ratio(line, color(&light, "button.fill.3")) >= LARGE);
 }
 
 #[test]

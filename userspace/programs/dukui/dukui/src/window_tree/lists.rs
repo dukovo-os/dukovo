@@ -14,7 +14,6 @@ use crate::collection::ListWidget;
 use crate::reconcile::Retained;
 use crate::widget::Dirty;
 
-use super::access::bounds;
 use super::{WindowTree, mark_path, node_at_mut};
 
 impl WindowTree {
@@ -104,14 +103,10 @@ impl WindowTree {
 
     /// Scrolls each scroll and list around the widget at `path` so the
     /// widget shows, the nearest first, as the focus moving onto it and
-    /// the screen reader's ask to scroll it into sight do: where it is
-    /// drawn, so an `.offset(..)` of it or of what is around it counts.
-    /// Returns whether any moved.
+    /// the screen reader's ask to scroll it into sight do. Returns whether
+    /// any moved.
     pub(crate) fn reveal(&mut self, path: &[usize]) -> bool {
-        let drawn = |node: &Retained, area| node.transform.map_or(area, |by| bounds(by, area));
-        let Some(target) = self.node(path).map(|node| drawn(node, node.place)) else {
-            return false;
-        };
+        let Some(target) = self.node(path).map(|node| node.place) else { return false };
         let mut area = target;
         let mut moved = false;
         for depth in (0..path.len()).rev() {
@@ -131,9 +126,8 @@ impl WindowTree {
             }
             // An outer scroll brings into sight what of the area the inner
             // one shows.
-            let Some(node) = self.node(around) else { continue };
-            area = node.turn.map_or(area, |turn| bounds(turn, area));
-            area = drawn(node, area.intersect(&node.place).unwrap_or(node.place));
+            let place = self.node(around).map_or(area, |node| node.place);
+            area = area.intersect(&place).unwrap_or(place);
         }
         moved
     }

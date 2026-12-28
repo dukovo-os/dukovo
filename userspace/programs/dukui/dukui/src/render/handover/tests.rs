@@ -35,7 +35,7 @@ fn set(layer: LayerId, width: u16, changed: Option<Damage>) -> Change {
 }
 
 fn animate(layer: LayerId, property: Property, target: f64) -> Change {
-    Change::Animate { layer, property, motion: Motion::Short, target, velocity: None, delay: 0 }
+    Change::Animate { layer, property, motion: Motion::Short, target, velocity: None }
 }
 
 /// What a list of changes says, short enough to compare.
@@ -207,7 +207,6 @@ fn a_window_closed_takes_its_waiting_frame_and_a_lifted_finger_s_speed_is_kept()
         motion: Motion::spring(0.4, 1.0),
         target: 0.0,
         velocity: Some(-900.0),
-        delay: 0,
     };
     push(&mut changes, lifted);
     push(&mut changes, animate(CARD, Property::Scroll, 50.0));

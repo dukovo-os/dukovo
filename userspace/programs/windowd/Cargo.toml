@@ -98,8 +98,6 @@ screen-check = { path = "../screen-check" }
 # A Wayland program, which the tests run against the desktop over a
 # socket pair.
 window-test = { path = "../window-test" }
-# The Text editor's schema of windowd.json, held to the reader here.
-text-checks = { path = "../text/checks", features = ["testing"] }
 # The relay that times what passes between an app and its window server,
 # which a test puts between the desktop and an app.
 wire-times = { path = "../dukui/wire-times" }

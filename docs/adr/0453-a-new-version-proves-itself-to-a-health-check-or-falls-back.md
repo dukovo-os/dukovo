@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0453. A new version proves itself to a health check, or falls back
 
-- Status: Accepted
+- Status: Accepted; an update must let a person sign in since [1363](1363-a-start-is-good-when-a-person-can-sign-in.md)
 - Date: 2026-11-11
 
 ## Context

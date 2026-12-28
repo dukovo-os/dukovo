@@ -155,11 +155,10 @@ impl Default for TimeSettings {
     }
 }
 
-/// The choices of a person nothing is reported of: those of ISO 8601, with
-/// the week of the United States, whose English DukUI writes in then.
+/// The choices of a person nothing is reported of: those of ISO 8601.
 const UNREPORTED: TimeSettings = TimeSettings {
     hour_cycle: HourCycle::H23,
-    first_day: Weekday::Sunday,
+    first_day: Weekday::Monday,
     date_order: None,
     zone: TimeZone::UTC,
     measurement: Measurement::Metric,
@@ -206,13 +205,9 @@ pub(crate) fn locale_and_extensions(formats: &str) -> (&str, &str) {
 /// date: `hc` and `fw` of the locale extension `u`, and the order of a date
 /// for private use, after `x`, which has no key of its own there
 /// (dukovo-look(7)). What they leave out, or say in words not known here,
-/// is as nothing is reported of it, but for a week: elsewhere than in the
-/// United States it is that of ISO 8601, which starts on Monday.
+/// is as nothing is reported of it.
 fn extended(formats: &str) -> TimeSettings {
-    let locale = locale_and_extensions(formats).0;
-    let american = ["", "en", "en-US"].iter().any(|tag| locale.eq_ignore_ascii_case(tag));
-    let first_day = if american { Weekday::Sunday } else { Weekday::Monday };
-    let mut settings = TimeSettings { first_day, ..UNREPORTED };
+    let mut settings = UNREPORTED;
     let (mut extension, mut key) = (String::new(), String::new());
     let extensions = locale_and_extensions(formats).1.to_ascii_lowercase();
     for part in extensions.split('-').filter(|part| !part.is_empty()) {
@@ -299,8 +294,8 @@ fn linked_zone() -> TimeZone {
 }
 
 thread_local! {
-    /// The settings a recording that is played has on this thread, which win
-    /// over the process's.
+    /// The settings a test, or a recording that is played, has on this
+    /// thread, which win over the process's.
     static GIVEN: std::cell::Cell<Option<TimeSettings>> = const { std::cell::Cell::new(None) };
 }
 
@@ -308,8 +303,6 @@ thread_local! {
 /// none.
 pub(crate) fn give(settings: Option<TimeSettings>) {
     GIVEN.set(settings);
-    #[cfg(any(test, feature = "testing"))]
-    FOR_TEST.take();
 }
 
 /// What the runtime of this thread knows of the batch it runs.
@@ -330,39 +323,7 @@ thread_local! {
 /// A view that reads them is built again when any of them changes.
 #[must_use]
 pub fn time_settings() -> TimeSettings {
-    let settings = GIVEN.get().unwrap_or_default();
-    #[cfg(any(test, feature = "testing"))]
-    let settings = FOR_TEST.get().over(settings);
-    settings
-}
-
-/// What a test has set by itself on its thread, which wins over what the
-/// person's formats say; the rest still follows them.
-#[cfg(any(test, feature = "testing"))]
-#[derive(Clone, Copy, Default)]
-struct ForTest {
-    zone: Option<TimeZone>,
-    hour_cycle: Option<HourCycle>,
-    #[cfg(test)]
-    first_day: Option<Weekday>,
-}
-
-#[cfg(any(test, feature = "testing"))]
-impl ForTest {
-    fn over(self, settings: TimeSettings) -> TimeSettings {
-        TimeSettings {
-            zone: self.zone.unwrap_or(settings.zone),
-            hour_cycle: self.hour_cycle.unwrap_or(settings.hour_cycle),
-            #[cfg(test)]
-            first_day: self.first_day.unwrap_or(settings.first_day),
-            ..settings
-        }
-    }
-}
-
-#[cfg(any(test, feature = "testing"))]
-thread_local! {
-    static FOR_TEST: std::cell::Cell<ForTest> = std::cell::Cell::default();
+    GIVEN.get().unwrap_or_default()
 }
 
 /// Gives the instant the current batch began (`system::now()`), the same for
@@ -378,22 +339,6 @@ pub fn now() -> DateTime {
 #[must_use]
 pub fn today() -> Date {
     now().date_in(time_settings().zone())
-}
-
-/// The days of the week that `day` is in (`system::week_of`), from the first
-/// day of a week in the person's region: Sunday in the United States, Monday
-/// in most of Europe.
-///
-/// ```
-/// use dukui::prelude::*;
-///
-/// fn this_week(played: &[Date]) -> usize {
-///     system::week_of(system::today()).filter(|day| played.contains(day)).count()
-/// }
-/// ```
-pub fn week_of(day: Date) -> impl Iterator<Item = Date> {
-    let first = day.start_of_week(time_settings().first_day());
-    (0..7).map(move |on| first.plus_days(on))
 }
 
 /// How long after `now` the person's local day ends, which is when a view
@@ -451,19 +396,19 @@ pub(crate) fn forget_batches() {
 /// Sets the zone a test sees on this thread.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_zone_for_test(zone: TimeZone) {
-    FOR_TEST.set(ForTest { zone: Some(zone), ..FOR_TEST.get() });
+    GIVEN.set(Some(TimeSettings { zone, ..time_settings() }));
 }
 
 /// Sets the first day of the week a test sees on this thread.
 #[cfg(test)]
 pub(crate) fn set_first_day_for_test(first_day: Weekday) {
-    FOR_TEST.set(ForTest { first_day: Some(first_day), ..FOR_TEST.get() });
+    GIVEN.set(Some(TimeSettings { first_day, ..time_settings() }));
 }
 
 /// Sets the hour cycle a test sees on this thread.
 #[cfg(any(test, feature = "testing"))]
 pub(crate) fn set_hour_cycle_for_test(hour_cycle: HourCycle) {
-    FOR_TEST.set(ForTest { hour_cycle: Some(hour_cycle), ..FOR_TEST.get() });
+    GIVEN.set(Some(TimeSettings { hour_cycle, ..time_settings() }));
 }
 
 crate::recording::kept::own_variants!(HourCycle { H12, H23 });

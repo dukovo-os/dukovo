@@ -87,7 +87,7 @@ impl Desktop {
     /// is no place for: `room` is how many places there are. The last one
     /// says how many more there are.
     fn files_in(&self, room: usize) -> (Vec<Name>, usize) {
-        let folder = self.folder.as_ref().filter(|folder| folder.phase().has_rows());
+        let folder = self.folder.as_ref().filter(|folder| folder.has_rows());
         let Some(folder) = folder else { return (Vec::new(), 0) };
         let keys = folder.keys();
         // Under its new name a file shows once the old one is gone, in the
@@ -171,19 +171,12 @@ impl Desktop {
             Id::More => set(Place::Desktop.icon()),
             Id::File(name) => {
                 let Some(item) = self.item(name) else { return set("text-x-generic") };
-                // As in Atlas: the mark that matters most at the start.
-                let mark = Length::Fixed((side / 3.0).clamp(9.0, 32.0));
-                let corners = [Anchor::BottomStart, Anchor::BottomEnd];
                 let folder = self.folder.as_ref().and_then(Folder::path);
                 let served =
                     folder.is_some_and(|folder| files.household().serves(|| item.path(folder)));
-                let marks = marks::of(item, served).zip(corners);
                 let own = files.picture(&item.path(&files.folder()));
                 let own = pictures::icon_of(item, set(kinds::icon(item)), own, side);
-                marks.fold(own, |picture, (its, at)| {
-                    let its = icon::icon(its.icon(), its.words()).width(mark).height(mark);
-                    picture.overlay(its, at)
-                })
+                marks::laid_on(own, side, marks::of(item, served))
             }
         }
     }

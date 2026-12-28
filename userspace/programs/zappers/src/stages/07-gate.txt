@@ -1,0 +1,9 @@
+Gate
+..PP..PP..
+.KKK..KKK.
+DDD....DDD
+.DDDDDDDD.
+
+fall mirror 02 03 06 07 11 12 13 16
+arch plain 17 18 20 21 22 27 28 29
+spiral mirror 31 32 33 34 35 36 37 38

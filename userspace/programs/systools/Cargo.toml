@@ -196,9 +196,7 @@ age = { version = "0.11.5", default-features = false }
 # reportd(8) turns a crash record into a stack trace (ADR 0531): the
 # programs' ELF files, their symbol tables and build IDs with object, and
 # their call frame information (.eh_frame) with gimli, both Apache-2.0 OR
-# MIT; the packed names of the system's own programs (ADR 1359); Rust's
-# names made readable with rustc-demangle.
-function-names = { path = "../function-names" }
+# MIT; Rust's names made readable with rustc-demangle.
 gimli = { version = "0.32", default-features = false, features = ["read", "std"] }
 object = { version = "0.37", default-features = false, features = ["read_core", "elf", "std"] }
 rustc-demangle = "0.1.28"
@@ -256,9 +254,6 @@ workspace = true
 [dev-dependencies]
 # A catalog to read, signed as Dukovo's is.
 catalog-repo = { path = "../catalog-repo" }
-# The Text editor's checks, which the tests beside each settings reader
-# hold its schema to the reader with (design section 8).
-text-checks = { path = "../text/checks", features = ["testing"] }
 # A stub to make startup images of in tests.
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 # admind's tests ask over HTTP/2, as a browser does.

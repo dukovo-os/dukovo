@@ -42,7 +42,7 @@ impl<S: Starts + 'static> Window<S> {
         match command {
             Does::Heard(event) => self.heard(event.into_inner(), cx),
             Does::Presented => self.session.presented(),
-            Does::Input(input) => self.input(input.into_inner(), cx),
+            Does::Input(input) => self.input(input.into_inner()),
             Does::LeavePicture => cx.focus("previews"),
             Does::Staged(width, height, pixels) => {
                 self.staged(Size::new(width, height), pixels);
@@ -105,13 +105,6 @@ impl<S: Starts + 'static> Window<S> {
             Does::LookAtElement => self.wants_element(Wants::Inspector),
             Does::ShowElementCode => self.wants_element(Wants::Code),
             Does::CopyElementPath => self.wants_element(Wants::Path),
-            Does::PlayGame(_)
-            | Does::NextFrame
-            | Does::FrameBefore
-            | Does::ShowFrame(_)
-            | Does::PaceGame(_)
-            | Does::BeginGame
-            | Does::LeftGame => self.does_with_game(&command, cx),
             Does::TakeAllOfPreview => self.settle(&self.names_of_preview(), true),
             Does::TakeAll => self.settle(&self.names(), true),
             other => self.outside(other, cx),
@@ -218,7 +211,6 @@ impl<S: Starts + 'static> Window<S> {
     /// Follows what the session has after something was heard or done.
     fn after(&mut self, cx: &mut Cx<Self>) {
         self.fit();
-        self.after_game();
         self.follow_past(cx);
         self.variants.follow(self.session.grid().cells());
         let is_read = self.viewing.get().view == View::Reader;
@@ -282,17 +274,9 @@ impl<S: Starts + 'static> Window<S> {
         self.session.element(self.pointed, wants);
     }
 
-    fn input(&mut self, input: Input, cx: &mut Cx<Self>) {
+    fn input(&mut self, input: Input) {
         match input {
-            Input::Focus(is_inside) => {
-                self.is_inside = is_inside;
-                if !is_inside && self.game().is_some() {
-                    // The press may be one that holds the game, which is then
-                    // not to hear that it lost the keyboard.
-                    cx.run_next(PreviewCommand::LeftGame);
-                    return;
-                }
-            }
+            Input::Focus(is_inside) => self.is_inside = is_inside,
             // The person goes on in the app, and looks at something else.
             Input::Key(_) | Input::Pointer { kind: PointerKind::Button { .. }, .. } => {
                 self.pointed = None;
@@ -390,12 +374,6 @@ impl<S: Starts + 'static> Window<S> {
             | Does::CopyElementPath => {
                 needs(self.session.screen().number().is_some(), t!("preview-not-started"))
             }
-            Does::PlayGame(_)
-            | Does::NextFrame
-            | Does::FrameBefore
-            | Does::ShowFrame(_)
-            | Does::PaceGame(_)
-            | Does::BeginGame => self.state_with_game(command),
             Does::Larger => {
                 let now = self.fitted().map_or(REAL_SIZE, |fitted| fitted.zoom);
                 needs(stage::step(now, true).is_some(), t!("preview-is-largest"))

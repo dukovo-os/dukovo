@@ -8,8 +8,7 @@
 use std::path::Path;
 
 use super::Runtime;
-use crate::stored::Turn;
-use crate::{Text, context};
+use crate::Text;
 
 /// A write that is not done.
 pub(crate) enum Waited<'a> {
@@ -39,17 +38,6 @@ impl Runtime {
     /// Cancels the writes of tasks, which the person will not wait for.
     pub(crate) fn stop_writes(&mut self) {
         self.tasks.stop_writes();
-    }
-
-    /// Lets go of the turns that the app gave up with `cx.let_go`, once
-    /// nothing that was changed before is still to be written.
-    pub(super) fn let_turns_go(&mut self) {
-        let waits = context::lets_go();
-        self.store.let_go(waits);
-        if waits && self.tasks.writes().count() + self.store.left() == 0 {
-            context::take_turns().into_iter().for_each(Turn::let_go);
-            self.store.let_go(false);
-        }
     }
 
     /// Has stored files be written at once, or in their own time again.

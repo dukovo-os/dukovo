@@ -1,11 +1,14 @@
-SPDX-FileCopyrightText: the image-webp Authors
+SPDX-FileCopyrightText: the image-rs developers
 SPDX-FileCopyrightText: 2026 The Dukovo contributors
-SPDX-License-Identifier: Apache-2.0 OR MIT
+SPDX-License-Identifier: MIT OR Apache-2.0
 
-A debug build checks that a product fits 32 bits before it is made, by a
-division that rounds down. So it panicked on pictures whose product fits:
-a pixel of alpha 1 with a channel of 255 over nothing. This checks the
-product itself. Release builds have no such check and draw the same.
+Where a frame of an animation is blended over the canvas, a debug assertion
+checks that a product stays below 2^32. It compared one factor with the
+limit divided by the other, which rounds down, and so refused products that
+fit: the brightest pixels of a nearly clear frame over a clear canvas ended
+a program built with debug assertions.
+
+This checks the product itself. The pixels are the same.
 
 diff -ruN a/src/alpha_blending.rs b/src/alpha_blending.rs
 --- a/src/alpha_blending.rs
@@ -15,7 +18,24 @@ diff -ruN a/src/alpha_blending.rs b/src/alpha_blending.rs
      let blend_unscaled =
          (u32::from(src_channel) * u32::from(src_a)) + (u32::from(dst_channel) * u32::from(dst_a));
 -    debug_assert!(u64::from(blend_unscaled) < (1u64 << 32) / u64::from(scale));
-+    debug_assert!(u64::from(blend_unscaled) * u64::from(scale) < 1u64 << 32);
++    debug_assert!(blend_unscaled.checked_mul(scale).is_some());
      ((blend_unscaled * scale) >> channel_shift(3)) as u8
  }
  
+@@ -130,6 +130,16 @@
+         }
+     }
+ 
++    #[test]
++    fn faint_source_over_nothing_is_preserved() {
++        for a in 1..=255 {
++            assert_eq!(
++                do_alpha_blending([255, 255, 255, a], [0, 0, 0, 0]),
++                [255, 255, 255, a]
++            );
++        }
++    }
++
+     #[test]
+     fn opaque_source_is_preserved() {
+         for c in 0..=255 {

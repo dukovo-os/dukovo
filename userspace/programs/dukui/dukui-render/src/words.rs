@@ -64,9 +64,7 @@ pub enum InPlace {
 }
 
 impl Scene {
-    /// The words it draws, in the order they are drawn, but for those in
-    /// what [`Painter::draw_again`](crate::painter::Painter::draw_again)
-    /// drew.
+    /// The words it draws, in the order they are drawn.
     #[must_use]
     pub fn words(&self) -> &[Words] {
         &self.words

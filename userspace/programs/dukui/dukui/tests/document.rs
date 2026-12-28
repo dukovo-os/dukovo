@@ -182,14 +182,6 @@ fn lines_paragraphs_and_finds_match_a_string() {
         let from = (0..=from).rev().find(|&at| text.is_char_boundary(at)).unwrap();
         let pattern = text[from..].chars().take(1 + draw.below(4)).collect::<String>();
         assert_eq!(document.find(&pattern), text.find(&pattern), "seed {seed}, {pattern:?}");
-        assert_eq!(document.chunks().collect::<String>(), text, "seed {seed}");
-        for at in 0..text.len() + 2 {
-            assert_eq!(
-                document.is_char_boundary(at),
-                text.is_char_boundary(at),
-                "seed {seed}, {at}"
-            );
-        }
     }
 }
 

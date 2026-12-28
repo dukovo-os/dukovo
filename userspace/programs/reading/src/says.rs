@@ -75,7 +75,6 @@ fn role_word(node: &Node) -> Option<String> {
         Role::Tooltip => "tooltip",
         Role::Canvas => "canvas",
         Role::GpuView => "graphics view",
-        Role::Separator => "separator",
         // A pane, a group and an item are read by their names and by
         // where they stand; a role of a later version by its name alone.
         Role::Pane

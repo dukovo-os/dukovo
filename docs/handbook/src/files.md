@@ -70,9 +70,8 @@ once its whole name is typed.
 The system ships its default settings in
 `/system/resources/default-settings`, and Spark copies each one that
 `/system/settings` lacks into it at boot, so `/system/settings/nanorc`
-is there to edit. A setting already in
-`/system/settings` is never replaced, so an update adds new settings
-without undoing your edits.
+is there to edit. An update adds new settings, renews those you never
+edited, and [keeps your edits](updates.md#your-settings-after-an-update).
 
 One of those settings is a link: `/etc/os-release`, which scripts read to
 tell which system they run on, leads to `/usr/lib/os-release`, the file

@@ -40,10 +40,11 @@ atlas-line = { $count ->
     [one] { $count } item
    *[other] { $count } items
 }
-atlas-line-on = { atlas-line } · on { $drive }
+atlas-line-drive = on { $drive }
+atlas-line-on = { atlas-line } · { $on }
 atlas-line-room = { atlas-line } · { $room }
 atlas-line-size = { atlas-line } · { $size }
-atlas-line-size-on = { atlas-line } · { $size } · on { $drive }
+atlas-line-size-on = { atlas-line } · { $size } · { $on }
 atlas-line-chosen = { atlas-line } · { $chosen } chosen
 atlas-line-chosen-size = { atlas-line } · { $chosen } chosen, { $size }
 atlas-drives-line = { $count ->
@@ -86,7 +87,7 @@ atlas-number = { $count }
 # Beside the folder that something in the Trash was in.
 atlas-was-in = Was in
 # A folder, by the folders it is in.
-atlas-within = { $above } / { $name }
+atlas-within = { $above } › { $name }
 atlas-you = You
 atlas-you-change = can change it
 atlas-you-read = can only read it
@@ -810,6 +811,7 @@ atlas-install-installs = Installing it…
 atlas-install-under-way = It is being installed.
 atlas-install-done = { $name } was installed
 atlas-install-refused = This app cannot be installed
+atlas-install-refused-changed = What is inside is not what its maker signed. It was damaged on the way, or changed by someone.
 atlas-install-failed = { $name } was not installed
 atlas-install-throw = Move it to the Trash
 atlas-install-not-read = The file could not be read: { $why }.
@@ -1134,13 +1136,17 @@ atlas-share-alone = Nobody else has an account on this computer
 atlas-share-managed = Whoever manages your account turned this off
 atlas-share-not-yours = This folder belongs to { $owner }. Only they can share it with people of this computer.
 atlas-share-closed = { $count ->
-    [1] It is in { $folders }, which is closed to some of them.
-   *[other] It is in { $folders }, which are closed to some of them.
+    [1] It is in the folder { $folders }, which is closed to { atlas-share-to-whom }.
+   *[other] It is in the folders { $folders }, which are closed to { atlas-share-to-whom }.
+}
+atlas-share-to-whom = { $whom ->
+    [all] them
+   *[some] some of them
 }
 atlas-share-through = Let them through, with no sight of what else is there
 atlas-share-shut = { $count ->
-    [1] It is in { $folders }, which is closed to some of them and is not yours to open.
-   *[other] It is in { $folders }, which are closed to some of them and are not yours to open.
+    [1] It is in the folder { $folders }, which is closed to { atlas-share-to-whom } and is not yours to open.
+   *[other] It is in the folders { $folders }, which are closed to { atlas-share-to-whom } and are not yours to open.
 }
 atlas-share-network = With computers on this network
 atlas-share-on = On
@@ -1162,7 +1168,7 @@ atlas-share-nfs-trusts = Linux and Unix computers say by themselves who is using
 atlas-share-address = Others open it as
 atlas-share-copy-it = Copy { $address }
 atlas-share-copy = Copy
-atlas-share-firewall = The firewall opens for this network only. A network elsewhere that has the same addresses is let in too.
+atlas-share-firewall = The firewall opens for this network only. Another network that you join is let in too if its addresses are the same.
 atlas-share-opens-too = { $folders } { $count ->
     [one] is shared already, and opens on this network with it.
    *[other] are shared already, and open on this network with it.

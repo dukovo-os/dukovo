@@ -50,7 +50,7 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
-use super::look::{Emphasis, Shown, Touch, button_face, control_height, face_ink, from_start};
+use super::look::{Shown, Touch, button_face, control_height, face_ink, from_start};
 use super::text;
 use crate::access::{self, Action, Role};
 use crate::arg::CommandArg;
@@ -708,7 +708,7 @@ impl AnyWidget for NavWidget {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let face = if self.shown.available { self.touch.face() } else { super::look::Face::Rest };
-        button_face(cx, painter, bounds, face, Emphasis::Plain);
+        button_face(cx, painter, bounds, face, false);
         let Some(laid) = &self.text else { return };
         let direction = cx.direction();
         let color = face_ink(cx, face, self.shown.available);

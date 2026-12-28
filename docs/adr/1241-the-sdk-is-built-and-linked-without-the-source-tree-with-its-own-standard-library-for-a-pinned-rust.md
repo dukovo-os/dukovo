@@ -53,21 +53,17 @@ any other computer.
   is on no registry, and an editor, `cargo clippy` and any other tool of
   Rust reads an app through `cargo`, so each finds DukUI without a word in
   the app's files. It adds nothing outside an app, and nothing to a call
-  that `dukovo` makes, which has the crates already. `cargo add` of a crate
-  that Dukovo changes writes the version it changes, since a newer one does
-  not build for Dukovo.
+  that `dukovo` makes, which has the crates already.
 - **The bytes are the same on each system.** Cargo runs rustc through
   `dukovo`, which gives each crate an identity made of what is compiled
   and of nothing that says where (ADR 0535), and writes the folders that
   differ between computers under names: `/app`, `/dukovo-sdk`, `/cargo`
-  and `/app-target`, and `/crates/NAME` for a crate that lies beside the
-  project. On Windows it asks rustc for the sources that a crate
+  and `/app-target`. On Windows it asks rustc for the sources that a crate
   names by paths of its own, and has every source written with `/`. The
   linker's note of its version leaves out where it was built from. Flags
   for C and settings of Cargo's profiles that the
   developer's environment holds for their own computer do not reach what
-  is packed. Cargo has no way to leave out the settings in its home, so
-  those that would are told before an app is packed. A job of the pull requests builds the same app on
+  is packed. A job of the pull requests builds the same app on
   Linux, macOS and Windows and compares the packed files.
 
 ## Alternatives

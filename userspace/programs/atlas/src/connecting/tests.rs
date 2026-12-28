@@ -58,6 +58,7 @@ fn an_address_leads_to_a_folder_once_the_computer_knows_who_it_is() {
         let field = stage.app.find(Role::PasswordField, "Password");
         field.description().contains("The name or the password is not right")
     });
+    stage.pictures(Role::Dialog, "nas asks who you are", "connect-wrong");
     let connect = stage.other.connects();
     let password = Typed_("wrong horse".into());
     let sign_in = SignIn::Name { name: "alex".into(), password, keep: true };

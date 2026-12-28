@@ -174,8 +174,6 @@ pub enum Role {
     Canvas,
     /// A picture the graphics card draws, with its description.
     GpuView,
-    /// The line between two panes, which moves to give one of them more room.
-    Separator,
     /// A role of a later version.
     #[default]
     #[serde(other)]
@@ -871,9 +869,9 @@ mod tests {
         for key in [r#""first-line":4"#, r#""labeled-by":[2]"#, r#""error-message":[4]"#] {
             assert!(text.contains(key), "{key} in {text}");
         }
-        let roles = [Role::AlertDialog, Role::GpuView, Role::CheckMenuItem, Role::Separator];
+        let roles = [Role::AlertDialog, Role::GpuView, Role::CheckMenuItem];
         let words = serde_json::to_string(&roles).unwrap();
-        assert_eq!(words, r#"["alert-dialog","gpu-view","check-menu-item","separator"]"#);
+        assert_eq!(words, r#"["alert-dialog","gpu-view","check-menu-item"]"#);
     }
 
     #[test]

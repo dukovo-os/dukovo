@@ -38,11 +38,6 @@ pub enum SystemEvent {
     /// It woke: a while passed in which the app did not run, so what it
     /// shows from elsewhere may be old.
     Wake,
-    /// The person left the window of the app's that had the keyboard, for
-    /// another program or for another window of the app's own. What goes on
-    /// only while somebody looks at it, such as the clock of a game, stops
-    /// here.
-    Left,
     /// The person came back: one of the app's windows has the keyboard
     /// after another program's had it. What the app shows that nothing
     /// tells it of may have changed meanwhile.

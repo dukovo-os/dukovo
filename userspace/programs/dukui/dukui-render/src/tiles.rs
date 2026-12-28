@@ -18,9 +18,7 @@
 //! first, each apart at its own size, and composited by each tile they
 //! touch as pictures. Glyph runs are placed first too, their glyphs
 //! rasterized into the shared glyph cache once, and each tile paints the
-//! part of a run it holds from that coverage (`text`). Sprites are laid
-//! straight onto a tile's pixels, between what the context draws (`sprites`,
-//! `board`).
+//! part of a run it holds from that coverage (`text`).
 
 use std::sync::Arc;
 use std::sync::{Mutex, PoisonError};
@@ -32,26 +30,20 @@ use vello_common::kurbo::{Affine, Rect};
 use vello_common::mask::Mask;
 use vello_common::paint::{Image, ImageSource, PaintType};
 use vello_common::peniko::{Extend, ImageQuality, ImageSampler};
-use vello_common::pixmap::Pixmap;
+use vello_common::pixmap::{Pixmap, PixmapMut};
 use vello_cpu::{RenderContext, RenderMode, RenderSettings, Resources};
 
 use crate::effects;
 use crate::glyph::{GlyphCache, Placed};
-use crate::live;
-use crate::scene::{BlendMode, Bounds, Brush, Fill, Geometry, GroupKind, Item, Posed};
-use crate::scene::{Scene, Shadow};
-use crate::sprite::Sprite;
+use crate::scene::{Bounds, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow};
 use crate::tuning::tuned;
 
-mod board;
 mod lay;
-mod sprites;
 mod stack;
 mod text;
 
 pub use stack::{Content, Picture, Piece};
 
-use board::Board;
 use text::TextTools;
 
 /// The width and height of a tile in pixels: a multiple of vello_cpu's
@@ -108,11 +100,6 @@ struct Part {
 }
 
 impl Part {
-    /// The bytes of its pixels.
-    fn bytes(&self) -> usize {
-        usize::from(self.area.width) * usize::from(self.area.height) * 4
-    }
-
     fn bounds(&self) -> Bounds {
         let [x, y, width, height] =
             [self.area.x, self.area.y, self.area.width, self.area.height].map(i32::from);
@@ -183,8 +170,7 @@ impl<'a> Pixels<'a> {
     }
 }
 
-/// A shadow, a blurred group or a sprite inside a faded one, drawn apart:
-/// its pixels and where they go.
+/// A shadow or a blurred group, drawn apart: its pixels and where they go.
 #[derive(Clone, Debug)]
 struct Drawn {
     pixmap: Arc<Pixmap>,
@@ -192,18 +178,13 @@ struct Drawn {
     y: i32,
 }
 
-/// What a frame's tiles share, made before any of them: the shadows,
-/// blurred groups and sprites drawn apart, and the glyph runs placed, by the
-/// index of their item, in order.
+/// What a frame's tiles share, made before any of them: the shadows and
+/// blurred groups drawn apart, and the glyph runs placed, by the index of
+/// their item, in order.
 #[derive(Debug, Default)]
 struct Prepared {
     drawn: Vec<(usize, Drawn)>,
     placed: Vec<(usize, Vec<Placed>)>,
-    /// The live scenes, each as it is in this frame.
-    live: Vec<(usize, Live)>,
-    /// Whether something blends with what is beneath it, other than by
-    /// covering it.
-    blends: bool,
 }
 
 impl Prepared {
@@ -215,24 +196,10 @@ impl Prepared {
         find(&self.placed, index).map_or(&[], Vec::as_slice)
     }
 
-    fn live(&self, index: usize) -> Option<&Live> {
-        find(&self.live, index)
-    }
-
     fn insert(&mut self, index: usize, drawn: Drawn) {
         let at = self.drawn.partition_point(|(other, _)| *other < index);
         self.drawn.insert(at, (index, drawn));
     }
-}
-
-/// What a live scene shows in one frame, whatever it is given to show while
-/// that is drawn.
-#[derive(Debug)]
-enum Live {
-    /// Drawn in its place, this far moved, with what that needs.
-    Moved { scene: Arc<Scene>, prepared: Prepared, by: (i32, i32) },
-    /// Drawn apart, since it is turned, or larger or smaller than its pixels.
-    Posed(Posed),
 }
 
 /// The value kept for `index` in a list sorted by index.
@@ -244,10 +211,7 @@ fn find<T>(list: &[(usize, T)], index: usize) -> Option<&T> {
 #[derive(Debug)]
 struct Tools {
     context: RenderContext,
-    /// The pixels of a tile's parts, one part after another.
-    pixels: Vec<u8>,
-    /// Those in which the context draws many of the parts at once.
-    together: Vec<u8>,
+    pixmap: Pixmap,
     resources: Resources,
     /// A second context and its pixels, for masks: made at the first mask.
     mask: Option<(RenderContext, Pixmap)>,
@@ -281,11 +245,6 @@ impl Renderer {
     #[must_use]
     pub fn with_level(level: Level) -> Self {
         Self { level, spare: Mutex::new(Vec::new()), glyphs: GlyphCache::new(level) }
-    }
-
-    /// The instructions it draws with.
-    pub(crate) fn level(&self) -> Level {
-        self.level
     }
 
     /// The bytes of the glyphs' coverage it keeps.
@@ -338,26 +297,16 @@ impl Renderer {
         let workers: &dyn TileWorkers = if pixels <= alone { &CallingThread } else { workers };
         let canvas = Bounds { x0: 0, y0: 0, x1: i32::from(width), y1: i32::from(height) };
         let bounds = stack::bounds_of_pieces(stack);
-        // Where the group that is faded as one ends, while in one.
-        let mut faded = 0;
         let prepared: Vec<Prepared> = stack
             .iter()
             .zip(&bounds)
-            .enumerate()
-            .map(|(at, (piece, &shown))| match piece.content {
-                Content::Scene { scene, at: (right, down) } => {
-                    let shift = |bounds: Bounds| bounds.shifted(-right, -down);
+            .map(|(piece, &shown)| match piece.content {
+                Content::Scene { scene, at } => {
+                    let shift = |bounds: Bounds| bounds.shifted(-at.0, -at.1);
                     let areas = Areas::of(&parts, shown, shift);
-                    let apart = piece.opacity < 1.0 || at < faded;
-                    self.prepare((scene, (0, 0), apart), &areas, shift(canvas), workers)
+                    self.prepare(scene, &areas, shift(canvas), workers)
                 }
-                Content::Picture { .. } => Prepared::default(),
-                Content::Group { members } => {
-                    if piece.opacity < 1.0 {
-                        faded = faded.max(at + 1 + members);
-                    }
-                    Prepared::default()
-                }
+                Content::Picture { .. } | Content::Group { .. } => Prepared::default(),
             })
             .collect();
         let touched = bounds.iter().fold(Bounds::EMPTY, |all, piece| all.union(*piece));
@@ -366,27 +315,21 @@ impl Renderer {
         let band_bytes = stride.saturating_mul(usize::from(TILE));
         let bands: Vec<Mutex<&mut [u8]>> =
             target.data.chunks_mut(band_bytes).map(Mutex::new).collect();
-        let tiles: Vec<&[Part]> = parts.chunk_by(|one, other| one.tile == other.tile).collect();
-        workers.run(tiles.len(), &|tile| {
-            let parts = tiles[tile];
-            let band = &bands[usize::from(parts[0].tile.1 / TILE)];
-            let band = || band.lock().unwrap_or_else(PoisonError::into_inner);
-            if !parts.iter().any(|part| part.bounds().meets(touched)) {
-                parts.iter().for_each(|part| clear_part(part, &mut band(), stride));
+        workers.run(parts.len(), &|piece| {
+            let part = &parts[piece];
+            let band = &bands[usize::from(part.tile.1 / TILE)];
+            if !part.bounds().meets(touched) {
+                clear_part(part, &mut band.lock().unwrap_or_else(PoisonError::into_inner), stride);
                 return;
             }
             let mut tools = self.take();
-            let on_top = lay::on_top(stack, &bounds, parts[0].tile);
-            let (under, on_top) = stack.split_at(stack.len() - on_top);
-            self.draw_tile((under, &prepared, &bounds), parts, &mut tools);
-            let mut drawn = tools.pixels.as_slice();
-            let mut band = band();
-            for part in parts {
-                let pixels = drawn.split_off(..part.bytes()).unwrap_or_default();
-                lay::copy(part, pixels, (&mut band, stride), order, self.level);
-                for (piece, bounds) in on_top.iter().zip(&bounds[under.len()..]) {
-                    lay::lay(piece, *bounds, part, (&mut band, stride), order, self.level);
-                }
+            let (under, on_top) = stack.split_at(stack.len() - lay::on_top(stack, &bounds, part));
+            self.draw_part((under, &prepared, &bounds), part, &mut tools);
+            let drawn = tools.pixmap.data_as_u8_slice();
+            let mut band = band.lock().unwrap_or_else(PoisonError::into_inner);
+            lay::copy(part, drawn, (&mut band, stride), order, self.level);
+            for (piece, bounds) in on_top.iter().zip(&bounds[under.len()..]) {
+                lay::lay(piece, *bounds, part, (&mut band, stride), order, self.level);
             }
             drop(band);
             self.give_back(tools);
@@ -398,8 +341,7 @@ impl Renderer {
         let spare = self.spare.lock().unwrap_or_else(PoisonError::into_inner).pop();
         spare.unwrap_or_else(|| Tools {
             context: RenderContext::new_with(TILE, TILE, self.settings()),
-            pixels: Vec::new(),
-            together: Vec::new(),
+            pixmap: Pixmap::new(TILE, TILE),
             resources: Resources::new(),
             mask: None,
             text: TextTools::default(),
@@ -414,40 +356,31 @@ impl Renderer {
         RenderSettings { level: self.level, num_threads: 0 }
     }
 
-    /// Draws `parts`, all of one tile, into `tools.pixels`, one after another
-    /// and each row after row: every piece of `stack` that meets them, with
-    /// what `prepared` holds for it. The context is the whole tile's, so that
-    /// a pixel comes out the same whatever parts of the tile are drawn.
-    fn draw_tile(
+    /// Draws `part` into `tools.pixmap`, row after row from its start: each
+    /// piece of `stack` that meets it, with what `prepared` holds for it.
+    /// The context is the whole tile's, so that a pixel comes out the same
+    /// whatever part of the tile is drawn.
+    fn draw_part(
         &self,
         (stack, prepared, bounds): (&[Piece<'_>], &[Prepared], &[Bounds]),
-        parts: &[Part],
+        part: &Part,
         tools: &mut Tools,
     ) {
-        let Tools { context, pixels, together, resources, mask, text } = tools;
-        let origin = (i32::from(parts[0].tile.0), i32::from(parts[0].tile.1));
-        let bytes = parts.iter().map(Part::bytes).sum();
-        if pixels.len() < bytes {
-            pixels.resize(bytes, 0);
-        }
-        let in_tile = parts.iter().map(|part| part.bounds().shifted(-origin.0, -origin.1));
-        let pixels = (pixels.as_mut_slice(), in_tile.collect(), together);
-        let blends = prepared.iter().any(|prepared| prepared.blends);
-        let board = &mut Board::new(context, resources, pixels, self.level, blends);
-        board.place(origin);
-        let meets = |bounds: Bounds| parts.iter().any(|part| bounds.meets(part.bounds()));
-        // The groups open in the tile, each with the piece it ends before.
+        let Tools { context, pixmap, resources, mask, text } = tools;
+        let area = part.bounds();
+        let origin = (i32::from(part.tile.0), i32::from(part.tile.1));
+        // The groups open in the part, each with the piece it ends before.
         let mut groups: Vec<(usize, stack::Opened)> = Vec::new();
         let mut at = 0;
         while at < stack.len() {
             while let Some((_, opened)) = groups.pop_if(|(end, _)| *end <= at) {
-                stack::close(board, opened);
+                stack::close(context, opened);
             }
             let (piece, prepared) = (&stack[at], &prepared[at]);
             if let Content::Group { members } = piece.content {
                 let end = (at + 1 + members).min(stack.len());
-                if meets(bounds[at]) {
-                    groups.push((end, stack::open(board, piece)));
+                if bounds[at].meets(area) {
+                    groups.push((end, stack::open(context, piece, origin)));
                     at += 1;
                 } else {
                     at = end;
@@ -456,19 +389,18 @@ impl Renderer {
             }
             let shown = bounds[at];
             at += 1;
-            if !meets(shown) {
+            if !shown.meets(area) {
                 continue;
             }
-            let opened = stack::open(board, piece);
+            let opened = stack::open(context, piece, origin);
             match piece.content {
                 Content::Scene { scene, at } => {
                     let items = scene.items();
-                    board.place((origin.0 - at.0, origin.1 - at.1));
                     Replay {
                         items,
                         prepared,
-                        areas: &Areas::of(parts, shown, |area| area.shifted(-at.0, -at.1)),
-                        by: (0, 0),
+                        origin: (origin.0 - at.0, origin.1 - at.1),
+                        area: area.intersect(shown).shifted(-at.0, -at.1),
                         masks: MaskTools {
                             tools: &mut *mask,
                             settings: self.settings(),
@@ -476,53 +408,44 @@ impl Renderer {
                         },
                         text: &mut *text,
                     }
-                    .replay(board, 0, items.len());
-                    board.place(origin);
+                    .replay(context, 0, items.len());
                 }
                 Content::Picture { picture, transform } => {
-                    board.draw(shown, |context| {
-                        stack::paint_picture(context, picture, transform);
-                    });
+                    stack::paint_picture(context, picture, transform, origin);
                 }
                 Content::Group { .. } => {}
             }
-            stack::close(board, opened);
+            stack::close(context, opened);
         }
         while let Some((_, opened)) = groups.pop() {
-            stack::close(board, opened);
+            stack::close(context, opened);
         }
-        board.finish();
+        let PixelRect { width, height, .. } = part.area;
+        let bytes = usize::from(width) * usize::from(height) * 4;
+        let pixels = PixmapMut::new(width, height, &mut pixmap.data_as_u8_slice_mut()[..bytes])
+            .expect("a part's pixels are as many as its width times its height");
+        let corner = (i32::from(part.area.x) - origin.0, i32::from(part.area.y) - origin.1);
+        render_from(context, pixels, resources, corner);
+        // Reset now rather than at the next tile, so that a spare context
+        // holds no picture it drew: a layer draws into its picture again,
+        // and gives its memory to the pool, only while nothing else holds it.
+        context.reset();
     }
 
-    /// Makes what the pixels of `areas` need before any tile: the pixels of
-    /// sprites that show for the first time, then glyph runs placed and
-    /// shadows drawn apart, all at once on `workers`, then sprites inside
-    /// faded groups drawn apart, and blurred groups from the innermost, since
-    /// a group draws what is inside it. The scene is drawn moved by `by`, and
-    /// `apart` tells that all of it is in a faded group.
+    /// Makes what the pixels of `areas` need before any tile: glyph runs
+    /// placed and shadows drawn apart, all at once on `workers`, then
+    /// blurred groups drawn apart from the innermost, since a group draws
+    /// what is inside it.
     fn prepare(
         &self,
-        (scene, by, apart): (&Scene, (i32, i32), bool),
+        scene: &Scene,
         areas: &Areas,
         canvas: Bounds,
         workers: &dyn TileWorkers,
     ) -> Prepared {
         let items = scene.items();
-        let Needed { shadows, blurs, runs, sprites, live, blends } =
-            needed((items, by, apart), areas);
-        let mut prepared = Prepared { blends, ..Prepared::default() };
-        for (index, apart) in sprites {
-            let Item::Sprite(posed, bounds) = &items[index] else {
-                unreachable!("`needed` lists sprites' indexes")
-            };
-            let drawn = self.prepare_sprite((posed, *bounds), apart, canvas, workers);
-            if let Some(drawn) = drawn {
-                prepared.insert(index, drawn);
-            }
-        }
-        for live in live {
-            self.prepare_live((items, live), areas, canvas, workers, &mut prepared);
-        }
+        let Needed { shadows, blurs, runs } = needed(items, areas);
+        let mut prepared = Prepared::default();
         if shadows.is_empty() && blurs.is_empty() && runs.is_empty() {
             return prepared;
         }
@@ -560,71 +483,6 @@ impl Renderer {
             }
         }
         prepared
-    }
-
-    /// Makes the pixels of a sprite, if they are not made, and draws it apart
-    /// if it is drawn so, moved by `apart`.
-    fn prepare_sprite(
-        &self,
-        (posed, bounds): (&Posed, Bounds),
-        apart: Option<(i32, i32)>,
-        canvas: Bounds,
-        workers: &dyn TileWorkers,
-    ) -> Option<Drawn> {
-        posed.sprite.make(posed.halvings(), self, workers);
-        self.draw_sprite(posed, bounds, back(canvas, apart?))
-    }
-
-    /// Makes what a live scene among `items` needs, for what it shows now.
-    fn prepare_live(
-        &self,
-        (items, needed): (&[Item], NeededLive),
-        areas: &Areas,
-        canvas: Bounds,
-        workers: &dyn TileWorkers,
-        prepared: &mut Prepared,
-    ) {
-        let NeededLive { index, by, apart, whole } = needed;
-        let Item::Live(placed, bounds) = &items[index] else {
-            unreachable!("`needed` lists live scenes' indexes")
-        };
-        let scene = placed.live.shown();
-        let live = if let Some(at) = placed.moved() {
-            let by = (by.0.saturating_add(at.0), by.1.saturating_add(at.1));
-            let all = Areas { all: placed.pixels().shifted(by.0, by.1), each: Vec::new() };
-            let areas = if whole { &all } else { areas };
-            let own = self.prepare((&scene, by, apart), areas, canvas, workers);
-            prepared.blends |= own.blends;
-            Live::Moved { scene, prepared: own, by: at }
-        } else {
-            let sprite = Sprite::of(scene, placed.size);
-            let posed =
-                Posed { sprite, to_scene: placed.to_scene, factors: [256; 4], light: false };
-            let apart = apart.then_some(by);
-            if let Some(drawn) = self.prepare_sprite((&posed, *bounds), apart, canvas, workers) {
-                prepared.insert(index, drawn);
-            }
-            Live::Posed(posed)
-        };
-        prepared.live.push((index, live));
-    }
-
-    /// Draws a sprite apart, as far as it lies in `canvas`.
-    fn draw_sprite(&self, posed: &Posed, bounds: Bounds, canvas: Bounds) -> Option<Drawn> {
-        let region = bounds.intersect(canvas);
-        let (width, height) = region_size(region)?;
-        let mut pixmap = Pixmap::new(width, height);
-        if pixmap.data().is_empty() {
-            return None;
-        }
-        let area = Bounds {
-            x1: region.x0.saturating_add(width.into()),
-            y1: region.y0.saturating_add(height.into()),
-            ..region
-        };
-        let (pixels, _) = pixmap.data_as_u8_slice_mut().as_chunks_mut();
-        sprites::lay((posed, bounds), area, (area, pixels), self.level);
-        Some(Drawn { pixmap: Arc::new(pixmap), x: region.x0, y: region.y0 })
     }
 
     /// Draws a shadow, which is drawn moved by `by`, apart: its outline's
@@ -672,25 +530,18 @@ impl Renderer {
         let shown = region.shifted(by.0, by.1);
         let (width, height) = region_size(region)?;
         let mut context = RenderContext::new_with(width, height, self.settings());
-        let mut resources = Resources::new();
-        let mut pixmap = Pixmap::new(width, height);
-        let all = Bounds { x0: 0, y0: 0, x1: width.into(), y1: height.into() };
-        // One part alone is drawn where it is.
-        let mut together = Vec::new();
-        let pixels = (pixmap.data_as_u8_slice_mut(), vec![all], &mut together);
-        let mut board =
-            Board::new(&mut context, &mut resources, pixels, self.level, prepared.blends);
-        board.place((region.x0, region.y0));
+        let origin = (region.x0, region.y0);
         Replay {
             items,
             prepared,
-            areas: &Areas { all: region, each: Vec::new() },
-            by: (0, 0),
+            origin,
+            area: region,
             masks: MaskTools { tools: &mut None, settings: self.settings(), size: (width, height) },
             text: &mut TextTools::default(),
         }
-        .replay(&mut board, begin + 1, group.end);
-        board.finish();
+        .replay(&mut context, begin + 1, group.end);
+        let mut pixmap = Pixmap::new(width, height);
+        render(&mut context, &mut pixmap, &mut Resources::new());
         let shown = (shown.x0, shown.y0);
         effects::blur_pixels(pixmap.data_as_u8_slice_mut(), width, height, sigma, shown);
         Some(Drawn { pixmap: Arc::new(pixmap), x: region.x0, y: region.y0 })
@@ -722,165 +573,105 @@ impl MaskTools<'_> {
 
 /// What a context has begun and must end, innermost last.
 enum Open {
-    /// A clip to whole pixels, between which sprites are laid.
     Clip,
-    /// Any other clip.
-    Cut,
     Layer,
     /// What was drawn moved, by this much.
     Moved((i32, i32)),
-    /// A part, which is drawn as it is.
-    Part,
 }
 
 /// One context's replay of a range of a scene's items.
 struct Replay<'a> {
     items: &'a [Item],
     prepared: &'a Prepared,
-    /// The scene's pixels that are drawn: items that miss them are skipped.
-    areas: &'a Areas,
-    /// How far the items replayed now are drawn moved.
-    by: (i32, i32),
+    /// The context's top left, in the scene's pixels.
+    origin: (i32, i32),
+    /// The scene's pixels the context holds: items that miss them are
+    /// skipped.
+    area: Bounds,
     masks: MaskTools<'a>,
     text: &'a mut TextTools,
 }
 
 impl Replay<'_> {
-    /// Draws what follows moved by `by` pixels more: the board's place among
-    /// the items is as much the other way.
-    fn moved(&mut self, board: &mut Board<'_>, by: (i32, i32)) {
-        self.by = (self.by.0.saturating_add(by.0), self.by.1.saturating_add(by.1));
-        board.place(back_from(board.origin(), by));
+    /// Draws what follows moved by `by` pixels more: the context's place
+    /// among the items is as much the other way.
+    fn moved(&mut self, context: &mut RenderContext, by: (i32, i32)) {
+        self.origin = (self.origin.0.saturating_sub(by.0), self.origin.1.saturating_sub(by.1));
+        self.area = back(self.area, by);
+        context.set_transform(translate(self.origin.0, self.origin.1));
     }
 
-    /// Draws `items[start..stop]` on `board`, which is placed among them.
-    fn replay(&mut self, board: &mut Board<'_>, start: usize, stop: usize) {
+    /// Draws `items[start..stop]` into `context`.
+    fn replay(&mut self, context: &mut RenderContext, start: usize, stop: usize) {
         let items = self.items;
+        self.moved(context, (0, 0));
         let mut open = Vec::new();
         let mut index = start;
         while index < stop {
             let item = &items[index];
             index += 1;
-            let bounds = item.bounds();
-            let meets = self.areas.meet(bounds, self.by);
-            if let Item::Begin(group) = item {
-                if !meets || matches!(group.kind, GroupKind::Blur { .. }) {
-                    if meets {
-                        let drawn = self.prepared.drawn(index - 1);
-                        board.draw(bounds, |context| draw_apart(context, drawn));
-                    }
-                    index = group.end + 1;
-                    continue;
-                }
-                open.push(self.open(board, &group.kind));
-                continue;
-            }
-            if let Item::End = item {
-                match open.pop() {
-                    Some(Open::Clip) => board.pop_clip(),
-                    Some(Open::Cut) => board.end_group(RenderContext::pop_clip),
-                    Some(Open::Layer) => board.end_group(RenderContext::pop_layer),
-                    Some(Open::Moved((x, y))) => self.moved(board, (-x, -y)),
-                    Some(Open::Part) => {}
-                    None => unreachable!("every end in a replayed range has its begin there"),
-                }
-                continue;
-            }
-            if !meets {
-                continue;
-            }
+            let (area, origin) = (self.area, self.origin);
             match item {
-                Item::Fill(fill, _) => board.draw(bounds, |context| draw_fill(context, fill)),
-                Item::Glyphs(run, _) => {
-                    let (placed, origin) = (self.prepared.placed(index - 1), board.origin());
-                    board.draw(bounds, |context| {
-                        text::paint(context, run, bounds, placed, origin, self.text);
-                    });
-                }
-                Item::Sprite(posed, _) if board.lays() => board.lay(posed, bounds),
-                Item::Sprite(posed, _) if posed.light => {
-                    let drawn = self.prepared.drawn(index - 1);
-                    board.draw(bounds, |context| {
-                        context.push_blend_layer(BlendMode::Screen.to_peniko());
-                        draw_apart(context, drawn);
-                        context.pop_layer();
-                    });
-                }
-                Item::Live(placed, _) => match self.prepared.live(index - 1) {
-                    Some(Live::Moved { scene, prepared, by }) => {
-                        self.replay_live(board, placed, (scene, prepared), *by);
+                Item::Fill(fill, bounds) => {
+                    if bounds.meets(area) {
+                        draw_fill(context, fill);
                     }
-                    Some(Live::Posed(posed)) if board.lays() => board.lay(posed, bounds),
-                    _ => {
-                        let drawn = self.prepared.drawn(index - 1);
-                        board.draw(bounds, |context| draw_apart(context, drawn));
+                }
+                Item::Glyphs(run, bounds) => {
+                    if bounds.meets(area) {
+                        let placed = self.prepared.placed(index - 1);
+                        text::paint(context, run, *bounds, placed, origin, self.text);
                     }
+                }
+                Item::Shadow(_, bounds) => {
+                    if bounds.meets(area) {
+                        draw_apart(context, self.prepared.drawn(index - 1));
+                    }
+                }
+                Item::Begin(group) => {
+                    if !group.bounds.meets(area) {
+                        index = group.end + 1;
+                        continue;
+                    }
+                    match &group.kind {
+                        GroupKind::Clip(Geometry::Rect(rect)) => {
+                            context.push_clip_rect(rect);
+                            open.push(Open::Clip);
+                        }
+                        GroupKind::Clip(Geometry::Path(path)) => {
+                            context.push_clip_path(path);
+                            open.push(Open::Clip);
+                        }
+                        GroupKind::Layer { opacity, blend, mask } => {
+                            let mask = mask.as_ref().map(|fill| self.masks.mask(fill, origin));
+                            context.push_layer(
+                                None,
+                                Some(blend.to_peniko()),
+                                Some(*opacity),
+                                mask,
+                                None,
+                            );
+                            open.push(Open::Layer);
+                        }
+                        GroupKind::Blur { .. } => {
+                            draw_apart(context, self.prepared.drawn(index - 1));
+                            index = group.end + 1;
+                        }
+                        GroupKind::Moved { by } => {
+                            self.moved(context, *by);
+                            open.push(Open::Moved(*by));
+                        }
+                    }
+                }
+                Item::End => match open.pop() {
+                    Some(Open::Clip) => context.pop_clip(),
+                    Some(Open::Layer) => context.pop_layer(),
+                    Some(Open::Moved((x, y))) => self.moved(context, (-x, -y)),
+                    None => unreachable!("every end in a replayed range has its begin there"),
                 },
-                Item::Shadow(..) | Item::Sprite(..) => {
-                    let drawn = self.prepared.drawn(index - 1);
-                    board.draw(bounds, |context| draw_apart(context, drawn));
-                }
-                Item::Begin(_) | Item::End => {}
             }
         }
         debug_assert!(open.is_empty(), "a replayed range ends every group it begins");
-    }
-
-    /// Draws what a live scene shows, moved by `by`, cut to its pixels.
-    fn replay_live(
-        &mut self,
-        board: &mut Board<'_>,
-        placed: &live::Placed,
-        (scene, prepared): (&Scene, &Prepared),
-        by: (i32, i32),
-    ) {
-        let items = scene.items();
-        let mut own = Replay {
-            items,
-            prepared,
-            areas: self.areas,
-            by: self.by,
-            masks: MaskTools { tools: &mut *self.masks.tools, ..self.masks },
-            text: &mut *self.text,
-        };
-        own.moved(board, by);
-        let Bounds { x0, y0, x1, y1 } = placed.pixels();
-        let [x0, y0, x1, y1] = [x0, y0, x1, y1].map(f64::from);
-        board.push_clip(Rect::new(x0, y0, x1, y1));
-        own.replay(board, 0, items.len());
-        board.pop_clip();
-        own.moved(board, (-by.0, -by.1));
-    }
-
-    /// Begins a group of `kind`, which is no blur.
-    fn open(&mut self, board: &mut Board<'_>, kind: &GroupKind) -> Open {
-        match kind {
-            GroupKind::Clip(clip) if let Some(rect) = clip.whole_pixels() => {
-                board.push_clip(rect);
-                Open::Clip
-            }
-            GroupKind::Clip(clip) => {
-                board.begin_group(|context| match clip {
-                    Geometry::Rect(rect) => context.push_clip_rect(rect),
-                    Geometry::Path(path) => context.push_clip_path(path),
-                });
-                Open::Cut
-            }
-            GroupKind::Layer { opacity, blend, mask } => {
-                let mask = mask.as_ref().map(|fill| self.masks.mask(fill, board.origin()));
-                let blend = Some(blend.to_peniko());
-                board.begin_group(|context| {
-                    context.push_layer(None, blend, Some(*opacity), mask, None);
-                });
-                Open::Layer
-            }
-            GroupKind::Moved { by } => {
-                self.moved(board, *by);
-                Open::Moved(*by)
-            }
-            GroupKind::Part { .. } => Open::Part,
-            GroupKind::Blur { .. } => unreachable!("a blurred group is drawn apart"),
-        }
     }
 }
 
@@ -913,36 +704,41 @@ fn fill_geometry(context: &mut RenderContext, geometry: &Geometry) {
 
 /// Composites what was drawn apart, pixel for pixel, at its place.
 fn draw_apart(context: &mut RenderContext, drawn: Option<&Drawn>) {
-    if let Some(Drawn { pixmap, x, y }) = drawn {
-        paint_pixels(context, pixmap, (*x, *y));
-    }
-}
-
-/// Paints `pixmap`, pixel for pixel, with its top left at `at`.
-fn paint_pixels(context: &mut RenderContext, pixmap: &Arc<Pixmap>, at: (i32, i32)) {
-    let (x, y) = (f64::from(at.0), f64::from(at.1));
-    let (width, height) = (f64::from(pixmap.width()), f64::from(pixmap.height()));
+    let Some(drawn) = drawn else { return };
+    let (x, y) = (f64::from(drawn.x), f64::from(drawn.y));
+    let (width, height) = (f64::from(drawn.pixmap.width()), f64::from(drawn.pixmap.height()));
     let sampler = ImageSampler {
         x_extend: Extend::Pad,
         y_extend: Extend::Pad,
         quality: ImageQuality::Low,
         alpha: 1.0,
     };
-    let image = Image { image: ImageSource::Pixmap(Arc::clone(pixmap)), sampler };
+    let image = Image { image: ImageSource::Pixmap(Arc::clone(&drawn.pixmap)), sampler };
     context.set_fill_rule(vello_common::peniko::Fill::NonZero);
     context.set_paint_transform(Affine::translate((x, y)));
     context.set_paint(PaintType::Image(image));
     context.fill_rect(&Rect::new(x, y, x + width, y + height));
 }
 
-/// Draws a context's scene into `pixmap`, over transparent black, with the
-/// 8-bit pipeline.
+/// Draws a context's scene into `pixmap`, over transparent black.
 fn render(context: &mut RenderContext, pixmap: &mut Pixmap, resources: &mut Resources) {
+    render_from(context, pixmap.as_mut(), resources, (0, 0));
+}
+
+/// Draws the context's pixels from (`x`, `y`) on into `pixels`, as many as
+/// they hold, over transparent black, with the 8-bit pipeline.
+fn render_from(
+    context: &mut RenderContext,
+    pixels: PixmapMut<'_>,
+    resources: &mut Resources,
+    (x, y): (i32, i32),
+) {
     let settings = vello_cpu::RasterizerSettings {
         render_mode: RenderMode::OptimizeSpeed,
+        offset: (-x, -y),
         ..Default::default()
     };
-    context.render_with(pixmap.as_mut(), resources, settings);
+    context.render_with(pixels, resources, settings);
 }
 
 /// A transform that brings the point `(x, y)` to the origin.
@@ -956,41 +752,26 @@ fn translate(x: i32, y: i32) -> Affine {
 /// rectangle together, or that overlap by more than their joining adds, are
 /// one.
 fn parts_of(damage: &[PixelRect], width: u16, height: u16) -> Vec<Part> {
-    let mut pieces: Vec<Part> = Vec::with_capacity(damage.len());
+    let mut parts: Vec<Part> = Vec::new();
     for rect in damage.iter().filter(|rect| !rect.is_empty()) {
         let columns = spans(rect.x, rect.right(), width);
         for (top, bottom) in spans(rect.y, rect.bottom(), height) {
             for &(left, right) in &columns {
                 let tile = (left / TILE * TILE, top / TILE * TILE);
                 let area = PixelRect { x: left, y: top, width: right - left, height: bottom - top };
-                pieces.push(Part { tile, area });
+                let joined = parts.iter_mut().filter(|part| part.tile == tile).find_map(|part| {
+                    let both = part.area.union(&area);
+                    (both.area() <= part.area.area() + area.area()).then_some((part, both))
+                });
+                match joined {
+                    Some((part, both)) => part.area = both,
+                    None => parts.push(Part { tile, area }),
+                }
             }
         }
     }
-    // Each tile's in turn, in the order they came.
-    pieces.sort_by_key(|piece| (piece.tile.1, piece.tile.0));
-    let mut parts: Vec<Part> = Vec::with_capacity(pieces.len());
-    for pieces in pieces.chunk_by(|one, other| one.tile == other.tile) {
-        let first = parts.len();
-        for piece in pieces {
-            let joined = parts[first..].iter_mut().find_map(|part| {
-                let both = part.area.union(&piece.area);
-                (both.area() <= part.area.area() + piece.area.area()).then_some((part, both))
-            });
-            match joined {
-                Some((part, both)) => part.area = both,
-                None => parts.push(*piece),
-            }
-        }
-        parts[first..].sort_unstable_by_key(|part| (part.area.y, part.area.x));
-    }
+    parts.sort_unstable_by_key(|part| (part.tile.1, part.tile.0, part.area.y, part.area.x));
     parts
-}
-
-/// All the pixels that a draw of `damage` replaces in a target of `width` by
-/// `height` pixels, which are more than those of `damage`.
-pub(crate) fn replaced(damage: &[PixelRect], width: u16, height: u16) -> Vec<PixelRect> {
-    parts_of(damage, width, height).iter().map(|part| part.area).collect()
 }
 
 /// The pixels from `start` to `end`, rounded out to whole blocks and cut to
@@ -1048,11 +829,6 @@ fn back(bounds: Bounds, by: (i32, i32)) -> Bounds {
     bounds.shifted(by.0.saturating_neg(), by.1.saturating_neg())
 }
 
-/// The place `at` among items that are drawn moved by `by`.
-fn back_from(at: (i32, i32), by: (i32, i32)) -> (i32, i32) {
-    (at.0.saturating_sub(by.0), at.1.saturating_sub(by.1))
-}
-
 /// The pixels a draw needs of a scene, in the scene's own: what is between
 /// two places that changed is not drawn, so nothing is made for it.
 #[derive(Debug)]
@@ -1092,41 +868,18 @@ struct Needed {
     shadows: Vec<(usize, (i32, i32))>,
     blurs: Vec<(usize, (i32, i32))>,
     runs: Vec<usize>,
-    /// Each with how far it is drawn moved, if it is drawn apart: inside what
-    /// the context draws as one, nothing goes straight onto the pixels.
-    sprites: Vec<(usize, Option<(i32, i32)>)>,
-    live: Vec<NeededLive>,
-    /// Whether something blends with what is beneath it, other than by
-    /// covering it: a sprite that is light does so itself unless it is drawn
-    /// apart.
-    blends: bool,
 }
 
-/// A live scene that is needed.
-#[derive(Clone, Copy, Debug)]
-struct NeededLive {
-    index: usize,
-    /// How far it is drawn moved.
-    by: (i32, i32),
-    /// Whether what it shows is drawn as sprites in a faded group are.
-    apart: bool,
-    /// Whether all of it is needed, as in a blurred group.
-    whole: bool,
-}
-
-/// The shadows, blurred groups, glyph runs, sprites and live scenes whose pixels `areas`
-/// need: those that meet one, and those inside a needed blurred group, which
-/// is drawn whole. The items are drawn moved by `by`, and `apart` tells that
-/// they are all in a faded group.
-fn needed((items, mut by, mut apart): (&[Item], (i32, i32), bool), areas: &Areas) -> Needed {
+/// The shadows, blurred groups and glyph runs whose pixels `areas` need:
+/// those that meet one, and those inside a needed blurred group, which is
+/// drawn whole.
+fn needed(items: &[Item], areas: &Areas) -> Needed {
     let mut needed = Needed::default();
-    // The ends of the groups the walk is inside whose sprites are drawn
-    // another way than those around them, and which way that was.
-    let mut ways: Vec<(usize, bool)> = Vec::new();
     // The ends of the needed blurred groups the walk is inside, and of the
     // moved ones, each with how far what is around it is moved.
     let mut inside: Vec<usize> = Vec::new();
     let mut moved: Vec<(usize, (i32, i32))> = Vec::new();
+    let mut by = (0, 0);
     for (index, item) in items.iter().enumerate() {
         while inside.last().is_some_and(|&end| index > end) {
             inside.pop();
@@ -1134,40 +887,18 @@ fn needed((items, mut by, mut apart): (&[Item], (i32, i32), bool), areas: &Areas
         while let Some((_, around)) = moved.pop_if(|(end, _)| index > *end) {
             by = around;
         }
-        while let Some((_, around)) = ways.pop_if(|(end, _)| index > *end) {
-            apart = around;
-        }
         let wanted = !inside.is_empty() || areas.meet(item.bounds(), by);
         match item {
             Item::Shadow(..) if wanted => needed.shadows.push((index, by)),
             Item::Glyphs(..) if wanted => needed.runs.push(index),
-            Item::Sprite(posed, _) if wanted => {
-                needed.sprites.push((index, apart.then_some(by)));
-                needed.blends |= apart && posed.light;
-            }
-            Item::Live(..) if wanted => {
-                needed.live.push(NeededLive { index, by, apart, whole: !inside.is_empty() });
-            }
-            Item::Begin(group) => match &group.kind {
+            Item::Begin(group) => match group.kind {
                 GroupKind::Blur { .. } if wanted => {
                     needed.blurs.push((index, by));
                     inside.push(group.end);
-                    // It is drawn on pixels of its own.
-                    ways.push((group.end, apart));
-                    apart = false;
                 }
                 GroupKind::Moved { by: (x, y) } => {
                     moved.push((group.end, by));
-                    by = (by.0.saturating_add(*x), by.1.saturating_add(*y));
-                }
-                GroupKind::Layer { blend, .. } => {
-                    needed.blends |= wanted && *blend != BlendMode::Normal;
-                    ways.push((group.end, apart));
-                    apart = true;
-                }
-                GroupKind::Clip(clip) if clip.whole_pixels().is_none() => {
-                    ways.push((group.end, apart));
-                    apart = true;
+                    by = (by.0.saturating_add(x), by.1.saturating_add(y));
                 }
                 _ => {}
             },

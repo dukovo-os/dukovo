@@ -97,17 +97,6 @@ fn line(version: &str) -> &str {
     version.get(..end).unwrap_or(version)
 }
 
-/// The version of the crate `name` that an app which asks for none is best
-/// given: the newest that `changed` has.
-#[must_use]
-pub fn best<'p>(changed: &'p [Patch], name: &str) -> Option<&'p str> {
-    let numbers = |version: &str| -> Vec<u64> {
-        version.split(['.', '-', '+']).map_while(|part| part.parse().ok()).collect()
-    };
-    let versions = changed.iter().filter(|patch| patch.name == name).map(|p| p.version.as_str());
-    versions.max_by_key(|version| numbers(version))
-}
-
 /// Whether `patch` is of the crate `package` is, or of a version of it that
 /// Cargo takes for the same.
 fn is_for(patch: &Patch, package: &Package) -> bool {
@@ -150,14 +139,14 @@ pub struct Settled {
 /// read.
 pub fn settle(
     file: &Path,
-    package_name: &str,
+    package: &str,
     (given, changed): (&[Patch], &[Patch]),
     say: &dyn Fn(&str),
     cargo: impl Fn(&str) -> Command,
 ) -> Result<Settled> {
     let patches = [given, changed].concat();
     let reached = || -> Result<BTreeSet<Package>> {
-        lock::reached(&read(file)?, package_name)
+        lock::reached(&read(file)?, package)
             .map_err(|why| Error::new(format!("{}: {why}", file.display())))
     };
     // What it prints is every dependency's description.
@@ -181,7 +170,11 @@ pub fn settle(
             let mut update = cargo("update");
             update.arg("-p").arg(format!("{}@{}", package.name, package.version));
             if let Err(why) = output(update.args(["--precise", &patch.version])) {
-                refused = Some(asks_for_another(why, package_name, patch));
+                refused = Some(why.hint(format!(
+                    "Dukovo changes {0} {1}, and a crate the app needs does not take that \
+                     version: give the app a version of that crate that takes {0} {1}",
+                    patch.name, patch.version
+                )));
                 continue;
             }
             moved = true;
@@ -197,26 +190,6 @@ pub fn settle(
     Err(refused.unwrap_or_else(|| {
         Error::new(format!("{}: Cargo keeps other versions than Dukovo changes", file.display()))
     }))
-}
-
-/// The error `why`, by which Cargo refuses the version of `patch`, with what
-/// to do: in the `Cargo.toml` of `package`, the app's, if that asks for
-/// another one, and with the crate that does so otherwise.
-fn asks_for_another(why: Error, package: &str, patch: &Patch) -> Error {
-    let Patch { name, version, .. } = patch;
-    // Cargo names who asks, and then the folder of one that has one.
-    let by_the_app = why.to_string().contains(&format!("required by package `{package} v"));
-    why.hint(if by_the_app {
-        format!(
-            "Dukovo changes {name} {version}, and Cargo.toml asks for another one: \
-             `cargo add {name}@{version}` writes the version that runs on Dukovo"
-        )
-    } else {
-        format!(
-            "Dukovo changes {name} {version}, and a crate the app needs does not take that \
-             version: give the app a version of that crate that takes {name} {version}"
-        )
-    })
 }
 
 /// Whether [`settle`] would leave `lock`, the text of the app's
@@ -477,31 +450,8 @@ source = "registry+https://example.org/index"
         let scratch = Scratch::new("refused");
         let why = scratch.settle("[ ${3%@*} = libc ]").unwrap_err();
         assert!(why.to_string().contains("libc is needed"), "{why}");
-        let hint = why.hint.unwrap();
-        assert!(hint.starts_with("Dukovo changes libc 0.2.191, and a crate"), "{hint}");
+        assert!(why.hint.unwrap().starts_with("Dukovo changes libc 0.2.191,"));
         let updates = scratch.asked().matches("update").count();
         assert_eq!(updates, 3, "it ends once a round has moved nothing");
-    }
-
-    #[test]
-    fn a_version_the_app_itself_asks_for_is_put_right_in_its_cargo_toml() {
-        let patch = patch("tokio", "1.54.1", None);
-        let refused = |by: &str| {
-            let why = format!("failed to select a version\nrequired by package `{by}`");
-            asks_for_another(Error::new(why), "notes", &patch).hint.unwrap()
-        };
-        assert!(refused("notes v0.1.0 (/home/ada/notes)").contains("`cargo add tokio@1.54.1`"));
-        for other in ["notes-kit v0.1.0 (/home/ada/notes-kit)", "hyper v1.9.0"] {
-            assert!(refused(other).contains("a crate the app needs"), "{other}");
-        }
-    }
-
-    #[test]
-    fn the_newest_of_a_crate_s_changed_versions_is_the_best() {
-        let of = |name: &str, version: &str| patch(name, version, None);
-        let changed = [of("random", "0.4.3"), of("random", "0.10.1"), of("mio", "1.2.4")];
-        assert_eq!(best(&changed, "random"), Some("0.10.1"));
-        assert_eq!(best(&changed, "mio"), Some("1.2.4"));
-        assert_eq!(best(&changed, "serde"), None);
     }
 }

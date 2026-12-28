@@ -72,3 +72,6 @@ hotel's network a week later.
   addresses, as many homes have them, is let in too, and the sheet says so.
   Who opens a share there still needs an account here and its password. Over
   NFS they need neither, which is why the sheet warns of that kind.
+- The networks are those of the moment when the folder is shared. An IPv6
+  network that the same card gets later is not among them: computers there
+  reach the share over IPv4 until it is shared again.

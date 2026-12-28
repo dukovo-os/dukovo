@@ -15,43 +15,41 @@
 //! the paragraphs the editing core reaches and those in view and a screen
 //! above and below (`Stacked`), so a key costs the same in a field as in a
 //! document of millions of lines; those paragraphs are what it paints and
-//! gives the screen reader. `events` holds what an event does and `draw`
-//! what is drawn and read. When a caret or a selection is drawn in the wrong
-//! place, start at `Input::settle`.
-
-mod draw;
-mod events;
+//! gives the screen reader. When a key does something unexpected, start at
+//! `key_intent` and `Input::event`; when a caret or a selection is drawn in
+//! the wrong place, at `Input::settle`.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::num::NonZeroU8;
 use std::ops::Range;
-use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dukui_platform::{CursorShape, Key, Named};
+use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size, Vector};
+use dukui_render::glyph::Antialias;
 use dukui_text::edit::{
-    Block, Changes, Editing, Intent, Layouts, Selection, ShownAs, Source, Splice, Stacked, Unit,
-    is_break,
+    Change, ChangeKind, Changes, Editing, Intent, Layouts, Motion, Selection, Source, Splice,
+    Stacked, Unit, graphemes, is_break, word_starts,
 };
-use dukui_text::{Direction, Laid, Options, TextAlign, TextStyle};
+use dukui_text::{Laid, Options, TextAlign, TextStyle};
 
-use super::super::look::text_options;
+use super::super::look::{text_options, underline};
 use super::frame::free_before;
+use crate::access::{self, Action, TextRun};
+use crate::clipboard::ClipboardData;
 use crate::keep::{ScrollPlace, TextPlace};
-use crate::widget::{Content, LayoutCx, TextInputState};
-
-pub(super) use draw::{Dress, Plain};
+use crate::render::Painter;
+use crate::standard::Standard;
+use crate::widget::{
+    AccessCx, Content, Event, EventCx, KeyEvent, KeyPhase, LayoutCx, PaintCx, PointerButton,
+    PointerEvent, PointerPhase, ScrollDelta, TextInputState,
+};
+use crate::{CommandState, Text};
 
 /// How long after a press a second one on the same place is a double
 /// click, in the microseconds of a pointer event's time.
 const MULTI_CLICK: u64 = 500_000;
-
-/// The most times the text above the view is laid out to find how tall it is.
-/// Each pass lays out some of the paragraphs of one view's height, and a few
-/// do.
-const PASSES_MOST: usize = 16;
 
 /// How far a second press may be from the first, in logical pixels.
 const MULTI_CLICK_REACH: f64 = 4.0;
@@ -111,6 +109,17 @@ thread_local! {
     pub(super) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The whole characters of `text` in its first `most` bytes.
+fn first_part(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    // Cut a little further on, so that the last cluster within `most` is
+    // seen whole.
+    let ends = graphemes(&text[..text.floor_char_boundary(most.saturating_add(64))]);
+    &text[..ends[ends.partition_point(|end| *end <= most) - 1]]
+}
+
 /// A run of presses on one place: a click, a double click, a triple click.
 #[derive(Clone, Copy, Debug, Default)]
 struct Clicks {
@@ -132,32 +141,13 @@ impl Clicks {
     }
 }
 
-/// A line of the text in view, or a part of a long one, in the control.
-pub(super) struct LineInView {
-    /// Which line of the text it is, counted from 0.
-    pub(super) number: usize,
-    /// Its bytes, without the line break.
-    pub(super) range: Range<usize>,
-    /// Whether the line starts with it.
-    pub(super) starts: bool,
-    pub(super) top: f64,
-    pub(super) height: f64,
-    /// How tall the first of the lines it wraps to is.
-    pub(super) line: f64,
-    /// Its first baseline, from its top.
-    pub(super) baseline: f64,
-}
-
-/// Where the words of some layouts start.
-type Words = Vec<(Arc<Laid>, Rc<[usize]>)>;
+/// A paragraph laid out, with its range in the source and its top.
+type Shown = (Range<usize>, Arc<Laid>, f64);
 
 /// The editing core and the layouts of one text control.
 pub(super) struct Input {
     pub(super) editing: Editing,
     layouts: Stacked,
-    /// How many columns there are from one tab stop to the next, for code,
-    /// which reads left to right where nothing in a line says otherwise.
-    code: Option<NonZeroU8>,
     /// Where the text box is in the control, in logical pixels from its
     /// top-left corner.
     view: Rect,
@@ -170,15 +160,8 @@ pub(super) struct Input {
     /// of them all, those not laid out yet taken at one line each.
     size: Size,
     /// The paragraphs in view and a screen above and below, laid out:
-    /// what is painted and given the screen reader, each with the bytes of
-    /// the line break after it.
-    band: Vec<(Block, usize)>,
-    /// Where the words of the blocks the reader was last given start, so that
-    /// a key finds those of the block it changed alone.
-    words: RefCell<Words>,
-    /// Where the first row in view starts, and how far below its top the
-    /// view does.
-    first: Option<(usize, f64)>,
+    /// what is painted and given the screen reader.
+    band: Vec<Shown>,
     /// The primary cursor in the text's coordinates.
     caret: Rect,
     /// The selection's rectangles in the text's coordinates, of the part in
@@ -212,14 +195,11 @@ impl Input {
         Input {
             editing: Editing::default(),
             layouts: Stacked::new(shaper, style, Options::default(), None, scale),
-            code: None,
             view: Rect::default(),
             free_before: 0.0,
             scroll: Vector::new(0.0, 0.0),
             size: Size::default(),
             band: Vec::new(),
-            words: RefCell::default(),
-            first: None,
             caret: Rect::default(),
             highlights: Vec::new(),
             clicks: Clicks::default(),
@@ -230,28 +210,6 @@ impl Input {
             middle: None,
             returning: None,
         }
-    }
-
-    /// The input for code: a line of any length is laid out in parts as it
-    /// comes into view, tabs end at stops, wrapped lines keep their
-    /// indentation, and it is laid out as `shown_as` gives it.
-    pub(super) fn for_code(mut self, stops: NonZeroU8, shown_as: ShownAs) -> Input {
-        self.layouts = self.layouts.in_parts().shown_as(shown_as);
-        self.set_tab_stops(stops);
-        self
-    }
-
-    /// Lays code out with `stops` columns from one tab stop to the next, at
-    /// the next layout.
-    pub(super) fn set_tab_stops(&mut self, stops: NonZeroU8) {
-        self.code = Some(stops);
-    }
-
-    /// The options the text is laid out in.
-    fn options(&self, cx: &LayoutCx<'_>) -> Options {
-        let direction =
-            if self.code.is_some() { Direction::LeftToRight } else { cx.inherited.direction };
-        Options { tab_stops: self.code, ..text_options(cx.env(), direction, &Options::default()) }
     }
 
     /// The selection and the scroll, for the window's next run.
@@ -302,109 +260,14 @@ impl Input {
         wrap: bool,
         align: TextAlign,
     ) {
-        let options = self.options(cx);
-        let free_before = if wrap { 0.0 } else { free_before(align, options.direction) };
+        let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
         let reformatted =
             self.layouts.set_format(options, wrap.then_some(view.width()), cx.scale());
+        let free_before = if wrap { 0.0 } else { free_before(align, cx.inherited.direction) };
         let moved = reformatted || view != self.view || free_before != self.free_before;
-        // Code whose caret is out of sight keeps its first line in view
-        // where it is: a log is read while it grows.
-        let still = moved && self.code.is_some() && self.view.width() > 0.0 && !self.caret_shows();
         self.view = view;
         self.free_before = free_before;
-        if still && let Some(first) = self.first {
-            self.scroll_back_to(source, first);
-        }
-        self.settle(source, moved && !still);
-    }
-
-    /// Scrolls so that the view starts `from` below the top of the row that
-    /// holds the byte `start`, however the text is laid out.
-    fn scroll_back_to(&mut self, source: &dyn Source, (start, from): (usize, f64)) {
-        let start = start.min(source.len());
-        let splice = self.editing.splice();
-        // Each paragraph laid out says more of how tall the others are taken
-        // to be, so the row is looked for once the caret's and its own are.
-        self.find_caret(source, &splice);
-        let mut layouts = self.layouts.over(source, &splice);
-        layouts.block(start, false);
-        let block = layouts.block(start, false);
-        let at = block.local(start);
-        let row = block.laid.lines().iter().rfind(|row| row.range.start <= at);
-        self.scroll.y = block.at.y + row.map_or(0.0, |row| row.top) + from;
-    }
-
-    /// Whether some of the caret is in view.
-    fn caret_shows(&self) -> bool {
-        self.caret.bottom() > self.scroll.y && self.caret.top() < self.scroll.y + self.view.height()
-    }
-
-    /// Hides the lines `lines`, counted from 0, in order and apart, from the
-    /// next layout on.
-    pub(super) fn hide(&mut self, lines: Vec<Range<usize>>) {
-        self.layouts.hide(lines);
-    }
-
-    /// The size of the text, and how far it is scrolled.
-    pub(super) fn size(&self) -> Size {
-        self.size
-    }
-
-    pub(super) fn scroll(&self) -> Vector {
-        self.scroll
-    }
-
-    /// Whether the last line shows whole.
-    pub(super) fn at_end(&self) -> bool {
-        self.scroll.y + self.view.height() + 1.0 >= self.size.height
-    }
-
-    /// Scrolls to `to`, held to the text. Returns whether it moved.
-    pub(super) fn scroll_to(&mut self, source: &dyn Source, to: Vector) -> bool {
-        let before = self.scroll;
-        self.scroll = to;
-        self.keep_scroll_in_text();
-        if self.scroll == before {
-            return false;
-        }
-        self.returning = None;
-        let splice = self.editing.splice();
-        self.fill(source, &splice);
-        self.find_highlights(source, &splice);
-        true
-    }
-
-    /// Where the lines that show at `heights` of the text start.
-    pub(super) fn starts_at(
-        &mut self,
-        source: &dyn Source,
-        heights: impl Iterator<Item = f64>,
-    ) -> Vec<usize> {
-        let splice = self.editing.splice();
-        let mut layouts = self.layouts.over(source, &splice);
-        heights.map(|height| layouts.start_at(height)).collect()
-    }
-
-    /// The lines in view, from the top, where they are in the control. The
-    /// parts a long line is laid out in are each one of them, side by side
-    /// ones together.
-    pub(super) fn lines_in_view(&self) -> impl Iterator<Item = LineInView> + '_ {
-        let top = self.text_origin().y;
-        let from = self.scroll.y + 0.5;
-        let mut before = None;
-        self.seen().filter(move |block| block.bottom() > from).filter_map(move |block| {
-            let first = block.row().is_none() || before != Some(block.paragraph);
-            before = Some(block.paragraph);
-            first.then(|| LineInView {
-                number: block.paragraph,
-                range: block.row().cloned().unwrap_or_else(|| block.range.clone()),
-                starts: block.starts_paragraph() || block.row().is_some(),
-                top: top + block.at.y,
-                height: block.bottom() - block.at.y,
-                line: block.laid.lines().first().map_or(0.0, |line| line.height),
-                baseline: block.laid.first_baseline(),
-            })
-        })
+        self.settle(source, moved);
     }
 
     /// The height `source` takes laid out in a box as wide as `view`,
@@ -417,11 +280,11 @@ impl Input {
         view: Rect,
         most: f64,
     ) -> f64 {
-        let options = self.options(cx);
+        let options = text_options(cx.env(), cx.inherited.direction, &Options::default());
         self.layouts.set_format(options, Some(view.width()), cx.scale());
         let splice = self.editing.splice();
         let mut layouts = self.layouts.over(source, &splice);
-        layouts.band(0.0..most, 0.0..view.width());
+        layouts.band(0.0..most);
         layouts.size().height
     }
 
@@ -462,7 +325,7 @@ impl Input {
     /// Where the first line's baseline is, from the control's top.
     pub(super) fn baseline(&self) -> f64 {
         let first = match self.band.first() {
-            Some((block, _)) if block.range.start == 0 => block.laid.first_baseline(),
+            Some((range, laid, _)) if range.start == 0 => laid.first_baseline(),
             _ => self.layouts.line_baseline(),
         };
         self.view.top() - self.scroll.y + first
@@ -471,11 +334,6 @@ impl Input {
     /// The box of the text in the control.
     pub(super) fn view(&self) -> Rect {
         self.view
-    }
-
-    /// Lays `source` out again and leaves the text where it is scrolled.
-    pub(super) fn relay_still(&mut self, source: &dyn Source) {
-        self.settle(source, false);
     }
 
     /// Finds the caret, scrolls so that it shows when `reveal`, lays out
@@ -547,50 +405,52 @@ impl Input {
     /// to be moves the text under it, so the scroll moves with it and the
     /// text in view stays still (section 13.4).
     fn fill(&mut self, source: &dyn Source, splice: &Splice) {
-        let (width, height) = (self.view.width(), self.view.height());
-        let across = |x: f64| x - width..x + 2.0 * width;
+        let height = self.view.height();
         let mut layouts = self.layouts.over(source, splice);
-        let anchor = layouts.block_at(Point::new(self.scroll.x, self.scroll.y));
-        let mut stood = anchor.at;
-        for _ in 0..PASSES_MOST {
-            // Taller paragraphs fill the height sooner than they were taken
-            // to, and leave some below them that are not laid out.
-            layouts.band(self.scroll.y - height..self.scroll.y, across(self.scroll.x));
-            let stands = layouts.block(anchor.range.start, false).at;
-            if stands == stood {
-                break;
-            }
-            self.scroll.x += stands.x - stood.x;
-            self.scroll.y += stands.y - stood.y;
-            stood = stands;
-        }
-        let band = layouts
-            .band(self.scroll.y - height..self.scroll.y + 2.0 * height, across(self.scroll.x));
-        self.band = band
-            .into_iter()
-            .map(|block| {
-                let gap = if block.ends_paragraph() { source.break_at(block.range.end) } else { 0 };
-                (block, gap)
-            })
-            .collect();
+        let anchor = layouts.paragraph_at(self.scroll.y);
+        let (_, before) = layouts.laid(anchor.clone());
+        layouts.band(self.scroll.y - height..self.scroll.y);
+        let (_, after) = layouts.laid(anchor);
+        self.scroll.y += after - before;
+        self.band = layouts.band(self.scroll.y - height..self.scroll.y + 2.0 * height);
         self.size = layouts.size();
         self.keep_scroll_in_text();
-        let first = self.seen().next().map(|block| {
-            let from = self.scroll.y - block.at.y;
-            let row = block.laid.lines().iter().find(|row| from < row.top + row.height);
-            row.map_or((block.range.start, from), |row| {
-                (block.source(row.range.start), from - row.top)
-            })
-        });
-        self.first = first;
     }
 
     /// Finds the selection's rectangles in view.
     fn find_highlights(&mut self, source: &dyn Source, splice: &Splice) {
-        let down = self.scroll.y..self.scroll.y + self.view.height();
-        let across = self.scroll.x..self.scroll.x + self.view.width();
+        let within = self.scroll.y..self.scroll.y + self.view.height();
         let mut layouts = self.layouts.over(source, splice);
-        self.highlights = self.editing.highlights(&mut layouts, down, across);
+        self.highlights = self.editing.highlights(&mut layouts, within);
+    }
+
+    /// Scrolls the text by a wheel's or a touchpad's `scroll`, within the
+    /// text: a field of one line, which has nowhere to go down, moves
+    /// across with the wheel. Ignored when the text cannot move that way,
+    /// so a scroll area around the control moves instead.
+    fn scroll_by(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        scroll: &ScrollDelta,
+    ) -> Outcome {
+        let mut delta = scroll.delta();
+        if self.size.height <= self.view.height() && delta.x == 0.0 {
+            delta = Vector::new(delta.y, 0.0);
+        }
+        let before = self.scroll;
+        self.scroll = Vector::new(self.scroll.x + delta.x, self.scroll.y + delta.y);
+        self.keep_scroll_in_text();
+        if self.scroll == before {
+            return Outcome::Ignored;
+        }
+        self.returning = None;
+        let splice = self.editing.splice();
+        self.fill(source, &splice);
+        self.find_highlights(source, &splice);
+        cx.repaint();
+        cx.accessibility_changed();
+        Outcome::Handled
     }
 
     /// Where the text's top-left corner is in the control: the box's, moved
@@ -608,12 +468,6 @@ impl Input {
         Point::new(at.x - origin.x, at.y - origin.y)
     }
 
-    /// Where `at`, a place in the control, is in the text's coordinates,
-    /// when the text's box holds it.
-    pub(super) fn in_text(&self, at: Point) -> Option<Point> {
-        self.in_view(at).then(|| self.text_point(at))
-    }
-
     /// Whether `at`, a place in the control, is in the text's box.
     pub(super) fn in_view(&self, at: Point) -> bool {
         self.view.contains(at)
@@ -622,54 +476,11 @@ impl Input {
     /// The primary cursor in the control, which the input method and the
     /// emoji picker open beside.
     fn caret_in_control(&self) -> Rect {
-        self.in_control(self.caret)
-    }
-
-    /// The primary cursor's place in the control.
-    pub(super) fn caret_place(&self) -> Rect {
-        self.caret_in_control()
-    }
-
-    /// The byte of the source whose letter is at `at`, a place in the
-    /// control, and the letter's place: none beside the text.
-    pub(super) fn over(&self, at: Point) -> Option<(usize, Rect)> {
-        if !self.in_view(at) {
-            return None;
-        }
-        let point = self.text_point(at);
-        let (offset, rect) = self.seen().find_map(|block| block.over(point))?;
-        Some((offset, self.in_control(rect)))
-    }
-
-    /// The word around `at`, or what is there when no word is.
-    pub(super) fn word_at(&mut self, source: &dyn Source, at: usize) -> Range<usize> {
-        let mut probe = self.editing.clone();
-        let splice = self.editing.splice();
-        let mut layouts = self.layouts.over(source, &splice);
-        probe.act(Intent::Select(Unit::Word, at), source, &mut layouts, Duration::ZERO);
-        probe.selections()[0].range()
-    }
-
-    /// Where the bytes `range` show in the control: the part of them that
-    /// `near`, a place in the control, is on, or `near` itself.
-    pub(super) fn place_of(&self, range: &Range<usize>, near: Rect) -> Rect {
-        let on = |rect: &Rect| {
-            rect.top() < near.bottom()
-                && near.top() < rect.bottom()
-                && rect.left() <= near.right()
-                && near.left() <= rect.right()
-        };
-        self.seen()
-            .flat_map(|block| block.rects(range.clone()))
-            .map(|rect| self.in_control(rect))
-            .find(on)
-            .unwrap_or(near)
-    }
-
-    /// `rect` of the text, in the control.
-    fn in_control(&self, rect: Rect) -> Rect {
         let origin = self.text_origin();
-        Rect::new(Point::new(rect.left() + origin.x, rect.top() + origin.y), rect.size)
+        Rect::new(
+            Point::new(self.caret.left() + origin.x, self.caret.top() + origin.y),
+            self.caret.size,
+        )
     }
 
     /// What the focused control tells the input method.
@@ -683,6 +494,588 @@ impl Input {
         state.multiline = rules.multiline;
         state
     }
+
+    // Events.
+
+    /// What the text does with `event`, which the control has not taken
+    /// itself. The control makes the changes of [`Outcome::Changed`].
+    pub(super) fn event(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        event: &Event,
+        source: &dyn Source,
+        rules: Rules,
+    ) -> Outcome {
+        let mut cut = false;
+        let outcome = self.take_event(cx, event, source, rules, &mut cut);
+        if cut || matches!(outcome, Outcome::Changed(_)) {
+            if cut {
+                cx.announce(Text::message(PASTE_CUT));
+            }
+            if std::mem::replace(&mut self.cut, cut) != cut {
+                cx.relayout();
+            }
+        }
+        outcome
+    }
+
+    /// [`Input::event`], which says in `cut` whether only the first part of
+    /// a paste went in.
+    fn take_event(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        event: &Event,
+        source: &dyn Source,
+        rules: Rules,
+        cut: &mut bool,
+    ) -> Outcome {
+        match event {
+            // Nothing can be typed here, so the key is for whoever else has
+            // something to do with it.
+            Event::Text(_) if rules.read_only => Outcome::Ignored,
+            Event::Text(text) => self.insert(cx, source, rules, text, Intent::Type),
+            Event::Pasted(text) => {
+                self.place_middle(cx, source, rules);
+                let fits = rules.paste_most.map_or(&text[..], |most| first_part(text, most));
+                *cut = fits.len() < text.len() && !rules.read_only;
+                self.insert(cx, source, rules, fits, Intent::Paste)
+            }
+            Event::Commit(text) => {
+                let kind = ChangeKind::InputMethod;
+                self.insert(cx, source, rules, text, |text| Intent::Commit { text, kind })
+            }
+            Event::Compose(composition) => {
+                self.edit(cx, source, rules, Intent::Compose(composition.clone()))
+            }
+            Event::DeleteAround(before, after) => {
+                let intent = Intent::DeleteAround { before: *before, after: *after };
+                self.edit(cx, source, rules, intent)
+            }
+            Event::Standard(standard) => self.standard(cx, source, rules, *standard),
+            Event::Key(key) => self.key(cx, source, rules, key),
+            Event::Pointer(pointer) => self.pointer(cx, source, rules, pointer),
+            Event::Scroll(scroll) => self.scroll_by(cx, source, scroll),
+            Event::Action(Action::SetSelection(bytes)) => {
+                let (anchor, head) = (
+                    self.source_offset(source, bytes.start),
+                    self.source_offset(source, bytes.end),
+                );
+                self.select(cx, source, rules, vec![Selection::new(anchor, head)]);
+                Outcome::Handled
+            }
+            _ => Outcome::Ignored,
+        }
+    }
+
+    /// Puts the caret where a middle press landed, once the primary
+    /// selection it asked for comes to be pasted there.
+    pub(super) fn place_middle(&mut self, cx: &mut EventCx<'_>, source: &dyn Source, rules: Rules) {
+        if let Some(at) = self.middle.take() {
+            self.act(cx, source, rules, Intent::Place { at, extend: false });
+        }
+    }
+
+    /// Types, pastes or commits `text`, as `intent` makes it, within the
+    /// rules.
+    fn insert(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        text: &str,
+        intent: impl FnOnce(String) -> Intent,
+    ) -> Outcome {
+        if rules.read_only {
+            return Outcome::Handled;
+        }
+        let one_line = if rules.multiline { Cow::Borrowed(text) } else { on_one_line(text) };
+        let fitted = match rules.max_length {
+            Some(most) => self.limited(source, &one_line, most),
+            None => (&*one_line, false),
+        };
+        if fitted.1 {
+            let most = rules.max_length.unwrap_or_default();
+            cx.announce(Text::message("dukui-field-length-limit").arg("count", most as f64));
+        }
+        if fitted.0.is_empty() {
+            return Outcome::Handled;
+        }
+        self.edit(cx, source, rules, intent(fitted.0.to_owned()))
+    }
+
+    /// The part of `text` that fits in a text of at most `most` characters
+    /// once what is selected is replaced, and whether some did not.
+    fn limited<'t>(&self, source: &dyn Source, text: &'t str, most: usize) -> (&'t str, bool) {
+        let count = |text: &str| graphemes(text).len() - 1;
+        let held = count(&source.slice(0..source.len()));
+        let replaced: usize = self
+            .editing
+            .selections()
+            .iter()
+            .map(|selection| count(&source.slice(selection.range())))
+            .sum();
+        let room = most.saturating_sub(held - replaced);
+        let ends = graphemes(text);
+        match ends.get(room) {
+            Some(&end) if end < text.len() => (&text[..end], true),
+            _ => (text, false),
+        }
+    }
+
+    /// Does `intent` and says what came of it, unless the rules forbid an
+    /// edit that it is.
+    fn edit(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        intent: Intent,
+    ) -> Outcome {
+        if rules.read_only && edits(&intent) {
+            return Outcome::Handled;
+        }
+        match self.act(cx, source, rules, intent) {
+            Some(changes) => Outcome::Changed(changes),
+            None => Outcome::Handled,
+        }
+    }
+
+    /// Selects the bytes `range` and brings them into sight, as the app says
+    /// and not the person.
+    pub(super) fn choose(&mut self, range: &Range<usize>, source: &dyn Source) {
+        self.returning = None;
+        self.editing.select(vec![Selection::new(range.start, range.end)], source);
+        self.relay(source);
+    }
+
+    /// Selects `selections`, as the reader's action or a script does.
+    fn select(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        selections: Vec<Selection>,
+    ) {
+        self.returning = None;
+        self.editing.select(selections, source);
+        self.editing.moved_by_person();
+        self.relay(source);
+        cx.relayout();
+        self.offer(cx, source, rules);
+    }
+
+    /// Hands `intent` to the editing core, and keeps what follows the
+    /// selection: the caret, the redraw and the primary selection, which a
+    /// drag offers once it ends. The control lays the text out itself when
+    /// the intent changes it.
+    fn act(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        intent: Intent,
+    ) -> Option<Changes> {
+        self.returning = None;
+        let dragged = matches!(intent, Intent::Drag { .. });
+        let splice = self.editing.splice();
+        let mut layouts = self.layouts.over(source, &splice);
+        let changes = self.editing.act(intent, source, &mut layouts, cx.now());
+        cx.relayout();
+        if changes.is_none() {
+            self.relay(source);
+        }
+        if !dragged {
+            self.offer(cx, source, rules);
+        }
+        changes
+    }
+
+    /// Offers the selected text as the primary selection when the
+    /// selections differ from those it was last offered for, or takes the
+    /// offer back when nothing is selected. An edit leaves a caret in every
+    /// selection it replaces.
+    fn offer(&mut self, cx: &mut EventCx<'_>, source: &dyn Source, rules: Rules) {
+        if rules.secret || self.editing.selections() == self.offered_for.as_slice() {
+            return;
+        }
+        self.offered_for = self.editing.selections().to_vec();
+        match self.editing.selected_text(source) {
+            Some(selected) => {
+                self.offering = true;
+                cx.set_primary_selection(Some(selected));
+            }
+            None if self.offering => {
+                self.offering = false;
+                cx.set_primary_selection(None);
+            }
+            None => {}
+        }
+    }
+
+    /// Deletes all the text as a step of its own, as the clear button of a
+    /// search field does.
+    pub(super) fn clear(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+    ) -> Outcome {
+        self.replace_all_as(cx, source, rules, "", ChangeKind::Delete)
+    }
+
+    /// Replaces all the text with `text` as a step of its own, as a step
+    /// of a number field does.
+    pub(super) fn replace_all(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        text: &str,
+    ) -> Outcome {
+        self.replace_all_as(cx, source, rules, text, ChangeKind::Replace)
+    }
+
+    fn replace_all_as(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        text: &str,
+        kind: ChangeKind,
+    ) -> Outcome {
+        self.editing.moved_by_person();
+        if std::mem::take(&mut self.cut) {
+            cx.relayout();
+        }
+        let everything = Change { range: 0..source.len(), text: text.to_owned() };
+        self.edit(cx, source, rules, Intent::Replace(vec![everything], kind))
+    }
+
+    /// What `standard` does to the text.
+    fn standard(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        standard: Standard,
+    ) -> Outcome {
+        let selected = self.editing.selected_text(source);
+        match standard {
+            Standard::Copy | Standard::Cut => {
+                if rules.secret || (standard == Standard::Cut && rules.read_only) {
+                    return Outcome::Handled;
+                }
+                let Some(selected) = selected else {
+                    cx.announce(Text::message("dukui-field-nothing-selected"));
+                    return Outcome::Handled;
+                };
+                cx.copy(ClipboardData::text(selected));
+                if standard == Standard::Copy {
+                    cx.announce(Text::message("dukui-field-copied"));
+                    return Outcome::Handled;
+                }
+                self.edit(cx, source, rules, Intent::Cut)
+            }
+            Standard::Paste | Standard::PasteAsText => {
+                if !rules.read_only {
+                    self.middle = None;
+                    cx.paste();
+                }
+                Outcome::Handled
+            }
+            Standard::SelectAll => {
+                self.act(cx, source, rules, Intent::SelectAll);
+                Outcome::Handled
+            }
+            Standard::Delete => {
+                self.edit(cx, source, rules, Intent::DeleteForward(Unit::Character))
+            }
+            _ => Outcome::Handled,
+        }
+    }
+
+    /// What a key does to the text: it moves the cursor, selects, deletes,
+    /// or is Enter or Escape.
+    fn key(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        key: &KeyEvent,
+    ) -> Outcome {
+        if !matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat) {
+            return Outcome::Ignored;
+        }
+        match key.key() {
+            Key::Named(Named::Enter) if rules.multiline => {
+                self.edit(cx, source, rules, Intent::Type("\n".to_owned()))
+            }
+            Key::Named(Named::Enter) => Outcome::Submit,
+            Key::Named(Named::Escape) => Outcome::Cancel,
+            _ => {
+                let page = self.view.height();
+                match key_intent(key, rules.multiline, page) {
+                    Some(intent) => self.edit(cx, source, rules, intent),
+                    None => Outcome::Ignored,
+                }
+            }
+        }
+    }
+
+    /// What a press, a drag and a release do to the selection. A middle
+    /// press notes where it landed: the window pastes the primary selection
+    /// there, when middle-click paste is on.
+    fn pointer(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        source: &dyn Source,
+        rules: Rules,
+        pointer: &PointerEvent,
+    ) -> Outcome {
+        if self.in_view(pointer.position()) || self.dragging {
+            cx.set_cursor(CursorShape::Text);
+        }
+        let at = self.text_point(pointer.position());
+        match (pointer.phase(), pointer.button()) {
+            (PointerPhase::Down, Some(PointerButton::Primary)) => {
+                self.middle = None;
+                let count = self.clicks.press(pointer.position(), pointer.time());
+                let intent = match count {
+                    1 => Intent::Place { at, extend: pointer.modifiers().shift },
+                    _ => {
+                        let unit = if count == 2 { Unit::Word } else { Unit::Paragraph };
+                        let offset = self.offset_at(source, at);
+                        Intent::Select(unit, offset)
+                    }
+                };
+                self.dragging = true;
+                self.act(cx, source, rules, intent);
+                Outcome::Handled
+            }
+            (PointerPhase::Down, Some(PointerButton::Middle)) => {
+                self.middle = Some(at);
+                Outcome::Handled
+            }
+            (PointerPhase::Move, _) if self.dragging => {
+                self.act(cx, source, rules, Intent::Drag { to: at });
+                Outcome::Handled
+            }
+            (PointerPhase::Up, Some(PointerButton::Primary)) if self.dragging => {
+                self.dragging = false;
+                self.offer(cx, source, rules);
+                Outcome::Handled
+            }
+            (PointerPhase::Leave | PointerPhase::Cancel, _) => {
+                self.dragging = false;
+                Outcome::Ignored
+            }
+            _ => Outcome::Ignored,
+        }
+    }
+
+    /// The offset of `source` nearest `at`, in the text's coordinates.
+    fn offset_at(&mut self, source: &dyn Source, at: Point) -> usize {
+        let mut probe = self.editing.clone();
+        let splice = self.editing.splice();
+        let mut layouts = self.layouts.over(source, &splice);
+        probe.act(Intent::Place { at, extend: false }, source, &mut layouts, Duration::ZERO);
+        probe.selections()[0].head
+    }
+
+    // Drawing and describing.
+
+    /// What the control offers in the Edit menu and the palette: Cut,
+    /// Copy, Paste, Paste as Text, Select All, Delete and Emoji & Symbols,
+    /// each with why it cannot run when it cannot.
+    pub(super) fn standards(
+        &self,
+        source: &dyn Source,
+        rules: Rules,
+    ) -> Vec<(Standard, CommandState)> {
+        let len = source.len();
+        let selected = self
+            .editing
+            .selections()
+            .iter()
+            .any(|selection| !selection.is_empty() && selection.range().end <= len);
+        let unavailable = |reason: &'static str| CommandState::unavailable(Text::message(reason));
+        let copying = if rules.secret {
+            unavailable("dukui-field-secret-not-copied")
+        } else if !selected {
+            unavailable("dukui-field-nothing-selected")
+        } else {
+            CommandState::available()
+        };
+        let editing = if rules.read_only {
+            unavailable("dukui-field-read-only")
+        } else {
+            CommandState::available()
+        };
+        let cutting = if rules.read_only { editing.clone() } else { copying.clone() };
+        vec![
+            (Standard::Cut, cutting),
+            (Standard::Copy, copying),
+            (Standard::Paste, editing.clone()),
+            (Standard::PasteAsText, editing.clone()),
+            (Standard::SelectAll, CommandState::available()),
+            (Standard::Delete, editing.clone()),
+            (Standard::EmojiAndSymbols, editing),
+        ]
+    }
+
+    /// Draws the highlights, the text and its composition, and the caret
+    /// when `focused`, clipped to the text's box. `bounds` is where the
+    /// control is in the window.
+    pub(super) fn paint(
+        &self,
+        cx: &PaintCx<'_>,
+        painter: &mut Painter<'_>,
+        bounds: Rect,
+        ink: Color,
+        parts: &[(Range<usize>, Color)],
+        focused: bool,
+    ) {
+        let origin = self.text_origin();
+        let at = |point: Point| Point::new(bounds.left() + point.x, bounds.top() + point.y);
+        let shown = Rect::new(at(self.view.origin), self.view.size);
+        painter.clip(&shown, |painter| {
+            let selection = cx.color_named("selection");
+            for rect in &self.highlights {
+                let place = Rect::new(
+                    at(Point::new(rect.left() + origin.x, rect.top() + origin.y)),
+                    rect.size,
+                );
+                painter.fill(&place, selection);
+            }
+            // The band reaches a screen past the view for the reader;
+            // only the paragraphs in the view are drawn.
+            let seen = self.scroll.y..self.scroll.y + self.view.height();
+            for (range, laid, top) in &self.band {
+                if top + laid.size().height < seen.start || *top > seen.end {
+                    continue;
+                }
+                let corner = at(Point::new(origin.x, origin.y + top));
+                // Those of this paragraph, by the bytes in it. They are in
+                // order, and most are not in view.
+                let first = parts.partition_point(|(part, _)| part.end <= range.start);
+                let its = parts[first..].iter().take_while(|(part, _)| part.start < range.end);
+                let within = |at: usize| at.clamp(range.start, range.end) - range.start;
+                let its: Vec<(Range<usize>, Color)> = its
+                    .map(|(part, color)| (within(part.start)..within(part.end), *color))
+                    .collect();
+                if its.is_empty() {
+                    laid.paint(painter, corner, ink, Antialias::Gray);
+                } else {
+                    laid.paint_parts(painter, corner, ink, &its, Antialias::Gray);
+                }
+                let (_, composing) = self.editing.shown(laid.text(), range.clone());
+                if let Some(composed) = composing {
+                    underline(painter, laid, corner, composed, ink);
+                }
+            }
+            if focused {
+                let caret = self.caret_in_control();
+                let line = Rect::new(at(caret.origin), Size::new(CARET, caret.size.height));
+                painter.fill(&line, ink);
+            }
+        });
+    }
+
+    /// Writes the lines of the paragraphs laid out, in view and a screen
+    /// above and below, and the selection in them, on `node`. Each
+    /// paragraph's last line holds the line break after it, as the reader
+    /// reads a hard line's end, so an empty paragraph is a line of its own;
+    /// its words are those the person's Ctrl+arrows stop at.
+    pub(super) fn describe(&self, cx: &AccessCx, node: &mut access::Node, source: &dyn Source) {
+        let bounds = cx.bounds();
+        let origin = self.text_origin();
+        for (range, laid, top) in &self.band {
+            let corner = Point::new(bounds.left() + origin.x, bounds.top() + origin.y + top);
+            let mut runs =
+                TextRun::lines_with_words(laid.text(), laid, corner, &word_starts(laid.text()));
+            let gap = source.break_at(range.end);
+            if gap > 0
+                && let Some(last) = runs.last_mut()
+            {
+                last.text.push_str(&source.slice(range.end..range.end + gap));
+                last.character_ends.push(last.text.len());
+            }
+            for run in runs {
+                node.add_text_run(run);
+            }
+        }
+        let selection = self.editing.selections()[0];
+        node.set_text_selection(
+            self.reader_offset(selection.anchor),
+            self.reader_offset(selection.head),
+        );
+    }
+
+    /// The source's bytes the reader is given, from the first paragraph
+    /// laid out to the end of the last, before its line break: the places
+    /// a cursor can be among them.
+    fn read_range(&self) -> Range<usize> {
+        match (self.band.first(), self.band.last()) {
+            (Some((first, ..)), Some((last, ..))) => first.start..last.end,
+            _ => 0..0,
+        }
+    }
+
+    /// Where the composition is in the text the reader is given, and its
+    /// length, while one shows there.
+    fn read_composition(&self) -> Option<(usize, usize)> {
+        let composition = self.editing.composition()?;
+        let head = self.editing.selections()[0].head;
+        let read = self.read_range();
+        // A composition at a paragraph's end, where typing usually is,
+        // shows in that paragraph too.
+        (read.start <= head && head <= read.end)
+            .then(|| (head - read.start, composition.text.len()))
+    }
+
+    /// Where `offset` of the source is in the text the reader is given,
+    /// which holds the composition, after which the cursor stands. An
+    /// offset outside it is at its nearer end.
+    fn reader_offset(&self, offset: usize) -> usize {
+        let read = self.read_range();
+        let local = offset.clamp(read.start, read.end) - read.start;
+        match self.read_composition() {
+            Some((at, len)) if local >= at => local + len,
+            _ => local,
+        }
+    }
+
+    /// The offset of the source that is `read` bytes into the text the
+    /// reader is given: the inverse of `reader_offset`, a byte of the
+    /// composition being the cursor's.
+    fn source_offset(&self, source: &dyn Source, read: usize) -> usize {
+        let range = self.read_range();
+        let local = match self.read_composition() {
+            Some((at, _)) if read <= at => read,
+            Some((at, len)) if read < at + len => at,
+            Some((_, len)) => read - len,
+            None => read,
+        };
+        // A byte past the last paragraph's end, in its line break, is at
+        // that end.
+        (range.start + local).min(range.end).min(source.len())
+    }
+}
+
+/// Whether `intent` changes the text.
+fn edits(intent: &Intent) -> bool {
+    matches!(
+        intent,
+        Intent::Type(_)
+            | Intent::Commit { .. }
+            | Intent::Compose(_)
+            | Intent::DeleteBackward(_)
+            | Intent::DeleteForward(_)
+            | Intent::DeleteAround { .. }
+            | Intent::Paste(_)
+            | Intent::Cut
+            | Intent::Replace(..)
+    )
 }
 
 /// `text` with each line break, and a carriage return and line feed
@@ -700,4 +1093,38 @@ pub(super) fn on_one_line(text: &str) -> Cow<'_, str> {
         one.push(if is_break(character) { ' ' } else { character });
     }
     Cow::Owned(one)
+}
+
+/// What a key that moves the cursor, selects or deletes asks of the
+/// editing core: Backspace and Delete by character or by word with Ctrl,
+/// the arrows by character or word, Home and End by line or by text with
+/// Ctrl, and Up, Down, Page Up and Page Down where the text has lines,
+/// each extending the selection with Shift. `page` is the height of the
+/// text's box.
+fn key_intent(key: &KeyEvent, multiline: bool, page: f64) -> Option<Intent> {
+    let modifiers = key.modifiers();
+    if modifiers.alt || modifiers.logo {
+        return None;
+    }
+    let (by_word, extend) = (modifiers.control, modifiers.shift);
+    let motion = |motion| Some(Intent::Move { motion, extend });
+    let Key::Named(named) = key.key() else { return None };
+    match named {
+        Named::Backspace => Some(Intent::DeleteBackward(unit_of(by_word))),
+        Named::Delete => Some(Intent::DeleteForward(unit_of(by_word))),
+        Named::Left => motion(if by_word { Motion::WordLeft } else { Motion::Left }),
+        Named::Right => motion(if by_word { Motion::WordRight } else { Motion::Right }),
+        Named::Home => motion(if by_word { Motion::Start } else { Motion::LineStart }),
+        Named::End => motion(if by_word { Motion::End } else { Motion::LineEnd }),
+        Named::Up if multiline => motion(Motion::Up),
+        Named::Down if multiline => motion(Motion::Down),
+        Named::PageUp if multiline => motion(Motion::PageUp(page)),
+        Named::PageDown if multiline => motion(Motion::PageDown(page)),
+        _ => None,
+    }
+}
+
+/// The unit a deleting key takes: a word with Ctrl, else a character.
+fn unit_of(by_word: bool) -> Unit {
+    if by_word { Unit::Word } else { Unit::Character }
 }

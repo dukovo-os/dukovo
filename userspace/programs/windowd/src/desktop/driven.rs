@@ -86,7 +86,6 @@ where
                     self.scroll_stopped(now, AxisSource::Finger);
                 }
                 Input::Fingers { dx, dy } => self.scrolled(now, AxisSource::Finger, dx, dy),
-                Input::Mouse { dx, dy } => self.moved(now, dx, dy),
                 Input::Frames => {
                     let tally = self.screens.take_tally();
                     self.shell.test_input.say_frames(&object, tally);

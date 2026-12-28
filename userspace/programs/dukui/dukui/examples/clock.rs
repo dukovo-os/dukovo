@@ -114,7 +114,7 @@ mod tests {
     }
 
     fn shown(app: &mut TestApp) -> String {
-        app.find(Role::PopupButton, "Calendar").value()
+        app.find(Role::ToggleButton, "Calendar").value()
     }
 
     #[test]
@@ -142,13 +142,13 @@ mod tests {
     fn a_press_shows_the_month_which_is_todays_again_once_closed() {
         let mut app = clock();
         app.expect_none(Role::Grid, "December 2026");
-        app.click(Role::PopupButton, "Calendar");
+        app.click(Role::ToggleButton, "Calendar");
         app.click(Role::GridCell, "Tuesday, December 1, 2026");
         let day = |app: &mut TestApp| app.find(Role::Grid, "December 2026").value();
         assert_eq!(day(&mut app), "Tuesday, December 1, 2026");
         app.press("Escape");
         app.expect_none(Role::Grid, "December 2026");
-        app.click(Role::PopupButton, "Calendar");
+        app.click(Role::ToggleButton, "Calendar");
         assert_eq!(day(&mut app), "Monday, December 7, 2026");
     }
 }
@@ -165,7 +165,7 @@ mod whole_tests {
     fn a_recording_opens_the_same_day_again() {
         let mut app = TestApp::showing(Clock::default());
         app.set_now("2026-12-08T04:58:00Z".parse().expect("a moment"));
-        app.click(Role::PopupButton, "Calendar");
+        app.click(Role::ToggleButton, "Calendar");
         app.click(Role::GridCell, "Tuesday, December 1, 2026");
         let recording = app.recording();
         drop(app); // one app runs at a time

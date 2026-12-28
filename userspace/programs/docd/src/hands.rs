@@ -16,13 +16,10 @@
 //! old one was, and that is the same document to the person; one that they
 //! moved elsewhere is no longer where the app was let in.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::io;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use file_job::why::error;
 use file_work::apps::{self, DOCUMENTS};
 use file_work::plan::Moment;
 use file_work::{is_in, is_plain, join, split};
@@ -36,16 +33,6 @@ const KEPT_MAX: usize = 1_000;
 
 /// How many one app has at the most.
 const HANDS_MAX: usize = 50_000;
-
-/// How long a move waits for an app that is writing to the file.
-const WRITES_FOR: Duration = Duration::from_secs(10);
-
-/// How long a change waits for a move. The rename of a file is over by then;
-/// a copy to another drive may not be.
-const MOVES_FOR: Duration = Duration::from_secs(1);
-
-/// How many moves are known to those who had a file open before.
-const MOVED_MAX: usize = 1_000;
 
 /// A file or folder in an app's hands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,63 +152,11 @@ impl Found {
     }
 }
 
-/// The files that are moved for an app, and those that are changed, which do
-/// not cross: what an app saves while its file gets another name would be a
-/// file of the old name that nobody looks at any more.
-#[derive(Debug, Default)]
-struct Crossing {
-    /// The files on their way.
-    moving: BTreeSet<String>,
-    /// The files and folders in the hands of apps in which something is
-    /// changed now, and how many times.
-    changing: BTreeMap<String, usize>,
-    /// Where files went, with the number of the move, for those who had one
-    /// open before.
-    moved: VecDeque<(u64, String, String)>,
-    /// The number of the last move.
-    last: u64,
-}
-
-impl Crossing {
-    fn is_moving(&self, place: &str) -> bool {
-        self.moving.iter().any(|moving| is_in(moving, place))
-    }
-
-    fn is_changing(&self, place: &str) -> bool {
-        self.changing.keys().any(|changing| is_in(place, changing))
-    }
-}
-
-/// The lists of [`Crossing`], and what wakes those who wait for them.
-type Crossings = Arc<(Mutex<Crossing>, Condvar)>;
-
-/// Something in an app's hands is changed as long as this is there.
-#[derive(Debug)]
-pub struct Changing {
-    crossing: Crossings,
-    place: String,
-}
-
-impl Drop for Changing {
-    fn drop(&mut self) {
-        let mut crossing = self.crossing.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(times) = crossing.changing.get_mut(&self.place) {
-            *times -= 1;
-            if *times == 0 {
-                crossing.changing.remove(&self.place);
-                self.crossing.1.notify_all();
-            }
-        }
-    }
-}
-
 /// What all apps have. Every thread of docd that needs it has it; nobody
 /// holds it while a file is waited for.
 #[derive(Clone, Debug)]
 pub struct Hands {
     table: Arc<Mutex<Table>>,
-    /// Whoever holds this may ask for the table, and not the other way round.
-    crossing: Crossings,
     /// Told of each app whose list is to be written down.
     changed: Sender<Changed>,
 }
@@ -232,11 +167,7 @@ impl Hands {
     #[must_use]
     pub fn new(down: BTreeMap<AppKey, Has>, changed: Sender<Changed>) -> Hands {
         let table = Table { apps: down, runs: BTreeMap::new() };
-        Hands { table: Arc::new(Mutex::new(table)), crossing: Arc::default(), changed }
-    }
-
-    fn crossing(&self) -> MutexGuard<'_, Crossing> {
-        self.crossing.0.lock().unwrap_or_else(PoisonError::into_inner)
+        Hands { table: Arc::new(Mutex::new(table)), changed }
     }
 
     fn table(&self) -> MutexGuard<'_, Table> {
@@ -335,110 +266,6 @@ impl Hands {
             }
         }
         changed.iter().for_each(|key| self.changed(key));
-    }
-
-    // Moving.
-
-    /// Takes that the file at `place` is about to be moved, once nobody
-    /// changes it any more. False if somebody does for too long, or moves it
-    /// already. It is on its way until [`Hands::is_moved`].
-    #[must_use]
-    pub fn begin_move(&self, place: &str) -> bool {
-        let until = Instant::now() + WRITES_FOR;
-        let mut crossing = self.crossing();
-        if !crossing.moving.insert(place.to_owned()) {
-            return false;
-        }
-        while crossing.is_changing(place) {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                crossing.moving.remove(place);
-                self.crossing.1.notify_all();
-                return false;
-            }
-            let waited = self.crossing.1.wait_timeout(crossing, left);
-            crossing = waited.unwrap_or_else(PoisonError::into_inner).0;
-        }
-        true
-    }
-
-    /// Takes that the file at `place` is on its way no more: it is at `to`,
-    /// or where it was if none is said.
-    pub fn is_moved(&self, place: &str, to: Option<&str>) {
-        let mut crossing = self.crossing();
-        crossing.moving.remove(place);
-        if let Some(to) = to {
-            crossing.last += 1;
-            let last = crossing.last;
-            crossing.moved.push_back((last, place.to_owned(), to.to_owned()));
-            if crossing.moved.len() > MOVED_MAX {
-                crossing.moved.pop_front();
-            }
-        }
-        self.crossing.1.notify_all();
-    }
-
-    /// Takes that something is changed of what an app has by this number, as
-    /// long as what it gives is held.
-    ///
-    /// # Errors
-    ///
-    /// EACCES when the app does not have it, and EBUSY while a file of it is
-    /// moved.
-    pub fn change(&self, key: &AppKey, number: u64) -> io::Result<Changing> {
-        let until = Instant::now() + MOVES_FOR;
-        let mut crossing = self.crossing();
-        loop {
-            // It may be elsewhere once it was moved.
-            let place = self.entry(key, number).ok_or_else(|| error(libc::EACCES))?.place;
-            if !crossing.is_moving(&place) {
-                *crossing.changing.entry(place.clone()).or_default() += 1;
-                return Ok(Changing { crossing: self.crossing.clone(), place });
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(error(libc::EBUSY));
-            }
-            let waited = self.crossing.1.wait_timeout(crossing, left);
-            crossing = waited.unwrap_or_else(PoisonError::into_inner).0;
-        }
-    }
-
-    /// The number of the last move.
-    #[must_use]
-    pub fn last_move(&self) -> u64 {
-        self.crossing().last
-    }
-
-    /// Where the file went that was at `place` when `since` was the last
-    /// move; none if it is there still.
-    #[must_use]
-    pub fn went_to(&self, place: &str, since: u64) -> Option<String> {
-        let crossing = self.crossing();
-        let mut at = None;
-        for (number, from, to) in &crossing.moved {
-            if *number > since && at.unwrap_or(place) == from {
-                at = Some(to.as_str());
-            }
-        }
-        at.map(str::to_owned)
-    }
-
-    /// Takes that the file at `from` is at `to`, where the app with this key
-    /// moved it: its numbers go along.
-    pub fn follow(&self, key: &AppKey, from: &str, to: &str) {
-        let folder = |path| split(path).map(|(folder, _)| folder);
-        let mut table = self.table();
-        let Some(has) = table.apps.get_mut(key) else { return };
-        for entry in has.files.values_mut().filter(|entry| entry.place == from && !entry.folder) {
-            to.clone_into(&mut entry.place);
-            if folder(from) != folder(to) {
-                // What went along with it did not go along.
-                entry.along.clear();
-            }
-        }
-        drop(table);
-        self.changed(key);
     }
 
     // Looking.
@@ -696,67 +523,6 @@ mod tests {
         assert_eq!((hands.seen(2), hands.sees(2, 2)), (vec![1], None));
         assert_eq!(hands.use_again(&again, 1, Moment(9, 0)).unwrap().used, Moment(9, 0));
         assert_eq!(hands.sees(7, 1), None, "a run nobody began");
-    }
-
-    #[test]
-    fn a_file_that_its_app_moves_keeps_its_number() {
-        let (hands, hears) = hands();
-        let (one, two) = (app("org.one", 1), app("org.two", 2));
-        let with = Entry { along: vec!["a.srt".into()], ..file("/home/a.txt", true, 1) };
-        assert_eq!(hand(&hands, &one, with), 1);
-        assert_eq!(hand(&hands, &two, file("/home/a.txt", true, 1)), 1);
-        let since = hands.last_move();
-        assert!(hands.begin_move("/home/a.txt"));
-        assert!(!hands.begin_move("/home/a.txt"), "it is on its way");
-        let _ = hears.try_iter().count();
-        hands.follow(&one.key, "/home/a.txt", "/home/b.txt");
-        hands.is_moved("/home/a.txt", Some("/home/b.txt"));
-        assert_eq!(hears.try_iter().count(), 1);
-        let entry = hands.entry(&one.key, 1).unwrap();
-        assert_eq!((entry.path(1), entry.along.len()), ("/documents/1/b.txt".into(), 1));
-        // Another app was let in where the file was.
-        assert_eq!(hands.entry(&two.key, 1).unwrap().place, "/home/a.txt");
-        assert!(hands.begin_move("/home/b.txt"));
-        hands.follow(&one.key, "/home/b.txt", "/home/x/b.txt");
-        hands.is_moved("/home/b.txt", Some("/home/x/b.txt"));
-        assert!(hands.entry(&one.key, 1).unwrap().along.is_empty());
-        // Who had it open before the first move finds it, and who opened
-        // another one of the old name after that has that one.
-        assert_eq!(hands.went_to("/home/a.txt", since).as_deref(), Some("/home/x/b.txt"));
-        assert_eq!(hands.went_to("/home/a.txt", since + 1), None);
-        assert_eq!(hands.went_to("/home/b.txt", since + 1).as_deref(), Some("/home/x/b.txt"));
-    }
-
-    #[test]
-    fn a_change_and_a_move_do_not_cross() {
-        let (hands, _hears) = hands();
-        let one = app("org.one", 1);
-        let folder = Entry { folder: true, ..file("/home/work", true, 1) };
-        assert_eq!(hand(&hands, &one, file("/home/a.txt", true, 1)), 1);
-        assert_eq!(hand(&hands, &one, folder), 2);
-        assert!(hands.change(&one.key, 7).is_err());
-        let changing = hands.change(&one.key, 1).unwrap();
-        // What is changed elsewhere holds up nobody.
-        assert!(hands.begin_move("/home/work/b.txt"));
-        let busy = hands.change(&one.key, 2).map(drop).unwrap_err();
-        assert_eq!(busy.raw_os_error(), Some(libc::EBUSY));
-        hands.is_moved("/home/work/b.txt", None);
-        assert!(hands.change(&one.key, 2).is_ok());
-        std::thread::scope(|threads| {
-            let moves = threads.spawn(|| hands.begin_move("/home/a.txt"));
-            while hands.crossing().moving.is_empty() {
-                std::thread::yield_now();
-            }
-            assert!(!moves.is_finished());
-            drop(changing);
-            assert!(moves.join().unwrap());
-            // A save that comes meanwhile is one of the file where it is
-            // then.
-            let saves = threads.spawn(|| hands.change(&one.key, 1).map(|now| now.place.clone()));
-            hands.follow(&one.key, "/home/a.txt", "/home/c.txt");
-            hands.is_moved("/home/a.txt", Some("/home/c.txt"));
-            assert_eq!(saves.join().unwrap().unwrap(), "/home/c.txt");
-        });
     }
 
     #[test]

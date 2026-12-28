@@ -328,26 +328,6 @@ fn programs_and_architectures_agree() {
 }
 
 #[test]
-fn a_terminal_app_has_a_command_that_runs_in_its_sandbox() {
-    assert!(!from_json(&version_two("")).unwrap().terminal);
-    let command = |runs_with: &str| {
-        format!(
-            ",\n  \"terminal\": true,\n  \"commands\": [ {{ \"name\": \"app\", \
-             \"program\": \"app\", \"runs_with\": \"{runs_with}\" }} ]"
-        )
-    };
-    assert!(from_json(&version_two(&command("sandbox"))).unwrap().terminal);
-    let without = "line 12: terminal needs a command that runs in the sandbox, by which a \
-                   terminal finds the app";
-    assert_eq!(error(&version_two(",\n  \"terminal\": true")), without);
-    assert_eq!(errors(&version_two(&command("your-access")))[0], without);
-    assert_eq!(
-        error(&with(&command("sandbox"))),
-        "line 12: terminal comes with manifest version 2: make manifest_version 2"
-    );
-}
-
-#[test]
 fn commands_and_services_run_its_programs() {
     let command = |name: &str, program: &str| {
         format!(

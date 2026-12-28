@@ -33,22 +33,13 @@
 //! motions here end too and it is painted flat again. Inside a scroll's
 //! content, a surface, or a `TestApp`, which samples motion on a clock of
 //! its own, a node is painted flat at the book's time.
-//!
-//! A node with `.lifted(..)` in a window whose pan runs goes with the hand
-//! ([`MotionBook::hand`]); once it is let go it flies to its place from
-//! where the hand had it, at the hand's speed. A node that came from
-//! another parent by its `.transition_id(..)` glides from where it was in
-//! the window. Both are drawn above all else until they have arrived
-//! (`hand.rs`).
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
 
 use dukui_render::geometry::{self, Point, Rect, Size};
 use dukui_render::motion::{Motion as RenderMotion, Moving};
 
 use super::{WindowTree, mark_path, node_at_mut};
-use crate::element::Act;
 use crate::render::{ElementLayer, Lift};
 use crate::widget::Dirty;
 
@@ -59,19 +50,10 @@ use crate::reconcile::{Left, Retained};
 
 use super::env::Direction;
 
-/// The longest that the last of the motions of a `.stagger(..)` waits, so
-/// that a long list keeps nobody waiting.
-const STAGGER_MOST: Duration = Duration::from_millis(300);
-
 /// The rooms whose natural sizes a node keeps, the most recent last: a
 /// parent asks a child under two rooms at most in a pass, and places it
 /// under a third.
 const ROOMS: usize = 4;
-
-/// How an element without an `.animate(..)` of its own flies home once the
-/// hand lets it go: soon there, with a little give.
-/// The response in seconds and the damping of its spring.
-const HOME: (f64, f64) = (0.28, 0.82);
 
 /// The most samples [`NodeMotion::arrival`] takes: with steps that double
 /// from a refresh, they reach past a day.
@@ -154,17 +136,6 @@ pub(crate) struct NodeMotion {
     /// one pass, so only an answer under the same room tells that the
     /// natural size changed.
     naturals: Vec<(Constraints, Size)>,
-    /// Whether it goes with the hand.
-    pub(super) in_hand: bool,
-    /// Whether it is drawn above all else until its motions have arrived.
-    pub(super) above: bool,
-    /// Where it was in the window, until it is settled in the parent it came
-    /// to by its `.transition_id(..)`.
-    pub(crate) came_from: Option<Point>,
-    /// Whether its last settle began a motion of it.
-    begun: bool,
-    /// Whether its `.on_settled(..)` is owed: it changed since the last one.
-    owes: bool,
 }
 
 impl NodeMotion {
@@ -179,11 +150,6 @@ impl NodeMotion {
             by: [RenderMotion::None; 9],
             fresh: true,
             naturals: Vec::new(),
-            in_hand: false,
-            above: false,
-            came_from: None,
-            begun: false,
-            owes: false,
         }
     }
 
@@ -281,82 +247,6 @@ impl NodeMotion {
         Some((self.by[channel as usize], sample.value, sample.velocity))
     }
 
-    /// Whether it was settled at least once, so that what it shows is known.
-    pub(crate) fn is_known(&self) -> bool {
-        !self.fresh
-    }
-
-    /// Whether its `.on_settled(..)` is due at `now`: it changed, and
-    /// nothing of it moves any more. It is owed no longer.
-    fn take_due(&mut self, now: u64) -> bool {
-        let due = self.owes && !self.in_hand && !self.runs(now);
-        self.owes &= !due;
-        due
-    }
-
-    /// Its place moves on by `by` with the motion it is in: its parent is
-    /// another, and what it shows stays where it is in the window.
-    fn count_from(&mut self, by: Vector) {
-        for (channel, by) in [(Channel::X, by.x), (Channel::Y, by.y)] {
-            let index = channel as usize;
-            self.shown[index] += by;
-            self.moving[index] = self.moving[index].map(|moving| moving.shifted(by));
-        }
-    }
-
-    /// It goes with the hand from here, and is where its view has it but for
-    /// that: what moved it to its place moves it no longer.
-    fn take_in_hand(&mut self) {
-        for channel in [Channel::X, Channel::Y, Channel::OffsetX, Channel::OffsetY] {
-            self.moving[channel as usize] = None;
-        }
-        (self.in_hand, self.owes) = (true, true);
-    }
-
-    /// The hand, which had it `by` from its place, let it go at `velocity`:
-    /// it goes to its place with `motion`.
-    fn let_go(&mut self, (by, velocity): (Vector, Vector), motion: RenderMotion, settle: f64) {
-        self.in_hand = false;
-        if motion == RenderMotion::None {
-            return;
-        }
-        for (channel, by, velocity) in
-            [(Channel::OffsetX, by.x, velocity.x), (Channel::OffsetY, by.y, velocity.y)]
-        {
-            let index = channel as usize;
-            let rest = self.shown[index];
-            if by != 0.0 || velocity != 0.0 {
-                self.moving[index] = Some(Moving::new(motion, rest + by, velocity, rest, settle));
-                self.by[index] = motion;
-            }
-        }
-        self.begun = true;
-    }
-
-    /// Whether one of its motions began at a speed, as one does that was on
-    /// its way elsewhere or was thrown: a wait would stop it in the air.
-    fn flew(&self) -> bool {
-        self.moving.iter().flatten().any(|moving| moving.not_started().sample(0).velocity != 0.0)
-    }
-
-    /// Has the motions that its last settle, at `now`, began wait `delay`
-    /// nanoseconds more.
-    fn wait(&mut self, now: u64, delay: u64) {
-        for moving in self.moving.iter_mut().flatten() {
-            if moving.start() == Some(now) {
-                let mut later = moving.not_started().with_delay(delay);
-                later.start_at(now);
-                *moving = later;
-            }
-        }
-    }
-
-    /// How long after `now` its motions start: those that wait do so alike.
-    pub(crate) fn waits(&self, now: u64) -> u64 {
-        let starts = self.moving.iter().flatten().filter_map(Moving::start);
-        starts.map(|start| start.saturating_sub(now)).max().unwrap_or(0)
-    }
-
     /// Drops the motions that arrived by `now`.
     pub(crate) fn retire(&mut self, now: u64) {
         for moving in &mut self.moving {
@@ -411,26 +301,18 @@ impl NodeMotion {
         }
         self.moving[index] = Some(Moving::new(motion, from, 0.0, target, settle));
         self.by[index] = motion;
-        (self.begun, self.owes) = (true, true);
     }
 
     /// The transform it is drawn with at `now`, about `anchor` in the
     /// window, with its place moved from `place` (where layout put it) to
-    /// where the place motion has it, and by as much as the `hand` has it
-    /// from there.
-    pub(crate) fn transform(
-        &self,
-        now: u64,
-        anchor: Point,
-        hand: Vector,
-    ) -> Option<geometry::Transform> {
+    /// where the place motion has it.
+    pub(crate) fn transform(&self, now: u64, anchor: Point) -> Option<geometry::Transform> {
         let value = |channel| self.sample(channel, now);
         let shown = |channel: Channel| self.shown[channel as usize];
-        let offset = hand
-            + Vector::new(
-                value(Channel::OffsetX) + value(Channel::X) - shown(Channel::X),
-                value(Channel::OffsetY) + value(Channel::Y) - shown(Channel::Y),
-            );
+        let offset = Vector::new(
+            value(Channel::OffsetX) + value(Channel::X) - shown(Channel::X),
+            value(Channel::OffsetY) + value(Channel::Y) - shown(Channel::Y),
+        );
         let transform =
             Transform { offset, scale: value(Channel::Scale), rotation: value(Channel::Rotation) };
         (!transform.is_identity()).then(|| transform.about(anchor))
@@ -480,14 +362,6 @@ pub(crate) struct MotionBook {
     /// end rather than lifted over that content.
     pub(crate) held_flat: HashSet<u64>,
     pub(crate) leaving: Vec<Leaving>,
-    /// How far the pan that runs has moved, by which the elements in the
-    /// hand are from their places.
-    pub(crate) hand: Option<Vector>,
-    /// How far the hand had moved and how fast it moved as it let go, until
-    /// the next layout has sent what it held on its way.
-    pub(crate) thrown: Option<(Vector, Vector)>,
-    /// The serials of the nodes that arrived, whose `.on_settled(..)` is due.
-    pub(crate) arrived: Vec<u64>,
 }
 
 impl MotionBook {
@@ -521,35 +395,6 @@ impl MotionBook {
             return RenderMotion::None;
         }
         modifiers.motion.unwrap_or(Motion::Medium).render()
-    }
-
-    /// The motion that takes a node with `modifiers` from the hand to its
-    /// place.
-    fn home_motion(&self, modifiers: &Modifiers) -> RenderMotion {
-        match modifiers.motion {
-            _ if self.at_once() || self.reduce => RenderMotion::None,
-            Some(motion) => motion.render(),
-            None => RenderMotion::spring(HOME.0, HOME.1),
-        }
-    }
-
-    /// How far from its place the hand has `node`.
-    pub(crate) fn in_hand(&self, node: &Retained) -> Option<Vector> {
-        self.hand.filter(|_| node.motion.as_deref().is_some_and(|motion| motion.in_hand))
-    }
-
-    /// Whether `node` is drawn above all else: it is `.lifted(..)`, or it was
-    /// or came from another parent and is still on its way. One of more than
-    /// twice the window's pixels is not, as [`MotionBook::lifts_node`] says.
-    pub(crate) fn raises(&self, node: &Retained) -> bool {
-        let above = node.modifiers.lifted || node.motion.as_deref().is_some_and(|it| it.above);
-        above && !self.is_huge(node)
-    }
-
-    /// Whether `node` has more than twice the window's pixels.
-    fn is_huge(&self, node: &Retained) -> bool {
-        let area = |size: Size| size.width * size.height;
-        area(node.place.size) > 2.0 * area(self.window)
     }
 
     /// The motion a transition takes for `channel`: with reduce motion,
@@ -623,8 +468,7 @@ impl MotionBook {
         first: bool,
     ) {
         let modifiers = std::rc::Rc::clone(&node.modifiers);
-        let still_moves = |motion: &NodeMotion| motion.above || motion.came_from.is_some();
-        if !modifiers.is_followed() && !node.motion.as_deref().is_some_and(still_moves) {
+        if modifiers.motion.is_none() && modifiers.transition.is_none() {
             node.motion = None;
             return;
         }
@@ -632,8 +476,6 @@ impl MotionBook {
         let values = look(&modifiers, relative);
         let motion = node.motion.get_or_insert_with(|| Box::new(NodeMotion::fresh(size)));
         let now = self.now;
-        let in_hand = modifiers.lifted && self.hand.is_some();
-        motion.begun = false;
         if motion.fresh {
             motion.fresh = false;
             for (channel, value) in &values {
@@ -650,68 +492,14 @@ impl MotionBook {
                 }
             }
         } else {
-            let mut change = self.change_motion(&modifiers);
-            if let Some(from) = motion.came_from.take() {
-                let shown = |channel: Channel| motion.shown[channel as usize];
-                let was = Point::new(shown(Channel::X), shown(Channel::Y));
-                motion.count_from((relative - was) + (from - node.place.origin));
-                motion.above = true;
-                change = self.effect_motion(self.transition_motion(&modifiers), Channel::X);
-            }
-            if motion.in_hand && !in_hand {
-                change = self.home_motion(&modifiers);
-            }
+            let change = self.change_motion(&modifiers);
             for (channel, value) in values {
-                // A window that takes another size moves what is in it, which
-                // is no motion of the app's.
-                let changes = motion.shown[channel as usize] != value;
-                motion.owes |= changes && !self.instant;
-                motion.begun |= changes;
                 motion.change(channel, value, change, now, channel.settle(size, scale));
             }
         }
-        if in_hand {
-            motion.take_in_hand();
-        } else if motion.in_hand {
-            let settle = Channel::OffsetX.settle(size, scale);
-            let thrown = self.thrown.or(self.hand.map(|by| (by, Vector::default())));
-            motion.let_go(thrown.unwrap_or_default(), self.home_motion(&modifiers), settle);
-        }
         motion.start(now);
-        let runs = motion.runs(now);
-        // Its layer may be on its way still when its motions here are over.
-        let flies = runs || self.lifted.contains(&node.serial);
-        motion.above = modifiers.lifted || (motion.above && flies);
-        if runs {
+        if motion.runs(now) {
             self.running.push(node.serial);
-        }
-        if !flies && motion.take_due(now) {
-            self.arrived.push(node.serial);
-        }
-    }
-
-    /// Has the motions that this layout began within `node` start one after
-    /// another, in the order of the view, `interval` apart, or closer where
-    /// they are so many that the last would wait longer than
-    /// [`STAGGER_MOST`]. What was in the air goes on at once.
-    pub(crate) fn stagger(&self, node: &mut Retained, interval: Duration) {
-        fn begun<'n>(node: &'n mut Retained, now: u64, into: &mut Vec<&'n mut NodeMotion>) {
-            if let Some(motion) = node.motion.as_deref_mut()
-                && motion.begun
-                && motion.runs(now)
-                && !motion.flew()
-            {
-                into.push(motion);
-            }
-            node.children.iter_mut().for_each(|child| begun(child, now, into));
-        }
-        let mut moved = Vec::new();
-        node.children.iter_mut().for_each(|child| begun(child, self.now, &mut moved));
-        let after_first = u32::try_from(moved.len()).unwrap_or(u32::MAX).saturating_sub(1).max(1);
-        let apart = interval.min(STAGGER_MOST / after_first);
-        let apart = u64::try_from(apart.as_nanos()).unwrap_or(u64::MAX);
-        for (motion, delay) in moved.into_iter().zip((0..).map(|nth: u64| nth * apart)) {
-            motion.wait(self.now, delay);
         }
     }
 
@@ -804,7 +592,9 @@ impl MotionBook {
     /// size.
     pub(crate) fn lifts_node(&self, node: &Retained) -> bool {
         let Some(motion) = node.motion.as_deref().filter(|_| self.lifting) else { return false };
-        if self.held_flat.contains(&node.serial) || self.is_huge(node) {
+        let area = |size: Size| size.width * size.height;
+        if self.held_flat.contains(&node.serial) || area(node.place.size) > 2.0 * area(self.window)
+        {
             return false;
         }
         !motion.sizing(self.now)
@@ -852,10 +642,6 @@ impl WindowTree {
                 // The render thread moves its layer: the window shows it as
                 // it is.
                 continue;
-            }
-            motion.above = node.modifiers.lifted || (motion.above && motion.runs(now));
-            if motion.take_due(now) {
-                self.motion.arrived.push(serial);
             }
             mark_path(root, path, Dirty { layout: sizing, paint: true, access: false });
             self.damaged.mark(path);
@@ -920,30 +706,20 @@ impl WindowTree {
     /// too, and it is painted flat again, at rest, in the frame that
     /// removes the layer. A leaving node goes.
     pub(crate) fn element_arrived(&mut self, serial: u64) {
-        if !self.motion.lifted.contains(&serial) {
+        if !self.motion.lifted.remove(&serial) {
             return;
         }
-        let now = self.motion.now;
         if let Some(path) = self.path_of_serial(serial) {
             let Some(root) = &mut self.root else { return };
-            let Some(node) = node_at_mut(root, &path) else { return };
-            if let Some(motion) = node.motion.as_deref_mut() {
+            if let Some(motion) =
+                node_at_mut(root, &path).and_then(|node| node.motion.as_deref_mut())
+            {
                 motion.land();
-                motion.above = node.modifiers.lifted;
-                if motion.take_due(now) {
-                    self.motion.arrived.push(serial);
-                }
             }
-            if node.modifiers.lifted {
-                // It stays above all else, in its layer.
-                return;
-            }
-            self.motion.lifted.remove(&serial);
             mark_path(root, &path, Dirty { layout: false, paint: true, access: false });
             self.damaged.mark(&path);
             return;
         }
-        self.motion.lifted.remove(&serial);
         let Some(at) = self.motion.leaving.iter().position(|left| left.node.serial == serial)
         else {
             return;
@@ -992,18 +768,6 @@ impl WindowTree {
             }
             self.damaged.anew = true;
         }
-    }
-
-    /// The commands that elements which have arrived since are to send
-    /// (`.on_settled(..)`), each with the path of its element.
-    pub(crate) fn take_settled(&mut self) -> Vec<(Vec<usize>, Act)> {
-        let arrived = std::mem::take(&mut self.motion.arrived);
-        let told = |serial| {
-            let path = self.path_of_serial(serial)?;
-            let act = self.node(&path)?.modifiers.on_settled.as_ref()?.0.clone();
-            Some((path, act))
-        };
-        arrived.into_iter().filter_map(told).collect()
     }
 
     /// The window's motion book, which a test reads.
@@ -1091,13 +855,10 @@ fn slide(edge: Edge, size: Size, direction: Direction) -> (Channel, f64) {
 /// `corner` before its offset; its rotation is in radians.
 pub(crate) fn layer_values(
     motion: &NodeMotion,
-    book: &MotionBook,
+    now: u64,
     corner: (f64, f64),
     scale: f64,
 ) -> [Lift; 5] {
-    let now = book.now;
-    let hand = book.hand.filter(|_| motion.in_hand).unwrap_or_default();
-    let corner = (corner.0 + scale * hand.x, corner.1 + scale * hand.y);
     let shown = |channel: Channel| motion.shown[channel as usize];
     // Its place's motion and its offset's add up to one move of the layer,
     // which takes the offset's motion where both run.
@@ -1140,18 +901,17 @@ pub(crate) fn opacity(node: &Retained, now: u64) -> Option<f64> {
     }
 }
 
-/// The transform `node` is drawn with, at the time of `book`: its motion's
-/// while one runs or the hand has it, else the one layout gave it.
-pub(crate) fn transform(node: &Retained, book: &MotionBook) -> Option<geometry::Transform> {
-    let (now, hand) = (book.now, book.in_hand(node));
-    match node.motion.as_deref().filter(|motion| hand.is_some() || motion.runs(now)) {
+/// The transform `node` is drawn with, at `now`: its motion's while one
+/// runs, else the one layout gave it.
+pub(crate) fn transform(node: &Retained, now: u64) -> Option<geometry::Transform> {
+    match node.motion.as_deref().filter(|motion| motion.runs(now)) {
         Some(motion) => {
             let place = node.place;
             let anchor = node
                 .modifiers
                 .anchor_point
                 .map_or(place.center(), |point| place.origin + Vector::new(point.x, point.y));
-            motion.transform(now, anchor, hand.unwrap_or_default())
+            motion.transform(now, anchor)
         }
         None => node.transform,
     }

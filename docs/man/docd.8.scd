@@ -54,90 +54,9 @@ it back in *settings*(1), on the page *Default apps*. That works at once,
 but for what the app has open to read. At most 1,000 files and folders are kept
 for each app, and the one that was used longest ago goes first.
 
-An app may give a file that it may change another name, move it into another
-folder that it has, move it to the Trash and take it out again. No file is ever
-replaced by that, and an app cannot change what a file is: a name keeps its
-ending and gets no dot at its start. What the app has open goes on at the new
-place. Such a move is a job like any other: it is in the list if it takes long,
-and the person can undo it.
-
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).
-
-# EARLIER VERSIONS
-
-When an app says so, docd keeps a copy of a document as it is on the disk (ADR
-1250): before the first change since it was opened, when the person presses
-Save, and when they go on after a pause. The app hears that there is a version
-once the copy is written out, and one that is the same as the last is not kept
-twice. docd lists them for the app and gives it one to read.
-
-The versions of a file are on its own drive, in a folder that only the person
-can look into and that no app is shown: in _~/.local/share/versions_ on the
-drive of the home folder, and in _.Versions-NUMBER_ at the top of any other,
-where NUMBER is that of the person's account. A file keeps its versions when it
-is saved over, renamed or moved, by whichever program, and when it is thrown
-away. docd takes them along when it moves the file to another drive. They go
-when the file is deleted for good, and when the Trash is emptied.
-
-Not all of them stay:
-
-- every version of the last day,
-- one for each hour of the last week, the last of the hour,
-- one for each day of the last month,
-- one for each week before that.
-
-The versions of one document take ten times its size at the most, where a
-small one counts as a megabyte, and are 10,000 at the most. Those of one app
-take 5 % of a drive at the most, or what *versions.percent* of
-*documents.json*(5) says; the oldest go first, and the newest one of a document
-is the last to go. A document that is larger than that has none. How old a
-version is goes by a clock that *timed*(8) has set: while the clock is wrong,
-none goes for its age.
-
-Once a day docd looks through all versions. Those of an app go when it has not
-been installed for 30 days, or at once when the person says so in
-*settings*(1). With *versions.keep* of *documents.json*(5) *false* docd keeps
-no new ones, and those that there are stay.
-
-# WHAT WAS NEVER SAVED
-
-An app tells docd of what it has in its own keeping that was never saved as a
-file: the title and a line about each. The person finds these in *settings*(1)
-and can delete them there, also while the app is not running. The app hears of
-it when it tells docd the next time, and deletes them then. docd notes 500 of
-an app at the most.
-
-# FILES OF THE SYSTEM'S
-
-An app can ask that a file in its hands which the person may read but not change
-gets another text, by an administrator's yes (ADR 1351). It names the file and
-what that held when it read it, and never a path. docd looks at the file with
-the person's own rights and passes the question on to *authd*(8), which looks
-again itself, asks in its own words, and writes. A person who is no
-administrator is told so with no prompt. Nobody is asked about
-
-- a place that belongs to Dukovo itself (ADR 1235),
-- a link, for which docd says where it leads,
-- a file that has other names (hard links),
-- what is no regular file, and
-- a file or a text of more than 20 MB.
-
-One such question is open at a time for each person. An app whose questions they
-closed three times within 10 minutes is refused until that is over. An app that
-ends, or waits no longer, takes its question along, which counts as closed.
-
-docd keeps what the last 20 of these saves replaced, 60 MB at most, in its
-memory alone, so that the app can take one back. That asks for an administrator
-again. It is not among the acts of UNDO below, and gone once docd ends.
-
-Before it saves, an app can have a text checked by the program that reads such a
-file: *service check --input* _name_ (*service*(8)) or *sshd -t -f -* (*sshd*(8)).
-The app says which, and never a command. The program gets the text on its
-standard input and can reach nothing else. It has 5 seconds and says 64 KB
-at the most: of a text that is wrong all over, the first mistakes. One check
-runs at a time for each app, and 4 in all.
 
 # FILES USED LAST
 
@@ -221,17 +140,6 @@ _~/.local/state/files/ledgers/photos_
 	so that none is offered as new again, also after it was renamed, deleted
 	or taken back. Without the file every photo is new.
 
-_~/.local/state/files/drafts_
-	What each app says that it has and that was never saved.
-
-_~/.local/share/versions_, _.Versions-NUMBER_ at the top of a drive
-	The earlier versions, a folder for each document: _index.json_, the
-	list of them, and a file for each, by its number. A version can be
-	copied from there by hand.
-
-_~/.local/state/files/versions.json_
-	Which apps with versions are gone, and since when.
-
 # EXIT STATUS
 
 0 when authd told it to end, 1 when it cannot serve, with the reason in the
@@ -240,4 +148,4 @@ log, and 2 for a mistake in the command line.
 # SEE ALSO
 
 *atlas*(1), *open*(1), *file-job*(8), *file-worker*(8), *findd*(8),
-*files.json*(5), *documents.json*(5), *authd*(8), *bundled*(8), *service*(8), *sshd*(8), *timed*(8)
+*files.json*(5), *authd*(8), *bundled*(8), *timed*(8)

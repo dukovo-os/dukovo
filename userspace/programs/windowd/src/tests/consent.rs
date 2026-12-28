@@ -163,9 +163,6 @@ fn hinted(
     meanwhile: impl FnOnce(&mut World),
 ) -> (i32, i32) {
     world.point(from.0, from.1);
-    // A lock is for a mouse, which the person takes there.
-    let now = world.now();
-    world.desktop.moved(now, 0, 0);
     world.ask(program, |client| client.lock(false)).unwrap();
     world.heard(program, |heard| *heard == Heard::Locked(true));
     meanwhile(world);

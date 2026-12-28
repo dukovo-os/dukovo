@@ -9,7 +9,6 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
 use reading::tree::State;
@@ -20,7 +19,7 @@ use crate::command::SetsValue;
 use crate::controls::tests::{Cmd, shown_in};
 use crate::element::{Element, IntoElement};
 use crate::i18n::Catalog;
-use crate::layout::{Align, Length, Size, Vector, spacer};
+use crate::layout::{Length, Size, Vector, spacer};
 use crate::style::Scheme;
 use crate::testing::TestApp;
 use crate::window_tree::WindowTree;
@@ -69,8 +68,6 @@ enum Prefs {
     Zone(String),
     Faces(Vec<Face>),
     Ink(u32),
-    /// What a second press on an ink does: writes with it.
-    Write(u32),
 }
 
 impl Commands for Prefs {
@@ -84,7 +81,6 @@ impl Commands for Prefs {
             Prefs::Zone(_) => "prefs.zone",
             Prefs::Faces(_) => "prefs.faces",
             Prefs::Ink(_) => "prefs.ink",
-            Prefs::Write(_) => "prefs.write",
         }
     }
 
@@ -104,7 +100,6 @@ impl Commands for Prefs {
             Prefs::Zone(_) => Text::message_in("prefs-zone", "prefs-zone = Time zone\n"),
             Prefs::Faces(_) => Text::message_in("prefs-faces", "prefs-faces = Text style\n"),
             Prefs::Ink(_) => Text::message_in("prefs-ink", "prefs-ink = Ink\n"),
-            Prefs::Write(_) => Text::verbatim("Write"),
         })
     }
 }
@@ -170,7 +165,6 @@ enum Show {
     FaceStrip,
     /// A group, a combo box and a set, each in a form.
     InForm,
-    StripInForm,
 }
 
 struct Form {
@@ -211,7 +205,6 @@ impl Form {
                 choice(self.shade, Prefs::Shade),
                 choices(self.faces.clone(), Prefs::Faces),
             ],
-            Show::StripInForm => crate::form![choice(self.lid, Prefs::Lid).segmented()],
             Show::FaceStrip => choices(self.faces.clone(), Prefs::Faces).segmented().into_element(),
         }
     }
@@ -235,7 +228,7 @@ impl Component for Form {
             Prefs::Shade(shade) => self.shade = shade,
             Prefs::Zone(zone) => self.zone = zone,
             Prefs::Faces(faces) => self.faces = faces,
-            Prefs::Before | Prefs::After | Prefs::Ink(_) | Prefs::Write(_) => {}
+            Prefs::Before | Prefs::After | Prefs::Ink(_) => {}
         }
     }
 
@@ -480,51 +473,13 @@ fn the_arrows_of_a_strip_follow_the_way_it_reads() {
 
 /// Its items keep to their own places, and none is drawn past the room.
 #[test]
-fn a_strip_whose_choices_do_not_fit_side_by_side_is_a_combo_box() {
-    let mut app = showing(Show::LidStrip);
-    app.expect(Role::RadioGroup, "When the lid closes");
-    let width = {
-        let [first, _, _, _] = at(&mut app, Role::RadioButton, "Sleep");
-        let [last, _, width, _] = at(&mut app, Role::RadioButton, "Do nothing");
-        u32::try_from(last + width - first).unwrap()
-    };
-    app.resize(width - 1, 300);
-    app.expect_none(Role::RadioGroup, "When the lid closes");
-    let value = app.find(Role::ComboBox, "When the lid closes").value();
-    assert_eq!(value, "Turn off the screen");
-    // It is one stop, and the strip that doesn't show is none.
-    tab_to_control(&mut app);
-    assert_eq!(focused(&mut app), "When the lid closes");
-    app.press("Tab");
-    assert_eq!(focused(&mut app), "After");
-    app.press("Shift+Tab");
-    app.press("Down");
-    app.press("Down");
-    app.press("Enter");
-    assert_eq!(ran(), [Prefs::Lid(Lid::Nothing)]);
-    app.resize(width, 300);
-    app.expect(Role::RadioGroup, "When the lid closes");
-}
-
-#[test]
-fn a_form_labels_a_strip_and_the_combo_box_in_its_place() {
-    let mut app = showing(Show::StripInForm);
-    app.resize(600, 300);
-    app.expect(Role::RadioGroup, "When the lid closes");
-    let [label, ..] = at(&mut app, Role::Label, "Lid");
-    assert!(at(&mut app, Role::RadioButton, "Sleep")[0] > label, "the label is before it");
-    app.resize(180, 300);
-    app.expect(Role::ComboBox, "When the lid closes");
-}
-
-#[test]
-fn a_strip_of_several_in_too_little_room_shares_it_among_its_items() {
+fn a_strip_in_too_little_room_shares_it_among_its_items() {
     let places = |app: &mut TestApp| {
-        ["Bold", "Italic", "Underline"].map(|name| at(app, Role::ToggleButton, name))
+        ["Sleep", "Turn off the screen", "Do nothing"].map(|name| at(app, Role::RadioButton, name))
     };
-    let mut app = showing(Show::FaceStrip);
+    let mut app = showing(Show::LidStrip);
     let wide = places(&mut app);
-    app.resize(100, 300);
+    app.resize(200, 300);
     let narrow = places(&mut app);
     for pair in narrow.windows(2) {
         let [x, _, width, _] = pair[0];
@@ -532,9 +487,9 @@ fn a_strip_of_several_in_too_little_room_shares_it_among_its_items() {
         assert!((x + width - 1..=x + width).contains(&pair[1][0]), "{narrow:?}");
     }
     let [x, _, width, _] = narrow[2];
-    assert!((99..=100).contains(&(x + width)), "{narrow:?}");
+    assert!((199..=200).contains(&(x + width)), "{narrow:?}");
     let shares = [0, 1, 2].map(|at| f64::from(narrow[at][2]) / f64::from(wide[at][2]));
-    assert!(shares.iter().all(|share| (share - shares[0]).abs() < 0.05), "{shares:?}");
+    assert!(shares.iter().all(|share| (share - shares[0]).abs() < 0.02), "{shares:?}");
 }
 
 // Several choices.
@@ -938,7 +893,7 @@ fn a_change_of_language_reads_the_choices_again() {
          lid-dim = \u{00C9}teindre l\u{2019}\u{00E9}cran compl\u{00E8}tement\n\
          lid-nothing = Ne rien faire\n",
     );
-    shared.catalog = Arc::new(catalog);
+    shared.catalog = Rc::new(catalog);
     let tokens = Rc::new(Resolved::built_in().clone());
     let view = col![choice(Lid::Dim, |lid| Cmd::Pin(lid == Lid::Sleep))];
     let english = Env::new(Scheme::Dark, Rc::clone(&tokens), &shared);
@@ -1033,244 +988,4 @@ fn drawn_items_are_one_radio_group_and_one_stop_whose_arrows_choose() {
     assert!(app.find(Role::RadioButton, "Blue").is_checked());
     app.press("Tab");
     assert_eq!(focused(&mut app), "After");
-}
-
-thread_local! {
-    /// What the pots' commands were, since a test last asked.
-    static WROTE: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Three inks that a second press writes with, but for the dry one.
-#[derive(Default)]
-struct Pots {
-    ink: u32,
-}
-
-impl Component for Pots {
-    type Command = Prefs;
-
-    fn view(&self) -> Element<Prefs> {
-        choice(self.ink, Prefs::Ink)
-            .of([0, 1, 2])
-            .label(|ink| Text::verbatim(["Black", "Red", "Dry"][*ink as usize]))
-            .drawn(|_| crate::text(Text::verbatim("a pot")).into_element())
-            .describe(|_| Text::verbatim(""))
-            .on_activate(Prefs::Write)
-            .into_element()
-    }
-
-    fn run(&mut self, command: Prefs, _: &mut Cx<Pots>) {
-        WROTE.with_borrow_mut(|wrote| wrote.push(format!("{command:?}")));
-        if let Prefs::Ink(ink) = command {
-            self.ink = ink;
-        }
-    }
-
-    fn command_state(&self, command: &Prefs) -> CommandState {
-        match command {
-            Prefs::Write(2) => CommandState::unavailable(Text::verbatim("It is dry")),
-            _ => CommandState::available(),
-        }
-    }
-}
-
-fn wrote() -> Vec<String> {
-    WROTE.with_borrow_mut(std::mem::take)
-}
-
-#[test]
-fn a_second_press_on_a_drawn_item_and_enter_send_what_on_activate_gives() {
-    let mut app = TestApp::showing(Pots::default());
-    app.click(Role::RadioButton, "Red");
-    assert_eq!(wrote(), ["Ink(1)"]);
-    app.advance(Duration::from_secs(1));
-    app.click(Role::RadioButton, "Red");
-    app.advance(Duration::from_secs(1));
-    assert!(wrote().is_empty(), "two single presses, the second on the chosen one");
-    app.double_click(Role::RadioButton, "Red");
-    app.advance(Duration::from_secs(1));
-    assert_eq!(wrote(), ["Write(1)"]);
-    app.double_tap(Role::RadioButton, "Black");
-    assert_eq!(wrote(), ["Ink(0)", "Write(0)"]);
-    // A finger moves no focus, which the click before gave to "Red".
-    app.press("Space");
-    app.press("Enter");
-    assert_eq!(wrote(), ["Ink(1)", "Write(1)"]);
-}
-
-#[test]
-fn the_reader_chooses_a_drawn_item_and_then_activates_it() {
-    let mut app = TestApp::showing(Pots::default());
-    for sent in ["Ink(1)", "Write(1)"] {
-        app.find(Role::RadioButton, "Red").perform(Action::Default);
-        assert_eq!(wrote(), [sent]);
-    }
-}
-
-#[test]
-fn a_drawn_item_whose_activation_cannot_run_is_chosen_and_sends_nothing_more() {
-    let mut app = TestApp::showing(Pots::default());
-    app.double_click(Role::RadioButton, "Dry");
-    app.press("Enter");
-    assert_eq!(wrote(), ["Ink(2)"]);
-}
-
-#[test]
-#[should_panic(expected = "`.on_activate` is for a choice whose items `.drawn` shows")]
-fn on_activate_of_a_choice_that_shows_words_is_a_bug() {
-    let _: Element<Prefs> =
-        choice(Lid::Sleep, Prefs::Lid).on_activate(|_| Prefs::After).into_element();
-}
-
-/// Two cards, of which the first is higher.
-#[derive(Default)]
-struct Cards;
-
-impl Component for Cards {
-    type Command = Prefs;
-
-    fn view(&self) -> Element<Prefs> {
-        let card = |high: &u32| {
-            crate::canvas(|_, _| {})
-                .describe(Text::verbatim("A card"))
-                .width(Length::Fixed(80.0))
-                .min_height(f64::from(*high))
-        };
-        choice(40, Prefs::Ink)
-            .of([40, 20])
-            .label(|high| Text::verbatim(["Low", "High"][usize::from(*high == 40)]))
-            .drawn(card)
-            .spacing(14.0)
-            .align_self(Align::Start)
-    }
-
-    fn run(&mut self, _: Prefs, _: &mut Cx<Cards>) {}
-}
-
-#[test]
-fn drawn_items_in_a_row_are_equally_high_and_as_far_apart_as_the_app_says() {
-    let mut app = TestApp::showing(Cards);
-    let [left, top, width, height] = at(&mut app, Role::RadioButton, "High");
-    let low = at(&mut app, Role::RadioButton, "Low");
-    assert_eq!(low, [left + width + 14, top, width, height]);
-}
-
-#[derive(Default)]
-struct SomeLids;
-
-impl Component for SomeLids {
-    type Command = Prefs;
-
-    fn view(&self) -> Element<Prefs> {
-        choice(Lid::Dim, Prefs::Lid).of([Lid::Nothing, Lid::Dim]).into_element()
-    }
-
-    fn run(&mut self, _: Prefs, _: &mut Cx<SomeLids>) {}
-}
-
-#[test]
-fn some_of_an_enum_s_values_read_as_the_enum_names_them() {
-    let mut app = TestApp::showing(SomeLids);
-    assert!(app.find(Role::RadioButton, "Turn off the screen").is_checked());
-    app.expect(Role::RadioButton, "Do nothing");
-    app.expect_none(Role::RadioButton, "Sleep");
-}
-
-/// Two drawn items, the first of which says what its drawing shows when
-/// `said`.
-struct Records {
-    said: bool,
-}
-
-impl Component for Records {
-    type Command = Prefs;
-
-    fn view(&self) -> Element<Prefs> {
-        let drawn = choice(1, Prefs::Ink)
-            .of([1, 2])
-            .label(|game| Text::verbatim(["One", "Two"][*game as usize - 1]))
-            .drawn(|_| crate::text(Text::verbatim("Won 23 of 41")).into_element());
-        if self.said {
-            drawn
-                .describe(|game| Text::verbatim(["Won 23 of 41", ""][*game as usize - 1]))
-                .into_element()
-        } else {
-            drawn.into_element()
-        }
-    }
-
-    fn run(&mut self, _: Prefs, _: &mut Cx<Records>) {}
-}
-
-#[test]
-fn a_drawn_item_tells_the_reader_what_it_shows() {
-    let mut app = TestApp::showing(Records { said: true });
-    let one = app.find(Role::RadioButton, "One").description();
-    assert_eq!(one, "Won 23 of 41");
-    // An empty text says that the name tells all.
-    app.check_accessibility();
-}
-
-#[test]
-#[should_panic(expected = "is drawn and nothing describes it")]
-fn a_drawn_item_that_nothing_describes_fails_the_accessibility_check() {
-    TestApp::showing(Records { said: false }).check_accessibility();
-}
-
-/// Cards that wrap into rows, beside a line of words.
-struct Beside {
-    cards_first: bool,
-}
-
-impl Component for Beside {
-    type Command = Prefs;
-
-    fn view(&self) -> Element<Prefs> {
-        let words = crate::text(Text::verbatim("Best times of the last week and month"));
-        let cards = choice(0, Prefs::Ink)
-            .of([0, 1, 2, 3, 4])
-            .label(|card| Text::verbatim(["A", "B", "C", "D", "E"][*card as usize]))
-            .drawn(|_| {
-                crate::text(Text::verbatim("A card")).into_element().width(Length::Fixed(150.0))
-            });
-        if self.cards_first {
-            crate::row![cards, words].into_element()
-        } else {
-            crate::row![words, cards].into_element()
-        }
-    }
-
-    fn run(&mut self, _: Prefs, _: &mut Cx<Beside>) {}
-}
-
-#[test]
-fn a_wrapped_choice_in_a_row_takes_no_more_from_its_neighbor_than_it_fills() {
-    for cards_first in [true, false] {
-        let mut app = TestApp::showing(Beside { cards_first });
-        app.resize(640, 480);
-        let cards = at(&mut app, Role::RadioGroup, "Ink");
-        let words = at(&mut app, Role::Label, "Best times of the last week and month");
-        // Two cards fill a row, and the words stay whole on one line.
-        assert_eq!(cards[2], 309, "{cards_first}: {cards:?}");
-        assert!(words[3] < 25, "{cards_first}: {words:?}");
-    }
-}
-
-#[test]
-fn the_focus_stays_with_a_choice_that_becomes_a_combo_box() {
-    let mut app = showing(Show::LidStrip);
-    tab_to_control(&mut app);
-    let on = focused(&mut app);
-    assert!(app.find(Role::RadioButton, &on).has_focus());
-    app.resize(100, 300);
-    assert!(app.find(Role::ComboBox, "When the lid closes").has_focus());
-    app.resize(700, 300);
-    assert!(app.find(Role::RadioButton, &on).has_focus());
-}
-
-#[test]
-#[should_panic(expected = "`.describe` is for a choice whose items `.drawn` shows")]
-fn a_choice_that_shows_words_takes_no_description() {
-    let described = choice(Lid::Sleep, Prefs::Lid).describe(|_| Text::verbatim("Quiet"));
-    let _: Element<Prefs> = described.segmented().into_element();
 }

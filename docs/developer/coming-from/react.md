@@ -32,8 +32,6 @@ Written for React 19.3, with TypeScript.
 | `setInterval` in `useEffect` | `every`, `at` in `subscriptions` | Declared from state, no cleanup |
 | `localStorage` | `#[derive(Stored, Settings)]` | A typed struct, saved as TOML |
 | `<input type="file">` | `FileRef`, `cx.choose_file(..)` | The answer comes back as a command |
-| `showSaveFilePicker`, your own File menu | `App::documents`, `Document` | A window, a menu and saving for each file |
-| `window.print()` | `cx.print(..)`, `pdf::write` | A view prints as it is, or your own pages |
 | A localization library | Fluent files, `t!` | Fluent is built in |
 | `aria-label` | `.accessible_name(..)` | A button is named by its command |
 | Dev server with Fast Refresh | `#[dukui::preview]`, `dukovo preview` | Builds again as you save |

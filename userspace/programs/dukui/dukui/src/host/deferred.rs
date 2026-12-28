@@ -28,7 +28,6 @@ use crate::holders::component_in;
 use crate::ids::InstanceId;
 use crate::inspector::Switches;
 use crate::log;
-use crate::system::WindowTraits;
 
 use super::{Common, WindowHost};
 
@@ -128,7 +127,7 @@ impl WindowHost {
         let room = self.tree.widget_at::<DeferredWidget>(path).and_then(DeferredWidget::room);
         let wanted = match (&kind.built, room) {
             (None, _) => true,
-            (Some(built), Some(now)) => relaid && self.wants_build(kind, built, now),
+            (Some(built), Some(now)) => relaid && due(kind, built, now),
             (Some(_), None) => false,
         };
         if !wanted {
@@ -139,7 +138,6 @@ impl WindowHost {
             room,
             window,
             class: SizeClass::of(room.unwrap_or(window).width),
-            scale: self.tree.env().device_scale(),
             idiom: crate::system::window_idiom(),
             serial: room.and_then(|_| self.tree.serial_at(path)),
         };
@@ -169,7 +167,7 @@ impl WindowHost {
     }
 
     /// Builds again each deferred node whose room the layout changed so
-    /// its source wants another build, or whose idiom or scale changed, and shows
+    /// its source wants another build, or whose idiom changed, and shows
     /// and lays out what they built at `size`, before the frame is drawn.
     /// Returns whether the window was laid out again.
     pub(super) fn rebuild_deferred<P: Platform>(
@@ -221,7 +219,7 @@ impl WindowHost {
                 && let Some(built) = &kind.built
                 && let Some(now) =
                     host.tree.widget_at::<DeferredWidget>(path).and_then(DeferredWidget::room)
-                && host.wants_build(kind, built, now)
+                && due(kind, built, now)
             {
                 return Some((runtime.component_type(owner), built.class));
             }
@@ -235,28 +233,17 @@ impl WindowHost {
         find(self, &app.runtime, self.view.as_deref()?, &mut Vec::new(), self.root)
     }
 
-    /// Whether a deferred node built for `built` wants another build in a room
-    /// of `now`: its source says so, or the window's idiom or its scale
-    /// changed.
-    fn wants_build(&self, kind: &DeferredKind, built: &Ask, now: Size) -> bool {
-        built.idiom != crate::system::window_idiom()
-            || built.scale != self.tree.env().device_scale()
-            || kind.source.rebuild(built, now)
-    }
-
-    /// Tells the views of this thread the window's size class, the idiom and
-    /// whether it is full screen, and has every view built again when one of
-    /// them changed, as a view that read `system::size_class()`,
-    /// `system::idiom()` or `system::is_full_screen()` needs.
-    pub(super) fn sync_window_traits<P: Platform>(&mut self, app: &mut Common<P>) {
+    /// Tells the views of this thread the window's size class and the
+    /// idiom, and has every view built again when either changed, as a
+    /// view that read `system::size_class()` or `system::idiom()` needs.
+    pub(super) fn sync_window_class<P: Platform>(&mut self, app: &mut Common<P>) {
         let switched = self.switched(app);
         let class = switched.and_then(Switches::class);
         let class = class.unwrap_or_else(|| SizeClass::of(self.logical_size().width));
         let idiom = switched.and_then(Switches::idiom);
-        let idiom = idiom.unwrap_or_else(crate::system::chosen_idiom);
-        self.traits = WindowTraits { class, idiom, full_screen: self.full_screen };
+        self.class = (class, idiom.unwrap_or_else(crate::system::chosen_idiom));
         self.enter();
-        app.runtime.set_window_traits(self.root, self.traits);
+        app.runtime.set_window_class(self.root, class, self.class.1);
     }
 
     /// The window's size in logical pixels, which the window's first
@@ -266,6 +253,12 @@ impl WindowHost {
         let logical = |points: u32| f64::from(points) / text_size;
         Size::new(logical(self.size.width), logical(self.size.height))
     }
+}
+
+/// Whether a deferred node built for `built` wants another build in a room
+/// of `now`: its source says so, or the window's idiom changed.
+fn due(kind: &DeferredKind, built: &Ask, now: Size) -> bool {
+    built.idiom != crate::system::window_idiom() || kind.source.rebuild(built, now)
 }
 
 /// The type of the first part in `node`, which a deferred view built, that

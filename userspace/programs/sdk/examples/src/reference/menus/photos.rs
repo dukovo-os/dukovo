@@ -8,7 +8,6 @@ use dukui::menu::{Entry, IntoEntries, PopupButton, radio_items_of};
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
-use crate::reference::roles;
 use crate::shown;
 
 #[derive(CommandArg, Clone, Copy, Debug, Default, PartialEq)]
@@ -209,15 +208,4 @@ fn an_album_is_chosen_by_its_name() {
     app.click(Role::MenuItem, "View");
     assert!(app.find(Role::RadioMenuItem, "Garden").is_checked());
     assert!(app.find(Role::RadioMenuItem, "Fit to window").is_checked());
-}
-
-#[test]
-fn what_opens_a_menu_says_so() {
-    let mut app = TestApp::new(menu_bar_picture());
-    let elements = [
-        ("menu_bar!", Role::MenuBar, ""),
-        ("split_button", Role::PopupButton, "Import photo"),
-        ("menu_button", Role::PopupButton, "More"),
-    ];
-    roles::hold(&mut app, &elements);
 }

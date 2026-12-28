@@ -420,10 +420,6 @@ that would take it over is dropped. A node keeps 1024 *lines*.
 :  A picture a program draws itself, or the graphics card draws, with
    its description.
 :  canvas, graphics view
-|  *separator*
-:  The line between two panes, which moves to give one of them more
-   room.
-:  separator
 
 A role the reader does not know is one of a later version: the node is
 read by its name.
@@ -632,8 +628,7 @@ character, word and line from these rows.
 
 Start the computer with the kernel flags *speech reader-log*, and
 *readerd*(8) logs each thing it says. The test program's window says
-what it holds and logs what the reader asks of it. It is in the lab's image and in what *ob run*
-starts (*ob*(1)), and in no release:
+what it holds and logs what the reader asks of it:
 
 	/system/tests/posix/window-test access
 

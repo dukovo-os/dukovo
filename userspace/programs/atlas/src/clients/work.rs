@@ -21,7 +21,6 @@ use dukui::prelude::*;
 use file_kit::list::{Item, hidden_in, in_full, is_hidden};
 use file_kit::naming;
 use file_kit::places::Places;
-use file_kit::reach::{Beyond, above};
 use file_kit::work::{Docd, Failure, Jobs, Step, jobs, words};
 use file_work::archive::{Format, Pack};
 use file_work::ask::{End, Items, Row, Saying, State, Work};
@@ -30,8 +29,9 @@ use file_work::plan::{Act, Item as Planned};
 use file_work::said::{How, Why};
 use file_work::{apps as hands, join, split};
 
-use super::looks::{self, Desk, beyond, count};
+use super::looks::{self, Desk, count};
 use super::numbers::{FileId, Known, Thrown};
+use super::reach::{Beyond, above};
 
 /// How many files one call takes at the most.
 pub const FILES: usize = 200;
@@ -268,7 +268,7 @@ impl Worker {
                     let known = self.desk.numbers().find(id);
                     let known = known.ok_or_else(|| t!("atlas-client-no-number"))?;
                     let was = known.thrown.ok_or_else(|| t!("atlas-client-not-in-trash"))?;
-                    self.desk.reach.way_back(&was.from).map_err(|why| beyond(&why))?;
+                    self.desk.reach.way_back(&was.from).map_err(|why| why.words())?;
                     // To where the card said, and that very file: another may
                     // have its name in the Trash by now.
                     let seen = known.seen.ok_or_else(|| t!("atlas-client-changed"))?;
@@ -284,7 +284,7 @@ impl Worker {
 
     /// The files of an errand, each once.
     fn taken(&self, files: &[FileId]) -> Result<Vec<Taken>, Text> {
-        let home = self.desk.reach.home().map_err(|why| beyond(&why))?;
+        let home = self.desk.reach.home().map_err(|why| why.words())?;
         let taken = each(files)?.into_iter().map(|id| {
             let (path, item) = self.desk.find(id)?;
             // With it would go all the hidden things that it is made for.
@@ -306,7 +306,7 @@ impl Worker {
         let (path, item) = self.desk.itself(id)?;
         if !item.is_folder() {
             let error = io::Error::from(io::ErrorKind::NotADirectory);
-            return Err(beyond(&Beyond::Fails(error)));
+            return Err(Beyond::Fails(error).words());
         }
         Place::at(&path)
     }

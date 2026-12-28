@@ -16,10 +16,7 @@ impl TestApp {
     /// it is drawn and near others, every name holding the label its
     /// control shows, names that tell controls apart, every control that
     /// can be used reached by keyboard, and every drag with a Cut, Copy
-    /// or Move To command that the keyboard reaches from its element. What a
-    /// [`pan`](crate::pan) takes is something the keyboard works on, and what
-    /// a [`long_press`](crate::long_press) sends a control, a menu or a
-    /// shortcut sends as well.
+    /// or Move To command that the keyboard reaches from its element.
     ///
     /// # Panics
     ///
@@ -49,26 +46,20 @@ impl TestApp {
         }
         let shown = self.engine().host.shown().tree();
         let (parts, given) = (shown.numbers_of_focusable_parts(), shown.given_names());
-        let in_lines = shown.numbers_of_parts_in_lines();
         let rows = shown.row_numbers();
-        let undescribed = shown.numbers_of_undescribed_drawings();
         let alike = self.engine_mut().host.controls_alike();
         let twinless = self.engine_mut().host.drags_without_twin();
-        let gestures = self.engine_mut().host.gestures_alone();
         let tree = self.reader();
         let window = Window {
             tree,
             text_size,
             reachable: &reachable,
             parts: &parts,
-            in_lines: &in_lines,
             rooms: &rooms,
             given: &given,
             alike: &alike,
             rows: &rows,
-            undescribed: &undescribed,
             twinless,
-            gestures,
         };
         check(window)
     }
