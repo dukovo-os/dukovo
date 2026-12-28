@@ -267,6 +267,13 @@ impl BtrfsFs {
         (volume.disks().iter().filter(|d| !d.gone()).count(), volume.missing())
     }
 
+    /// The device IDs of the disks that are not there, by which a replace
+    /// takes them.
+    pub fn missing_disks(&self) -> impl Iterator<Item = u64> {
+        let disks = self.inner.volume.disks().iter();
+        disks.filter(|d| !d.present() && !d.gone()).map(|d| d.devid)
+    }
+
     /// How many of its disks there missed changes, and are read last
     /// until a scrub has caught them up (ADR 0153).
     pub fn behind(&self) -> usize {

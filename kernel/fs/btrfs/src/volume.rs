@@ -95,6 +95,13 @@ impl Disk {
         self.behind.load(Ordering::Relaxed)
     }
 
+    /// Whether it was put in the place of another ([`Volume::replace`]) and
+    /// is not rebuilt yet: it has no superblock till then, so that a power
+    /// cut leaves the filesystem without it.
+    pub(crate) fn rebuilding(&self) -> bool {
+        self.behind() && self.replacement.get().is_some()
+    }
+
     /// Whether `len` bytes from byte `at` are on the disk.
     pub fn holds(&self, at: u64, len: u64) -> bool {
         at.checked_add(len).is_some_and(|end| end <= self.bytes())
@@ -135,6 +142,11 @@ pub struct Volume {
     /// which the caches of the names looked up in them compare (ADR 0659).
     /// On the heap: the volume is built on a frame near its budget.
     names: KVec<AtomicU64>,
+    /// Whether a disk was left out ([`Volume::write_failed`]) since the last
+    /// commit went to the disks. That one may hold the commit's superblock
+    /// too, and would be taken for up to date at the next mount, so what
+    /// becomes durable next has to be a commit, not a log.
+    left_out: AtomicBool,
 }
 
 /// How many words the counts of changes to directories' entries are
@@ -201,6 +213,11 @@ impl Volume {
             Volume::find_disks(&devices[1..], &mut disks, &mut newest)?;
         }
         let (sb, bytes) = newest;
+        // Before the first tree block is read: one that missed commits may
+        // hold another as sound where the newest hold theirs.
+        for disk in &mut disks {
+            *disk.behind.get_mut() |= disk.generation < sb.generation;
+        }
         let chunks =
             RcuCell::new_in(ChunkMap::bootstrap(sb.sys_chunks(), sb.sectorsize)?, mem::alloc())
                 .map_err(|_| Error::NoMemory)?;
@@ -235,8 +252,19 @@ impl Volume {
         for _ in 0..NAME_WORDS {
             mem::push(&mut names, AtomicU64::new(0))?;
         }
-        let volume =
-            Volume { sb, disks, shown, chunks, blocks, current, quotas, quota_limited, names };
+        let left_out = AtomicBool::new(false);
+        let volume = Volume {
+            sb,
+            disks,
+            shown,
+            chunks,
+            blocks,
+            current,
+            quotas,
+            quota_limited,
+            names,
+            left_out,
+        };
         Ok(mem::boxed(volume)?)
     }
 
@@ -255,7 +283,9 @@ impl Volume {
             if other.fsid != newest.0.fsid || disks.len() == MAX_DISKS {
                 continue;
             }
-            let Ok(disk) = Disk::found(device, &other, &bytes) else { continue };
+            let Ok(mut disk) = Disk::found(device, &other, &bytes) else { continue };
+            *disk.behind.get_mut() = other.generation == newest.0.generation
+                && !superblock::of_one_commit(&bytes, &newest.1);
             match disks.iter_mut().find(|d| d.devid == disk.devid) {
                 // Two disks of one ID, as a copy of one makes: the newer.
                 Some(same) if same.generation >= disk.generation => continue,
@@ -309,9 +339,6 @@ impl Volume {
             if !self.disks.iter().any(|d| d.devid == devid) {
                 mem::push(&mut self.disks, Disk::missing(devid, uuid))?;
             }
-        }
-        for disk in &mut self.disks {
-            *disk.behind.get_mut() = disk.generation < self.sb.generation;
         }
         *self.shown.get_mut() = self.disks.len();
         // Places for disks added while mounted, past every device ID.
@@ -399,6 +426,7 @@ impl Volume {
             return Err(error);
         }
         disk.failed.store(true, Ordering::Relaxed);
+        self.left_out.store(true, Ordering::Relaxed);
         if self.readable() { Ok(()) } else { Err(Error::Io) }
     }
 
@@ -427,12 +455,36 @@ impl Volume {
         Ok(())
     }
 
-    /// Marks every disk as up to date, after a scrub found every copy good
-    /// or wrote it over.
-    pub(crate) fn caught_up(&self) {
-        for disk in self.disks() {
-            disk.behind.store(false, Ordering::Relaxed);
+    /// Whether a disk was left out since the last commit went to the disks.
+    pub(crate) fn left_out(&self) -> bool {
+        self.left_out.load(Ordering::Relaxed)
+    }
+
+    /// Notes that a commit goes to the disks that are there.
+    pub(crate) fn committing(&self) {
+        self.left_out.store(false, Ordering::Relaxed);
+    }
+
+    /// The disks put in the place of others, or added, since the mount, as
+    /// a bit each: what a scrub that begins now passes over whole.
+    pub(crate) fn put_in(&self) -> u32 {
+        let put_in = |d: &Disk| u32::from(d.replacement.get().is_some());
+        self.disks().iter().enumerate().fold(0, |bits, (i, d)| bits | put_in(d) << i)
+    }
+
+    /// Marks the disks that missed commits as up to date, after a scrub
+    /// that found every copy good or wrote it over; returns whether there
+    /// were any. One put in since the scrub began, when [`Volume::put_in`]
+    /// was `put_in`, is not: the scrub had passed some of its places.
+    pub(crate) fn caught_up(&self, put_in: u32) -> bool {
+        let new = self.put_in() & !put_in;
+        let mut any = false;
+        for (i, disk) in self.disks().iter().enumerate() {
+            if disk.present() && new & 1 << i == 0 {
+                any |= disk.behind.swap(false, Ordering::Relaxed);
+            }
         }
+        any
     }
 
     /// The superblock.

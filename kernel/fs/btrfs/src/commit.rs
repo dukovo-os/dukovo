@@ -82,6 +82,7 @@ impl Writer {
         self.write_quotas(volume)?;
         self.catch_up(volume)?;
         let sb = self.write_blocks(volume)?;
+        volume.committing();
         Self::write_superblocks(volume, &sb, true)?;
         volume.set_superblock_bytes(sb);
         for (start, len) in core::mem::replace(&mut self.pinned, mem::vec()) {
@@ -426,11 +427,15 @@ impl Writer {
     /// chunk tree. A disk that fails is left out, while the others still
     /// hold every chunk ([`Volume::write_failed`]). Without `mirrors`, each
     /// disk gets its superblock alone, as Linux's log of fsyncs writes it.
+    ///
+    /// Fails with [`Error::Io`] when no disk got one, as when all that are
+    /// left are behind: nothing is durable then.
     #[inline(never)]
     pub(crate) fn write_superblocks(volume: &Volume, sb: &[u8], mirrors: bool) -> Result<()> {
         Self::each_disk(volume, BlockCache::sync)?;
         let csum = volume.superblock().csum_type;
         let chunk_root = volume.chunk_root();
+        let mut written = false;
         for (i, disk) in volume.disks().iter().enumerate() {
             // A disk behind keeps the superblock it came back with, which
             // marks it behind at the next mount too, until a scrub has
@@ -450,11 +455,12 @@ impl Writer {
             }
             let sum = csum.sum(&copy[crate::csum::CSUM_SIZE..]);
             copy[..crate::csum::CSUM_SIZE].copy_from_slice(&sum);
-            if let Err(e) = Self::write_supers(volume, disk, &copy, mirrors) {
-                volume.write_failed(i, e)?;
+            match Self::write_supers(volume, disk, &copy, mirrors) {
+                Ok(()) => written = true,
+                Err(e) => volume.write_failed(i, e)?,
             }
         }
-        Ok(())
+        if written { Ok(()) } else { Err(Error::Io) }
     }
 
     /// Writes the superblock `sb` to `disk`, and its copies at 64 MiB and

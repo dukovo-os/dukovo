@@ -192,8 +192,10 @@ impl Writer {
         // A chunk made since the last commit is in no tree until the next
         // records it, and the chunk tree's root moves only then: a log
         // naming data in it, or written into it, would leave a disk whose
-        // replay finds no chunk there.
+        // replay finds no chunk there. And a disk left out since would not
+        // be seen to lack the log (ADR 1344).
         if self.logging.overflow
+            || volume.left_out()
             || !self.grown.made.is_empty()
             || u64_at(&committed, at::CHUNK_ROOT) != volume.chunk_root().bytenr
             || self.incompat & !u64_at(&committed, at::INCOMPAT) != 0
@@ -216,7 +218,8 @@ impl Writer {
             return Ok(false);
         }
         self.write_log(volume, &committed)?;
-        Ok(true)
+        // One left out as the log was written may lack it too.
+        Ok(!volume.left_out())
     }
 
     /// What the log is to hold of file `ino` of `subvol`; `None` if a

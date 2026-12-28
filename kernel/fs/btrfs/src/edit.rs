@@ -81,8 +81,21 @@ impl Block {
         put_u32(&mut self.bytes, at::NRITEMS, n as u32);
     }
 
-    /// Marks it written and fills in its checksum, as the disk keeps it.
+    /// Marks it written, clears what edits left between its items and their
+    /// data, or past a node's key pointers, and fills in its checksum, as
+    /// the disk keeps it.
+    ///
+    /// Linux clears the same (`prepare_eb_write`), and counts on it: its
+    /// scrub reads the key past a leaf's last item, and took one left from
+    /// an item that moved to another leaf for a checksum's, so that it left
+    /// the blocks after that unchecked and unmended.
     pub(crate) fn seal(&mut self, csum: CsumType) {
+        let n = self.nritems();
+        let end = if self.is_leaf() { HEADER_SIZE + self.top(n) } else { self.bytes.len() };
+        let from = self.entry(n);
+        if let Some(free) = self.bytes.get_mut(from..end) {
+            free.fill(0);
+        }
         let flags = self.flags() | WRITTEN;
         put_u64(&mut self.bytes, at::FLAGS, flags);
         let sum = csum.sum(&self.bytes[CSUM_SIZE..]);

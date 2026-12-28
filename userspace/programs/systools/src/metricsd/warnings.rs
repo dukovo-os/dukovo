@@ -669,16 +669,23 @@ fn volume_alerts(volumes: &[Volume]) -> Vec<Alert> {
     for volume in volumes {
         let name = volume.name();
         let level = |count: u64, level| if count > 0 { level } else { Level::Clear };
+        // The device IDs, which `replace` takes a missing disk by.
+        let ids: Vec<String> = volume.missing_disks.iter().map(u64::to_string).collect();
+        let named =
+            if ids.is_empty() { String::new() } else { format!(" (device ID {})", ids.join(", ")) };
         alerts.extend(alert(
             key("btrfs-missing", name),
             level(volume.missing, Level::Critical),
             &format!(
-                "Btrfs volume {name} is missing {} of its {} disks; its data has no second \
-                 copy until it is replaced",
+                "Btrfs volume {name} is missing {} of its {} disks{named}; its data has no \
+                 second copy until it is replaced",
                 volume.missing, volume.disks
             ),
-            "Put a new disk in its place with `replace start` (replace(8)); a second failure \
-             before then loses data.",
+            &format!(
+                "Put a new disk in its place with `replace start {}` (replace(8)); a second \
+                 failure before then loses data.",
+                ids.first().map_or("DEVID", String::as_str)
+            ),
             MISSING,
             About::Data,
         ));
@@ -1282,7 +1289,15 @@ mod tests {
     }
 
     fn volume(missing: u64, behind: u64) -> Volume {
-        Volume { uuid: "b7c1".into(), label: "data".into(), disks: 2, missing, behind }
+        let missing_disks = (2..2 + missing).collect();
+        Volume {
+            uuid: "b7c1".into(),
+            label: "data".into(),
+            disks: 2 + missing / 2,
+            missing,
+            behind,
+            missing_disks,
+        }
     }
 
     #[test]
@@ -1294,11 +1309,12 @@ mod tests {
         assert_eq!(alerts[0].kind(), Some(About::Data));
         assert_eq!(
             alerts[0].title,
-            "Btrfs volume data is missing 1 of its 2 disks; its data has no second copy until it is replaced"
+            "Btrfs volume data is missing 1 of its 2 disks (device ID 2); its data has no second copy until it is replaced"
         );
-        assert!(
-            alerts[0].detail.contains("`replace start`") && alerts[0].detail.ends_with("(MET-103)")
-        );
+        assert!(alerts[0].detail.contains("`replace start 2`"), "{}", alerts[0].detail);
+        assert!(alerts[0].detail.ends_with("(MET-103)"));
+        let two = &volume_alerts(&[volume(2, 0)])[0].title;
+        assert!(two.contains("missing 2 of its 3 disks (device ID 2, 3);"), "{two}");
         let alerts = volume_alerts(&[volume(0, 1)]);
         assert_eq!(alerts[0].key, "btrfs-behind:data");
         assert_eq!(alerts[0].severity, Severity::Warning);

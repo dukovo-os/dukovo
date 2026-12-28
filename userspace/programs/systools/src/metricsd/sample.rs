@@ -190,6 +190,8 @@ pub struct Volume {
     /// The disks missing or failed, and those that missed changes.
     pub missing: u64,
     pub behind: u64,
+    /// The device IDs of those missing, by which `replace` takes them.
+    pub missing_disks: Vec<u64>,
 }
 
 impl Volume {
@@ -519,8 +521,8 @@ pub(crate) fn read_zones(thermal: &Path) -> Vec<Zone> {
 }
 
 /// The Btrfs volumes of the kernel's `btrfs` folder, one folder each by
-/// UUID with `label`, `disks`, `missing` and `behind`; none while the
-/// folder is not there.
+/// UUID with `label`, `disks`, `missing`, `behind` and `missing_disks`;
+/// none while the folder is not there.
 fn read_volumes(btrfs: &Path) -> Vec<Volume> {
     let Ok(entries) = fs::read_dir(btrfs) else { return Vec::new() };
     let mut volumes: Vec<Volume> = entries
@@ -528,12 +530,14 @@ fn read_volumes(btrfs: &Path) -> Vec<Volume> {
         .filter_map(|entry| {
             let dir = entry.path();
             let number = |name: &str| fs::read_to_string(dir.join(name)).ok()?.trim().parse().ok();
+            let text = |name: &str| fs::read_to_string(dir.join(name)).unwrap_or_default();
             Some(Volume {
                 uuid: entry.file_name().into_string().ok()?,
-                label: fs::read_to_string(dir.join("label")).unwrap_or_default().trim().to_string(),
+                label: text("label").trim().to_string(),
                 disks: number("disks")?,
                 missing: number("missing")?,
                 behind: number("behind")?,
+                missing_disks: text("missing_disks").lines().flat_map(str::parse).collect(),
             })
         })
         .collect();
@@ -934,6 +938,7 @@ mod tests {
             }
         };
         volume("b7c1", "data", "2", "1", "0");
+        put(&dir, "b7c1/missing_disks", "2\n");
         volume("a001", "", "1", "0", "0");
         // A volume whose files do not read is not listed.
         put(&dir, "c9d2/label", "x\n");
@@ -946,14 +951,16 @@ mod tests {
                     label: String::new(),
                     disks: 1,
                     missing: 0,
-                    behind: 0
+                    behind: 0,
+                    missing_disks: vec![],
                 },
                 Volume {
                     uuid: "b7c1".into(),
                     label: "data".into(),
                     disks: 2,
                     missing: 1,
-                    behind: 0
+                    behind: 0,
+                    missing_disks: vec![2],
                 },
             ]
         );
@@ -1203,6 +1210,7 @@ mod tests {
                 disks: 2,
                 missing: 1,
                 behind: 0,
+                missing_disks: vec![2],
             }],
             ..Snapshot::default()
         };

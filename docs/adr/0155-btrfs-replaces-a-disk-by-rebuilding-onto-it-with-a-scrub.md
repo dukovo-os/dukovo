@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0155. Btrfs replaces a disk by rebuilding onto it with a scrub
 
-- Status: Accepted
+- Status: Accepted; where chunks go meanwhile, and which copies count, is amended by [1344](1344-a-mirrored-chunk-may-take-its-place-on-a-missing-disk.md)
 - Date: 2026-10-29
 
 ## Context

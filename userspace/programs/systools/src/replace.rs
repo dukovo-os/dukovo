@@ -92,7 +92,8 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 format!("'{devid}' is not a valid devid for filesystem '{}'", path.display())
             }
             (Some(Kernel::NotSupported), _) => format!(
-                "{}: not a btrfs filesystem of disks that hold copies of each other's",
+                "{0}: the other disks lack a copy of something disk {devid} holds. If one of them \
+                 was away, run `scrub start {0}` first",
                 path.display()
             ),
             (_, Some(FileError::NoSpace)) => "target device smaller than source device".to_string(),
