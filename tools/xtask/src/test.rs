@@ -7679,6 +7679,8 @@ fn mtools_image(disk: &DiskImage) -> String {
 struct Watchdog {
     /// Set when the case finishes in time, so the thread kills nothing.
     disarmed: Arc<AtomicBool>,
+    /// When it kills QEMU.
+    fire: Arc<Mutex<Instant>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -7689,9 +7691,11 @@ impl Watchdog {
     fn arm(pid: u32, fire: Instant) -> Watchdog {
         let disarmed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&disarmed);
+        let fire = Arc::new(Mutex::new(fire));
+        let when = Arc::clone(&fire);
         let thread = std::thread::spawn(move || {
             while !watched.load(Ordering::Relaxed) {
-                if Instant::now() >= fire {
+                if Instant::now() >= *when.lock().unwrap() {
                     // `kill(1)`, not `Child::kill`: the main thread owns the
                     // child and may be blocked, so this thread ends it by id.
                     let _ = std::process::Command::new("kill")
@@ -7702,7 +7706,12 @@ impl Watchdog {
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        Watchdog { disarmed, thread: Some(thread) }
+        Watchdog { disarmed, fire, thread: Some(thread) }
+    }
+
+    /// Kills QEMU `time` later than it would have.
+    fn put_off(&self, time: Duration) {
+        *self.fire.lock().unwrap() += time;
     }
 
     /// Stops watching: the case ended in time. Joins the thread first, so
@@ -8235,6 +8244,17 @@ impl Vm {
     pub fn press_power_button(&mut self) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         Qmp::connect(&socket)?.execute(r#"{"execute":"system_powerdown"}"#)
+    }
+
+    /// Leaves the machine to itself for `time`, which does not count
+    /// towards what the case may take: for a wait whose length the case
+    /// draws or is told, which its line in test/times.txt cannot know.
+    pub fn leave_for(&mut self, time: Duration) {
+        self.deadline += time;
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.put_off(time);
+        }
+        std::thread::sleep(time);
     }
 
     /// Runs a command of QEMU's human monitor. QEMU prints nothing for
@@ -13982,6 +14002,12 @@ mod tests {
         let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_secs(30));
         watchdog.disarm();
         assert!(spared.try_wait().unwrap().is_none(), "a disarmed watchdog spares the process");
+
+        // Put off, it lets the process run as much longer.
+        let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_millis(50));
+        watchdog.put_off(Duration::from_secs(60));
+        assert!(!exits_within(&mut spared, Duration::from_millis(500)), "a watchdog put off waits");
+        watchdog.disarm();
         let _ = spared.kill();
         let _ = spared.wait();
     }
