@@ -98,6 +98,11 @@ impl SharedFile {
         Arc::try_new_in(shared, kmalloc()).map(Some).map_err(|_| error(Kernel::NoMemory))
     }
 
+    /// Whether it has no name left.
+    pub(super) fn deleted(&self) -> bool {
+        self.at.node.stat_kept().links == 0
+    }
+
     /// Its pages in memory, which it had when it was mapped.
     fn pages(&self) -> Option<MapFile<'_>> {
         self.at.node.map_file()

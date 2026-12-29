@@ -7,8 +7,9 @@
 //! they are; shared memory's in `shared-T.img`, for its first mapping
 //! alone, which the others map again; a memory file's in the file's
 //! content, when a process holds the file; a System V segment's in
-//! `files.img`, whole, beside its record; the vDSO's nowhere, as a restore
-//! maps it anew.
+//! `files.img`, whole, beside its record; those of a shared mapping of a
+//! file nowhere, as they are the file's; and the vDSO's nowhere, as a
+//! restore maps it anew.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -109,7 +110,8 @@ impl<'a> Pages<'a> {
                     self.segment(walk, space, &region)?;
                     Vec::new()
                 }
-                Mapping::Vdso | Mapping::Clock => Vec::new(),
+                // Its pages are the file's.
+                Mapping::SharedFile | Mapping::Vdso | Mapping::Clock => Vec::new(),
             };
             regions.push(region);
         }

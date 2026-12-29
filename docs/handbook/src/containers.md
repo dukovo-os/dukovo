@@ -922,7 +922,8 @@ An image holds the container's whole memory, so it is private to you
 (mode 0700), and you should restore only images you trust. What is
 refused (a debugged process, a process that holds a window or a device,
 raw sockets, a process `podman exec` started, a System V shared memory
-segment no process attaches) is named in the message and listed in
+segment no process attaches, a shared mapping of a file that was removed or
+renamed) is named in the message and listed in
 hull(1). The files in `/dev/shm` and other `tmpfs` mounts are not carried:
 a restore makes those filesystems empty, and a container with a file open
 or mapped there does not restore. The addresses and routes a container's

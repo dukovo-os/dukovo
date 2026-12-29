@@ -46,6 +46,7 @@ use std::time::Instant;
 
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::capability::Rights;
+use radix_abi::checkpoint::RegionFlags;
 use radix_abi::startup;
 use radix_checkpoint::socket::SocketRecord;
 use sysapi::dir::Dir;
@@ -172,6 +173,7 @@ pub fn restore(
         segments: BTreeMap::new(),
         shared: BTreeMap::new(),
         mapped: BTreeMap::new(),
+        shared_files: BTreeMap::new(),
         pages_files: BTreeMap::new(),
         pieces_max: pieces_max(request.parents),
     };
@@ -212,8 +214,11 @@ struct Restoring<'a, 'b> {
     /// The first mapping of each shared memory's pages, by token, which
     /// the others map again.
     shared: BTreeMap<u64, FirstShared>,
-    /// The files mappings map, opened, by path.
+    /// The files private mappings map, opened, by path.
     mapped: BTreeMap<String, u32>,
+    /// The files shared mappings show, opened, by path and whether to write
+    /// too.
+    shared_files: BTreeMap<(String, bool), u32>,
     /// The pages files of the image and its parents, opened, by folder
     /// and name.
     pages_files: BTreeMap<(usize, String), OwnedFd>,
@@ -436,12 +441,14 @@ impl Restoring<'_, '_> {
     /// Lets go of the spaces and mapped files the restore took: the
     /// processes hold what they need of them.
     fn let_go(&mut self) {
-        let taken = self.spaces.values().chain(self.mapped.values());
+        let mapped = self.mapped.values().chain(self.shared_files.values());
+        let taken = self.spaces.values().chain(mapped);
         for slot in taken.copied().collect::<Vec<_>>() {
             self.calls.system().close(slot);
         }
         self.spaces.clear();
         self.mapped.clear();
+        self.shared_files.clear();
     }
 
     /// Maps `region` in process `pid`'s `space`, with its pages.
@@ -484,6 +491,15 @@ impl Restoring<'_, '_> {
                 // Its pages were written into the file itself.
                 return Ok(());
             }
+            Mapping::SharedFile => {
+                let path = region.path.as_deref().ok_or("a mapping of a file names none")?;
+                let writes = region.flags & RegionFlags::MAY_WRITE.bits() != 0;
+                let file = self.shared_file(path, writes)?;
+                let map = Map::File { at, size, rights, shared: true, file, offset: region.offset };
+                self.calls.map(space, &map)?;
+                // Its pages are the file's.
+                return Ok(());
+            }
             Mapping::Vdso => {
                 let vdso = self.request.image.header.vdso.as_ref().ok_or("no vDSO in hull.json")?;
                 let same = self.calls.map_vdso(space, at, &vdso.build_id()?, vdso.entries)?;
@@ -513,7 +529,7 @@ impl Restoring<'_, '_> {
         Ok(())
     }
 
-    /// The file at `path` that mappings map, opened once and checked
+    /// The file at `path` that private mappings map, opened once and checked
     /// against the image's digest of it: a library that changed since the
     /// checkpoint is refused rather than run.
     fn mapped_file(&mut self, path: &str) -> Result<u32, String> {
@@ -525,11 +541,28 @@ impl Restoring<'_, '_> {
         if &digest != expected {
             return Err(format!("{path} has changed since the checkpoint"));
         }
-        let read = radix_abi::capability::Rights::READ.bits()
-            | radix_abi::capability::Rights::EXECUTE.bits();
+        let read = Rights::READ.bits() | Rights::EXECUTE.bits();
         let open = Make::Open { path: path.as_bytes().to_vec(), rights: read, directory: false };
         let file = self.calls.make(&open)?;
         self.mapped.insert(path.into(), file);
+        Ok(file)
+    }
+
+    /// The file at `path` that shared mappings show, opened once to read
+    /// and once to write too. It is not checked against a digest: a program
+    /// that shares a file sees what others write to it at any time.
+    fn shared_file(&mut self, path: &str, writes: bool) -> Result<u32, String> {
+        let key = (path.to_string(), writes);
+        if let Some(&file) = self.shared_files.get(&key) {
+            return Ok(file);
+        }
+        let mut rights = Rights::READ.bits() | Rights::EXECUTE.bits();
+        if writes {
+            rights |= Rights::WRITE.bits();
+        }
+        let open = Make::Open { path: path.as_bytes().to_vec(), rights, directory: false };
+        let file = self.calls.make(&open)?;
+        self.shared_files.insert(key, file);
         Ok(file)
     }
 

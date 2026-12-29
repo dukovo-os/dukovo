@@ -43,7 +43,7 @@ use std::fs::File;
 use std::time::{Duration, Instant};
 
 use radix_abi::address_space::PAGE_SIZE;
-use radix_abi::checkpoint::RegionKind;
+use radix_abi::checkpoint::{RegionFlags, RegionKind};
 use radix_checkpoint::check::RIP;
 use radix_checkpoint::ipc::{IpcKind, IpcRecord};
 use radix_checkpoint::process::ProcessRecord;
@@ -372,6 +372,7 @@ impl Walk<'_, '_> {
     /// in the folder is none from the first file on.
     fn write(&mut self) -> Result<Clocks, String> {
         let found = self.processes()?;
+        self.shared_files(&found)?;
         let pre_dump = self.request.options.pre_dump;
         let began;
         if pre_dump {
@@ -520,6 +521,35 @@ impl Walk<'_, '_> {
             });
         }
         Err(format!("process {pid} has more than {THREADS_MAX} threads"))
+    }
+
+    /// Checks that the path of each file that a process maps shared still
+    /// leads to that file. A restore maps the file it finds there, and what
+    /// the process then stores goes into it.
+    ///
+    /// # Errors
+    ///
+    /// A file that was removed, or renamed so that its path leads to
+    /// another or to none.
+    fn shared_files(&mut self, found: &[Found]) -> Result<(), String> {
+        for process in found {
+            let shared = process.regions.iter().filter(|r| r.kind == Mapping::SharedFile);
+            for region in shared {
+                let path = region.path.as_deref().unwrap_or_default();
+                let maps = format!("process {} maps {path} at {:#x}", process.pid, region.start);
+                if region.flags & RegionFlags::DELETED.bits() != 0 {
+                    return Err(format!("{maps}, a file that was removed, which no restore finds"));
+                }
+                let there = self.calls.node_at(path.as_bytes());
+                if there.map_err(|why| format!("{maps}: {why}"))? != Some(region.token) {
+                    return Err(format!(
+                        "{maps}, a file that is no longer at that path, where a restore would \
+                         look for it"
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The container's System V objects, if it has an IPC namespace of its
@@ -729,6 +759,7 @@ fn region_of(pid: u32, area: &Area) -> Result<Region, String> {
         Some(RegionKind::SharedAnonymous) => Mapping::SharedAnonymous,
         Some(RegionKind::MemoryFile) => Mapping::MemoryFile,
         Some(RegionKind::Segment) => Mapping::Segment,
+        Some(RegionKind::SharedFile) => Mapping::SharedFile,
         Some(RegionKind::Vdso) => Mapping::Vdso,
         Some(RegionKind::Clock) => Mapping::Clock,
         Some(RegionKind::Other) | None => {
@@ -743,7 +774,8 @@ fn region_of(pid: u32, area: &Area) -> Result<Region, String> {
             .map_err(|_| format!("process {pid}'s mapping at {at:#x} has a {what} that is no text"))
     };
     let path = if area.path.is_empty() { None } else { Some(text(&area.path, "path")?) };
-    if kind == Mapping::PrivateFile && path.as_deref().is_none_or(|path| !path.starts_with('/')) {
+    let of_file = matches!(kind, Mapping::PrivateFile | Mapping::SharedFile);
+    if of_file && path.as_deref().is_none_or(|path| !path.starts_with('/')) {
         return Err(format!(
             "process {pid} maps a file at {at:#x} whose path the kernel did not keep whole"
         ));

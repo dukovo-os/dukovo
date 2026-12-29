@@ -28,17 +28,18 @@
 // where nothing of it was, and says `writer: moved memory is not whole` if it
 // is not what it was.
 //
-//     checkpoint-probe hold lock|tcp|ping DIR
+//     checkpoint-probe hold lock|tcp|ping|replaced DIR
 //
-// holds only a file lock, an established TCP connection or an ICMP socket,
-// each of which a checkpoint refuses without its option or at all.
+// holds only a file lock, an established TCP connection, an ICMP socket or
+// a shared mapping of a file that another took the place of, each of which a
+// checkpoint refuses without its option or at all.
 //
 // The items: threads (a futex wait, a relative and an absolute sleep, an
 // epoll wait and a spin, with their names, signal masks, alternate stacks
 // and robust lists), memory-pattern, memory-fork (pages shared with a forked
 // child, and the copy a write makes), memory-shared (shared anonymous
 // memory), memory-memfd (a sealed memory file), memory-private-file,
-// children (a zombie and a stopped child), numbers, groups (a group whose
+// memory-shared-file (a file mapped to write and again to read), children (a zombie and a stopped child), numbers, groups (a group whose
 // leader ended, a session, a subreaper), pipe, unix-stream,
 // unix-seqpacket, unix-datagram, unix-listener (a connection not yet
 // accepted), eventfd, timerfd (one pending, one expired and unread),
@@ -731,6 +732,61 @@ static int verify_private_file(void) {
 	}
 	close(fd);
 	return note(PASS, "a file mapped private, its second page written");
+}
+
+// A file of 12 KiB and 100 bytes, mapped whole to write, and its second page
+// again to read alone, with no descriptor left. The rounds are counted in
+// it, as a restore has them from the file alone.
+#define SHARED_FILE_PAGES 4
+static uint32_t *shared_file, *shared_file_read;
+static uint32_t shared_file_rounds;
+static int setup_shared_file(void) {
+	int fd = open(path_in("shared-map"), O_RDWR | O_CREAT | O_TRUNC, 0666);
+	int to_read = open(path_in("shared-map"), O_RDONLY);
+	if(fd < 0 || to_read < 0 || ftruncate(fd, (SHARED_FILE_PAGES - 1) * 4096 + 100) != 0)
+		return note(FAIL, "the file to map: %s", strerror(errno));
+	shared_file = mmap(NULL, SHARED_FILE_PAGES * 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	shared_file_read = mmap(NULL, 4096, PROT_READ, MAP_SHARED, to_read, 4096);
+	close(fd);
+	close(to_read);
+	if(shared_file == MAP_FAILED || shared_file_read == MAP_FAILED)
+		return note(FAIL, "mmap of the file: %s", strerror(errno));
+	fill(shared_file, 2 * 4096);
+	// The page after them is never touched, and is a hole of the file.
+	shared_file[3 * 1024] = 0;
+	return PASS;
+}
+
+static int verify_shared_file(void) {
+	if(shared_file[3 * 1024] != shared_file_rounds)
+		return note(FAIL, "the file counts %u rounds, not %u", shared_file[3 * 1024], shared_file_rounds);
+	if(differs(shared_file, 2 * 1024, 0) >= 0 || differs(shared_file_read, 1024, 1024) >= 0)
+		return note(FAIL, "what was stored in the file's first pages differs");
+	if(shared_file[2 * 1024] != 0)
+		return note(FAIL, "the file's hole is not zeros");
+	shared_file[3 * 1024] = ++shared_file_rounds;
+	// Both mappings and the file at its path are one.
+	uint32_t count = 0;
+	int fd = open(path_in("shared-map"), O_RDWR);
+	if(fd < 0 || pread(fd, &count, sizeof(count), 3 * 4096) != (ssize_t)sizeof(count)
+	   || count != shared_file_rounds) {
+		if(fd >= 0)
+			close(fd);
+		return note(FAIL, "the file at its path does not have what its mapping stored");
+	}
+	uint32_t mark = ~pattern(1024), was = pattern(1024);
+	int seen = pwrite(fd, &mark, sizeof(mark), 4096) == (ssize_t)sizeof(mark)
+	           && *(volatile uint32_t *)&shared_file[1024] == mark
+	           && *(volatile uint32_t *)shared_file_read == mark;
+	seen &= pwrite(fd, &was, sizeof(was), 4096) == (ssize_t)sizeof(was);
+	close(fd);
+	if(!seen)
+		return note(FAIL, "a mapping of the file does not have what was written to it");
+	if(mprotect(shared_file_read, 4096, PROT_READ | PROT_WRITE) != -1 || errno != EACCES)
+		return note(FAIL, "the mapping made to read can be made to write");
+	if(msync(shared_file, SHARED_FILE_PAGES * 4096, MS_SYNC) != 0)
+		return note(FAIL, "msync: %s", strerror(errno));
+	return note(PASS, "a file mapped shared to write and to read, round %u in it", shared_file_rounds);
 }
 
 // Processes.
@@ -1698,6 +1754,7 @@ static const struct item ITEMS[] = {
 	{"memory-shared", NULL, verify_shared},
 	{"memory-memfd", setup_memfd, verify_memfd},
 	{"memory-private-file", setup_private_file, verify_private_file},
+	{"memory-shared-file", setup_shared_file, verify_shared_file},
 	{"numbers", setup_numbers, verify_numbers},
 	{"children", setup_children, verify_children},
 	{"groups", setup_groups, verify_groups},
@@ -1931,8 +1988,20 @@ static int hold(const char *kind, const char *where) {
 			fprintf(stderr, "checkpoint-probe: no raw or ICMP socket: %s\n", strerror(errno));
 			return 3;
 		}
+	} else if(!strcmp(kind, "replaced")) {
+		// As a program replaces a database that another still has mapped.
+		if(setup_shared_file() != PASS) {
+			fprintf(stderr, "checkpoint-probe: no mapping: %s\n", detail);
+			return 1;
+		}
+		int fd = open(path_in("newer-map"), O_RDWR | O_CREAT | O_TRUNC, 0666);
+		if(fd < 0 || rename(path_in("newer-map"), path_in("shared-map")) != 0) {
+			fprintf(stderr, "checkpoint-probe: no other file: %s\n", strerror(errno));
+			return 1;
+		}
+		close(fd);
 	} else {
-		fprintf(stderr, "checkpoint-probe: hold lock, tcp or ping\n");
+		fprintf(stderr, "checkpoint-probe: hold lock, tcp, ping or replaced\n");
 		return 2;
 	}
 	say("hold: %s ready", kind);
@@ -1951,6 +2020,6 @@ int main(int argc, char **argv) {
 	fprintf(stderr,
 	        "usage: checkpoint-probe run DIR [--serve PORT] [--outside ADDRESS PORT] [--no-tcp]\n"
 	        "       checkpoint-probe write MIB\n"
-	        "       checkpoint-probe hold lock|tcp|ping DIR\n");
+	        "       checkpoint-probe hold lock|tcp|ping|replaced DIR\n");
 	return 2;
 }
