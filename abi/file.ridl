@@ -469,7 +469,8 @@ interface file = 0x000c version 18 {
     /// is waited for, until a signal interrupts the wait; a process lock
     /// whose holder waits, in a chain, for one the caller's process holds
     /// fails it with deadlock instead. A shared range lock needs the read
-    /// right and an exclusive one the write right.
+    /// right and an exclusive one the write right, and one on the whole
+    /// file either of the two.
     method lock = 9 (owner: LockOwner, kind: LockKind, start: u64, length: u64, wait: bool) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
                 would_block, interrupted, deadlock];

@@ -166,6 +166,22 @@ const DEFAULT_UMASK: u32 = 0o022;
 /// Something that failed, in words that name the call.
 pub type Failed = String;
 
+/// Why an exec did not run its program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotRun {
+    /// Whether it was that the program's mode does not let the process
+    /// run it.
+    pub denied: bool,
+    /// The reason, in runc's words.
+    pub why: Failed,
+}
+
+impl From<NotRun> for Failed {
+    fn from(not_run: NotRun) -> Failed {
+        not_run.why
+    }
+}
+
 /// The kernel calls that put a network space on a segment and publish its
 /// ports: the part of [`System`] that `hull-network` makes as well, when
 /// Podman has it set a container's network up. Each that opens a segment
@@ -291,7 +307,8 @@ pub trait System: Spaces {
     /// `directory open` of a program to run, through links: `None` if
     /// nothing is there, or a folder is. A file that no one may execute and
     /// anything else that is no regular file are refused, without waiting
-    /// for the other end of a pipe.
+    /// for the other end of a pipe; one that this process may not read is
+    /// not, as the process that is to run it may.
     fn open_program(&mut self, from: u32, path: &str) -> Result<Option<u32>, Failed>;
     /// `process create` of an endpoint.
     fn make_endpoint(&mut self) -> Result<u32, Failed>;
@@ -375,7 +392,7 @@ pub trait System: Spaces {
         program: u32,
         block: &[u8],
         umask: Option<u32>,
-    ) -> Result<(), Failed>;
+    ) -> Result<(), NotRun>;
     /// `resource_domain stop`: ends what a failed `create` started.
     fn stop(&mut self, domain: u32);
     /// A connected pair of Unix stream sockets (socketpair(2)): linuxd's
@@ -1505,8 +1522,8 @@ pub struct Program {
 
 /// Looks for `program`'s first argument in the view and execs it in
 /// `child`, which has not run, trying each path [`candidates`] gives. A
-/// search in `PATH` goes on past what is no program or may not be read, as
-/// Go's `LookPath`, which runc searches with.
+/// search in `PATH` goes on past what is no program or may not be run by
+/// `child`, as Go's `LookPath`, which runc searches with.
 ///
 /// # Errors
 ///
@@ -1534,7 +1551,10 @@ pub fn exec_in_view(
         );
         let started = sys.exec(child, file, &block, Some(program.umask));
         sys.close(file);
-        return started.map_err(|why| format!("exec: \"{name}\": {why}"));
+        match started {
+            Err(not_run) if not_run.denied && !name.contains('/') => {}
+            done => return done.map_err(|NotRun { why, .. }| format!("exec: \"{name}\": {why}")),
+        }
     }
     Err(not_found(name))
 }

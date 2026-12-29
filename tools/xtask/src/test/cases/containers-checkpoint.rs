@@ -41,7 +41,8 @@
 //! probe holds no TCP connection as Podman takes no --tcp-established
 //! with --name, a pre-dump and a later checkpoint with the pre-dump as its
 //! parent, with 64 MiB of pages being written and other memory that only
-//! moves with mremap, a container with a
+//! moves with mremap, whose volume goes with the export and shows each
+//! file's owner and mode as before, a container with a
 //! terminal, and a restore that fails on a static IP that another container
 //! holds and leaves nothing).
 //!
@@ -67,7 +68,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, a volume that goes with an export shows each file's owner and mode as before, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -476,9 +477,13 @@ exits ck2c-rm 0
 # Pre-dump: 64 MiB written, the second dump writes the pages dirtied since.
 # Each is exported, and the import takes both (--import-previous), as an
 # export of a checkpoint taken --with-previous holds no parent of its own.
-run ck3-run podman run -d --name ck3 -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe write 64
+# Its volume goes with it, and each file and the volume's folder have the
+# owner and mode they had, the bits that a umask takes from a new file too.
+run ck3-run podman run -d --name ck3 -v ck3-files:/files -v "$disk:/probe:ro" $busybox /probe/checkpoint-probe write 64
 exits ck3-run 0
 waits_on ck3 ck3-ready 90 sh -c "timeout -k 2 60 podman logs ck3 2>&1 | grep -q '^writer: ready 64 MiB'"
+run ck3-files podman exec ck3 sh -c 'cd /files && echo kept > open && echo kept > own && chown 1000:1000 open own && chmod 666 open && chmod 4710 own && chmod 1777 .'
+exits ck3-files 0
 rm -f "$HOME/ck3-pre.tar"
 run ck3-pre podman container checkpoint --pre-checkpoint --export "$HOME/ck3-pre.tar" --print-stats ck3
 exits ck3-pre 0
@@ -492,6 +497,8 @@ second=$(sed -n 's/.*"pages_written": *\([0-9]*\).*/\1/p' "$out/ck3-final.out" |
 atmost ck3-final-pages "$(( ${first:-0} - 1 ))" "${second:-99999999}"
 run ck3-rm podman rm -f ck3
 exits ck3-rm 0
+run ck3-files-rm podman volume rm ck3-files
+exits ck3-files-rm 0
 run ck3-import podman container restore --import-previous "$HOME/ck3-pre.tar" --import "$HOME/ck3.tar" --name ck3b --ignore-static-ip
 exits ck3-import 0
 sleep 2
@@ -500,8 +507,16 @@ check ck3b-runs '^true$' "$out/ck3b-up.out"
 plog ck3b
 check ck3b-writer 'writer: ready 64 MiB' "$out/ck3b.plog"
 lacks ck3b-moved-memory 'writer: moved memory is not whole' "$out/ck3b.plog"
+run ck3b-files podman exec ck3b stat -c '%n %a %u:%g' /files /files/open /files/own
+check ck3b-files-folder '^/files 1777 0:0$' "$out/ck3b-files.out"
+check ck3b-files-open '^/files/open 666 1000:1000$' "$out/ck3b-files.out"
+check ck3b-files-own '^/files/own 4710 1000:1000$' "$out/ck3b-files.out"
+run ck3b-writes podman exec --user 1001:1001 ck3b sh -c 'cd /files && echo more >> open && echo new > new && cat open new'
+exits ck3b-writes 0
 run ck3b-rm podman rm -f ck3b
 exits ck3b-rm 0
+run ck3b-files-rm podman volume rm ck3-files
+exits ck3b-files-rm 0
 
 # A container with a terminal is restored and entered. Its shell leads the
 # session of its terminal (group, session, terminal and foreground group in

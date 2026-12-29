@@ -59,10 +59,10 @@ use alloc::vec::Vec;
 use libradix::abi::capability::Rights;
 use libradix::abi::directory::{FileKind, FilesystemKind, OpenFlags};
 use libradix::abi::errors::{File as FileError, Kernel as KernelError};
-use libradix::abi::file::APPEND;
-use libradix::abi::process;
+use libradix::abi::file::{self, APPEND};
+use libradix::abi::process::{self, PipeFlags};
 use libradix::abi::startup::{SLOT_PROCESS, Startup};
-use radix_rt::fs::{Dir, Error};
+use radix_rt::fs::{Dir, Error, File};
 use radix_rt::{SYS, args, entry, println};
 
 entry!(main);
@@ -106,6 +106,11 @@ const ROOT_PLACES: [&str; 5] =
 /// The file `storage root` writes in each of [`ROOT_PLACES`], in a
 /// directory of its own.
 const ROOT_FILE: &str = "storage-root/written.txt";
+
+/// inotify(7)'s bits for a name that was removed from a folder, and for a
+/// folder's name.
+const IN_DELETE: u32 = 0x200;
+const IN_ISDIR: u32 = 0x4000_0000;
 
 /// Failures so far.
 static FAILURES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
@@ -592,8 +597,9 @@ const SNAPPED: &str = "storage-root/snapped.txt";
 
 /// Snapshots on Dukovo's root (ADR 0138): before the reboot, a read-only
 /// snapshot of `/users` keeps a file as it was while `/users` changes it,
-/// and a new subvolume is filled and removed; after it, the snapshot
-/// still holds the file as it was, and is removed.
+/// a new subvolume is filled and removed, and an empty one is removed
+/// while its folder is watched; after it, the snapshot still holds the
+/// file as it was, and is removed.
 fn check_snapshots(root: &Dir, after: bool) {
     let rw = Rights::READ.union(Rights::WRITE);
     let top = volumes(root).ok().and_then(|names| {
@@ -634,6 +640,7 @@ fn check_snapshots(root: &Dir, after: bool) {
             other => fail(&format!("removing a subvolume with a file in it gave {other:?}")),
         }
         snapshots.remove_subvolume("scratch")?;
+        remove_watched(&snapshots, "scratch")?;
         snapshots.sync()
     };
     match made() {
@@ -641,6 +648,28 @@ fn check_snapshots(root: &Dir, after: bool) {
         Ok(()) => println!("storage: a snapshot of /users keeps its file as /users changes it"),
         Err(err) => fail(&format!("snapshots: {err}")),
     }
+}
+
+/// Makes an empty subvolume `name` in `folder` and removes it as an empty
+/// folder is (`rmdir`), with a watch on `folder` (inotify(7)), which hears
+/// of it.
+fn remove_watched(folder: &Dir, name: &str) -> radix_rt::fs::Result<()> {
+    let slot = radix_rt::slots::take().ok_or(Error::NoSlot)?;
+    process::watch_file(&SYS, SLOT_PROCESS, slot, PipeFlags::NONE)?;
+    let watch = File::own(slot)?;
+    file::watch_add(&SYS, slot, folder.slot(), b".", IN_DELETE)?;
+    folder.make_subvolume(name)?;
+    folder.remove(name)?;
+    // Linux's `struct inotify_event`: the watch, the events, the cookie and
+    // the length of the name, which follows with zeros after it.
+    let mut event = [0u8; 64];
+    let len = watch.read_at(0, &mut event)?;
+    let events = u32::from_le_bytes([event[4], event[5], event[6], event[7]]);
+    let told = event[16..len.max(16)].split(|&byte| byte == 0).next();
+    check(events == IN_DELETE | IN_ISDIR && told == Some(name.as_bytes()), || {
+        format!("the watch of a removed subvolume's folder heard {events:#x} of {told:?}")
+    });
+    Ok(())
 }
 
 /// The names under `/volumes`.
