@@ -52,7 +52,8 @@ async function seeChip(page, path) {
 /** The chip says what is tried, links to the firewall's page and counts down; it is not a live region. */
 async function words(page, path) {
   const chip = chipOf(page);
-  const said = (await chip.innerText()).replace(/\s+/g, " ").trim();
+  // A header narrower than 1540 px shows the clock alone, and keeps the words.
+  const said = (await chip.textContent()).replace(/\s+/g, " ").trim();
   ensure(said.startsWith("Trying: the firewall's rules"), `the chip on ${path} says "${said}"`);
   ensure((await chip.getAttribute("href")) === "/firewall", `the chip on ${path} links to ${await chip.getAttribute("href")}`);
   const before = await secondsLeft(page);

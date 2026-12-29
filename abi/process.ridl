@@ -1392,5 +1392,5 @@ interface process = 0x000a version 21 {
     /// 21, ADR 1245.)
     method trace_new = 89 (process: slot, flags: TraceFlags, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, occupied,
-                busy, no_memory];
+                not_permitted, busy, no_memory];
 }

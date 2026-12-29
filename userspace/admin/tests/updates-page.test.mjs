@@ -10,7 +10,7 @@ import test, { afterEach, beforeEach, mock } from 'node:test';
 
 import { ApiError } from '../api.js';
 import {
-  bundles, checkWith, failed, found, last, NOW, running, search, settings, slots,
+  bundles, checkWith, failed, found, last, notices, NOW, running, search, settings, slots,
 } from './updates-fixtures.mjs';
 import {
   buttonOf, openUpdates, refusal, settle,
@@ -641,6 +641,30 @@ test('what happened shows for a start that failed, with the search that can find
   await world.timers.at(-1)[1]();
   await settle();
   assert.match(text(world.card('happened')), /Found: org\.nginx\.nginx 1\.30\.6, by elimination/);
+});
+
+test('a page open before the machine wrote what failed shows it once it is there', async (context) => {
+  const world = await openUpdates(context, { world: { reads: { '/api/1/updates/failed': failed(), '/api/1/console/notices': { notices: [] } } } });
+  assert.doesNotMatch(text(world.card('happened')), /What failed/);
+  const again = async () => {
+    await world.timers.at(-1)[1]();
+    await settle();
+  };
+  const asked = () => world.calls.filter((path) => path === '/api/1/console/notices').length;
+  await again();
+  assert.doesNotMatch(text(world.card('happened')), /What failed/);
+  world.answers['/api/1/console/notices'] = notices();
+  await again();
+  assert.match(text(world.card('happened')), /What failed ?nginx failed a required check \(BOOT-103\)\./);
+  const before = asked();
+  await again();
+  assert.equal(asked(), before, 'what is there is not read again');
+});
+
+test('a failed start with no notice is asked about for a minute, and no longer', async (context) => {
+  const world = await openUpdates(context, { world: { reads: { '/api/1/updates/failed': failed(), '/api/1/console/notices': { notices: [] } } } });
+  for (let at = 0; at < 20; at += 1) await world.timers.at(-1)[1]();
+  assert.equal(world.calls.filter((path) => path === '/api/1/console/notices').length, 13);
 });
 
 test('after an update was taken back, the search is not offered, and Report it is', async (context) => {

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use super::power::AREA;
 use super::sign_in_screen::SETTINGS;
 use super::{Action, Args, Bad, Examples, Field, Nothing, Runs, Tests, Type, Undo};
+use crate::session_settings;
 
 /// The tests of these actions, which `lab/actions.toml` names. The boot
 /// test sleeps for a minute; a lab machine is put to sleep by the lab's own
@@ -295,6 +296,11 @@ impl Action for SettingsSet {
         vec![SETTINGS.into()]
     }
 
+    /// `session settings` writes nothing when the file says it already.
+    fn keeps_file(args: &Wanted, _: &str, text: Option<&str>) -> Option<bool> {
+        session_settings::keeps(&Self::argv(args)[2..], text.unwrap_or_default())
+    }
+
     fn examples() -> Examples<Wanted> {
         Examples {
             good: vec![
@@ -403,5 +409,17 @@ mod tests {
         }
         assert!(action("power.sleep-settings-set").compares());
         assert!(!action("power.sleep").compares());
+    }
+
+    #[test]
+    fn check_mode_knows_what_the_file_says_already() {
+        let keeps = |args: Value, text| {
+            action("power.sleep-settings-set").keeps_file(&args, SETTINGS, text)
+        };
+        let file = "sleep = 3600\nlid-close = \"lock\"\n";
+        assert_eq!(keeps(json!({ "sleep": 3600, "lid_close": "lock" }), Some(file)), Some(true));
+        assert_eq!(keeps(json!({ "sleep": 3600, "lid_close": "sleep" }), Some(file)), Some(false));
+        // Never is written too, as another time may be built in.
+        assert_eq!(keeps(json!({ "sleep": 0 }), None), Some(false));
     }
 }

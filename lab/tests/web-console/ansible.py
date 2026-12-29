@@ -364,8 +364,14 @@ NO_CONTROLLER = {
 }
 # The light and the removal of a disk in a bay: their example names vdb, which a lab machine has not.
 NO_BAY = {"storage.disk-blink", "storage.disk-remove"}
-# The log of a management controller, which only a server has; web-console/server reads it there.
-NO_BMC = {"hardware.bmc-events"}
+# What asks or changes a management controller, which only a server has, and there the changes would be made:
+# its address, its accounts, its log. web-console/server reads them on such a machine.
+NO_BMC = {
+    "hardware.bmc", "hardware.bmc-users", "hardware.bmc-fru", "hardware.bmc-power", "hardware.bmc-boot",
+    "hardware.bmc-events", "hardware.bmc-events-clear", "hardware.bmc-address", "hardware.bmc-clock",
+    "hardware.bmc-reset", "hardware.bmc-user-add", "hardware.bmc-user-password", "hardware.bmc-user-on",
+    "hardware.bmc-user-off", "hardware.identify", "hardware.boot-next", "hardware.power-cap", "hardware.asset-tag",
+}
 LEFT_ALONE = {
     "certificate.renew", "checks.last", "checks.run", "lab.missing", "metrics.usage", "metrics.around", "service.usage",
     "storage.usage",
@@ -460,6 +466,21 @@ def on_this_machine(console, actions):
     for action in actions:
         if action["id"] in ON_THIS_MACHINE:
             action["examples"]["good"][0] = {**action["examples"]["good"][0], "disk": names[0]}
+
+
+def on_a_start_with_times(console, actions):
+    """Gives the first good example of reliability.start the newest start with times.
+
+    Its example names start 1, which has no times on a machine whose first
+    start ended before the health check saw it through, as a lab machine's
+    does when it is written and started again at once.
+    """
+    timed = [start["start"] for start in console.ask("GET", "/api/1/starts") if start["ready_ms"] is not None]
+    if not timed:
+        raise Failure("GET /api/1/starts lists no start with times")
+    for action in actions:
+        if action["id"] == "reliability.start":
+            action["examples"]["good"][0] = {**action["examples"]["good"][0], "start": max(timed)}
 
 
 class Round:
@@ -575,6 +596,7 @@ def main():
         if not actions:
             raise Failure("GET /api/1/actions gave no actions")
         on_this_machine(console, actions)
+        on_a_start_with_times(console, actions)
         service = service_of_the_examples(actions)
 
         def state():

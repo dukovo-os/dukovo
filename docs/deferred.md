@@ -995,6 +995,7 @@ machine asks for them.
 | Ending the controller's wait for its next event at shutdown, before its firmware is shut down | ADR 0664: real firmware ends the wait as it shuts down; QEMU's model holds it, which does no harm |
 | A claim on a block device that keeps others from mounting it, as Linux's `O_EXCL` open of one does: `mkfs` and `floppy format` refuse a device that is mounted, but nothing keeps volumed(8) from mounting one while they write it, as it may a floppy disk in the moment between the kernel's look at it and the last write of its new filesystem | floppy(1), volumed(8), ADR 0435 |
 | Linux programs in a user map: at most 32 other groups, where Linux takes 65,536; a file whose owner record shows a device does not open, as on a `nodev` mount; a node made through a mapped capability gets no access list from its directory's default one; System V IPC objects and snapshots use the person's ids, not the ids inside the map; a Unix socket's peer in a container's map (`SO_PEERCRED`, `SCM_CREDENTIALS`) reads, outside that container, as the person it acts for to a program in no map and as the overflow id to one in another map, where Linux shows the machine id the container's map gives it | ADR 0632 |
+| Btrfs: a commit tried before metadata takes a new chunk (`make_metadata_room` in `kernel/fs/btrfs/src/grow.rs`), when much of its space waits for one alone: on a small disk the two copies of a chunk, 512 MiB, are a lot | The checks of 1.0.0-alpha.2 |
 
 ### Networking and sharing
 
@@ -1166,6 +1167,8 @@ machine asks for them.
 | The tree of the pages in Settings, and every `nav_pane` that scrolls, moved until the row shown is in sight: a window opened at a page far down shows the top of the tree, and no row that is marked | The Phase 24 design, drawing 26 |
 | The icons of the apps on the pages Startup apps and Notifications of Settings, which show a general one, as the page Documents fetches them (`store::icon`) | The Phase 24 design, drawing 26 |
 | Sizes in an app's window by the thousand or by 1,024, as the person chose for Atlas (`units` of files.json(5)): `format::bytes` counts by the thousand always | The Phase 24 design, drawing 25 |
+| The size of the text at the graphical sign-in and on the desktop of a machine that was installed with *Larger* text: the installer writes the choice for the text consoles alone (ADR 0422) | The checks of 1.0.0-alpha.2 |
+| One clock for the sign-in screen and the desktop where the installer set no region: the first shows 4:40 with no AM or PM, the second 16:40 | The checks of 1.0.0-alpha.2 |
 
 ### Not scheduled
 
@@ -1235,6 +1238,9 @@ finding or removed.
 | A lab test for COM1 as the serial console (console=ttyS0): serial-console running on it and a sign-in over it; hardware/serial-port covers COM1 only when it is not the console | Lab, first real-machine runs |
 | SSH: RSA and P-521 keys and authorized_keys options are not taken; sshd_config takes eight keywords (no `Port`, `ListenAddress`, `MaxAuthTries`); ssh is built without OpenSSL, so ssh-keygen makes ed25519 keys alone | Lab, first real-machine runs |
 | "[elevate] password for lab:" is printed into the output of commands run with sudo -S | Lab, first real-machine runs |
+| A machine whose log also goes to a real serial port of 115,200 baud: the web console answers in 2 to 8 seconds after many refused changes in a row, each of which writes a line | The checks of 1.0.0-alpha.2 |
+| `GET /api/1/starts/1` was refused once, a few seconds after a machine's first start, with "only root may ask this of Spark" | The checks of 1.0.0-alpha.2 |
+| The console's other modules that are read when first used, such as `lib/action.js`: when the read fails, some browsers keep the failure of that address, and the part works again only once the page is loaded again. The offline banner tries a second address (`userspace/admin/shell/frame.js`) | The checks of 1.0.0-alpha.2 |
 
 ## Waiting on a decision
 

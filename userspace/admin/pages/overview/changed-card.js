@@ -23,7 +23,10 @@ export function makeChanged(view, { about, reload }) {
     prefix: 'ov-change',
     async done() {
       await reload();
-      card.heading.focus();
+      // The rows are new, and the focus that was on one of them is lost.
+      // Who has gone on to something else meanwhile keeps theirs.
+      const at = document.activeElement;
+      if (at === null || at === document.body || card.element.contains(at)) card.heading.focus();
     },
   });
 

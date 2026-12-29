@@ -32,6 +32,9 @@ use crate::store::{Result, Store, is_damage};
 /// How often a program is told how the index is, at the most.
 const STATUS_EVERY: Duration = Duration::from_secs(1);
 
+/// How long the first questions wait for the index to be open.
+const OPENS_WITHIN: Duration = Duration::from_secs(2);
+
 /// How many orders to look again wait at the most.
 const AGAIN_MOST: usize = 16;
 
@@ -241,6 +244,7 @@ impl Answers {
     /// Answers all there is to answer.
     fn give(&mut self) -> io::Result<()> {
         lines::write(&mut self.stream, &Hello { version: VERSION })?;
+        self.shared.wait_for_index(OPENS_WITHIN);
         // Whoever connects is about to ask.
         self.make_ready();
         let hears: Arc<dyn Hears> = self.desk.clone();

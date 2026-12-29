@@ -667,6 +667,7 @@ impl Runs {
         drop(old);
         if let Some(new) = &self.credentials {
             process.set_credentials(new.credentials.clone());
+            crate::fs::trace::ran(process);
         }
     }
 }

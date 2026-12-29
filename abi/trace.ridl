@@ -31,6 +31,12 @@
 //! from its next record. A process has one trace at a time: tracing a
 //! traced one fails with busy, and a process cannot trace itself.
 //!
+//! In a user map (radix-user-map(2)) a program can give the process that
+//! runs it another user or capabilities, as a set-user-ID one does. A
+//! process whose program does so leaves a trace whose maker, as it was
+//! when it began the trace, may not trace the process as it is then:
+//! before the program's first instruction, and with no record of it.
+//!
 //! Records are written as calls return, so a call that waits (`recv`,
 //! `wait`) appears when it ends, with the time it began and how long it
 //! took; a call that does not return (`exec` of the caller's own process,
