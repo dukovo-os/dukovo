@@ -725,7 +725,12 @@ fn inside_ids(inside: &Inside) -> Ids {
 /// map that reaches for one in none, whose ids are the person's own, have
 /// nothing to add.
 pub fn may_reach(from: &ProcessObject, to: &ProcessObject, reach: Reach) -> bool {
-    let (mine, theirs) = (from.credentials(), to.credentials());
+    may_reach_with(&from.credentials(), to, reach)
+}
+
+/// As [`may_reach`], for a process that has or had the credentials `mine`.
+pub fn may_reach_with(mine: &CredentialsRef, to: &ProcessObject, reach: Reach) -> bool {
+    let theirs = to.credentials();
     let (Some(one), Some(other)) = (&mine.inside, &theirs.inside) else { return true };
     let by_ids = if KArc::ptr_eq(&one.map, &other.map) {
         inside_ids(one).may(&inside_ids(other), reach)
@@ -739,7 +744,7 @@ pub fn may_reach(from: &ProcessObject, to: &ProcessObject, reach: Reach) -> bool
         Reach::Limits => CAP_SYS_RESOURCE,
         Reach::Trace => CAP_SYS_PTRACE,
     };
-    by_ids || capable(&mine, Some(&other.map), capability)
+    by_ids || capable(mine, Some(&other.map), capability)
 }
 
 /// Whether the user maps let `from` look into `to` through a file of
