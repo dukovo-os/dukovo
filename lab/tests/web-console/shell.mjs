@@ -465,16 +465,16 @@ async function unlockStates(t, page) {
 
 /**
  * A console that does not answer is said so in a banner, and the page is back
- * when it does. The banner's module could not be read as the page opened, and
- * is read again when it is needed.
+ * when it does. The banner's module could not be read as the page opened, by
+ * neither of its two addresses, and is read again when it is needed.
  */
 async function offline(t, page) {
   await accountItem(await openAccountMenu(t, page), "Your account").click();
   await seeFocusOnHeading(page, "Your account");
   const display = page.getByRole("region", { name: "Display" });
   const context = page.context();
-  await context.route("**/shell/online.js", (route) => route.abort("connectionrefused"), { times: 1 });
-  const unread = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/shell/online.js"));
+  await context.route("**/shell/online.js*", (route) => route.abort("connectionrefused"), { times: 2 });
+  const unread = page.waitForEvent("requestfailed", (request) => request.url().includes("/shell/online.js?"));
   await page.reload();
   await unread;
   await t.see(display);

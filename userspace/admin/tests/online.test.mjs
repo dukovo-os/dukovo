@@ -222,9 +222,10 @@ test('the frame hands the words and the options of a restart to the banner, give
   assert.match(frame, /onBack\(restarted\) \{[^}]*if \(restarted\) router\.refresh\(\);\n\s+else bus\.emit\('online'\);/);
 });
 
-test('the frame reads the banner\'s module again when a first read failed, and calls nothing of one that is not there', () => {
+test('the frame reads the banner\'s module from a second address when a read failed, and again at need, and calls nothing of one that is not there', () => {
   const frame = readFileSync(`${ROOT}shell/frame.js`, 'utf8');
-  assert.match(frame, /waiting \?\?= import\('\.\/online\.js'\)[\s\S]*?\}\), \(\) => \{ waiting = null; \}\);\n\s+return waiting;/);
+  assert.match(frame, /waiting \?\?= import\('\.\/online\.js'\)\.catch\(\(\) => import\(`\.\/online\.js\?\$\{Date\.now\(\)\}`\)\)\.then\(/);
+  assert.match(frame, /\}\), \(\) => \{ waiting = null; \}\);\n\s+return waiting;/);
   assert.doesNotMatch(frame, /\(await begin\(\)\)\./);
   assert.match(frame, /made\?\.stop\(\)/);
 });

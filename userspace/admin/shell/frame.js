@@ -23,7 +23,7 @@ import { createPrefs } from './prefs.js';
 import { createRouter } from './router.js';
 import { makeView } from './view.js';
 
-// How long to wait before looking at the session again when the stream is closed for good.
+// The wait before another look at the session once the stream is closed for good.
 const STREAM_RETRY_MS = 5000;
 
 // The unlock's warning comes with this many minutes left.
@@ -82,7 +82,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
     const shown = noticing.then((show) => show(words, options), () => () => {});
     return () => shown.then((close) => close());
   };
-  // The parts of the page that go inert while a drawer is modal at phone width; filled below.
+  // What goes inert while a drawer is modal at phone width; filled below.
   const behind = [];
   const drawer = lazyDrawer({ aside, behind, host, signal: open.signal });
   const commands = makeCommands({ get, post, drawer });
@@ -135,7 +135,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
   });
   shell.tasks = tasks;
 
-  // Running the pages' parts is another module, read when they are first asked for.
+  // The pages' parts are run by another module, read when first asked for.
   let running = null;
   let made = null;
   const parts = {
@@ -151,7 +151,8 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
   shell.parts = parts;
 
   // The offline banner is another module, read once the first page is shown,
-  // and at need when that failed. The rest of the shell asks `offline`.
+  // and at need when that failed. A browser may keep the failure of an address,
+  // so a second one is tried. The rest of the shell asks `offline`.
   let offline = false;
   let waiting = null;
   const online = {
@@ -168,7 +169,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
     stop: () => waiting?.then((made) => made?.stop()),
   };
   const begin = () => {
-    waiting ??= import('./online.js').then(({ createOnline }) => createOnline({
+    waiting ??= import('./online.js').catch(() => import(`./online.js?${Date.now()}`)).then(({ createOnline }) => createOnline({
       host,
       region: statusRegion,
       stale: asof,
@@ -307,7 +308,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
     },
     onEvent(name, data) {
       if (name === 'unlock') setUnlockSeconds(data.unlock_seconds);
-      // A restart ends every session: the stream is over, and the banner waits for the server.
+      // A restart ends every session: the stream is over, and the banner waits.
       if (name === 'session' && data.ended === 'restarted') {
         stream.close();
         online.lost();

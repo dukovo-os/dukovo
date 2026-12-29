@@ -1239,6 +1239,7 @@ finding or removed.
 | "[elevate] password for lab:" is printed into the output of commands run with sudo -S | Lab, first real-machine runs |
 | A machine whose log also goes to a real serial port of 115,200 baud: the web console answers in 2 to 8 seconds after many refused changes in a row, each of which writes a line | The checks of 1.0.0-alpha.2 |
 | `GET /api/1/starts/1` was refused once, a few seconds after a machine's first start, with "only root may ask this of Spark" | The checks of 1.0.0-alpha.2 |
+| The console's other modules that are read when first used, such as `lib/action.js`: when the read fails, some browsers keep the failure of that address, and the part works again only once the page is loaded again. The offline banner tries a second address (`userspace/admin/shell/frame.js`) | The checks of 1.0.0-alpha.2 |
 
 ## Waiting on a decision
 
