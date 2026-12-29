@@ -403,20 +403,20 @@ with many of them is the warning.
 
 Each title names the thing and the number: "/data is 93% full (1.2 TB of
 1.3 TB)", "/data will be full in about 2 days at the last 6 hours' rate",
-"Btrfs volume data is missing 1 of its 2 disks; its data has no second
-copy until it is replaced". Each detail says what to do, and ends with an
-error ID, *MET-101* for a full filesystem, *MET-102* for a filling one,
-*MET-103* and *MET-104* for a missing and a lagging disk, *MET-105* for
-memory, *MET-106* for a sensor, *MET-107* for a certificate, *MET-108*
-for a disk that is too hot, whose title has the disk's model, *MET-109*
-for a hardware error and *MET-110* for a memory device with many
-corrected errors. A RAID volume that is degraded or offline is
-*MET-111*, a disk behind a RAID controller that failed or is expected to
-*MET-112*, a controller's battery *MET-113*, a controller in fault
-*MET-114*, a foreign setup *MET-115* and a failed self-test *MET-116*. A
-module whose light is weak or whose reading is past a limit is *MET-117*, a
-bond with no spare or two partners *MET-118* and a slow link *MET-119*. The
-support center has a page for each.
+"Btrfs volume data is missing 1 of its 2 disks (device ID 2); its data has
+no second copy until it is replaced". Each detail says what to do, and ends
+with an error ID, *MET-101* for a full filesystem, *MET-102* for a filling
+one, *MET-103* and *MET-104* for a missing and a lagging disk, *MET-105*
+for memory, *MET-106* for a sensor, *MET-107* for a certificate, *MET-108*
+for a disk that is too hot, whose title has the disk's model, *MET-109* for
+a hardware error and *MET-110* for a memory device with many corrected
+errors. A RAID volume that is degraded or offline is *MET-111*, a disk
+behind a RAID controller that failed or is expected to *MET-112*, a
+controller's battery *MET-113*, a controller in fault *MET-114*, a foreign
+setup *MET-115* and a failed self-test *MET-116*. A module whose light is
+weak or whose reading is past a limit is *MET-117*, a bond with no spare or
+two partners *MET-118* and a slow link *MET-119*. The support center has a
+page for each.
 
 # PROMETHEUS
 

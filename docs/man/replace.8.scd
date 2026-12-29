@@ -27,6 +27,10 @@ disk, if it is there, has its superblocks wiped, so that it is not
 taken for one of the filesystem's again. The filesystem stays in use
 while it runs.
 
+A disk that is there is replaced only if the others hold a copy of all
+it holds. One that was away and missed changes counts for nothing until
+*scrub start* has caught it up.
+
 Until then the new disk has no superblock: if the machine stops in
 the middle, the next mount finds the old disk missing still, and the
 replace is started again.

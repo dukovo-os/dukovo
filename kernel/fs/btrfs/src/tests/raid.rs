@@ -86,9 +86,10 @@ fn fsid_of(image: &[u8]) -> String {
 }
 
 /// What `btrfs check` says of the filesystem on `images`: whether it
-/// found it whole, and what it printed. It is shown every image by a
-/// blkid cache file, as libblkid would list the disks.
-fn check_disks(images: &[Vec<u8>]) -> (bool, String) {
+/// found nothing wrong, though disks may be missing, and what it printed.
+/// It is shown every image by a blkid cache file, as libblkid would list
+/// the disks.
+pub(super) fn check_disks(images: &[Vec<u8>]) -> (bool, String) {
     let dir = scratch("check");
     std::fs::create_dir_all(&dir).unwrap();
     let fsid = fsid_of(&images[0]);
@@ -115,13 +116,14 @@ fn check_disks(images: &[Vec<u8>]) -> (bool, String) {
     let _ = std::fs::remove_dir_all(&dir);
     let text =
         format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    let whole = out.status.success() && !text.contains("ERROR") && !text.contains("missing");
-    (whole, text)
+    (out.status.success() && !text.contains("ERROR"), text)
 }
 
+/// Checks `btrfs check` finds the filesystem on `images` whole, with none
+/// of its disks missing.
 pub(super) fn assert_checks(images: &[Vec<u8>], what: &str) {
     let (whole, text) = check_disks(images);
-    assert!(whole, "{what}: btrfs check failed:\n{text}");
+    assert!(whole && !text.contains("missing"), "{what}: btrfs check failed:\n{text}");
 }
 
 /// Checks the filesystem `fs` reads `model`.
@@ -319,7 +321,7 @@ fn a_disk_that_fails_under_a_mount_is_left_out() {
 }
 
 /// A disk of `len` bytes that holds nothing.
-fn blank(len: u64) -> KArc<RamDisk> {
+pub(super) fn blank(len: u64) -> KArc<RamDisk> {
     writable(&vec![0; len as usize])
 }
 

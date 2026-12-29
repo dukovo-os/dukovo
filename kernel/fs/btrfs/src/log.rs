@@ -18,13 +18,14 @@
 //! as are directories, a log that would pass [`MAX_ITEM_BYTES`] and a
 //! transaction that made chunks.
 //!
-//! Each fsync writes the whole log again, in new blocks, as a log tree
-//! per subvolume and the log root tree; the disk's cache is flushed, and
-//! then the primary superblock, with `log_root` naming the new log, is
-//! written through, as Linux writes it. The log's blocks are in no tree,
-//! so they are taken from the free space without a change the free-space
-//! tree records; those of the log before are free again once the
-//! superblock names the new one. From the first log on, data the
+//! Each fsync writes the whole log again, apart from the log the disk
+//! names, as a log tree per subvolume and the log root tree; the disk's
+//! cache is flushed, and then the primary superblock, with `log_root`
+//! naming the new log, is written through, as Linux writes it. The log's
+//! blocks are in no tree, so they are taken from the free space without a
+//! change the free-space tree records; those of the log before are for the
+//! next to take once the superblock names the new one, so a transaction's
+//! logs take turns in two places. From the first log on, data the
 //! transaction wrote and frees again waits for the commit, as all freed
 //! data does: a log on the disk may still name it.
 
@@ -116,11 +117,21 @@ pub(crate) struct Logging {
     files: KVec<Logged>,
     /// The blocks of the log the superblock names, kept from use.
     blocks: KVec<u64>,
+    /// The blocks of the log before it, which no superblock names, kept
+    /// for the next: logs take turns in two places, as each new place
+    /// costs the disk's cache new pages.
+    spare: KVec<u64>,
 }
 
 impl Logging {
     pub(crate) fn new() -> Logging {
-        Logging { changed: mem::vec(), overflow: false, files: mem::vec(), blocks: mem::vec() }
+        Logging {
+            changed: mem::vec(),
+            overflow: false,
+            files: mem::vec(),
+            blocks: mem::vec(),
+            spare: mem::vec(),
+        }
     }
 
     /// Notes that the transaction changed file `ino` of subvolume `subvol`
@@ -174,6 +185,15 @@ impl Logging {
         }
         Ok(())
     }
+
+    /// Gives back the blocks kept for the next log: a commit may need
+    /// their room.
+    pub(crate) fn give_back_spare(&mut self, space: &mut Space, nodesize: u64) -> Result<()> {
+        for bytenr in core::mem::replace(&mut self.spare, mem::vec()) {
+            space.release(bytenr, nodesize)?;
+        }
+        Ok(())
+    }
 }
 
 impl Writer {
@@ -192,8 +212,10 @@ impl Writer {
         // A chunk made since the last commit is in no tree until the next
         // records it, and the chunk tree's root moves only then: a log
         // naming data in it, or written into it, would leave a disk whose
-        // replay finds no chunk there.
+        // replay finds no chunk there. And a disk left out since would not
+        // be seen to lack the log (ADR 1344).
         if self.logging.overflow
+            || volume.left_out()
             || !self.grown.made.is_empty()
             || u64_at(&committed, at::CHUNK_ROOT) != volume.chunk_root().bytenr
             || self.incompat & !u64_at(&committed, at::INCOMPAT) != 0
@@ -216,7 +238,8 @@ impl Writer {
             return Ok(false);
         }
         self.write_log(volume, &committed)?;
-        Ok(true)
+        // One left out as the log was written may lack it too.
+        Ok(!volume.left_out())
     }
 
     /// What the log is to hold of file `ino` of `subvol`; `None` if a
@@ -321,12 +344,15 @@ impl Writer {
     /// Adds the checksums of the data the transaction wrote that the
     /// extents of `file` name, as Linux's replay looks them up: the whole
     /// extent if it is compressed, the part the item names if not; false
-    /// if some sector of it has none.
+    /// if some sector of it has none, or if they would make the log too
+    /// large.
     #[inline(never)]
     fn sums_of(&self, volume: &Volume, file: &mut Logged) -> Result<bool> {
         let csums = Writer::tree_root(volume, tree::CSUM)?;
         let sector = u64::from(volume.superblock().sectorsize);
         let size = volume.superblock().csum_type.size();
+        // The data's runs, those that meet joined: each is looked up once.
+        let mut runs: KVec<(u64, u64)> = mem::vec();
         for (key, data) in &file.items {
             if key.kind != item::EXTENT_DATA || u64_at(data, 0) != self.generation {
                 continue;
@@ -340,7 +366,21 @@ impl Writer {
             } else {
                 (extent.disk_bytenr + extent.offset, extent.len)
             };
-            let count = usize::try_from(len / sector).map_err(|_| Error::Corrupt)?;
+            mem::push(&mut runs, (from, from.checked_add(len).ok_or(Error::Corrupt)?))?;
+        }
+        runs.sort_unstable();
+        runs.dedup_by(|next, run| {
+            let meet = next.0 <= run.1;
+            if meet {
+                run.1 = run.1.max(next.1);
+            }
+            meet
+        });
+        for (from, to) in runs {
+            let count = usize::try_from((to - from) / sector).map_err(|_| Error::Corrupt)?;
+            if count > MAX_ITEM_BYTES / size {
+                return Ok(false);
+            }
             let mut sums = crate::zeroed(count * size)?;
             let mut whole = true;
             extent::each_sum(volume, &csums, from, count, &mut |n, sum| match sum {
@@ -355,14 +395,12 @@ impl Writer {
         Ok(true)
     }
 
-    /// Writes the log whole, in new blocks, and the primary superblock
-    /// `committed` naming it; the blocks of the log before are free again.
+    /// Writes the log whole, apart from the one the disk names, and the
+    /// primary superblock `committed` naming it; the blocks of the one
+    /// before are then for the next.
     #[inline(never)]
     fn write_log(&mut self, volume: &Volume, committed: &[u8]) -> Result<()> {
-        let like = read_block(volume, &volume.root_tree(), &Bounds::default())?;
-        let mut header = [0; HEADER_SIZE];
-        header.copy_from_slice(&like.bytes()[..HEADER_SIZE]);
-        drop(like);
+        let header = read_block(volume, &volume.root_tree(), &Bounds::default())?.header();
         let mut made = mem::vec();
         let written = self.write_trees(volume, &header, &mut made).and_then(|root| {
             let mut sb = mem::copy(committed)?;
@@ -372,12 +410,12 @@ impl Writer {
             // disk.
             Writer::write_superblocks(volume, &sb, false)
         });
-        let nodesize = u64::from(volume.superblock().nodesize);
         match written {
             Ok(()) => {
-                for bytenr in core::mem::replace(&mut self.logging.blocks, made) {
-                    self.space.release(bytenr, nodesize)?;
-                }
+                // Those a log smaller than the last two did not take.
+                let nodesize = u64::from(volume.superblock().nodesize);
+                self.logging.give_back_spare(&mut self.space, nodesize)?;
+                self.logging.spare = core::mem::replace(&mut self.logging.blocks, made);
                 Ok(())
             }
             Err(e) => {
@@ -402,9 +440,10 @@ impl Writer {
         made: &mut KVec<u64>,
     ) -> Result<Root> {
         let Writer { space, logging, generation, .. } = self;
-        let mut out = Out { volume, space, header, generation: *generation, made };
+        let Logging { files, spare, .. } = &mut **logging;
+        let mut out = Out { volume, space, spare, header, generation: *generation, made };
         let mut subvols: KVec<u64> = mem::vec();
-        for file in &logging.files {
+        for file in files.iter() {
             if !subvols.contains(&file.subvol) {
                 mem::push(&mut subvols, file.subvol)?;
             }
@@ -412,12 +451,11 @@ impl Writer {
         subvols.sort_unstable();
         let mut roots = mem::vec();
         for &subvol in &subvols {
-            let items = log_items(volume, &logging.files, subvol)?;
-            let root = out.tree(items.iter().map(|(k, d)| (k, d.as_slice())))?;
+            let root = out.log_tree(files, subvol)?;
             let key = Key::new(TREE_LOG, item::ROOT_ITEM, subvol);
             mem::push(&mut roots, (key, root_item(&root, volume.superblock().nodesize)?))?;
         }
-        out.tree(roots.iter().map(|(k, d)| (k, d.as_slice())))
+        out.tree(roots.iter().map(|(key, data)| (*key, data.as_slice())))
     }
 }
 
@@ -475,60 +513,6 @@ fn hole(ino: u64, generation: u64, pos: u64, len: u64) -> Result<(Key, KVec<u8>)
     Ok((Key::new(ino, item::EXTENT_DATA, pos), data))
 }
 
-/// The items of subvolume `subvol`'s log tree, in order: those of its
-/// files, then their checksums, the runs that meet joined, in items no
-/// larger than the checksum tree's.
-fn log_items(volume: &Volume, files: &[Logged], subvol: u64) -> Result<Items> {
-    let sb = volume.superblock();
-    let (size, sector) = (sb.csum_type.size(), u64::from(sb.sectorsize));
-    let mut all: KVec<(Key, &[u8])> = mem::vec();
-    let mut runs: KVec<(u64, &[u8])> = mem::vec();
-    for file in files.iter().filter(|f| f.subvol == subvol) {
-        for (key, data) in &file.items {
-            mem::push(&mut all, (*key, data.as_slice()))?;
-        }
-        for (start, sums) in &file.sums {
-            mem::push(&mut runs, (*start, sums.as_slice()))?;
-        }
-    }
-    // Sorted by their places in `all`: a sort of larger entries takes a
-    // frame over the budget.
-    let mut order: KVec<u32> = mem::vec();
-    for n in 0..all.len() as u32 {
-        mem::push(&mut order, n)?;
-    }
-    order.sort_unstable_by_key(|&n| all[n as usize].0);
-    runs.sort_unstable_by_key(|run| run.0);
-    let mut items = mem::vec();
-    for n in order {
-        let (key, data) = all[n as usize];
-        mem::push(&mut items, (key, mem::copy(data)?))?;
-    }
-    let per_item = sums_per_item(sb.nodesize, size);
-    let mut joined: KVec<(u64, KVec<u8>)> = mem::vec();
-    for (start, sums) in runs {
-        let end = start + (sums.len() / size) as u64 * sector;
-        match joined.last_mut() {
-            Some((at, have)) if *at + (have.len() / size) as u64 * sector >= start => {
-                let have_end = *at + (have.len() / size) as u64 * sector;
-                if end > have_end {
-                    let skip = ((have_end - start) / sector) as usize * size;
-                    mem::extend(have, &sums[skip..])?;
-                }
-            }
-            _ => mem::push(&mut joined, (start, mem::copy(sums)?))?,
-        }
-    }
-    for (start, sums) in &joined {
-        for (n, chunk) in sums.chunks(per_item * size).enumerate() {
-            let at = start + (n * per_item) as u64 * sector;
-            let key = Key::new(tree::EXTENT_CSUM, item::EXTENT_CSUM, at);
-            mem::push(&mut items, (key, mem::copy(chunk)?))?;
-        }
-    }
-    Ok(items)
-}
-
 /// The root item of a log tree whose root block is `root`, as Linux's
 /// `btrfs_add_log_tree` makes it: its inode item a directory's.
 fn root_item(root: &Root, nodesize: u32) -> Result<KVec<u8>> {
@@ -555,6 +539,8 @@ fn root_item(root: &Root, nodesize: u32) -> Result<KVec<u8>> {
 struct Out<'a> {
     volume: &'a Volume,
     space: &'a mut Space,
+    /// Places to take before new ones.
+    spare: &'a mut KVec<u64>,
     /// The header every block starts from: the filesystem's UUIDs.
     header: &'a [u8; HEADER_SIZE],
     generation: u64,
@@ -563,9 +549,59 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
+    /// Writes the log tree of subvolume `subvol` and returns its root: the
+    /// items of those of `files` that are in it, in order, then the
+    /// checksums of their data, the runs that meet joined, in items no
+    /// larger than the checksum tree's.
+    #[inline(never)]
+    fn log_tree(&mut self, files: &[Logged], subvol: u64) -> Result<Root> {
+        let sb = self.volume.superblock();
+        let (size, sector) = (sb.csum_type.size(), u64::from(sb.sectorsize));
+        let mut items: KVec<(Key, &[u8])> = mem::vec();
+        let mut runs: KVec<(u64, &[u8])> = mem::vec();
+        for file in files.iter().filter(|f| f.subvol == subvol) {
+            for (key, data) in &file.items {
+                mem::push(&mut items, (*key, data.as_slice()))?;
+            }
+            for (start, sums) in &file.sums {
+                mem::push(&mut runs, (*start, sums.as_slice()))?;
+            }
+        }
+        // Sorted by their places in `items`: a sort of larger entries takes
+        // a frame over the budget.
+        let mut order: KVec<u32> = mem::vec();
+        for n in 0..items.len() as u32 {
+            mem::push(&mut order, n)?;
+        }
+        order.sort_unstable_by_key(|&n| items[n as usize].0);
+        runs.sort_unstable_by_key(|run| run.0);
+        let mut joined: KVec<(u64, KVec<u8>)> = mem::vec();
+        for (start, sums) in runs {
+            let end = start + (sums.len() / size) as u64 * sector;
+            match joined.last_mut() {
+                Some((at, have)) if *at + (have.len() / size) as u64 * sector >= start => {
+                    let have_end = *at + (have.len() / size) as u64 * sector;
+                    if end > have_end {
+                        let skip = ((have_end - start) / sector) as usize * size;
+                        mem::extend(have, &sums[skip..])?;
+                    }
+                }
+                _ => mem::push(&mut joined, (start, mem::copy(sums)?))?,
+            }
+        }
+        let per_item = sums_per_item(sb.nodesize, size);
+        let sums = joined.iter().flat_map(|(start, sums)| {
+            sums.chunks(per_item * size).enumerate().map(move |(n, chunk)| {
+                let at = start + (n * per_item) as u64 * sector;
+                (Key::new(tree::EXTENT_CSUM, item::EXTENT_CSUM, at), chunk)
+            })
+        });
+        self.tree(order.iter().map(|&n| items[n as usize]).chain(sums))
+    }
+
     /// Writes a tree of `items`, in order, and returns its root: leaves
     /// filled in turn, and nodes above them until one holds the rest.
-    fn tree<'i>(&mut self, items: impl Iterator<Item = (&'i Key, &'i [u8])>) -> Result<Root> {
+    fn tree<'i>(&mut self, items: impl Iterator<Item = (Key, &'i [u8])>) -> Result<Root> {
         let mut below: KVec<(Key, u64)> = mem::vec();
         let mut leaf = self.block(0)?;
         for (key, data) in items {
@@ -578,7 +614,7 @@ impl Out<'_> {
                 return Err(Error::Corrupt);
             }
             let slot = leaf.nritems();
-            leaf.insert_item(slot, key, data.len()).copy_from_slice(data);
+            leaf.insert_item(slot, &key, data.len()).copy_from_slice(data);
         }
         let first = if leaf.nritems() > 0 { leaf.key(0) } else { Key::new(0, 0, 0) };
         mem::push(&mut below, (first, self.write(leaf)?))?;
@@ -601,19 +637,22 @@ impl Out<'_> {
         Ok(Root { bytenr: below[0].1, level, generation: self.generation })
     }
 
-    /// A new, empty block of the log at `level`, at a place taken for it.
+    /// A new, empty block of the log at `level`, at a spare place or one
+    /// taken for it.
     fn block(&mut self, level: u8) -> Result<Block> {
         let nodesize = self.volume.superblock().nodesize;
-        let mut bytes = crate::zeroed(nodesize as usize)?;
-        bytes[..HEADER_SIZE].copy_from_slice(self.header);
+        let mut block = Block::empty(self.header, nodesize)?;
         self.made.try_reserve(1).map_err(|_| Error::NoMemory)?;
-        // A block never crosses a stripe of 64 KiB: it is aligned to its size.
-        let bytenr =
-            self.space.take_unrecorded(kind::METADATA, nodesize.into(), nodesize.into())?;
+        let bytenr = if self.spare.is_empty() {
+            // A block never crosses a stripe of 64 KiB: it is aligned to
+            // its size.
+            self.space.take_unrecorded(kind::METADATA, nodesize.into(), nodesize.into())?
+        } else {
+            // In the order they were made, so side by side as they were.
+            self.spare.remove(0)
+        };
         let _ = self.made.push_within_capacity(bytenr);
-        let mut block = Block::from_bytes(bytenr, bytes);
         block.set_header(bytenr, self.generation, TREE_LOG, level);
-        block.clear();
         Ok(block)
     }
 

@@ -514,7 +514,9 @@ through them (ADR 0130); 10c.1c makes chunks as it fills and reserves
 room before a change (ADR 0131), and the kernel mounts it writable;
 10c.2b compresses what it writes with zstd on the mounts that ask
 (ADR 0134). 10e.1 spreads it across several disks, and mounts it with a
-disk missing while the others hold a copy of all of it (ADR 0153).
+disk missing while the others hold a copy of all of it (ADR 0153). With
+too few disks left for the profile, a new chunk's place on the missing
+disk is kept for the one that replaces it (ADR 1344).
 
 - `csum` has the four checksums, each the crate's own code: CRC-32C by
   slicing eight bytes at a time, xxHash64, SHA-256 (`sha256`) and
@@ -670,10 +672,11 @@ disk missing while the others hold a copy of all of it (ADR 0153).
   extended attributes, its extents in the ranges the transaction changed
   (holes as hole items) and the checksums of the data the transaction
   wrote, for every file fsynced since the commit, as a log tree per
-  subvolume under a log root tree, in new blocks no tree counts; the
+  subvolume under a log root tree, in blocks no tree counts; the
   disk's cache is flushed and the primary superblock, naming the log, is
-  written through. The log before is free again then, and the commit
-  drops the log. Anything else (a new or renamed file, a directory, a
+  written through. The next log takes the blocks of the one before that,
+  so a transaction's logs take turns in two places (ADR 1347), and the
+  commit drops them. Anything else (a new or renamed file, a directory, a
   log past four leaves) commits.
 - `space::Space` reads every block group and its free ranges from the
   free-space tree at the first write, kept as extents or bitmaps; the
