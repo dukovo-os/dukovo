@@ -138,7 +138,7 @@ asks for one, with the reason people will read. Then:
 $ dukovo pack
 ```
 
-writes the signed `.dkv` file to hand out, the same bytes on every system.
+writes the signed `.dkv` file to hand out.
 It is signed with your developer key, which `dukovo` makes the first time:
 `dukovo key copy` saves a copy, without which the people who have your app
 get no more updates from you.

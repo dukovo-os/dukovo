@@ -34,5 +34,6 @@ pub mod tasks;
 pub mod tickets;
 pub mod trash;
 pub mod versions;
+pub mod watches;
 pub mod way;
 pub mod who;

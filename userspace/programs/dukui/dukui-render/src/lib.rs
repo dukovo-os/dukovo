@@ -54,6 +54,7 @@ pub mod picture;
 pub mod scene;
 pub mod sprite;
 pub mod stroke;
+pub mod sums;
 pub mod tiles;
 pub mod tuning;
 #[cfg(feature = "testing")]

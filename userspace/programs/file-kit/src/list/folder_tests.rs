@@ -11,7 +11,7 @@ use dukui::time::{Date, Time};
 use dukui::{Attributes, Commands, Component, Cx, Element, Keys};
 
 use super::news::{Change, News, Told};
-use super::{AT_ONCE, Count, Folder, Heard, Inside, Item, Only, Setup, What};
+use super::{AT_ONCE, Count, Folder, Heard, Inside, Item, Only, Phase, Setup, What};
 use crate::language::Language;
 use crate::names::Name;
 use crate::order::{Column, Group, Groups, Order};
@@ -349,4 +349,17 @@ fn a_large_folder_that_is_being_sorted_another_way_takes_changes() {
     let drawn = DRAWN.with_borrow(Keys::clone);
     let expected = (0..=count).rev().filter(|n| *n == count || n % 5 != 0);
     assert!(drawn.iter().map(ToString::to_string).eq(expected.map(|n| format!("File {n}"))));
+}
+
+/// One that does not answer has no number of files and no room to tell.
+#[test]
+fn a_folder_that_was_never_read_has_no_rows_while_it_does_not_answer() {
+    let mut window = Window::with([]);
+    assert!(window.folder.has_rows(), "they are on their way");
+    window.tell(Told::Phase(Phase::Waiting));
+    assert!(!window.folder.has_rows());
+    window.here([file("a")]);
+    assert!(window.folder.has_rows(), "what was read before stays in sight");
+    window.tell(Told::Phase(Phase::Gone));
+    assert!(!window.folder.has_rows());
 }

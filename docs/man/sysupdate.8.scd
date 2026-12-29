@@ -48,7 +48,8 @@ An update is built into the spare slot while the system runs, and starts
 at the next restart, as a try. GRUB takes one of its three tries before
 each start of it, so that a hang, a panic and a power cut each cost one.
 The health check, a service, then decides: an update whose essential
-services run for two minutes, and whose required checks pass, proves
+services run for two minutes, where a person can sign in, and whose
+required checks pass, proves
 itself and becomes the default, with the slot it updated as the previous
 version. One that fails, or runs out of tries, falls back: the version
 before starts again by itself, with the settings it had before the
@@ -238,7 +239,11 @@ next stage. It also takes back an update held for the owner's signature.
 
 *rollback* makes the previous version the default from the next restart
 on. The settings stay as they are: each release writes only what the
-release before it can read. It refuses while an update is staged or
+release before it can read. The service files that the update brought up
+to date (*spark*(8)) go back to what they were, with what was edited since
+kept, if the previous version does not do so itself. Restart soon then: a
+service that starts again before goes by them too. It refuses while an
+update is staged or
 being tried. That rule covers one step, so when the update server
 offered a release between the two versions, *rollback* asks first which
 settings to take, and says what each choice keeps:
@@ -268,7 +273,9 @@ then watches the essential services that *health.toml*(5) names. An
 update being tried proves itself or fails, as above; any other start is
 seen through once those services have run for 10 seconds (or *stable*,
 if less) with none restarting, so that one that ends at once and is
-started again fails it. Until a start is seen through,
+started again fails it. It also asks whether a person can sign in, which
+*authd*(8) finds out as it starts (BOOT-109, ADR 1363). Until a start is
+seen through,
 GRUB shows its menu at the next start, so that a machine that stopped on
 its way up can be started otherwise; after three such starts in a row,
 or with no slot to start, the menu starts Rescue by itself
@@ -309,6 +316,14 @@ ends the search, keeping what it found for the next sign-in (ADR 0504).
 It never changes the slot state: the default, the previous version and
 an update's tries are as they were. The boot menu takes no try while an
 update is being tried, and *changes bisect* does not begin one then.
+
+The boot menu can also start the previous version once. That start changes
+no setting, so the previous version runs with the service files of the
+version that stays the default. People sign in as usual, but a service that
+is new in the later version, or needs more than the previous one gives,
+does not run and is tried again and again: with 1.0.0-alpha.1 these are
+_inputd_ and _tune-battery_. *sysupdate rollback* puts the older version's
+own service files back, and is the way to stay on it.
 
 # OPTIONS
 

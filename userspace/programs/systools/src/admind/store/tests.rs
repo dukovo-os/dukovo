@@ -91,6 +91,61 @@ fn a_file_of_a_newer_schema_is_refused_and_left_as_it_is() {
 }
 
 #[test]
+fn the_stores_name_holds_the_schemas_version() {
+    assert_eq!(PATH, format!("/system/state/admind/store-{}.db", SCHEMA.len()));
+}
+
+/// A store as 1.0.0-alpha.1 left it, with one change of alice's.
+fn store_of_version_1(path: &Path) {
+    let mut conn = Connection::open(path).unwrap();
+    migrate(&mut conn, &[VERSION_1]).unwrap();
+    conn.execute_batch(
+        "INSERT INTO changes (at, who, how, files) VALUES (1000, 'alice', 'console', '[]')",
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_older_releases_store_is_copied_and_stays_one_it_can_open() {
+    let folder = Scratch::new("store-older");
+    let (path, older) = (folder.0.join("store-2.db"), folder.0.join("store.db"));
+    store_of_version_1(&older);
+    let before = std::fs::read(&older).unwrap();
+    // A copy that lost power cut short does not stand in the way.
+    let beside = folder.0.join("store-2.db.copying");
+    std::fs::write(&beside, "half a copy").unwrap();
+    let store = Store::open_from(&path, &older).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA.len());
+    assert_eq!(store.change(1).unwrap().unwrap().who, "alice");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+    assert!(!beside.exists());
+    assert_eq!(std::fs::read(&older).unwrap(), before);
+    assert_eq!(user_version(&Connection::open(&older).unwrap()).unwrap(), 1);
+    // The numbers go on from the older store's.
+    assert_eq!(store.add_change(&console_change("bob", &[])).unwrap(), 2);
+    drop(store);
+    // The next start opens the copy and does not make it again.
+    let store = Store::open_from(&path, &older).unwrap();
+    assert_eq!(store.change(2).unwrap().unwrap().who, "bob");
+}
+
+#[test]
+fn with_no_older_store_a_new_one_is_made_and_a_damaged_one_is_said() {
+    let folder = Scratch::new("store-no-older");
+    let (path, older) = (folder.0.join("store-2.db"), folder.0.join("store.db"));
+    let store = Store::open_from(&path, &older).unwrap();
+    assert_eq!(store.schema_version().unwrap(), SCHEMA.len());
+    assert!(!older.exists());
+    drop(store);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::write(&older, [b'x'; 4096]).unwrap();
+    assert!(Store::open_from(&path, &older).is_err());
+    // No empty store takes the place of the one that could not be read.
+    assert!(!path.exists());
+}
+
+#[test]
 fn each_schema_version_is_applied_whole_or_not_at_all() {
     let mut conn = Connection::open_in_memory().unwrap();
     let schema: &[&[&str]] = &[

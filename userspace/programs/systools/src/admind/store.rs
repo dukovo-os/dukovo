@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! admind's store (ADR 0516): the one SQLite file, `/system/state/admind/
-//! store.db`, that keeps what the console must not lose with a restart:
+//! store-2.db`, that keeps what the console must not lose with a restart:
 //! the journal of what changed ([`changes`]), the versions of the files it
 //! watches ([`versions`]) and what they were when last looked at
 //! ([`watched`]), and the tasks ([`tasks`]).
@@ -20,6 +20,13 @@
 //! the file lacks, each in one transaction that also sets the number, so
 //! a file is always at one version whole. A file of a newer version than
 //! this admind knows is refused, not changed.
+//!
+//! So that no release meets one, the file's name holds its version
+//! ([`PATH`]): the first start of a release with a newer schema copies the
+//! older release's file ([`OLDER`]) and leaves that one as it was. A system
+//! that goes back to the older release finds its own journal and tasks there.
+//! What the console writes while it is back is not taken over a second time;
+//! the files it changed meanwhile are seen as changed by hand.
 //!
 //! admind answers its requests on one thread, and a call here blocks it.
 //! That is enough because each call is short: a row or a few, one file's
@@ -42,15 +49,26 @@ pub mod versions;
 pub mod watched;
 
 use std::fmt;
-use std::fs::OpenOptions;
+use std::fs::{self, File, OpenOptions};
+use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, TransactionBehavior};
 
-/// Where the store is. Spark gives admind this folder, mode 0700.
-pub const PATH: &str = "/system/state/admind/store.db";
+/// Where the store is. Spark gives admind this folder, mode 0700. The number
+/// is that of the last version of [`SCHEMA`]: a new version takes a new name,
+/// and this one becomes [`OLDER`].
+pub const PATH: &str = "/system/state/admind/store-2.db";
+
+/// Where the store of the releases before this schema is, which the store is
+/// copied from when it is not there.
+pub const OLDER: &str = "/system/state/admind/store.db";
+
+/// The end of the name of a copy that is being made. One that is left was cut
+/// short, and the next start makes it again.
+const COPYING: &str = ".copying";
 
 /// How long a call waits for another connection's lock: the write of
 /// admind that a root reader meets, or the reader that admind's write
@@ -204,19 +222,23 @@ impl Store {
     /// If the file cannot be made or opened, is not a database, or is of a
     /// newer schema than this admind knows.
     pub fn open(path: &Path) -> Result<Store> {
-        // SQLite makes a new file with the mode of the umask, and its
-        // journal with the file's: made here, they are 0600.
-        OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(path)
-            .map_err(|err| {
-                Error::new(format!("{}: {}", path.display(), crate::util::strip_os_error(&err)))
-            })?;
+        private_file(path)?;
         let conn = Connection::open(path)?;
         Store::prepared(conn)
+    }
+
+    /// Opens the store at `path` as [`Store::open`] does, and makes it from
+    /// the store at `older`, an older release's, if only that one is there.
+    /// `older` is not changed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::open`], or if `older` cannot be read or copied.
+    pub fn open_from(path: &Path, older: &Path) -> Result<Store> {
+        if !path.exists() && older.exists() {
+            copy(older, path)?;
+        }
+        Store::open(path)
     }
 
     /// Opens the store at `path` to read it, as root's `admin put-back`
@@ -285,6 +307,57 @@ impl Store {
         tx.commit()?;
         Ok(done)
     }
+}
+
+/// What went wrong with the file at `path`.
+fn file_error(path: &Path, err: &io::Error) -> Error {
+    Error::new(format!("{}: {}", path.display(), crate::util::strip_os_error(err)))
+}
+
+/// The file at `path`, made with mode 0600 if it is not there. SQLite makes a
+/// new file with the mode of the umask, and its journal with the file's: made
+/// here, they are 0600.
+fn private_file(path: &Path) -> Result<File> {
+    OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(|err| file_error(path, &err))
+}
+
+/// Copies the store at `older` to `path`, which is there whole or not at all:
+/// the copy is made beside it, is on the disk, and only then takes its name.
+fn copy(older: &Path, path: &Path) -> Result<()> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(COPYING);
+    let beside = Path::new(&beside);
+    match fs::remove_file(beside) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(file_error(beside, &err)),
+        _ => {}
+    }
+    let name = beside
+        .to_str()
+        .ok_or_else(|| Error::new(format!("{}: the name is not UTF-8", beside.display())))?;
+    let made = private_file(beside)?;
+    // Opened to write, so that SQLite can take back a write that a lost power
+    // cut short. `VACUUM INTO` fills an empty file, keeps the schema's
+    // version, and does not wait for the disk.
+    let conn = Connection::open_with_flags(
+        older,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIME)?;
+    conn.execute("VACUUM INTO ?1", [name])?;
+    made.sync_all().map_err(|err| file_error(beside, &err))?;
+    fs::rename(beside, path).map_err(|err| file_error(path, &err))?;
+    if let Some(folder) = path.parent() {
+        File::open(folder)
+            .and_then(|folder| folder.sync_all())
+            .map_err(|err| file_error(folder, &err))?;
+    }
+    Ok(())
 }
 
 /// Brings the file of `conn` to the last version of `schema`, one version

@@ -430,6 +430,23 @@ pub fn may_access(path: &Path, mode: c_int) -> bool {
     unsafe { libc::faccessat(libc::AT_FDCWD, path.as_ptr(), mode, libc::AT_EACCESS) == 0 }
 }
 
+/// What the folder at `path` is, if it is one that is reached through no
+/// link: for a server whose folder is that very one, and not what a link
+/// at its place, or on the way to it, leads to.
+///
+/// # Errors
+///
+/// `NotADirectory` for anything but a folder and for a path that has a link
+/// or `..` in it, or does not begin at the top; else what finding it fails
+/// with.
+pub fn own_folder(path: &Path) -> io::Result<std::fs::Metadata> {
+    if path.canonicalize()? != path {
+        return Err(io::Error::from_raw_os_error(libc::ENOTDIR));
+    }
+    let is = std::fs::symlink_metadata(path)?;
+    if is.is_dir() { Ok(is) } else { Err(io::Error::from_raw_os_error(libc::ENOTDIR)) }
+}
+
 /// Runs `work` in the working folder `folder`, and gives the process the
 /// working folder it had again after, whatever `work` gives: for a call
 /// that takes a path and has no form beneath a folder's descriptor, such
@@ -499,18 +516,28 @@ pub fn stat_at(dir: impl AsFd, name: &CStr) -> io::Result<libc::stat> {
 }
 
 /// What the filesystem holding `path` has: its sizes, room and longest
-/// name, as statvfs(3) gives them.
+/// name, as statvfs(3) gives them. A folder that the caller may not list,
+/// such as a stick that is somebody else's, says it too, as on Linux.
 ///
 /// # Errors
 ///
 /// What finding `path` fails with.
 pub fn statvfs(path: &Path) -> io::Result<libc::statvfs> {
     let path = c_path(path)?;
+    // Dukovo's C library opens the path of statvfs(3) to read it, which such
+    // a folder refuses. O_PATH only names a folder; anything else it opens
+    // to read there as well, so a terminal is not to become the controlling
+    // one, nor a named pipe to wait for a writer.
+    let flags = libc::O_PATH | libc::O_CLOEXEC | libc::O_NOCTTY | libc::O_NONBLOCK;
+    // SAFETY: the path is a C string, which open only reads.
+    let fd = checked(unsafe { libc::open(path.as_ptr(), flags) })?;
+    // SAFETY: open just made the descriptor, and nothing else holds it.
+    let named = unsafe { OwnedFd::from_raw_fd(fd) };
     // SAFETY: all zeros is a valid statvfs, which is numbers alone.
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: the path is a C string, and the call fills the statvfs it is
+    // SAFETY: the descriptor is open, and the call fills the statvfs it is
     // given.
-    checked(unsafe { libc::statvfs(path.as_ptr(), &raw mut stats) })?;
+    checked(unsafe { libc::fstatvfs(named.as_raw_fd(), &raw mut stats) })?;
     Ok(stats)
 }
 
@@ -602,10 +629,10 @@ pub fn forget_pages(file: impl AsFd) -> io::Result<()> {
 mod tests {
     use super::{
         Link, Lock, Time, access, check_access, copy_xattrs, copy_xattrs_or, in_folder, lock,
-        make_fifo, may_access, open_at, set_mode, set_times, set_xattr, stat_at, statvfs, unlock,
-        xattr, xattr_names,
+        make_fifo, may_access, open_at, own_folder, set_mode, set_times, set_xattr, stat_at,
+        statvfs, unlock, xattr, xattr_names,
     };
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
     #[test]
     fn a_name_beneath_a_folder_opens_and_has_a_status() {
@@ -619,6 +646,23 @@ mod tests {
         let missing = open_at(&folder, c"missing", libc::O_RDONLY).unwrap_err();
         assert_eq!(missing.raw_os_error(), Some(libc::ENOENT));
         assert_eq!(stat_at(&folder, c"missing").unwrap_err().raw_os_error(), Some(libc::ENOENT));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_of_its_own_is_reached_through_no_link() {
+        let dir = scratch("own-folder").canonicalize().unwrap();
+        std::fs::create_dir_all(dir.join("a/b")).unwrap();
+        std::fs::write(dir.join("a/file"), b"").unwrap();
+        std::os::unix::fs::symlink("a", dir.join("link")).unwrap();
+        let ino = std::fs::metadata(dir.join("a/b")).unwrap().ino();
+        assert_eq!(own_folder(&dir.join("a/b")).unwrap().ino(), ino);
+        for path in ["link", "link/b", "a/file", "a/../a"] {
+            let error = own_folder(&dir.join(path)).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::NotADirectory, "{path}");
+        }
+        let error = own_folder(&dir.join("missing")).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -776,7 +820,12 @@ mod tests {
     }
 
     #[test]
-    fn the_root_has_a_filesystem_with_a_longest_name() {
+    fn a_folder_that_may_not_be_listed_says_what_its_filesystem_has() {
         assert!(statvfs(std::path::Path::new("/")).unwrap().f_namemax > 0);
+        let dir = scratch("room");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let room = statvfs(&dir);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(room.unwrap().f_blocks > 0);
     }
 }

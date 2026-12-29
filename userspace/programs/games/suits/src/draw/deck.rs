@@ -144,7 +144,7 @@ fn lying(painter: &mut Painter<'_>, width: f64) {
 #[cfg(test)]
 mod tests {
     use dukui::prelude::*;
-    use dukui::testing::TestApp;
+    use dukui::testing::{TestApp, Variants};
 
     use super::super::cloth::cloth;
     use super::*;
@@ -201,10 +201,13 @@ mod tests {
 
     #[test]
     fn the_whole_deck_reads_at_three_sizes() {
-        for (name, width) in [("deck-large", 104.0), ("deck-middle", 72.0), ("deck-small", 44.0)] {
-            sheet(width, dress(Look::Night, false)).snapshot(name);
-        }
-        sheet(72.0, dress(Look::Day, true)).snapshot("deck-four-colors");
+        let night = dress(Look::Night, false);
+        sheet(104.0, night).snapshot_in("deck-large", Variants::DEFAULT.as_checksums());
+        sheet(72.0, night).snapshot("deck-middle");
+        sheet(44.0, night).snapshot("deck-small");
+        let four = dress(Look::Day, true);
+        sheet(72.0, four).snapshot_in("deck-four-colors", Variants::DEFAULT.as_checksums());
+        sheet(44.0, four).snapshot("deck-four-colors-small");
         sheet(72.0, dress(Look::Contrast, false)).snapshot("deck-contrast");
     }
 }

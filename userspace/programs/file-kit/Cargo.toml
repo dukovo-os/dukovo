@@ -13,7 +13,7 @@ publish.workspace = true
 [dependencies]
 accounts = { path = "../accounts" }
 acl = { path = "../acl" }
-dukui = { path = "../dukui/dukui" }
+dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
 # What an error of the system means to a person: the same whether a job or
 # a window met it.
 file-job = { path = "../file-job" }
@@ -39,7 +39,7 @@ sysapi = { path = "../sysapi" }
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
 
 [dev-dependencies]
-dukui = { path = "../dukui/dukui", features = ["testing"] }
+dukui = { path = "../dukui/dukui", features = ["testing", "unstable-widget-api"] }
 finding = { path = "../finding", features = ["testing"] }
 
 [lints]

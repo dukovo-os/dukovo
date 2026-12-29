@@ -16,7 +16,7 @@ use crate::window::Atlas;
 
 impl Atlas {
     /// The pane that shows the list `list`.
-    fn pane_of(&self, list: ListId) -> Option<&Pane> {
+    pub(crate) fn pane_of(&self, list: ListId) -> Option<&Pane> {
         self.halves().iter().find(|pane| pane.listed(list).is_some())
     }
 
@@ -71,8 +71,9 @@ impl Atlas {
         // Whoever wrote to the folder took or gave room on its drive.
         self.common.get().drives().ask_room();
         let docd = self.common.get().docd().clone();
+        let front = self.front();
         let Some(pane) = self.pane_mut(id) else { return };
-        let is_read = pane.hear(list, news, cx);
+        let is_read = pane.hear(list, news, front, cx);
         pane.began_to_look(&docd, cx.now());
         let went = pane.went();
         if is_read {
@@ -88,7 +89,9 @@ impl Atlas {
     /// last that was pressed takes the place of the one before it.
     fn select(&mut self, id: PaneId, change: SelectionChange<Name>, cx: &mut Cx<Atlas>) {
         let is_one = self.chooser.as_ref().is_some_and(|chooser| chooser.takes_one());
+        let after = self.working.last();
         self.on_pane(id, |pane, _| {
+            pane.chose(after);
             let chosen = pane.chosen_mut();
             chosen.apply(change);
             if is_one && chosen.len() > 1 {
@@ -103,7 +106,7 @@ impl Atlas {
 
     /// Has the folder of the column `list` as the place of the pane `id`,
     /// with what is chosen in it.
-    fn turn_to_column(&mut self, id: PaneId, list: ListId, cx: &mut Cx<Atlas>) {
+    pub(crate) fn turn_to_column(&mut self, id: PaneId, list: ListId, cx: &mut Cx<Atlas>) {
         let Some(pane) = self.pane(id).filter(|pane| pane.list() != list) else { return };
         let Some(column) = pane.listed(list) else { return };
         let (to, chosen) = (column.place().clone(), column.chosen.keys().to_vec());

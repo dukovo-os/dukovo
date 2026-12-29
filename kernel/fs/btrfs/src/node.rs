@@ -838,6 +838,15 @@ impl BtrfsNode {
         files.write_data(self.ino, 0, &[&*page], sums, 0)
     }
 
+    /// Makes sure there is room for the page [`BtrfsNode::convert_inline`]
+    /// writes in a change that is no write-back: it has not waited for it.
+    fn spare_inline(&self, txn: &mut Txn) -> Result<()> {
+        if txn.files(&self.fs.volume, self.subvol).has_inline(self.ino)? {
+            self.fs.spare_data(txn, PAGE)?;
+        }
+        Ok(())
+    }
+
     /// Whether the file's data is written compressed: never without
     /// checksums, never when the file says not to, and always when it says
     /// to, as on Linux; otherwise as the mount has it.
@@ -949,19 +958,32 @@ impl BtrfsNode {
             if index != 0 {
                 self.convert_inline(&mut files)?;
             }
+            // Writes the chunks that shrank, or the others, as they are.
+            let write_plain = |files: &mut Files<'_>, shrank: bool| -> Result<()> {
+                let mut pos = index * PAGE;
+                for (pages, made, _) in chunks {
+                    let len = pages.len() as u64 * PAGE;
+                    if made.is_some() == shrank && !pages.is_empty() {
+                        write_split(files, self.ino, pos, pages, true, end.min(pos + len))?;
+                    }
+                    pos += len;
+                }
+                Ok(())
+            };
             // The chunks that did not shrink first: nothing may be
             // allocated between the frames' write and their extents.
-            let mut pos = index * PAGE;
-            for (pages, made, _) in chunks {
-                let len = pages.len() as u64 * PAGE;
-                if made.is_none() && !pages.is_empty() {
-                    write_split(&mut files, self.ino, pos, pages, true, end.min(pos + len))?;
-                }
-                pos += len;
-            }
+            write_plain(&mut files, false)?;
             let mut packed = [Packed::default(); 2];
-            if let Some((put, n)) = put_frames(&mut files, index, &chunks, end, &mut packed)? {
-                files.add_extents(self.ino, &put, &packed[..n], compression::ZSTD)?;
+            match put_frames(&mut files, index, &chunks, end, &mut packed) {
+                Ok(Some((put, n))) => {
+                    files.add_extents(self.ino, &put, &packed[..n], compression::ZSTD)?;
+                }
+                Ok(None) => {}
+                // No free range holds the frames in one piece. The pages as
+                // they are can go in pieces, and took their room when they
+                // were written.
+                Err(Error::NoSpace) => write_plain(&mut files, true)?,
+                Err(e) => return Err(e),
             }
             self.reload(&files)
         })
@@ -971,6 +993,7 @@ impl BtrfsNode {
     /// grows over them, and they read as zeros.
     fn zero(&self, from: u64, to: u64) -> Result<()> {
         self.fs.freeing(|txn| {
+            self.spare_inline(txn)?;
             let mut files = txn.files(&self.fs.volume, self.subvol);
             self.convert_inline(&mut files)?;
             files.whole(|f| {
@@ -993,6 +1016,9 @@ impl BtrfsNode {
         let sector = u64::from(self.fs.volume.superblock().sectorsize);
         let time = now();
         self.fs.freeing(|txn| {
+            if size > 0 {
+                self.spare_inline(txn)?;
+            }
             let mut files = txn.files(&self.fs.volume, self.subvol);
             if size > 0 {
                 self.convert_inline(&mut files)?;
@@ -1560,6 +1586,7 @@ impl Node for BtrfsNode {
         // end of its last block may not be.
         cache.grow_held(to, &FileBacking(self))?;
         self.fs.change(|txn| {
+            self.spare_inline(txn)?;
             let mut files = txn.files(&self.fs.volume, self.subvol);
             self.convert_inline(&mut files)?;
             files.clone_extents((source.subvol, source.ino, from), blocks, (self.ino, to), end)?;
@@ -2097,8 +2124,8 @@ impl BtrfsNode {
             }
             for entry in Entries::of(data) {
                 let entry = entry?;
-                // Radix's names are UTF-8; others are left out (Phase 10b).
-                let Ok(name) = core::str::from_utf8(entry.name) else { continue };
+                let mut room = [0; radix_vfs::NAME_MAX];
+                let name = radix_vfs::listed_name(entry.name, &mut room);
                 let kind = match entry.kind {
                     Some(kind) => kind,
                     None => self.open_entry(&entry.location)?.kind(),

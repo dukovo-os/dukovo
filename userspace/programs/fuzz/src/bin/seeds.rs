@@ -8,7 +8,8 @@
 //!
 //! Most seeds of `file-worker` are none of these: they are the files that
 //! the tests of its crate make, up to 1.6 KB each, as they were when the
-//! target was new.
+//! target was new. So is `varied` of `dukui-pdf-font`: it is the font with
+//! two axes that the tests of dukui-pdf make.
 //!
 //! The seeds of `authenticode-parse` are signed with the test keys of
 //! `tools/test-keys/secure-boot/`; RSA PKCS #1 v1.5 signatures are the
@@ -27,10 +28,12 @@ use std::process::Command;
 use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
+use docd::versions::index::{Identity, Index as Versions, Row};
 use dukui_render::image::{Alpha, Image, ImageKind as PictureKind, Profile};
 use file_work::ask::{Answered, Asked};
 use file_work::lines;
-use file_work::plan::Plan;
+use file_work::plan::{Moment, Plan};
+use file_work::versions::{Keeper, Kept};
 use font_index::{Face, Index, Style};
 use launchers::openers::{self, Opener, Openers, Step};
 use moxcms::ColorProfile;
@@ -80,6 +83,10 @@ const TEST_FONTS: [(&str, &[u8]); 3] = [
         include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
     ),
 ];
+
+/// A font whose glyphs are painted in colors of their own.
+const COLOR_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-render/testdata/ColrV1-TestGlyphs.ttf");
 
 /// A 16-by-8 JPEG, red on the left and blue on the right, whose Exif says
 /// to turn it a quarter clockwise, as dukui-render's tests have it.
@@ -226,6 +233,15 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
             anmf(2, 2, 2, 2, 70, &vp8l(2, 2, &pixels)),
         ]),
     ));
+    // Its frame's faintest pixels stay as they are over a clear canvas.
+    seeds.push((
+        "webp-faint",
+        webp_file(&[
+            vp8x(0x10 | 0x02, 2, 2),
+            riff_chunk(*b"ANIM", &[0, 0, 0, 0, 0, 0]),
+            anmf(0, 0, 2, 2, 50, &vp8l(2, 2, &[[255, 255, 255, 1]; 4].concat())),
+        ]),
+    ));
     // An animated GIF with each disposal, a frame reaching past the canvas.
     let mut gif = Vec::new();
     let mut encoder =
@@ -318,6 +334,35 @@ fn line<T: DeserializeOwned>(name: &str, text: &str) {
     let line = format!("{text}\n");
     lines::read::<T>(&mut line.as_bytes()).expect("a line that is understood");
     put("file-work", name, line.as_bytes());
+}
+
+/// The seeds of the lists of a document's versions, and of the fonts of the
+/// text that a PDF has.
+fn documents() {
+    let by_app = Row {
+        number: 3,
+        moment: Moment(1_790_000_000, 250_000_000),
+        since: Some(1_790_000_000),
+        size: 4_096,
+        why: Some(Kept::Opened),
+        by: Keeper::App("org.example.notes".into()),
+    };
+    let later = Row { number: 4, moment: Moment(1_790_000_600, 0), ..by_app.clone() };
+    let found = Row { number: 7, since: None, why: None, by: Keeper::Found, ..later.clone() };
+    let identity = Identity { number: 7_340, made: Moment(1_700_000_000, 1) };
+    let mut list = Versions::new("Documents/plan.md".into(), Some(identity));
+    (list.last, list.changed) = (9, Some(Moment(1_790_000_500, 0)));
+    list.rows = vec![by_app, later, found];
+    let none = Versions::new("/home/dana/plan.md".into(), None);
+    for (name, list) in [("three", &list), ("none", &none)] {
+        put("document-versions", name, &serde_json::to_vec(list).expect("a list writes"));
+    }
+    // The glyph that the text begins with, and where the axes stand.
+    for (name, about, (_, font)) in
+        [("plain", [20, 0, 0, 0], TEST_FONTS[0]), ("in-colors", [8, 0, 0, 0], ("", COLOR_FONT))]
+    {
+        put("dukui-pdf-font", name, &[&about, font].concat());
+    }
 }
 
 /// The seeds of the file manager's targets.
@@ -889,6 +934,11 @@ fn main() {
         &seed(&[functions, "n=i9223372036854775807", "count=finf"]),
     );
     put("fluent-args", "broken-file", &seed(&["m = { $count -> [one] x\n  .a = {", "count=i2"]));
+    // An escape cut off by a letter of two bytes, and one of three.
+    let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
+    put("fluent-args", "cut-escape", cut.as_bytes());
+    let endless = "m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }\n    .a = { NUMBER($n, minimumFractionDigits: 99999999999999999999, minimumSignificantDigits: 1) }\n";
+    put("fluent-args", "endless-digits", &seed(&[endless, "n=i1"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [
@@ -976,12 +1026,24 @@ fn main() {
     let answer = Openers {
         kind: "text/markdown".into(),
         words: "Markdown document".into(),
-        apps: [opener].into(),
+        apps: [opener.clone()].into(),
     };
     let same = Openers { kind: "text/plain".into(), words: "Text".into(), ..answer.clone() };
+    let other = Opener { name: "Other".into(), ..opener };
+    let again = Openers { apps: [other].into(), ..answer.clone() };
+    let third = Openers { apps: again.apps.clone(), ..same.clone() };
+    // Each is written by itself, for the third's apps to be said in full.
+    let mut twice = Vec::new();
+    for kind in [answer.clone(), again, third] {
+        twice.extend(openers::write(&[kind]));
+        twice.truncate(twice.len() - "end\n".len());
+    }
+    twice.extend(b"end\n");
+    put("file-opens", "answer-twice", &twice);
     put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
+    documents();
 
     for (name, text) in [
         (
@@ -1077,6 +1139,14 @@ fn main() {
         (
             "bidi-wrapped",
             &[3, 40, 8, 6, 7, 8, 9, 10, 11, 12, 10, 11, 1, 0, 10, 12, 0, 0, 10, 11, 2, 1][..],
+        ),
+        // A mark, a space and a mark in one cluster, which a line's end parts.
+        (
+            "space-between-marks",
+            &[
+                3, 40, 8, 6, 247, 12, 2, 109, 111, 114, 116, 1, 255, 255, 255, 5, 0, 0, 0, 10, 11,
+                2, 109, 111, 114, 116, 1,
+            ][..],
         ),
         ("emoji-backspace", &[0, 5, 13, 14, 15, 16, 16, 0, 5, 0, 0, 5, 0, 0, 6, 1][..]),
         ("composing", &[4, 2, 0, 0, 0, 4, 2, 21, 21, 0, 0, 3, 1, 21, 0, 4, 0, 0, 0][..]),

@@ -288,6 +288,8 @@ tasks = [{ id = "boot", name = "This start", arguments = ["-b"] }]
         let opens: Vec<_> = all.iter().filter(|(_, opens)| !opens.is_empty()).collect();
         let [(nano, opens), (preview, _)] = opens.as_slice() else { panic!("{opens:?}") };
         assert!(preview.launcher.id == "preview" && !preview.launcher.terminal);
+        // It has a picture of its own, not that of the file manager.
+        assert!(preview.launcher.icon.ends_with("/preview.svg"), "{}", preview.launcher.icon);
         assert!(nano.launcher.id == "nano" && nano.launcher.terminal);
         let types: Vec<&str> = opens.iter().flat_map(|o| &o.types).map(|t| t.0.as_str()).collect();
         assert_eq!((types, opens[0].role), (vec!["text/plain", "text/*"], Some(Role::Edit)));

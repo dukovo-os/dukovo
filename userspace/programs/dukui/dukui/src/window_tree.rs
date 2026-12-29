@@ -1587,7 +1587,7 @@ impl WindowTree {
     /// is the inmost, and of two beside each other the one on top. What a
     /// cover lies over doesn't hear it.
     pub(crate) fn escape_command(&self) -> Option<(Vec<usize>, Act)> {
-        self.last_that_hears(&|modifiers| modifiers.on_escape.as_ref().map(|OnEscape(act)| act))
+        self.last_that_hears(&|modifiers| modifiers.on_escape.as_deref().map(|OnEscape(act)| act))
     }
 
     /// The same for the key at `code`, which `.on_key_of(..)` names.
@@ -1875,7 +1875,7 @@ fn update(
             dirty = Dirty::ALL;
         }
     }
-    if *node.modifiers != *element.modifiers {
+    if !Rc::ptr_eq(&node.modifiers, &element.modifiers) && node.modifiers != element.modifiers {
         // The widgets below read the scheme, the direction and the control
         // size this node's modifiers set, so they are laid out and drawn
         // again too.

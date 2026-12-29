@@ -16,7 +16,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use file_job::files::{Files, Held, Kind, reach};
+use file_job::files::{Files, Held, Kind, NoWay, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::why;
 use file_work::apps::{Answer, Handed, Refused};
@@ -91,9 +91,10 @@ impl Given {
         }
     }
 
-    /// Whose the file is, if it is somebody else's and the person may not
-    /// change it.
-    fn owner(&self) -> Option<String> {
+    /// The number of whose file it is, if it is there and the person may not
+    /// change it: one that they protected, one on a drive that can only be
+    /// read, or somebody else's.
+    fn protected(&self) -> Option<u32> {
         if self.entry.copy {
             return None;
         }
@@ -101,15 +102,8 @@ impl Given {
         let (folder, name) = split(&place)?;
         let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
         let facts = facts.ok()??;
-        let owner = facts.owner.0;
-        if facts.kind != Kind::File
-            || owner == sysapi::process::uid()
-            || may_access(Path::new(&place), libc::W_OK)
-        {
-            return None;
-        }
-        let user = sysapi::users::user_by_id(owner).ok().flatten();
-        Some(user.map_or_else(|| owner.to_string(), |user| user.name))
+        let is_so = facts.kind == Kind::File && !may_access(Path::new(&place), libc::W_OK);
+        is_so.then_some(facts.owner.0)
     }
 
     fn row(&self) -> Handed {
@@ -125,15 +119,20 @@ impl Given {
         }
     }
 
-    /// A descriptor to read it by.
-    fn read(&self) -> Option<OwnedFd> {
+    /// A descriptor for an app to read it by. `home` is the person's.
+    fn read(&self, home: &str) -> Option<OwnedFd> {
         let place = self.place();
-        let (folder, name) = split(&place)?;
         // A folder, or a file that the person may not read, has none: the
         // app finds out at its path why.
-        let file = reach(&System, folder).and_then(|folder| open_file(&folder, name, false));
-        file.ok().map(OwnedFd::from)
+        let (folder, name) = way_of_app(&System, &place, home).ok()?;
+        open_file(&folder, name, false).ok().map(OwnedFd::from)
     }
+}
+
+/// The name of the account with this number.
+fn called(account: u32) -> String {
+    let user = sysapi::users::user_by_id(account).ok().flatten();
+    user.map_or_else(|| account.to_string(), |user| user.name)
 }
 
 fn beneath(path: String, beneath: &str) -> String {
@@ -153,12 +152,17 @@ impl Handing {
     pub fn entry(&self, file: tickets::File, wants: Wants) -> Result<Entry, Refused> {
         let tickets::File { place, change, copy } = file;
         let denied = || Refused::Failed(Why::Denied);
-        let (folder, name) = split(&place).ok_or_else(denied)?;
+        split(&place).ok_or_else(denied)?;
         let is_docds = is_in(&place, &self.common.state) || is_store(&place, &self.common.home);
         if !copy && is_docds {
             return Err(denied());
         }
-        let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
+        let (folder, name) = match way_of_app(&System, &place, &self.common.home) {
+            Err(NoWay::Versions) => return Err(denied()),
+            Err(NoWay::Failed(why)) => return Err(failed(&why)),
+            Ok(way) => way,
+        };
+        let facts = System.facts(&folder, name);
         let folder = match (facts.map_err(|e| failed(&e))?.map(|facts| facts.kind), wants) {
             (Some(Kind::File), Wants::Any | Wants::Files | Wants::Place) | (None, Wants::Place) => {
                 false
@@ -246,11 +250,13 @@ impl Handing {
             let mut beside = Vec::new();
             let rows = group.into_iter().map(|given| {
                 let mut row = given.row();
-                row.owner = given.owner();
-                row.change &= row.owner.is_none();
+                if let Some(owner) = given.protected() {
+                    row.change = false;
+                    row.owner = (owner != sysapi::process::uid()).then(|| called(owner));
+                }
                 let (Some(app), Some(number)) = (app, given.number) else { return row };
                 if given.opens
-                    && let Some(descriptor) = given.read()
+                    && let Some(descriptor) = given.read(&self.common.home)
                 {
                     beside.push(descriptor);
                     row.descriptor = true;

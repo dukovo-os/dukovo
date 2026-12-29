@@ -103,6 +103,10 @@ impl Node for Named {
         self.inner.stat()
     }
 
+    fn ask(&self, is_open: bool) -> Result<()> {
+        self.inner.ask(is_open)
+    }
+
     fn stat_kept(&self) -> Stat {
         self.inner.stat_kept()
     }

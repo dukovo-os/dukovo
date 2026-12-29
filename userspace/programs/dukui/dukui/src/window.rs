@@ -437,7 +437,8 @@ impl<C: Component> Window<C> {
     ///
     /// The window server takes this from the person's own programs, and from
     /// no app in a sandbox. Without it, and once the other window is gone,
-    /// the window stands by itself.
+    /// the window stands by itself. One of a name that no window has is asked
+    /// to close, as with its close button.
     #[must_use]
     pub fn over(mut self, name: impl Into<String>) -> Window<C> {
         self.options.over = Some(name.into());

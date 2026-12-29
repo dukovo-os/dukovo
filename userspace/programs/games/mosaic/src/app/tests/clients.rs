@@ -188,7 +188,7 @@ fn two_worlds_that_differ_in_mines_are_told_and_drawn_alike() {
     assert_eq!(one.seen(), other.seen());
     let tell = |game: &Arc<Game>| {
         let mut app = with(Arc::clone(game));
-        app.snapshot("two-worlds");
+        app.snapshot_in("two-worlds", Variants::DEFAULT.as_checksums());
         let grid = game.grid();
         let names: Vec<String> = (0..grid.len())
             .map(|at| {

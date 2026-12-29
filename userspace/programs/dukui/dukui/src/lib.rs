@@ -239,6 +239,7 @@ pub use document::{
     DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
     StartPage, TextDocument, ToOpen, doc_changes, recent_documents,
 };
+pub use dukui_actions_protocol::ClientApp;
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
     queries, t, test,

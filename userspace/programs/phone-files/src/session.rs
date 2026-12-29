@@ -60,6 +60,8 @@ pub enum Error {
     Broken,
     /// It was unplugged.
     Unplugged,
+    /// The folder that was to be deleted has something in it.
+    NotEmpty,
 }
 
 /// The parameters of an answer.

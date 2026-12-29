@@ -239,7 +239,7 @@ impl Atlas {
                     return Some(t!("atlas-chooser-no-folder"));
                 };
                 let common = self.common.get();
-                if pane.rows().is_some_and(|rows| rows.phase().has_rows() && !rows.may().change) {
+                if pane.rows().is_some_and(|rows| rows.has_rows() && !rows.may().change) {
                     let folder = common.places().words(path);
                     return Some(t!("atlas-chooser-not-here", folder = folder));
                 }
@@ -283,7 +283,7 @@ impl Atlas {
                 if let [folder] = &chosen[..]
                     && folder.is_folder()
                 {
-                    let folder = folder.name.clone();
+                    let folder = folder.key.clone();
                     self.open_in_chooser(&[folder], cx);
                     return;
                 }

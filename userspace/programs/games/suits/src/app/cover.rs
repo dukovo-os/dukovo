@@ -56,7 +56,7 @@ fn way_back(played: &Played, width: f64) -> Element<AppCommand> {
     };
     let about = text(about).style(TextStyle::body().size(12.5)).color(Token::Muted);
     let name = TextStyle::display().font(BRAND_FAMILY).size(14.5).weight(Weight::Semibold);
-    let said = col![text(title).style(name), about].spacing(3.0);
+    let said = col![text(title.clone()).style(name), about].spacing(3.0);
     let there = match played.stands {
         Stands::Lost(Some(found)) if is_lost => Some(found.moment as u32),
         _ => None,
@@ -88,7 +88,7 @@ fn way_back(played: &Played, width: f64) -> Element<AppCommand> {
         .align(Align::Center);
     // A plate's own padding is 12 all round.
     let content = col![head, line].spacing(10.0).padding(Inset::vertical(1.0).horizontal(8.0));
-    card(content).over_scene().width(Length::Fixed(width))
+    card(content).over_scene().width(Length::Fixed(width)).accessible_name(title)
 }
 
 /// What the plate says of the last moment to win from.

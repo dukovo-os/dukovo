@@ -11,7 +11,8 @@
 //! out, selects and draws is never the secret's own characters. Each
 //! change the core makes is made to both and sent as the command `make`
 //! gave, with the value in its value field, together with the mark
-//! that runs the edits of one burst of typing into one undo step.
+//! that runs the edits of one burst of typing into one undo step. What
+//! Undo takes back in an app that keeps no such steps is in `steps.rs`.
 //!
 //! The control shows the value it is given: a value the view gives that
 //! it did not make (an undo's, a client's) replaces its text and keeps
@@ -32,18 +33,18 @@ use dukui_platform::{Key, Named};
 use dukui_render::geometry::{Path, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, StrokeStyle};
-use dukui_text::edit::{Changes, Selection, graphemes};
+use dukui_text::edit::{ChangeKind, Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{DIMMED, Shown, control_height, from_start, paint_cross, same_act};
-use super::draft::DraftSteps;
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
     paint_box, text_box,
 };
 use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
 use super::number::Numbers;
+use super::steps::{FieldState, Steps};
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
 };
@@ -747,8 +748,8 @@ pub(super) struct LineWidget<V: Value> {
     words: Rc<Translations>,
     /// Why the text is no value of a number field, while it is none.
     refusal: Option<Text>,
-    /// A rename draft's own undo and redo.
-    pub(super) draft: DraftSteps,
+    /// What Undo and Redo walk.
+    steps: Steps,
     /// The suggestions the field lists, when it has a method for them.
     suggesting: Option<Suggesting>,
     /// Whether the field reads right to left, which its list opens from.
@@ -795,7 +796,7 @@ impl<V: Value> LineWidget<V> {
             language: env.language(),
             words: Rc::clone(&env.translations),
             refusal: None,
-            draft: DraftSteps::default(),
+            steps: Steps::default(),
             suggesting: None,
             rtl: false,
         };
@@ -843,6 +844,47 @@ impl<V: Value> LineWidget<V> {
         let old = std::mem::replace(&mut self.text, shown);
         self.input.editing.reset(&old, &self.text);
         self.input.replaced(&self.text);
+    }
+
+    /// Makes `changes` as [`LineWidget::commit`] does, as a step of the
+    /// field that began with the selections `before`.
+    fn make(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        changes: &Changes,
+        typed: &str,
+        before: Vec<Selection>,
+    ) {
+        let before = (self.text.clone(), before);
+        self.commit(cx, changes, typed);
+        if self.secret() {
+            self.steps.changed = true;
+        } else {
+            let typing = matches!(changes.kind, ChangeKind::Typing | ChangeKind::InputMethod);
+            self.steps.note(before, self.input.editing.selections(), typing);
+        }
+        if self.drafts() {
+            cx.draft_changed(self.text.clone());
+        }
+    }
+
+    /// Takes the field back a step, or forward one when `redo`, which sends
+    /// the app the text as any edit does.
+    fn walk(&mut self, cx: &mut EventCx<'_>, redo: bool) {
+        let now: FieldState = (self.text.clone(), self.input.editing.selections().to_vec());
+        let Some((text, selections)) = self.steps.walk(now, redo) else { return };
+        if self.drafts() {
+            let old = std::mem::replace(&mut self.text, text);
+            self.input.editing.reset(&old, &self.text);
+            cx.draft_changed(self.text.clone());
+        } else if let Outcome::Changed(changes) =
+            self.input.replace_all(cx, &self.text, self.rules(), &text)
+        {
+            self.commit(cx, &changes, "");
+        }
+        self.input.editing.select(selections, &self.text);
+        self.input.replaced(&self.text);
+        cx.relayout();
     }
 
     /// Makes `changes`, which the input made to the text, to the value
@@ -918,8 +960,9 @@ impl<V: Value> LineWidget<V> {
     /// Replaces all the text with `text`, as an edit of its own.
     fn replace_text(&mut self, cx: &mut EventCx<'_>, text: &str) {
         let rules = self.rules();
+        let before = self.input.editing.selections().to_vec();
         if let Outcome::Changed(changes) = self.input.replace_all(cx, &self.text, rules, text) {
-            self.commit(cx, &changes, "");
+            self.make(cx, &changes, "", before);
         }
     }
 
@@ -1111,6 +1154,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         }
     }
 
+    fn opens_anew(&self) -> bool {
+        self.kind.selected.end > 0
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<LineKind<V>>() else { return };
@@ -1132,9 +1179,11 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         self.language = cx.env.language();
         if value_changed || rewritten {
             // A value the field did not make, as an undo's: each cursor
-            // keeps its line and column.
+            // keeps its line and column, and its own steps are of another
+            // text.
             self.value = kind.value.clone();
             self.refusal = None;
+            self.steps = Steps::default();
             self.show(&kind.value);
         }
         if kind.error.is_some()
@@ -1280,6 +1329,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                 return Handled::Yes;
             }
             _ if !self.shown.available => return Handled::No,
+            Event::Standard(standard @ (Standard::Undo | Standard::Redo)) => {
+                self.walk(cx, *standard == Standard::Redo);
+                return Handled::Yes;
+            }
             Event::Key(key) if self.steps_with(key).is_some() => {
                 let up = self.steps_with(key) == Some(true);
                 self.step(cx, up);
@@ -1307,17 +1360,12 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let event = &*taken.event;
         let typed = given(event);
         let editable = V::editable(event);
-        let before =
-            self.drafts().then(|| (self.text.clone(), self.input.editing.selections().to_vec()));
+        let before = self.input.editing.selections().to_vec();
         match self.input.event(cx, &editable, &self.text, rules) {
             Outcome::Ignored => Handled::No,
             Outcome::Handled => Handled::Yes,
             Outcome::Changed(changes) => {
-                self.commit(cx, &changes, typed);
-                if let Some(before) = before {
-                    let typing = matches!(event, Event::Text(_) | Event::Commit(_));
-                    self.draft_step(cx, before, typing);
-                }
+                self.make(cx, &changes, typed, before);
                 Handled::Yes
             }
             Outcome::Submit if self.drafts() => {
@@ -1420,10 +1468,16 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 
     fn standards(&self) -> Vec<(Standard, CommandState)> {
         let mut offered = self.input.standards(&self.text, self.rules());
-        if self.drafts() {
-            offered.extend(self.draft.standards());
-        }
+        offered.extend(self.steps.standards());
         offered
+    }
+
+    fn sends_edits(&self) -> bool {
+        !self.drafts()
+    }
+
+    fn is_changed(&self) -> bool {
+        self.steps.changed
     }
 }
 
@@ -1559,8 +1613,9 @@ impl<V: Value> LineWidget<V> {
 
     /// Empties the field, as a step of its own, and leaves its list closed.
     fn clear_text(&mut self, cx: &mut EventCx<'_>) {
+        let before = self.input.editing.selections().to_vec();
         if let Outcome::Changed(changes) = self.input.clear(cx, &self.text, self.rules()) {
-            self.commit(cx, &changes, "");
+            self.make(cx, &changes, "", before);
         }
         if let Some(suggesting) = &mut self.suggesting {
             suggesting.close();

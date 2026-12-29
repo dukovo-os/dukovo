@@ -46,12 +46,12 @@ pub(crate) mod within;
 use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use dukui_platform::files::write_whole;
+use dukui_platform::files::{Written, write_whole, write_whole_unless};
 use file_work::apps::Handed;
 
 use crate::DateTime;
@@ -82,7 +82,7 @@ const DIRECT_FROM: u64 = 1 << 20;
 /// What tells one file from every other: its filesystem's device, its
 /// number there, and when it was made, since a filesystem gives the number
 /// of a removed file to a new one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Identity {
     device: u64,
     number: u64,
@@ -455,6 +455,21 @@ impl FileRef {
         }
     }
 
+    /// The docd that serves the file at the path that it has here, so that
+    /// this app alone finds it there.
+    pub(crate) fn served_by(&self) -> Option<Arc<Service>> {
+        let path = self.path();
+        self.service().filter(|service| service.serves(&path))
+    }
+
+    /// Whether what the app makes beside the file is in the person's folder
+    /// too. Beside a file that docd handed over by itself nothing is: it
+    /// would be gone after the app's run.
+    pub(crate) fn has_neighbors(&self) -> bool {
+        let path = self.path();
+        !self.service().is_some_and(|service| service.hands_alone(&path))
+    }
+
     /// The file itself, for a large one that docd serves at `path`, which
     /// `metadata` is of: reading it asks docd for nothing more. None for
     /// what is not the same file's content, as after a save.
@@ -603,6 +618,31 @@ impl FileRef {
         Ok(())
     }
 
+    /// [`FileRef::write_blocking`], which leaves the file as it was where
+    /// `called_off` says so. It is asked once the new copy is written and
+    /// synced, right before the copy takes the file's place. It gives whether
+    /// the file was written.
+    pub(crate) fn write_unless(
+        &self,
+        bytes: &[u8],
+        called_off: impl FnOnce() -> bool,
+    ) -> Result<bool, FileError> {
+        let path = self.locate_for_change()?;
+        only_a_file(&path)?;
+        let fill = |copy: &mut File| copy.write_all(bytes);
+        let rename = |made: &Path, path: &Path| fs::rename(made, path);
+        let written = write_whole_unless(&path, fill, |_| !called_off(), rename);
+        match written.map_err(|error| self.refused(error))? {
+            Written::Whole(new) => self.take(&path, &new),
+            Written::Unsure(new, error) => {
+                self.take(&path, &new);
+                return Err(self.refused(error));
+            }
+            Written::Not => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Opens the file to be read, written or appended to in parts.
     ///
     /// # Errors
@@ -641,17 +681,29 @@ impl FileRef {
     /// would hold a pool thread for good, so it is refused before it is
     /// opened.
     fn open_for_reading(&self) -> Result<Arc<File>, FileError> {
-        let file = match self.locate()? {
+        Ok(self.open_and_look()?.0)
+    }
+
+    /// [`FileRef::open_for_reading`], with what the system says of the file
+    /// as the app finds it: the descriptor that docd gives of a file it
+    /// serves has the number that the file has on its drive.
+    fn open_and_look(&self) -> Result<(Arc<File>, Metadata), FileError> {
+        match self.locate()? {
             follow::Located::Path(path, metadata) if metadata.is_file() => {
-                match self.direct(&path, &metadata) {
-                    Some(file) => file,
-                    None => Arc::new(File::open(path)?),
+                if let Some(file) = self.direct(&path, &metadata) {
+                    return Ok((file, metadata));
                 }
+                // Another file may have the name since the look.
+                let file = File::open(path)?;
+                let metadata = file.metadata()?;
+                Ok((Arc::new(file), metadata))
             }
-            follow::Located::Held(handle) if handle.metadata()?.is_file() => handle,
-            _ => return Err(FileError::of(FileErrorKind::Other)),
-        };
-        Ok(file)
+            follow::Located::Held(handle) => match handle.metadata()? {
+                metadata if metadata.is_file() => Ok((handle, metadata)),
+                _ => Err(FileError::of(FileErrorKind::Other)),
+            },
+            follow::Located::Path(..) => Err(FileError::of(FileErrorKind::Other)),
+        }
     }
 
     /// The files and folders in this folder, in no set order.
@@ -814,18 +866,20 @@ fn only_a_file(path: &Path) -> Result<(), FileError> {
 /// Renames `from` to `to`, unless something is there. A second link to a
 /// file refuses a taken name in one step; a folder, and a filesystem
 /// without links, can only look first.
-pub(crate) fn rename_to_a_free_name(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_to_a_free_name(from: &Path, to: &Path) -> Result<(), FileError> {
+    within::reaches(from)?;
+    within::reaches(to)?;
     if fs::symlink_metadata(from)?.is_file() {
         match fs::hard_link(from, to) {
-            Ok(()) => return fs::remove_file(from),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+            Ok(()) => return Ok(fs::remove_file(from)?),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error.into()),
             Err(_) => {}
         }
     }
     match fs::symlink_metadata(to) {
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
-        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(fs::rename(from, to)?),
+        Err(error) => Err(error.into()),
     }
 }
 

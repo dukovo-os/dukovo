@@ -21,7 +21,7 @@ use dukui::layout::{Inset, Length, Point, Rect};
 use dukui::prelude::{Commands, Element, ImageSource, IntoElement};
 use dukui::style::{Color, Gradient};
 
-pub use column::{Column, column};
+pub use column::{Turning, column, turning};
 pub use ground::{Ground, ground};
 pub use pairs::pairs;
 pub use press::{Face, Press, press};

@@ -38,7 +38,7 @@ mod tree;
 pub use bound::ListingBound;
 pub use followers::Followers;
 pub use kept::Kept;
-pub use known::Known;
+pub use known::{Known, Said};
 pub use links::Links;
 pub use paths::Paths;
 pub use server::{Begins, next_connection, serve};
@@ -169,6 +169,15 @@ pub trait Files: Send {
     /// What the file or folder `node` is.
     fn attributes(&mut self, who: Who, node: u64) -> Result<FileAttr, Errno>;
 
+    /// What `node` is, through `handle`, by which it is open. Until
+    /// something was read or written through it, that may be what was said
+    /// when it was opened. After that the other side is asked: a program that
+    /// copies a file, or removes it for good, looks so whether somebody else
+    /// changed it meanwhile.
+    fn look_through(&mut self, who: Who, node: u64, _handle: u64) -> Result<FileAttr, Errno> {
+        self.attributes(who, node)
+    }
+
     /// Makes `changes`, at least one, and says what the file is after them.
     fn set(&mut self, who: Who, node: u64, changes: &Changes) -> Result<FileAttr, Errno>;
 
@@ -214,7 +223,8 @@ pub trait Files: Send {
         Err(libc::EPERM)
     }
 
-    /// Opens a file as open(2)'s `flags` ask, and gives its handle.
+    /// Opens a file as open(2)'s `flags` ask, and gives its handle. The other
+    /// side says anew what the file is.
     fn open(&mut self, who: Who, node: u64, flags: i32) -> Result<u64, Errno>;
 
     /// Makes a file with the permission bits `mode`, opens it as open(2)'s

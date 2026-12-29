@@ -53,6 +53,16 @@ fn a_drive_is_known_by_the_disk_that_its_partition_is_on() {
 }
 
 #[test]
+fn a_folder_on_another_computer_is_not_on_the_main_disk() {
+    let system = System;
+    for path in ["/network/nas/media/Films", "/phones/Pixel 9/DCIM"] {
+        let drive = system.drive(path);
+        assert!(drive.remote && !drive.clones && drive.is_fleeting(), "{path}: {drive:?}");
+        assert_ne!(drive.source, system.drive("/").source, "{path}");
+    }
+}
+
+#[test]
 fn a_drive_that_was_pulled_out_is_known_again_by_its_number() {
     let mounts = [mount("/", "nvme0n1p2", "btrfs"), mount("/volumes/STICK", "sdb1", "fat")];
     let stick = Drive {
@@ -213,4 +223,45 @@ fn a_copy_of_real_files_is_whole_and_an_undo_puts_it_in_the_trash() {
     assert!(!fs::exists(folder.at("home/to")).unwrap());
     let thrown = folder.at("home/.local/share/Trash/files/to/far/run");
     assert_eq!(fs::read_to_string(thrown).unwrap(), "run");
+}
+
+/// ext4 says that it is full where an attribute is too large for it. Making
+/// room does not help then, so nobody is asked to.
+#[test]
+fn an_attribute_that_is_too_large_is_not_kept() {
+    for code in [libc::ENOSPC, libc::E2BIG, libc::ERANGE] {
+        let mut not_kept = Vec::new();
+        kept(as_too_large(error(code)), NotKept::Notes, &mut not_kept).unwrap();
+        assert_eq!(not_kept, [NotKept::Notes]);
+    }
+    let broken = kept(as_too_large(error(libc::EIO)), NotKept::Notes, &mut Vec::new());
+    assert_eq!(errno(&broken.unwrap_err()), libc::EIO);
+}
+
+#[test]
+fn the_top_of_a_drive_is_listed_once_while_it_is_as_it_was() {
+    let path = std::env::temp_dir().join(format!("file-job-stores-{}", std::process::id()));
+    fs::create_dir_all(path.join(".Versions-7")).unwrap();
+    fs::create_dir_all(path.join("Photos")).unwrap();
+    let top = Dir::open(path.to_str().unwrap()).unwrap();
+    let id = System.facts_of(Held::Folder(&top)).unwrap().id();
+    assert_eq!(System.stores(&top).unwrap(), [".Versions-7"]);
+    let changes = |change: &dyn Fn(&mut Listed)| {
+        change(STORES.lock().unwrap().get_mut(&id).unwrap());
+    };
+    // What is remembered is told.
+    changes(&|listed| listed.names.push("remembered".into()));
+    assert_eq!(System.stores(&top).unwrap(), [".Versions-7", "remembered"]);
+    // Another one is there at once, and nothing is remembered for long.
+    std::thread::sleep(Duration::from_millis(20));
+    fs::create_dir(path.join(".Versions-8")).unwrap();
+    let mut stores = System.stores(&top).unwrap();
+    stores.sort();
+    assert_eq!(stores, [".Versions-7", ".Versions-8"]);
+    changes(&|listed| {
+        listed.names.clear();
+        listed.at = Instant::now().checked_sub(LISTED_FOR).unwrap();
+    });
+    assert_eq!(System.stores(&top).unwrap().len(), 2);
+    fs::remove_dir_all(path).unwrap();
 }

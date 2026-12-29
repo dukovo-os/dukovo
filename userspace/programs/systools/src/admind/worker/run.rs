@@ -253,6 +253,7 @@ fn find(name: &str, folders: &[&str]) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stand_in;
 
     #[test]
     fn a_program_is_a_bare_name_in_the_folders_only() {
@@ -321,17 +322,14 @@ mod tests {
 
     #[test]
     fn a_command_reads_its_input_and_then_its_end_and_without_one_reads_its_end_at_once() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("admind-input-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let tool = dir.join("lines");
         // Each line read, and how the input ended: `cat` waits for its end.
-        std::fs::write(
+        stand_in::program(
             &tool,
             "#!/bin/sh\nwhile read -r line; do echo \"[$line]\"; done\ncat\necho end\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let folders = [dir.to_str().unwrap()];
         let argv = vec!["lines".to_string()];
@@ -359,31 +357,14 @@ mod tests {
 
     #[test]
     fn a_command_that_writes_before_it_reads_a_large_input_never_stalls() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("admind-large-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // 1 MiB of output before it reads any input, and then the count of
         // what it read; and one that reads none of it.
         let tool = dir.join("large");
-        std::fs::write(
-            &tool,
-            "#!/bin/sh
-head -c 1048576 /dev/zero
-wc -c >&2
-",
-        )
-        .unwrap();
+        stand_in::program(&tool, "#!/bin/sh\nhead -c 1048576 /dev/zero\nwc -c >&2\n");
         let deaf = dir.join("deaf");
-        std::fs::write(
-            &deaf,
-            "#!/bin/sh
-echo done
-",
-        )
-        .unwrap();
-        for program in [&tool, &deaf] {
-            std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        stand_in::program(&deaf, "#!/bin/sh\necho done\n");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let folders = [dir.to_str().unwrap()];
         let input = Secret::from("k".repeat(INPUT_LIMIT));
@@ -412,12 +393,10 @@ echo done
 
     #[test]
     fn a_command_s_status_output_and_errors_come_back() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("admind-ran-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let tool = dir.join("tool");
-        std::fs::write(&tool, "#!/bin/sh\necho out \"$1\"\necho err >&2\nexit 3\n").unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in::program(&tool, "#!/bin/sh\necho out \"$1\"\necho err >&2\nexit 3\n");
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let folders = [dir.to_str().unwrap()];
         let argv = |words: &[&str]| words.iter().map(ToString::to_string).collect::<Vec<_>>();
@@ -445,7 +424,6 @@ echo done
 
     #[test]
     fn a_command_whose_time_is_up_ends_with_all_it_started_even_what_ignores_sigterm() {
-        use std::os::unix::fs::PermissionsExt as _;
         let dir = std::env::temp_dir().join(format!("admind-late-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let tool = dir.join("late");
@@ -455,8 +433,7 @@ echo done
                       (trap '' TERM; exec sleep 60) & echo $! >two\n\
                       trap 'echo ended >ended; exit' TERM\n\
                       echo ready >ready\nwait\n";
-        std::fs::write(&tool, script).unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        stand_in::program(&tool, script);
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let place = dir.to_str().unwrap();
         let argv = ["late".to_string(), place.to_string()];

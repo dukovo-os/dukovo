@@ -29,6 +29,10 @@ is handed a path must not get at the file by it.
   secret that docd made when it was read. Whoever brings it to docd is handed the
   files (ADR 1225), once and within 30 seconds. A confined app can offer the
   files that it holds. The clipboard passes files on in the same way.
+- **The desktop is told of a copy what any other program is.** It keeps the
+  copies of the clipboard for the person, and windowd tells it and gives it the
+  same kinds of data: a list of files from an app in its sandbox is told to
+  nobody. Files that the desktop offers again go by a ticket as well.
 - **Only the person's own programs say what a move is about.** That files were cut,
   and that they lie on the main disk, are marks of their own beside the files. The
   same marks from a confined app are told to nobody, or it could have a paste move

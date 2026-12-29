@@ -6,10 +6,11 @@
 
 use dukui::prelude::*;
 use dukui::render::Transform;
-use dukui::testing::{TestApp, Variants};
+use dukui::testing::TestApp;
 
 use super::*;
 use crate::app::AppCommand;
+use crate::app::tests::SCHEMES;
 use crate::levels;
 use crate::walls::Place;
 
@@ -30,7 +31,7 @@ impl Component for Scene {
 fn pictures(name: &str, (width, height): (u32, u32), draw: fn(&mut Painter<'_>, Look, Size)) {
     let mut app = TestApp::showing(Scene(draw));
     app.resize(width, height);
-    app.snapshot_in(name, Variants::SCHEMES);
+    app.snapshot_in(name, SCHEMES);
 }
 
 #[test]

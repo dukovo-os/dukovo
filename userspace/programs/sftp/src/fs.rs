@@ -4,7 +4,8 @@
 //! A folder of an SFTP server as folder-server's files.
 //!
 //! The server knows files by path alone, so folder-server's `Paths` numbers
-//! them, and `Kept` answers the looks that follow a listing.
+//! them, and `Kept` answers the looks that follow a listing and those at
+//! the folders on the way to a file.
 //!
 //! Owners and modes: SFTP gives the numbers of accounts on the server,
 //! which say nothing here, so every file is shown as the person's who has
@@ -20,7 +21,13 @@
 //! it.
 //!
 //! A server without OpenSSH's `fsync` is not told to save a file, and a sync
-//! asks it nothing: the protocol has no other word for it.
+//! asks it nothing: the protocol has no other word for it. Whether what was
+//! written is there is then known by the file's size after it is closed, for
+//! which the server is asked.
+//!
+//! A file is looked at as it is opened, and again when somebody asks after it
+//! was read, each of which is a way there and back. To make up for one of
+//! them, the answer to closing a file that was only read is not waited for.
 //!
 //! Nothing is logged. An `EIO` is mostly the server's `FAILURE`, whose
 //! reason is in the server's own log, and `ENOTCONN` says that the
@@ -34,7 +41,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use folder_server::{
     ANSWER_MAX, Changes, Errno, FileAttr, FileType, Files, Kept, Known, Links, Listed,
-    ListingBound, Made, Paths, ROOT, Space, TimeOrNow, Who, is_lost, is_name,
+    ListingBound, Made, Paths, ROOT, Said, Space, TimeOrNow, Who, is_lost, is_name,
 };
 
 use crate::client::{Client, Stream};
@@ -71,6 +78,7 @@ struct Open {
     /// The `OPEN` flags it was opened with.
     flags: u32,
     known: Known,
+    said: Said<Attrs>,
 }
 
 /// A folder of an SFTP server.
@@ -99,8 +107,6 @@ pub struct SftpFs<S: Server> {
     last_handle: u64,
     /// Where links may lead; anywhere if none.
     links: Option<Links>,
-    /// The node that was looked at last, and what it was.
-    looked: Option<(u64, Attrs)>,
 }
 
 fn kind_of(mode: u32) -> FileType {
@@ -206,7 +212,6 @@ impl<S: Server> SftpFs<S> {
             open: HashMap::new(),
             last_handle: 0,
             links: None,
-            looked: None,
         })
     }
 
@@ -361,17 +366,41 @@ impl<S: Server> SftpFs<S> {
         self.changed(folder);
     }
 
-    /// Lets go of what a listing or a look said of node `node`.
+    /// Lets go of what a listing said of node `node`, and opening it.
     fn changed(&mut self, node: u64) {
-        self.looked = self.looked.filter(|(looked, _)| *looked != node);
+        let open = self.open.values_mut().filter(|open| open.node == node);
+        open.for_each(|open| open.said.forget());
         if let Some((folder, name)) = self.paths.place(node) {
             self.kept.changed(|listed| *listed == folder, name);
         }
     }
 
+    /// Has the server be asked what node `node` is, whatever a listing said.
+    fn ask_again(&mut self, node: u64) {
+        if let Some((folder, name)) = self.paths.place(node) {
+            self.kept.ask_again(|listed| *listed == folder, name);
+        }
+    }
+
+    /// Takes note that the server has `attrs` at the path of node `node`,
+    /// which is open. If that is another file, or one that somebody else
+    /// wrote to, it gets a number of its own, so that the kernel opens it and
+    /// does not take the open one for it.
+    fn found_again(&mut self, node: u64, attrs: &Attrs) {
+        let now = known(attrs);
+        let mut is_other = false;
+        for open in self.open.values_mut().filter(|open| open.node == node) {
+            open.said.forget();
+            is_other |= open.known.clone().is_again(&now).is_err();
+        }
+        if is_other && let Some((folder, name)) = self.paths.place(node) {
+            let name = name.to_owned();
+            self.paths.removed(folder, &name);
+        }
+    }
+
     /// The attributes of node `node`, of what the server says.
-    fn attr(&mut self, node: u64, attrs: &Attrs) -> FileAttr {
-        self.looked = Some((node, *attrs));
+    fn attr(&self, node: u64, attrs: &Attrs) -> FileAttr {
         let mode = attrs.mode.unwrap_or(libc::S_IFREG | 0o600);
         let is_anothers = self.signed_in.zip(attrs.owner).is_some_and(|(me, (uid, _))| me != uid);
         let mut perm = mode & 0o7777;
@@ -471,18 +500,12 @@ impl<S: Server> SftpFs<S> {
     }
 
     /// Keeps a file that this connection opened as `flags` say.
-    fn keep_open(&mut self, node: u64, handle: Vec<u8>, flags: u32, known: Known) -> u64 {
+    fn keep_open(&mut self, node: u64, handle: Vec<u8>, flags: u32, attrs: &Attrs) -> u64 {
         self.last_handle += 1;
-        let connection = self.connection;
-        self.open.insert(self.last_handle, Open { node, handle, connection, flags, known });
+        let (connection, known) = (self.connection, known(attrs));
+        let said = Said::new(*attrs, self.keeps);
+        self.open.insert(self.last_handle, Open { node, handle, connection, flags, known, said });
         self.last_handle
-    }
-
-    /// What was said of node `node` just now, since the kernel looks at a
-    /// file before it opens it.
-    fn seen(&mut self, node: u64) -> Option<Attrs> {
-        let kept = self.paths.place(node).and_then(|(folder, name)| self.kept.find(&folder, name));
-        kept.copied().or(self.looked.filter(|(looked, _)| *looked == node).map(|(_, attrs)| attrs))
     }
 
     /// Notes what happens to node `node` wherever it is open.
@@ -509,11 +532,23 @@ impl<S: Server> Files for SftpFs<S> {
     }
 
     fn look_up(&mut self, _: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
-        let attrs = match self.kept.find(&folder, name) {
-            Some(&attrs) => attrs,
+        // What is open is asked for, however newly it was listed: whoever
+        // opens the name from here on may get the file that is open.
+        let open = self.paths.at(folder, name);
+        let open = open.filter(|node| self.open.values().any(|open| open.node == *node));
+        let kept = self.kept.find(&folder, name).copied().filter(|_| open.is_none());
+        let attrs = match kept.or_else(|| self.kept.way(&folder, name).copied()) {
+            Some(attrs) => attrs,
             None => {
                 let path = self.path_in(folder, name)?;
-                self.lstat(&path)?
+                let attrs = self.lstat(&path)?;
+                if let Some(node) = open {
+                    self.found_again(node, &attrs);
+                }
+                if attrs.mode.is_some_and(|mode| mode & libc::S_IFMT == libc::S_IFDIR) {
+                    self.kept.put_way(folder, name, attrs);
+                }
+                attrs
             }
         };
         Ok(self.given(folder, name, &attrs))
@@ -528,6 +563,15 @@ impl<S: Server> Files for SftpFs<S> {
         let attrs = match kept {
             Some(&attrs) => attrs,
             None => self.ask(node, None)?,
+        };
+        Ok(self.attr(node, &attrs))
+    }
+
+    fn look_through(&mut self, who: Who, node: u64, handle: u64) -> Result<FileAttr, Errno> {
+        let Some(open) = self.open.get(&handle) else { return self.attributes(who, node) };
+        let attrs = match open.said.get() {
+            Some(attrs) => attrs,
+            None => self.ask(node, Some(handle))?,
         };
         Ok(self.attr(node, &attrs))
     }
@@ -615,7 +659,9 @@ impl<S: Server> Files for SftpFs<S> {
     /// OpenSSH's server does a `RENAME` of a file as a link and an unlink,
     /// so both names are there for a moment. For a folder it looks whether
     /// the new name is free and then renames, so an empty folder that
-    /// another makes there in between is replaced.
+    /// another makes there in between is replaced. Some other servers replace
+    /// a file as well, which the protocol does not want, so the new name is
+    /// looked at first; what another makes there right after that is lost.
     fn rename(
         &mut self,
         _: Who,
@@ -627,6 +673,13 @@ impl<S: Server> Files for SftpFs<S> {
             return Err(libc::EINVAL);
         }
         let (source, target) = (self.path_in(from.0, from.1)?, self.path_in(to.0, to.1)?);
+        if !replace {
+            match self.lstat(&target) {
+                Ok(_) => return Err(libc::EEXIST),
+                Err(libc::ENOENT) => {}
+                Err(error) => return Err(error),
+            }
+        }
         let may_replace = replace && self.client.extensions().posix_rename;
         let done = self.single(|client| {
             if may_replace {
@@ -661,18 +714,14 @@ impl<S: Server> Files for SftpFs<S> {
             self.changed(node);
             self.note(node, |known| known.resizes(0));
         }
-        let seen = self.seen(node).filter(|_| !is_cut);
+        self.ask_again(node);
         let (handle, attrs) = self.twice(|client| {
             let handle = client.open(&path, asked, Attrs::default())?;
             // `TRUNC` goes only with `CREAT`, which would make a file that
             // another has just removed.
             let empty = Attrs { size: Some(0), ..Attrs::default() };
             let cut = if is_cut { client.fsetstat(&handle, empty) } else { Ok(()) };
-            let attrs = match seen {
-                Some(seen) => Ok(seen),
-                None => cut.and_then(|()| client.fstat(&handle)),
-            };
-            match attrs {
+            match cut.and_then(|()| client.fstat(&handle)) {
                 Ok(attrs) => Ok((handle, attrs)),
                 Err(error) => {
                     // The error of the change or the look is the one to tell.
@@ -681,7 +730,7 @@ impl<S: Server> Files for SftpFs<S> {
                 }
             }
         })?;
-        Ok(self.keep_open(node, handle, asked, known(&attrs)))
+        Ok(self.keep_open(node, handle, asked, &attrs))
     }
 
     fn create(
@@ -717,10 +766,11 @@ impl<S: Server> Files for SftpFs<S> {
         let (handle, attrs) =
             done.map_err(|error| if is_exclusive { self.taken(error, &path) } else { error })?;
         let file = self.given(folder, name, &attrs);
-        Ok((file, self.keep_open(file.ino, handle, open_flags(flags), known(&attrs))))
+        Ok((file, self.keep_open(file.ino, handle, open_flags(flags), &attrs)))
     }
 
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
+        self.open.get_mut(&handle).ok_or(libc::EBADF)?.said.forget();
         self.on_file(handle, |client, handle| client.read(handle, offset, size))
     }
 
@@ -751,7 +801,14 @@ impl<S: Server> Files for SftpFs<S> {
         if self.client.is_over() || open.connection != self.connection {
             return Ok(());
         }
-        self.once(Instant::now() + self.answer_max, |client| client.close(&open.handle))
+        let until = Instant::now() + self.answer_max;
+        if open.flags & open::WRITE == 0 {
+            self.client.begin(until);
+            return self.client.let_go(&open.handle);
+        }
+        // Whoever wrote it looks next whether all of it is there.
+        self.ask_again(open.node);
+        self.once(until, |client| client.close(&open.handle))
     }
 
     fn list(&mut self, _: Who, node: u64) -> Result<Vec<Listed>, Errno> {

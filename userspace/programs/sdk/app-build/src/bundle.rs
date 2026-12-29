@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 
 use dkv::actions::Declared;
 use manifest::bundle::{check_bundle_path, check_id, permissions};
+use sdk_index::Number;
 use serde_json::Value as Json;
 
 use crate::error::read;
@@ -382,12 +383,14 @@ impl Bundle {
 }
 
 /// The SDK of this program's own release, `1.0` of `1.0.0-alpha.1`.
+///
+/// # Panics
+///
+/// Never: the build gives the program a version.
 #[must_use]
 pub fn sdk_of_this_release() -> String {
-    let mut parts = env!("CARGO_PKG_VERSION").split('.');
-    let major = parts.next().unwrap_or("1");
-    let minor = parts.next().unwrap_or("0");
-    format!("{major}.{minor}")
+    let number = Number::of_version(env!("CARGO_PKG_VERSION"));
+    number.expect("a program's version is one").to_string()
 }
 
 /// What the TOML reader's `message` about the place `at` of `text` means to
@@ -638,17 +641,19 @@ impl Reader<'_> {
         }
     }
 
-    /// An SDK's number is the release of Dukovo it belongs to, `1.1`.
+    /// An SDK's number is the release of Dukovo it belongs to, `1.1`, or a
+    /// beta of it, `1.1-beta.1`.
     fn sdk(&self, sdk: &str) -> Result<(), Problem> {
-        let number =
-            |part: &str| !part.is_empty() && part.len() <= 4 && part.parse::<u32>().is_ok();
-        let parts: Vec<&str> = sdk.split('.').collect();
-        if sdk.is_empty() || (parts.len() == 2 && parts.iter().all(|part| number(part))) {
+        if sdk.is_empty() || sdk.parse::<Number>().is_ok() {
             return Ok(());
         }
         Err(self.wrong(
             "sdk",
-            format!("`sdk` is a release such as \"1.1\", not `{}`", sdk.escape_debug()),
+            format!(
+                "`sdk` is a release such as \"1.1\", or a beta of one such as \"1.1-beta.1\", not \
+                 `{}`",
+                sdk.escape_debug()
+            ),
         ))
     }
 
@@ -1147,7 +1152,9 @@ mod tests {
             let text = NOTES.replace("accessories-text-editor", icon);
             assert_eq!(Bundle::parse(&text).unwrap_err().at.line, 3, "{icon}");
         }
-        for sdk in ["1", "1.1.1", "one.two", "1.x"] {
+        let beta = NOTES.replace("1.1", "1.1-beta.2");
+        assert_eq!(Bundle::parse(&beta).unwrap().sdk, "1.1-beta.2");
+        for sdk in ["1", "1.1.1", "one.two", "1.x", "1.1-rc.1", "1.1-beta.2/.."] {
             let text = NOTES.replace("1.1", sdk);
             assert!(Bundle::parse(&text).unwrap_err().message.contains("sdk"), "{sdk}");
         }

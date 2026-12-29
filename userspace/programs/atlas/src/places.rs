@@ -66,6 +66,7 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             },
         )
         .collapsible();
+    let cards = cards.empty_menu(move |atlas: &Atlas| atlas.folder_menu(list));
     let cards = cards.id(list).context_menu(Atlas::computer_menu);
     let cards = cards.accessible_name(places::computer());
     if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
@@ -94,7 +95,7 @@ impl Atlas {
     fn computer_menu(&self) -> ContextMenu<AtlasCommand> {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
-        self.context(&common, around.menu(), &About::Chosen)
+        self.context(&common, around.menu(), &self.used().about())
     }
 }
 
@@ -262,7 +263,7 @@ pub fn trash_line(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         None => t!("atlas-trash-stays"),
     };
     let settings = atlas.around(&common, pane, &[], &[]).line(Does::Settings);
-    let settings = AtlasCommand::line(&settings, &About::Chosen);
+    let settings = AtlasCommand::line(&settings, &pane.about());
     let change = t!("atlas-trash-change");
     let change = press(Face::Step, change.clone(), settings).holds(text(change).link());
     let line = row![

@@ -24,11 +24,12 @@ use std::time::{Duration, Instant};
 
 use file_job::why::error;
 use file_work::apps::{self, DOCUMENTS};
+use file_work::names::{is_same, may_become};
 use file_work::plan::Moment;
 use file_work::{is_in, is_plain, join, split};
 use serde::{Deserialize, Serialize};
 
-use crate::kept::Changed;
+use crate::kept::{Asker, Changed};
 use crate::who::{App, AppKey};
 
 /// How many files an app that does not run keeps: those it used last.
@@ -66,7 +67,7 @@ pub struct Entry {
     pub used: Moment,
     /// Whether it is a copy that docd made for the app, which goes when the
     /// app ends.
-    #[serde(skip)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub copy: bool,
 }
 
@@ -108,11 +109,37 @@ impl Entry {
         folder == own && self.of(name).is_some_and(|is| is.change || !change)
     }
 
+    /// Whether whoever has it would have what is put at `place`, or something
+    /// in it.
+    fn would_have(&self, place: &str) -> bool {
+        let folder = split(&self.place).map_or("/", |(folder, _)| folder);
+        let mut along = self.along.iter().map(|along| join(folder, along));
+        may_meet(&self.place, place) || along.any(|own| may_meet(&own, place))
+    }
+
     /// Where the app finds it as number `number`.
     #[must_use]
     pub fn path(&self, number: u64) -> String {
         format!("{DOCUMENTS}/{number}/{}", self.name())
     }
+}
+
+/// Whether what is put at `place`, in a folder that is there, may come to be
+/// at `own`, in it or around it. It may get another name than `place` says.
+fn may_meet(own: &str, place: &str) -> bool {
+    fn parts(path: &str) -> impl Iterator<Item = &str> {
+        path.split('/').filter(|part| !part.is_empty())
+    }
+    let (folder, name) = split(place).unwrap_or((place, ""));
+    let mut own = parts(own);
+    for part in parts(folder) {
+        match own.next() {
+            None => return true,
+            Some(own) if !is_same(own, part) => return false,
+            Some(_) => {}
+        }
+    }
+    own.next().is_none_or(|own| may_become(name, own))
 }
 
 /// What an app has, and what is written down of it.
@@ -140,6 +167,9 @@ struct Run {
 struct Table {
     apps: BTreeMap<AppKey, Has>,
     runs: BTreeMap<u64, Run>,
+    /// The copies that a docd before this one made, by their apps, which may
+    /// have ended since.
+    old: Vec<(AppKey, u64)>,
 }
 
 /// A file an app names by a path of its own.
@@ -231,7 +261,12 @@ impl Hands {
     /// be written down again.
     #[must_use]
     pub fn new(down: BTreeMap<AppKey, Has>, changed: Sender<Changed>) -> Hands {
-        let table = Table { apps: down, runs: BTreeMap::new() };
+        let of = |(key, has): (&AppKey, &Has)| -> Vec<(AppKey, u64)> {
+            let copies = has.files.iter().filter(|(_, entry)| entry.copy);
+            copies.map(|(number, _)| (key.clone(), *number)).collect()
+        };
+        let old = down.iter().flat_map(of).collect();
+        let table = Table { apps: down, runs: BTreeMap::new(), old };
         Hands { table: Arc::new(Mutex::new(table)), crossing: Arc::default(), changed }
     }
 
@@ -251,9 +286,7 @@ impl Hands {
     /// What is to be written down of an app; none if it has no list.
     #[must_use]
     pub fn to_write(&self, key: &AppKey) -> Option<Has> {
-        let mut has = self.table().apps.get(key)?.clone();
-        has.files.retain(|_, entry| !entry.copy);
-        Some(has)
+        self.table().apps.get(key).cloned()
     }
 
     // Handing.
@@ -337,6 +370,42 @@ impl Hands {
         changed.iter().for_each(|key| self.changed(key));
     }
 
+    /// Has the request `asker` told once the lists of the app with this ID
+    /// are on the disk as they are now, or cannot be.
+    pub fn tell_written(&self, app: &str, asker: Asker) {
+        let _ = self.changed.send(Changed::TakenBack { app: app.to_owned(), asker });
+    }
+
+    /// Where the copies are that apps have.
+    #[must_use]
+    pub fn copies(&self) -> Vec<String> {
+        let table = self.table();
+        let files = table.apps.values().flat_map(|has| has.files.values());
+        files.filter(|entry| entry.copy).map(|entry| entry.place.clone()).collect()
+    }
+
+    /// Takes the copies out of the hands of the apps that did not outlive the
+    /// docd that made them, and gives their places. It is asked for once the
+    /// apps that run have had the time to say so.
+    #[must_use]
+    pub fn let_go_of_old(&self) -> Vec<String> {
+        let mut table = self.table();
+        let Table { apps, runs, old } = &mut *table;
+        let (mut places, mut changed) = (Vec::new(), BTreeSet::new());
+        for (key, number) in std::mem::take(old) {
+            if runs.values().any(|run| run.key == key) {
+                continue;
+            }
+            if let Some(gone) = apps.get_mut(&key).and_then(|has| has.files.remove(&number)) {
+                places.push(gone.place);
+                changed.insert(key);
+            }
+        }
+        drop(table);
+        changed.iter().for_each(|key| self.changed(key));
+        places
+    }
+
     // Moving.
 
     /// Takes that the file at `place` is about to be moved, once nobody
@@ -360,6 +429,12 @@ impl Hands {
             crossing = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
         true
+    }
+
+    /// Whether the file at `place` is on its way, or waits to be.
+    #[cfg(test)]
+    pub(crate) fn is_on_its_way(&self, place: &str) -> bool {
+        self.crossing().is_moving(place)
     }
 
     /// Takes that the file at `place` is on its way no more: it is at `to`,
@@ -453,9 +528,24 @@ impl Hands {
     /// `place`, and may change it if it is to `change`.
     #[must_use]
     pub fn has(&self, key: &AppKey, place: &str, change: bool) -> bool {
+        self.has_one(key, |entry| entry.has(place, change))
+    }
+
+    /// Whether the app with this key has a file or folder of the person's
+    /// that is so.
+    #[must_use]
+    pub fn has_one(&self, key: &AppKey, is_so: impl Fn(&Entry) -> bool) -> bool {
         let table = self.table();
         let mut files = table.apps.get(key).into_iter().flat_map(|has| has.files.values());
-        files.any(|entry| !entry.copy && entry.has(place, change))
+        files.any(|entry| !entry.copy && is_so(entry))
+    }
+
+    /// Whether the app with this key would have what is put at `place`, or
+    /// something in it. The files that it has need not be there: what counts
+    /// is the place.
+    #[must_use]
+    pub fn would_have(&self, key: &AppKey, place: &str) -> bool {
+        self.has_one(key, |entry| entry.would_have(place))
     }
 
     /// The file an app names by the path at which it finds it.
@@ -541,7 +631,7 @@ impl Hands {
             has.files.remove(number);
         }
         drop(table);
-        if too_many > 0 {
+        if too_many > 0 || !copies.is_empty() {
             self.changed(&key);
         }
         copies
@@ -560,7 +650,7 @@ impl Hands {
     /// on if its app has it.
     pub fn sees(&self, run: u64, number: u64) -> Option<Entry> {
         let mut table = self.table();
-        let Table { apps, runs } = &mut *table;
+        let Table { apps, runs, .. } = &mut *table;
         let run = runs.get_mut(&run)?;
         let entry = apps.get(&run.key)?.files.get(&number)?;
         run.seen.insert(number);
@@ -628,6 +718,69 @@ mod tests {
         assert_eq!(hands.entry(&other, 1), None);
         hands.let_go(&one.key, 3);
         assert_eq!(hand(&hands, &one, file("/home/d.txt", true, 6)), 4);
+    }
+
+    #[test]
+    fn what_is_put_somewhere_would_be_in_an_app_s_hands() {
+        let (hands, _hears) = hands();
+        let one = app("org.one", 1);
+        let would = |place: &str| hands.would_have(&one.key, place);
+        assert!(!would("/home/a.txt"));
+        let along = vec!["film.srt".to_owned()];
+        hand(&hands, &one, file("/home/deep/in/a (2).txt", false, 1));
+        hand(&hands, &one, Entry { along, ..file("/home/film.mp4", false, 1) });
+        hand(&hands, &one, Entry { folder: true, ..file("/home/photos", true, 1) });
+        hand(&hands, &one, Entry { copy: true, ..file("/copies/b.txt", true, 1) });
+        for place in [
+            // What it has, and what goes along with that.
+            "/home/deep/in/a (2).txt",
+            "/home/film.mp4",
+            "/home/film.srt",
+            "/home/photos",
+            "/home/photos/new/x.txt",
+            // A folder that would hold it.
+            "/home/deep",
+            "/home/deep/in",
+            // What gets another name where its own is taken or refused.
+            "/home/deep/in/a.txt",
+            "/home/deep/in/a (7).txt",
+            "/home/deep (3)",
+            "/home/film (2).srt",
+            "/home/photos (2)",
+            // What a drive that knows no capital letters takes for it.
+            "/home/deep/in/A.TXT",
+            "/HOME/Photos/x.txt",
+        ] {
+            assert!(would(place), "{place}");
+        }
+        for place in [
+            "/home/deep/a.txt",
+            "/home/deep/in/b.txt",
+            "/home/deep/in/a.txt.zip",
+            "/home/dee",
+            "/home/photos.zip",
+            "/home/film.txt",
+            "/copies/b.txt",
+            "/users",
+        ] {
+            assert!(!would(place), "{place}");
+        }
+        assert!(!hands.would_have(&app("org.two", 2).key, "/home/film.mp4"));
+    }
+
+    #[test]
+    fn a_name_that_a_drive_changes_is_told_too() {
+        let (hands, _hears) = hands();
+        let one = app("org.one", 1);
+        let long = "é".repeat(118);
+        let cut = file_work::names::next(&format!("{}.txt", "é".repeat(125)), false);
+        for name in ["who_.txt", "CON_.txt", &format!("{long} (2).txt"), &cut] {
+            hand(&hands, &one, file(&format!("/stick/{name}"), true, 1));
+        }
+        let long = format!("{}.txt", "é".repeat(125));
+        for name in ["who?.txt", "con.txt", &long] {
+            assert!(hands.would_have(&one.key, &format!("/stick/{name}")), "{name}");
+        }
     }
 
     #[test]
@@ -770,7 +923,8 @@ mod tests {
             hand(&hands, &one, file(&format!("/home/{number}"), true, number));
         }
         assert!(hands.held(|_| true).iter().all(|held| held.place != "/store/x"));
-        assert!(hands.to_write(&one.key).unwrap().files.values().all(|entry| !entry.copy));
+        // An app outlives a docd that dies, and has its copies open.
+        assert!(hands.to_write(&one.key).unwrap().files.values().any(|entry| entry.copy));
         assert!(hands.ended(1).is_empty(), "another run has the copy");
         assert_eq!(hands.ended(2), ["/store/x"]);
         let held = hands.held(|_| true);

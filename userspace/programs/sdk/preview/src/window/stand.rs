@@ -338,11 +338,26 @@ impl Script {
         let one = |variant: &str| Difference {
             name: format!("{stem}-{variant}"),
             before: file(&format!("{variant}-before.png"), &was),
+            is_checksum: false,
             now: file(&format!("{variant}-now.png"), &is),
             differs: Some(file(&format!("{variant}-differs.png"), &is)),
             change: Change::Differs(Differs { places: vec![place], sizes: None, percent: 0.4 }),
         };
         self.compares(number, vec![one("high-contrast-100-ltr"), one("light-100-ltr")]);
+    }
+
+    /// The look `number` found that one of Notes' pictures differs, of which
+    /// only a checksum is kept.
+    pub fn differs_from_a_checksum(&self, number: u64) {
+        let one = Difference {
+            name: "library-one_note-light-100-ltr".to_owned(),
+            before: self.files.write("one_note.sums", b""),
+            is_checksum: true,
+            now: self.files.write("light-now.png", &file_of(true)),
+            differs: None,
+            change: Change::Checksum("some of its 2 by 2 pixels are others".to_owned()),
+        };
+        self.compares(number, vec![one]);
     }
 
     /// The look `number` found that `differing` differ.

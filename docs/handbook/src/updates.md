@@ -381,8 +381,8 @@ At the restart, the boot loader starts the update as a try, and counts
 the try before it starts it, so a hang, a panic or a power cut each
 spend one of its three tries. Then the health check watches the
 essential services: logging, sign-in, the consoles, the network and SSH.
-When they have all run for two minutes with no restart, and any checks
-you require pass, the update proves itself. It becomes the default, and
+When they have all run for two minutes with no restart, a person could
+sign in, and any checks you require pass, the update proves itself. It becomes the default, and
 the version before stays in the other slot as the previous version.
 
 You can ask more of an update in `/system/settings/sysupdate/health.toml`,
@@ -397,12 +397,37 @@ required = true
 
 health.toml(5) describes every setting.
 
+## Your settings after an update
+
+A new version may need something new of the settings, such as one more
+right for a service of its own. At its first start it brings
+`/system/settings` up to date:
+
+- A setting you never edited becomes the new version's.
+- A service file you edited keeps what you changed, and takes the rest from
+  the new version. If you took a right away from a service, it stays away.
+- Any other setting you edited stays as it is.
+
+The sign-in screen then names each file you had edited. Beside it,
+`NAME.before` is what it was before the update and `NAME.default` is what
+the new version ships, so you can compare them:
+
+```
+$ cd /system/settings/spark/services
+$ diff authd.toml.before authd.toml
+```
+
+If the update falls back, or you go back later, the settings go back with
+it.
+
 ## When an update fails
 
 An update falls back to the version you had when:
 
 - an essential service keeps restarting, or stops after a failure;
 - the essential services are not all running within ten minutes;
+- nobody could sign in, which the system tries by itself at each start,
+  without anyone's password;
 - a required check fails;
 - or it runs out of tries: a kernel that panics restarts by itself after
   10 seconds, and a system that hangs is restarted by the hardware
@@ -671,6 +696,14 @@ offers **Windows Boot Manager** too and always shows, for at least five
 seconds, remembering which you chose last; where the firmware has a menu
 of its own settings, it offers **UEFI firmware settings**. Its last entry,
 Rescue, is the next section.
+
+Started once in this way, the previous version runs with the settings of
+the version that is there now, since nothing is put back for one start.
+You can sign in and work, but a service that is new in the later version,
+or needs more than the previous one gives, does not run: with
+1.0.0-alpha.1 these are `inputd` and `tune-battery`. To stay on the
+previous version, use `elevate sysupdate rollback`, which puts its own
+service files back.
 
 On a UEFI computer the menu is Dukovo's boot manager's (see [Moving to the
 boot manager](#moving-to-the-boot-manager) for a computer that has not

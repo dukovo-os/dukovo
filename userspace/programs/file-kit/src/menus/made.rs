@@ -16,7 +16,7 @@ use crate::drives::Drive;
 use crate::list::{There, What};
 use crate::network::words;
 use crate::order::{Column, Groups};
-use crate::places::Where;
+use crate::places::{Where, computer_of};
 use crate::wallpaper;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
@@ -247,7 +247,7 @@ impl Around<'_> {
             self.sent("copy-to", t!("file-kit-line-copy-to-one"), Does::CopyInto, Does::CopyTo),
             self.sent("move-to", t!("file-kit-line-move-to-one"), Does::MoveInto, Does::MoveTo),
         ];
-        parts.extend(self.parts([Does::Duplicate, Does::MakeLink]));
+        parts.extend(self.parts([Does::Duplicate, Does::MakeLink, Does::PutOnDesktop]));
         if is_file {
             parts.push(self.part(Does::UseAsTemplate));
         }
@@ -305,7 +305,7 @@ impl Around<'_> {
             parts.push(self.part(Does::SelectAll));
             return Menu { name: "earlier-empty-part", row: Vec::new(), parts };
         }
-        parts.push(self.news());
+        parts.extend(self.news());
         parts.extend(self.parts([Does::Paste, Does::PasteLink, Does::Undo]));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal, Does::EarlierVersions]));
@@ -370,9 +370,13 @@ impl Around<'_> {
         Part::More { id: "group", words: t!("file-kit-line-group"), icon: None, parts }
     }
 
-    /// "New", with a folder, the system's templates and the person's own.
+    /// "New", with a folder, the system's templates and the person's own. A
+    /// computer's folder has none: it holds what the computer shares.
     #[must_use]
-    pub fn news(&self) -> Part {
+    pub fn news(&self) -> Option<Part> {
+        if matches!(self.at, Where::Folder(path) if computer_of(path).is_some()) {
+            return None;
+        }
         let (systems, own): (Vec<_>, Vec<_>) =
             self.templates.iter().partition(|template| template.is_systems());
         let made = |from: Vec<&Template>| {
@@ -386,7 +390,8 @@ impl Around<'_> {
             parts.push(Part::Rule);
         }
         parts.push(self.part(Does::OpenTemplates));
-        Part::More { id: "new", words: t!("file-kit-line-new"), icon: Some("list-add"), parts }
+        let words = t!("file-kit-line-new");
+        Some(Part::More { id: "new", words, icon: Some("list-add"), parts })
     }
 
     /// The menu of Computer's empty part.
@@ -507,8 +512,15 @@ impl Around<'_> {
     #[must_use]
     pub fn tab(&self) -> Menu {
         let beside = if self.two_sides { Does::SidesToTabs } else { Does::TabBeside };
-        let mut parts =
-            self.parts([Does::NewTab, Does::PinTab, Does::DuplicateTab, Does::TabToWindow, beside]);
+        let mut parts = self.parts([
+            Does::NewTab,
+            Does::PinTab,
+            Does::DuplicateTab,
+            Does::TabLeft,
+            Does::TabRight,
+            Does::TabToWindow,
+            beside,
+        ]);
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::CloseTab, Does::CloseOthers, Does::Reopen]));
         Menu { name: "tab", row: Vec::new(), parts }
@@ -663,17 +675,22 @@ impl Around<'_> {
                 parts.push(self.shows_in_its_folder());
                 parts.push(self.part(Does::TakeOffList));
             }
+            // A computer's page has its shares and nothing else: nothing is
+            // made, shared or brought in there.
+            Where::Folder(path) if computer_of(path).is_some() => {
+                parts.extend(has_chosen.then(|| self.opens()));
+            }
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
                 if self.two_sides {
                     parts.extend(self.parts([Does::CopyBeside, Does::MoveBeside]));
                 } else {
                     parts.push(self.shares());
-                    parts.push(self.news());
+                    parts.extend(self.news());
                 }
             }
             Where::Folder(_) => {
-                parts.push(self.news());
+                parts.extend(self.news());
                 parts.extend(self.brings_in());
             }
         }
@@ -693,7 +710,12 @@ impl Around<'_> {
     fn organize(&self) -> Part {
         let mut parts = self.parts([Does::Undo, Does::Redo]);
         parts.push(Part::Rule);
-        parts.extend(self.parts([Does::SelectAll, Does::SelectByName, Does::SelectOthers]));
+        parts.extend(self.parts([
+            Does::SelectAll,
+            Does::SelectByName,
+            Does::SelectKind,
+            Does::SelectOthers,
+        ]));
         parts.push(Part::Rule);
         parts.push(self.part(Does::TwoSides));
         parts.push(Part::More {

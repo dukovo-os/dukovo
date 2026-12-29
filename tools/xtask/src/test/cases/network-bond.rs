@@ -36,7 +36,9 @@ pub const CASE: Case = Case {
     media: Media::Usb,
     cmdline: CMDLINE,
     cpus: 2,
-    memory: "1G",
+    // The files copied and the one they are of take 206 MB of `/tmp`, which
+    // may fill half of the memory that the boot archive leaves.
+    memory: "1536M",
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,

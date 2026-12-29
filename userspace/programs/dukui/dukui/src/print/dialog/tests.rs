@@ -4,6 +4,8 @@
 //! The sheet of Print as a person meets it, and what an app hears from it.
 
 use std::cell::RefCell;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use dukui_pdf::read::Pdf;
 
@@ -30,6 +32,8 @@ enum Cmd {
     Book,
     Wide,
     Nothing,
+    Slow,
+    Held,
     Twice,
     Printed(PrintOutcome),
 }
@@ -42,6 +46,8 @@ impl Commands for Cmd {
             Cmd::Book => "notes.book",
             Cmd::Wide => "notes.wide",
             Cmd::Nothing => "notes.nothing",
+            Cmd::Slow => "notes.slow",
+            Cmd::Held => "notes.held",
             Cmd::Twice => "notes.twice",
             Cmd::Printed(_) => "notes.printed",
         }
@@ -61,6 +67,8 @@ impl Commands for Cmd {
             Cmd::Book => "Print the book",
             Cmd::Wide => "Print the wide one",
             Cmd::Nothing => "Print nothing",
+            Cmd::Slow => "Print the slow one",
+            Cmd::Held => "Print the held one",
             Cmd::Twice => "Print twice",
             Cmd::Printed(_) => "Printed",
         }))
@@ -83,6 +91,69 @@ impl PrintJob for Book {
         let line = paper.layout_text(&format!("Leaf {page}"), &TextStyle::body(), None);
         line.draw(painter, paper.printable().origin, paper.ink(Token::Text));
     }
+}
+
+/// Whether the pages of [`Slow`] are being counted, and whether they are.
+static COUNTING: AtomicBool = AtomicBool::new(false);
+static COUNTED: AtomicBool = AtomicBool::new(false);
+/// Lets the count of [`Slow`] end.
+static COUNT: AtomicBool = AtomicBool::new(false);
+
+/// A job whose pages take until the test says so to be counted.
+struct Slow;
+
+impl PrintJob for Slow {
+    fn name(&self) -> Text {
+        Text::data("Slow")
+    }
+
+    fn pages(&self, _paper: &Paper) -> usize {
+        COUNTING.store(true, Ordering::SeqCst);
+        wait_for(|| COUNT.load(Ordering::SeqCst));
+        COUNTED.store(true, Ordering::SeqCst);
+        1
+    }
+
+    fn draw(&self, _page: usize, _painter: &mut Painter<'_>, _paper: &Paper) {}
+}
+
+/// Whether what needs the pages of [`Held`] waits, as for a drive that does
+/// not answer.
+static HOLDS: AtomicBool = AtomicBool::new(false);
+
+/// A job of one page, which is there unless the test holds it.
+struct Held;
+
+impl PrintJob for Held {
+    fn name(&self) -> Text {
+        Text::data("Held")
+    }
+
+    fn pages(&self, _paper: &Paper) -> usize {
+        wait_for(|| !HOLDS.load(Ordering::SeqCst));
+        1
+    }
+
+    fn draw(&self, _page: usize, _painter: &mut Painter<'_>, _paper: &Paper) {}
+}
+
+/// Waits until `done`, ten seconds at most.
+fn wait_for(mut done: impl FnMut() -> bool) {
+    let began = Instant::now();
+    while !done() && began.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Presses Save in the chooser and turns the app's loop until the sheet has
+/// its answer, without waiting for the writing.
+fn save_in_the_chooser(app: &mut TestApp) {
+    app.settle();
+    app.click(Role::Button, "Save");
+    wait_for(|| {
+        app.announcements();
+        app.open_dialog() == Some(DialogKind::Print)
+    });
 }
 
 /// Three pages, as a page of notes comes out.
@@ -120,6 +191,9 @@ impl Component for Notes {
             button(Cmd::Book),
             button(Cmd::Wide),
             button(Cmd::Nothing),
+            // Each only for its test, so the window behind the sheet is as drawn.
+            (self.lines == 1).then(|| button(Cmd::Slow)),
+            (self.lines == 2).then(|| button(Cmd::Held)),
             button(Cmd::Twice),
         ]
         .window_title(Text::data("Lake trip.md"))
@@ -140,6 +214,8 @@ impl Component for Notes {
             }
             Cmd::Book => cx.print(Book(5000), Cmd::Printed),
             Cmd::Nothing => cx.print(Book(0), Cmd::Printed),
+            Cmd::Slow => cx.print(Slow, Cmd::Printed),
+            Cmd::Held => cx.print(Held, Cmd::Printed),
             Cmd::Twice => {
                 cx.print(trip(), Cmd::Printed);
                 cx.print(trip(), Cmd::Printed);
@@ -267,6 +343,87 @@ fn a_job_without_pages_cannot_be_saved() {
     app.press("Enter");
     app.settle();
     assert_eq!(app.open_dialog(), Some(DialogKind::Print));
+}
+
+#[test]
+fn save_asks_where_while_the_pages_are_still_counted() {
+    let (mut app, _home) = notes(1);
+    app.click(Role::Button, "Print the slow one");
+    wait_for(|| {
+        // Looking for what was said turns the app's loop, and waits for no task.
+        app.announcements();
+        COUNTING.load(Ordering::SeqCst)
+    });
+    app.click(Role::Button, "Save…");
+    assert_eq!(app.open_dialog(), Some(DialogKind::FileChooser));
+    assert!(!COUNTED.load(Ordering::SeqCst), "Save waited for the count");
+    COUNT.store(true, Ordering::SeqCst);
+}
+
+#[test]
+fn a_stop_that_comes_too_late_does_not_say_that_nothing_was_saved() {
+    let (mut app, home) = notes(0);
+    open(&mut app, "Print the trip");
+    app.click(Role::Button, "Save…");
+    save_in_the_chooser(&mut app);
+    let file = home.path().join("Lake trip.pdf");
+    wait_for(|| file.exists());
+    // The task has ended and the sheet has not heard it yet.
+    std::thread::sleep(Duration::from_millis(100));
+    app.press("Escape");
+    app.settle();
+    assert_eq!(outcomes(), [PrintOutcome::Printed]);
+}
+
+#[test]
+fn a_stopped_save_says_so_and_leaves_no_file() {
+    let (mut app, home) = notes(0);
+    open(&mut app, "Print the book");
+    app.click(Role::Button, "Save…");
+    save_in_the_chooser(&mut app);
+    app.press("Escape");
+    app.settle();
+    app.expect(Role::Label, "Stopped. Nothing was saved.");
+    assert!(!home.path().join("Book.pdf").exists());
+    assert_eq!(app.open_dialog(), Some(DialogKind::Print), "the sheet stays");
+}
+
+#[test]
+fn a_second_escape_closes_the_sheet_while_the_saving_waits_for_a_drive() {
+    let (mut app, home) = notes(2);
+    open(&mut app, "Print the held one");
+    app.click(Role::Button, "Save…");
+    app.settle();
+    HOLDS.store(true, Ordering::SeqCst);
+    save_in_the_chooser(&mut app);
+    app.press("Escape");
+    assert!(app.announcements().iter().any(|said| said.text.starts_with("Stopping.")));
+    assert_eq!(app.open_dialog(), Some(DialogKind::Print), "it waits for the answer");
+    app.press("Escape");
+    assert_eq!(app.open_dialog(), None);
+    assert_eq!(outcomes(), [PrintOutcome::Canceled]);
+    HOLDS.store(false, Ordering::SeqCst);
+    app.settle();
+    assert!(!home.path().join("Held.pdf").exists());
+}
+
+#[test]
+fn page_numbers_are_dimmed_with_the_reason_where_there_is_no_margin_for_them() {
+    let (mut app, _home) = notes(0);
+    open(&mut app, "Print the trip");
+    choose(&mut app, "Margins", "None");
+    let numbers = app.find(Role::CheckBox, "Page numbers");
+    assert_eq!(numbers.reason(), "With no margins there is no room for page numbers.");
+}
+
+#[test]
+fn pages_past_the_last_are_not_saved_and_the_sheet_says_how_many_there_are() {
+    let (mut app, _home) = notes(100);
+    open(&mut app, "Print the lines");
+    choose(&mut app, "Pages", "Some of them");
+    app.type_text("9-99");
+    app.settle();
+    assert_eq!(app.find(Role::Button, "Save…").reason(), "The document has 3 pages.");
 }
 
 #[test]

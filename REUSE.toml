@@ -90,6 +90,12 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The names of the system's commands, a line each, which the SDK reads whole.
+[[annotations]]
+path = "userspace/programs/sdk/app-build/src/system-commands.txt"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # JSON has no comments.
 [[annotations]]
 path = [
@@ -387,9 +393,17 @@ SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The system's default user and group lists (ADR 0090) and the console
-# greeting (consoled(8)), whose formats have no comments.
+# greeting (consoled(8)), whose formats have no comments, and those of
+# earlier releases.
 [[annotations]]
-path = ["userspace/defaults/group", "userspace/defaults/issue", "userspace/defaults/passwd"]
+path = [
+    "userspace/defaults/group",
+    "userspace/defaults/issue",
+    "userspace/defaults/passwd",
+    "userspace/earlier-settings/*/group",
+    "userspace/earlier-settings/*/issue",
+    "userspace/earlier-settings/*/passwd",
+]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -611,7 +625,7 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 # The pictures DukUI's controls are expected to draw at each scale
 # (userspace/programs/dukui/dukui/src/controls/golden.rs).
 [[annotations]]
-path = "userspace/programs/dukui/dukui/tests/golden/*.png"
+path = ["userspace/programs/dukui/dukui/tests/golden/*.png", "userspace/programs/dukui/dukui/tests/golden/*.sums"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -643,10 +657,17 @@ path = "userspace/programs/atlas/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The marks on a file's icon as they are expected to look, drawn by their own
+# test (userspace/programs/file-kit/src/marks.rs).
+[[annotations]]
+path = "userspace/programs/file-kit/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # The games' windows as they are expected to look, drawn by their own tests
 # (userspace/programs/games/*/src/app/tests).
 [[annotations]]
-path = "userspace/programs/games/*/tests/golden/*.png"
+path = ["userspace/programs/games/*/tests/golden/*.png", "userspace/programs/games/*/tests/golden/*.sums"]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

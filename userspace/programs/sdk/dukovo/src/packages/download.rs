@@ -94,7 +94,9 @@ pub(crate) fn fetch(wanted: &Wanted<'_>, file: &Path, progress: &mut dyn FnMut(u
         ))
         .hint("Try again. If a mirror serves it, bring the mirror up to date."));
     }
-    Ok(())
+    // A file that is moved into its place from here on counts as whole, also
+    // when the computer loses its power a moment later.
+    out.sync_all().context(on_disk)
 }
 
 /// [`fetch`], showing how far it is.

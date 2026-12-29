@@ -9,6 +9,7 @@
 //! that a person just signed in with.
 
 use std::ffi::OsStr;
+use std::io;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -18,7 +19,7 @@ use folder_server::{
 };
 
 use crate::connect::Opened;
-use crate::trouble::Trouble;
+use crate::trouble::{Again, Trouble};
 
 /// How long a computer that was not reached is left alone: much looks into a
 /// folder at once, and each would wait as long as the first.
@@ -40,6 +41,8 @@ struct Inner {
     /// Whether the place has had a connection, by which its files are
     /// numbered: another cannot take its place.
     has_files: bool,
+    /// What keeps those files from connecting again.
+    again: Again,
 }
 
 /// What of a place's standing its list tells.
@@ -63,6 +66,7 @@ impl Standing {
             is_encrypted: false,
             handed: None,
             has_files: false,
+            again: Again::default(),
         };
         Standing { inner: Arc::new(Mutex::new(inner)), followers }
     }
@@ -105,6 +109,7 @@ impl Standing {
         inner.protocol = Some(opened.protocol.clone());
         inner.is_encrypted = opened.is_encrypted;
         inner.has_files = true;
+        inner.again = opened.again.clone();
         self.set(inner, State::Connected);
     }
 
@@ -166,8 +171,7 @@ impl Later {
                 Ok(opened.files)
             }
             Err(trouble) => {
-                let state = if trouble.asks_who() { State::AsksWho } else { State::Unreachable };
-                self.standing.set(&mut inner, state);
+                self.standing.set(&mut inner, trouble.state());
                 drop(inner);
                 crate::report(&format!("a place is not connected to: {trouble:?}"));
                 let error = trouble.errno();
@@ -177,14 +181,27 @@ impl Later {
         }
     }
 
-    /// Makes `call`, and tells by how it ends whether the computer is there.
+    /// Makes `call`, and tells by how it ends whether the computer is there,
+    /// and lets the person in.
     fn on<T>(&mut self, call: impl FnOnce(&mut dyn Files) -> Result<T, Errno>) -> Result<T, Errno> {
         let done = call(&mut **self.files()?);
-        let state = match &done {
-            Err(error) if is_lost(*error) => State::Unreachable,
-            _ => State::Connected,
+        let mut inner = self.standing.lock();
+        let trouble = inner.again.take().filter(|_| done.is_err());
+        let state = match (&trouble, &done) {
+            (Some(trouble), _) => trouble.state(),
+            (None, Err(error)) if is_lost(*error) => State::Unreachable,
+            (None, _) => State::Connected,
         };
-        self.standing.set(&mut self.standing.lock(), state);
+        if let Err(error) = &done
+            && state != State::Connected
+            && inner.state != state
+        {
+            let error = io::Error::from_raw_os_error(*error);
+            let why = trouble.map_or(error.to_string(), |trouble| format!("{trouble:?}"));
+            crate::report(&format!("a place is not reached any more: {why}"));
+        }
+        self.standing.set(&mut inner, state);
+        drop(inner);
         done
     }
 }
@@ -206,6 +223,10 @@ impl Files for Later {
             return Ok(folder(self.owner, 0o700));
         }
         self.on(|files| files.attributes(who, node))
+    }
+
+    fn look_through(&mut self, who: Who, node: u64, handle: u64) -> Result<FileAttr, Errno> {
+        self.on(|files| files.look_through(who, node, handle))
     }
 
     fn set(&mut self, who: Who, node: u64, changes: &Changes) -> Result<FileAttr, Errno> {

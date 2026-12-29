@@ -55,6 +55,7 @@ impl Bench {
             program: None,
             target: self.folder.path().join("target"),
             asked: Some(Vec::new()),
+            what: FromFolder::Build,
         }
     }
 
@@ -199,6 +200,30 @@ fn an_app_that_never_started_is_an_error_that_names_the_machine() {
     let error = result.unwrap_err();
     assert_eq!(error.message, "the app did not start on alex@desk");
     assert!(!bench.kept("advice.json").exists());
+}
+
+#[test]
+fn a_package_that_the_developer_did_not_sign_runs_apart_from_their_own_build() {
+    let bench = Bench::new("run-package");
+    let there = format!("{THERE_OF_APP}.dev-package");
+    let command = format!("env DUKUI_TELL=1 bundle develop {there} --news --package");
+    let run = |script| {
+        bench.server.script(&command, script);
+        let machine = machine::stand_in(client_of(&bench.server, &bench.folder), "alex@desk");
+        let app = App { what: FromFolder::Package, ..bench.app(Kind::App) };
+        hold(|| develop(&bench.env, machine.as_ref(), &app, &Options::default(), bench.making())).0
+    };
+    assert_eq!(run(script(&[started(), ended(0, None)], 0)).unwrap().code, None);
+    assert_eq!(bench.server.commands(), [command.as_str()]);
+    assert!(bench.server.path(&there).is_dir());
+    assert!(!bench.server.path(THERE_OF_APP).exists(), "the build there stays as it is");
+
+    // One that does not start for a reason of its own says that by itself.
+    let says = |err: &str| Script { out: Vec::new(), err: err.into(), code: Some(1) };
+    let error = run(says("bundle: alex is not signed in at this computer\n")).unwrap_err();
+    assert_eq!(error.hint, None);
+    let error = run(says("bundle: Usage: bundle new ID\n       bundle list\n")).unwrap_err();
+    assert!(error.hint.unwrap().contains("`system-update` there"));
 }
 
 #[test]
@@ -351,7 +376,8 @@ fn an_app_is_traced_to_its_bad_end_with_the_data_that_was_asked_for() {
     let Ran { code, trace } = ran.unwrap();
     assert_eq!(code, Some(1));
     assert!(said.iter().any(|line| line.contains("it panicked")), "{said:?}");
-    let (file, trace) = trace.unwrap().finish(None).unwrap();
+    let (file, trace, wrong) = trace.unwrap().finish(None).unwrap();
+    assert!(wrong.is_none(), "{wrong:?}");
     assert_eq!(file, bench.kept(crate::trace::FILE));
     assert_eq!(trace.calls_made(), trace_model::sample::notes().calls_made());
 }

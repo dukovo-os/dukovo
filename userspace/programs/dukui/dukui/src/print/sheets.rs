@@ -29,7 +29,7 @@ const NUMBER: f32 = 9.0;
 const NUMBER_INK: Color = Color::rgb8(0x6a, 0x76, 0x86);
 
 /// The narrowest margin that a page's number fits into, in points.
-const NUMBER_MARGIN: f64 = 20.0;
+pub(crate) const NUMBER_MARGIN: f64 = 20.0;
 
 /// What is left free around the pages where a sheet has several, in points.
 const BETWEEN: f64 = 18.0;
@@ -163,7 +163,13 @@ impl Printing {
         title: String,
         went: impl FnMut(usize, usize) -> Next,
     ) -> Result<Option<Vec<u8>>, Error> {
-        view::keeping(|| self.write_pages(job, title, went))
+        view::keeping(|| {
+            let file = self.write_pages(job, title, went)?;
+            match view::missing().filter(|_| file.is_some()) {
+                Some(picture) => Err(Error::picture(picture)),
+                None => Ok(file),
+            }
+        })
     }
 
     fn write_pages(
@@ -174,8 +180,16 @@ impl Printing {
     ) -> Result<Option<Vec<u8>>, Error> {
         let kit = self.paper.kit();
         kit.enter();
-        let count = job.pages(&self.paper).max(1);
-        let sheets = self.sheets(count).max(1);
+        let count = job.pages(&self.paper);
+        if count == 0 {
+            return Err(Error::nothing_to_print());
+        }
+        let sheets = self.sheets(count);
+        if sheets == 0 {
+            return Err(Error::past_the_end(count));
+        }
+        let first = self.on_sheet(0, count).first().copied().unwrap_or(0);
+        let paper = self.paper.clone().written(first, &title);
         let mut document = Document::new(About {
             title,
             language: kit.language().unwrap_or_else(|| "en-US".to_owned()),
@@ -189,7 +203,7 @@ impl Printing {
                 Next::Nothing => return Ok(None),
             }
             let on_it = self.on_sheet(sheet, count);
-            let scenes: Vec<Scene> = on_it.iter().map(|page| self.record(job, *page)).collect();
+            let scenes: Vec<Scene> = on_it.iter().map(|page| record(job, *page, &paper)).collect();
             let placed: Vec<Placed<'_>> = scenes
                 .iter()
                 .enumerate()
@@ -207,14 +221,14 @@ impl Printing {
         }
         Ok(Some(document.finish()?))
     }
+}
 
-    /// The page `page` as a scene that keeps its text and tags.
-    fn record(&self, job: &(impl PrintJob + ?Sized), page: usize) -> Scene {
-        let mut scene = Scene::for_paper(SCALE);
-        let whole = Rect::new(Point::new(0.0, 0.0), self.paper.size());
-        draw_page(job, page, &mut Painter::new(&mut scene, whole), &self.paper);
-        scene
-    }
+/// The page `page` as a scene that keeps its text and tags.
+fn record(job: &(impl PrintJob + ?Sized), page: usize, paper: &Paper) -> Scene {
+    let mut scene = Scene::for_paper(SCALE);
+    let whole = Rect::new(Point::new(0.0, 0.0), paper.size());
+    draw_page(job, page, &mut Painter::new(&mut scene, whole), paper);
+    scene
 }
 
 /// `image`, which nothing shines through, in the grays that the PDF has.

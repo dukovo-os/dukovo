@@ -241,6 +241,12 @@ impl Item {
         self.trashed.is_none() && self.key.starts_with('/')
     }
 
+    /// The number of the file on its drive, once its facts are known.
+    #[must_use]
+    pub fn inode(&self) -> Option<u64> {
+        Some(self.facts.as_ref()?.seen?.ino)
+    }
+
     /// Its path in `folder`.
     #[must_use]
     pub fn path(&self, folder: &str) -> String {
@@ -254,14 +260,8 @@ impl Item {
     /// work that makes something.
     #[must_use]
     pub fn planned(&self, folder: &str, to: Option<String>) -> Planned {
-        Planned {
-            path: self.path(folder),
-            to,
-            free: false,
-            seen: self.facts.as_ref().and_then(|facts| facts.seen),
-            into: None,
-            entry: None,
-        }
+        let seen = self.facts.as_ref().and_then(|facts| facts.seen);
+        Planned { to, seen, ..Planned::new(self.path(folder)) }
     }
 
     /// The size a row says: that of a file, or what a folder holds once it

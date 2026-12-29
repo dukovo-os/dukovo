@@ -8,8 +8,10 @@
 //! ([`crate::key`]) and packed. The same project packed on another computer
 //! is the same file, byte for byte: the files are sorted, their times are
 //! fixed and their modes are decided by what they hold, never by the file
-//! system. The time written in it is that of `SOURCE_DATE_EPOCH`, or the
-//! start of 1980.
+//! system. On macOS the compiler can make other code of a function, unless
+//! the build is told to leave out what does ([`Profile::Reproducible`]). The
+//! time written in the file is that of `SOURCE_DATE_EPOCH`, or the start of
+//! 1980.
 //!
 //! The builds' folder, `target/dukovo/`, keeps the manifest of the last
 //! version packed and what it weighs, in `packed/`, so that the next one can
@@ -18,8 +20,9 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use app_build::bundle::Kind;
+use app_build::bundle::{Bundle, Kind};
 use app_build::cargo::{Cargo, Profile};
+use app_build::facts;
 use app_build::project::Project;
 use app_build::stage::{self, Stage};
 use app_build::{Context, Error, Result};
@@ -33,9 +36,9 @@ use crate::cli::{Command, Given, Group, flag};
 use crate::offers;
 use crate::outside;
 use crate::packages::{self, Part};
-use crate::publish::page;
+use crate::publish::{committed, page};
 use crate::report;
-use crate::say::{Tone, size_in_words};
+use crate::say::{self, Tone, size_in_words};
 use crate::times;
 use crate::{key, work};
 
@@ -60,8 +63,12 @@ pub const PACK: Command = Command {
     brief: "one signed file",
     help: "Checks the app, builds it for release and makes its .dkv file, signed with your\n\
            developer key. `bundle install` on a Dukovo installs it. The same project makes\n\
-           the same file on every computer.",
-    flags: &[flag("out", Some("FILE"), "where the file goes, instead of target/dukovo/")],
+           the same file on every computer with Linux or Windows, and with --reproducible\n\
+           on a Mac too.",
+    flags: &[
+        flag("out", Some("FILE"), "where the file goes, instead of target/dukovo/"),
+        flag("reproducible", None, "the same file on every system; the app is a little slower"),
+    ],
     words: &[],
     run: Some(pack),
 };
@@ -208,6 +215,18 @@ impl Built {
         }
     }
 
+    /// Brings the commands folder of the app in `folder`, which `read` is of
+    /// and this built, up to date with its code, and reads the project again
+    /// if that changed it.
+    ///
+    /// # Errors
+    ///
+    /// As for [`offers::before_packing`] and [`check::of_project`].
+    pub fn bring_folder(&self, env: &Env, folder: &Path, read: &mut check::Read) -> Result<()> {
+        let (Some(program), Some(ready)) = (&self.program, &self.ready) else { return Ok(()) };
+        read_again(folder, read, |project| offers::before_packing(env, project, program, ready))
+    }
+
     /// The folder of builds for Dukovo.
     #[must_use]
     pub fn builds(&self) -> &Path {
@@ -225,18 +244,21 @@ impl Built {
 pub fn stage_app(env: &Env, profile: Profile, purpose: For) -> Result<Staged> {
     let folder = work::app_folder(env)?;
     let mut read = check::of_project(&folder)?;
-    stop_on_errors(env, &read.findings, purpose)?;
+    stop_before_build(env, &read, purpose, writes_the_folder(env))?;
     let unread = || Error::new("the project cannot be read");
     let project = read.project.as_ref().ok_or_else(unread)?;
     let built = build(env, project, profile)?;
     // What the app offers goes into its manifest from a folder, which is
     // brought up to date with the code before.
-    if purpose == For::Pack
-        && let (Some(program), Some(ready)) = (&built.program, &built.ready)
-        && offers::before_packing(env, project, program, ready)?
-    {
-        read = check::of_project(&folder)?;
+    if purpose == For::Pack || check::errors(&read.findings) > 0 {
+        built.bring_folder(env, &folder, &mut read)?;
         stop_on_errors(env, &read.findings, purpose)?;
+    }
+    if purpose == For::Pack
+        && let (Some(project), Some(program)) = (&read.project, &built.program)
+    {
+        let unlike = check::unlike_packed(project, &facts::read(program)?)?;
+        stop_on_errors(env, &unlike, purpose)?;
     }
     let project = read.project.as_ref().ok_or_else(unread)?;
     // A run is there to look at the app, and does not wait for this.
@@ -295,13 +317,20 @@ impl Again {
     ///
     /// As for [`stage_app`], and if the app wants another SDK by now.
     pub fn stage(&mut self, env: &Env, program: &Path) -> Result<Staged> {
-        let read = check::of_project(&self.app.folder)?;
-        stop_on_errors(env, &read.findings, For::Run)?;
+        let mut read = check::of_project(&self.app.folder)?;
+        stop_before_build(env, &read, For::Run, writes_the_folder(env))?;
         if let Some(project) = &read.project
             && (project.bundle.sdk != self.sdk || project.bundle.kind == Kind::Files)
         {
             return Err(Error::new("bundle.toml has another SDK or kind of app by now")
                 .hint("Stop this with Ctrl+C and start it again."));
+        }
+        if check::errors(&read.findings) > 0 {
+            let ready = work::ready(env)?;
+            read_again(&self.app.folder, &mut read, |project| {
+                offers::before_packing(env, project, program, &ready)
+            })?;
+            stop_on_errors(env, &read.findings, For::Run)?;
         }
         let cargo = self.app.cargo();
         // The lock says each crate with its version, and is small.
@@ -363,6 +392,54 @@ fn make_folder(
     let project = project.clone();
     let openings = check::Openings::new();
     Ok(Staged { folder: out, project, manifest, before, builds, program, previews: 0, openings })
+}
+
+/// Whether `dukovo` may write the commands folder here: a job compares it
+/// with the code, and a client of `dukovo mcp` changes nothing of the app.
+#[must_use]
+pub fn writes_the_folder(env: &Env) -> bool {
+    env.confined.is_none() && !say::in_a_job()
+}
+
+/// What to type where `dukovo` writes nothing and the commands folder is of
+/// older code.
+pub const WRITE_IT_THERE: &str = "If the code says otherwise by now, type `dukovo test` on your \
+                                  computer and commit what it changes in commands/.";
+
+/// Stops on what is wrong with the app of `read` before it is built. Where all
+/// of it is what the commands folder says, which may be of older code, and the
+/// folder may be written (`writes`), the build goes on, for the folder to be
+/// brought up to date before the errors count ([`read_again`]).
+///
+/// # Errors
+///
+/// If something is wrong that a build does not mend.
+pub fn stop_before_build(env: &Env, read: &check::Read, purpose: For, writes: bool) -> Result<()> {
+    let of_folder = read.is_of_folder_alone();
+    if of_folder && writes {
+        return Ok(());
+    }
+    stop_on_errors(env, &read.findings, purpose)
+        .map_err(|why| if of_folder { why.hint(WRITE_IT_THERE) } else { why })
+}
+
+/// Has `bring` write the commands folder of the app in `folder` as its code
+/// has it, and reads the project again into `read` if that changed it.
+///
+/// # Errors
+///
+/// As for `bring` and [`check::of_project`].
+pub fn read_again(
+    folder: &Path,
+    read: &mut check::Read,
+    bring: impl FnOnce(&Project) -> Result<bool>,
+) -> Result<()> {
+    if let Some(project) = &read.project
+        && bring(project)?
+    {
+        *read = check::of_project(folder)?;
+    }
+    Ok(())
 }
 
 /// Says the findings and ends with an error if one of them is an error.
@@ -462,17 +539,29 @@ pub fn file_name(project: &Project, version: &str) -> String {
     format!("{}-{version}.{}", project.program(), dkv::EXTENSION)
 }
 
+/// How the app is built for people, by what the line `given` says.
+#[must_use]
+pub fn profile(given: &Given) -> Profile {
+    if given.has("reproducible") { Profile::Reproducible } else { Profile::Release }
+}
+
 /// `dukovo pack`.
 fn pack(env: &Env, given: &Given) -> Result<()> {
-    let staged = stage_app(env, Profile::Release, For::Pack)?;
-    let (id, version) = (&staged.project.bundle.id, staged.project.version()?);
+    let staged = stage_app(env, profile(given), For::Pack)?;
+    let bundle = &staged.project.bundle;
+    let workspace = match bundle.kind {
+        Kind::Files => None,
+        _ => Some(work::ready(env)?.package.workspace),
+    };
+    committed::look(env, &staged.project, workspace.as_deref())?;
+    let (id, version) = (&bundle.id, staged.project.version()?);
     let mut weight = staged.weigh(env)?;
     let key = key::of_app(env, &staged.project)?;
     let out = match given.value("out") {
         Some(file) => env.here.join(file),
         None => staged.builds.join(file_name(&staged.project, version)),
     };
-    sign_and_pack(&staged.folder, id, key.secret(), &out)?;
+    sign_and_pack(&staged.folder, bundle, key.secret(), &out)?;
 
     let size = std::fs::metadata(&out).context(|| format!("reading {}", out.display()))?.len();
     let more = match &staged.before {
@@ -510,18 +599,26 @@ fn pack(env: &Env, given: &Given) -> Result<()> {
 }
 
 /// The time the bundle `id`, whose key moved as the text `links` says, is
-/// signed at by `signer`: that of [`epoch`], or of the last link if that is
-/// later.
-fn signing_time(links: &str, id: &str, signer: &PublicKey, set: Option<&str>) -> Result<u64> {
+/// signed at: that of [`epoch`], or of the last link if that is later. The
+/// links have to lead to `signer`, unless it is none: then the key is not
+/// the app's, and the package is one to try.
+fn signing_time(
+    links: &str,
+    id: &str,
+    signer: Option<&PublicKey>,
+    set: Option<&str>,
+) -> Result<u64> {
     let time = epoch(set)?;
     if links.is_empty() {
         return Ok(time);
     }
     let wrong = |why: String| Error::new(format!("{}: {why}", rollover::FILE));
     let links = rollover::read(links).map_err(wrong)?;
-    let Some(first) = links.first() else { return Ok(time) };
-    let since = rollover::chain(&links, id, &first.from, signer, None).map_err(wrong)?;
-    Ok(time.max(since.unsigned_abs()))
+    let (Some(first), Some(last)) = (links.first(), links.last()) else { return Ok(time) };
+    if let Some(signer) = signer {
+        rollover::chain(&links, id, &first.from, signer, None).map_err(wrong)?;
+    }
+    Ok(time.max(last.since.unsigned_abs()))
 }
 
 /// The time written in the bundle: that of `SOURCE_DATE_EPOCH`, if it is
@@ -549,18 +646,23 @@ pub fn sign(folder: &Path, secret: &SecretKey, time: u64) -> Result<()> {
     Ok(())
 }
 
-/// Signs the bundle `id` in `folder` with `secret` and packs it into the
-/// file `out`, which is written beside its place and takes it once it is
-/// whole and one that an install would take: a file that was there stays
-/// until then.
+/// Signs the bundle in `folder`, which is that of `bundle`, with `secret` and
+/// packs it into the file `out`, which is written beside its place and takes
+/// it once it is whole and one that an install would take: a file that was
+/// there stays until then. Another key than the one that `[publish]` names
+/// makes a package to try, as a job without the app's key does.
 ///
 /// # Errors
 ///
 /// If it cannot be signed or written, or an install would refuse it.
-pub fn sign_and_pack(folder: &Path, id: &str, secret: &SecretKey, out: &Path) -> Result<()> {
+pub fn sign_and_pack(folder: &Path, bundle: &Bundle, secret: &SecretKey, out: &Path) -> Result<()> {
     let links = outside::read_if_there(&folder.join(rollover::FILE), rollover::FILE_MAX)?;
     let set = std::env::var("SOURCE_DATE_EPOCH").ok();
-    let time = signing_time(&links.unwrap_or_default(), id, &secret.public(), set.as_deref())?;
+    let wanted = bundle.publish.as_ref().map(|publish| PublicKey::decode(&publish.key));
+    let public = secret.public();
+    let is_the_apps = wanted.transpose().map_err(Error::new)?.is_none_or(|key| key == public);
+    let signer = is_the_apps.then_some(&public);
+    let time = signing_time(&links.unwrap_or_default(), &bundle.id, signer, set.as_deref())?;
     sign(folder, secret, time)?;
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent).context(|| format!("making {}", parent.display()))?;

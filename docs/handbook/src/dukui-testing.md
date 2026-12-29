@@ -115,6 +115,22 @@ dukovo test --accept editor
 That takes the images whose names begin with `editor`. Where `CI` is set
 none is taken.
 
+Version control keeps every image that was ever there, so keep few and small
+ones. Two ways help, and neither lets a pixel slip:
+
+- **Keep a checksum in place of an image** for the further looks of a window
+  that has an image, as below. It is one line of text for each look, in
+  `tests/golden/editor.sums`. A test that fails still leaves the image as it is
+  drawn now; only the old one is not there to look at.
+- **Keep an image of the part that is new**, as
+  `app.find(Role::Group, "Paused").snapshot("paused-part")` does. With
+  `app.snapshot_in("paused", Variants::DEFAULT.as_checksums())` beside it, the
+  window around the part is compared too.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/testing/running.rs:Variants}}
+```
+
 ## Random use
 
 `explore` uses the app at random, as a person and a client could, and checks
@@ -161,11 +177,12 @@ itself. It plays the steps from its own beginning, so a component that was
 given other data there can end in another state in the app.
 
 `is_whole()` is false when the recording no longer fits the app, and `played`
-says why. Three things keep a recording from fitting:
+says why. Four things keep a recording from fitting:
 
 - a command that carries a type which cannot be written down. DukUI's own
   types can, and so can a type of yours with `#[derive(CommandArg)]` or with
   serde's derives, as below. A `Secret` is written as an empty one;
+- a document of more than 4 MB, or one that is a folder of files;
 - an app that asks the clock or chance by itself and not through `cx`;
 - a command that was removed or takes something else since.
 

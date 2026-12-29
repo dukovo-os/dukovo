@@ -97,7 +97,7 @@ impl Kind {
     pub fn icon(self) -> &'static str {
         match self {
             Kind::Folder | Kind::LinkToFolder => "folder",
-            Kind::Link => "emblem-symbolic-link",
+            Kind::Link => "insert-link",
             Kind::Known(kind) => kind.icon(),
             Kind::Program => "application-x-executable",
             Kind::BrokenLink | Kind::Ending(_) | Kind::File => "application-octet-stream",

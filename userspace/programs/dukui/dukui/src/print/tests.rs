@@ -5,12 +5,13 @@
 //! written to.
 
 use std::iter;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use dukui_pdf::read::Pdf;
 use dukui_render::geometry::Rect;
 use dukui_render::image::{Alpha, Image};
 use dukui_render::scene::Scene;
+use sysapi::time::thread_cpu_ns;
 
 use super::{Next, Picture, Printing, Table};
 use crate::prelude::*;
@@ -208,9 +209,10 @@ fn report(pages: usize) -> TextDocument {
 #[test]
 fn a_hundred_pages_of_text_are_a_small_file_and_soon_written() {
     let job = print::Text::new(&report(100));
-    let began = Instant::now();
+    // The time that this thread ran, whatever else keeps the computer busy.
+    let began = thread_cpu_ns();
     let file = pdf::write(&job, &Paper::LETTER).expect("the job is written");
-    let took = began.elapsed();
+    let took = Duration::from_nanos(thread_cpu_ns() - began);
     assert!(Pdf::read(&file).pages() >= 100);
     assert!(file.len() < 1_000_000, "{} bytes", file.len());
     // The limit is for a release build; a test's own is many times slower.

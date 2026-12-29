@@ -146,6 +146,7 @@ impl Text {
                         if text.is_empty() {
                             return 1;
                         }
+                        let options = options.for_paragraph(text);
                         let laid = paper.lay_out(text, style, &options, width);
                         u32::try_from(laid.line_count()).unwrap_or(u32::MAX).max(1)
                     };
@@ -201,6 +202,7 @@ impl PrintJob for Text {
             if text.trim().is_empty() {
                 continue;
             }
+            let options = options.for_paragraph(&text);
             let laid = paper.lay_out(&text, &self.style, &options, Some(area.width()));
             let top = area.top() + at as f64 * self.line_height();
             painter.tagged(Tag::Paragraph, Some(paragraph as u64), |painter| {

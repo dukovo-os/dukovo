@@ -119,5 +119,6 @@ takes](../guides/elements.md) has `.padding`, `.width`, `.tooltip` and the rest.
 | `app.expect_none(Role::Label, "Error")` | fails when it is |
 | `app.check_accessibility()` | reads it as a screen reader does |
 | `app.snapshot("editor")` | compares with a picture |
+| `app.snapshot_in("editor", Variants::SCHEMES.as_checksums())` | compares other looks, with a line of text kept for each |
 
 [All of them](reference:TestApp)

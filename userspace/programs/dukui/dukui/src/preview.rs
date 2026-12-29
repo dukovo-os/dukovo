@@ -12,9 +12,11 @@
 //! output. In variants (`variants`), each is shown by a `TestApp` of its
 //! own, still, and its picture and what is wrong with it go to files.
 //!
-//! Nothing of it reaches the developer's own files or accounts: the app's
-//! data folder and the home its choosers show are made for the run and go
-//! with it (`stay`).
+//! The app's data folder and the home its choosers show are made for the run
+//! and go with it (`stay`), and DukUI's file calls refuse every path outside
+//! of them (`file/within.rs`). There is no sandbox around the program: what
+//! its code does by the standard library, or by another, reaches what the
+//! developer may reach.
 //!
 //! With the feature `window` an app that `cargo run` starts opens a window
 //! of the developer's own system, and so does the window of `dukovo

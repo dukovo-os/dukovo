@@ -17,9 +17,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-use dukui_render::icon::IconSet;
-#[cfg(not(any(test, feature = "testing")))]
-use dukui_render::icon::SYSTEM_ICONS;
+use dukui_render::icon::{IconSet, SYSTEM_ICONS};
 use dukui_text::{Direction, Fonts, Shaper};
 use dukui_tokens::Resolved;
 use unic_langid::LanguageIdentifier;
@@ -33,10 +31,14 @@ use crate::window_tree::env::{Env, Shared};
 /// The fonts, words, icons and pictures that pages are made with.
 #[derive(Clone)]
 pub(crate) struct Kit {
-    pub(crate) shaper: Shaper,
     words: Arc<Words>,
-    look: Arc<Look>,
+    /// What the app draws with, or none for the system's, which are read
+    /// only once a page or a picture needs them.
+    drawn: Option<Drawn>,
 }
+
+/// The fonts and the look that an app draws with.
+type Drawn = (Shaper, Arc<Look>);
 
 /// The messages and the languages they are read in.
 struct Words {
@@ -59,7 +61,7 @@ pub(crate) struct Look {
 
 thread_local! {
     /// The fonts and the look of the app whose UI thread this is.
-    static WINDOWS: RefCell<Option<(Shaper, Arc<Look>)>> = const { RefCell::new(None) };
+    static WINDOWS: RefCell<Option<Drawn>> = const { RefCell::new(None) };
     /// The kit last made here, with the translations it was made from.
     static MADE: RefCell<Option<(Rc<Translations>, Kit)>> = const { RefCell::new(None) };
     /// The kit that work of the app's runs with on this pool thread.
@@ -69,7 +71,7 @@ thread_local! {
 }
 
 /// Takes what the windows of this thread's app draw with from `env`, that of
-/// one of them.
+/// one of them or, before the first, of one it would open.
 pub(crate) fn looks_as(env: &Env) {
     let look = Look {
         icons: env.icons.directory().to_owned(),
@@ -102,8 +104,8 @@ pub(crate) fn carried<A, R>(
 }
 
 impl Kit {
-    /// The kit of the app this thread works for. A program without a window
-    /// has the system's fonts and speaks English.
+    /// The kit of the app this thread works for. A program that is no app
+    /// with windows has the system's fonts and speaks English.
     pub(crate) fn current() -> Kit {
         if let Some(kit) = CARRIED.with_borrow(Clone::clone) {
             return kit;
@@ -122,8 +124,7 @@ impl Kit {
             formats: translations.formats().cloned(),
             direction: translations.direction(),
         });
-        let (shaper, look) = WINDOWS.with_borrow(Clone::clone).unwrap_or_else(without_windows);
-        let kit = Kit { shaper, words: Arc::clone(&words), look };
+        let kit = Kit { words: Arc::clone(&words), drawn: WINDOWS.with_borrow(Clone::clone) };
         // They are this thread's words already, so it need not make them.
         ENTERED.set(Some(words));
         pieces::set_current(Rc::clone(&translations), catalog);
@@ -133,9 +134,15 @@ impl Kit {
 
     /// The same with a cache of its own for the text it lays out, so a long
     /// print pushes nothing out of what the windows keep.
-    pub(crate) fn apart(mut self) -> Kit {
-        self.shaper = self.shaper.apart();
-        self
+    pub(crate) fn apart(self) -> Kit {
+        let (shaper, look) = self.drawn();
+        let drawn = Some((shaper.apart(), Arc::clone(look)));
+        Kit { drawn, ..self }
+    }
+
+    /// The fonts it lays text out with.
+    pub(crate) fn shaper(&self) -> &Shaper {
+        &self.drawn().0
     }
 
     /// Has this thread format words, numbers and dates as the app's windows
@@ -173,7 +180,11 @@ impl Kit {
 
     /// What the windows draw with.
     pub(crate) fn look(&self) -> &Look {
-        &self.look
+        &self.drawn().1
+    }
+
+    fn drawn(&self) -> &Drawn {
+        self.drawn.as_ref().unwrap_or_else(|| without_windows())
     }
 
     /// What a view needs that this thread lays out, with its pictures from
@@ -182,10 +193,10 @@ impl Kit {
         self.enter();
         let (translations, catalog) = pieces::current();
         // Read anew, as a set stays on the thread that draws with it.
-        let folder = &self.look.icons;
+        let folder = &self.look().icons;
         let icons = IconSet::open(folder).unwrap_or_else(|_| IconSet::empty(folder));
         Shared {
-            shaper: self.shaper.clone(),
+            shaper: self.shaper().clone(),
             catalog,
             translations,
             icons: Rc::new(icons),
@@ -194,21 +205,29 @@ impl Kit {
     }
 }
 
-/// The fonts and the look of a program that has no window: the system's.
-fn without_windows() -> (Shaper, Arc<Look>) {
-    static SYSTEM: OnceLock<(Shaper, Arc<Look>)> = OnceLock::new();
-    #[cfg(not(any(test, feature = "testing")))]
-    let (fonts, icons) = (Fonts::system, || PathBuf::from(SYSTEM_ICONS));
-    #[cfg(any(test, feature = "testing"))]
-    let (fonts, icons) = (Fonts::for_tests, || IconSet::for_tests().directory().to_owned());
-    let made = SYSTEM.get_or_init(|| {
+/// The fonts and the look of a program that is no app with windows: the
+/// system's.
+fn without_windows() -> &'static Drawn {
+    static SYSTEM: OnceLock<Drawn> = OnceLock::new();
+    SYSTEM.get_or_init(|| {
+        let (fonts, icons) = fonts_and_icons();
         let look = Look {
-            icons: icons(),
+            icons,
             bundle: None,
             scheme: Scheme::default(),
             tokens: Resolved::built_in().clone(),
         };
-        (Shaper::new(fonts()), Arc::new(look))
-    });
-    made.clone()
+        (Shaper::new(fonts), Arc::new(look))
+    })
+}
+
+/// The system's fonts and the folder of its icons. A test has the tests' own,
+/// which are where it was built: a program for tests that runs elsewhere has
+/// the system's, as any other.
+fn fonts_and_icons() -> (Fonts, PathBuf) {
+    #[cfg(any(test, feature = "testing"))]
+    if let Some(icons) = IconSet::tests_folder() {
+        return (Fonts::for_tests(), icons);
+    }
+    (Fonts::system(), PathBuf::from(SYSTEM_ICONS))
 }

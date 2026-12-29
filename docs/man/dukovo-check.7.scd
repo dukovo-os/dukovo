@@ -207,10 +207,10 @@ the function calls.
 
 *bundle*, *project*, *manifest*, *files*, *icon*
 	_bundle.toml_ or _Cargo.toml_ says something that no app can have, names
-	a file that is not there or holds a line that nothing reads. The
-	finding is at the line. *--fix* corrects a key that is one letter off,
-	and takes away a *version* that _Cargo.toml_ has already.
-	*bundle.toml*(5) has every key.
+	a file that is not there, gives a command the name of one of the
+	system's own or holds a line that nothing reads. The finding is at the
+	line. *--fix* corrects a key that is one letter off, and takes away a
+	*version* that _Cargo.toml_ has already. *bundle.toml*(5) has every key.
 
 *permissions*
 	The code uses what _bundle.toml_ does not ask for, so the app would be
@@ -229,7 +229,10 @@ the function calls.
 	clients can do, is not what the code declares. A file whose commands the
 	program does not have would offer what does not work: delete it. A
 	command that the folder lacks is advice, since *dukovo run*, *dukovo
-	test* and *dukovo pack* write it.
+	test* and *dukovo pack* write it. It is an error for the program that
+	*dukovo pack* packs, as is a command in the folder that the program
+	lacks. Commands of another crate of the app's workspace are offered to no
+	script or AI client, which is advice too.
 
 *unanswered*
 	A command, a service or a bundle of files has a _commands_ folder.

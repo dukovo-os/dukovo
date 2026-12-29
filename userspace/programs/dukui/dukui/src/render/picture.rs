@@ -18,20 +18,20 @@ use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::image::{Alpha, Image};
 use dukui_render::scene::Scene;
 use dukui_render::tiles::{Pixels, Renderer};
-use dukui_tokens::{Resolved, Token};
+use dukui_tokens::Token;
 
 use super::{FrameWorkers, Painter};
 use crate::element::Element;
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::print::Kit;
-use crate::style::Scheme;
+use crate::style::{Scheme, built_in};
 use crate::widget::Constraints;
 use crate::window_tree::apart::Apart;
 use crate::window_tree::env::Env;
 use crate::window_tree::paint;
 
-/// How long the pictures in a view may take to be read, before placeholders
-/// stand for them.
+/// How long the pictures in a view may take to be read for a [`picture`],
+/// before placeholders stand for them.
 const PICTURES: Duration = Duration::from_secs(5);
 
 /// The command type of a view that sends nothing: it has no values, so a
@@ -126,8 +126,9 @@ impl PictureOptions {
 /// Draws the view that `make` gives into a picture, as `options` say.
 ///
 /// It takes as long as a window's first frame does and reads the pictures in
-/// the view first, so an app calls it in a task. `make` moves there with the
-/// data the view shows:
+/// the view first, so an app calls it in a task. A picture in the view that
+/// has not been read after five seconds, and any after it, is left to its
+/// placeholder. `make` moves there with the data the view shows:
 ///
 /// ```no_run
 /// use dukui::prelude::*;
@@ -144,7 +145,8 @@ impl PictureOptions {
 #[expect(clippy::needless_pass_by_value, reason = "the options are made for the call")]
 pub fn picture(make: impl FnOnce() -> Element<Static>, options: PictureOptions) -> Image {
     let PictureOptions { size, scale, scheme, background } = options;
-    let mut env = still_env(&Kit::current(), scheme);
+    let until = Instant::now() + PICTURES;
+    let mut env = still_env(&Kit::current(), scheme, Some(until));
     env.scale = scale;
     let background = match background {
         Background::Transparent => None,
@@ -179,24 +181,14 @@ pub(crate) fn drawn(size: Size, scale: f64, draw: impl FnOnce(&mut Painter<'_>))
 
 /// What a view that is drawn once is laid out by: `kit`'s fonts and words, the
 /// colors of `scheme` or of the person's, and pictures that are read as the
-/// layout asks for them.
-pub(crate) fn still_env(kit: &Kit, scheme: Option<Scheme>) -> Env {
+/// layout asks for them, `until` then where one is given.
+pub(crate) fn still_env(kit: &Kit, scheme: Option<Scheme>, until: Option<Instant>) -> Env {
     let look = kit.look();
     let pictures = Pictures::new(look.bundle.clone(), DEFAULT_BUDGET);
-    let shared = kit.shared(pictures.at_once(Instant::now() + PICTURES));
-    let tokens = |scheme: Scheme| {
-        Rc::new(match scheme {
-            of_person if of_person == look.scheme => look.tokens.clone(),
-            Scheme::Dark => Resolved::built_in().clone(),
-            Scheme::Light => Resolved::built_in_light().clone(),
-            Scheme::HighContrast => Resolved::built_in_high_contrast().clone(),
-        })
-    };
+    let shared = kit.shared(pictures.at_once(until));
     let scheme = scheme.unwrap_or(look.scheme);
-    let mut env = Env::new(scheme, tokens(scheme), &shared);
-    for other in [Scheme::Dark, Scheme::Light].into_iter().filter(|other| *other != scheme) {
-        env.add_scheme(other, tokens(other));
-    }
+    let tokens = if scheme == look.scheme { &look.tokens } else { built_in(scheme) };
+    let mut env = Env::new(scheme, Rc::new(tokens.clone()), &shared);
     // Nothing moves in a picture, and nothing is behind it to shine through.
     env.reduce_motion = true;
     env.reduce_transparency = true;

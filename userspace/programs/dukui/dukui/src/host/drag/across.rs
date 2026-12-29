@@ -124,7 +124,11 @@ impl WindowHost {
         mut session: Box<Session>,
         end: DragEnd,
     ) {
-        let DragEnd::Elsewhere(effect) = end else { return self.end_drag(app, *session) };
+        let effect = match end {
+            DragEnd::Elsewhere(effect) => effect,
+            DragEnd::LetGo => return self.let_go_outside(app, session),
+            DragEnd::Here | DragEnd::Nowhere => return self.end_drag(app, *session),
+        };
         // Whoever takes files does with them what the drop does.
         let files = session.kinds.contains(&DataKind::Files);
         let operation = if files { DropOperation::Copy } else { DropOperation::of(effect) };

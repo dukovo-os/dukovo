@@ -23,7 +23,7 @@ use crate::drives::Drive;
 use crate::kinds;
 use crate::list::{Item, What};
 use crate::paste::Pasting;
-use crate::places::{NETWORK, PHONES, Places, Where, has_trash};
+use crate::places::{NETWORK, PHONES, Places, Where, computer_of, has_trash};
 use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
 use crate::work::words;
@@ -225,7 +225,13 @@ impl<'a> Around<'a> {
             Does::Undo if self.undo.is_none() => Some(t!("file-kit-cannot-undo")),
             Does::Redo if self.redo.is_none() => Some(t!("file-kit-cannot-redo")),
             Does::Reopen if !self.closed_tabs => Some(t!("file-kit-cannot-reopen")),
-            Does::CloseOthers | Does::TabToWindow | Does::TabBeside if self.alone => {
+            Does::CloseOthers
+            | Does::TabToWindow
+            | Does::TabBeside
+            | Does::TabLeft
+            | Does::TabRight
+                if self.alone =>
+            {
                 Some(t!("file-kit-cannot-alone"))
             }
             Does::RenameDrive if self.drive.is_some_and(Drive::is_read_only) => {
@@ -244,6 +250,7 @@ impl<'a> Around<'a> {
             Does::SelectAll | Does::SelectOthers | Does::SelectByName if self.rows == 0 => {
                 Some(t!("file-kit-cannot-choose"))
             }
+            Does::SelectKind if self.chosen.is_empty() => Some(t!("file-kit-cannot-with-nothing")),
             Does::EmptyTrash if *self.at == Where::Trash && self.rows == 0 => {
                 Some(t!("file-kit-cannot-empty"))
             }
@@ -294,6 +301,7 @@ impl<'a> Around<'a> {
             Does::Rename => Act::Rename,
             Does::Copy | Does::CopyTo | Does::CopyInto(_) | Does::CopyBeside => Act::Copy,
             Does::Duplicate | Does::MakeLink | Does::UseAsTemplate => Act::Copy,
+            Does::PutOnDesktop => Act::Copy,
             Does::ExtractHere | Does::ExtractTo | Does::Compress => Act::Copy,
             Does::PutBack | Does::PutBackTo => Act::PutBack,
             Does::CopyPath
@@ -334,6 +342,7 @@ impl<'a> Around<'a> {
                 Does::Rename
                     | Does::Duplicate
                     | Does::MakeLink
+                    | Does::PutOnDesktop
                     | Does::ExtractHere
                     | Does::Compress
                     | Does::NewFolderWithThese
@@ -356,8 +365,16 @@ impl<'a> Around<'a> {
     /// Why `does`, which is `act`, cannot be done with files as they were:
     /// they can be looked at, and copied to somewhere else.
     fn refusal_in_the_past(&self, does: &Does, act: &Act) -> Option<Text> {
-        let is_put_beside =
-            matches!(does, Does::Duplicate | Does::MakeLink | Does::ExtractHere | Does::Compress);
+        // A link would lead to what the past has, so it is refused like what
+        // goes beside its file.
+        let is_put_beside = matches!(
+            does,
+            Does::Duplicate
+                | Does::MakeLink
+                | Does::PutOnDesktop
+                | Does::ExtractHere
+                | Does::Compress
+        );
         let may_be = matches!(act, Act::Look | Act::Copy | Act::PutBack) && !is_put_beside;
         if may_be { None } else { self.shut_here() }
     }
@@ -407,6 +424,10 @@ impl<'a> Around<'a> {
     }
 
     fn shut(&self, folder: &str) -> Option<Text> {
+        if computer_of(folder).is_some() {
+            // It holds what the computer shares, and nothing else.
+            return Some(t!("file-kit-cannot-here"));
+        }
         closed(folder, self.places.home()).map(words::kept)
     }
 

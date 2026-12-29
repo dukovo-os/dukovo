@@ -34,7 +34,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 
-use dkv::develop::{check_id, id_of, is_developed};
+use dkv::develop::{FromFolder, check_id, id_of, is_developed};
 use manifest::bundle::Manifest;
 use manifest::unseen::hides_characters;
 use system_release::list::TEST_MACHINE;
@@ -116,16 +116,21 @@ pub(super) fn with_folder(
     let Some(one) = registry.developed(user.uid, id).filter(|_| is_developed(id)) else {
         return question;
     };
+    let is_package = FromFolder::of(id) == Some(FromFolder::Package);
     let mut added = registry.developing.keys_of(user.uid);
     let signed = match added.find(|added| added.key == one.app.key) {
-        Some(added) => format!("with your key of {}", added.from),
-        None => "by you".into(),
+        // The key is that of who tries it, not of who made it.
+        _ if is_package => "is a package that somebody else made".to_string(),
+        Some(added) => format!("is signed with your key of {}", added.from),
+        None => "is signed by you".into(),
     };
     let folder = folder_shown(&one.path, &user.home);
-    let holds =
-        if is_kept(id, permission) { "holds until you remove it" } else { "is for this run" };
-    let whole =
-        format!("{question}. It runs from {folder} and is signed {signed}. The answer {holds}.");
+    let holds = match is_kept(id, permission) {
+        true if is_package => "holds until you try another",
+        true => "holds until you remove it",
+        false => "is for this run",
+    };
+    let whole = format!("{question}. It runs from {folder} and {signed}. The answer {holds}.");
     let fits = whole.chars().count() <= accounts::request::PROMPT_SHOWN_MAX;
     if fits { whole } else { question }
 }
@@ -295,16 +300,16 @@ struct App {
 
 impl App {
     /// Reads the app in the folder at `path` ([`open`]) for the account
-    /// `uid`, to run under its release's ID with `release_id`. Its files are
-    /// not looked at: [`App::check`] does that.
+    /// `uid`, to run as `what`, or with none under its release's ID. Its
+    /// files are not looked at: [`App::check`] does that.
     fn read(
         shared: &Shared,
         uid: u32,
-        (path, release_id): (&str, bool),
+        (path, what): (&str, Option<FromFolder>),
         sent: Option<&File>,
     ) -> Result<App, String> {
         allowed(fs::read_to_string(SETTINGS))?;
-        if release_id {
+        if what.is_none() {
             on_a_test_machine(&Path::new("/system").join(TEST_MACHINE))?;
         }
         let folder = open(path, sent)?;
@@ -312,10 +317,11 @@ impl App {
         check_key(&shared.lock(), uid, &signed.key)?;
         let released = signed.manifest.full_id();
         check_id(&released)?;
-        if !release_id {
-            let id = id_of(&signed.manifest.id.0);
+        if let Some(what) = what {
+            let id = id_of(&signed.manifest.id.0, what);
             manifest::bundle::check_id(&id).map_err(|_| {
-                format!("its ID, {}, is too long to have .dev behind it", signed.manifest.id)
+                let (id, ending) = (&signed.manifest.id, what.ending());
+                format!("its ID, {id}, is too long to have {ending} behind it")
             })?;
             signed.manifest.id.0 = id;
         }
@@ -444,7 +450,8 @@ pub(super) fn read_kept() -> Developing {
 /// What `develop` asks for.
 pub(super) struct Ask<'a> {
     pub(super) path: &'a str,
-    pub(super) release_id: bool,
+    /// What the app is; none for one that runs under its release's ID.
+    pub(super) what: Option<FromFolder>,
     pub(super) fresh: bool,
 }
 
@@ -464,26 +471,27 @@ pub(super) fn develop(
                     develops it"
             .into());
     }
-    let done = run_from(shared, asker, ask, sent, managed_check)?;
+    let done = run_from(shared, &account(asker)?, ask, sent, managed_check)?;
     connection.send(&Answer::Developed(done.clone())).map_err(|e| format!("{e}"))?;
     Ok(format!("{} {} runs from {}", done.id, done.version, ask.path))
 }
 
-/// Has the app in the folder `sent` run from there for `asker`, once it is
+/// Has the app in the folder `sent` run from there for `user`, once it is
 /// checked and `managed` says that nobody who manages the account minds.
 fn run_from(
     shared: &Shared,
-    asker: u32,
+    user: &accounts::User,
     ask: &Ask<'_>,
     sent: &File,
     managed: impl FnOnce(u32, &Wanted<'_>) -> Result<(), String>,
 ) -> Result<Develops, String> {
-    if ask.fresh && ask.release_id {
+    if ask.fresh && ask.what.is_none() {
         return Err("under the ID of its release, its data is the installed app's, which only \
                     `bundle remove --purge` removes"
             .into());
     }
-    let app = App::read(shared, asker, (ask.path, ask.release_id), Some(sent))?;
+    let asker = user.uid;
+    let app = App::read(shared, asker, (ask.path, ask.what), Some(sent))?;
     app.check(shared, asker)?;
     let Signed { manifest, key, .. } = &app.signed;
     // Each time, and not for the first build alone: what a manager allows is
@@ -492,19 +500,53 @@ fn run_from(
     managed(asker, &Wanted { manifest, key, update: false, asks_for, from_folder: true })?;
     let one = app.developed(asker, now());
     let id = one.app.id.clone();
+    let is_package = ask.what == Some(FromFolder::Package);
+    let another = if is_package { make_way(shared, user, &id)? } else { None };
     let (before, name) = keep_new(shared, &one)?;
-    tell_history(&one, before.as_ref());
+    tell_history(&one, another.or(before).as_ref());
     // Of the same build too: while it was made, its folder may have been
     // found with nothing that may run, and the menus have left it out.
     runs::changed(shared, Place::User(asker));
-    // Once nothing refuses this build, and before the data goes from under
-    // the one that runs. An app that has one window would hand what opens it
-    // to that one.
-    runs::end_from_folder(shared, asker, &id, "its next build starts")?;
-    if ask.fresh {
-        shared.data.purge(&account(asker)?, (&id, &name))?;
+    if !is_package {
+        // Once nothing refuses this build, and before the data goes from under
+        // the one that runs. An app that has one window would hand what opens
+        // it to that one.
+        runs::end_from_folder(shared, asker, &id, "its next build starts")?;
+        if ask.fresh {
+            shared.data.purge(user, (&id, &name))?;
+        }
     }
     Ok(Develops { id, version: one.app.version, name: sheet::shown(&manifest.name.0, 60) })
+}
+
+/// Ends the package that `user` tried before under the ID `id`, and removes
+/// all that it kept and was allowed: a package starts with nothing that
+/// another left. bundled forgets that one first, so that none is started under
+/// the ID until nothing is left, however this ends. Gives what it kept of it.
+fn make_way(shared: &Shared, user: &accounts::User, id: &str) -> Result<Option<Developed>, String> {
+    let uid = user.uid;
+    let (another, name) = {
+        let mut registry = shared.lock();
+        let another = keep(&mut registry, |kept| Ok(kept.forget(uid, id)), save_apps)?;
+        (another, name_folders(&mut registry, id)?)
+    };
+    if another.is_some() {
+        runs::changed(shared, Place::User(uid));
+    }
+    runs::end_from_folder(shared, uid, id, "its next build starts")?;
+    forget_kept(shared, user, (id, &name))?;
+    remove_its_add_ons(uid, (id, &name))?;
+    Ok(another)
+}
+
+/// The name of the folders of the app `id`, which it is given if it has none.
+fn name_folders(registry: &mut Registry, id: &str) -> Result<String, String> {
+    let named = registry.names.len();
+    registry.name(base_id(id), now())?;
+    if registry.names.len() != named {
+        save(registry)?;
+    }
+    Ok(registry.folder_of(id))
 }
 
 /// Keeps `one`, and gives its ID a name for its folders: what was kept of
@@ -521,15 +563,17 @@ fn keep_new(shared: &Shared, one: &Developed) -> Result<(Option<Developed>, Stri
     let before = registry.developed(uid, id).cloned();
     let mut next = registry.developing.clone();
     next.record(one.clone())?;
-    let named = registry.names.len();
-    registry.name(base_id(id), one.app.when)?;
-    let saved = if registry.names.len() == named { Ok(()) } else { save(&registry) };
-    if let Err(why) = saved.and_then(|()| save_apps(&next)) {
-        registry.release_developed_name(base_id(id));
-        return Err(why);
+    let named = name_folders(&mut registry, id);
+    match named.and_then(|name| save_apps(&next).map(|()| name)) {
+        Ok(name) => {
+            registry.developing = next;
+            Ok((before, name))
+        }
+        Err(why) => {
+            registry.release_developed_name(base_id(id));
+            Err(why)
+        }
     }
-    registry.developing = next;
-    Ok((before, registry.folder_of(id)))
 }
 
 /// Says in the log and the history that `one` runs from its folder, where
@@ -594,17 +638,30 @@ fn not_from(id: &str, path: &str, why: &str) -> String {
     format!("{id} does not run from {path}: {why}")
 }
 
-/// Reads the folder that `uid` runs the app `id` from again.
+/// Reads the folder that `uid` runs the app `id` from again. A build may have
+/// changed since it was registered. A package may not: what is in its folder
+/// then is another, which `bundle develop --package` empties the place for.
 fn read_again(shared: &Shared, uid: u32, id: &str) -> Result<Option<App>, String> {
     let Some(kept) = shared.lock().developed(uid, id).cloned() else { return Ok(None) };
     let path = kept.path.as_str();
-    let app = App::read(shared, uid, (path, !is_developed(id)), None)
+    let app = App::read(shared, uid, (path, FromFolder::of(id)), None)
         .map_err(|why| not_from(id, path, &why))?;
     if app.id() != id {
         let why = format!("it holds {}, which `bundle develop` runs", app.id());
         return Err(not_from(id, path, &why));
     }
+    if !may_follow(&kept, &app.signed.list) {
+        let why = "it holds another package, which `bundle develop --package` runs";
+        return Err(not_from(id, path, why));
+    }
     Ok(Some(app))
+}
+
+/// Whether what has the signed list `list` runs in the place of `kept`, with
+/// what that was allowed and kept: any build of the same folder does, and of a
+/// package that very one alone.
+fn may_follow(kept: &Developed, list: &str) -> bool {
+    FromFolder::of(&kept.app.id) != Some(FromFolder::Package) || kept.app.list == list
 }
 
 /// The app `id` that `uid` runs from a folder, as it is when they are asked
@@ -662,7 +719,7 @@ pub(super) fn starts(registry: &mut Registry, one: &Developed) -> Result<bool, S
     let (uid, id) = (one.uid(), &one.app.id);
     let kept = registry.developed(uid, id).filter(|kept| kept.path == one.path);
     let kept = kept.filter(|_| check_key(registry, uid, &one.app.key).is_ok());
-    let Some(kept) = kept else {
+    let Some(kept) = kept.filter(|kept| may_follow(kept, &one.app.list)) else {
         return Err(format!("{id} or its key was removed as it started"));
     };
     let is_another = kept.app.list != one.app.list;
@@ -713,7 +770,10 @@ pub(super) fn listed(shared: &Shared, uid: u32) -> Vec<Listed> {
 /// Whether the app of `manifest` runs from a folder as `id`.
 fn released_as(manifest: &Manifest, id: &str) -> bool {
     let released = manifest.full_id();
-    released == id || id_of(&released) == id
+    match FromFolder::of(id) {
+        Some(what) => id_of(&released, what) == id,
+        None => released == id,
+    }
 }
 
 /// The apps `uid` runs from folders, as `apps` says them: those that may be
@@ -780,23 +840,12 @@ fn remove_of(shared: &Shared, user: &accounts::User, id: &str) -> Result<Option<
     let mut add_ons = String::new();
     // Under the ID of its release, all that is the installed app's.
     if is_developed(id) {
-        gone = shared.data.purge(user, (id, &name))?;
-        if let Ok(tmps) = Dir::open(&format!("{}/{uid}", signin::APPS_TMP)) {
-            let _ = tmps.remove_tree(&name, 0);
-        }
-        let mut grants = shared.grants();
-        if grants.forget(uid, id) {
-            save_grants(&grants, uid)?;
-        }
-        drop(grants);
-        // What the person added to a line is data of it too (ADR 0388).
-        if id.contains('@') {
-            add_ons = match remove_add_ons(Place::User(uid), (id, &name)) {
-                Ok(Some(folder)) => format!(", and its add-ons in {folder}"),
-                Ok(None) => String::new(),
-                Err(why) => format!("; its add-ons stay: {why}"),
-            };
-        }
+        gone = forget_kept(shared, user, (id, &name))?;
+        add_ons = match remove_its_add_ons(uid, (id, &name)) {
+            Ok(Some(folder)) => format!(", and its add-ons in {folder}"),
+            Ok(None) => String::new(),
+            Err(why) => format!("; its add-ons stay: {why}"),
+        };
     }
     {
         let mut registry = shared.lock();
@@ -821,6 +870,37 @@ fn remove_of(shared: &Shared, user: &accounts::User, id: &str) -> Result<Option<
     });
     let and = if is_developed(id) { ", and its data" } else { "" };
     Ok(Some(format!("removed {id} {}{and}{add_ons}; {path} stays", app.version)))
+}
+
+/// Removes the data and the `/tmp` of `user`'s app `id`, whose folders are
+/// called `name`, and forgets what they said of its permissions: the paths of
+/// the data that was there.
+fn forget_kept(
+    shared: &Shared,
+    user: &accounts::User,
+    (id, name): (&str, &str),
+) -> Result<Vec<String>, String> {
+    let uid = user.uid;
+    let gone = shared.data.purge(user, (id, name))?;
+    // Before the first app of a session there is no such folder.
+    let of_apps = format!("{}/{uid}", signin::APPS_TMP);
+    if let Ok(tmps) = Dir::open(&of_apps) {
+        tmps.remove_tree(name, 0).map_err(|e| format!("{of_apps}/{name}: {e}"))?;
+    }
+    let mut grants = shared.grants();
+    if grants.forget(uid, id) {
+        save_grants(&grants, uid)?;
+    }
+    Ok(gone)
+}
+
+/// Removes what `uid` added to the app `id`, whose folders are called `name`:
+/// where it was. Only a line has add-ons, which are data of it too (ADR 0388).
+fn remove_its_add_ons(uid: u32, (id, name): (&str, &str)) -> Result<Option<String>, String> {
+    if !id.contains('@') {
+        return Ok(None);
+    }
+    remove_add_ons(Place::User(uid), (id, name))
 }
 
 /// `develop-keys`: the keys that may sign the folders `asker` runs apps

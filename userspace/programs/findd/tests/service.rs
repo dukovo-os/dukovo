@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use findd::inside::Plain;
 use findd::keeper::Times;
@@ -240,6 +240,43 @@ fn a_folder_known_by_its_names_alone_is_told_of_and_read_where_that_is_asked_for
     let (rows, done) = client.find("april", Vec::new(), Inside::All);
     assert_eq!((rows.len(), done.walked), (2, vec![trial.home("")]));
     assert_eq!(client.find("april", vec![site], Inside::All).0.len(), 2);
+}
+
+#[test]
+fn a_search_in_a_link_to_a_folder_looks_through_it() {
+    let mut trial = Trial::new("link");
+    trial.write("documents/work/tax.txt", "april");
+    std::os::unix::fs::symlink("documents/work", trial.home("work")).unwrap();
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps);
+    let work = trial.home("work");
+    let (rows, done) = client.find("tax", vec![work.clone()], Inside::Index);
+    assert_eq!((rows.len(), done.walked), (1, vec![work]));
+}
+
+#[test]
+fn files_that_were_not_read_for_words_in_quotes_are_counted() {
+    let mut trial = Trial::new("unproved");
+    trial.write("documents/report 0.txt", "the annual report");
+    // The one with the phrase is the oldest, so it is the last to be read.
+    let old = SystemTime::UNIX_EPOCH + Duration::from_hours(24);
+    let file = fs::File::options().write(true).open(trial.home("documents/report 0.txt")).unwrap();
+    file.set_modified(old).unwrap();
+    for number in 1..600 {
+        trial.write(&format!("documents/report {number}.txt"), "a report, annual or not");
+    }
+    trial.start();
+    let mut client = trial.connect();
+    client.wait_for(|status| status.does == Does::Keeps && status.read == 600);
+    let (rows, done) = client.find("\"annual report\"", Vec::new(), Inside::Index);
+    assert_eq!((rows.len(), done.unproved), (0, 100));
+    // Past the limit, a file that has a phrase which must not be there is
+    // listed all the same, and counted.
+    let asked =
+        Find { most: 1_000, ..find("report -\"annual report\"", Vec::new(), Inside::Index) };
+    let (rows, done) = client.find_all(asked);
+    assert_eq!((rows.len(), done.unproved), (600, 100));
 }
 
 #[test]

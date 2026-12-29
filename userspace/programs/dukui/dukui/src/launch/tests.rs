@@ -18,6 +18,7 @@ use sysapi::net::FDS_MAX;
 use super::single::{self, HandedOver, Joined, Service, Serving, Whose};
 use super::{Request, is_for_client, opened};
 use crate::FileRef;
+use crate::file::service::stand_in::StandIn;
 use crate::opened::Opened;
 
 const APP: &str = "org.example.notes";
@@ -126,6 +127,29 @@ fn a_second_launch_hands_over_its_request_and_the_files_it_could_read() {
     assert!(!launch.is_finished(), "the launch waits until the app took its request");
     handed.taken();
     assert!(matches!(launch.join().unwrap().unwrap(), Joined::HandedOver));
+}
+
+#[test]
+fn a_file_that_docd_serves_is_opened_by_the_app_in_its_own_documents() {
+    let folder = Folder::new();
+    let app = folder.app();
+    let docd = StandIn::new(true);
+    let ticket = docd.service.ticket(&[FileRef::at(docd.file("a.txt", b"one"))], true).unwrap();
+    let mut files = docd.service.take(ticket, true).unwrap();
+    assert_eq!(files[0].read_blocking().unwrap(), b"one");
+    // Each run has a tree of its own, so that the same path is another file
+    // there, and what this one has open ends with it.
+    let served = files[0].path();
+    fs::remove_file(&served).unwrap();
+    fs::write(&served, "the app's").unwrap();
+    files.push(FileRef::chosen(folder.file("own.txt", "own")));
+    let opened = Opened { files, ..Opened::default() };
+    let launch = folder.launch(Request { opened, ..Request::default() });
+    let handed = next(&app);
+    let read = handed.request.opened.files().iter().map(|file| file.read_blocking().unwrap());
+    assert_eq!(read.collect::<Vec<_>>(), [&b"the app's"[..], b"own"]);
+    handed.taken();
+    launch.join().unwrap().unwrap();
 }
 
 #[test]

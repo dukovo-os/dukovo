@@ -169,7 +169,14 @@ const FOLDERS_LOOKED_AT_MOST: usize = 10_000;
 /// folder, by name. No link is followed, and neither what a build leaves
 /// nor a hidden folder is looked into.
 fn apps_below(root: &Path) -> Vec<(String, PathBuf)> {
-    let mut apps = Vec::new();
+    let mut apps = packages_below(root);
+    apps.retain(|(_, folder)| folder.join(bundle::FILE).is_file());
+    apps
+}
+
+/// The packages in `root` and below it, as [`apps_below`] finds apps.
+pub(crate) fn packages_below(root: &Path) -> Vec<(String, PathBuf)> {
+    let mut packages = Vec::new();
     let mut next = vec![root.to_path_buf()];
     let mut looked = 0;
     while let Some(folder) = next.pop() {
@@ -184,14 +191,12 @@ fn apps_below(root: &Path) -> Vec<(String, PathBuf)> {
                 next.push(entry.path());
             }
         }
-        if folder.join(bundle::FILE).is_file()
-            && let Some(name) = package_name(&folder)
-        {
-            apps.push((name, folder));
+        if let Some(name) = package_name(&folder) {
+            packages.push((name, folder));
         }
     }
-    apps.sort();
-    apps
+    packages.sort();
+    packages
 }
 
 /// The name of the package whose `Cargo.toml` is in `folder`.

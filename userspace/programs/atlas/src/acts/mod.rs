@@ -34,9 +34,21 @@ use crate::window::Atlas;
 impl Atlas {
     /// Does `does`, about `about`.
     pub(crate) fn act(&mut self, does: Does, about: &About, cx: &mut Cx<Atlas>) {
-        if let About::Lately(key) = about {
-            self.act_lately(&does, key, cx);
-            return;
+        match about {
+            About::Lately(key) => return self.act_lately(&does, key, cx),
+            About::These(chosen) => {
+                if self.take_up(chosen, cx) {
+                    self.act(does, &About::Chosen, cx);
+                }
+                return;
+            }
+            About::Folder(list) => {
+                if let Some(place) = self.turn_to_list(*list, cx) {
+                    self.act(does, &About::Place(place), cx);
+                }
+                return;
+            }
+            _ => {}
         }
         match does {
             Does::NewWindow => self.new_window(cx),
@@ -48,6 +60,8 @@ impl Atlas {
             Does::TabBefore => self.turn_tabs(-1, cx),
             Does::PinTab => self.pin(self.tab_of(about)),
             Does::DuplicateTab => self.duplicate_tab(self.tab_of(about), cx),
+            Does::TabLeft => self.shift_tab(self.tab_of(about), -1),
+            Does::TabRight => self.shift_tab(self.tab_of(about), 1),
             Does::TabToWindow => self.tab_to_window(self.tab_of(about), cx),
             Does::TabBeside => self.tab_beside(self.tab_of(about), cx),
             Does::SidesToTabs => self.sides_to_tabs(cx),
@@ -86,7 +100,7 @@ impl Atlas {
             Does::LookInside => self.look_inside(cx),
             Does::Uninstall => self.uninstall(cx),
             Does::ShowTarget => self.show_target(cx),
-            Does::PointElsewhere => self.ask_where_link_leads(cx),
+            Does::PointElsewhere => self.ask_where_link_leads(&self.held(), cx),
 
             Does::Cut => self.copy(true, cx),
             Does::Copy => self.copy(false, cx),
@@ -94,15 +108,16 @@ impl Atlas {
             Does::PasteLink => self.paste(true, cx),
             Does::PasteInto => self.paste_into_chosen(cx),
             Does::CopyPath => self.copy_path(about, cx),
-            Does::CopyInto(folder) => self.send_to(&Act::Copy, &folder, cx),
-            Does::MoveInto(folder) => self.send_to(&Act::Move, &folder, cx),
-            Does::CopyTo => Atlas::ask_where(Act::Copy, cx),
-            Does::MoveTo => Atlas::ask_where(Act::Move, cx),
-            Does::PutBackTo => Atlas::ask_where(Act::PutBack, cx),
+            Does::CopyInto(folder) => self.send_to(&Act::Copy, &self.held(), &folder, cx),
+            Does::MoveInto(folder) => self.send_to(&Act::Move, &self.held(), &folder, cx),
+            Does::CopyTo => self.ask_where(Act::Copy, cx),
+            Does::MoveTo => self.ask_where(Act::Move, cx),
+            Does::PutBackTo => self.ask_where(Act::PutBack, cx),
             Does::CopyBeside => self.send_beside(&Act::Copy, cx),
             Does::MoveBeside => self.send_beside(&Act::Move, cx),
             Does::Duplicate => self.duplicate(cx),
             Does::MakeLink => self.make_links(cx),
+            Does::PutOnDesktop => self.put_on_desktop(cx),
             Does::NewFolder => self.new_folder(cx),
             Does::NewFolderWithThese => self.new_folder_with_these(cx),
             Does::NewFrom(template) => self.new_from(&template, cx),
@@ -127,6 +142,7 @@ impl Atlas {
 
             Does::SelectAll => self.select_all(cx),
             Does::SelectOthers => self.select_others(),
+            Does::SelectKind => self.select_kind(),
             Does::SelectByName => self.ask_for_name(cx),
 
             Does::Look(look) => self.look_as(look, cx),
@@ -169,7 +185,7 @@ impl Atlas {
             Does::CopyAddress => self.copy_address(about, cx),
             Does::LargestFiles => self.largest_files(cx),
 
-            Does::EarlierVersions => self.earlier_versions(cx),
+            Does::EarlierVersions => self.earlier_versions(about, cx),
             Does::Properties => self.properties(about, cx),
             Does::FolderProperties => self.folder_properties(cx),
             Does::EditMenu => self.edit_menu(cx),

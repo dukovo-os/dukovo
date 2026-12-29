@@ -69,15 +69,15 @@ impl World {
     fn has(&self, app: &str, name: &str, texts: &[&str]) {
         for text in texts {
             fs::write(self.path(name), text).unwrap();
-            self.versions.keep(&self.path(name), app, Kept::Saved, None).unwrap();
+            self.versions.keep(&self.path(name), app, Kept::Saved, None, false).unwrap();
         }
     }
 
     fn texts(&self, name: &str) -> Vec<String> {
         let path = self.path(name);
-        let (rows, _) = self.versions.list(&path).unwrap();
+        let (rows, _) = self.versions.list(&path, false).unwrap();
         let texts = rows.iter().map(|row| {
-            let opened = self.versions.open(&path, &row.version().id);
+            let opened = self.versions.open(&path, &row.version().id, false);
             let (opened, file) = opened.unwrap();
             assert_eq!(opened, *row);
             std::io::read_to_string(file).unwrap()
@@ -105,16 +105,19 @@ fn what_the_person_left_out_is_a_version_that_the_file_never_was() {
         let path = world.folder.0.join("left-out");
         fs::write(&path, text).unwrap();
         let file = fs::File::open(path).unwrap();
-        world.versions.keep(&world.path("a"), "org.one", Kept::LeftOut, Some(&file)).unwrap();
+        world
+            .versions
+            .keep(&world.path("a"), "org.one", Kept::LeftOut, Some(&file), false)
+            .unwrap();
     };
     left_out("mine");
     left_out("mine");
     assert_eq!(world.texts("a"), ["mine", "one"]);
     assert_eq!(fs::read_to_string(world.path("a")).unwrap(), "one");
     // The last version is another than the file, which is unchanged since.
-    world.versions.keep(&world.path("a"), "org.one", Kept::Saved, None).unwrap();
+    world.versions.keep(&world.path("a"), "org.one", Kept::Saved, None, false).unwrap();
     assert_eq!(world.texts("a"), ["one", "mine", "one"]);
-    let (rows, _) = world.versions.list(&world.path("a")).unwrap();
+    let (rows, _) = world.versions.list(&world.path("a"), false).unwrap();
     let why: Vec<_> = rows.iter().map(|row| row.version().why).collect();
     assert_eq!(why, [Some(Kept::Saved), Some(Kept::LeftOut), Some(Kept::Saved)]);
 }
@@ -123,15 +126,18 @@ fn what_the_person_left_out_is_a_version_that_the_file_never_was() {
 fn versions_are_kept_listed_and_read_while_the_person_has_them_kept() {
     let world = World::new("settings");
     fs::write(world.path("a"), "one").unwrap();
-    assert_eq!(world.versions.list(&world.path("a")), Ok((Vec::new(), None)));
+    assert_eq!(world.versions.list(&world.path("a"), false), Ok((Vec::new(), None)));
     assert!(!world.folder.0.join("home/.local").exists());
     world.has("org.one", "a", &["one", "two"]);
     world.sets(r#"{"versions": {"keep": false}}"#);
     let off = Refused::NotKept(NoVersions::Off);
-    assert_eq!(world.versions.keep(&world.path("a"), "org.one", Kept::Saved, None), Err(off));
+    assert_eq!(
+        world.versions.keep(&world.path("a"), "org.one", Kept::Saved, None, false),
+        Err(off)
+    );
     // Those that there are stay.
     assert_eq!(world.texts("a"), ["two", "one"]);
-    assert_eq!(world.versions.list(&world.path("a")).unwrap().1, Some(NoVersions::Off));
+    assert_eq!(world.versions.list(&world.path("a"), false).unwrap().1, Some(NoVersions::Off));
     world.sets("{}");
     world.has("org.two", "a", &["three"]);
     assert_eq!(world.apps(), [("org.one".into(), 2), ("org.two".into(), 1)]);
@@ -145,10 +151,13 @@ fn what_is_no_file_or_no_version_is_refused() {
     world.has("org.one", "a", &["one"]);
     let missing = Refused::Failed(Why::Missing);
     let gone = world.path("gone");
-    assert_eq!(world.versions.keep(&gone, "org.one", Kept::Saved, None), Err(missing.clone()));
-    assert_eq!(world.versions.list(&gone), Err(missing.clone()));
+    assert_eq!(
+        world.versions.keep(&gone, "org.one", Kept::Saved, None, false),
+        Err(missing.clone())
+    );
+    assert_eq!(world.versions.list(&gone, false), Err(missing.clone()));
     for id in ["2", "", "x", "-1", "../../a", "index.json"] {
-        let opened = world.versions.open(&world.path("a"), id);
+        let opened = world.versions.open(&world.path("a"), id, false);
         assert_eq!(opened.map(|_| ()), Err(missing.clone()), "{id}");
     }
     // A link and a folder have none.
@@ -156,7 +165,7 @@ fn what_is_no_file_or_no_version_is_refused() {
     for name in ["link", ""] {
         let path = world.path(name);
         let path = path.trim_end_matches('/');
-        assert!(world.versions.keep(path, "org.one", Kept::Saved, None).is_err(), "{name}");
+        assert!(world.versions.keep(path, "org.one", Kept::Saved, None, false).is_err(), "{name}");
     }
     assert_eq!(world.texts("a"), ["one"]);
 }
@@ -192,19 +201,25 @@ fn what_docd_does_with_files_is_followed_in_its_order() {
     assert_eq!(documents(), 0);
 }
 
+/// The Trash is emptied so fast that the file is gone before docd's list of
+/// versions hears that it was thrown away.
 #[test]
-fn a_folder_that_is_emptied_from_the_trash_before_its_move_is_followed_takes_its_versions() {
-    let world = World::new("emptied");
+fn versions_go_with_a_file_that_went_before_its_move_was_followed() {
+    let world = World::new("fast");
     fs::create_dir(world.path("work")).unwrap();
     world.has("org.one", "work/a", &["a1"]);
-    fs::create_dir_all(world.path(".local/share/Trash/files")).unwrap();
-    let to_trash = world.moves("work", ".local/share/Trash/files/work");
-    fs::remove_dir_all(world.path(".local/share/Trash/files/work")).unwrap();
+    fs::create_dir_all(world.path(".local/share/Trash/files/old")).unwrap();
+    let to_trash = world.moves("work/a", ".local/share/Trash/files/old/a");
+    fs::remove_dir_all(world.path(".local/share/Trash/files/old")).unwrap();
     world.versions.follow(Follow::Did(vec![to_trash]));
     world.versions.follow(Follow::Goes { job: 1, paths: None });
     world.versions.follow(Follow::Went { job: 1 });
     assert!(world.versions.rest(WITHIN));
-    assert_eq!(world.versions.used().unwrap().bytes, 0);
+    let store = world.folder.0.join("home/.local/share/versions");
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 0);
+    // What is on a drive that was pulled out stays for when it comes back.
+    assert!(is_away("/volumes/STICK") && is_away("/network/shed/photos/a"));
+    assert!(!is_away("/volumes/STICK/.Trash-1000/files/a") && !is_away("/users/dana/a"));
 }
 
 /// The drives of a person, and one more that cannot be read.

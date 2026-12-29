@@ -79,7 +79,8 @@ impl Document for Page {
     fn print_job(&self) -> Option<Box<dyn PrintJob>> {
         let text = self.text.clone();
         Some(Box::new(print::View::new(move |_paper: &Paper| {
-            col(look::blocks(text.lines()).map(|block| block.shown()))
+            // Headings are black on paper, as the words are.
+            col(look::blocks(text.lines()).map(|block| block.shown(Token::Text)))
         })))
     }
 }

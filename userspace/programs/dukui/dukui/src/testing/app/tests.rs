@@ -12,8 +12,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
 use dukui_platform::CursorShape;
-use dukui_render::golden::{self, Golden};
-use dukui_render::kept::Kind;
+use dukui_render::golden::{self, Golden, Picture};
+use dukui_render::kept::{Kept, Kind};
+use dukui_render::sums;
 
 use super::*;
 use crate::access::{Action, Role};
@@ -131,12 +132,15 @@ impl Component for Tally {
 
 /// The message `work` panics with.
 fn panic_of(work: impl FnOnce()) -> String {
-    let panic = catch_unwind(AssertUnwindSafe(work)).expect_err("the work panics");
-    panic
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-        .unwrap_or_default()
+    panic_or_none(work).expect("the work panics")
+}
+
+/// What `work` panics with, if it does.
+fn panic_or_none(work: impl FnOnce()) -> Option<String> {
+    let panic = catch_unwind(AssertUnwindSafe(work)).err()?;
+    let words = panic.downcast_ref::<String>().cloned();
+    let words = words.or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()));
+    Some(words.unwrap_or_default())
 }
 
 /// The middle of the element of `role` named `name`, in logical pixels.
@@ -581,6 +585,34 @@ fn a_snapshot_matches_the_image_it_kept() {
     let mut kept = Golden::new(&second, folder.join("third"));
     app.take(&mut kept, "add", Variants::DEFAULT, Some(add));
     kept.finish();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn a_look_kept_as_a_checksum_is_compared_to_the_pixel() {
+    let folder = std::env::temp_dir().join(format!("dukui-test-sums-{}", std::process::id()));
+    let (images, kept) = (folder.join("images"), folder.join("kept"));
+    let looks = Variants::SCHEMES.as_checksums();
+    let mut app = TestApp::showing(Tally::default());
+    let compared = |app: &mut TestApp| {
+        let mut golden = Golden::new(&images, &kept);
+        app.take(&mut golden, "tally", looks, None);
+        panic_or_none(|| golden.finish())
+    };
+    let all = ["tally", "tally-light-100-ltr", "tally-high-contrast-100-ltr"];
+    assert_eq!(names_of(&compared(&mut app).expect("there is none yet")), all);
+    // Whoever takes them learns from what is left that no picture is kept.
+    let sums = sums::at(&images, "tally");
+    for name in all {
+        let left = Kept::of(&kept, name);
+        assert_eq!(left.checksum_in().unwrap().as_deref(), Some("tally"));
+        sums::write(&sums, name, &Picture::read(&left.now).unwrap()).unwrap();
+    }
+    assert_eq!(compared(&mut app), None);
+    assert_eq!(std::fs::read_dir(&images).unwrap().count(), 1, "one file for the three");
+    app.click(Role::Button, "Add");
+    let message = compared(&mut app).expect("another number shows");
+    assert_eq!(names_of(&message), all, "{message}");
     let _ = std::fs::remove_dir_all(&folder);
 }
 

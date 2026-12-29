@@ -6,7 +6,7 @@
 //! nfsd(8) over NFS 4.2 to the networks a share names (ADR 0343).
 //!
 //! - `share` and `share list` list the shares, and say whether sharing
-//!   is on.
+//!   is on and which share's folder is not there any more.
 //! - `share add NAME FOLDER [--read-only] [--comment TEXT] [--nfs
 //!   NETWORK]... [--nfs-sec SEC[:SEC]...]` and `share remove NAME` change
 //!   shares.toml(5), as root.
@@ -29,12 +29,13 @@ mod serving;
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 use accounts::request::{Answer, Request};
 use manifest::service;
 use manifest::shares::{self, Share, Shares};
+use sysapi::fs::own_folder;
 
 use crate::account::{self, Input};
 use crate::args::{Arg, Args};
@@ -205,6 +206,9 @@ fn list(args: &mut Args) -> Result<i32, Fail> {
             let sec = if share.nfs_sec.is_empty() { "sys".into() } else { share.nfs_sec.join(":") };
             println!("{:width$}  NFS: {} (sec={sec})", "", share.nfs.join(", "));
         }
+        if is_gone(share) {
+            println!("{:width$}  Not served: the folder that was shared is not there any more", "");
+        }
     }
     Ok(0)
 }
@@ -267,12 +271,30 @@ fn described(args: &mut Args, subcommand: &str) -> Result<Share, Fail> {
         return Err(usage("--no-smb leaves nobody who could open it without --nfs".into()));
     }
     root_only("shares folders")?;
-    let folder = fs::canonicalize(&folder).map_err(|e| util::failed(&folder, e))?;
-    if !folder.is_dir() {
+    let (folder, inode) = found(Path::new(&folder))?;
+    Ok(Share { name, folder, inode, comment, read_only, smb, nfs, nfs_sec })
+}
+
+/// The folder at `path` as a share names it: by the path that leads to it
+/// through no link, and by its number, if a share can say one that large.
+fn found(path: &Path) -> Result<(String, Option<u64>), Fail> {
+    let folder = fs::canonicalize(path).map_err(|e| util::failed(&path.display(), e))?;
+    let is = fs::metadata(&folder).map_err(|e| util::failed(&folder.display(), e))?;
+    if !is.is_dir() {
         return Err(fail(format!("{} is not a folder", folder.display())));
     }
-    let folder = folder.to_string_lossy().into_owned();
-    Ok(Share { name, folder, comment, read_only, smb, nfs, nfs_sec })
+    let inode = Some(is.ino()).filter(|&inode| i64::try_from(inode).is_ok());
+    Ok((folder.to_string_lossy().into_owned(), inode))
+}
+
+/// Whether the folder that was shared is certainly not at its path any more,
+/// so that nothing is served there. It is not said of one that cannot be
+/// looked at.
+fn is_gone(share: &Share) -> bool {
+    match own_folder(Path::new(&share.folder)) {
+        Ok(folder) => !share.is_of(folder.ino()),
+        Err(e) => matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory),
+    }
 }
 
 /// "read-only", or "read-write".
@@ -462,4 +484,40 @@ fn password(args: &mut Args) -> Result<i32, Fail> {
         Answer::Refused(why) => return Err(fail(why)),
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_share_notes_its_folder_and_misses_it_when_it_is_gone() {
+        let place = std::env::temp_dir().canonicalize().unwrap();
+        let place = place.join(format!("share-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        let at = |name: &str| place.join(name);
+        fs::create_dir_all(at("lake")).unwrap();
+        std::os::unix::fs::symlink("lake", at("link")).unwrap();
+        // By a link the folder that it leads to is shared.
+        let (folder, inode) = found(&at("link")).unwrap();
+        assert_eq!(Path::new(&folder), at("lake"));
+        assert_eq!(inode, Some(fs::metadata(at("lake")).unwrap().ino()));
+        assert!(found(&at("missing")).is_err());
+        let share = |inode| {
+            let text = format!("[[share]]\nname = \"Lake\"\nfolder = \"{folder}\"\n");
+            let share = shares::from_toml(&text).unwrap().shares.remove(0);
+            Share { inode, ..share }
+        };
+        let (noted, of_its_path) = (share(inode), share(None));
+        assert!(!is_gone(&noted) && !is_gone(&of_its_path));
+        fs::rename(at("lake"), at("moved")).unwrap();
+        assert!(is_gone(&noted) && is_gone(&of_its_path));
+        // Another folder in its place is not the shared one.
+        fs::create_dir(at("lake")).unwrap();
+        assert!(is_gone(&noted) && !is_gone(&of_its_path));
+        fs::remove_dir(at("lake")).unwrap();
+        std::os::unix::fs::symlink("moved", at("lake")).unwrap();
+        assert!(is_gone(&noted) && is_gone(&of_its_path));
+        fs::remove_dir_all(&place).unwrap();
+    }
 }

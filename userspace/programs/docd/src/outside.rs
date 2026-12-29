@@ -28,7 +28,9 @@ use std::time::{Duration, SystemTime};
 use file_inside::Workers;
 use file_job::files::{Files, reach};
 use file_job::system::System;
+use file_job::why::why;
 use file_work::allow::{self, Refused, Running, Socket, Told};
+use file_work::apps;
 use file_work::ask::{Answer, Answered, Ask, Asked, Hello, VERSION};
 use file_work::plan::{Moment, Person, Seen, Word};
 use file_work::served::Folder;
@@ -42,24 +44,25 @@ use sysapi::{lineage, net};
 use crate::authd::{AsRoot, Authd, Line};
 use crate::bundled::Bundled;
 use crate::desk::Conn;
-use crate::documents::{COPIES, Common, RUNS, remove_copy, tidy};
+use crate::documents::{COPIES, Common, RUNS, remove_copies, remove_copy, tidy};
 use crate::drafts::Drafts;
 use crate::finder::{self, Starts, findd};
 use crate::handing::Handing;
 use crate::hands::Hands;
 use crate::jobs::Order;
-use crate::kept::{Changed, Kept};
+use crate::kept::{Changed, Kept, Wrote};
 use crate::looks::{self, Looks};
 use crate::outbox::Outbox;
 use crate::process::{Process, Processes, Start, attend, file_job, thread};
 use crate::recent::Recents;
 use crate::records::{Loaded, Note, Record, Records};
 use crate::report::report;
-use crate::service::{Does, Heard, Now, Service};
+use crate::service::{Before, Does, Heard, Now, Service};
 use crate::sharing::{self, Touched};
-use crate::tasks::Request;
+use crate::tasks::{Came, Request};
 use crate::trash::Trash;
 use crate::versions::{self, Versions};
+use crate::watches::{Followed, Watches};
 use crate::who::{App, Who};
 
 /// Where docd keeps what it writes down, in the person's home.
@@ -251,6 +254,8 @@ pub struct Outside {
     serves: Vec<UnixStream>,
     processes: Arc<Processes>,
     insides: Looks,
+    /// The files that apps follow.
+    watches: Watches,
     /// Where the words of the jobs go that run.
     words: BTreeMap<u64, Sender<Word>>,
     /// The prompts that are open, by their jobs: their numbers, and the
@@ -299,11 +304,11 @@ impl Outside {
             versions,
         } = given;
         let (to, events) = mpsc::sync_channel(EVENTS_MAX);
-        let (records, cut_off) = match opened(&state.join("jobs")) {
-            Ok((records, cut_off)) => (Some(records), cut_off),
+        let (records, before) = match opened(&state.join("jobs")) {
+            Ok((records, before)) => (Some(records), before),
             Err(why) => {
                 report(&format!("{}: {why}: no job goes on after a crash", state.display()));
-                (None, Vec::new())
+                (None, Before::default())
             }
         };
         let (writes, writing) = mpsc::channel();
@@ -322,10 +327,14 @@ impl Outside {
             move || sharing::say(&authd, me, &touched)
         })?;
         let (common, keeper) = common(&person, &state, desktop, &to)?;
+        let watches = Watches::new(common.clone(), {
+            let to = to.clone();
+            move |(conn, id)| send(&to, Heard::Listed { conn, id })
+        })?;
         let marks = u32::from_ne_bytes(sysapi::random::bytes()?);
         let now = now();
         Ok(Outside {
-            service: Service::new(person.clone(), cut_off, common.clone(), marks, now),
+            service: Service::new(person.clone(), before, common.clone(), marks, now),
             person,
             trash: Arc::new(trash),
             authd,
@@ -343,6 +352,7 @@ impl Outside {
             serves: Vec::new(),
             processes: Arc::new(Processes::new(start)),
             insides,
+            watches,
             words: BTreeMap::new(),
             prompts: BTreeMap::new(),
             writes,
@@ -371,8 +381,9 @@ impl Outside {
             report("some versions do not know yet where their files went");
         }
         // Whatever is still to be written down is.
-        let Outside { writes, writer, keeper: (changed, keeper), .. } = self;
-        drop(writes);
+        let Outside { writes, writer, keeper: (changed, keeper), events, .. } = self;
+        // What they say is not heard any more, and does not hold them up.
+        drop((writes, events));
         let _ = changed.send(Changed::End);
         let _ = writer.join();
         let _ = keeper.join();
@@ -394,6 +405,10 @@ impl Outside {
         if self.looks <= tick {
             self.looks = tick + LOOKS_EVERY;
             self.look_for_old();
+            let copies = self.handing.common.hands.let_go_of_old();
+            if !copies.is_empty() {
+                self.act(Does::DropCopies(copies));
+            }
             self.insides.sweep();
             self.look_at_versions();
         }
@@ -421,6 +436,7 @@ impl Outside {
                 {
                     program.end();
                     self.insides.left(conn);
+                    self.watches.left(conn);
                 }
                 if let Heard::Over { job } = heard {
                     self.words.remove(&job);
@@ -635,7 +651,21 @@ impl Outside {
                     }
                 });
             }
-            Does::Unwanted { conn, id } => self.insides.drop((conn, id)),
+            Does::Watch { conn, id, file, place } => {
+                let Some(program) = self.programs.get(&conn) else { return };
+                let Some(app) = program.who.app().map(|app| app.key.clone()) else { return };
+                let followed = Followed { app, file, place, outbox: program.outbox.clone() };
+                let follow = self.watches.follow((conn, id), followed);
+                self.aside(move |to| {
+                    if !follow() {
+                        send(to, Heard::Listed { conn, id });
+                    }
+                });
+            }
+            Does::Unwanted { conn, id } => {
+                self.insides.drop((conn, id));
+                self.watches.drop((conn, id));
+            }
             Does::Start { job, order } => {
                 let (words, hears) = self.words_to(job);
                 self.processes.run(order, words, hears);
@@ -916,33 +946,49 @@ fn common(
         state: real(state.to_str().ok_or(io::ErrorKind::InvalidInput)?),
         now: || now().wall,
     };
-    // What the runs before left, which nobody has any more.
-    tidy(&state.join(RUNS));
-    let _ = std::fs::remove_dir_all(state.join(COPIES));
+    // What the runs before left. An app that outlived them still has its
+    // copies.
+    thread("tidy", tidy(&state.join(RUNS)))?;
+    remove_copies(&state.join(COPIES), &hands.copies());
     let to = to.clone();
     let keeper = thread("kept", move || {
-        kept.write_down(&hands, &drafts, &recents, &changes, || send(&to, Heard::Used));
+        kept.write_down(&hands, &drafts, &recents, &changes, |wrote| {
+            let heard = match wrote {
+                Wrote::Recent => Heard::Used,
+                Wrote::TakenBack { asker: (conn, id), done } => {
+                    let done = done.map_err(|error| apps::Refused::Failed(why(&error)));
+                    Heard::Came { conn, id, came: Came::TakenBack(done) }
+                }
+            };
+            send(&to, heard);
+        });
     })?;
     Ok((common, (changed, keeper)))
 }
 
-fn opened(folder: &Path) -> io::Result<(Records, Vec<(u64, Record)>)> {
+fn opened(folder: &Path) -> io::Result<(Records, Before)> {
     let records = Records::open(folder)?;
-    let cut_off = records.all()?;
-    Ok((records, cut_off))
+    let before = Before { cut_off: records.all()?, last: records.last()? };
+    Ok((records, before))
 }
 
 /// Writes down what comes, and reads back what is asked for.
 fn write_down(records: Option<&Records>, writes: &Receiver<Writes>, to: &SyncSender<Event>) {
     while let Ok(write) = writes.recv() {
         let Some(records) = records else {
-            if let Writes::Load { job } = write {
-                send(to, Heard::Loaded { job, loaded: None });
+            match write {
+                Writes::Begin { job, .. } => send(to, Heard::Recorded { job, written: false }),
+                Writes::Load { job } => send(to, Heard::Loaded { job, loaded: None }),
+                Writes::Add { .. } | Writes::Forget { .. } => {}
             }
             continue;
         };
         let written = match write {
-            Writes::Begin { job, record, order } => records.begin(job, &record, &order),
+            Writes::Begin { job, record, order } => {
+                let begun = records.begin(job, &record, &order);
+                send(to, Heard::Recorded { job, written: begun.is_ok() });
+                begun
+            }
             // One that could not be begun was said already.
             Writes::Add { job, note } => match records.add(job, &note) {
                 Err(why) if why.kind() == io::ErrorKind::NotFound => Ok(()),

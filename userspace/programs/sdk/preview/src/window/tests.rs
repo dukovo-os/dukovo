@@ -426,6 +426,15 @@ fn the_pictures_that_differ_stay_when_they_could_not_be_taken() {
 }
 
 #[test]
+fn a_picture_of_which_a_checksum_is_kept_is_one_of_those_that_differ() {
+    let mut rig = Rig::showing(View::Differences);
+    rig.hears(|script| script.differs_from_a_checksum(1));
+    rig.app.expect(Role::Label, "1 of 31 pictures differs.");
+    let shown = rig.app.find(Role::List, "Pictures that differ").items();
+    assert_eq!(shown, ["One note, light, 100 percent"]);
+}
+
+#[test]
 fn the_command_for_a_terminal_keeps_its_order_in_every_direction() {
     let mut rig = Rig::showing(View::Differences);
     rig.hears(|script| script.differs(1));

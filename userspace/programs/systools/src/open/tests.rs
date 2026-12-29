@@ -159,6 +159,19 @@ fn an_app_is_named_by_any_of_its_names_that_only_it_has() {
     let several = is("org.example.notes").unwrap_err().message;
     assert!(several.contains("org.example.notes/main, org.example.notes/sketch"), "{several}");
     assert!(is("gimp").is_err());
+    // One that runs from a folder has the name of its release and an ending.
+    let trying = Openers {
+        kind: "text/html".into(),
+        words: "Web page".into(),
+        apps: [
+            opener("org.example.notes.dev/main", "Notes (developing)", None),
+            opener("org.example.pages.dev/main", "Pages (developing)", None),
+        ]
+        .into(),
+    };
+    let named_here = |word: &str| named(word, std::slice::from_ref(&trying));
+    assert_eq!(named_here("pages-dev").unwrap().launcher, "org.example.pages.dev/main");
+    assert!(named_here("dev").is_err());
     let with = |app: &str, launcher: Option<&str>| With {
         app: app.into(),
         launcher: launcher.map(str::to_owned),

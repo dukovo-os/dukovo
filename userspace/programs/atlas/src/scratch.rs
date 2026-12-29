@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -57,6 +58,15 @@ impl Scratch {
         let path = self.folder.join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    /// Writes the program `script` to the file `name`. A shell writes it: what
+    /// this process has open for writing is open for a moment in whatever
+    /// another test starts just then, and does not run (ETXTBSY).
+    pub(crate) fn program(&self, name: &str, script: &str) {
+        let write = r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#;
+        let wrote = Command::new("/bin/sh").args(["-c", write, &self.path(name), script]).status();
+        assert!(wrote.unwrap().success(), "writing {name}");
     }
 
     /// Has the file `name` be changed last on a day long ago, which reads the

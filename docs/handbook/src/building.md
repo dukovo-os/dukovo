@@ -355,6 +355,21 @@ system, and tries it by writing an app with it. It publishes nothing: a
 person signs the index of what it made and uploads it. `./ob sdk --action
 FOLDER` lays out the GitHub Action of that release.
 
+The index is good for a month. After that `dukovo` takes it for an old one
+that somebody holds back, and fetches no SDK on any computer or in any job.
+So whoever signs the releases signs it again every three weeks, and when a
+release is late:
+
+```sh
+gh release download index --repo dukovo-os/sdk --clobber \
+  --dir out/sdk/repository/index
+./ob sdk --index --renew --keys FOLDER --serial NUMBER
+```
+
+The command prints the line that uploads the index. The first line fetches
+the one that is out, which `./ob sdk --index` goes on from for a release
+too.
+
 ## Configuration
 
 `dukovo.toml` at the top of the repository holds the choices a builder

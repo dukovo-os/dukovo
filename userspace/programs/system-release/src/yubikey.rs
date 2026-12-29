@@ -212,6 +212,7 @@ pub fn release_key(helper: &Path, serial: Option<u64>) -> Result<YubiKey, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ceremony::tests::program;
 
     #[test]
     fn the_catalogs_slot_is_left_to_the_helpers_default() {
@@ -230,8 +231,7 @@ mod tests {
             "#!/bin/sh\necho \"$@\" > '{0}/words'\ncat > '{0}/read'\nprintf '{out}'\n",
             dir.display()
         );
-        std::fs::write(&helper, script).unwrap();
-        Command::new("chmod").arg("755").arg(&helper).status().unwrap();
+        program(&helper, &script);
         (dir, helper)
     }
 

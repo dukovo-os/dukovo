@@ -67,7 +67,8 @@ program.
 *2026-11-01 12:00:00*, *2026-11-01 12:00*, *2026-11-01* (midnight) or
 *12:00* (today), and writes the real-time clock. It needs the clock
 capability, and refuses while timed runs, which keeps the clock from
-the network: *service timed stop* first (*service*(8)). The clock takes
+the network: *service timed stop* first (*service*(8)). A clock that was
+set so counts as not synchronized until timed sets it again. The clock takes
 no time before 1980 or from 2500.
 
 *set-ntp* _true_|_false_ has the clock set over the network or not: it
@@ -91,7 +92,7 @@ _/system/resources/zoneinfo_
 	project's *zic* (ADR 0194).
 
 _/system/live/timed/status_
-	What *timesync-status* shows, which timed writes.
+	What *timesync-status* shows, which timed writes, and *set-time*.
 
 _/system/live/timed/pid_
 	timed's process number, while it runs.

@@ -579,6 +579,7 @@ mod clones;
 mod compressed;
 mod files;
 mod fsync;
+mod full;
 mod links;
 mod log;
 mod make;

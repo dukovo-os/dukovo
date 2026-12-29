@@ -8,6 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use dukui::clipboard::ClipboardData;
 use dukui::format;
@@ -18,6 +19,7 @@ use file_kit::kinds::Kind;
 use file_kit::list::{Folder, Item};
 use file_kit::names::{self, Name};
 use file_kit::places::Where;
+use file_kit::sharing;
 use file_kit::work::words;
 use file_work::apps::With;
 use file_work::archive::Trouble;
@@ -31,6 +33,7 @@ use launchers::openers::Opener;
 use crate::acts::TrashOn;
 use crate::commands::About;
 use crate::common::Common;
+use crate::held::{Chosen, Held};
 use crate::opening::First;
 use crate::window::Atlas;
 use file_kit::work::Asked;
@@ -42,8 +45,8 @@ pub enum Question {
     Chosen {
         /// Which.
         reply: Reply,
-        /// How many are chosen.
-        count: u64,
+        /// What is.
+        held: Held,
         /// The first one's name.
         first: Name,
         /// Whether there is a Trash for them, so that who chose to delete
@@ -59,10 +62,7 @@ pub enum Question {
         there: Option<InTrash>,
     },
     /// Whether so many files and folders are to open.
-    OpenMany {
-        /// How many.
-        count: usize,
-    },
+    OpenMany(Chosen),
     /// What a program is that was to be opened, and what can be done with
     /// it.
     Program(Box<First>),
@@ -75,8 +75,8 @@ pub enum Question {
     Link(Box<First>, Option<Opener>),
     /// A link leads to something that is not there.
     Broken {
-        /// The link's path.
-        path: String,
+        /// The link.
+        held: Held,
         /// Its name.
         name: Name,
         /// Where it leads.
@@ -145,9 +145,52 @@ pub enum Question {
     RenamePlace {
         /// What that means.
         warning: Text,
-        /// The folder, with the path that it is to have.
-        item: Planned,
+        /// The folder, and what gets another name with it, each with the
+        /// path that it is to have.
+        items: Vec<Planned>,
     },
+    /// Whether what was dropped on the Trash is to go there.
+    Dropped(Vec<Planned>),
+    /// Whether what could not go to the Trash is to be deleted for good.
+    NoTrash(Vec<Planned>),
+    /// Whether work is to be done with which the share of a folder ends.
+    SharesEnd {
+        /// The work.
+        asked: Box<Asked>,
+        /// What it is done with.
+        items: Vec<Planned>,
+        /// The shares.
+        shares: SharesEnded,
+    },
+}
+
+/// The shares on the network that end with some work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharesEnded {
+    /// The name of the first of them.
+    pub first: String,
+    /// How many there are.
+    pub count: usize,
+    /// Whether one is served over NFS, where a computer that has it open can
+    /// go on with it for a while.
+    pub by_nfs: bool,
+}
+
+impl SharesEnded {
+    /// Those of the file `shares` that end when `act` is done with `items`:
+    /// of the folders that it renames, moves or throws away, and of the
+    /// folders in them. None if none does.
+    pub fn by(act: &Act, items: &[Planned], shares: &Path) -> Option<SharesEnded> {
+        match act {
+            Act::Rename | Act::Move | Act::Trash => {}
+            Act::Pack(pack) if pack.throw => {}
+            _ => return None,
+        }
+        let paths: Vec<&str> = items.iter().map(|item| item.path.as_str()).collect();
+        let ended = sharing::ends_with(&paths, shares);
+        let by_nfs = ended.iter().any(|share| !share.nfs.is_empty());
+        Some(SharesEnded { first: ended.first()?.name.clone(), count: ended.len(), by_nfs })
+    }
 }
 
 /// An answer.
@@ -209,9 +252,10 @@ impl Reply {
     fn words(&self, question: &Question) -> Text {
         match self {
             Reply::No => match question {
-                Question::Chosen { reply: Reply::Delete, count, .. } => {
-                    t!("atlas-reply-keep", count = *count)
+                Question::Chosen { reply: Reply::Delete, held, .. } => {
+                    t!("atlas-reply-keep", count = held.rows.len())
                 }
+                Question::NoTrash(items) => t!("atlas-reply-keep", count = items.len()),
                 Question::Empty { .. } => t!("atlas-reply-keep", count = 2),
                 Question::Program(_)
                 | Question::RunsNowhere(_)
@@ -347,9 +391,13 @@ impl Question {
     pub fn left_outside(end: &End) -> Option<Question> {
         let outside = |left: &&Left| left.why == Why::Archive(Trouble::Outside);
         let first = end.left.iter().find(outside)?;
-        // The archive's own words for it come after the folder.
-        let beneath = |made: &String| first.path.strip_prefix(made)?.strip_prefix('/');
-        let name = end.made.iter().find_map(beneath);
+        // The archive's own words for it come after the folder that was made
+        // for it, or after the one around it if the archive has one folder.
+        let beneath = |folder: &str| first.path.strip_prefix(folder)?.strip_prefix('/');
+        let name = end
+            .made
+            .iter()
+            .find_map(|made| beneath(made).or_else(|| beneath(file_work::split(made)?.0)));
         Some(Question::LeftOutside {
             name: name.unwrap_or(&first.path).to_owned(),
             count: end.left.iter().filter(outside).count(),
@@ -358,26 +406,51 @@ impl Question {
         })
     }
 
-    /// About the link `item`, which is at `path` and leads nowhere.
+    /// About `item`, a link in `place` that leads nowhere.
     #[must_use]
-    pub fn broken(item: &Item, path: String) -> Question {
+    pub fn broken(item: &Arc<Item>, place: Where) -> Question {
         let leads = item.facts.as_ref().and_then(|facts| facts.leads.as_ref());
         let to = leads.map_or_default(|leads| leads.to.clone());
-        Question::Broken { path, name: item.name.clone(), to }
+        let held = Held { place, rows: vec![Arc::clone(item)] };
+        Question::Broken { held, name: item.name.clone(), to }
     }
 
     fn said(&self, common: &Common) -> Said {
         let shown = |name: &str| names::shown(name).into_owned();
         let say = |icon, large, below, replies| Said { icon, large, below, replies, leaves: false };
         match self {
-            Question::Chosen { reply: Reply::Trash, count, first, .. } => {
-                let large = t!("atlas-ask-trash", count = *count, name = shown(first));
+            Question::Chosen { reply: Reply::Trash, held, first, .. } => {
+                let count = held.rows.len();
+                let large = t!("atlas-ask-trash", count = count, name = shown(first));
                 say("user-trash", large, None, vec![Reply::Trash])
             }
-            Question::Chosen { count, first, has_trash, .. } => {
-                let large = words::delete_question(*count, first);
+            Question::Dropped(items) => {
+                let first =
+                    items.first().and_then(|item| split(&item.path)).map_or("", |(_, name)| name);
+                let large = t!("atlas-ask-trash", count = items.len(), name = shown(first));
+                say("user-trash", large, None, vec![Reply::Trash])
+            }
+            Question::NoTrash(items) => {
+                let first =
+                    items.first().and_then(|item| split(&item.path)).map_or("", |(_, name)| name);
+                let large = words::delete_question(items.len() as u64, &Name::from(first));
+                let below = t!("atlas-ask-no-trash");
+                say("dialog-warning", large, Some(below), vec![Reply::Delete])
+            }
+            Question::SharesEnd { shares: SharesEnded { first, count, by_nfs }, .. } => {
+                let large = t!("atlas-ask-share-ends", count = *count, name = shown(first));
+                let below = if *by_nfs {
+                    t!("atlas-ask-share-ends-why-nfs", count = *count)
+                } else {
+                    t!("atlas-ask-share-ends-why", count = *count)
+                };
+                say("folder-publicshare", large, Some(below), vec![Reply::Continue])
+            }
+            Question::Chosen { held, first, has_trash, .. } => {
+                let count = held.rows.len() as u64;
+                let large = words::delete_question(count, first);
                 let below = if *has_trash {
-                    words::delete_question_more(*count, first)
+                    words::delete_question_more(count, first)
                 } else {
                     t!("atlas-ask-no-trash")
                 };
@@ -394,8 +467,8 @@ impl Question {
                 let below = below.unwrap_or_else(|| t!("atlas-ask-no-undo"));
                 say("user-trash", large, Some(below), vec![Reply::Empty])
             }
-            Question::OpenMany { count } => {
-                let large = t!("atlas-ask-open-many", count = *count);
+            Question::OpenMany(chosen) => {
+                let large = t!("atlas-ask-open-many", count = chosen.len());
                 say("folder-open", large, None, vec![Reply::OpenAll])
             }
             Question::Program(first) => {
@@ -546,6 +619,16 @@ fn drive_icon(name: &str, common: &Common) -> &'static str {
 }
 
 impl Atlas {
+    /// Asks `question`, or has it wait for the one that is open: the person
+    /// answers what they read, whatever comes meanwhile.
+    pub(crate) fn asks(&mut self, question: Question) {
+        if self.question.is_none() {
+            self.question = Some(question);
+        } else if !self.question.iter().chain(&self.questions).any(|open| *open == question) {
+            self.questions.push_back(question);
+        }
+    }
+
     /// The question was answered.
     pub(crate) fn replied(&mut self, reply: &Reply, cx: &mut Cx<Atlas>) {
         let Some(question) = self.question.take() else { return };
@@ -559,13 +642,26 @@ impl Atlas {
             (Reply::Continue, Question::Administrator { asked, .. }) => {
                 self.ask_as_administrator(*asked, cx);
             }
-            (Reply::Trash, _) => self.trash_now(cx),
+            (Reply::Trash, Question::Chosen { held, .. } | Question::Broken { held, .. }) => {
+                self.on_rows(&Act::Trash, &held, cx);
+            }
+            (Reply::Trash, Question::Dropped(items)) => self.ask(&Act::Trash, items, cx),
+            (Reply::Delete, Question::NoTrash(items)) => self.ask(&Act::Delete, items, cx),
+            (Reply::Continue, Question::SharesEnd { asked, items, .. }) => {
+                self.start_work(*asked, items, cx);
+            }
             (Reply::TrashMade, Question::LeftOutside { made, .. }) => {
                 self.ask(&Act::Trash, made.into_iter().map(Planned::new).collect(), cx);
             }
-            (Reply::Delete, _) => self.delete_now(cx),
+            (Reply::Delete, Question::Chosen { held, .. }) => {
+                self.on_rows(&Act::Delete, &held, cx);
+            }
             (Reply::Empty, Question::Empty { drive, .. }) => self.empty_now(drive, cx),
-            (Reply::OpenAll, _) => self.open_chosen(cx),
+            (Reply::OpenAll, Question::OpenMany(chosen)) => {
+                if self.take_up(&chosen, cx) {
+                    self.open_chosen(cx);
+                }
+            }
             (Reply::StorageSettings, _) => self.storage_settings(),
             (Reply::Read, Question::Program(first) | Question::RunsNowhere(first)) => {
                 self.read_text(first.path, cx);
@@ -592,12 +688,14 @@ impl Atlas {
             (Reply::OtherApp, Question::NothingOpens { path, name, kind, .. }) => {
                 self.ask_open_with(vec![(path, name, kind)], cx);
             }
-            (Reply::PointElsewhere, _) => self.ask_where_link_leads(cx),
+            (Reply::PointElsewhere, Question::Broken { held, .. }) => {
+                self.ask_where_link_leads(&held, cx);
+            }
             (Reply::RemoveFavorite, Question::FavoriteGone { path, .. }) => {
                 self.remove_favorite(path, cx);
             }
-            (Reply::Rename, Question::RenamePlace { item, .. }) => {
-                self.ask(&Act::Rename, vec![item], cx);
+            (Reply::Rename, Question::RenamePlace { items, .. }) => {
+                self.ask(&Act::Rename, items, cx);
             }
             (Reply::Properties, Question::RunsNowhere(first)) => {
                 self.properties(&About::Place(Where::Folder(first.path)), cx);
@@ -618,6 +716,9 @@ impl Atlas {
             }
             // An answer to another question than the one that is open.
             (_, question) => self.question = Some(question),
+        }
+        if self.question.is_none() {
+            self.question = self.questions.pop_front();
         }
     }
 }

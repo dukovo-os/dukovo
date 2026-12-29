@@ -33,13 +33,15 @@ half a minute after that. It asks eight at most, and uses the search
 domains of netd's file.
 
 A server named by its address alone is asked over DNS over TLS (RFC
-7858) on port 853 first, taking any certificate, as RFC 7858's
-opportunistic privacy profile does: the network on the way cannot read
-the names, though a machine that pretends to be the server could. A
-server that does not answer there is asked over plain DNS, and over TLS
-again an hour later. *dns-over-tls = yes* has such servers asked over
-TLS only, with their certificates checked for their addresses, and
-*no* over plain DNS only.
+7858) on port 853 if it answers there, taking any certificate, as RFC
+7858's opportunistic privacy profile does: the network on the way cannot
+read the names, though a machine that pretends to be the server could.
+The first lookup waits 0.3 seconds at most to learn whether it does.
+Until that is known, names go over plain DNS, and so they do for an hour
+if the server does not answer there; TLS is then tried again while the
+lookups go on. *dns-over-tls = yes* has such servers asked over TLS only,
+with their certificates checked for their addresses, and *no* over plain
+DNS only.
 
 A server named with the name its certificate carries,
 *9.9.9.9#dns.quad9.net*, is asked over TLS only, with its certificate

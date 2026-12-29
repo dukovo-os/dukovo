@@ -70,6 +70,10 @@ the desktop style, and an app cannot change them. The person can change any shor
 matches the character it types on the person's layout, so `Ctrl+Z` is the key labeled Z.
 [Keys](dukui-keys.md) covers focus and keys inside your own widgets.
 
+A command on what is selected in the window should not run while the person types in a field:
+give it `Attributes::not_while_typing()`. Its keys then do nothing there, and a screen reader
+says so. A field takes Undo, Redo, Cut, Copy, Paste and Select All itself.
+
 ## Over the whole desktop
 
 A global shortcut works while another program is in front, so it belongs to a model's

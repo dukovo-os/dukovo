@@ -34,8 +34,8 @@ const RESTED: usize = 4;
 /// commands: more would be felt in the app.
 const STATE_TAKES: Duration = Duration::from_millis(4);
 
-/// How many times in a row one may take longer until it is passed over: once
-/// can be a busy computer.
+/// How many times in a row a model takes longer before it is passed over:
+/// one time may be the machine's doing, which was busy with something else.
 const SLOW_TIMES: u8 = 3;
 
 /// How long the text of a command may be, in bytes.
@@ -208,12 +208,12 @@ pub(crate) struct Rested {
     pub(crate) more: usize,
 }
 
-/// What a stored model held after its last command.
-#[derive(Debug)]
-struct Held {
-    /// None for one that is passed over.
+/// A stored model as it was written down after its last command.
+#[derive(Debug, Default)]
+struct Written {
+    /// What it held, or none once it is passed over.
     state: Option<Tree>,
-    /// How many times in a row it took too long to write that down.
+    /// How many times in a row that took too long.
     slow: u8,
 }
 
@@ -226,8 +226,8 @@ pub(crate) struct Recorder {
     views: VecDeque<Viewed>,
     frames: VecDeque<Built>,
     rested: VecDeque<Rested>,
-    /// What each stored model held after its last command.
-    states: HashMap<ModelId, Held>,
+    /// The stored models, as each was after its last command.
+    states: HashMap<ModelId, Written>,
     /// How many commands came, views were built and batches ran.
     came: u64,
     built: u64,
@@ -296,21 +296,19 @@ impl Recorder {
         kind: &str,
         (state, took): (Tree, Duration),
     ) -> Vec<Field> {
-        let was = self.states.remove(&model);
-        let slow_before = was.as_ref().map_or(0, |held| held.slow);
-        let changes = match was.and_then(|held| held.state) {
-            Some(was) => changes(&short(kind), &was, &state),
+        let written = self.states.entry(model).or_default();
+        let changes = match &written.state {
+            Some(was) => changes(&short(kind), was, &state),
             None => Vec::new(),
         };
-        let slow = if took > STATE_TAKES { slow_before.saturating_add(1) } else { 0 };
-        let state = (slow < SLOW_TIMES).then_some(state);
-        self.states.insert(model, Held { state, slow });
+        written.slow = if took > STATE_TAKES { written.slow + 1 } else { 0 };
+        written.state = (written.slow < SLOW_TIMES).then_some(state);
         changes
     }
 
     /// Whether what `model` holds takes too long to write down.
     pub(crate) fn passes_over(&self, model: ModelId) -> bool {
-        self.states.get(&model).is_some_and(|held| held.state.is_none())
+        self.states.get(&model).is_some_and(|written| written.state.is_none())
     }
 
     /// The batch under way ends. `alive` is the types of the components in
@@ -526,6 +524,24 @@ mod tests {
             keep(&mut kept, n, 3);
         }
         assert_eq!(kept, [2, 3, 4]);
+    }
+
+    #[test]
+    fn a_model_is_passed_over_once_it_takes_too_long_each_time() {
+        let mut record = Recorder::new(InstanceId::new());
+        let model = ModelId::new();
+        let mut told = |state: &str, takes: u64| {
+            let state = (Tree::Digits(state.to_owned()), Duration::from_millis(takes));
+            let changes = record.holds(model, "Notes", state);
+            (changes.len(), record.passes_over(model))
+        };
+        assert_eq!(told("one", 1), (0, false), "nothing is known of before");
+        assert_eq!(told("two", 9), (1, false), "the machine was busy");
+        assert_eq!(told("three", 9), (1, false));
+        assert_eq!(told("four", 1), (1, false));
+        assert_eq!(told("five", 9), (1, false));
+        assert_eq!(told("six", 9), (1, false));
+        assert_eq!(told("seven", 9), (1, true), "three times in a row");
     }
 
     #[test]

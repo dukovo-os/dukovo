@@ -3,6 +3,9 @@
 
 //! The page Documents, with apps of the test's and a docd that it plays.
 
+use std::os::fd::AsFd as _;
+use std::os::unix::net::UnixListener;
+
 use file_work::plan::Moment;
 use file_work::versions::{AppUse, Draft, Drafted, VersionsUse};
 
@@ -20,11 +23,37 @@ const TODAY: i64 = 1_797_076_800;
 fn apps() -> String {
     let line = |(id, name): (&str, &str)| {
         format!(
-            "launcher\t{id}/main\tme\tlisted\twindow\tcurrent\t1.0\tExample\t\t{name}\tWrites\n"
+            "launcher\t{id}/main\tme\tlisted\twindow\tcurrent\t1.0\tExample\t{name}.svg\t{name}\tWrites\n"
         )
     };
     let apps = [(MARKDOWN, "Markdown"), (PAINT, "Paint"), (EDITOR, "Text editor")];
     apps.map(line).concat() + "end\n"
+}
+
+/// An icon as a bundle has one.
+const ICON: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<rect x="1" y="1" width="14" height="14" rx="3" fill="#f5a623"/>
+<path d="M4 8h8M8 4v8" stroke="#202020" stroke-width="2"/></svg>"##;
+
+/// bundled, which has the apps of the drawing, each with [`ICON`].
+fn bundled(folder: &Folder) {
+    let at = folder.files().bundled;
+    let file = at.with_file_name("icon.svg");
+    fs::write(&file, ICON).unwrap();
+    let socket = UnixListener::bind(at).unwrap();
+    std::thread::spawn(move || {
+        for stream in socket.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut asked = [0; 256];
+            let Ok(read) = stream.read(&mut asked) else { continue };
+            let _ = if asked[..read].starts_with(b"launcher-icon\t") {
+                let icon = fs::File::open(&file).unwrap();
+                sysapi::net::send_with_fds(&stream, b"ok \n", &[icon.as_fd()])
+            } else {
+                stream.write_all(apps().as_bytes())
+            };
+        }
+    });
 }
 
 fn drafted(app: &str, title: &str, detail: &str, days_ago: i64) -> Drafted {
@@ -34,12 +63,12 @@ fn drafted(app: &str, title: &str, detail: &str, days_ago: i64) -> Drafted {
         detail: detail.into(),
         changed: Moment(TODAY - days_ago * 86_400, 0),
     };
-    Drafted { app: app.into(), draft }
+    Drafted { app: app.into(), key: "k".into(), draft }
 }
 
 fn on_page(personal: &str) -> (Stage, Docd) {
     let folder = Folder::with("", "");
-    bundled(&folder, apps());
+    bundled(&folder);
     let file = folder.files().documents.1;
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, personal).unwrap();
@@ -123,11 +152,34 @@ fn the_versions_of_an_app_go_after_a_question() {
     assert_eq!(docd.has().room.apps.len(), 3);
     stage.app.click(Role::Button, "Clear the earlier versions of Paint");
     stage.app.settle();
+    // Enter presses the button that deletes nothing.
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(docd.has().room.apps.len(), 3);
+    stage.app.click(Role::Button, "Clear the earlier versions of Paint");
+    stage.app.settle();
     stage.app.click(Role::Button, "Clear");
     stage.app.settle();
     assert_eq!(docd.has().room.apps.len(), 2);
     stage.app.expect(Role::Label, "216 MB, and 25 GB at the most for each app");
     stage.app.expect_none(Role::Button, "Clear the earlier versions of Paint");
+}
+
+#[test]
+fn versions_that_nobody_knows_the_app_of_have_a_row_and_can_go() {
+    let (mut stage, docd) = on_page("{}");
+    let found = AppUse { app: String::new(), bytes: 4_000_000, count: 2 };
+    docd.has().room.apps.push(found);
+    stage.app.advance(Duration::from_secs(5));
+    stage.app.settle();
+    stage.app.expect(Role::Label, "Unknown app");
+    stage.app.click(Role::Button, "Clear the earlier versions of an unknown app");
+    stage.app.settle();
+    stage.app.expect(Role::Heading, "Clear the earlier versions of an unknown app?");
+    stage.app.click(Role::Button, "Clear");
+    stage.app.settle();
+    assert_eq!(docd.has().room.apps.len(), 3);
+    stage.app.expect_none(Role::Label, "Unknown app");
 }
 
 #[test]
@@ -138,6 +190,12 @@ fn what_was_never_saved_is_deleted_after_a_question() {
     stage.app.click(Role::Button, "Delete Untitled");
     stage.app.settle();
     stage.app.click(Role::Button, "Keep it");
+    stage.app.settle();
+    assert_eq!(docd.has().drafts.len(), 2);
+    stage.app.click(Role::Button, "Delete Untitled");
+    stage.app.settle();
+    // Enter presses the button that deletes nothing.
+    stage.app.press("Enter");
     stage.app.settle();
     assert_eq!(docd.has().drafts.len(), 2);
     stage.app.click(Role::Button, "Delete Untitled");

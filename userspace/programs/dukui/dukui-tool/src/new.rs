@@ -409,9 +409,10 @@ mod tests {
     /// test, not a boot test of `dukui new`.
     #[test]
     fn the_main_file_is_the_design_s_counter_that_dukui_s_tests_build() {
-        let counter = include_str!("../../dukui/tests/counter.rs");
-        let code = &counter[counter.find("use dukui::prelude::*;").unwrap()..];
-        assert_eq!(unformatted(MAIN_RS), unformatted(code));
+        // What is before the first `use` is each file's own.
+        let code_of =
+            |file: &str| unformatted(&file[file.find("use dukui::prelude::*;").unwrap()..]);
+        assert_eq!(code_of(MAIN_RS), code_of(include_str!("../../dukui/tests/counter.rs")));
         let messages = include_str!("../../dukui/i18n/en-US/counter.ftl");
         let messages = &messages[messages.find("app-name = ").unwrap()..];
         assert_eq!(MAIN_FTL, messages);

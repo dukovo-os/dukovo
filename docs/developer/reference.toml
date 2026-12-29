@@ -19,7 +19,7 @@ unwritten = [
     "ParallelIterator", "ParallelSlice", "ParallelSliceMut", "RangeIter",
     "SliceIter", "WithMinLen", "Zip",
     # app
-    "Noting", "Recipient", "Sending", "library",
+    "ClientApp", "Noting", "Recipient", "Sending", "library",
     # commands
     "ModelCommands",
     # ai-clients
@@ -134,13 +134,13 @@ from = [
     "dukui/dukui/src/stored/",
     "dukui/dukui/src/app/",
 ]
-also = ["Stored", "Settings", "library", "allow"]
+also = ["Stored", "Settings", "library", "allow", "ClientApp"]
 
 [[group.topic]]
 title = "Starting an app"
 names = [
     "App", "part!", "Part", "Declare", "DUKUI", "Opened", "Origin", "Version", "ClientName",
-    "library!", "can_show_windows",
+    "ClientApp", "library!", "can_show_windows",
 ]
 
 [[group.topic]]

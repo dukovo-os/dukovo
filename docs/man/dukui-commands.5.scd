@@ -49,7 +49,9 @@ A developer has *dukovo*(1) for this. *dukovo test* writes the files. *dukovo
 run* does so beside the app when the program it built declares something
 else than they hold, and *dukovo pack* and *dukovo publish* before they make
 the bundle, so an app never leaves without a command that its code offers.
-With *CI* set they write nothing, and refuse a folder that differs.
+With *CI* set they write nothing, and refuse a folder that differs. The
+commands of another crate than the app's own, such as a library of its
+workspace, are offered to no script or AI client, and *dukovo check* says so.
 
 Where a type is written depends on the other files (see *TYPES*), and
 each group's test reads them as it finds them. So when two new groups use

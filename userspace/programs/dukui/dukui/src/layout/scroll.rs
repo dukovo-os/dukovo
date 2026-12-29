@@ -28,6 +28,9 @@
 //! scroll across or both ways draws into the window's scene, and a wheel
 //! or a touchpad moves it by what they say.
 //!
+//! The keys that nothing else took scroll, too (`stride`): a page, a few
+//! lines, or to an end.
+//!
 //! `.around(room)` puts room round the content inside the scroll. The bar
 //! stands in the room at the end, so a page is as wide with a bar as
 //! without one, and nothing on it moves when a line more makes it scroll.
@@ -45,6 +48,7 @@ mod grab;
 mod kinetic;
 mod layer;
 mod position;
+mod stride;
 #[cfg(test)]
 mod tests;
 
@@ -80,6 +84,7 @@ pub(crate) use layer::{pixels, record, rows, thumb_layer};
 pub(crate) use position::PageTurn;
 pub use position::{Edge, ScrollPosition, Snap};
 pub(crate) use position::{ScrollOptions, Told, next_page};
+pub(crate) use stride::Stride;
 
 /// How far a length may pass another before it counts as larger.
 const SLACK: f64 = 1e-6;
@@ -738,17 +743,48 @@ impl ScrollWidget {
 
     /// Moves to `edge` along an axis the scroll runs on.
     fn go_to(&mut self, edge: Edge) {
-        let was = self.offset.y;
         match edge {
-            Edge::Top => self.offset.y = 0.0,
-            Edge::Bottom => self.offset.y = self.limit.y,
+            Edge::Top => self.go_down_to(0.0),
+            Edge::Bottom => self.go_down_to(self.limit.y),
             Edge::Start => self.offset.x = 0.0,
             Edge::End => self.offset.x = self.limit.x,
         }
-        if matches!(edge, Edge::Top | Edge::Bottom) {
-            self.coasting.rested();
-            // The fingers on the touchpad go on from there.
-            self.coasting.shifted(self.offset.y - was);
+    }
+
+    /// Is at `to` down the content at once.
+    fn go_down_to(&mut self, to: f64) {
+        self.coasting.rested();
+        // The fingers on the touchpad go on from there.
+        self.coasting.shifted(to - self.offset.y);
+        self.offset.y = to;
+    }
+
+    /// Where `stride` takes the scroll, if that is not where it is.
+    fn strides_to(&self, stride: Stride) -> Option<f64> {
+        if !self.axes.down() {
+            return None;
+        }
+        let (from, limit) = (self.offset.y, self.limit.y);
+        let page = self.viewport.height - self.track.y;
+        let to = stride.to(from, page, limit);
+        let to = match stride {
+            Stride::End { .. } => to,
+            _ => snapped(self.options.snap, &self.starts, from, page, to).clamp(0.0, limit),
+        };
+        ((to - from).abs() > SLACK).then_some(to)
+    }
+
+    /// How much of the window it shows if `stride` moves it, and none if it
+    /// cannot go on that way.
+    pub(crate) fn can_stride(&self, stride: Stride) -> Option<f64> {
+        self.strides_to(stride).map(|_| self.viewport.width * self.viewport.height)
+    }
+
+    /// Goes as far as `stride`.
+    pub(crate) fn stride(&mut self, stride: Stride) {
+        if let Some(to) = self.strides_to(stride) {
+            self.returning = None;
+            self.go_down_to(to);
         }
     }
 

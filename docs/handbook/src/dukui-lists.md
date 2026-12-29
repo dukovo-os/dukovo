@@ -134,7 +134,12 @@ that a person works with files in:
   `.spring_loaded` opens a folder that a drag rests on, which
   `.spring_back` closes again. A tab of `tabs` opens by itself under a
   drag that rests on it.
+- `.on_dropped_outside(make)` on the dragged data sends a command when it is let go off the
+  windows of the program and nothing took it.
 - `.empty_menu(menu)` is the menu of a press where no item is.
+- `.on_walk(make)` of a tree hears of the item that an arrow comes to, in
+  place of selecting it: Enter, Space and a press select. Use it where
+  selecting an item goes somewhere.
 - `.on_zoom(make)` gets the wheel's steps while Ctrl is held.
 - `.inset(room)` leaves room around the items, where a frame can begin.
 

@@ -15,7 +15,7 @@ use file_kit::search::{Search, Within};
 use file_kit::work::words;
 use file_work::network::State;
 
-use crate::commands::{About, AtlasCommand, Said};
+use crate::commands::{AtlasCommand, Said};
 use crate::connecting::OnConnecting;
 use crate::network;
 use crate::pane::Pane;
@@ -229,8 +229,9 @@ fn nothing_found(pane: &Pane, search: &Search, rows: &Folder) -> StatusPage<Atla
     if !rows.progress().is_done {
         return status_page("edit-find", t!("atlas-search-begins"));
     }
-    let page = status_page("edit-find", t!("atlas-search-nothing"))
-        .description(t!("atlas-search-nothing-how"));
+    // "Nothing found" does not stand alone where something was not looked at.
+    let why = rows.progress().note(search).unwrap_or_else(|| t!("atlas-search-nothing-how"));
+    let page = status_page("edit-find", t!("atlas-search-nothing")).description(why);
     if search.within == Within::Everywhere {
         return page;
     }
@@ -247,12 +248,12 @@ fn nothing_found(pane: &Pane, search: &Search, rows: &Folder) -> StatusPage<Atla
 
 fn command(atlas: &Atlas, pane: &Pane, does: Does) -> AtlasCommand {
     let common = atlas.common.get();
-    AtlasCommand::line(&atlas.around(&common, pane, &[], &[]).line(does), &About::Chosen)
+    AtlasCommand::line(&atlas.around(&common, pane, &[], &[]).line(does), &pane.about())
 }
 
 /// The same in the words of the page it stands on.
 fn named(atlas: &Atlas, pane: &Pane, does: Does, words: Text) -> AtlasCommand {
     let common = atlas.common.get();
     let line = atlas.around(&common, pane, &[], &[]).line(does);
-    AtlasCommand::line(&Line { words, ..line }, &About::Chosen)
+    AtlasCommand::line(&Line { words, ..line }, &pane.about())
 }

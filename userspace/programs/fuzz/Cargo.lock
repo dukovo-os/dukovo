@@ -12,6 +12,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "accounts"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "manifest",
+]
+
+[[package]]
+name = "acl"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "libc",
+ "sysapi",
+]
+
+[[package]]
 name = "actions"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -559,6 +574,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "docd"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "accounts",
+ "acl",
+ "file-inside",
+ "file-job",
+ "file-types",
+ "file-work",
+ "folder-server",
+ "launchers",
+ "libc",
+ "manifest",
+ "serde",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "zune-jpeg",
+]
+
+[[package]]
 name = "downcast-rs"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -814,6 +850,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "file-job"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "acl",
+ "aes 0.9.3",
+ "cbc",
+ "ctr 0.10.1",
+ "file-inside",
+ "file-types",
+ "file-work",
+ "hmac 0.13.0",
+ "libc",
+ "lzma-rust2",
+ "pbkdf2 0.13.0",
+ "sha1",
+ "sha2 0.11.1",
+ "sysapi",
+ "zlib-rs",
+ "zstd",
+]
+
+[[package]]
 name = "file-types"
 version = "1.0.0-alpha.1"
 dependencies = [
@@ -934,8 +992,6 @@ dependencies = [
 [[package]]
 name = "fluent-syntax"
 version = "0.12.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
  "thiserror",
@@ -1519,8 +1575,6 @@ checksum = "a6d7d711f44237fa9300406ab6e521148594056862343370b5df265a0d15c088"
 [[package]]
 name = "image-webp"
 version = "0.2.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
 dependencies = [
  "byteorder-lite",
  "quick-error",
@@ -2031,8 +2085,6 @@ checksum = "d4dcf6494b3c3efb17296ea83ed6b0040d857785b2806e66d61ef3f73f5e03ef"
 [[package]]
 name = "parley"
 version = "0.14.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
 dependencies = [
  "fontique",
  "hashbrown",
@@ -3082,8 +3134,10 @@ dependencies = [
  "actionsd",
  "authenticode",
  "consent",
+ "docd",
  "dukui",
  "dukui-actions-protocol",
+ "dukui-pdf",
  "dukui-render",
  "dukui-text",
  "fatmap",

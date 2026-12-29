@@ -13,6 +13,7 @@ use std::io::{self, Read};
 use std::rc::Rc;
 
 use aes::cipher::{KeyIvInit, StreamCipher};
+use file_work::archive::{ZIP_MEMBERS_MOST, ZIP_NAMES_MOST};
 use hmac::{KeyInit, Mac};
 use sysapi::time::Civil;
 
@@ -21,11 +22,12 @@ use super::{
     packed, target,
 };
 
-/// The most members of a file that is read.
-const ENTRIES_MOST: u64 = 1_000_000;
+/// How much of the table is read at a time.
+const PIECE: u64 = 1 << 20;
 
-/// The largest table of members, in bytes.
-const TABLE_MOST: u64 = 64 << 20;
+/// What one line of the table has at the most: its fixed part, its name,
+/// its extra fields and its comment.
+const LINE_MOST: usize = CENTRAL + 3 * 0xffff;
 
 /// The length of the record that ends the file, without its comment, and of
 /// the headers in the table and before a member.
@@ -144,7 +146,7 @@ fn table(file: &File, length: u64) -> Result<Table, Failed> {
     } else if [count, size, offset].contains(&0xffff_ffff) {
         return Err(Failed::Damaged);
     }
-    if size > TABLE_MOST || count > ENTRIES_MOST {
+    if count > ZIP_MEMBERS_MOST {
         return Err(Failed::TooLarge);
     }
     let start = table_end.checked_sub(size).ok_or(Failed::Damaged)?;
@@ -238,6 +240,48 @@ impl Entry {
     }
 }
 
+/// The members that the table of `size` bytes at `start` names, of which the
+/// file says that there are `count`. It is read in pieces, so that the
+/// memory holds no more than the members themselves.
+fn lines(
+    file: &File,
+    start: u64,
+    size: u64,
+    count: u64,
+    before: u64,
+) -> Result<Vec<Entry>, Failed> {
+    let fits = usize::try_from((size / CENTRAL as u64).min(count)).map_err(|_| Failed::TooLarge)?;
+    let mut entries = Vec::with_capacity(fits);
+    let (mut piece, mut taken) = (Vec::new(), 0);
+    let (mut next, end) = (start, start + size);
+    let mut names = 0;
+    loop {
+        if piece.len() - taken < LINE_MOST && next < end {
+            piece.drain(..taken);
+            taken = 0;
+            let more = (end - next).min(PIECE);
+            piece.extend(bytes_at(file, next, more as usize)?);
+            next += more;
+        }
+        let rest = piece.get(taken..).unwrap_or_default();
+        // A signature of the table may follow the members.
+        if rest.is_empty() || rest.starts_with(b"PK\x05\x05") {
+            return Ok(entries);
+        }
+        let (mut entry, length) = Entry::read(rest)?;
+        names += entry.path.len() as u64;
+        if entries.len() as u64 == ZIP_MEMBERS_MOST || names > ZIP_NAMES_MOST {
+            return Err(Failed::TooLarge);
+        }
+        if length > rest.len() {
+            return Err(Failed::Damaged);
+        }
+        taken += length;
+        entry.at = entry.at.checked_add(before).ok_or(Failed::Damaged)?;
+        entries.push(entry);
+    }
+}
+
 impl Zip {
     /// Reads the table of the ZIP file `file` of `length` bytes.
     ///
@@ -246,20 +290,7 @@ impl Zip {
     /// Why it cannot be read.
     pub(crate) fn open(file: Rc<Source>, length: u64) -> Result<Zip, Failed> {
         let Table { start, size, count, is_short, before } = table(&file, length)?;
-        let size = usize::try_from(size).map_err(|_| Failed::TooLarge)?;
-        let bytes = bytes_at(&file, start, size)?;
-        let mut rest = bytes.as_slice();
-        let mut entries = Vec::new();
-        // A signature of the table may follow the members.
-        while !rest.is_empty() && !rest.starts_with(b"PK\x05\x05") {
-            if entries.len() as u64 == ENTRIES_MOST {
-                return Err(Failed::TooLarge);
-            }
-            let (mut entry, taken) = Entry::read(rest)?;
-            entry.at = entry.at.checked_add(before).ok_or(Failed::Damaged)?;
-            entries.push(entry);
-            rest = rest.get(taken..).ok_or(Failed::Damaged)?;
-        }
+        let mut entries = lines(&file, start, size, count, before)?;
         let differs = entries.len() as u64 ^ count;
         if differs & if is_short { 0xffff } else { u64::MAX } != 0 {
             return Err(Failed::Damaged);

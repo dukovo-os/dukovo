@@ -230,7 +230,7 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
-*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_]] [*--local* _folder_] [*--channel* *stable*|*beta*]
+*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_] [*--first*|*--renew*]] [*--local* _folder_]
 	Make the packages of the SDK of this tree, which *dukovo*(1) builds
 	apps with where there is no source tree (*dukovo-sdk*(7)), in
 	_out/sdk/_<number>: _rust_ and _dev_, each with a _licenses_ folder
@@ -256,7 +256,14 @@ _target/userspace/_).
 	for each release of _dukovo-os/sdk_. The keys are in _folder_:
 	_root.json_, which a person signed, and _ROLE.key_ for each role whose
 	secret half is a file; *--serial* adds the release key of that YubiKey.
-	What the folder's index lists already stays listed.
+	What the folder's index lists already stays listed, so the index that
+	is out has to be there; *--first* begins one that lists nothing yet. A
+	program that is listed is never replaced by another one of its version,
+	and each *dukovo* has to trust a root that is among the keys.
+
+	*--renew* signs the index that is out for another month, with nothing
+	packed. Whoever signs the releases does this every three weeks: once
+	an index is older than a month, no *dukovo* fetches from it.
 
 	*--local* makes such a repository in _folder_ of what is packed,
 	signed with keys made for it, for trying things, and prints the
@@ -3281,6 +3288,16 @@ _target/userspace/_).
 
 	*--out* _folder_
 		The folder to write the site into.
+
+*earlier-settings* [*--check*]
+	Write the default settings that each release from 0.15.0 on shipped,
+	from its tag, to _userspace/earlier-settings/VERSION_. They go with the
+	image, so that an update knows a setting that nobody edited from one
+	that the administrator did (ADR 1362). Run it after a release is
+	tagged, and commit what it writes.
+
+	*--check*
+		Write nothing, and fail if a tag's are missing, as CI does.
 
 *lint*
 	Check formatting with rustfmt; check that every crate outside the

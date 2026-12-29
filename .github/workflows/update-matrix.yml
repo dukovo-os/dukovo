@@ -29,9 +29,9 @@
 # release keys the disk trusts. The `fixtures` job makes what the cache
 # lacks; the jobs that boot a fixture restore it before ./ob runs, so that
 # the keys it trusts are the run's (./ob adopts them when
-# .cache/release-keys is absent). Each release in FIXTURE_RELEASES
-# (tools/xtask/src/test/upgrade.rs) has its steps in the `fixtures` job and
-# its restore in the `run` job.
+# .cache/release-keys is absent). A job restores the one fixture it boots,
+# since each trusts keys of its own. The `fixtures` job's releases are those
+# of FIXTURE_RELEASES (tools/xtask/src/test/upgrade.rs).
 name: Update matrix
 # A full run is named so, for `./ob release sign` to find on the commit it
 # signs (ADR 0778).
@@ -96,32 +96,38 @@ jobs:
   # a cache hit costs a lookup; a miss builds the release's installed disk
   # with that release's own ./ob, from the tag, and saves it.
   fixtures:
-    name: Fixtures
+    name: Fixture of ${{ matrix.release }}
     runs-on: ubuntu-24.04
     timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        release: ["0.15.0", "1.0.0-alpha.1"]
+    env:
+      RELEASE: ${{ matrix.release }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Look for the fixture of 0.15.0
-        id: fixture-0-15-0
+      - name: Look for the fixture of ${{ matrix.release }}
+        id: fixture
         uses: actions/cache/restore@v4
         with:
           path: |
-            target/fixtures/0.15.0/installed.img
-            target/fixtures/0.15.0/release-keys
-          key: fixture-0.15.0-v1
+            target/fixtures/${{ matrix.release }}/installed.img
+            target/fixtures/${{ matrix.release }}/release-keys
+          key: fixture-${{ matrix.release }}-v1
           lookup-only: true
 
-      - name: Fetch the tag v0.15.0
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
-        run: git fetch --no-tags origin refs/tags/v0.15.0:refs/tags/v0.15.0
+      - name: Fetch the tag v${{ matrix.release }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
+        run: git fetch --no-tags origin "refs/tags/v$RELEASE:refs/tags/v$RELEASE"
 
       - name: Install the pinned Rust toolchain
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
         with:
           workspaces: ". -> target"
           shared-key: update-matrix
@@ -130,7 +136,7 @@ jobs:
       # The packages ./ob setup's check of the host asks for, as the `run`
       # job installs them.
       - name: Install host packages
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
         uses: ./.github/actions/apt-install
         with:
           packages: >-
@@ -141,7 +147,7 @@ jobs:
             zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       - name: Install mdBook
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
         run: |
           if ! curl --proto '=https' --tlsv1.2 -sSfL --retry 3 --retry-all-errors --retry-delay 10 \
             "https://github.com/rust-lang/mdBook/releases/download/v${MDBOOK_VERSION}/mdbook-v${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz" \
@@ -153,18 +159,18 @@ jobs:
       # The old tree builds the disk with its own ./ob, from its sources
       # alone, trusting this checkout's release keys, which ./ob makes
       # first.
-      - name: ./ob fixture release 0.15.0
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
-        run: ./ob fixture release 0.15.0
+      - name: ./ob fixture release ${{ matrix.release }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
+        run: ./ob fixture release "$RELEASE"
 
-      - name: Save the fixture of 0.15.0
-        if: ${{ steps.fixture-0-15-0.outputs.cache-hit != 'true' }}
+      - name: Save the fixture of ${{ matrix.release }}
+        if: ${{ steps.fixture.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: |
-            target/fixtures/0.15.0/installed.img
-            target/fixtures/0.15.0/release-keys
-          key: fixture-0.15.0-v1
+            target/fixtures/${{ matrix.release }}/installed.img
+            target/fixtures/${{ matrix.release }}/release-keys
+          key: fixture-${{ matrix.release }}-v1
 
   run:
     name: ${{ matrix.name }}
@@ -194,8 +200,11 @@ jobs:
           esac >> "$GITHUB_OUTPUT"
           # The updates from an old release boot its fixture.
           case "$RUN" in
-            *"--case update-from-"*) echo fixtures=true ;;
-            *) echo fixtures=false ;;
+            *"--case update-from-"*)
+              release=${RUN#*--case update-from-}
+              release=${release%% *}
+              echo "fixture=${release%-bios}"
+              ;;
           esac >> "$GITHUB_OUTPUT"
 
       - name: Allow QEMU to use KVM
@@ -260,18 +269,18 @@ jobs:
           shared-key: update-matrix
           save-if: ${{ github.ref_name == 'main' && strategy.job-index == 0 }}
 
-      # The fixtures of the releases the update tests start from, before
+      # The fixture of the release the update test starts from, before
       # ./ob runs: it adopts the keys a fixture trusts when
       # .cache/release-keys is absent, and a key it made first would not
       # be them. The `fixtures` job made what the cache lacks.
-      - name: Restore the fixture of 0.15.0
-        if: ${{ steps.kind.outputs.fixtures == 'true' }}
+      - name: Restore the fixture of the old release
+        if: ${{ steps.kind.outputs.fixture != '' }}
         uses: actions/cache/restore@v4
         with:
           path: |
-            target/fixtures/0.15.0/installed.img
-            target/fixtures/0.15.0/release-keys
-          key: fixture-0.15.0-v1
+            target/fixtures/${{ steps.kind.outputs.fixture }}/installed.img
+            target/fixtures/${{ steps.kind.outputs.fixture }}/release-keys
+          key: fixture-${{ steps.kind.outputs.fixture }}-v1
           fail-on-cache-miss: true
 
       - name: Note the port toolchain's version

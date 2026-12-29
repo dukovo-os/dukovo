@@ -138,3 +138,4 @@ outbox-query-read = Read a draft
 outbox-query-all = Read the drafts
     .card = what every draft says
 outbox-help = Help
+guest-ask = Ask who calls

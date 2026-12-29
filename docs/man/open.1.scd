@@ -63,7 +63,8 @@ a program of the terminal opens files by itself only if you chose it.
 *--with* _app_
 	Open all of them with _app_, whichever app they would open with. _app_ is
 	a bundle's ID or its last part, the name people call the app, or, of a
-	bundle with several, _ID/LAUNCHER_. A program of Dukovo's is named by
+	bundle with several, _ID/LAUNCHER_. One that runs from its developer's
+	folder is _notes-dev_ (*bundle*(1), DEVELOPING). A program of Dukovo's is named by
 	its word, as *nano*. An app that does not say that it opens the kind gets
 	the files all the same.
 

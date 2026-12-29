@@ -84,16 +84,31 @@ fn row_of(
     rest: Vec<Element<KeptCommand>>,
 ) -> Element<KeptCommand> {
     let store = kept.store.get();
-    let picture = store.app_of(app).map_or_else(|| app.to_owned(), |app| app.id);
-    let picture =
-        decorative(icon(&picture, false)).width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
+    let its = store.app_of(app);
+    let picture = match kept.icons.get(app) {
+        Some(Some(icon)) => dukui::image::decorative(icon.clone()).into_element(),
+        _ => decorative(icon(its.as_ref().map_or(app, |app| &app.id), false)),
+    };
+    let picture = picture.width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
+    let is_developed = its.is_some_and(|app| app.is_developed());
+    let picture = if is_developed { app_icon::developed(picture, ICON) } else { picture };
     let all = [picture, said.width(Length::Fill)].into_iter().chain(rest);
     Ground::Line.under(row(all).spacing(BESIDE).align(Align::Center).padding(AROUND))
 }
 
+/// What the app with this ID is called in a line about its versions. Those that
+/// were found again on a drive have none ([`AppUse::app`]).
+fn versions_of(kept: &Kept, app: &str) -> Text {
+    if app.is_empty() { t!("documents-of-unknown-app") } else { kept.store.get().called(app) }
+}
+
 /// What the versions of one app take of the `whole`.
 fn app_row(kept: &Kept, app: &AppUse, whole: u64) -> Element<KeptCommand> {
-    let name = kept.store.get().called(&app.app);
+    let name = if app.app.is_empty() {
+        t!("documents-unknown-app")
+    } else {
+        kept.store.get().called(&app.app)
+    };
     // A share of a bar needs few of the digits.
     let share = app.bytes as f64 / whole.max(1) as f64;
     let bar = meter(share, 0.0..=1.0)
@@ -103,7 +118,7 @@ fn app_row(kept: &Kept, app: &AppUse, whole: u64) -> Element<KeptCommand> {
         .height(Length::Fixed(HIGH));
     let size = text(size(kept, app.bytes)).muted().text_align(TextAlign::End);
     let clear = button(KeptCommand::Ask(Question::Clear(app.app.clone())))
-        .accessible_name(t!("documents-clear-of", app = name.clone()));
+        .accessible_name(t!("documents-clear-of", app = versions_of(kept, &app.app)));
     let name = text(name).single_line().into_element();
     row_of(kept, &app.app, name, vec![bar, size.width(Length::Fixed(SIZE)), clear.into_element()])
 }
@@ -144,7 +159,7 @@ fn question(kept: &Kept) -> Option<Dialog<KeptCommand>> {
         Question::Clear(app) => {
             let its = kept.room.iter().flat_map(|room| &room.apps).find(|its| its.app == *app)?;
             let note = t!("documents-clear-note", count = its.count, size = size(kept, its.bytes));
-            let ask = t!("documents-clear-ask", app = kept.store.get().called(app));
+            let ask = t!("documents-clear-ask", app = versions_of(kept, app));
             (ask, note, t!("documents-clear-leave"))
         }
         Question::Delete(drafted) => {

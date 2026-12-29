@@ -256,6 +256,85 @@ fn what_a_listing_said_answers_the_looks_after_it() {
 }
 
 #[test]
+fn a_file_that_was_saved_after_it_was_listed_is_told_as_the_server_has_it() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.put("f", b"old");
+    files.list(DANA, ROOT).unwrap();
+    home.put("f", b"newer");
+    home.asked();
+    let f = node(&mut files, "f");
+    let handle = files.open(DANA, f, libc::O_RDONLY).unwrap();
+    assert_eq!(files.look_through(DANA, f, handle).unwrap().size, 5);
+    assert_eq!(files.read(handle, 0, 100), Ok(b"newer".to_vec()));
+    // It grows while it is copied.
+    home.put("f", b"newer still");
+    assert_eq!(files.look_through(DANA, f, handle).unwrap().size, 11);
+    files.close(handle).unwrap();
+    home.put("f", b"newest");
+    assert_eq!(files.look_up(DANA, ROOT, name("f")).unwrap().size, 6);
+    // The second `READ` finds the end of the file. `CLOSE` is not waited for.
+    let small = [kind::OPEN, kind::FSTAT, kind::READ, kind::READ, kind::FSTAT, kind::CLOSE];
+    assert_eq!(home.asked(), [&small[..], &[kind::LSTAT]].concat());
+    assert_eq!(files.attributes(DANA, f).unwrap().size, 6);
+}
+
+#[test]
+fn a_file_that_took_the_place_of_an_open_one_is_opened_and_not_the_old_one() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    home.put("f", b"old");
+    home.put("same", b"same");
+    let [old, same] = ["f", "same"].map(|file| node(&mut files, file));
+    let handle = files.open(DANA, old, libc::O_RDONLY).unwrap();
+    files.open(DANA, same, libc::O_RDONLY).unwrap();
+    home.put("saved", b"newer");
+    fs::rename(home.on_disk("saved"), home.on_disk("f")).unwrap();
+    // Even a listing that is newer than the opening does not answer.
+    files.list(DANA, ROOT).unwrap();
+    let new = files.look_up(DANA, ROOT, name("f")).unwrap();
+    assert_eq!(new.size, 5);
+    assert_ne!(new.ino, old);
+    assert_eq!(files.look_through(DANA, old, handle).unwrap().size, 3);
+    assert_eq!(files.read(handle, 0, 100), Ok(b"old".to_vec()));
+    let opened = files.open(DANA, new.ino, libc::O_RDONLY).unwrap();
+    assert_eq!(files.read(opened, 0, 100), Ok(b"newer".to_vec()));
+    assert_eq!(node(&mut files, "same"), same, "it is the one that is open");
+    // Its size is what this side wrote, not what it was.
+    let written = files.open(DANA, same, libc::O_WRONLY).unwrap();
+    files.write(written, 4, b" and more").unwrap();
+    assert_eq!(node(&mut files, "same"), same);
+}
+
+#[test]
+fn a_look_at_a_folder_answers_the_next_until_something_in_it_changes() {
+    let home = Home::new(How::default());
+    let mut files = home.folder();
+    fs::create_dir(home.on_disk("a")).unwrap();
+    fs::create_dir(home.on_disk("a/b")).unwrap();
+    for file in ["a/b/x", "a/b/y", "a/b/z"] {
+        home.put(file, b"12345");
+    }
+    let looks = |files: &mut SftpFs<Way>, file: &str| {
+        let a = files.look_up(DANA, ROOT, name("a"))?;
+        let b = files.look_up(DANA, a.ino, name("b"))?;
+        files.look_up(DANA, b.ino, name(file)).map(|_| b.ino)
+    };
+    looks(&mut files, "x").unwrap();
+    home.asked();
+    looks(&mut files, "y").unwrap();
+    let b = looks(&mut files, "z").unwrap();
+    assert_eq!(home.asked(), [kind::LSTAT; 2], "only the files were asked for");
+    files.make(DANA, b, name("new"), Made::Folder, 0o755).unwrap();
+    home.asked();
+    looks(&mut files, "x").unwrap();
+    assert_eq!(home.asked().len(), 2, "the folder whose times changed is asked for again");
+    let a = node(&mut files, "a");
+    files.rename(DANA, (a, name("b")), (ROOT, name("b")), false).unwrap();
+    assert_eq!(looks(&mut files, "x"), Err(libc::ENOENT));
+}
+
+#[test]
 fn names_that_can_be_no_file_are_left_out() {
     let more = [&b""[..], b"a/b", b"/etc", b"x\0y", &[b'n'; 2000], b"f\xe9te"];
     let more_names = more.iter().map(|name| name.to_vec()).collect();
@@ -312,6 +391,19 @@ fn a_name_that_is_taken_is_not_written_over_unless_asked() {
             assert_eq!(home.data("b"), b"a");
         }
     }
+}
+
+#[test]
+fn a_name_that_is_taken_stays_where_the_server_would_replace_it() {
+    let home = Home::new(How { replaces: true, ..How::default() });
+    let mut files = home.folder();
+    home.put("a", b"a");
+    home.put("b", b"b");
+    let (a, b) = ((ROOT, name("a")), (ROOT, name("b")));
+    assert_eq!(files.rename(DANA, a, b, false), Err(libc::EEXIST));
+    assert_eq!((home.data("a"), home.data("b")), (b"a".to_vec(), b"b".to_vec()));
+    assert_eq!(files.rename(DANA, a, (ROOT, name("c")), false), Ok(()));
+    assert_eq!(home.data("c"), b"a");
 }
 
 #[test]
@@ -630,11 +722,11 @@ fn another_file_at_the_path_is_not_read_on_after_a_lost_connection() {
     let mut files = home.folder();
     let names = ["same", "longer", "newer"];
     names.iter().for_each(|name| home.put(name, b"12"));
-    // What was just looked at is not asked for again as it is opened.
+    // What was just looked at may be another file as it is opened.
     let node = node(&mut files, "same");
     home.asked();
     let same = files.open(DANA, node, libc::O_RDONLY).unwrap();
-    assert_eq!(home.asked(), [kind::OPEN]);
+    assert_eq!(home.asked(), [kind::OPEN, kind::FSTAT]);
     let [longer, newer] = ["longer", "newer"].map(|file| open_file(&mut files, file, 0));
     home.put("longer", b"123");
     let hour_ago = SystemTime::now() - Duration::from_secs(3600);

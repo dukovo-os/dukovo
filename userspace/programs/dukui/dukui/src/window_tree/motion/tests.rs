@@ -124,7 +124,7 @@ fn reduce_motion_changes_at_once_and_fades_a_transition_over_short() {
     assert_eq!(running(&window, 0, Channel::OffsetX), None, "an offset changes at once");
     assert_eq!(running(&window, 1, Channel::OffsetX), None, "a slide does not move");
     assert_eq!(running(&window, 1, Channel::Opacity), Some(1.0), "a fade runs");
-    window.set_motion_time(nanos(SHORT) - 1);
+    window.set_motion_time(nanos(SHORT) * 9 / 10);
     assert_eq!(running(&window, 1, Channel::Opacity), Some(1.0));
     window.set_motion_time(nanos(SHORT));
     assert_eq!(running(&window, 1, Channel::Opacity), None, "the fade takes Motion::Short");

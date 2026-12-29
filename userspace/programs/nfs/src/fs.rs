@@ -13,7 +13,8 @@
 //!
 //! A listing asks what each name is, and keeps that for a moment, for the
 //! person who listed, so that the looks that follow ask the server nothing.
-//! A change drops what is kept of the name it was made to, and all that is
+//! A look at a folder keeps what it found too, or each file would ask for all
+//! the folders above it again. A change drops what is kept of the name it was made to, and all that is
 //! kept if the file has, or may have, other names.
 //!
 //! Each file the kernel opens is opened on the server, by an open-owner
@@ -36,11 +37,11 @@ use std::thread;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use folder_server::{
-    Changes, FileAttr, FileType, Files, Kept, Links, Listed, ListingBound, Made, ROOT, Space,
+    Changes, FileAttr, FileType, Files, Kept, Links, Listed, ListingBound, Made, ROOT, Said, Space,
     TimeOrNow, Who, is_name,
 };
 use libc::c_int;
-use nfsd::nfs::{Attrs, kind, op};
+use nfsd::nfs::{Attrs, err, kind, op};
 use nfsd::xdr::{self, Reader, Writer};
 
 use crate::attrs::{self, Attr, Set, When};
@@ -200,7 +201,13 @@ struct Open {
     /// The client ID's generation it was opened in.
     generation: u64,
     unstable: Unstable,
+    /// What the server said of it as it was opened.
+    said: Said<Attr>,
 }
+
+/// What an OPEN gave: its stateid, a delegation's, and the file's
+/// attributes.
+type Opened = ([u8; 16], Option<[u8; 16]>, Attr);
 
 /// Whose listing of which folder is kept: folder, user and group.
 type Listing = (u64, u32, u32);
@@ -431,11 +438,96 @@ impl NfsFs {
 
     /// [`NfsFs::name_changes`], for the file of `fh`.
     fn file_changes(&mut self, fh: &[u8]) {
+        self.asks_again(fh);
         let node = self.nodes.by_fh.get(fh).and_then(|ino| self.nodes.nodes.get(ino));
         match node.and_then(|node| node.place.clone()) {
             Some((folder, name)) => self.name_changes(folder, &name),
             None => self.listed.clear(),
         }
+    }
+
+    /// Has the next look through what is open of the file of `fh` ask the
+    /// server.
+    fn asks_again(&mut self, fh: &[u8]) {
+        let open = self.files.values_mut().filter(|open| open.fh == fh);
+        open.for_each(|open| open.said.forget());
+    }
+
+    /// The filehandle of the file `name` in `folder`, if that is open.
+    fn open_at(&self, folder: u64, name: &OsStr) -> Option<Vec<u8>> {
+        let is_there = |open: &&Open| {
+            let node = self.nodes.by_fh.get(&open.fh).and_then(|ino| self.nodes.nodes.get(ino));
+            let place = node.and_then(|node| node.place.as_ref());
+            place.is_some_and(|(at, its)| *at == folder && its == name)
+        };
+        self.files.values().find(is_there).map(|open| open.fh.clone())
+    }
+
+    /// Asks the server what the file of `fh` is.
+    fn ask(&mut self, cred: &Cred, fh: &[u8]) -> Result<Attr, c_int> {
+        let mut ops = Ops::new();
+        ops.putfh(fh);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(cred, &ops)?;
+        (|| -> Result<_, Fail> {
+            let mut walk = results.walk();
+            walk.next(op::PUTFH)?;
+            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
+        })()
+        .map_err(|fail| fail.errno())
+    }
+
+    /// Opens the file of `fh` for `owner` and asks what it is, in one
+    /// COMPOUND. `name` is where the kernel found it, a folder's filehandle
+    /// and a name there: that is looked up anew, as another file may have
+    /// its place by now, which whoever opens the name means.
+    fn open_as(
+        &mut self,
+        cred: &Cred,
+        (access, client_id, owner): (u32, u64, &[u8]),
+        fh: &[u8],
+        name: Option<(&[u8], &OsStr)>,
+    ) -> Result<Opened, c_int> {
+        let mut ops = Ops::kept();
+        if let Some((dir, name)) = name {
+            ops.putfh(dir).op(op::LOOKUP).opaque(name.as_bytes());
+            ops.op(op::GETFH);
+        } else {
+            ops.putfh(fh);
+        }
+        open_args(ops.op(op::OPEN), access, client_id, owner, None, None);
+        getattr(&mut ops, attrs::FILE);
+        let results = self.run(cred, &ops)?;
+        let mut walk = results.walk();
+        let there = (|| -> Result<_, Fail> {
+            walk.next(op::PUTFH)?;
+            if name.is_none() {
+                return Ok(fh.to_vec());
+            }
+            walk.next(op::LOOKUP)?;
+            Ok(walk.next(op::GETFH)?.opaque(128)?.to_vec())
+        })();
+        let there = match there {
+            // It was renamed or removed on the server, and may be open here.
+            Err(Fail::Status(err::NOENT)) if name.is_some() => {
+                return self.open_as(cred, (access, client_id, owner), fh, None);
+            }
+            there => there.map_err(|fail| fail.errno())?,
+        };
+        let opened = (|| -> Result<_, Fail> { Ok(open_result(walk.next(op::OPEN)?)?) })();
+        let (stateid, delegation) = opened.map_err(|fail| fail.errno())?;
+        let said = (|| -> Result<_, Fail> { Ok(attrs::decode(walk.next(op::GETATTR)?)?) })();
+        let error = match said {
+            Ok(said) if there == fh => return Ok((stateid, delegation, said)),
+            Ok(_) => libc::ESTALE,
+            Err(fail) => fail.errno(),
+        };
+        self.give_back(cred, &there, delegation);
+        let mut ops = Ops::kept();
+        ops.putfh(&there).op(op::CLOSE).u32(0).fixed(&stateid);
+        // Why it is not opened is the error to tell.
+        let _ = self.run(cred, &ops);
+        Err(error)
     }
 
     /// Commits and closes the files the kernel closed while the server could
@@ -469,12 +561,13 @@ impl NfsFs {
         .map_err(|fail| fail.errno())
     }
 
-    /// Gives the file of `fh` the name `to` and takes `from` away, in one
-    /// COMPOUND: names in the folders of the filehandles beside them.
+    /// Gives the file `from` the name `to` and takes `from` away, in one
+    /// COMPOUND: names in the folders of the filehandles beside them. The
+    /// server looks `from` up in the same breath, so that the file which gets
+    /// the new name is the one that loses the old.
     fn rename_file(
         &mut self,
         who: Who,
-        fh: &[u8],
         (from_dir, from): (&[u8], (u64, &OsStr)),
         (to_dir, to): (&[u8], (u64, &OsStr)),
     ) -> Result<(), c_int> {
@@ -483,13 +576,15 @@ impl NfsFs {
         self.begin();
         let cred = self.cred(who);
         let mut ops = Ops::kept();
-        ops.putfh(fh).op(op::SAVEFH);
+        ops.putfh(from_dir).op(op::LOOKUP).opaque(from.1.as_bytes());
+        ops.op(op::SAVEFH);
         ops.putfh(to_dir).op(op::LINK).opaque(to.1.as_bytes());
         ops.putfh(from_dir).op(op::REMOVE).opaque(from.1.as_bytes());
         let results = self.run(&cred, &ops)?;
         let mut walk = results.walk();
         let linked = (|| -> Result<(), Fail> {
             walk.next(op::PUTFH)?;
+            walk.next(op::LOOKUP)?;
             walk.next(op::SAVEFH)?;
             walk.next(op::PUTFH)?;
             // change_info4.
@@ -724,9 +819,23 @@ impl Files for NfsFs {
 
     fn look_up(&mut self, who: Who, folder: u64, name: &OsStr) -> Result<FileAttr, c_int> {
         let dir = self.nodes.fh(folder)?;
-        let (fh, a) = match self.listed.find(&(folder, who.uid, who.gid), name) {
-            Some(listed) => listed.clone(),
-            None => self.ask_name(who, &dir, name)?,
+        let whose = (folder, who.uid, who.gid);
+        // What is open is asked for, however newly it was listed: whoever
+        // opens the name from here on may get the file that is open.
+        let open = self.open_at(folder, name);
+        if let Some(fh) = &open {
+            self.asks_again(fh);
+        }
+        let kept = self.listed.find(&whose, name).filter(|_| open.is_none()).cloned();
+        let (fh, a) = match kept.or_else(|| self.listed.way(&whose, name).cloned()) {
+            Some(kept) => kept,
+            None => {
+                let found = self.ask_name(who, &dir, name)?;
+                if found.1.kind == kind::DIR {
+                    self.listed.put_way(whose, name, found.clone());
+                }
+                found
+            }
         };
         Ok(self.found(&fh, &a, folder, name))
     }
@@ -747,16 +856,20 @@ impl Files for NfsFs {
         }
         self.begin();
         let cred = self.cred(who);
-        let mut ops = Ops::new();
-        ops.putfh(&fh);
-        getattr(&mut ops, attrs::FILE);
-        let results = self.run(&cred, &ops)?;
-        let a = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            Ok(attrs::decode(walk.next(op::GETATTR)?)?)
-        })()
-        .map_err(|fail| fail.errno())?;
+        let a = self.ask(&cred, &fh)?;
+        Ok(self.attr(node, &a))
+    }
+
+    fn look_through(&mut self, who: Who, node: u64, handle: u64) -> Result<FileAttr, c_int> {
+        let Some(open) = self.files.get(&handle) else { return self.attributes(who, node) };
+        let a = match open.said.get() {
+            Some(said) => said,
+            None => {
+                let (cred, fh) = (open.cred.clone(), open.fh.clone());
+                self.begin();
+                self.ask(&cred, &fh)?
+            }
+        };
         Ok(self.attr(node, &a))
     }
 
@@ -901,16 +1014,18 @@ impl Files for NfsFs {
         self.writable()?;
         let (from_dir, to_dir) = (self.nodes.fh(from.0)?, self.nodes.fh(to.0)?);
         if !replace {
-            let (fh, a) = match self.listed.find(&(from.0, who.uid, who.gid), from.1) {
-                Some(listed) => listed.clone(),
-                None => self.ask_name(who, &from_dir, from.1)?,
+            let is_folder = match self.listed.find(&(from.0, who.uid, who.gid), from.1) {
+                Some((_, listed)) => listed.kind == kind::DIR,
+                None => self.ask_name(who, &from_dir, from.1)?.1.kind == kind::DIR,
             };
-            if a.kind != kind::DIR {
-                match self.rename_file(who, &fh, (&from_dir, from), (&to_dir, to)) {
-                    // A filesystem of the server's without second names.
-                    Err(libc::EPERM | libc::EOPNOTSUPP | libc::EMLINK) => {}
+            if !is_folder {
+                match self.rename_file(who, (&from_dir, from), (&to_dir, to)) {
+                    // A filesystem of the server's without second names, or a
+                    // folder that took the place of what was listed.
+                    Err(libc::EPERM | libc::EOPNOTSUPP | libc::EMLINK | libc::EISDIR) => {}
                     done => {
-                        if done.is_ok() && a.kind != kind::REG {
+                        // The file is opened by its place from here on.
+                        if done.is_ok() {
                             self.nodes.moved(from, to);
                         }
                         return done;
@@ -979,28 +1094,27 @@ impl Files for NfsFs {
             self.writable()?;
         }
         let fh = self.nodes.fh(node)?;
+        let place = self.nodes.nodes.get(&node).and_then(|node| node.place.clone());
+        if let Some((folder, name)) = &place {
+            self.listed.ask_again(|(listed, ..)| listed == folder, name);
+        }
+        // The kernel may have let go of the folder.
+        let place = place.and_then(|(folder, name)| Some((self.nodes.fh(folder).ok()?, name)));
         self.begin();
         let cred = self.cred(who);
         let handle = self.handle();
         let owner = Self::owner(handle);
-        let mut ops = Ops::kept();
-        ops.putfh(&fh);
         let (client_id, generation) = {
             let client = self.client();
             (client.client_id(), client.generation)
         };
-        open_args(ops.op(op::OPEN), access, client_id, &owner, None, None);
-        let results = self.run(&cred, &ops)?;
-        let (stateid, delegation) = (|| -> Result<_, Fail> {
-            let mut walk = results.walk();
-            walk.next(op::PUTFH)?;
-            Ok(open_result(walk.next(op::OPEN)?)?)
-        })()
-        .map_err(|fail| fail.errno())?;
+        let place = place.as_ref().map(|(dir, name)| (dir.as_slice(), name.as_os_str()));
+        let (stateid, delegation, said) =
+            self.open_as(&cred, (access, client_id, &owner), &fh, place)?;
         self.give_back(&cred, &fh, delegation);
         let generation = generation.max(self.client().generation);
-        let open =
-            Open { fh, access, cred, owner, stateid, generation, unstable: Unstable::default() };
+        let (unstable, said) = (Unstable::default(), Said::new(said, self.keeps));
+        let open = Open { fh, access, cred, owner, stateid, generation, unstable, said };
         self.files.insert(handle, open);
         Ok(handle)
     }
@@ -1059,12 +1173,14 @@ impl Files for NfsFs {
             stateid,
             generation,
             unstable: Unstable::default(),
+            said: Said::new(a.clone(), self.keeps),
         };
         self.files.insert(handle, open);
         Ok((self.found(&fh, &a, folder, name), handle))
     }
 
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, c_int> {
+        self.files.get_mut(&handle).ok_or(libc::EBADF)?.said.forget();
         self.begin();
         let mut data = Vec::with_capacity(size as usize);
         while data.len() < size as usize {

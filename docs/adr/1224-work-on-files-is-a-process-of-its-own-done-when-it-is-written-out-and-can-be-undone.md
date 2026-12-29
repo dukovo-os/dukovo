@@ -44,9 +44,12 @@ files before it takes the first away.
   out, holds the job until it is gone.
 - **A job notes the steps it took**, each file with its number on its drive,
   its size and its time. An undo is a job that goes through them backwards and
-  leaves alone what is another file by now, or was changed; it notes steps too,
-  which is the redo. A job that was cut off finds by them, and by the parts
-  that bear its mark, what is done already.
+  leaves alone what is another file by now, or was changed, and a folder in
+  which something was; it notes steps too, which is the redo. The steps of what
+  is finished go out every few seconds, so that an undo has them after a crash,
+  too. A job that was cut off finds by them, and by the parts that bear its
+  mark, what is done already. docd keeps in memory what it cannot write down
+  yet, and writes it once it can.
 - **As root it touches only what was there at the yes.** The kernel sets the time
   at which anything of a file was changed last. A file with a later one is left
   out, looked at right before it is taken, with no wait in between.

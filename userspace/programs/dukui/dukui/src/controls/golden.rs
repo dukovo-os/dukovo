@@ -12,6 +12,11 @@
 //! 200 percent. The sheets show the looks that need no pointer; the
 //! pointer's looks are held to their tokens in `tests`.
 //!
+//! The sheet at the scale 1 is a picture, to be looked at in a review. The
+//! others show the same at finer steps, so of them the checksum is kept, in
+//! `NAME.sums`; a few that hairlines and small letters matter most in are a
+//! picture at 1.25 too ([`SEEN`]).
+//!
 //! `DUKUI_BLESS=1 cargo test -p dukui --features testing golden` writes
 //! the images again.
 
@@ -20,7 +25,7 @@ use std::rc::Rc;
 
 use dukui_render::color::Color;
 use dukui_render::golden::{self, Golden, Picture};
-use dukui_render::tiles::{CallingThread, TileWorkers};
+use dukui_render::tiles::{CallingThread, Renderer, TileWorkers};
 use dukui_text::{TextStyle, Truncate};
 use dukui_tokens::Resolved;
 use toml::Table;
@@ -36,6 +41,13 @@ use crate::window_tree::env::{Direction, Env, Shared};
 use crate::{IntoElement, Text, col, row};
 
 const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// The sheets that are a picture at [`SEEN_AT`] too, so that a person sees
+/// how lines of one pixel and small letters come out between two pixels.
+const SEEN: [&str; 5] = ["button", "calendar", "form", "menu", "tabs"];
+
+/// The scale at which most lines fall between two pixels.
+const SEEN_AT: f64 = 1.25;
 
 /// The theme file that the tokens are read from.
 const THEME: &str = include_str!("../../../../window-frame/themes/dukovo.toml");
@@ -193,7 +205,7 @@ fn drawn<C>(
         (2.0, Direction::RightToLeft),
     ];
     for scale in SCALES {
-        goldens.check_with(&format!("{name}@{scale}x"), &[2, 8], |_, workers| {
+        let sheet = |_: &Renderer, workers: &dyn TileWorkers| {
             let panels: Vec<Picture> = rows
                 .iter()
                 .flat_map(|&(text_size, direction)| {
@@ -204,7 +216,13 @@ fn drawn<C>(
                 })
                 .collect();
             Picture::sheet(&panels, schemes.len())
-        });
+        };
+        let at_scale = format!("{name}@{scale}x");
+        if scale == 1.0 || (scale == SEEN_AT && SEEN.contains(&name)) {
+            goldens.check_with(&at_scale, &[2, 8], sheet);
+        } else {
+            goldens.check_sum_with(name, &at_scale, &[2, 8], sheet);
+        }
     }
     goldens.finish();
 }

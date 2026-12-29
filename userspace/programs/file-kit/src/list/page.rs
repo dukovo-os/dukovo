@@ -55,7 +55,9 @@ pub fn page(path: &str, from: usize, most: usize) -> io::Result<Page> {
     let of = rows.len();
     let rows = rows.into_iter().skip(from).take(most);
     let known = rows.filter_map(|row| {
-        let (_, facts) = eye.facts(&at, &row.name).ok()??;
+        let (_, mut facts) = eye.facts(&at, &row.name).ok()??;
+        // It tells the file from the next one that gets its number.
+        facts.made = looking::made(&at, &row.name);
         Some(row.with_facts(facts))
     });
     Ok(Page { rows: known.collect(), of })

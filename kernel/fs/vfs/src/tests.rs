@@ -22,8 +22,8 @@ use crate::synthetic::{FixedDir, Full, Generated, Link, Null, Random, SyntheticF
 use crate::tmpfs::Tmpfs;
 use crate::view::AttachFlags;
 use crate::{
-    APPEND, Access, AccessChange, Error, FileSystem, FsKind, FsRef, KArc, Kind, Node, NodeRef,
-    Result, Slice, SliceMut, Wanted, Who, mem, want,
+    APPEND, Access, AccessChange, Error, FileSystem, FsKind, FsRef, KArc, Kind, NAME_MAX, Node,
+    NodeRef, Result, Slice, SliceMut, Wanted, Who, listed_name, mem, want,
 };
 
 /// The owner, group and mode of the directories, files and links the
@@ -71,6 +71,23 @@ fn names(vfs: &Vfs, at: &Location) -> Vec<(String, Kind)> {
     })
     .unwrap();
     found
+}
+
+#[test]
+fn a_name_that_is_no_text_is_listed_as_far_as_it_can_be_read() {
+    let listed = |raw: &[u8]| listed_name(raw, &mut [0; NAME_MAX]).to_owned();
+    for name in ["", "a", "naïve-文件", &"n".repeat(NAME_MAX)] {
+        assert_eq!(listed(name.as_bytes()), name);
+    }
+    assert_eq!(listed(b"br\xfcn"), "br\u{fffd}n");
+    assert_eq!(listed(b"\xff\xfe"), "\u{fffd}\u{fffd}");
+    // The first two bytes of three.
+    assert_eq!(listed("a文".as_bytes().split_last().unwrap().1), "a\u{fffd}");
+    // Each broken byte takes three, and what has no room is left away.
+    assert_eq!(listed(&[0xff; NAME_MAX]), "\u{fffd}".repeat(NAME_MAX / 3));
+    let mut long = [b'n'; NAME_MAX];
+    long[0] = 0xff;
+    assert_eq!(listed(&long).len(), NAME_MAX);
 }
 
 #[test]

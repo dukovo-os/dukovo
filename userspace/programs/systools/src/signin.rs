@@ -43,6 +43,7 @@ use radix_abi::{Status, names, network, process, resource_domain, startup};
 use accounts::User;
 use accounts::request::{Launched, Opens, StartedFor};
 use launchers::run::Command;
+use manifest::shares::Share;
 pub use sysapi::desktop::SCREENS;
 use sysapi::desktop::WINDOW_SERVER_SOCKET;
 
@@ -51,6 +52,7 @@ use crate::proc;
 use crate::sys::{self, SYS};
 
 pub mod served;
+mod share_view;
 
 /// What a session runs first: login(1), which makes the terminal the
 /// session's and runs the user's shell.
@@ -210,17 +212,17 @@ fn build_view(
 /// Why it cannot be opened, in words.
 pub fn open_folder(names: u32, user: &User, groups: &[u32], path: &str) -> Result<OwnedFd, String> {
     let failed = |status: Status| format!("{path}: {}", sys::status_name(status.0));
-    let spares = Spares::new(1).map_err(|err| format!("no slots: {err}"))?;
-    let stamped = spares.slot(0);
+    let spares = Spares::new(2).map_err(|err| format!("no slots: {err}"))?;
+    let (stamped, opened) = (spares.slot(0), spares.slot(1));
     let others: Vec<u8> = groups.iter().flat_map(|g| g.to_le_bytes()).collect();
     names::stamp(&SYS, names, startup::SLOT_ROOT, stamped, user.uid, user.gid, &others)
         .map_err(failed)?;
     let flags = OpenFlags(OpenFlags::DIRECTORY.bits() | OpenFlags::NO_FOLLOW.bits());
     let path = path.trim_start_matches('/').as_bytes();
-    sysapi::kernel::new_descriptor(|to| {
-        directory::open(&SYS, stamped, path, flags, GIVEN, to, 0).map(drop)
-    })
-    .map_err(failed)
+    // What is opened with that right has it too.
+    directory::open(&SYS, stamped, path, flags, GIVEN, opened, 0).map_err(failed)?;
+    sysapi::kernel::new_descriptor(|to| capability::derive(&SYS, opened, to, GIVEN, 0))
+        .map_err(failed)
 }
 
 /// The whole tree, open for `user`, acting for them and the groups `groups`
@@ -259,44 +261,6 @@ pub fn root_for(user: &User, given: u32, view: u32, scratch: u32) -> Result<(), 
     served::attach(user, view, served::Acts::AsRoot, [scratch, given]);
     capability::derive(&SYS, view, given, ROOTS, 0)
         .map_err(|status| format!("the tree: {}", sys::status_name(status.0)))
-}
-
-/// Builds an NFS worker's view in `view`, acting for `root`'s name
-/// without the bypass right: each of the shares' `folders` at `.nfs-`
-/// and its key, opened through `stamped`, with the bypass right, into
-/// `scratch`, and given without it. A folder that cannot be opened is
-/// left out, and said so.
-fn build_share_view(
-    root: u32,
-    stamped: u32,
-    view: u32,
-    scratch: u32,
-    folders: &[(u64, String)],
-) -> Result<(), String> {
-    let failed =
-        |what: String| move |status: Status| format!("{what}: {}", sys::status_name(status.0));
-    directory::make_view(&SYS, root, view).map_err(failed("making its view".into()))?;
-    for (key, folder) in folders {
-        let path = folder.trim_start_matches('/');
-        let opened = directory::open(
-            &SYS,
-            stamped,
-            path.as_bytes(),
-            OpenFlags::DIRECTORY,
-            GIVEN,
-            scratch,
-            0,
-        );
-        if let Err(status) = opened {
-            eprintln!("authd: an NFS worker goes without {folder}: {}", sys::status_name(status.0));
-            continue;
-        }
-        let at = format!(".nfs-{key:016x}");
-        let attached = directory::attach(&SYS, view, at.as_bytes(), scratch, false);
-        let _ = capability::delete(&SYS, scratch);
-        attached.map_err(failed(format!("attaching {folder}")))?;
-    }
-    Ok(())
 }
 
 /// The environment variable that says which descriptor holds the names
@@ -661,6 +625,46 @@ pub fn start_web_terminal(
     launch(names, user, groups, &program)
 }
 
+/// Starts a session as [`start`] does, for nobody and in the domain in slot
+/// `domain`, or in authd's, to see whether one can be (ADR 1363): on the null device, its
+/// shell runs `true` and ends. Returns the number of its first process, a
+/// child of authd's.
+///
+/// # Errors
+///
+/// The step that failed, and why.
+pub fn start_check(names: u32, domain: Option<u32>) -> Result<u64, String> {
+    let null = File::options()
+        .read(true)
+        .write(true)
+        .open("/devices/null")
+        .map_err(|err| format!("/devices/null: {err}"))?;
+    let null = null.as_fd();
+    let user = User { shell: accounts::SHELL.into(), ..nobody() };
+    let args = First { command: Some(b"true"), change_password: false }.args();
+    let program = Program {
+        what: "a session",
+        path: FIRST_PROGRAM,
+        args: &args,
+        folder: b"/",
+        env: environment(&user, ""),
+        descriptors: &[(null, 0), (null, 1), (null, 2)],
+        network: true,
+        jit: true,
+        shares: None,
+        domain,
+        divides: true,
+        login: Login::New(LoginKind::Job),
+    };
+    launch(names, &user, &[], &program)
+}
+
+/// Removes the folder for temporary files that [`start_check`]'s session
+/// got, which is empty; its runtime folder goes as every other does.
+pub fn forget_check() {
+    let _ = fs::remove_dir(format!("{TMP}/{NOBODY}"));
+}
+
 /// Starts `user`'s session over SSH (ADR 0347), acting for them and the
 /// groups `groups`, with the names capability in `names`: `login
 /// --session`, which does what `first` says, on `io`, in the environment
@@ -935,7 +939,7 @@ pub fn nobody() -> User {
 /// `groups`, with the descriptors nfsd sent: the read end of nfsd's pipe
 /// of requests as its 3, the write end of the pipe of its answers as its
 /// 4, and nfsd's standard error as its 1 and 2; its 0 is /dev/null. Its
-/// view holds the shares' `folders` alone, each at `/.nfs-` and its key
+/// view holds the folders of `shares` alone, each at `/.nfs-` and its key
 /// in hexadecimal, opened past the folders above them as Linux's server
 /// does: below each, the owners and modes of the files decide. It gets no
 /// network. Returns the number of its process, a child of authd's.
@@ -944,7 +948,7 @@ pub fn start_nfs(
     user: &User,
     groups: &[u32],
     [requests, answers, log]: [&OwnedFd; 3],
-    folders: &[(u64, String)],
+    shares: &[Share],
 ) -> Result<u64, String> {
     // Rust's runtime opens /dev/null for a standard descriptor that is
     // closed, and aborts if it cannot, as it cannot in the worker's view.
@@ -965,7 +969,7 @@ pub fn start_nfs(
         ],
         network: false,
         jit: false,
-        shares: Some(folders),
+        shares: Some(shares),
         domain: None,
         divides: false,
         login: Login::New(LoginKind::Share),
@@ -1558,9 +1562,8 @@ struct Program<'a> {
     /// Whether it gets the jit capability in SLOT_JIT, as a session does
     /// (ADR 0624), for `bundle run` and `linux run --allow-jit`.
     jit: bool,
-    /// For an NFS worker, the shares' folders, by their keys, which its
-    /// view holds alone.
-    shares: Option<&'a [(u64, String)]>,
+    /// For an NFS worker, the shares whose folders alone its view holds.
+    shares: Option<&'a [Share]>,
     /// The resource domain it runs in, a capability in this slot, rather
     /// than authd's own: the person's (ADR 0630), or a help screen's below
     /// it (ADR 0540).
@@ -1637,8 +1640,8 @@ fn launch_then(
     }
     // A person's root is a view with their own /tmp; root's, the tree;
     // an NFS worker's, the shares; a server's, the few places it needs.
-    let own_root = if let Some(folders) = program.shares {
-        build_share_view(root, stamped, view, scratch, folders)
+    let own_root = if let Some(shares) = program.shares {
+        share_view::build((names, user, &others), [root, view, scratch], shares)
             .map_err(|why| format!("cannot start {what}: {why}"))?;
         capability::derive(&SYS, view, given, GIVEN, 0).map_err(failed("its view"))?;
         given

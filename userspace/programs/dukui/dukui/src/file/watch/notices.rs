@@ -1,8 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The notices that Dukovo and Linux give of a file and of its folder,
-//! which wake a [`Look`](super::Look).
+//! The notices of a file and of its folder, which wake a
+//! [`Look`](super::Look): those that Dukovo and Linux give, and docd's for a
+//! file that it serves.
+
+mod by_docd;
 
 use std::ffi::OsString;
 use std::mem;
@@ -12,8 +15,9 @@ use std::time::Duration;
 use sysapi::watch::{AsyncWatch, Changed, Watch, Watched};
 use tokio::time::{Instant, sleep, timeout};
 
+use self::by_docd::ByDocd;
 use super::LOOK_EVERY;
-use crate::file::Identity;
+use crate::file::{FileRef, Identity};
 use crate::log;
 
 /// How long the notices must be quiet before a look, and how long a file
@@ -30,8 +34,56 @@ fn exists(folder: &Path) -> bool {
     or_here(folder).is_dir()
 }
 
+/// The notices of one file.
+pub(super) enum Notices {
+    /// The system's.
+    BySystem(BySystem),
+    /// docd's.
+    ByDocd(ByDocd),
+}
+
+impl Notices {
+    /// Those of `file`, or none where the system has no notices to give.
+    pub(super) fn of(file: &FileRef) -> Option<Notices> {
+        match ByDocd::of(file) {
+            Some(by) => Some(Notices::ByDocd(by)),
+            None => BySystem::new().map(Notices::BySystem),
+        }
+    }
+
+    /// Listens for the file at `path`, whose identity is `identity` if it
+    /// is there. Returns whether a look before this has seen all there was
+    /// to see, or what it did not see wakes the next one.
+    pub(super) fn listen(&mut self, path: PathBuf, identity: Option<Identity>) -> bool {
+        match self {
+            Notices::BySystem(by) => by.listen(path, identity),
+            Notices::ByDocd(by) => {
+                by.listen(path);
+                true
+            }
+        }
+    }
+
+    /// Whether the file was written, or a name in the folder changed, since
+    /// the last call, though it may look the same.
+    pub(super) fn take_written(&mut self) -> bool {
+        match self {
+            Notices::BySystem(by) => mem::take(&mut by.written),
+            Notices::ByDocd(_) => false,
+        }
+    }
+
+    /// Waits until there may be something new.
+    pub(super) async fn wait(&mut self) {
+        match self {
+            Notices::BySystem(by) => by.wait().await,
+            Notices::ByDocd(by) => by.wait().await,
+        }
+    }
+}
+
 /// The system's notices of one file.
-pub(super) struct Notices {
+pub(super) struct BySystem {
     fd: AsyncWatch,
     on: Option<On>,
     /// The file was written, or a name in the folder changed, since the
@@ -54,19 +106,19 @@ struct On {
     above: Option<(Watched, OsString)>,
 }
 
-impl Notices {
+impl BySystem {
     /// None where the system has no notices to give.
-    pub(super) fn new() -> Option<Notices> {
+    fn new() -> Option<BySystem> {
         let fd = Watch::new().and_then(AsyncWatch::new);
         let fd = fd.inspect_err(|error| {
             log::info(format_args!("files are looked at every {LOOK_EVERY:?}: {error}"));
         });
-        Some(Notices { fd: fd.ok()?, on: None, written: false })
+        Some(BySystem { fd: fd.ok()?, on: None, written: false })
     }
 
     /// Listens for the file at `path`, whose identity is `identity` if it
     /// is there. Returns whether it already did.
-    pub(super) fn listen(&mut self, path: PathBuf, identity: Option<Identity>) -> bool {
+    fn listen(&mut self, path: PathBuf, identity: Option<Identity>) -> bool {
         // A folder made on the way to a file that is missing is nearer to
         // it than the one that was listened to.
         let nearest = path.ancestors().skip(1).find(|folder| exists(folder)).map(PathBuf::from);
@@ -96,14 +148,8 @@ impl Notices {
         false
     }
 
-    /// Whether the file was written, or a name in the folder changed, since
-    /// the last call.
-    pub(super) fn take_written(&mut self) -> bool {
-        mem::take(&mut self.written)
-    }
-
     /// Waits until there may be something new.
-    pub(super) async fn wait(&mut self) {
+    async fn wait(&mut self) {
         if self.on.as_ref().is_some_and(|on| on.file.is_none() && on.above.is_none()) {
             return sleep(LOOK_EVERY).await;
         }

@@ -322,6 +322,21 @@ fn a_menu_shows_the_icon_of_the_standard_command_that_an_item_handles() {
 }
 
 #[test]
+fn a_menu_shows_modifiers_that_are_held_alone_as_it_does_keys() {
+    let shown = |written: &str| {
+        let keys = Keys::read(written)?;
+        Some((keys.spelled(), keys.spoken()))
+    };
+    let words = |spelled: &str, spoken: &str| Some((spelled.to_owned(), spoken.to_owned()));
+    assert_eq!(shown("Ctrl"), words("Ctrl", "Control"));
+    assert_eq!(shown("shift + ctrl"), words("Ctrl+Shift", "Control+Shift"));
+    assert_eq!(shown("Ctrl+K Ctrl+P"), words("Ctrl+K Ctrl+P", "Control+K Control+P"));
+    assert_eq!(shown("Ctrl++"), words("Ctrl++", "Control++"));
+    assert_eq!(shown("Hyper"), None);
+    assert_eq!(shown(""), None);
+}
+
+#[test]
 fn plus_is_written_as_a_plus_and_is_equals_with_shift() {
     let shift = Modifiers { shift: true, ..Modifiers::default() };
     let plus = key(Key::Character("+".into()), shift);

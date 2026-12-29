@@ -47,6 +47,7 @@ dependencies = [
  "fluent-syntax",
  "manifest",
  "proc-macro2",
+ "sdk-index",
  "serde",
  "serde_json",
  "sha2",

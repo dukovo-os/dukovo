@@ -13,7 +13,7 @@ use dukui::prelude::*;
 use serde_json::Value;
 
 use crate::computer::{self, Computer};
-use crate::store::listed;
+use crate::store::{icon, listed};
 
 /// The bundle that has the SDK's command.
 pub(super) const SDK: &str = "org.dukovo.sdk";
@@ -27,10 +27,6 @@ const SHOWN_MOST: usize = 64;
 
 /// The most characters of a name or a folder.
 const WORDS_MOST: usize = 256;
-
-/// The pixels across that an icon is drawn at: a row's on a screen of three
-/// pixels to the point.
-const PIXELS: u16 = 84;
 
 /// Where the page's answers come from.
 #[derive(Clone, Debug)]
@@ -78,6 +74,8 @@ pub(super) struct Developed {
     pub name: String,
     /// Its folder, from the person's home.
     pub folder: String,
+    /// The whole path of that, as Atlas is started in it.
+    pub path: PathBuf,
     /// Whether the folder is there.
     pub there: bool,
     /// How much its own data is, once that is measured.
@@ -151,9 +149,11 @@ fn apps_of(said: &Value, home: &Path) -> Vec<Developed> {
         let name = words(&row["name"]);
         // Of an app whose folder is gone only the ID is known.
         let name = if name.is_empty() || name == "?" { id.clone() } else { name };
-        let folder = launchers::from_home(&words(from.get("folder")?), home);
+        let folder = from.get("folder")?;
+        let path = PathBuf::from(folder.as_str()?);
+        let folder = launchers::from_home(&words(folder), home);
         let there = from.get("there").and_then(Value::as_bool).unwrap_or(true);
-        Some(Developed { id, name, folder, there, data: None, network: false, icon: None })
+        Some(Developed { id, name, folder, path, there, data: None, network: false, icon: None })
     };
     list(&said["bundles"]).filter_map(app).take(SHOWN_MOST).collect()
 }
@@ -172,12 +172,11 @@ fn learns(app: &mut Developed, said: &Value) {
 fn icons(sources: &Sources) -> HashMap<String, Image> {
     let launchers = listed(&sources.bundled, &sources.home).unwrap_or_default();
     let ours = launchers.into_iter().filter(|launcher| launcher.developed.is_some());
-    let icon = |launcher: launchers::Launcher| {
-        let bytes = app_icon::fetch(&sources.bundled, &launcher.id, &launcher.icon).ok()?;
-        let icon = Image::decode_within(&bytes, PIXELS, PIXELS).ok()?;
+    let of = |launcher: launchers::Launcher| {
+        let icon = icon(&sources.bundled, &launcher.id, &launcher.icon)?;
         Some((launcher.id.split('/').next()?.to_owned(), icon))
     };
-    ours.take(SHOWN_MOST).filter_map(icon).collect()
+    ours.take(SHOWN_MOST).filter_map(of).collect()
 }
 
 /// Asks the computer. It waits for each program, so it is not for the
@@ -296,6 +295,7 @@ mod tests {
         let show = |app: &Developed| (app.name.clone(), app.folder.clone(), app.there);
         assert_eq!(show(&apps[0]), ("Notes".into(), "~/notes".into(), true));
         assert_eq!(show(&apps[1]), ("org.example.loan.dev".into(), "/srv/loan".into(), false));
+        assert_eq!(apps[0].path, Path::new("/users/dana/notes"));
         assert_eq!(apps.len(), 2);
     }
 

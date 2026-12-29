@@ -306,10 +306,14 @@ mod tests {
         (always, all)
     }
 
+    /// The crates that `ob` patches and DukUI is not built on: windowd's,
+    /// nukesh's and those of the programs that share folders.
+    const NOT_DUKUI: [&str; 3] = ["reedline", "smb2", "smithay"];
+
     /// In the tree the games are built with the crates that `ob` patches, as
-    /// DukUI's own tests are. Only windowd is built on smithay.
+    /// DukUI's own tests are.
     #[test]
-    fn the_games_are_given_every_crate_that_ob_patches() {
+    fn the_games_are_given_every_crate_of_dukui_that_ob_patches() {
         let set = &crate::patched::PROGRAMS;
         let config = root().join("userspace/programs/games/.cargo/config.toml");
         let config: toml::Table = std::fs::read_to_string(config).unwrap().parse().unwrap();
@@ -319,7 +323,7 @@ mod tests {
         let mut wanted = vec![("dukui".to_string(), "../dukui/dukui".to_string())];
         for krate in list["crate"].as_array().unwrap() {
             let word = |key: &str| krate[key].as_str().unwrap();
-            if word("name") != "smithay" {
+            if !NOT_DUKUI.contains(&word("name")) {
                 let folder = format!("../patched/{}-{}", word("name"), word("version"));
                 wanted.push((word("name").to_string(), folder));
             }

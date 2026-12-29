@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! What stands around the list of one of the columns: it says when a
-//! person turns to it, and takes the arrow keys to both sides, which lists
-//! that are read downward leave.
+//! What stands around one of several parts of the window that show files, a
+//! half or a column: it says when a person turns to that part. Around a
+//! column it takes the arrow keys to both sides too, which lists that are
+//! read downward leave.
 
 use dukui::access::Node;
 use dukui::layout::{Point, Size};
@@ -14,11 +15,11 @@ use dukui::widget::{
 };
 use dukui::{Commands, Element, IntoElement};
 
-/// What a column says, built with [`column`].
+/// What such a part says, built with [`column`] or [`turning`].
 #[derive(Clone, Debug, PartialEq)]
-pub struct Column<C> {
+pub struct Turning<C> {
     turned: Option<C>,
-    across: [C; 2],
+    across: Option<[C; 2]>,
 }
 
 /// `list` as a column. It sends `turned` for a press anywhere in it and
@@ -29,10 +30,18 @@ pub fn column<C: Commands>(
     turned: Option<C>,
     across: [C; 2],
 ) -> Element<C> {
-    <Around<C> as Widget<C>>::element_with(Column { turned, across }, [list.into_element()])
+    let across = Some(across);
+    <Around<C> as Widget<C>>::element_with(Turning { turned, across }, [list.into_element()])
 }
 
-struct Around<C>(Column<C>);
+/// `half` of the window, which sends `turned` for a press anywhere in it and
+/// before what a key does there.
+pub fn turning<C: Commands>(half: impl IntoElement<C>, turned: Option<C>) -> Element<C> {
+    let across = None;
+    <Around<C> as Widget<C>>::element_with(Turning { turned, across }, [half.into_element()])
+}
+
+struct Around<C>(Turning<C>);
 
 impl<C: Commands> Around<C> {
     fn turn(&self, cx: &mut EventCx<'_, C>) {
@@ -43,7 +52,7 @@ impl<C: Commands> Around<C> {
 }
 
 /// Whether `key` goes across the columns, and then whether onward.
-fn across(key: &KeyEvent, direction: Direction) -> Option<bool> {
+fn across_to(key: &KeyEvent, direction: Direction) -> Option<bool> {
     let held = key.modifiers();
     let forward = direction == Direction::LeftToRight;
     match key.code() {
@@ -72,13 +81,13 @@ fn passes_by(key: &KeyEvent) -> bool {
 }
 
 impl<C: Commands> Widget<C> for Around<C> {
-    type Element = Column<C>;
+    type Element = Turning<C>;
 
-    fn build(element: &Column<C>, _cx: &mut BuildCx<'_>) -> Self {
+    fn build(element: &Turning<C>, _cx: &mut BuildCx<'_>) -> Self {
         Around(element.clone())
     }
 
-    fn update(&mut self, element: &Column<C>, _cx: &mut UpdateCx<'_>) {
+    fn update(&mut self, element: &Turning<C>, _cx: &mut UpdateCx<'_>) {
         self.0.clone_from(element);
     }
 
@@ -92,7 +101,7 @@ impl<C: Commands> Widget<C> for Around<C> {
         cx.paint_child(0, painter);
     }
 
-    // The list takes the presses on its rows.
+    // What is in it takes the presses on its rows and its buttons.
     fn overhears(&self) -> bool {
         true
     }
@@ -101,8 +110,10 @@ impl<C: Commands> Widget<C> for Around<C> {
         match event {
             Event::Pointer(pointer) if pointer.phase() == PointerPhase::Down => self.turn(cx),
             Event::Key(key) if key.phase() != KeyPhase::Up => {
-                if let Some(onward) = across(key, cx.direction()) {
-                    cx.send(self.0.across[usize::from(onward)].clone());
+                if let Some(across) = &self.0.across
+                    && let Some(onward) = across_to(key, cx.direction())
+                {
+                    cx.send(across[usize::from(onward)].clone());
                     return Handled::Yes;
                 }
                 // What the window does for the key it does here.
@@ -115,6 +126,6 @@ impl<C: Commands> Widget<C> for Around<C> {
         Handled::No
     }
 
-    // The browser around it says which column it is.
+    // What is in it says which part it is.
     fn accessibility(&self, _cx: &AccessCx, _node: &mut Node) {}
 }

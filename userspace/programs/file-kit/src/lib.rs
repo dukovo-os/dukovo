@@ -22,6 +22,7 @@
 //! - [`search`]: what a window looks for, where, and how far that is.
 //! - [`earlier`]: files and folders as they were.
 //! - [`pictures`]: the small pictures of files that views show.
+//! - [`in_front`]: whether a menu or a dialog is open over the files.
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
 //! - [`access`]: who may use a file; [`household`]: who is here and what
@@ -51,6 +52,7 @@ pub mod drives;
 pub mod earlier;
 mod following;
 pub mod household;
+pub mod in_front;
 pub mod index;
 pub mod kinds;
 pub mod language;

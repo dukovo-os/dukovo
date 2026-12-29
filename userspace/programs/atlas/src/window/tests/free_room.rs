@@ -85,3 +85,13 @@ fn the_top_of_the_main_disk_has_its_room_in_the_line_under_its_name() {
     app.expect(Role::ColumnHeader, "Kind");
     app.expect_none(Role::ColumnHeader, "Changed");
 }
+
+#[test]
+fn the_room_on_a_drive_shows_as_a_bar_in_the_sidebar() {
+    let room = |_: &Path| Some(Room { free: 198_000_000_000, total: 476_000_000_000 });
+    let home = home();
+    let list = home.path("drives.json").into();
+    let common = home.common().with_drives(Drives::from_source(Source { list, me: 0, room }));
+    let mut app = atlas_of(common, Where::Folder(home.path("documents")));
+    app.find(Role::TreeItem, "Main disk").snapshot("drive-in-sidebar");
+}

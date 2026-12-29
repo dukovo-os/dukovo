@@ -223,7 +223,8 @@ fn the_strip_marks_a_game_played_with_help_at_every_width() {
         app.resize(width, 400);
         app.settle();
         assert!(app.has(Role::Image, "Played with help"), "{width}");
-        app.snapshot(&format!("helped-{width}"));
+        let looks = if width == 480 { Variants::DEFAULT } else { Variants::DEFAULT.as_checksums() };
+        app.snapshot_in(&format!("helped-{width}"), looks);
         app.check_accessibility();
     }
 }
@@ -538,11 +539,11 @@ fn what_is_held_and_the_way_back_and_the_first_start_as_they_look() {
     for _ in 0..9 {
         sitting.app.press_code(KeyCode::ArrowLeft);
     }
-    sitting.app.snapshot("way-back");
+    compare(&mut sitting.app, "way-back", plate("The way back"), Variants::DEFAULT);
     drop(sitting);
 
     let mut app = app();
-    app.snapshot("first-start");
+    app.snapshot_in("first-start", Variants::DEFAULT.as_checksums());
     app.check_accessibility();
 }
 
@@ -561,14 +562,16 @@ fn the_menus_of_a_card_and_of_the_game_as_they_look() {
     sitting.app.settle();
     sitting.app.click(Role::PopupButton, "Game");
     sitting.app.settle();
-    sitting.app.snapshot("menu");
+    let menu = Some((Role::Menu, ""));
+    compare(&mut sitting.app, "menu", menu, Variants::DEFAULT);
     sitting.app.press("Escape");
     let Move::Carry { from, count, .. } = way[next] else { panic!("it is a card") };
     let at = sitting.on(Spot { pile: from, count });
     sitting.go(Spot { pile: Pile::Stock, count: 1 });
     sitting.app.right_click_at(at);
     sitting.app.settle();
-    sitting.app.snapshot("card-menu");
+    let menu = Some((Role::Menu, ""));
+    compare(&mut sitting.app, "card-menu", menu, Variants::DEFAULT);
     sitting.app.press("Escape");
     sitting.app.settle();
     // On the cloth the menu has nothing that needs a card.

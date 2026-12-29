@@ -370,7 +370,7 @@ pub(super) async fn look_at_trials(shared: &Shared) {
 /// on without a journal and tasks: signing in and the actions do not
 /// depend on it.
 fn open_store() -> Option<Store> {
-    match Store::open(Path::new(store::PATH)) {
+    match Store::open_from(Path::new(store::PATH), Path::new(store::OLDER)) {
         Ok(store) => {
             // The commands of the tasks an admind left running were hung up
             // with it.

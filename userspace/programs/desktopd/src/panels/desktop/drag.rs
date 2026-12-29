@@ -237,8 +237,13 @@ impl Desktop {
         let goal = self.goal_of(&self.files.get(), id);
         match goal {
             Some(Where::Trash) => {
-                let items = paths_of(data).into_iter().map(Planned::new).collect();
-                self.ask(&Act::Trash, items, file_kit::work::Then::Rest, cx);
+                let paths = paths_of(data);
+                if self.files.get().settings().get().ask_trash {
+                    self.have_atlas(&files::Does::Trash, &paths, cx);
+                } else {
+                    let items = paths.into_iter().map(Planned::new).collect();
+                    self.ask(&Act::Trash, items, file_kit::work::Then::Rest, cx);
+                }
             }
             Some(Where::Folder(into)) if data.asks() => {
                 let paste = Paste::dropped(into, data);

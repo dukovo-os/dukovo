@@ -237,6 +237,7 @@ fn a_page_that_did_not_change_stays_as_it_is() {
     let written = |name| fs::metadata(page(name)).and_then(|page| page.modified()).ok();
     let before = written("2.txt");
     app.open_files([&folder]);
+    app.settle();
     app.expect(Role::Label, "The canoe");
     app.click(Role::Button, "Date the first page");
     app.advance(Duration::from_secs(3));

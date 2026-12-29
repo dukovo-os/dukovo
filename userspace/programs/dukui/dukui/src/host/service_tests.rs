@@ -15,7 +15,8 @@ use dukui_actions_protocol::{
     Ask, Call, Client, End, FromApp, Go, Held, ToApp, VERSION, Wants, Window as Told,
 };
 use dukui_platform::{
-    Event, Headless, Key, KeyEvent, Modifiers, Named, Platform, WindowOptions, WindowState,
+    Event, Headless, Key, KeyEvent, Look, Modifiers, Named, Platform, Scheme, WindowOptions,
+    WindowState,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +31,7 @@ use crate::actions::memos_app::{
 use crate::app::Folders;
 use crate::launch::Request;
 use crate::launch::single::{self, Joined};
+use crate::print::Kit;
 use crate::restore::{Restore, Restorer};
 use crate::runtime::Runtime;
 use crate::window::{Window, WindowId as PublicId};
@@ -127,7 +129,7 @@ fn heard(host: &mut AppHost<Headless>, far: &mut Far) -> Vec<FromApp> {
 pub(super) fn call(call: u64, action: &str, with: Value) -> ToApp {
     ToApp::Call(Call {
         call,
-        client: Client { number: 1, name: "Terminal's client".to_owned() },
+        client: Client { number: 1, name: "Terminal's client".to_owned(), app: None },
         action: action.to_owned(),
         arguments: arguments(with),
         window: None,
@@ -425,7 +427,7 @@ fn a_card_that_no_message_holds_is_answered_no() {
     // The words of a card are far shorter: this stands for whatever else a
     // connection does not take.
     let address = "a".repeat(5 << 20);
-    let client = Client { number: 1, name: "Terminal's client".to_owned() };
+    let client = Client { number: 1, name: "Terminal's client".to_owned(), app: None };
     let held = Held::Link { client, call: 1, address };
     host.say(FromApp::Ask(Ask { ask, follows: None, held }));
     host.turn().unwrap();
@@ -697,6 +699,19 @@ fn an_app_started_for_a_client_that_never_came_ends_after_a_minute() {
     pass(SECOND);
     host.turn().unwrap();
     assert!(host.leaving.is_some());
+}
+
+/// What a client has an app print or draw with no window open.
+#[test]
+fn an_app_with_no_window_yet_prints_as_its_windows_would() {
+    let mut host = quiet();
+    let look = Look { scheme: Scheme::Light, languages: vec!["de".to_owned()], ..Look::default() };
+    host.app.platform.push(Event::Look(look));
+    host.turn().unwrap();
+    let kit = Kit::current();
+    assert_eq!(kit.language().as_deref(), Some("de"));
+    assert_eq!(kit.look().scheme, Scheme::Light);
+    assert_eq!(host.open_count(), 0);
 }
 
 #[test]

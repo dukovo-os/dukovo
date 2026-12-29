@@ -531,15 +531,18 @@ impl Manager {
     }
 
     /// It is `now_ns`: a title that was pressed once opens what it opens.
-    fn title_tick(&mut self, shell: &mut Shell, now_ns: u64) {
+    /// Returns whether its program was told.
+    fn title_tick(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
         if self.title_due().is_none_or(|due| due > now_ns) {
-            return;
+            return false;
         }
-        let Some(Click { window, at, .. }) = self.clicked.take() else { return };
+        let Some(Click { window, at, .. }) = self.clicked.take() else { return false };
         // The person may have gone elsewhere by the keys.
-        if matches!(self.hold, Hold::None) && shell.active() == Some(&window) {
+        let opens = matches!(self.hold, Hold::None) && shell.active() == Some(&window);
+        if opens {
             shell.press_title(&window, at);
         }
+        opens
     }
 
     /// It is `now_ns`: the snap bar of a drag comes down or slides on.
@@ -590,10 +593,10 @@ impl Manager {
     /// or a tip with the button's name, and a window dragged near the top
     /// long enough has the snap bar come down. A maximize button has nothing
     /// to show where the person turned its picker off. Returns whether any of
-    /// that changes what shows.
+    /// that changes what shows, or a program was told of its title.
     pub fn rested(&mut self, shell: &mut Shell, now_ns: u64) -> bool {
-        self.title_tick(shell, now_ns);
-        if self.bar_tick(shell, now_ns)
+        if self.title_tick(shell, now_ns)
+            || self.bar_tick(shell, now_ns)
             || self.stuck_tick(shell, now_ns)
             || self.menu_tick(shell, now_ns)
         {

@@ -24,8 +24,8 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dukui_actions_protocol::{
-    Answer as Said, Arguments, Ask, By, Call, CallNumber, Client, Digest, End, FromApp, Go, Held,
-    Mark, Shown, ToApp, Wants,
+    Answer as Said, Arguments, Ask, By, Call, CallNumber, Client, ClientApp, Digest, End, FromApp,
+    Go, Held, Mark, Shown, ToApp, Wants,
 };
 use serde_json::{Map, Value, json};
 
@@ -272,6 +272,8 @@ pub(super) struct Stand {
     marks: BTreeMap<u64, Mark>,
     /// The clients' answers that the person relaxed, by client and command.
     relaxed: BTreeSet<(String, String)>,
+    /// The app that the client is, if it is one.
+    client_app: Option<ClientApp>,
     last: CallNumber,
     /// Something was said to the app since it last turned.
     pub(super) said: bool,
@@ -512,7 +514,11 @@ impl TestApp {
             }
             self.stand.say(&ToApp::Call(Call {
                 call: number,
-                client: Client { number: CLIENT_NUMBER, name: CLIENT.to_owned() },
+                client: Client {
+                    number: CLIENT_NUMBER,
+                    name: CLIENT.to_owned(),
+                    app: self.stand.client_app.clone(),
+                },
                 action: id.to_owned(),
                 arguments,
                 window: None,
@@ -603,6 +609,14 @@ impl TestApp {
     /// `relaxable`. Before the app starts or after.
     pub fn relax_for_client(&mut self, client: &str, id: &str) {
         self.stand.relaxed.insert((client.to_owned(), id.to_owned()));
+    }
+
+    /// Makes the client the app `id` that `key` signed, for the calls after
+    /// this ([`ModelCx::client_app`](crate::ModelCx::client_app)); a program
+    /// in no app if there is none, as it is at first.
+    pub fn client_is_app(&mut self, app: Option<(&str, &str)>) {
+        let app = app.map(|(id, key)| ClientApp { id: id.to_owned(), key: key.to_owned() });
+        self.stand.client_app = app;
     }
 
     /// Turns the app until the open calls wait for the person, for a task or

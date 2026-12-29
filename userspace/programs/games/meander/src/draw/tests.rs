@@ -4,11 +4,12 @@
 //! Pictures of the garden, each kept in `tests/golden`.
 
 use dukui::prelude::*;
-use dukui::testing::{TestApp, Variants};
+use dukui::testing::TestApp;
 
 use super::still::{Still, lying, picture};
 use super::*;
 use crate::app::AppCommand;
+use crate::app::tests::SCHEMES;
 use crate::rules::Board;
 
 /// The garden of the drawing "Meander: Classic".
@@ -58,7 +59,7 @@ impl Component for Scene {
 fn pictures(name: &str, still: Still, (width, height): (u32, u32)) {
     let mut app = TestApp::showing(Scene(still));
     app.resize(width, height);
-    app.snapshot_in(name, Variants::SCHEMES);
+    app.snapshot_in(name, SCHEMES);
 }
 
 #[test]

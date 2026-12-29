@@ -21,8 +21,9 @@ send the answer back as a command. `None` means the person canceled.
 `FileRequest::open()` answers with one `FileRef`, and with a list after
 `.multiple()`. `.kinds(..)` shows files of those kinds, though the person
 may still pick "All files". `FileRequest::save(name)` offers a name, and
-replacing a file is asked first. `FolderRequest::new()` gives the right to a
-folder.
+replacing a file is asked first. `.beside(&file)` begins in the folder of a
+file that the app has, and else a chooser begins where the person chose last.
+`FolderRequest::new()` gives the right to a folder.
 
 A chooser does not open for a command that a client or a web page began: the
 answer is `None` at once.
@@ -67,6 +68,20 @@ gives its error and the rest follow.
 folder's right. None reaches outside the folder: a `RelativePath` has no
 `..`, and a link that leads out is refused. A file that the person handed
 over alone cannot be renamed or deleted.
+
+## Follow a file
+
+`watch(file, make)` in a component's `subscriptions` tells it what becomes of a
+file, or of the names in a folder, whichever program did it. Look again at
+`Changed`, take the file that comes with `Renamed`, and say so at `Removed`.
+What changed since the app last read the file comes first.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/files/folder.rs:FileChange}}
+```
+
+A window whose document is a file needs none of this: it follows its file
+[by itself](dukui-documents.md).
 
 ## Keep a file for later
 

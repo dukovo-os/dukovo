@@ -4,7 +4,7 @@
 //! The people of this computer and the folders that they share with each
 //! other and on the network, followed for as long as a window shows them.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -56,8 +56,9 @@ pub struct Household {
     pub people: People,
     /// What the person shares, and what is shared with them.
     pub shares: List,
-    /// The paths of the folders that are shared on the network.
-    pub served: BTreeSet<String>,
+    /// The folders that are shared on the network, by their paths, each with
+    /// its shares.
+    pub served: BTreeMap<String, Vec<shares::Share>>,
 }
 
 impl Household {
@@ -67,10 +68,14 @@ impl Household {
         let shares = fs::read(&files.shared).ok().and_then(|bytes| List::parse(&bytes).ok());
         let served = fs::read_to_string(&files.served).ok();
         let served = served.and_then(|text| shares::from_toml(&text).ok()).unwrap_or_default();
+        let mut by_folder: BTreeMap<String, Vec<shares::Share>> = BTreeMap::new();
+        for share in served.shares {
+            by_folder.entry(share.folder.clone()).or_default().push(share);
+        }
         Household {
             people: People::read(&files.passwd, &files.group),
             shares: shares.unwrap_or_default(),
-            served: served.shares.into_iter().map(|share| share.folder).collect(),
+            served: by_folder,
         }
     }
 
@@ -86,11 +91,18 @@ impl Household {
         self.shares.off.contains(&what)
     }
 
-    /// Whether the folder at `path` is shared on the network. This is asked
-    /// for each row that is drawn and most computers share nothing, so the
-    /// path is only made if something is shared.
-    pub fn serves(&self, path: impl FnOnce() -> String) -> bool {
-        !self.served.is_empty() && self.served.contains(&path())
+    /// Whether the folder at `path` with the number `inode` is shared on the
+    /// network. A share that says a number is of that folder alone, not of
+    /// another one that has its name, so it marks nothing until the number is
+    /// known. This is asked for each row that is drawn and most computers
+    /// share nothing, so the path is only made if something is shared.
+    pub fn serves(&self, inode: Option<u64>, path: impl FnOnce() -> String) -> bool {
+        let is_of = |share: &shares::Share| match inode {
+            Some(inode) => share.is_of(inode),
+            None => share.inode.is_none(),
+        };
+        !self.served.is_empty()
+            && self.served.get(&path()).is_some_and(|shares| shares.iter().any(is_of))
     }
 }
 
@@ -152,8 +164,26 @@ mod tests {
         let household = Household::read(&files);
         assert!(household.is_shared());
         assert_eq!(household.shares.by_me[0].path, "/users/alex/Lake");
-        let serves = |path: &str| household.serves(|| path.into());
+        let serves = |path: &str| household.serves(None, || path.into());
         assert!(serves("/users/alex/Lake") && !serves("/users/alex"));
         assert!(household.is_off(Off::Sharing) && !household.is_off(Off::Connecting));
+    }
+
+    #[test]
+    fn a_folder_with_the_name_of_one_that_was_shared_is_not_marked() {
+        let folder = Scratch::new();
+        let served = "[[share]]\nname = \"lake\"\nfolder = \"/users/alex/Lake\"\ninode = 4711\n";
+        folder.write("shares.toml", served);
+        let at = |name: &str| PathBuf::from(folder.path(name));
+        let files = Files {
+            passwd: at("passwd"),
+            group: at("group"),
+            shared: at("shared.json"),
+            served: at("shares.toml"),
+        };
+        let household = Household::read(&files);
+        let serves = |inode| household.serves(inode, || "/users/alex/Lake".into());
+        assert!(serves(Some(4711)));
+        assert!(!serves(Some(4712)) && !serves(None));
     }
 }

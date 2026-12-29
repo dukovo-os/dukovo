@@ -21,12 +21,18 @@ const SHOWN: usize = 3;
 /// How large, in points.
 const ICON: f64 = 32.0;
 
+/// What is taken wherever files can be dropped: files, and the paths that a
+/// drag of this program has beside them, which tell it from the others.
+pub(crate) fn files() -> [DataKind; 2] {
+    [DataKind::Files, DataKind::own::<Vec<String>>()]
+}
+
 /// `element`, which takes files for the place `to` and opens it when they
 /// are held over it.
 pub(super) fn onto(element: Element<AtlasCommand>, to: &Where) -> Element<AtlasCommand> {
     let (drop, takes, words) = (to.clone(), to.clone(), to.clone());
     element
-        .drop(&[DataKind::Files], move |data| AtlasCommand::Dropped(drop.clone(), data))
+        .drop(&files(), move |data| AtlasCommand::Dropped(drop.clone(), data))
         .accepts(move |atlas: &Atlas, offer: &DropOffer| atlas.takes(&takes, offer))
         .drop_words(move |atlas: &Atlas, offer: &DropOffer| {
             atlas.drop_words(&words, offer).unwrap_or_else(crate::words::none)
@@ -48,6 +54,8 @@ pub(crate) fn carried(atlas: &Atlas, list: ListId, keys: &Keys<Name>) -> DragDat
     let files = files.and(DragData::text(paths.join("\n")));
     let files = if dragged.is_on_main_disk(common.places()) { files.on_main_disk() } else { files };
     common.drags(dragged);
+    let rows = keys.iter().filter_map(|key| Some(listed.get(key)?.planned(folder, None)));
+    common.take_up_files(rows);
     files.and(DragData::own(paths))
 }
 

@@ -56,7 +56,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
             .edited(edited && !self.is_blank())
             .dialog(self.question())
             .modified(|modifiers| {
-                modifiers.popover = self.title_sheet();
+                modifiers.popover = self.title_sheet().map(Box::new);
                 modifiers.title_opens = Some(self.doc().is_some() && self.versions.is_none());
             })
     }
@@ -181,13 +181,16 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
                     (Some(FileErrorKind::Full), _) => message("full"),
                     _ => reason(),
                 };
-                let rest = match why {
+                let rest = message(match why {
                     _ if !saves.saving.is_edited() => "as-it-was",
                     _ if !trouble.is_some_and(|why| why.in_draft) => "kept-in-memory",
                     Some(FileErrorKind::Gone) => "kept-until-back",
                     _ => "kept-here",
-                };
-                warns(lead, message(rest), vec![Cmd::SaveOwn])
+                });
+                warns(lead, rest, vec![Cmd::SaveOwn])
+            }
+            Hold::Refused if saves.is_respelled && trouble.is_none() => {
+                warns(message("respelled"), message("respelled-rest"), Vec::new())
             }
             Hold::Refused => {
                 let kept = trouble.is_some_and(|why| why.in_draft);
@@ -225,7 +228,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
         self.saves(|saves| {
             let way = match saves.saving.hold() {
                 Some(Hold::Conflict) => Way::KeepBoth,
-                _ if saves.saving.asks_where() => Way::SaveAs,
+                _ if saves.asks_where() => Way::SaveAs,
                 _ => Way::Save,
             };
             let untitled = saves.file.is_none();
@@ -296,4 +299,71 @@ fn unfit_ways(kind: &Text) -> [Cmd; 2] {
 fn drive(path: &std::path::Path) -> Option<String> {
     let name = path.strip_prefix(DRIVES).ok()?.iter().next()?;
     Some(name.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::Translations;
+
+    /// The words that the documents' windows ask for, each file as its author
+    /// wrote it.
+    const SOURCES: [&str; 3] =
+        [include_str!("commands.rs"), include_str!("messages.rs"), include_str!("window.rs")];
+
+    /// The calls whose words are the name of a message.
+    const CALLS: [&str; 3] = ["message(", "not_done(", "when("];
+
+    /// What stands between the parentheses that `rest` begins within.
+    fn within(rest: &str) -> &str {
+        let mut open = 1;
+        let end = rest.find(|letter| {
+            open += i32::from(letter == '(') - i32::from(letter == ')');
+            open == 0
+        });
+        &rest[..end.unwrap_or(rest.len())]
+    }
+
+    #[test]
+    fn every_message_a_documents_window_shows_has_its_english() {
+        let english = include_str!("../../i18n/en-US/dukui.ftl");
+        let mut names = 0;
+        for source in SOURCES {
+            let source = source.split("#[cfg(test)]").next().unwrap_or_default();
+            // Those are named in full.
+            let source = source.replace("Text::message(", "");
+            for rest in CALLS.iter().flat_map(|call| source.split(call).skip(1)) {
+                for name in within(rest).split('"').skip(1).step_by(2) {
+                    let line = format!("\ndukui-document-{name} =");
+                    assert!(english.contains(&line), "{name} has no English");
+                    names += 1;
+                }
+            }
+        }
+        assert!(names > 50, "{names} names were found");
+        let translations = Translations::english();
+        let offers = [
+            Cmd::KeepBoth,
+            Cmd::UseTheirs,
+            Cmd::KeepMine,
+            Cmd::PutBack,
+            Cmd::SaveAgain,
+            Cmd::SaveOwn,
+            Cmd::Open,
+            Cmd::Close,
+            Cmd::Undo,
+            Cmd::Dismiss,
+            Cmd::Back,
+            Cmd::Flatten(Text::verbatim("TXT")),
+            Cmd::SaveAndClose(Way::Save),
+            Cmd::SaveAndClose(Way::SaveAs),
+            Cmd::SaveAndClose(Way::KeepBoth),
+            Cmd::LeaveOut { untitled: true },
+            Cmd::LeaveOut { untitled: false },
+        ];
+        for offer in offers {
+            let label = translations.format(&label_message(&offer));
+            assert!(!label.contains("dukui-document"), "{label}");
+        }
+    }
 }

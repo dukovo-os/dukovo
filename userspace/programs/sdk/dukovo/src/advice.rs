@@ -150,7 +150,8 @@ impl Advice {
     }
 
     /// Those of `asked` that no run used, each with the number of kept runs
-    /// that asked for it. One that none asked for is not among them.
+    /// that asked for it. One that fewer than [`RUNS_KEPT`] asked for is not
+    /// among them: a run seldom does all that the app can.
     #[must_use]
     pub fn unused<'a>(&self, asked: impl IntoIterator<Item = &'a str>) -> Vec<(&'a str, usize)> {
         let has = |list: &[String], name: &str| list.iter().any(|one| one == name);
@@ -158,7 +159,7 @@ impl Advice {
             .into_iter()
             .filter(|name| !self.runs.iter().any(|run| has(&run.used, name)))
             .map(|name| (name, self.runs.iter().filter(|run| has(&run.asked, name)).count()))
-            .filter(|(_, runs)| *runs > 0)
+            .filter(|(_, runs)| *runs >= RUNS_KEPT)
             .collect()
     }
 }
@@ -176,9 +177,12 @@ mod tests {
     #[test]
     fn a_permission_is_unused_when_none_of_the_runs_that_asked_for_it_used_it() {
         let both = ["display", "clipboard.read"];
-        let runs = vec![run(&both, &["display"]), run(&both, &[])];
-        let advice = Advice { refusals: Vec::new(), runs };
-        assert_eq!(advice.unused(both), [("clipboard.read", 2)]);
+        let mut runs = vec![run(&both, &["display"])];
+        runs.extend((2..RUNS_KEPT).map(|_| run(&both, &[])));
+        let mut advice = Advice { refusals: Vec::new(), runs };
+        assert!(advice.unused(both).is_empty(), "too few runs to say so");
+        advice.runs.push(run(&both, &[]));
+        assert_eq!(advice.unused(both), [("clipboard.read", RUNS_KEPT)]);
         assert!(advice.unused(["files.home"]).is_empty(), "no run had it");
         assert!(Advice::default().unused(["display"]).is_empty(), "nothing has run");
     }

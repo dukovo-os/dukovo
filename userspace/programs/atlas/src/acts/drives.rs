@@ -45,7 +45,11 @@ impl Atlas {
             About::Place(Where::Folder(path)) => {
                 common.drives().of(path).map(|drive| drive.said.device.clone())
             }
-            About::Place(_) | About::Tab(_) | About::Lately(_) => None,
+            About::Place(_)
+            | About::Tab(_)
+            | About::Lately(_)
+            | About::These(_)
+            | About::Folder(_) => None,
         }
     }
 
@@ -79,7 +83,7 @@ impl Atlas {
         let trash = self.sidebar.trash_on(drive);
         drop(common);
         if let Some(row) = work {
-            self.question = Some(Question::DriveWorks { drive: name, row: Box::new(row) });
+            self.asks(Question::DriveWorks { drive: name, row: Box::new(row) });
         } else if trash.is_empty() {
             self.eject_now(name, cx);
         } else {
@@ -146,6 +150,7 @@ impl Atlas {
     /// the drives that are being ejected.
     pub(crate) fn follow_drives(&mut self, cx: &mut Cx<Atlas>) {
         let common = self.common.get();
+        let mut in_use = None;
         if let Some((ask, why)) = common.asking().refused(&self.asker) {
             let name = asking::name(ask).to_owned();
             let words = common.drive_words(&name);
@@ -159,7 +164,7 @@ impl Atlas {
                         cx.find_window_of(u64::from(process), found);
                     }
                     let drive = name.clone();
-                    self.question = Some(Question::DriveInUse { drive, users, seen: None });
+                    in_use = Some(Question::DriveInUse { drive, users, seen: None });
                 }
                 why => self.trouble = Some(file_kit::drives::refused(why, words)),
             }
@@ -167,6 +172,7 @@ impl Atlas {
         }
         let leaves: Vec<String> = common.ejected().map(str::to_owned).collect();
         drop(common);
+        in_use.into_iter().for_each(|question| self.asks(question));
         self.leave(&leaves, &Where::Computer, cx);
     }
 

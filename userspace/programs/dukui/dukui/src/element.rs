@@ -231,14 +231,14 @@ impl RunMark {
 }
 
 impl Act {
-    /// `command`, going where `route` says, sent other than by editing a
-    /// value.
     /// The act that sends `command` to the component whose view holds it, of
     /// whose group it is.
     pub(crate) fn own<C: Commands>(command: C) -> Act {
         Act::new(Rc::new(command), <C as Uses<C>>::route())
     }
 
+    /// `command`, going where `route` says, sent other than by editing a
+    /// value.
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
         Act { command, route, edit: false, run: None }
     }
@@ -270,7 +270,7 @@ impl<C> Element<C> {
             name: None,
             offers: Vec::new(),
             models: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             children: children.into_iter().map(|child| child.node).collect(),
             from_iterator,
             made: MadeAt::here(),
@@ -309,7 +309,7 @@ impl<C> Element<C> {
             name: inner.name.take(),
             offers: std::mem::take(&mut inner.offers),
             models: std::mem::take(&mut inner.models),
-            modifiers: std::mem::take(&mut inner.modifiers),
+            modifiers: std::mem::replace(&mut inner.modifiers, Modifiers::none()),
             children: Vec::new(),
             from_iterator: false,
             made: inner.made,
@@ -361,6 +361,8 @@ impl<C> fmt::Debug for Element<C> {
 }
 
 impl Node {
+    /// Whether it only stands around the element it is about, as a badge and
+    /// a context menu do.
     pub(crate) fn wraps(&self) -> bool {
         matches!(&self.kind, Kind::Widget(kind) if kind.wraps())
     }
@@ -515,7 +517,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let act = PressOutside(Act::new(Rc::new(command), C::route()));
-        self.into_element().modified(|m| m.press_outside = Some(act))
+        self.into_element().modified(|m| m.press_outside = Some(Box::new(act)))
     }
 
     /// Sends `command` when the person presses Escape while this element
@@ -532,7 +534,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let act = OnEscape(Act::new(Rc::new(command), C::route()));
-        self.into_element().modified(|m| m.on_escape = Some(act))
+        self.into_element().modified(|m| m.on_escape = Some(Box::new(act)))
     }
 
     /// Sends `command` when the person presses one of the keys they chose for
@@ -809,7 +811,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let act = OnSettled(Act::new(Rc::new(command), C::route()));
-        self.into_element().modified(|m| m.on_settled = Some(act))
+        self.into_element().modified(|m| m.on_settled = Some(Box::new(act)))
     }
 
     /// Has the motions that a view starts in this element begin one after
@@ -989,7 +991,7 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let popover = crate::popover::Popover::shown(open, make, content);
-        self.into_element().modified(|m| m.popover = popover)
+        self.into_element().modified(|m| m.popover = popover.map(Box::new))
     }
 
     /// Says which side of its element the popover before it prefers; it
@@ -1093,7 +1095,7 @@ pub trait IntoElement<C>: Sized {
     {
         let toggle = Act::new(Rc::new(make(!value)), C::route());
         let full_screen = FullScreen { full: value, toggle };
-        self.into_element().modified(|m| m.full_screen = Some(full_screen))
+        self.into_element().modified(|m| m.full_screen = Some(Box::new(full_screen)))
     }
 
     /// Draws `content` in the window's own region of the title bar, such as

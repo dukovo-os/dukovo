@@ -21,7 +21,7 @@ use file_kit::list::Item;
 use file_kit::names as kit_names;
 use file_work::join;
 use file_work::names::Names;
-use file_work::plan::{Act, Item as Planned};
+use file_work::plan::Item as Planned;
 
 use self::rules::{Entry, Preview, Recipe, RenameSide, RenameWay};
 use crate::choosing::OnChoosing;
@@ -342,7 +342,7 @@ impl Atlas {
             }
             OnNames::Done(_) => {
                 if sheet.is_ready() {
-                    self.ask(&Act::Rename, sheet.planned(), cx);
+                    self.give_names(sheet.planned(), cx);
                 } else {
                     self.sheet = Some(Sheet::Rename(sheet));
                 }

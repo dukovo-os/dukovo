@@ -25,6 +25,37 @@ use crate::kept::Results;
 use crate::preferences::{Mode, PreferencesCommand};
 use crate::rules::Game;
 
+/// Every scheme: the usual one and high contrast as pictures, and the light
+/// one, which differs little, as a checksum.
+pub(crate) const SCHEMES: Variants = Variants::DEFAULT
+    .union(Variants::one(Scheme::HighContrast, 100, Direction::LeftToRight))
+    .union(Variants::SCHEMES.as_checksums());
+/// Words that go from the right.
+const FROM_RIGHT: Variants = Variants::one(Scheme::Dark, 100, Direction::RightToLeft);
+/// Words of twice the size.
+const LARGE: Variants = Variants::one(Scheme::Dark, 200, Direction::LeftToRight);
+
+/// A part of a window, by its role and its name.
+type Part = (Role, &'static str);
+
+/// What stands over the page, where `title` is its title.
+const fn plate(title: &'static str) -> Option<Part> {
+    Some((Role::Group, title))
+}
+
+/// The question that hangs from the title bar.
+const fn question(title: &'static str) -> Option<Part> {
+    Some((Role::AlertDialog, title))
+}
+
+/// Compares the window with its picture. Where only a `part` of it is new, the
+/// picture is of that part, and the whole window is compared by a checksum.
+fn compare(app: &mut TestApp, name: &str, part: Option<Part>, variants: Variants) {
+    let Some((role, title)) = part else { return app.snapshot_in(name, variants) };
+    app.snapshot_in(name, variants.as_checksums());
+    app.find_nth(role, title, 0).snapshot_in(&format!("{name}-part"), variants);
+}
+
 /// How the game stands, as the app's own query says it.
 #[derive(Clone, Debug, PartialEq, QueryValue)]
 struct Standing {
@@ -96,7 +127,7 @@ fn with_results() -> TestApp {
 #[test]
 fn home_shows_the_ways_the_choices_and_the_best() {
     let mut app = with_results();
-    app.snapshot_in("home", Variants::SCHEMES);
+    app.snapshot_in("home", SCHEMES);
 }
 
 #[test]
@@ -121,29 +152,34 @@ fn the_mazes_show_as_they_lie() {
 /// have all the colors, so the other schemes are theirs.
 #[test]
 fn every_page_and_state() {
-    type State = (&'static str, fn() -> App, (u32, u32));
+    type State = (&'static str, fn() -> App, (u32, u32), Option<Part>);
     let states: [State; 15] = [
-        ("paused", previews::paused, (760, 560)),
-        ("ended", previews::ended, (760, 560)),
-        ("cleared", previews::cleared, (760, 560)),
-        ("round-over", previews::round_over, (760, 560)),
-        ("first-start", previews::first_start, (480, 400)),
-        ("help-offer", previews::help_offer, (480, 400)),
-        ("elsewhere", previews::elsewhere, (480, 400)),
-        ("damaged", previews::damaged, (480, 400)),
-        ("question", previews::question, (924, 578)),
-        ("statistics", previews::statistics, (760, 520)),
-        ("statistics-classic", previews::statistics_of_classic, (760, 520)),
-        ("days", previews::days, (440, 520)),
-        ("preferences-keys", previews::preferences_for_keys, (640, 480)),
-        ("preferences-help", previews::preferences_for_help, (640, 480)),
-        ("how-to-play", previews::how_to_play, (420, 470)),
+        ("paused", previews::paused, (760, 560), plate("Paused")),
+        ("ended", previews::ended, (760, 560), plate("A best garden")),
+        ("cleared", previews::cleared, (760, 560), plate("Maze cleared")),
+        ("round-over", previews::round_over, (760, 560), plate("Leaf wins the round")),
+        ("first-start", previews::first_start, (480, 400), plate("Press an arrow to start")),
+        (
+            "help-offer",
+            previews::help_offer,
+            (480, 400),
+            plate("Three quick ones. Want some help?"),
+        ),
+        ("elsewhere", previews::elsewhere, (480, 400), plate("This game goes on in a terminal")),
+        ("damaged", previews::damaged, (480, 400), plate("Your statistics could not be read")),
+        ("question", previews::question, (924, 578), question("Leave the game under way?")),
+        ("statistics", previews::statistics, (760, 520), None),
+        ("statistics-classic", previews::statistics_of_classic, (760, 520), None),
+        ("days", previews::days, (440, 520), None),
+        ("preferences-keys", previews::preferences_for_keys, (640, 480), None),
+        ("preferences-help", previews::preferences_for_help, (640, 480), None),
+        ("how-to-play", previews::how_to_play, (420, 470), None),
     ];
-    for (name, make, (width, height)) in states {
+    for (name, make, (width, height), part) in states {
         let mut app = at_evening(TestApp::new(make()));
         app.resize(width, height);
         app.settle();
-        app.snapshot(name);
+        compare(&mut app, name, part, Variants::DEFAULT);
         app.check_accessibility();
     }
 }
@@ -154,13 +190,13 @@ fn a_narrow_window_large_words_and_words_from_the_right() {
     app.resize(424, 600);
     app.snapshot("home-narrow");
     app.resize(924, 578);
-    app.snapshot_in("home", Variants::one(Scheme::Dark, 100, Direction::RightToLeft));
+    app.snapshot_in("home", FROM_RIGHT.as_checksums());
     app.run(AppCommand::ReplaceGame(Some(Mode::Classic)));
     app.press_code(KeyCode::ArrowUp);
     app.press("Space");
     app.resize(760, 640);
     app.settle();
-    app.snapshot_in("paused", Variants::one(Scheme::Dark, 200, Direction::LeftToRight));
+    compare(&mut app, "paused", plate("Paused"), LARGE);
 }
 
 /// The strip keeps what matters most as the window gets narrower, and the
@@ -191,8 +227,9 @@ fn the_menu_holds_every_command_with_its_key() {
     app.run(AppCommand::ReplaceGame(Some(Mode::Classic)));
     app.click(Role::PopupButton, "Game");
     app.settle();
-    app.snapshot("menu");
+    compare(&mut app, "menu", Some((Role::Menu, "")), Variants::DEFAULT);
 }
+
 /// In full screen the garden has the whole window, with the strip over it,
 /// and the strip works as it does in a window.
 #[test]
@@ -206,8 +243,11 @@ fn in_full_screen_the_strip_stands_over_the_hedge() {
     app.settle();
     let whole = app.find_id("garden").place().expect("it shows");
     assert!(framed[1] > 0 && whole[1] == 0, "{framed:?} {whole:?}");
-    app.snapshot_in("full-screen", Variants::SCHEMES);
+    app.snapshot_in("full-screen", Variants::SCHEMES.as_checksums());
     app.check_accessibility();
+    app.resize(720, 450);
+    app.snapshot("full-screen-small");
+    app.resize(1280, 760);
     app.right_click_at((500.0, 20.0));
     app.settle();
     app.expect(Role::MenuItem, "Pause");

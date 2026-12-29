@@ -76,6 +76,7 @@ where
         letters_act: false,
         on_activate: None,
         on_middle: None,
+        on_walk: None,
         sections: None,
         reorder: None,
         on_visible: None,
@@ -172,6 +173,7 @@ impl<T: Component, I, K, S> List<T, I, K, S> {
             letters_act: self.source.letters_act,
             on_activate: None,
             on_middle: None,
+            on_walk: None,
             sections,
             reorder: None,
             on_visible: None,
@@ -421,6 +423,7 @@ where
             letters_act: self.source.letters_act,
             on_activate: self.source.on_activate,
             on_middle: self.source.on_middle,
+            on_walk: self.source.on_walk,
             sections: Some(SectionsSource {
                 sections: Rc::new(sections),
                 header: Rc::new(move |component, section| {
@@ -620,6 +623,14 @@ where
 impl Parts {
     /// The element of a list of these parts, for the window host to fill.
     pub(super) fn element<C>(self) -> Element<C> {
+        self.element_in(|list| list)
+    }
+
+    /// The same where `whole` puts the list into the element that is the
+    /// collection, as a table does under its header. The menu of the empty
+    /// part is around all of it, so that who looks into the collection for
+    /// its list finds that.
+    pub(super) fn element_in<C>(self, whole: impl FnOnce(Element<C>) -> Element<C>) -> Element<C> {
         let Parts { source, scrolling, look, drag, made } = self;
         // A collection of things to arrange draws its ring inside its edges
         // (`paint_own_ring`).
@@ -633,7 +644,7 @@ impl Parts {
                 modifiers.clip = Some(Outline::Rect);
                 modifiers.own_ring = own_ring;
             });
-        let element = drag.apply(element);
+        let element = whole(drag.apply(element));
         match empty_menu {
             Some((menu, on_nothing)) => empty_menu_of(element, menu, on_nothing),
             None => element,

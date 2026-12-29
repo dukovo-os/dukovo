@@ -68,6 +68,8 @@ pub enum Ask {
     },
     /// Opens files, at most [`OPEN_AT_ONCE`], with the apps the person has
     /// for them: answered with [`Answer::Left`] once the desktop was told.
+    /// For a confined app the desktop starts them only while the person
+    /// works in a window of that app.
     Open {
         /// The files.
         files: Vec<String>,
@@ -93,14 +95,17 @@ pub enum Ask {
     /// Keeps a version of a file as it is on the disk now. Answered with
     /// [`Answer::Ok`] once the copy is on the disk to stay, also when the
     /// last version is the same already, and with [`Refused::NotKept`] when
-    /// there is none. With [`Kept::LeftOut`] a descriptor may come with the
-    /// line, of a file that holds what the person left out: it is kept
-    /// instead, since it never was in the file itself.
+    /// there is none.
     Keep {
         /// The file.
         file: String,
         /// Why now.
         why: Kept,
+        /// Whether a descriptor comes with the line, of a file that holds
+        /// what is kept instead: what the person left out, where that never
+        /// was in the file itself. It is [`Refused::NotYours`] if none comes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        beside: bool,
         /// The ID of the app that asks, which only a program outside a
         /// sandbox says itself: docd knows a confined app's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -148,6 +153,24 @@ pub enum Ask {
     /// another file has its place.
     PutBack {
         /// The file, as the asker had it.
+        file: String,
+    },
+    /// Whether there is a file in the Trash that [`Ask::PutBack`] would take
+    /// out: answered with [`Answer::Ok`], or refused as that would be.
+    InTrash {
+        /// The file, as the asker had it.
+        file: String,
+    },
+    /// Follows a file or folder in a confined app's hands. The app's own
+    /// watch of a path below [`DOCUMENTS`] hears nothing of what other
+    /// programs do to the file itself. [`Answer::Ok`] says that it is
+    /// followed now, and from then on, until the request is closed, that it
+    /// may hold something else, have another name or be gone: the app looks.
+    /// A refusal ends the request, also later, when the folder that the file
+    /// is in went or the file was taken back: the app looks then, and may ask
+    /// again.
+    Watch {
+        /// The file.
         file: String,
     },
     /// All that an app has that was never saved, each time that is
@@ -261,7 +284,7 @@ pub enum Manage {
     /// Deletes the versions that an app kept, on the drives that are here:
     /// answered with [`Answer::Ok`] once they are gone.
     ClearVersions {
-        /// The app's ID.
+        /// The app's ID, as in [`AppUse`](crate::versions::AppUse).
         app: String,
     },
     /// What the apps have that was never saved, the last changed first:
@@ -273,6 +296,10 @@ pub enum Manage {
     DropDraft {
         /// The app's ID.
         app: String,
+        /// The key of its publisher, as [`Drafted`] has it. Without one it is
+        /// the draft of each app with that ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
         /// The draft's.
         id: String,
     },
@@ -286,6 +313,7 @@ impl Ask {
             Ask::Offer(offer) => {
                 offer.files.iter().filter(|file| matches!(file, Offered::Made(_))).count()
             }
+            Ask::Keep { beside, .. } => usize::from(*beside),
             _ => 0,
         }
     }
@@ -332,6 +360,15 @@ pub enum Line<T> {
     App(T),
 }
 
+/// [`ask::Ask::Close`](crate::ask::Ask::Close), which goes with the words in
+/// a [`Line`] and belongs to none of the two modules' questions alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Closes {
+    /// Nobody waits for the request any more.
+    Close,
+}
+
 /// What [`Ask::Choose`], [`Ask::Offer`], [`Ask::Take`] and [`Ask::Again`]
 /// are answered with: that part of [`Answer`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -347,7 +384,9 @@ pub enum Reply {
 
 /// What the questions about an app's documents are answered with, from
 /// [`Ask::Keep`] to [`Ask::Settings`]: that part of [`Answer`]. Only
-/// [`Ask::Move`] is answered with a [`Reply`], since it hands a file over.
+/// [`Ask::Move`] is answered with a [`Reply`], since it hands a file over,
+/// and [`Ask::InTrash`] and [`Ask::Watch`], which apps without documents ask
+/// too, with a [`Yes`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DocumentReply {
@@ -365,6 +404,17 @@ pub enum DocumentReply {
     Settings(Settings),
 }
 
+/// What [`Ask::InTrash`] and [`Ask::Watch`] are answered with: that part of
+/// [`Answer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Yes {
+    /// As [`Answer::Refused`].
+    Refused(Refused),
+    /// As [`Answer::Ok`].
+    Ok,
+}
+
 /// A part of [`Answer`] that an app reads.
 pub trait Beside {
     /// How many descriptors come with the line.
@@ -377,6 +427,12 @@ impl Beside for Reply {
             Reply::Handed(files) => files.descriptors(),
             Reply::Refused(_) | Reply::Ticket(_) => 0,
         }
+    }
+}
+
+impl Beside for Yes {
+    fn beside(&self) -> usize {
+        0
     }
 }
 
@@ -406,7 +462,8 @@ pub struct Choose {
     /// The window that asks, by the name that the window server gave it for
     /// other programs (`xdg_foreign`).
     pub window: String,
-    /// The folder to begin in. A confined app names one that it was handed.
+    /// The folder to begin in. A confined app names one that it was handed, or
+    /// a file that it was handed by itself, for the folder that this is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
 }
@@ -456,6 +513,16 @@ pub enum Offered {
     Made(String),
 }
 
+/// An app, whichever of its versions and however often it runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct AppKey {
+    /// Its ID.
+    pub id: String,
+    /// The key that signed it: another publisher's app of the same ID is
+    /// another app.
+    pub key: String,
+}
+
 /// Files to be opened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
@@ -467,6 +534,10 @@ pub struct Open {
     /// Only to be read, whatever the app could do with them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The app that it is done for, if a program outside a sandbox does it
+    /// for one: it is as if that app asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<AppKey>,
 }
 
 /// An app, and which of its launchers if it has several.
@@ -515,8 +586,14 @@ pub enum Answer {
     Recent(Group<Recent>),
     /// What goes along with files.
     Along(Vec<Along>),
-    /// Start this app.
-    Start(Start),
+    /// Start an app.
+    Start {
+        /// Which, and with what files.
+        start: Start,
+        /// The ID of the confined app that asks for it, with [`Ask::Open`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// Start the chooser with this number.
     Chooser(u64),
     /// The list of recent files is another than before.
@@ -615,7 +692,8 @@ pub struct Handed {
     /// Whether it is a folder, with all that is in it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub folder: bool,
-    /// Whether the program may change it.
+    /// Whether the program may change it: false too for a file that the
+    /// person protected, or that is on a drive which can only be read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub change: bool,
     /// Whether it is a copy that was made for this program, to be moved to
@@ -709,6 +787,9 @@ pub enum NotOpenedWhy {
     /// It is a program, a script, a package or a launcher, whose kind this
     /// is: the person says what is done with it (ADR 1228).
     Acts(String),
+    /// It would go to the app that asks, which does not have it: the person
+    /// gives an app its files.
+    Asks,
     /// What became of the file.
     Failed(Why),
 }
@@ -776,8 +857,8 @@ pub struct Choosing {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answer, Ask, Beside, Choose, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
-        Offered, Paper, Refused, Reply, Saves, Settings,
+        Answer, Ask, Beside, Choose, Closes, DocumentReply, Handed, How, Kind, Line, Manage, Offer,
+        Offered, Paper, Refused, Reply, Saves, Settings, Yes,
     };
     use crate::ask;
     use crate::plan::Moment;
@@ -844,6 +925,8 @@ mod tests {
         let asked = ask::Asked { id: 0, ask: Line::App(ask.clone()) };
         let whole = ask::Asked { id: 0, ask: ask::Ask::App(ask) };
         assert_eq!(serde_json::to_string(&asked).unwrap(), serde_json::to_string(&whole).unwrap());
+        let closes = serde_json::to_string(&ask::Asked { id: 7, ask: Closes::Close }).unwrap();
+        assert_eq!(closes, line(ask::Ask::Close));
 
         let read = |answer| {
             let line = ask::Answered { id: 0, answer: ask::Answer::App(answer) };
@@ -906,6 +989,24 @@ mod tests {
     }
 
     #[test]
+    fn an_app_that_follows_a_file_reads_yes_or_why_not() {
+        for (answer, reply) in [
+            (Answer::Ok, Some(Yes::Ok)),
+            (Answer::Refused(Refused::NotYours), Some(Yes::Refused(Refused::NotYours))),
+            (Answer::Recents, None),
+        ] {
+            let line = ask::Answered { id: 3, answer: ask::Answer::App(answer) };
+            let line = serde_json::to_string(&line).unwrap();
+            let read = serde_json::from_str::<ask::Answered<Line<Yes>>>(&line).ok();
+            let yes = read.map(|answered| {
+                let Line::App(yes) = answered.answer;
+                yes
+            });
+            assert_eq!(yes, reply);
+        }
+    }
+
+    #[test]
     fn versions_and_drafts_are_asked_for_in_these_words() {
         let file = || "/documents/3/a.txt".to_owned();
         let draft = Draft {
@@ -916,8 +1017,12 @@ mod tests {
         };
         for (asks, said) in [
             (
-                Ask::Keep { file: file(), why: Kept::Resumed, app: None },
+                Ask::Keep { file: file(), why: Kept::Resumed, beside: false, app: None },
                 r#"{"keep":{"file":"/documents/3/a.txt","why":"resumed"}}"#,
+            ),
+            (
+                Ask::Keep { file: file(), why: Kept::LeftOut, beside: true, app: None },
+                r#"{"keep":{"file":"/documents/3/a.txt","why":"left-out","beside":true}}"#,
             ),
             (Ask::Versions { file: file() }, r#"{"versions":{"file":"/documents/3/a.txt"}}"#),
             (
@@ -929,6 +1034,8 @@ mod tests {
                 r#"{"move":{"file":"/documents/3/a.txt","name":"b.txt"}}"#,
             ),
             (Ask::PutBack { file: file() }, r#"{"put-back":{"file":"/documents/3/a.txt"}}"#),
+            (Ask::InTrash { file: file() }, r#"{"in-trash":{"file":"/documents/3/a.txt"}}"#),
+            (Ask::Watch { file: file() }, r#"{"watch":{"file":"/documents/3/a.txt"}}"#),
             (
                 Ask::Drafts { drafts: vec![draft.clone()], app: None },
                 r#"{"drafts":{"drafts":[{"id":"u3","title":"Untitled 3","changed":[5,0]}]}}"#,
@@ -946,7 +1053,7 @@ mod tests {
             ),
             (Manage::Drafts, r#""drafts""#),
             (
-                Manage::DropDraft { app: "org.one".into(), id: "u3".into() },
+                Manage::DropDraft { app: "org.one".into(), key: None, id: "u3".into() },
                 r#"{"drop-draft":{"app":"org.one","id":"u3"}}"#,
             ),
         ] {
@@ -960,7 +1067,7 @@ mod tests {
             why: None,
             by: Keeper::Computer,
         };
-        let drafted = Drafted { app: "org.one".into(), draft };
+        let drafted = Drafted { app: "org.one".into(), key: String::new(), draft };
         for (answers, beside, said) in [
             (
                 Answer::Version(version),

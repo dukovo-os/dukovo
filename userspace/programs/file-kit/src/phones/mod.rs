@@ -43,6 +43,9 @@ pub enum Look {
     Found(Vec<Photo>),
     /// That is all of them.
     Done,
+    /// That is all but so many files, which the phone could not read just
+    /// then.
+    AllBut(u64),
     /// The rest was not found.
     Failed(Why),
 }
@@ -146,6 +149,7 @@ fn look(socket: &Path, path: String, to: &UnboundedSender<Look>) -> io::Result<L
                 }
             }
             Some(Say::Done) => return Ok(Look::Done),
+            Some(Say::AllBut(unread)) => return Ok(Look::AllBut(unread)),
             Some(Say::Refused(why)) => return Ok(Look::Failed(why)),
             // It ended, and the phone with it.
             None => return Ok(Look::Failed(Why::DriveGone)),

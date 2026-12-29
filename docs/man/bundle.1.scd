@@ -81,7 +81,7 @@ bundle - make, check, sign, pack, install, update and run bundles, and say what 
 
 *bundle run* [*--command* _name_ | *--launcher* _launcher_ [*--task* _task_]] _id_ [_argument_...]
 
-*bundle develop* _folder_ [*--news*] [*--trace* [*--data*]] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--release-id*] [*--* _argument_...]
+*bundle develop* _folder_ [*--news*] [*--trace* [*--data*]] [*--fresh*] [*--open* _file_]... [*--command* _name_] [*--package* | *--release-id*] [*--* _argument_...]
 
 *bundle develop --add-key* [*--from* _name_]
 
@@ -606,7 +606,9 @@ apps: *list* and *info* say "(developing)" and the folder, *bundle run
 org.example.notes.dev* runs it, and *bundle remove org.example.notes.dev*
 ends it, takes its data and what you said of its permissions and leaves the
 folder.
-No command is linked for it, and nothing updates it.
+No command is linked for it, and nothing updates it. *Open with* and
+*open --with* (*open*(1)) offer it for the files it opens, after the
+installed apps, and it opens none by itself.
 
 *bundled*(8) checks the folder at every start, and again so does the
 process that starts the app: the list and its signature, by your developer
@@ -634,6 +636,16 @@ _.dev_ app has; a command that runs with your access has yours.
 	Runs it under the ID of its release, with the data of the app of that
 	ID, to try how one version takes up what another kept. Only a test
 	machine does so.
+
+*--package*
+	Says that somebody else made what is in the folder. It runs apart from
+	a build of yours, with _.dev-package_ behind its ID and "(package)"
+	behind its name, and starts with nothing that another package left: the
+	one before it ends first, and its data, its answers and the files it was
+	handed are gone, or this one does not start. Another package that is put
+	in the folder later does not start from there until you give it to
+	*bundle develop --package* too. *dukovo*(1) runs a package so that your
+	developer key did not sign.
 
 *--news*
 	Writes what happens to the app to standard output, a line of JSON for
@@ -672,9 +684,10 @@ build, as *dukovo run* makes:
 	What enters the app is kept as a recording, which it leaves in its data
 	when it is asked to end by *SIGTERM*, as the next build of it asks.
 	With *next* in place of 1, the app plays what the last one left and
-	goes on from there; with 1 it removes that. With either it reads its
-	words and pictures again at *SIGUSR1*, once it wrote *dukovo-hears:
-	SIGUSR1* to its standard error; before that, the signal ends it.
+	goes on from there; with 1 or without the setting it removes that. With
+	1 or *next* it reads its words and pictures again at *SIGUSR1*, once it
+	wrote *dukovo-hears: SIGUSR1* to its standard error; before that, the
+	signal ends it.
 
 *DUKUI_REPLAY*=_file_
 	The app begins with the recording _file_, which it has to see: a _file_
@@ -971,7 +984,10 @@ Each program also reaches its own entries of your keyring (ADR 0396):
 the runner serves them for as long as it runs, at authd's path,
 _/system/live/authd_, so *keyring*(1) works in the sandbox. The name
 _name_ an app gives is the entry *app* _ID name_ of your keyring, which
-*keyring list* shows outside it, and the app lists only its own. It
+*keyring list* shows outside it, and the app lists only its own. For a
+package that runs from its folder (*bundle develop --package*) it is *app*
+_ID hash name_, where _hash_ is the first 32 characters of the hash of its
+file list, so that no other package of that ID finds it. It
 may set, get, list and remove them, and nothing else of authd's. Given
 *keyring.shared*, asked with a warning, it reaches every entry by its
 own name, as your programs do.

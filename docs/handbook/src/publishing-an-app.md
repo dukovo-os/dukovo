@@ -92,6 +92,11 @@ run says what was found, with the package there to try:
 $ dukovo run notes-1.3.0-pr12.dkv
 ```
 
+It runs apart from your own build, with nothing of its data. Try the app of
+somebody you do not know on a test machine that holds nothing else,
+`dukovo run --name tried FILE.dkv`, and remove that machine after with
+`dukovo machine remove tried`.
+
 Publish the first version from your computer, since only you know that there
 was none before. Then the repository can do it as well. Give it the key once:
 
@@ -132,6 +137,23 @@ dukovo pack
 named a folder for them. To publish, a second job gets the key in
 `DUKOVO_KEY`, its password in `DUKOVO_KEY_PASSWORD`, and the first one's
 package, and runs `dukovo publish --built FOLDER`.
+
+## A package that others can make again
+
+The same project packs to the same file, byte for byte, on every computer
+with Linux or Windows. Whoever doubts a package can build it from its source
+and compare. On macOS the compiler can choose other instructions for a
+function, which do the same, and then the file is another one. This makes the
+same file on all three:
+
+```sh
+dukovo pack --reproducible
+```
+
+Say so beside your source, since a package made with it is compared with
+one that is made with it too. Such an app works a little harder: a frame of
+its window costs the processor about 1 % more, and reading a picture 3 % to
+30 %, by its format.
 
 ## Every 30 days
 

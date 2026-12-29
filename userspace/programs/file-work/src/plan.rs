@@ -6,8 +6,10 @@
 //! A job reads its [`Plan`] as the first line, then its items or steps and
 //! [`Word::Begin`], and after that what the person says while it runs.
 //! Paths are absolute, and a job goes along them one part at a time and
-//! never through a link, so whoever writes a plan follows the links on the
-//! way to a folder first. The last part is the thing itself, a link too.
+//! never through a link. A person may have come to a folder by one, so the
+//! links on the way to it are followed before the work begins, unless the plan
+//! says that there are none ([`Plan::through_none`]). The last part is the
+//! thing itself, a link too.
 
 use std::collections::BTreeMap;
 #[cfg(unix)]
@@ -171,6 +173,10 @@ pub struct Item {
     /// the person asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub free: bool,
+    /// Of a folder that is copied: that it alone is made, with its own
+    /// rights, and nothing that is in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
     /// The file as it was when the person asked: one that is another file
     /// now, or was changed since, is left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,13 +188,19 @@ pub struct Item {
     /// or a link, is at `to`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry: Option<String>,
+    /// What an earlier run that packed it said of it as it went in, by
+    /// [`Named`](crate::said::Report::Named): one with another sum by now is
+    /// not thrown away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sum: Option<u64>,
 }
 
 impl Item {
     /// An item that is only a path.
     #[must_use]
     pub fn new(path: impl Into<String>) -> Item {
-        Item { path: path.into(), to: None, free: false, seen: None, into: None, entry: None }
+        let (path, to, free) = (path.into(), None, false);
+        Item { path, to, free, alone: false, seen: None, into: None, entry: None, sum: None }
     }
 
     /// An item that goes to `to`.
@@ -306,6 +318,11 @@ pub struct Plan {
     /// added to. A plan done as root has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ledger: Option<String>,
+    /// Whether the paths go through no link, as those that an app names do:
+    /// where a folder on the way is a link by the time that the work is done,
+    /// nothing is done there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub through_none: bool,
 }
 
 impl Plan {
@@ -322,6 +339,7 @@ impl Plan {
             mark: 0,
             as_of: None,
             ledger: None,
+            through_none: false,
         }
     }
 }

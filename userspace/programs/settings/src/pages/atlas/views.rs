@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Child;
 
 use dukui::Attributes;
 use dukui::prelude::*;
@@ -32,7 +33,7 @@ pub(super) enum ViewsCommand {
     /// The folder with the templates opens.
     Templates,
     /// It did, or why not.
-    Opened(Result<(), String>),
+    Opened(Result<Carried<Child>, String>),
     /// The person read what went wrong.
     Dismiss,
 }
@@ -84,7 +85,7 @@ impl Forgets {
 
 /// Opens `folder` in Atlas, and makes it first if the person has no templates
 /// yet.
-fn open(launchers: &Path, folder: &Path) -> Result<(), String> {
+fn open(launchers: &Path, folder: &Path) -> Result<Carried<Child>, String> {
     fs::create_dir_all(folder).map_err(|why| why.to_string())?;
     start::atlas(launchers, Shows::Files, folder)
 }
@@ -122,7 +123,7 @@ impl Component for Forgets {
                 self.trouble = None;
                 cx.spawn_blocking(move || open(&launchers, &folder), ViewsCommand::Opened);
             }
-            ViewsCommand::Opened(Ok(())) => {}
+            ViewsCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
             ViewsCommand::Opened(Err(why)) => {
                 self.trouble = Some(t!("atlas-not-opened", why = why));
             }

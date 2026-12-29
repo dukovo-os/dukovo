@@ -31,7 +31,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::keymap::{self, Keymap};
-use crate::style::{ControlSize, Ground, Scheme};
+use crate::style::{ControlSize, Ground, Scheme, built_in};
 use crate::time::settings::locale_and_extensions;
 
 /// Answers whether a command can run now, as the component holding it
@@ -181,7 +181,9 @@ pub(crate) struct Env {
     pub(crate) direction: Direction,
     pub(crate) scheme: Scheme,
     tokens: Rc<Resolved>,
-    /// The tokens of the other schemes, for `.scheme(..)` regions.
+    /// Tokens of other schemes that a test has in place of the built-in
+    /// theme's.
+    #[cfg(test)]
     others: Vec<(Scheme, Rc<Resolved>)>,
     pub(crate) style: DesktopStyle,
     pub(crate) shaper: Shaper,
@@ -223,6 +225,7 @@ impl Env {
             direction: shared.translations.direction(),
             scheme,
             tokens,
+            #[cfg(test)]
             others: Vec::new(),
             style: DesktopStyle::Horizon,
             shaper: shared.shaper.clone(),
@@ -293,6 +296,12 @@ impl Env {
         self.translations.format(text)
     }
 
+    /// The same of a text that nobody else needs, whose data is not copied:
+    /// a search reads a million names.
+    pub(crate) fn text_of(&self, text: Text) -> String {
+        text.into_data().unwrap_or_else(|text| self.text(&text))
+    }
+
     /// The BCP 47 tag of the person's first language, which text that
     /// names none is set in.
     pub(crate) fn language(&self) -> Option<String> {
@@ -329,7 +338,8 @@ impl Env {
         &self.tokens
     }
 
-    /// Adds the tokens of `scheme`, which `.scheme(scheme)` regions use.
+    /// Has `.scheme(scheme)` regions use these tokens.
+    #[cfg(test)]
     pub(crate) fn add_scheme(&mut self, scheme: Scheme, tokens: Rc<Resolved>) {
         self.others.retain(|(known, _)| *known != scheme);
         self.others.push((scheme, tokens));
@@ -337,7 +347,9 @@ impl Env {
 
     /// The tokens a `.scheme(asked)` region resolves in, inside a region in
     /// `around`. High contrast wins: inside it every region is high
-    /// contrast. A scheme the window has no tokens for keeps `around`'s.
+    /// contrast. Those of another scheme than the window's are the built-in
+    /// theme's, which is read when the first region wants it: most windows
+    /// have none.
     pub(crate) fn region(&self, around: Scheme, asked: Scheme) -> Option<(Scheme, &Resolved)> {
         if around == Scheme::HighContrast || asked == around {
             return None;
@@ -345,8 +357,11 @@ impl Env {
         if asked == self.scheme {
             return Some((asked, &self.tokens));
         }
-        let (_, tokens) = self.others.iter().find(|(scheme, _)| *scheme == asked)?;
-        Some((asked, tokens))
+        #[cfg(test)]
+        if let Some((_, tokens)) = self.others.iter().find(|(scheme, _)| *scheme == asked) {
+            return Some((asked, tokens));
+        }
+        Some((asked, built_in(asked)))
     }
 }
 
@@ -427,8 +442,6 @@ impl<'a> Inherited<'a> {
 
 #[cfg(test)]
 mod tests {
-    use std::rc::Rc;
-
     use dukui_tokens::Resolved;
 
     use super::{DesktopStyle, Env};
@@ -436,13 +449,12 @@ mod tests {
 
     #[test]
     fn high_contrast_wins_over_a_region_scheme() {
-        let mut env = Env::for_tests();
-        let light = Rc::new(Resolved::built_in().clone());
-        env.add_scheme(Scheme::Light, light);
-        assert!(env.region(Scheme::Dark, Scheme::Light).is_some());
+        let env = Env::for_tests();
+        let (scheme, tokens) = env.region(Scheme::Dark, Scheme::Light).unwrap();
+        assert_eq!((scheme, tokens), (Scheme::Light, Resolved::built_in_light()));
+        assert!(env.region(Scheme::Dark, Scheme::HighContrast).is_some());
         assert!(env.region(Scheme::Dark, Scheme::Dark).is_none());
         assert!(env.region(Scheme::HighContrast, Scheme::Light).is_none());
-        assert!(env.region(Scheme::Dark, Scheme::HighContrast).is_none(), "no tokens for it");
     }
 
     #[test]

@@ -17,8 +17,9 @@ use std::sync::Arc;
 
 use file_types::{ANYTHING, Kind, Kinds};
 use launchers::openers::{At, Opener, Openers, Step, check_kind};
-use manifest::bundle::Manifest;
+use manifest::bundle::launchers::NAME_MAX;
 use manifest::bundle::opens::{Opens, OwnType, Role};
+use manifest::bundle::{FromFolder, Manifest};
 
 use super::minisign::PublicKey;
 use super::registry::base_id;
@@ -50,6 +51,9 @@ pub struct App {
     /// The key that signed it, which a program of the system's has not.
     pub key: Option<PublicKey>,
     terminal: bool,
+    /// Whether it runs from a folder of a person's: they open files with it
+    /// to try it, and it opens nothing by itself.
+    from_folder: bool,
     /// By the type, the group of types, or the scheme.
     opens: BTreeMap<String, Handles>,
 }
@@ -76,7 +80,7 @@ impl App {
                 all.entry(kind.to_owned()).or_insert_with(|| handles.clone());
             }
         }
-        App { launcher, name, key, terminal, opens: all }
+        App { launcher, name, key, terminal, from_folder: false, opens: all }
     }
 
     /// The first of `types` that it opens.
@@ -122,6 +126,20 @@ impl Declared {
         let apps = manifest.launchers().into_iter().map(app);
         let types = manifest.entries.as_ref().map_or_else(Vec::new, |e| e.types.clone());
         Declared { apps: apps.filter(|app| !app.opens.is_empty()).collect(), types }
+    }
+
+    /// The same of an app that runs from a folder, whose name says so.
+    #[must_use]
+    pub fn runs_from_folder(mut self) -> Declared {
+        for app in &mut self.apps {
+            let id = app.launcher.split_once('/').map_or("", |(id, _)| id);
+            // On a test machine one may run under the ID of its release.
+            let mark = FromFolder::of(id).unwrap_or(FromFolder::Build).mark();
+            let name: String = app.name.chars().take(NAME_MAX - mark.len()).collect();
+            app.name = name + mark;
+            app.from_folder = true;
+        }
+        self
     }
 
     /// Whether it opens nothing and brings no types.
@@ -222,7 +240,7 @@ pub struct Apps<'a> {
 
 impl<'a> Apps<'a> {
     /// The programs of the system's, `system`, and the apps of `bundles`,
-    /// the first installed first.
+    /// the first installed first and those that run from folders last.
     ///
     /// No app can bring a type that the list has, nor take an ending from
     /// it, and what two apps bring is of the one installed first.
@@ -327,7 +345,9 @@ impl<'a> Apps<'a> {
     }
 
     /// The apps that open one of `types`, whoever opens the first of them
-    /// first.
+    /// first. Those that run from folders come last, and none of them opens
+    /// a kind by itself, whatever was chosen: another build may be there the
+    /// next time.
     fn opening(
         &self,
         types: &[Cow<'_, str>],
@@ -338,17 +358,19 @@ impl<'a> Apps<'a> {
         // A console without a desktop shows the apps of terminals alone.
         let shown = |app: &&&App| at == At::Desktop || app.terminal;
         let shown: Vec<&App> = self.apps.iter().filter(shown).copied().collect();
+        let (tried, installed): (Vec<&App>, Vec<&App>) =
+            shown.into_iter().partition(|app| app.from_folder);
         let first = types.iter().enumerate().find_map(|(place, kind)| {
             let chosen = |choices: &Choices, step| {
                 let choice = choices.chosen.get(&**kind)?;
-                let app = shown.iter().copied().find(|app| choice.is_of(app))?;
+                let app = installed.iter().copied().find(|app| choice.is_of(app))?;
                 Some((app, app.handles(&types[place..])?, step))
             };
             let declares = |systems: bool, step| {
                 let by_itself = |app: &&&App| {
                     app.key.is_none() == systems && (at == At::Console || !app.terminal)
                 };
-                let mut apps = shown.iter().filter(by_itself);
+                let mut apps = installed.iter().filter(by_itself);
                 apps.find_map(|app| Some((*app, app.opens.get(&**kind)?, step)))
             };
             chosen(mine, Step::Person)
@@ -360,8 +382,10 @@ impl<'a> Apps<'a> {
         if let Some((app, handles, step)) = first {
             apps.push(app.opener(handles, Some(step)));
         }
-        for kind in types {
-            for app in &shown {
+        for these in [&installed, &tried] {
+            for (kind, app) in
+                types.iter().flat_map(|kind| these.iter().map(move |app| (kind, app)))
+            {
                 if let Some(handles) = app.opens.get(&**kind)
                     && !apps.iter().any(|before| before.launcher == app.launcher)
                 {
@@ -433,7 +457,8 @@ impl<'a> Apps<'a> {
     ///
     /// # Errors
     ///
-    /// When there is no such kind or app, or the app does not open it.
+    /// When there is no such kind or app, when the app does not open it, and
+    /// when it runs from a folder.
     pub fn choice(
         &self,
         (kind, launcher): (&str, &str),
@@ -447,6 +472,13 @@ impl<'a> Apps<'a> {
         if app.handles(&asked.types).is_none() {
             return Err(format!("{} does not say that it opens {words}", app.name));
         }
+        if app.from_folder {
+            return Err(format!(
+                "{} runs from a folder, and only an installed app opens files by itself: \
+                 open one with it by `open --with`",
+                app.name
+            ));
+        }
         let kind = asked.name.clone();
         let before = self.of(asked, At::Desktop, mine, everyones);
         let in_place_of = chosen_first(&before).filter(|before| before.launcher != launcher);
@@ -457,14 +489,15 @@ impl<'a> Apps<'a> {
     /// by themselves yet. A group stands for each kind of the list in it.
     ///
     /// Links come first, since most of what a person opens is on the web,
-    /// and then what they chose another app for.
+    /// and then what they chose another app for. One that runs from a folder
+    /// has none, as it cannot be chosen.
     pub fn wishes(
         &self,
         (id, key): (&str, &PublicKey),
         mine: &Choices,
         everyones: &Choices,
     ) -> Vec<ToOpen<'a>> {
-        let bundle = |app: &&&'a App| app.is_of(id, key);
+        let bundle = |app: &&&'a App| app.is_of(id, key) && !app.from_folder;
         let mut wishes: Vec<ToOpen<'a>> = Vec::new();
         for app in self.apps.iter().filter(bundle) {
             for kind in app.opens.keys() {

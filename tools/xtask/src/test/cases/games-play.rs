@@ -407,11 +407,11 @@ mod tests {
     #[test]
     fn a_game_is_told_from_its_home_page() {
         let games = [
-            ("meander", "first-start"),
-            ("mosaic", "first-start"),
+            ("meander", "garden"),
+            ("mosaic", "large"),
             ("suits", "klondike"),
-            ("rubble", "first-start"),
-            ("zappers", "first-start"),
+            ("rubble", "field"),
+            ("zappers", "field"),
         ];
         for (game, played) in games {
             assert!(playing(&picture(game, played)), "{game}");

@@ -6,9 +6,12 @@
 //! lines, where it is trimmed, how its lines align, its direction and
 //! language).
 
+use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
+
+use crate::direction::first_strong;
 
 /// The family of every role but the monospaced one (section 14.7).
 pub const UI_FAMILY: &str = "Noto Sans";
@@ -94,8 +97,8 @@ pub enum TextAlign {
     End,
 }
 
-/// Says which way a paragraph reads, which decides where its lines start
-/// and the order of runs in other directions.
+/// Says which way a paragraph reads, which decides the order of its runs, or
+/// a window, which decides where lines start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Direction {
     /// As in English.
@@ -117,7 +120,12 @@ pub struct Options {
     pub truncate: Truncate,
     /// Where lines sit within the width.
     pub align: TextAlign,
-    /// The paragraph's direction.
+    /// Which way what is around the text reads. Lines start on that side, and
+    /// a text with no letter of a direction ([`first_strong`]) reads that way.
+    /// One that has letters reads as they do, so that the signs of an English
+    /// sentence stay in their places among Arabic ones.
+    ///
+    /// [`first_strong`]: crate::first_strong
     pub direction: Direction,
     /// The BCP 47 tag of the text's language (`"fr"`, `"ja-JP"`), where it
     /// is not the app's: shaping, line breaks and the fallback font for
@@ -126,6 +134,21 @@ pub struct Options {
     /// The ranges of the text, in bytes, that have a weight other than its
     /// style's. One that does not begin and end on a character is ignored.
     pub weights: Vec<(Range<usize>, Weight)>,
+}
+
+impl Options {
+    /// These options for the paragraph `text` of a document, whose lines
+    /// start where its own letters do, whatever the window around it reads
+    /// like.
+    #[must_use]
+    pub fn for_paragraph(&self, text: &str) -> Cow<'_, Options> {
+        match first_strong(text) {
+            Some(direction) if direction != self.direction => {
+                Cow::Owned(Options { direction, ..self.clone() })
+            }
+            _ => Cow::Borrowed(self),
+        }
+    }
 }
 
 impl Weight {

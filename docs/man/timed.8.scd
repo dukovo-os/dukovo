@@ -78,6 +78,17 @@ Offset: +0.412 ms, delay 11.208 ms, stratum 3: the clock is +0.412 ms off; left 
 Next round: in 128 s
 ```
 
+When timed ends, and when somebody sets the clock with *timedatectl set-time*,
+the file says that the clock is not synchronized, since when and why:
+
+```
+Synchronized: no; timed ended at 2026-11-01 12:10:00 UTC
+```
+
+Programs that delete something by its age, as *docd*(8) does with what is in the
+Trash, go by this, and by when the file was written: they wait while timed does
+not keep the clock.
+
 While it serves time, the status ends with a line such as:
 
 ```
@@ -119,7 +130,8 @@ back every two seconds.
 	(*service*(8)) sends it.
 
 *SIGTERM*
-	End, leaving the clock as it is.
+	End, leaving the clock as it is. The status says from then on that it is
+	not synchronized.
 
 # FILES
 

@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
+use file_work::ask::{Client, ITEMS_MAX, OPEN_MAX, Refusal, Work};
 use file_work::plan::{Act, Item, can_lead};
-use file_work::{is_plain, ledger, split};
+use file_work::{is_plain, ledger, split, trash};
 
 use crate::who::Who;
 
@@ -19,9 +19,6 @@ pub struct Conn(pub u64);
 /// How many folders one connection has looked into at once: a drive that
 /// does not answer keeps a thread each.
 const LOOKS_MAX: usize = 8;
-
-/// The most bytes of an AI client's name.
-const CLIENT_MAX: usize = 200;
 
 /// How many lines in a row that make no sense end a connection.
 const MISTAKES_MAX: u8 = 3;
@@ -50,6 +47,8 @@ pub enum Open {
     Choosing(u64),
     /// What is in a file is read.
     Inside,
+    /// It follows a file in its hands.
+    Watches,
 }
 
 /// One connection.
@@ -140,7 +139,7 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     };
     let has_ledger = work.ledger.is_some();
     let sound = is_act
-        && work.client.as_ref().is_none_or(|name| is_client(name))
+        && work.client.as_ref().is_none_or(is_client)
         && items.iter().all(|item| is_sound(&work.act, item))
         && items.iter().filter_map(|item| item.entry.as_ref()).all(|entry| {
             // One that nobody would write down is a mistake.
@@ -154,9 +153,12 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     if sound { Ok(()) } else { Err(Refusal::Words) }
 }
 
-/// Whether an AI client can go by this name, which stands in a line of a menu.
-fn is_client(name: &str) -> bool {
-    !name.is_empty() && name.len() <= CLIENT_MAX && !name.contains(char::is_control)
+/// Whether an AI client can go by its name, which stands in a line of a menu,
+/// and its app is one.
+fn is_client(Client { name, app }: &Client) -> bool {
+    let is_name =
+        !name.is_empty() && name.len() <= Client::NAME_MAX && !name.contains(char::is_control);
+    is_name && app.as_ref().is_none_or(|app| !app.id.is_empty())
 }
 
 fn is_sound(act: &Act, item: &Item) -> bool {
@@ -179,7 +181,7 @@ fn is_sound(act: &Act, item: &Item) -> bool {
         | Act::MakeFile
         | Act::Pack(_)
         | Act::Unpack(_) => to.is_some_and(is_file),
-        Act::PutBack => to.is_none_or(is_file),
+        Act::PutBack => trash::holds(&item.path) && to.is_none_or(is_file),
         _ => to.is_none(),
     }
 }
@@ -187,12 +189,12 @@ fn is_sound(act: &Act, item: &Item) -> bool {
 #[cfg(test)]
 mod tests {
     use file_work::archive::{Format, Pack, Unpack};
-    use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
+    use file_work::ask::{Client, ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
     use file_work::ledger;
     use file_work::plan::{Act, Item, Rights};
 
-    use super::{CLIENT_MAX, Desk, Open, check};
-    use crate::who::Who;
+    use super::{Desk, Open, check};
+    use crate::who::{AppKey, Who};
 
     fn work(act: Act, items: &[Item]) -> Work {
         let items = Items { items: items.to_vec(), more: false };
@@ -223,13 +225,16 @@ mod tests {
 
     #[test]
     fn a_client_goes_by_a_name_that_stands_in_a_line() {
-        let work = |name: &str| {
+        let work = |name: &str, id: Option<&str>| {
             let work = work(Act::Copy, &[Item::going("/a/b", "/c/d")]);
-            check(&Work { client: Some(name.into()), ..work })
+            let app = id.map(|id| AppKey { id: id.into(), key: String::new() });
+            check(&Work { client: Some(Client { name: name.into(), app }), ..work })
         };
-        assert_eq!(work("Helper of Dana"), Ok(()));
-        for refused in ["", "one\ntwo", &"a".repeat(CLIENT_MAX + 1)] {
-            assert_eq!(work(refused), Err(Refusal::Words));
+        assert_eq!(work("Helper of Dana", None), Ok(()));
+        assert_eq!(work("Helper", Some("org.example.draw")), Ok(()));
+        assert_eq!(work("Helper", Some("")), Err(Refusal::Words));
+        for refused in ["", "one\ntwo", &"a".repeat(Client::NAME_MAX + 1)] {
+            assert_eq!(work(refused, None), Err(Refusal::Words));
         }
     }
 
@@ -240,14 +245,16 @@ mod tests {
     #[test]
     fn work_that_makes_no_sense_is_refused() {
         let (path, to) = (Item::new("/a/b"), Item::going("/a/b", "/c/d"));
+        let thrown = "/users/dana/.local/share/Trash/files/b";
         let free = Item { free: true, ..to.clone() };
         for (act, item) in [
             (Act::Copy, &to),
             (Act::Move, &to),
             (Act::Link, &to),
             (Act::Rename, &Item::going("/a/b", "/a/d")),
-            (Act::PutBack, &path),
-            (Act::PutBack, &to),
+            (Act::PutBack, &Item::new(thrown)),
+            (Act::PutBack, &Item::going(thrown, "/c/d")),
+            (Act::PutBack, &Item::new("/volumes/STICK/.Trash-1000/files/b/c")),
             (Act::Trash, &path),
             (Act::Delete, &path),
             (Act::Rights(Rights::default()), &path),
@@ -270,6 +277,9 @@ mod tests {
             (Act::Empty, &path),
             (Act::Look, &path),
             (Act::Copy, &path),
+            // What is in no Trash does not come out of one.
+            (Act::PutBack, &path),
+            (Act::PutBack, &to),
             (Act::Unpack(Unpack::default()), &path),
             (pack(Format::Zip, false), &path),
             (pack(Format::Zip, false), &to),

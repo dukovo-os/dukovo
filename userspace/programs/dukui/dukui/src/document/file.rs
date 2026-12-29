@@ -124,22 +124,25 @@ impl fmt::Display for Unencodable {
 impl Error for Unencodable {}
 
 thread_local! {
-    /// Whether this thread writes a draft.
-    static FOR_DRAFT: Cell<bool> = const { Cell::new(false) };
+    /// While this thread writes a draft, whether [`TextDocument::encode`]
+    /// took another encoding for it than it was given.
+    static FOR_DRAFT: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
-/// Calls `write`, in which [`TextDocument::encode`] never fails.
-pub(super) fn for_draft<R>(write: impl FnOnce() -> R) -> R {
+/// Calls `write`, in which [`TextDocument::encode`] never fails, and says as
+/// well whether a text is in another encoding for that.
+pub(super) fn for_draft<R>(write: impl FnOnce() -> R) -> (R, bool) {
     /// Ends it when `write` panics as well.
     struct Ends;
     impl Drop for Ends {
         fn drop(&mut self) {
-            FOR_DRAFT.set(false);
+            FOR_DRAFT.set(None);
         }
     }
-    FOR_DRAFT.set(true);
+    FOR_DRAFT.set(Some(false));
     let _ends = Ends;
-    write()
+    let written = write();
+    (written, FOR_DRAFT.get().unwrap_or_default())
 }
 
 impl TextDocument {
@@ -217,7 +220,10 @@ impl TextDocument {
                 })?;
             }
             Encoding::Legacy(legacy) => match self.encode_legacy(legacy, line_ending, &mut bytes) {
-                Err(_) if FOR_DRAFT.get() => return self.encode(Encoding::Utf8Bom, line_ending),
+                Err(_) if FOR_DRAFT.get().is_some() => {
+                    FOR_DRAFT.set(Some(true));
+                    return self.encode(Encoding::Utf8Bom, line_ending);
+                }
                 encoded => encoded?,
             },
         }

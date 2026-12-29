@@ -86,7 +86,7 @@ impl WindowHost {
         let Some(path) = self.tree.find(&rests.source) else { return false };
         let node = self.view.as_ref().and_then(|view| node_at(view, &path));
         let pressed = node.and_then(|node| node.modifiers.long_press.clone());
-        let Some(LongPressed { make, .. }) = pressed else { return false };
+        let Some(LongPressed { make, .. }) = pressed.map(|pressed| *pressed) else { return false };
         let Some(at) = self.tree.local_point(&path, rests.at) else { return false };
         let mut sent = self.give_up_touch(time);
         sent.push((path, make(at)));

@@ -68,6 +68,13 @@ pub(super) struct Caller {
     pub(super) spent_ns: u64,
 }
 
+/// Whether `caller`, the last part of a call's record, says what the
+/// process has mapped to run.
+pub(super) fn says_mapped(caller: &[u8]) -> bool {
+    let count = caller.get(TraceCaller::OFFSET_MAPPINGS..).and_then(<[u8]>::first_chunk::<4>);
+    count.is_some_and(|count| *count != [0; 4])
+}
+
 impl Stacks {
     /// For the program open as `file`, whose path in the view is `path`, in
     /// the bundle's folder `folder`.
@@ -178,7 +185,7 @@ impl Words<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::reportd::record::{Record, encode_mappings};
     use crate::reportd::unwind::here;
@@ -226,6 +233,13 @@ mod tests {
         let name = exe.file_name().unwrap().to_str().unwrap();
         let folder = "/users/alex/applications/notes-dev";
         Stacks::new(&format!("{folder}/{name}"), folder, File::open(&exe).unwrap())
+    }
+
+    /// This program, and the last parts of two records of one call of its
+    /// own: the second has no mappings.
+    pub(in crate::bundles::tracing) fn said_twice() -> (Stacks, [Vec<u8>; 2]) {
+        let record = a_call();
+        (stacks(), [true, false].map(|maps| kept(&record, maps)))
     }
 
     #[test]

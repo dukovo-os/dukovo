@@ -5,10 +5,10 @@
 //! what was not written out.
 
 use std::collections::{BTreeMap, HashSet};
-use std::fs::{self, File};
+use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd};
-use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -20,7 +20,7 @@ type Hook = Arc<dyn Fn(&str) + Send + Sync>;
 
 /// What becomes of a drive on which something did not work.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Cut {
+pub(crate) enum Cut {
     /// It works again.
     Not,
     /// The power failed. All names are there, and half of what was not
@@ -60,7 +60,7 @@ struct State {
 
 /// The drive.
 #[derive(Default)]
-pub(super) struct Faulty(Mutex<State>);
+pub(crate) struct Faulty(Mutex<State>);
 
 fn path_of(at: impl AsFd) -> PathBuf {
     fs::read_link(format!("/proc/self/fd/{}", at.as_fd().as_raw_fd())).unwrap()
@@ -72,42 +72,42 @@ impl Faulty {
     }
 
     /// Has nothing work after `steps` more: each fails with `error`.
-    pub(super) fn stops_after(&self, steps: usize, error: i32) {
+    pub(crate) fn stops_after(&self, steps: usize, error: i32) {
         self.state().left = Some((steps, error));
     }
 
     /// Has the step after `steps` more fail with `error`.
-    pub(super) fn fails_after(&self, steps: usize, error: i32) {
+    pub(crate) fn fails_after(&self, steps: usize, error: i32) {
         self.state().fails = Some((steps, error));
     }
 
     /// Has all work again. Gives whether something failed.
-    pub(super) fn works(&self) -> bool {
+    pub(crate) fn works(&self) -> bool {
         let mut state = self.state();
         (state.left, state.fails) = (None, None);
         std::mem::take(&mut state.failed)
     }
 
     /// Calls `hook` before each step.
-    pub(super) fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
+    pub(crate) fn hook(&self, hook: impl Fn(&str) + Send + Sync + 'static) {
         self.state().hook = Some(Arc::new(hook));
     }
 
-    pub(super) fn no_hook(&self) {
+    pub(crate) fn no_hook(&self) {
         self.state().hook = None;
     }
 
-    pub(super) fn set_room(&self, free: u64, all: u64) {
+    pub(crate) fn set_room(&self, free: u64, all: u64) {
         self.state().room = Some(Room { free, all });
     }
 
     /// Has copies share their data with what they are copies of.
-    pub(super) fn shares(&self) {
+    pub(crate) fn shares(&self) {
         self.state().shares = true;
     }
 
     /// What was done since this was asked last.
-    pub(super) fn did(&self) -> Vec<String> {
+    pub(crate) fn did(&self) -> Vec<String> {
         std::mem::take(&mut self.state().did)
     }
 
@@ -142,7 +142,7 @@ impl Faulty {
     }
 
     /// Has the folder of a store be as it is after `cut`.
-    pub(super) fn cut(&self, store: &Path, cut: Cut) {
+    pub(crate) fn cut(&self, store: &Path, cut: Cut) {
         let state = self.state();
         if cut == Cut::Not {
             return;
@@ -155,6 +155,8 @@ impl Faulty {
                     let file = file.unwrap();
                     let number = file.metadata().unwrap().ino();
                     if !state.written.contains(&number) {
+                        // The store makes files that may be read only.
+                        fs::set_permissions(file.path(), Permissions::from_mode(0o600)).unwrap();
                         let half = file.metadata().unwrap().len() / 2;
                         File::options()
                             .write(true)
@@ -197,7 +199,7 @@ impl Faulty {
     }
 
     /// Takes all that is in the folder of a store for written out.
-    pub(super) fn all_written(&self, store: &Path) {
+    pub(crate) fn all_written(&self, store: &Path) {
         let mut state = self.state();
         let documents = fs::read_dir(store).unwrap().map(|entry| entry.unwrap().path());
         let folders: Vec<PathBuf> = documents.chain([store.to_owned()]).collect();

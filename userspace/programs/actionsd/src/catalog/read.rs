@@ -12,7 +12,7 @@
 
 use std::io;
 
-use dkv::develop::{DEVELOPING, id_of, is_developed};
+use dkv::develop::{FromFolder, id_of};
 use dkv::signed::{self, LIST_MAX, MANIFEST_MAX, SIGNATURE_MAX};
 use dkv::sums::{self, Entry};
 use manifest::bundle::Manifest;
@@ -86,9 +86,12 @@ impl<'a> Reader<'a> {
         // One that runs from its developer's folder has the ID of its
         // release in the manifest there, and a word behind its name
         // everywhere (ADR 1244).
-        let developed = is_developed(id);
-        let named = if developed { id_of(&manifest.id.0) } else { manifest.id.0.clone() };
-        let marked = |name: String| if developed { name + DEVELOPING } else { name };
+        let from_folder = FromFolder::of(id);
+        let named = match from_folder {
+            Some(what) => id_of(&manifest.id.0, what),
+            None => manifest.id.0.clone(),
+        };
+        let marked = |name: String| name + from_folder.map_or("", FromFolder::mark);
         if named != id || manifest.version.0 != source.version {
             return Err("its manifest is of another app or version than the one installed".into());
         }

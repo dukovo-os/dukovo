@@ -275,3 +275,9 @@ Both build as you save and go on where they were.
 
 `dukovo pack` writes one file, `target/dukovo/NAME-VERSION.dkv`. For more than one
 friend, [publish it](../../handbook/src/publishing-an-app.md), and they get updates too.
+
+### Let others check that a package is made of my source?
+
+Pack it with `dukovo pack --reproducible`, and they get the same file from the same
+source on Linux, macOS and Windows:
+[A package that others can make again](../../handbook/src/publishing-an-app.md#a-package-that-others-can-make-again).

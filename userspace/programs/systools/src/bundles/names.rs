@@ -21,6 +21,8 @@
 use std::io;
 use std::path::Path;
 
+use dkv::develop::FromFolder;
+
 use super::folder::Dir;
 
 /// The names no app's folder may have: `applications/add-ons`,
@@ -41,22 +43,23 @@ const SYSTEM: &str = "startup/radix";
 /// move leaves one at each bundle's ID.
 pub const BY_ID: [&str; 1] = ["io.podman.podman"];
 
-/// The most bytes of a label in the short name of an app that runs from a
-/// folder: with `-dev` behind it, that is a label's 63.
-const DEVELOPED_LABEL_MAX: usize = 59;
+/// The most bytes of a label.
+const LABEL_MAX: usize = 63;
 
 /// The short name of the ID `base_id`: its last label, as `meander` of
 /// `org.dukovo.meander`. An app that runs from its developer's folder (ADR
-/// 1244) has the one of its manifest's ID with `-dev` behind it, as
-/// `meander-dev` of `org.dukovo.meander.dev`.
+/// 1244) has the one of its manifest's ID with its ending behind it, as
+/// `meander-dev` of `org.dukovo.meander.dev`, both together no longer than a
+/// label.
 #[must_use]
 pub fn short(base_id: &str) -> String {
     let last = |id: &str| id.rsplit('.').next().unwrap_or(id).to_string();
-    let Some(released) = base_id.strip_suffix(dkv::develop::SUFFIX) else { return last(base_id) };
+    let Some((released, what)) = FromFolder::split(base_id) else { return last(base_id) };
+    let ending = what.ending().replace('.', "-");
     let mut label = last(released);
     // A label is ASCII, and one that is cut may end in a `-`.
-    label.truncate(DEVELOPED_LABEL_MAX);
-    format!("{}-dev", label.trim_end_matches('-'))
+    label.truncate(LABEL_MAX - ending.len());
+    format!("{}{ending}", label.trim_end_matches('-'))
 }
 
 /// Checks an app's name: a lowercase letter or digit, then letters,
@@ -310,6 +313,9 @@ mod tests {
             assert!(candidates(&id).all(|name| check_name(&name).is_ok()), "{id}");
         }
         assert_eq!(short(&format!("org.example.{}-bcd.dev", "a".repeat(58))).len(), 62);
+        assert_eq!(short("org.example.notes.dev-package"), "notes-dev-package");
+        let id = format!("org.example.{}.dev-package", "a".repeat(63));
+        assert!(candidates(&id).all(|name| check_name(&name).is_ok()), "{id}");
     }
 
     #[test]

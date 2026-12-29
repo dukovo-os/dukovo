@@ -11,7 +11,7 @@ use file_kit::search::Finder;
 use file_kit::work::Docd;
 use file_work::ask::{Answer as Says, Ask as Asks, Trashed};
 use file_work::said::Group;
-use finding::ask::{Answer, Ask, Find, Inside};
+use finding::ask::{Answer, Ask, Done, Find, Inside};
 use finding::class::Class;
 use finding::lines::Line;
 use finding::order::Why;
@@ -271,6 +271,24 @@ fn where_nothing_fits_the_window_says_what_could_be_done() {
     wait_for(&mut app, "nothing was asked", |_| !asked.lock().unwrap().is_empty());
     wait_for(&mut app, "it still looks", |app| app.has(Role::Button, "Look everywhere"));
     assert_eq!(asked_after(&mut app, &asked, (Role::Button, "Look everywhere")).folders, ["/"]);
+}
+
+#[test]
+fn what_was_not_looked_at_is_said_where_nothing_was_found() {
+    let home = full_home();
+    findd(home.path(".find"), |_| {
+        let done =
+            Done { unlisted: 1, first_unlisted: Some("/volumes/STICK".into()), ..Done::default() };
+        vec![(0, Answer::Done(done))]
+    });
+    let common = home.common().finding_with(Finder::at(home.path(".find"), home.path("")));
+    let mut app = atlas_of(common, Where::Folder(home.path("documents")));
+    app.press("Ctrl+F");
+    app.type_text("taxi");
+    wait_for(&mut app, "it still looks", |app| app.has(Role::Button, "Look everywhere"));
+    app.expect(Role::Heading, "Nothing found");
+    // Under the heading, and at the foot of the window.
+    assert!(app.has(Role::Label, "/volumes/STICK could not be read."));
 }
 
 #[test]

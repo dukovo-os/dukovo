@@ -73,7 +73,7 @@ impl SuperMenu {
     pub(super) fn files_came(
         &mut self,
         typed: &str,
-        files: Option<Vec<Arc<File>>>,
+        files: Option<Firsts>,
         cx: &mut Cx<SuperMenu>,
     ) {
         if typed != self.menu.query() {

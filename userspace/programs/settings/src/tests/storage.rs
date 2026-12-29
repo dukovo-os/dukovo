@@ -116,8 +116,10 @@ impl Docd {
                     let drafts = Group { rows: has.drafts.clone(), more: false };
                     Some(Answer::App(apps::Answer::Drafts(drafts)))
                 }
-                Ask::Manage(Manage::DropDraft { app, id }) => {
-                    has.drafts.retain(|its| (&its.app, &its.draft.id) != (app, id));
+                Ask::Manage(Manage::DropDraft { app, key, id }) => {
+                    has.drafts.retain(|its| {
+                        (&its.app, Some(&its.key), &its.draft.id) != (app, key.as_ref(), id)
+                    });
                     Some(Answer::App(apps::Answer::Ok))
                 }
                 _ => None,

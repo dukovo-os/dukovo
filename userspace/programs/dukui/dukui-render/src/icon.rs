@@ -41,6 +41,10 @@ use crate::stroke::{Cap, Expanded, Join, StrokeStyle};
 /// Where the system's icon set is installed.
 pub const SYSTEM_ICONS: &str = "/system/resources/icons";
 
+/// The folder of the tests' set, in this crate's sources.
+#[cfg(any(test, feature = "testing"))]
+const TESTS_ICONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/icons");
+
 /// Why an icon set or an icon could not be read.
 #[derive(Debug)]
 pub enum IconError {
@@ -120,8 +124,16 @@ impl IconSet {
     #[cfg(any(test, feature = "testing"))]
     #[must_use]
     pub fn for_tests() -> IconSet {
-        let directory = FilePath::new(env!("CARGO_MANIFEST_DIR")).join("icons");
-        IconSet::open(directory).unwrap_or_else(|why| panic!("{why}"))
+        IconSet::open(TESTS_ICONS).unwrap_or_else(|why| panic!("{why}"))
+    }
+
+    /// The folder of [`IconSet::for_tests`], or none on a machine that the
+    /// program was not built on.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn tests_folder() -> Option<PathBuf> {
+        let folder = PathBuf::from(TESTS_ICONS);
+        folder.join("index.toml").is_file().then_some(folder)
     }
 
     /// The set in `directory`, from its `index.toml`.

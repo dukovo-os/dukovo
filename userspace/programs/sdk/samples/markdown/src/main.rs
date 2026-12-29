@@ -76,7 +76,7 @@ impl Editor {
         let shown: Vec<_> = blocks
             .by_ref()
             .take(MOST_BLOCKS)
-            .map(|block| block.shown())
+            .map(|block| block.shown(Token::Instruction))
             .collect();
         let more = blocks.next().map(|_| text(t!("markdown-more")).caption());
         scroll(col![col(shown), more].padding(Space::Margin))
@@ -102,6 +102,7 @@ impl Component for Editor {
             self.menus(),
             split![
                 text_editor(&page.text, MarkdownCommand::Write)
+                    .mono()
                     .accessible_name(t!("markdown-text"))
                     .width(Length::Fill)
                     .height(Length::Fill),

@@ -20,7 +20,7 @@ use dukui::prelude::*;
 use dukui::shell::{Panel, PanelPlace, ScreenId};
 use dukui::widget::KeyCode;
 use dukui::{Attributes, Commands, icon};
-use file_kit::list::{Inside, Item as File};
+use file_kit::list::{Firsts, Inside, Item as File};
 use file_kit::work::Step;
 use file_work::ask::Doing;
 use notifications::{Change, Request, Switch};
@@ -97,7 +97,7 @@ pub(super) enum SuperCommand {
     /// bundled told what it knows of an app, by the app's ID.
     Facts(String, Result<Facts, Text>),
     /// These files were found for what was typed, or nobody could say which.
-    Found(String, Option<Vec<Arc<File>>>),
+    Found(String, Option<Firsts>),
     /// The folder at this path holds this, as far as it was counted.
     Counted(String, Inside),
     /// docd told something of the way of the file at this path to the Trash.
@@ -626,7 +626,7 @@ impl SuperMenu {
             Outcome::Files(opens) => acts::act(opens.into(), self.screen, &desk, cx),
             Outcome::File(path) => self.open_file(&path, cx),
             Outcome::AllFiles(typed) => {
-                self.work(WorkCommand::Atlas(vec![file_kit::asked::search(&typed)]), cx);
+                self.work(WorkCommand::Atlas(file_kit::asked::search(&typed)), cx);
             }
             Outcome::Show(window) => {
                 cx.send(&desk, DeskCommand::Show(window));

@@ -85,7 +85,7 @@ pub(crate) enum Told {
     /// It is done.
     Done,
     /// It is not done, and why.
-    Refused(Text),
+    Refused(String),
     /// A document in JSON.
     Document(Vec<u8>),
     /// It asks whether to go on.
@@ -105,7 +105,7 @@ pub(crate) fn next(input: &mut impl BufRead) -> Result<Told, Text> {
         "ok" => Told::Done,
         "error" => {
             let why = rest.chars().filter(|c| !c.is_control()).take(WHY_MOST);
-            Told::Refused(why.collect::<String>().into())
+            Told::Refused(why.collect())
         }
         "question" => Told::Asks,
         "document" | "sheet" => {
@@ -140,7 +140,7 @@ fn ask(socket: &Path, request: &str) -> Result<Vec<u8>, Text> {
     for _ in 0..LINES_MOST {
         match next(&mut input)? {
             Told::Done => return Ok(document),
-            Told::Refused(why) => return Err(why),
+            Told::Refused(why) => return Err(why.into()),
             Told::Document(facts) => document = facts,
             Told::Asks | Told::Else => {}
         }
@@ -230,7 +230,6 @@ pub fn as_administrator(mut command: Command) -> Result<(), Text> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -328,8 +327,13 @@ mod tests {
         let folder = folder("elevate");
         let elevate = folder.join("elevate");
         let run = |script: &str| {
-            fs::write(&elevate, format!("#!/bin/sh\n{script}\n")).unwrap();
-            fs::set_permissions(&elevate, fs::Permissions::from_mode(0o755)).unwrap();
+            // A shell writes it: what this process has open for writing is
+            // open for a moment in whatever another test starts just then,
+            // and does not run (ETXTBSY).
+            let write = r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#;
+            let mut shell = Command::new("/bin/sh");
+            shell.args(["-c", write]).arg(&elevate).arg(script);
+            assert!(shell.status().unwrap().success());
             remove_for_everyone(&elevate, "a.b")
         };
         let asked = r#"test "$*" = "bundle remove a.b --for-everyone --keep-data""#;

@@ -178,7 +178,7 @@ fn has_buffer(surface: &WlSurface) -> bool {
 }
 
 /// Whether `surface` was committed with a buffer.
-fn shows_buffer(surface: &WlSurface) -> bool {
+pub fn shows_buffer(surface: &WlSurface) -> bool {
     with_renderer_surface_state(surface, |state| state.buffer().is_some()).unwrap_or(false)
 }
 

@@ -10,7 +10,7 @@
 
 use dukui::gpu::{CanvasContent, Next, Redraw, RenderFrame};
 use dukui::prelude::*;
-use dukui::{PermissionRequest, PermissionState};
+use dukui::{FileRef, PermissionRequest, PermissionState};
 
 /// Counts who comes in, and asks for the camera.
 #[derive(Default)]
@@ -112,6 +112,46 @@ impl Component for Uneasy {
 #[dukui::preview]
 fn uneasy() -> Uneasy {
     Uneasy { again: std::env::var_os("DUKUI_PREVIEW").is_some() }
+}
+
+/// Writes the file that [`FILE`] names, and says how that went.
+struct Writing {
+    wrote: Option<bool>,
+}
+
+/// Names a file, for the preview that writes one.
+const FILE: &str = "DUKUI_TEST_FILE";
+
+#[derive(Commands)]
+enum WritingCommand {
+    /// The file was written, or not.
+    #[command(internal)]
+    Wrote(bool),
+}
+
+impl Component for Writing {
+    type Command = WritingCommand;
+
+    fn view(&self) -> Element<WritingCommand> {
+        let words = self.wrote.map_or("no file", |wrote| if wrote { "written" } else { "refused" });
+        text(Text::data(words)).into_element()
+    }
+
+    fn start(&self, cx: &mut Cx<Self>) {
+        if let Some(file) = std::env::var_os(FILE).map(FileRef::at) {
+            let write = move || file.write_blocking(b"written").is_ok();
+            cx.spawn_blocking(write, WritingCommand::Wrote);
+        }
+    }
+
+    fn run(&mut self, WritingCommand::Wrote(wrote): WritingCommand, _cx: &mut Cx<Self>) {
+        self.wrote = Some(wrote);
+    }
+}
+
+#[dukui::preview]
+fn writing() -> Writing {
+    Writing { wrote: None }
 }
 
 /// Words beside work that no command tells the end of.
@@ -258,6 +298,8 @@ mod asked {
         Area, Button, Key, KeyEvent, Modifiers, PointerKind, Scheme, Size, WindowId,
     };
 
+    use super::FILE;
+
     /// This program, asked `mode` of the preview tests named by `filter`.
     fn program(mode: &str, filter: &str) -> Command {
         let mut program = Command::new(std::env::current_exe().unwrap());
@@ -278,6 +320,7 @@ mod asked {
             "The app itself",
             "Broken",
             "Uneasy",
+            "Writing",
             "Waiting",
             "Drawing",
             "Drawing on",
@@ -496,6 +539,25 @@ mod asked {
         live.to.tell(&Tell::Answer { question, allow: true, once: false }).unwrap();
         live.shows(|picture| picture != before);
         live.end();
+    }
+
+    #[test]
+    fn a_preview_writes_no_file_but_those_made_for_it() {
+        let folder = folder("files");
+        let theirs = folder.join("theirs.txt");
+        std::fs::write(&theirs, "theirs").unwrap();
+        let mine = folder.join("run/home/Documents/mine.txt");
+        for (file, said) in [(&theirs, "refused"), (&mine, "written")] {
+            let mut program = program(LIVE, "writing::dukui_preview");
+            program.env(HOME, folder.join("run")).env(FILE, file);
+            let mut live = Live::begin(program, &Shown::default(), None);
+            live.to.tell(&Tell::Input(Input::Read(true))).unwrap();
+            live.says(said);
+            live.end();
+        }
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&mine).unwrap(), b"written");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// The app as the window starts it, with its files in `home`.

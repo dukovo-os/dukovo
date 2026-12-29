@@ -124,12 +124,15 @@ impl WindowTree {
         let every = self.returning.is_of_every_element();
         let waiting = &mut self.returning.elements;
         let Some(root) = self.root.as_mut().filter(|_| !waiting.is_empty()) else { return };
+        let is_first_view = root.serial >= made_from;
         each(root, &mut Walk::to(every), &mut |node, walk| {
             if node.serial < made_from {
                 return;
             }
             let Some(kept) = walk.name(node).and_then(|name| waiting.remove(&name)) else { return };
-            if let Some(widget) = &mut node.state {
+            if let Some(widget) = &mut node.state
+                && (is_first_view || !widget.opens_anew())
+            {
                 widget.take_kept(&kept);
             }
             if let Some(list) = collection::table_list(node).and_then(|list| list.state.as_mut()) {
@@ -194,9 +197,9 @@ impl WindowTree {
     }
 
     /// Where the focus was in the last run, once: the first stop in the
-    /// element that held it, if that shows one.
+    /// element that held it, as soon as that shows one.
     pub(super) fn returning_focus(&mut self) -> Option<Vec<usize>> {
-        let wanted = self.returning.focus.take()?;
+        let wanted = self.returning.focus.clone()?;
         let mut serial = None;
         let mut walk = Walk::to(wanted.starts_with(UNNAMED));
         each(self.root.as_mut()?, &mut walk, &mut |node, walk| {
@@ -205,7 +208,9 @@ impl WindowTree {
             }
         });
         let path = find_serial(self.root.as_ref()?, serial?)?;
-        self.stop_within(&path)
+        let stop = self.stop_within(&path)?;
+        self.returning.focus = None;
+        Some(stop)
     }
 }
 

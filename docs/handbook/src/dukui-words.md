@@ -58,11 +58,12 @@ Use `format` and never build these strings yourself. It follows the person's set
 
 ## Right to left and long words
 
-In Arabic or Hebrew the whole layout mirrors and `row!` runs from the right. Do not rely on
-"left" and "right" in your messages. Translations are often much longer than English, so let
-text wrap and give columns room. Two test languages show both problems: `en-XA` accents and
-lengthens the English, and `ar-XB` runs it from the right. Set them in a test, or with the
-Switches panel of the [inspector](dukui-inspector.md).
+In Arabic or Hebrew the whole layout mirrors and `row!` runs from the right. Each text reads by
+its own letters, so a file's name or a sentence that is not translated yet keeps its signs in
+their places there. Do not rely on "left" and "right" in your messages. Translations are often
+much longer than English, so let text wrap and give columns room. Two test languages show both
+problems: `en-XA` accents and lengthens the English, and `ar-XB` runs it from the right. Set
+them in a test, or with the Switches panel of the [inspector](dukui-inspector.md).
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/words.rs:test}}
