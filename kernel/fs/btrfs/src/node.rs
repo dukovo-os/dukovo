@@ -24,8 +24,9 @@ use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SegmentMut};
 use radix_sync::{Mutex, Once};
 use radix_vfs::acl::{self, Acl, AclCell};
-use radix_vfs::cache::{Backing, FileCache, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KBox, KVec};
+use radix_vfs::nodes::in_use;
 use radix_vfs::owners::{self, OwnerCell, OwnerRecord};
 use radix_vfs::path::check_name;
 use radix_vfs::writes::WriteAccess;
@@ -297,7 +298,7 @@ impl BtrfsNode {
     /// Writes its data, then its size and times to its inode item.
     pub(crate) fn flush(&self) -> Result<()> {
         let Some(cache) = &self.cache else { return Ok(()) };
-        if self.removed() || !self.fs.writable() {
+        if !self.fs.writable() || self.removed() && !in_use(&self.me) {
             return Ok(());
         }
         cache.sync(&FileBacking(self))?;
@@ -1908,16 +1909,26 @@ impl Node for BtrfsNode {
     fn mark_received(&self, uuid: &[u8; 16], sent_transaction: u64, sent: u64) -> Result<()> {
         self.is_dir()?;
         self.may_change()?;
-        // What was written to it is in it before nothing more may be.
-        self.fs.sync()?;
-        let time = now();
-        let volume = &self.fs.volume;
-        self.fs.change(|txn| {
+        {
+            let _reading = self.fs.reading();
             self.whole_subvolume()?;
-            let mut files = txn.files(volume, self.subvol);
-            files.whole(|f| f.mark_received(self.subvol, uuid, sent_transaction, sent, time))
-        })?;
-        self.fs.note_received(self.subvol)
+        }
+        // Nothing in it may change from here on, and what was written to it
+        // is in it before it is marked: the sync takes from programs what
+        // they could still store to its mapped files through.
+        self.fs.note_received(self.subvol)?;
+        let volume = &self.fs.volume;
+        let marked = self.fs.sync().and_then(|()| {
+            let time = now();
+            self.fs.change(|txn| {
+                let mut files = txn.files(volume, self.subvol);
+                files.whole(|f| f.mark_received(self.subvol, uuid, sent_transaction, sent, time))
+            })
+        });
+        if marked.is_err() {
+            self.fs.forget_received(self.subvol);
+        }
+        marked
     }
 
     fn remove_subvolume(&self, name: &str) -> Result<()> {
@@ -2074,8 +2085,28 @@ impl Node for BtrfsNode {
         Ok(path.len())
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for BtrfsNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        BtrfsNode::may_change(self)
+    }
+
+    fn pin(&self) -> Result<()> {
+        // Its subvolume may have been received since the store began.
+        self.writes()?;
+        if BtrfsNode::pin(self) { Ok(()) } else { Err(Error::NoMemory) }
     }
 }
 

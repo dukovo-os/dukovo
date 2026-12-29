@@ -19,6 +19,7 @@ use std::{format, vec};
 use proptest::prelude::*;
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, DeviceRef};
+use radix_vfs::cache::fake;
 use radix_vfs::mem::{self, KArc};
 use radix_vfs::{Access, AccessChange, Error, FileSystem, Kind, NodeRef, Setting, Slice, SliceMut};
 
@@ -253,6 +254,19 @@ pub(crate) fn check_here<'a>(
         }
     }
     find
+}
+
+#[test]
+fn what_a_program_stores_to_a_mapped_file_reaches_the_disk() {
+    for (mib, sector, cluster) in VOLUMES {
+        let volume = Volume::new_in(sector, &Image::mkntfs(mib, sector, cluster).bytes());
+        let root = volume.root();
+        let bytes = fake::check_stores(&*volume.fs, &root, "mapped.db");
+        fake::check_stores_without_a_name(&*volume.fs, &root);
+        drop(root);
+        let expected = BTreeMap::from([(String::from("mapped.db"), bytes)]);
+        check(&volume.image(), sector, &expected);
+    }
 }
 
 #[test]

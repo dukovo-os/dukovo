@@ -28,6 +28,7 @@
 use core::any::Any;
 
 use crate::Access;
+use crate::cache::MapFile;
 use crate::mem::{self, KVec};
 use crate::{
     AccessChange, Error, In, KArc, Kind, ListFn, Node, NodeRef, Out, Result, Setting,
@@ -281,6 +282,10 @@ impl Node for Named {
     }
 
     fn block_device(&self) -> Option<radix_block::DeviceRef> {
+        None
+    }
+
+    fn map_file(&self) -> Option<MapFile<'_>> {
         None
     }
 

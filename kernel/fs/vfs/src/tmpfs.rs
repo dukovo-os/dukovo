@@ -34,7 +34,7 @@ use radix_sync::Mutex;
 use radix_sync::rcu_map::RcuMap;
 
 use crate::acl::{self, Acl, AclCell};
-use crate::cache::{Backing, FileCache};
+use crate::cache::{Backing, FileCache, MapFile, MapNode};
 use crate::mem::{self, Alloc, KArc, KVec};
 use crate::owners::{self, OwnerCell, OwnerRecord};
 use crate::path::check_name;
@@ -1036,8 +1036,30 @@ impl Node for TmpNode {
         Some(&self.owner)
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        let (cache, _) = self.file().ok()?;
+        Some(MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for TmpNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        if let Ok((_, charge)) = self.file() {
+            with(&charge);
+        }
+    }
+
+    fn may_change(&self) -> Result<()> {
+        Ok(())
+    }
+
+    // Nothing writes it back.
+    fn pin(&self) -> Result<()> {
+        Ok(())
     }
 }
 

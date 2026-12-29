@@ -59,8 +59,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
 use radix_sync::{Mutex, Once};
-use radix_vfs::cache::{Backing, FileCache, READ_RUN, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, READ_RUN, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
+use radix_vfs::nodes::in_use;
 use radix_vfs::path::check_name;
 use radix_vfs::{
     Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Setting, Stat,
@@ -623,12 +624,16 @@ impl NtfsNode {
 
     /// Notes that its data changed: Windows' archive bit goes on.
     fn data_changed(&self) {
-        {
-            let mut st = self.state.lock();
-            st.info.attributes |= attributes::ARCHIVE;
-            st.info.changed = now_coarse();
-        }
+        self.note_data_changed();
         self.changed();
+    }
+
+    /// Its record as changed data leaves it, which is then behind.
+    fn note_data_changed(&self) {
+        let mut st = self.state.lock();
+        st.info.attributes |= attributes::ARCHIVE;
+        st.info.changed = now_coarse();
+        st.behind();
     }
 
     /// Marks a directory changed now. The caller holds `ns`; without the
@@ -648,7 +653,7 @@ impl NtfsNode {
     /// Writes its data, then its record.
     pub(crate) fn flush(&self) -> Result<()> {
         if let Some(cache) = &self.cache
-            && !self.removed()
+            && (!self.removed() || in_use(&self.me))
         {
             cache.sync(&FileBacking(self))?;
         }
@@ -2496,8 +2501,28 @@ impl Node for NtfsNode {
         }
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for NtfsNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        self.writable()?;
+        self.data_writable()
+    }
+
+    fn pin(&self) -> Result<()> {
+        self.note_data_changed();
+        if NtfsNode::pin(self) { Ok(()) } else { Err(Error::NoMemory) }
     }
 }
 

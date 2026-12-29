@@ -1178,7 +1178,7 @@ pub trait Node: Send + Sync + Any {
 
     /// What a shared mapping of it needs, if it is a file whose data is in
     /// a page cache ([`cache::MapFile`]).
-    fn map_file(&self) -> Option<&dyn cache::MapFile> {
+    fn map_file(&self) -> Option<cache::MapFile<'_>> {
         None
     }
 

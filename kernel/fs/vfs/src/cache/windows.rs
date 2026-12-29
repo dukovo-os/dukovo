@@ -12,7 +12,7 @@
 //! The cache decides, under its lock, when an entry of a page table points
 //! at a page of it, and what it allows:
 //!
-//! - An entry is made only by [`MapFile::map`](trait.MapFile.html), for a
+//! - An entry is made only by [`MapFile::map`], for a
 //!   page the cache holds.
 //! - One that can be written through is made only for a page marked dirty,
 //!   of a file that its filesystem knows to write back (ADR 1421).
@@ -174,7 +174,7 @@ pub enum Mapped {
     },
     /// The cache is in use or the page is not in memory, and the caller
     /// would not wait: it lets go of its regions, calls
-    /// [`fetch`](trait.MapFile.html), and asks again.
+    /// [`MapFile::fetch`], and asks again.
     Later,
     /// The page is past the end of the file.
     Past,
@@ -185,25 +185,21 @@ pub enum Mapped {
 /// Room on the disk for one page to change, to be taken before a fault for
 /// a store locks anything: having it may take long. It is given back when
 /// the page turned out not to need it.
-pub struct Room<'f> {
-    file: &'f dyn MapFile,
+pub struct Room<'n> {
+    node: &'n dyn MapNode,
     held: bool,
 }
 
 impl Drop for Room<'_> {
     fn drop(&mut self) {
         if self.held {
-            self.file.backing(&mut |backing| backing.release_pages(1));
+            self.node.backing(&mut |backing| backing.release_pages(1));
         }
     }
 }
 
-/// A file that programs can map shared: what a filesystem gives of one
-/// whose data is in a [`FileCache`].
-pub trait MapFile {
-    /// Its data in memory.
-    fn cache(&self) -> &FileCache;
-
+/// What a shared mapping needs of a file's node besides its cache.
+pub trait MapNode {
     /// Calls `with` with where its data lives.
     fn backing(&self, with: &mut dyn FnMut(&dyn Backing));
 
@@ -212,30 +208,40 @@ pub trait MapFile {
     fn may_change(&self) -> Result<()>;
 
     /// Notes that its data and times changed, as a `write` ends, so that
-    /// the next sync of the filesystem writes it back; `false` if there is
-    /// no memory to note it. The cache's lock is held, so it writes
-    /// nothing back itself.
-    fn pin(&self) -> bool;
+    /// the next sync of the filesystem writes it back; fails if there is no
+    /// memory to note it, or if it may not change any more. The cache's
+    /// lock is held, so it writes nothing back itself.
+    fn pin(&self) -> Result<()>;
 }
 
-impl dyn MapFile + '_ {
+/// A file that programs can map shared, as its filesystem gives it
+/// ([`crate::Node::map_file`]).
+#[derive(Clone, Copy)]
+pub struct MapFile<'n> {
+    /// Its data in memory.
+    pub cache: &'n FileCache,
+    /// Its node.
+    pub node: &'n dyn MapNode,
+}
+
+impl<'n> MapFile<'n> {
     /// Room for one page to change ([`Room`]). A file without a disk
     /// takes the room of a page as it makes it, so there is none to take.
-    pub fn room(&self) -> Result<Room<'_>> {
+    pub fn room(&self) -> Result<Room<'n>> {
         let mut held = Ok(false);
-        self.backing(&mut |backing| {
+        self.node.backing(&mut |backing| {
             if backing.persistent() {
                 held = backing.reserve_pages(1).map(|()| true);
             }
         });
-        Ok(Room { file: self, held: held? })
+        Ok(Room { node: self.node, held: held? })
     }
 
     /// Reads page `index` into memory if it is not there, with those after
     /// it if the file is read in order. A page past the end is none.
     pub fn fetch(&self, index: u64) -> Result<()> {
         let mut fetched = Ok(());
-        self.backing(&mut |backing| fetched = self.cache().fetch(index, backing));
+        self.node.backing(&mut |backing| fetched = self.cache.fetch(index, backing));
         fetched
     }
 
@@ -244,8 +250,8 @@ impl dyn MapFile + '_ {
     pub fn map(&self, ask: &Ask, room: Option<&mut Room<'_>>, to: &mut dyn Entries) -> Mapped {
         let mut mapped = Mapped::Later;
         let mut room = room;
-        self.backing(&mut |backing| {
-            mapped = self.cache().map(ask, self, backing, room.as_deref_mut(), to);
+        self.node.backing(&mut |backing| {
+            mapped = self.cache.map(ask, self.node, backing, room.as_deref_mut(), to);
         });
         mapped
     }
@@ -271,7 +277,7 @@ impl FileCache {
     fn map(
         &self,
         ask: &Ask,
-        file: &dyn MapFile,
+        node: &dyn MapNode,
         backing: &dyn Backing,
         room: Option<&mut Room<'_>>,
         to: &mut dyn Entries,
@@ -297,7 +303,7 @@ impl FileCache {
         if !ask.write {
             return state.map_to_read(ask, to);
         }
-        match state.map_to_write(ask.index, file, backing, room, to) {
+        match state.map_to_write(ask.index, node, backing, room, to) {
             Ok(dirtied) => Mapped::Done { dirtied },
             Err(err) => Mapped::Failed(err),
         }
@@ -356,7 +362,7 @@ impl State {
     fn map_to_write(
         &mut self,
         index: u64,
-        file: &dyn MapFile,
+        node: &dyn MapNode,
         backing: &dyn Backing,
         room: Option<&mut Room<'_>>,
         to: &mut dyn Entries,
@@ -369,11 +375,11 @@ impl State {
         // The file is one to write back, and the page is dirty, before the
         // program can store to it: a sync that begins after a store ended
         // writes what was stored.
-        if !file.pin() {
+        if let Err(err) = node.pin() {
             if clean {
                 backing.release_pages(1);
             }
-            return Err(Error::NoMemory);
+            return Err(err);
         }
         slot.dirty = true;
         let written = to.write(index, slot.page.phys());

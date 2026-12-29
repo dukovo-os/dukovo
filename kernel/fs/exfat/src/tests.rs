@@ -22,6 +22,7 @@ use std::{format, vec};
 use proptest::prelude::*;
 use radix_block::ram::RamDisk;
 use radix_block::{BlockDevice, DeviceRef};
+use radix_vfs::cache::fake;
 use radix_vfs::mem::{self, KArc};
 use radix_vfs::{Access, AccessChange, Error, FileSystem, Kind, NodeRef, Slice, SliceMut};
 
@@ -492,6 +493,19 @@ fn a_removed_file_lives_while_in_use() {
     assert_eq!(volume.fs.info().free, before);
     drop(root);
     fsck(&volume.image());
+}
+
+#[test]
+fn what_a_program_stores_to_a_mapped_file_reaches_the_disk() {
+    let volume = Volume::new(&mkfs(16, 4096));
+    let root = volume.root();
+    let bytes = fake::check_stores(&*volume.fs, &root, "mapped.db");
+    fsck(&volume.image());
+    fake::check_stores_without_a_name(&*volume.fs, &root);
+    fsck(&volume.image());
+    drop(root);
+    let volume = volume.remount();
+    assert!(read_all(&volume.root().lookup("mapped.db").unwrap()) == bytes);
 }
 
 #[test]

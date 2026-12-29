@@ -43,6 +43,8 @@
 //! none is written back while a program can store to it, and none goes
 //! while a program can see it.
 
+#[cfg(any(test, feature = "host"))]
+pub mod fake;
 pub mod windows;
 
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -52,7 +54,9 @@ use radix_block::pagemap::PageMap;
 use radix_block::{PAGE_SIZE, Page, Wanted};
 use radix_sync::{Mutex, MutexGuard};
 
-pub use self::windows::{AROUND, Ask, Entries, FrameOf, MapFile, Mapped, Room, Window, Windows};
+pub use self::windows::{
+    AROUND, Ask, Entries, FrameOf, MapFile, MapNode, Mapped, Room, Window, Windows,
+};
 use crate::{APPEND, Error, In, Out, Result, mem};
 
 const PAGE: u64 = PAGE_SIZE as u64;
@@ -1018,16 +1022,16 @@ fn zero_gap(state: &mut State, from: u64, to: u64, backing: &dyn Backing) -> Res
         if let Some(slot) = state.pages.get_mut(index) {
             slot.page.zero(within..PAGE_SIZE);
         }
-    } else if within != 0 {
-        if let Some(slot) = load(state, index, backing, true, true)? {
-            // Those bytes are past the end, so zeroing them changes no
-            // byte of the file even if there is no room to write it.
-            slot.page.zero(within..PAGE_SIZE);
-            if !slot.dirty {
-                backing.reserve_pages(1)?;
-                slot.dirty = true;
-                state.dirtied(1, backing);
-            }
+    } else if within != 0
+        && let Some(slot) = load(state, index, backing, true, true)?
+    {
+        // Those bytes are past the end, so zeroing them changes no byte of
+        // the file even if there is no room to write it.
+        slot.page.zero(within..PAGE_SIZE);
+        if !slot.dirty {
+            backing.reserve_pages(1)?;
+            slot.dirty = true;
+            state.dirtied(1, backing);
         }
     }
     if !backing.persistent() {

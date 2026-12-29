@@ -33,8 +33,9 @@ use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
 use radix_fat::chain::Chain;
 use radix_sync::{Mutex, Once};
-use radix_vfs::cache::{Backing, FileCache, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
+use radix_vfs::nodes::in_use;
 use radix_vfs::path::check_name;
 use radix_vfs::{
     Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat, Wanted, now,
@@ -289,7 +290,7 @@ impl ExfatNode {
     /// Writes its data, then its entries.
     pub(crate) fn flush(&self) -> Result<()> {
         if let Some(cache) = &self.cache
-            && !self.removed()
+            && (!self.removed() || in_use(&self.me))
         {
             cache.sync(&FileBacking(self))?;
         }
@@ -1135,7 +1136,26 @@ impl Node for ExfatNode {
         }
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for ExfatNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        self.writable()
+    }
+
+    fn pin(&self) -> Result<()> {
+        self.meta.lock().behind();
+        if ExfatNode::pin(self) { Ok(()) } else { Err(Error::NoMemory) }
     }
 }
