@@ -11,7 +11,7 @@
 //! more than its domain's memory limit has page tables for (ADR 1422).
 
 use libradix::SYS;
-use libradix::abi::address_space::{self, MapFlags, PAGE_SIZE, RemapFlags};
+use libradix::abi::address_space::{self, MapFlags, PAGE_SIZE, RemapFlags, SyncFlags};
 use libradix::abi::capability::{ObjectKind, Rights};
 use libradix::abi::startup::{SLOT_FIRST_EXTRA, SLOT_SPACE};
 use libradix::abi::{directory, file, memory, syscalls};
@@ -110,6 +110,7 @@ pub fn run() -> u64 {
         ends();
         pieces();
         moves();
+        syncs();
         beside_a_large_page();
     }
     checks::failures()
@@ -305,6 +306,35 @@ fn moves() {
     unmap(page(0), 1);
     unmap(page(40), 5);
     unmap(page(50), 2);
+}
+
+/// `sync` passes over what shows no file, and says where nothing is.
+fn syncs() {
+    set_size(FILE, 4 * PAGE_SIZE);
+    set_size(OTHER, 4 * PAGE_SIZE);
+    if !map(page(0), 4, RW, FILE, 0) || !map(page(4), 4, RW, OTHER, 0) {
+        return;
+    }
+    put(page(1), 1);
+    put(page(5), 1);
+    let sync = |first: u64, pages: u64, flags| {
+        address_space::sync(&SYS, SLOT_SPACE, page(first), pages * PAGE_SIZE, flags)
+    };
+    let wait = SyncFlags::WAIT;
+    ok!(sync(0, 8, wait), "sync two mapped files");
+    ok!(sync(1, 1, SyncFlags::NONE), "sync a page without waiting");
+    check!(load(page(1)) == 1 && load(page(5)) == 1, "a sync took a mapped page");
+    fails!(sync(0, 9, wait), NotMapped, "sync a mapping and what is after it");
+    unmap(page(2), 1);
+    fails!(sync(0, 8, wait), NotMapped, "sync a mapping with a hole");
+    fails!(sync(2, 1, SyncFlags::NONE), NotMapped, "sync where nothing is");
+    ok!(sync(3, 5, wait), "sync after the hole");
+    fails!(sync(0, 0, wait), InvalidArgument, "sync nothing");
+    let at = page(0) + 1;
+    let unaligned = address_space::sync(&SYS, SLOT_SPACE, at, PAGE_SIZE, wait);
+    fails!(unaligned, InvalidArgument, "sync from within a page");
+    unmap(page(0), 2);
+    unmap(page(3), 5);
 }
 
 /// A window's addresses may become a frame's, mapped with large pages,

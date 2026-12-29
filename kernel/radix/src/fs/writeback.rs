@@ -226,8 +226,8 @@ fn run(_: usize) {
 
 /// The reclaim thread: drops a quarter of the clean cached pages, 256 at
 /// least, when asked ([`reclaim`]) or when memory is short at its look,
-/// those that programs have mapped last (ADR 1422), and at each look has quiet connections give back what their buffers grew by
-/// (ADR 0679).
+/// those that programs have mapped last (ADR 1422), and at each look has
+/// quiet connections give back what their buffers grew by (ADR 0679).
 fn run_reclaim(_: usize) {
     loop {
         let deadline = sched::now_ns().saturating_add(RECLAIM_LOOK_NS);

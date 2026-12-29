@@ -54,8 +54,8 @@ interface linux_call = 0x0035 version 4 {
                 bad_address, gone];
     /// Copies `buffer` (at most COPY_MAX bytes) into the caller's memory at
     /// `address`, as a store of the caller's would. Fails with bad_address
-    /// if any of it is not writable memory of the caller's, or is a shared
-    /// mapping of a file. Needs the write right.
+    /// if any of it is not writable memory of the caller's. Needs the write
+    /// right.
     method write = 3 (address: u64, buffer: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 bad_address, gone];

@@ -797,6 +797,15 @@ fn checkpoint_method(
             let results = address_space::MapVdsoResults { same_build };
             answer(label, address_space::MapVdsoResults::WORDS, results.encode())
         }
+        address_space::SYNC => {
+            let a = address_space::SyncArgs::decode(args)?;
+            if !aligned(a.address) {
+                return Err(Kernel::InvalidArgument.status(0));
+            }
+            let wait = a.flags.contains(address_space::SyncFlags::WAIT);
+            space.sync(a.address, pages_of(a.size)?, wait)?;
+            answer(label, 0, [0; 8])
+        }
         address_space::TRACK_WRITES => {
             let a = address_space::TrackWritesArgs::decode(args)?;
             if a.on {

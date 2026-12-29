@@ -42,7 +42,7 @@ use radix_vfs::writes::Writer;
 
 use super::{
     AROUND, Backing, Fault, Placement, Region, SpaceObject, first_after, insert, kmalloc,
-    reserve_region,
+    reserve_region, user_pages,
 };
 use crate::Arch;
 use crate::fs::{FileObject, MapName, writeback};
@@ -521,6 +521,39 @@ impl SpaceObject {
         }
         // The last round waits and so never puts it off.
         Fault::Io
+    }
+
+    /// Has the files mapped shared in the `pages` pages from `start` written
+    /// back, with all else that changed in them, for `msync`: with `wait`
+    /// they are durable when it returns, and without it nothing is done, as
+    /// their filesystems write them back in time. A page that nothing maps
+    /// is not_mapped, once the files are written.
+    pub fn sync(&self, start: u64, pages: u64, wait: bool) -> Result<()> {
+        let end = user_pages(start, pages).ok_or(error(Kernel::NotMapped))?;
+        let (mut at, mut is_mapped) = (start, true);
+        let mut written: Option<SharedFileRef> = None;
+        while at < end {
+            let file = {
+                let regions = self.regions.lock();
+                let next = regions.get(first_after(&regions, at)).filter(|r| r.start < end);
+                is_mapped &= next.is_some_and(|region| region.start <= at);
+                let Some(region) = next else { break };
+                at = region.end();
+                match &region.backing {
+                    Backing::File(map) if wait => Some(map.file().clone()),
+                    _ => None,
+                }
+            };
+            // Other threads fault and map meanwhile, however long the disk
+            // takes. Mappings of one file mostly lie side by side.
+            if let Some(file) = file
+                && written.as_ref().is_none_or(|last| !Arc::ptr_eq(last, &file))
+            {
+                file.at.node.sync().map_err(crate::fs::status)?;
+                written = Some(file);
+            }
+        }
+        if is_mapped { Ok(()) } else { Err(error(Kernel::NotMapped)) }
     }
 
     /// Gives the pages of files from `start` to `end`, in a region that
