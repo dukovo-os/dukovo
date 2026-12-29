@@ -150,6 +150,8 @@ impl Deref for Text {
 /// What an answer says.
 enum Content {
     Json(Value),
+    /// JSON that is written already.
+    Written(Bytes),
     File(File),
     /// An account's picture, with its content type.
     Picture(&'static str, Bytes),
@@ -183,6 +185,16 @@ impl Reply {
         Reply {
             status: StatusCode::OK,
             content: Content::Json(value),
+            cookies: Vec::new(),
+            retry_after: None,
+        }
+    }
+
+    /// A 200 with `text`, JSON that is written already.
+    fn written(text: Bytes) -> Reply {
+        Reply {
+            status: StatusCode::OK,
+            content: Content::Written(text),
             cookies: Vec::new(),
             retry_after: None,
         }
@@ -1014,6 +1026,21 @@ fn check(
     }
 }
 
+/// The description of the API, made at the first request for it and kept:
+/// anyone may ask for it, however often.
+fn description(cx: &Context<'_>) -> Outcome {
+    let kept = &cx.shared.description;
+    let text = match kept.get() {
+        Some(text) => text.clone(),
+        None => {
+            let text = openapi::text(cx.shared.actions.get())
+                .map_err(|err| Failure::new(Kind::Internal, err.to_string()))?;
+            kept.get_or_init(|| text.into_boxed_slice().into()).clone()
+        }
+    };
+    Ok(Reply::written(text))
+}
+
 /// Has the handler of `route` answer, for the session `live` if it has one,
 /// the API token `token`, or the MCP client `client`.
 async fn dispatch(
@@ -1027,7 +1054,7 @@ async fn dispatch(
         (Route::File, _) => file(cx),
         (Route::Health, _) => Ok(Reply::json(json!({ "ok": true }))),
         (Route::Fingerprint, _) => Ok(fingerprint(cx)),
-        (Route::OpenApi, _) => Ok(Reply::json(openapi::document(cx.shared.actions.get()))),
+        (Route::OpenApi, _) => description(cx),
         (Route::SignIn, _) => sign_in::password(cx).await,
         (Route::SignInCode, _) => sign_in::code(cx).await,
         (Route::SignInNewPassword, _) => sign_in::new_password(cx).await,
@@ -1055,7 +1082,9 @@ async fn dispatch(
         (Route::Preferences, Some(live)) => account::preferences(cx, &live).await,
         (Route::PreferencesChange, Some(live)) => account::preferences_change(cx, &live).await,
         // For a session or a token, which `check` has let through.
-        (Route::Actions, _) => Ok(Reply::json(actions::listed(cx.shared.actions.get()))),
+        (Route::Actions, _) => actions::listing(cx.shared.actions.get())
+            .map(|text| Reply::written(text.into()))
+            .map_err(|err| Failure::new(Kind::Internal, err.to_string())),
         (Route::Show, _) => act::show(cx, token.as_ref()),
         (Route::Check, live) => act::check(cx, live, token).await,
         (Route::Changes, Some(live)) => changes::list(cx, &live),
@@ -1284,6 +1313,9 @@ fn render(shared: &Shared, reply: Reply) -> Response<Body> {
             "no-store",
             Full::new(Bytes::from(value.to_string())).boxed_unsync(),
         ),
+        Content::Written(text) => {
+            (Some("application/json"), "no-store", Full::new(text).boxed_unsync())
+        }
         Content::File(file) => {
             etag = HeaderValue::from_str(&file.etag).ok();
             // A 304 names the file by its tag and carries none of it, and
