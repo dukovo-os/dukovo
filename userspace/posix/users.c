@@ -19,7 +19,9 @@
 // which its exec checks and its end drops, and which a Linux program the
 // process runs takes, in no map with no_new_privs alone and in the map
 // without it (ADR 0634); and that a process in the map runs a Linux
-// program its user may not read, and where that is refused (ADR 1346).
+// program its user may not read, and where that is refused (ADR 1346); and
+// that a trace made in the map ends where the traced process runs a program
+// as a user its tracer could not trace.
 // The map's own refusals and `info` come first.
 //
 // With the argument "inside" it is a program that a process of the test
@@ -27,7 +29,8 @@
 // descriptor 3's slot and the tree through it in descriptor 4's: it checks
 // that the native calls give it no more in the map than Linux's would. With "network" it is what a Linux program
 // becomes once it has a network space of its own, and says by its exit
-// status whether it may change the space.
+// status whether it may change the space. With "traces" it traces the child
+// it has.
 
 #include <elf.h>
 #include <radix/radix.h>
@@ -366,16 +369,21 @@ static size_t bare_block(char *block, const char *path) {
 // Static Linux programs, each an ELF header and one segment, the whole
 // file, that ends in its code: one exits at once with LINUX_EXIT_STATUS,
 // one with the low byte of its effective user, and one calls
-// unshare(CLONE_NEWNET) and execs this program with "network". The last two
-// are the second again, once with a record that lets everyone in the map run
-// it and no one read it, and once for the real user THEIR_USER, who lets
-// others run it alone; a script names that one as its interpreter.
+// unshare(CLONE_NEWNET) and execs this program with "network". The last
+// three are the second again, once with a record that lets everyone in the
+// map run it and no one read it, once for the real user THEIR_USER, who lets
+// others run it alone, and once with a record that has it run as the map's
+// root (set-user-ID); a script names the one before as its interpreter.
+// LINUX_FORKS is made by the test that runs it (traced_inside).
 #define LINUX_EXIT "linux-exit"
 #define LINUX_EXIT_STATUS 7
 #define LINUX_USER "linux-user"
 #define LINUX_NETWORK "linux-network"
 #define LINUX_UNREAD "linux-unread"
 #define LINUX_THEIRS "linux-theirs"
+#define LINUX_AS_ROOT "linux-as-root"
+#define LINUX_FORKS "linux-forks"
+#define TRACER "tracer"
 #define THEIR_USER 1234
 #define SCRIPT "script"
 
@@ -384,6 +392,11 @@ static size_t bare_block(char *block, const char *path) {
 #define SLOT_CONTROLS 1
 #define GIVEN_CONTROLS 2
 #define NETWORK_FAILED 128
+
+// What "traces" exits with.
+#define TRACED_TO_ITS_END 1
+#define TRACE_ENDED 2
+#define TRACE_FAILED 128
 
 // The user and group the test is inside the map, and what LINUX_USER exits
 // with as that user.
@@ -398,7 +411,7 @@ static void make_linux_program(const char *name, const uint8_t *code, size_t len
 	struct linux_exit {
 		Elf64_Ehdr header;
 		Elf64_Phdr segment;
-		uint8_t code[96];
+		uint8_t code[128];
 	} image = {0};
 	CHECK(length <= sizeof(image.code));
 	memcpy(image.header.e_ident, ELFMAG, SELFMAG);
@@ -462,6 +475,8 @@ static void make_linux_programs(void) {
 	make_linux_program(LINUX_THEIRS, names, sizeof(names));
 	CHECK(chmod(TREE "/" LINUX_THEIRS, 0711) == 0);
 	CHECK(chown(TREE "/" LINUX_THEIRS, THEIR_USER, THEIR_USER) == 0);
+	make_linux_program(LINUX_AS_ROOT, names, sizeof(names));
+	set_record(LINUX_AS_ROOT, "0:0:04755:file");
 	make_file(SCRIPT, 0755, getuid(), NULL);
 	int fd = open(TREE "/" SCRIPT, O_WRONLY);
 	CHECK(fd >= 0 && write(fd, "#!" TREE "/" LINUX_THEIRS "\n", strlen(TREE LINUX_THEIRS) + 4) > 0);
@@ -712,6 +727,87 @@ static void run_unread(void) {
 	CHECK_STATUS(open_in(tree_slot, "pipe", 0, file), EACCES);
 }
 
+// Has a Linux program in the map fork, the child stop itself and the parent
+// become this program with "traces", which traces the child and lets it go
+// on to `program` of the tree, their root; checks that the trace has the
+// child's end if `followed` and not otherwise.
+static void run_traced(const char *program, bool followed) {
+	// mov eax, 57 (fork); syscall; lea rdi, [tracer]; test eax, eax; jne run;
+	// mov eax, 39 (getpid); syscall; mov edi, eax; mov esi, 19 (SIGSTOP);
+	// mov eax, 62 (kill); syscall; lea rdi, [program];
+	// run: lea rcx, [word]; push 0; mov rdx, rsp; push rcx; push rdi;
+	// mov rsi, rsp; mov eax, 59 (execve); syscall; mov edi, 255;
+	// mov eax, 231; syscall; tracer; word; then the program's path
+	static const uint8_t forks[] =
+			"\xb8\x39\x00\x00\x00\x0f\x05\x48\x8d\x3d\x44\x00\x00\x00\x85\xc0\x75\x1c"
+			"\xb8\x27\x00\x00\x00\x0f\x05\x89\xc7\xbe\x13\x00\x00\x00"
+			"\xb8\x3e\x00\x00\x00\x0f\x05\x48\x8d\x3d\x33\x00\x00\x00"
+			"\x48\x8d\x0d\x25\x00\x00\x00\x6a\x00\x48\x89\xe2\x51\x57"
+			"\x48\x89\xe6\xb8\x3b\x00\x00\x00\x0f\x05\xbf\xff\x00\x00\x00"
+			"\xb8\xe7\x00\x00\x00\x0f\x05"
+			"/" TRACER "\0traces";
+	uint8_t code[128];
+	memcpy(code, forks, sizeof(forks));
+	const int length = snprintf((char *)code + sizeof(forks), sizeof(code) - sizeof(forks), "/%s",
+			program);
+	make_linux_program(LINUX_FORKS, code, sizeof(forks) + (size_t)length + 1);
+	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
+	uint32_t s[2];
+	spare(s, 2);
+	uint32_t child = s[0], file = s[1];
+	CHECK(radix_process_create(me, RADIX_OBJECT_KIND_PROCESS, 128, child) == 0);
+	CHECK(radix_process_share(child, mapped_slot, RADIX_STARTUP_SLOT_ROOT, rights_of(mapped_slot),
+				  0) == 0);
+	CHECK(radix_process_join(me, child, map_slot) == 0);
+	CHECK(radix_process_set_credentials(me, child, &AS_INSIDE_USER, sizeof(AS_INSIDE_USER)) == 0);
+	CHECK(open_in(mapped_slot, LINUX_FORKS, RADIX_RIGHTS_READ, file) == 0);
+	run_linux(child, file, LINUX_FORKS, followed ? TRACED_TO_ITS_END : TRACE_ENDED);
+	radix_capability_delete(file);
+	radix_capability_delete(child);
+}
+
+// Whoever traces a process of the map no longer does once that runs a
+// program as a user they could not trace.
+static void traced_inside(void) {
+	copy_program(TRACER);
+	set_record(TRACER, "0:0:0755:file");
+	run_traced(LINUX_USER, true);
+	run_traced(LINUX_AS_ROOT, false);
+}
+
+// The program with "traces", whose child has stopped itself: its exit
+// status says whether the trace it makes has the child's end.
+static int traces(void) {
+	uint32_t trace;
+	spare(&trace, 1);
+	int status = 0;
+	const pid_t child = waitpid(-1, &status, WUNTRACED);
+	if(child <= 0 || !WIFSTOPPED(status) ||
+			radix_process_trace(RADIX_STARTUP_SLOT_PROCESS, (uint64_t)child,
+					RADIX_TRACE_FLAGS_CHILDREN, trace) != 0 ||
+			kill(child, SIGCONT) != 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status))
+		return TRACE_FAILED;
+	// The trace ends once no process follows it.
+	static uint8_t records[65536];
+	size_t length = 0;
+	struct radix_file_read_results got;
+	do {
+		if(radix_file_read(trace, 0, records + length, sizeof(records) - length, &got) != 0)
+			return TRACE_FAILED;
+		length += got.count;
+	} while(got.count != 0);
+	bool ran = false, ended = false;
+	struct radix_trace_record record;
+	for(size_t at = 0; at + sizeof(record) <= length; at += record.size) {
+		memcpy(&record, records + at, sizeof(record));
+		ran |= record.event == RADIX_TRACE_EVENT_EXEC;
+		ended |= record.event == RADIX_TRACE_EVENT_EXIT;
+	}
+	if(ran != ended)
+		return TRACE_FAILED;
+	return ended ? TRACED_TO_ITS_END : TRACE_ENDED;
+}
+
 // Runs this program with "inside" in the map as INSIDE_USER.
 static void inside_the_map(void) {
 	const uint32_t me = RADIX_STARTUP_SLOT_PROCESS;
@@ -876,6 +972,8 @@ int main(int argc, char **argv) {
 		return inside();
 	if(argc > 1 && strcmp(argv[1], "network") == 0)
 		return network();
+	if(argc > 1 && strcmp(argv[1], "traces") == 0)
+		return traces();
 	check_start("users");
 	uint32_t slots[3];
 	spare(slots, 3);
@@ -905,13 +1003,15 @@ int main(int argc, char **argv) {
 	RUN(filtered_linux);
 	RUN(run_unread);
 	RUN(run_interpreter);
+	RUN(traced_inside);
 	RUN(inside_the_map);
 	RUN(network_admin);
 	radix_capability_delete(mapped_slot);
 	radix_capability_delete(tree_slot);
 	radix_capability_delete(map_slot);
 	const char *names[] = {"plain", "recorded", "theirs", "device", "garbled", "made",
-			"pipe", "native", SCRIPT, LINUX_EXIT, LINUX_USER, LINUX_NETWORK, LINUX_UNREAD, LINUX_THEIRS};
+			"pipe", "native", SCRIPT, LINUX_EXIT, LINUX_USER, LINUX_NETWORK, LINUX_UNREAD, LINUX_THEIRS,
+			LINUX_AS_ROOT, LINUX_FORKS, TRACER};
 	for(size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		char path[64];
 		snprintf(path, sizeof(path), TREE "/%s", names[i]);

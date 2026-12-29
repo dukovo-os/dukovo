@@ -108,10 +108,11 @@ run = "trash --put-back /users/lab/lab-atlas/to/many"
 run = "sh -c 'diff -r ~/lab-atlas/from ~/lab-atlas/to && echo back by command'"
 expect = "back by command"
 
-# Every file-job has ended with its work.
+# Every file-job has ended with its work: the one left is what docd keeps
+# ready for the next.
 [[step]]
-run = "sh -c 'pgrep -x file-job || echo no file-job'"
-expect = "no file-job"
+run = "sh -c 'n=$(pgrep -x file-job | wc -l); echo $((n)) waits'"
+expect = "1 waits"
 [[step]]
 run = "rm -rf /users/lab/lab-atlas"
 

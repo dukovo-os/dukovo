@@ -51,7 +51,8 @@ installed() {
 # of an ID to its publisher's key (ADR 0383), the versions withdrawn (ADR
 # 0593) and the history, and are empty otherwise; the folder of the
 # records of its service files, the folder of the services' data and that
-# of their live folders stay; authd's retired numbers are never given
+# of their live folders stay, and so does that of the apps' own /tmp (ADR
+# 1098); authd's retired numbers are never given
 # again (ADR 0220); the logs keep what was said while the bundle was
 # there, the console's journal what changed in the settings (ADR 0516),
 # and the other records of the system change as it runs, as timed's
@@ -61,7 +62,7 @@ installed() {
 # only the folder itself, so what is left in it still shows. The boot test
 # bundle-leaves-nothing holds the list, with the reason for each, but for
 # that folder, as its bundle's service reads none.
-outlives='/system/state/bundled/(installed|first|bound|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?|/system/live/timed(/.*)?|/users/\.app-data(/[0-9]+(/\.snapshots)?)?|/users/[^/]+/(applications|applications/commands)'
+outlives='/system/state/bundled/(installed|first|bound|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/live/bundled/tmp|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?|/system/live/timed(/.*)?|/users/\.app-data(/[0-9]+(/\.snapshots)?)?|/users/[^/]+/(applications|applications/commands)'
 
 # What a removal that keeps the data of the bundle `$1` leaves besides:
 # its data folder in /shared/services, by its ID, and its data in each

@@ -1,13 +1,14 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! `ob earlier-settings`: the default settings that earlier releases
-//! shipped, which go with the image so that a system updated from one of
-//! them can tell a setting its administrator edited from one nobody did
-//! (ADR 1362). `userspace/earlier-settings/VERSION/` holds them, taken
-//! from the releases' tags; a text that a newer release shipped too is
-//! only in the newest one's folder. `--check`, which CI runs, fails when a
-//! tag's are missing.
+//! `ob earlier-settings`: the default settings that the releases from
+//! before the record shipped, which go with the image so that a system
+//! updated from one of them can tell a setting its administrator edited
+//! from one nobody did (ADR 1362). A system of any later release keeps
+//! that record itself. `userspace/earlier-settings/VERSION/` holds them,
+//! taken from the releases' tags; a text that a newer one of them shipped
+//! too is only in the newest one's folder. `--check`, which CI runs, fails
+//! when a tag's are missing.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ use crate::{Context as _, Ctx, Result, bail};
 /// The first release that updates itself, slot by slot (ADR 0451): no
 /// system updates from one before it.
 const FIRST: &str = "0.15.0";
+
+/// The last release that keeps no record of what it shipped: each one
+/// after it does, in `/system/settings/spark/shipped`.
+const LAST: &str = "1.0.0-alpha.1";
 
 /// A default setting of a release: its path beneath [`DEFAULTS`] and its
 /// blob in git.
@@ -82,14 +87,15 @@ fn git(ctx: &Ctx) -> Command {
 }
 
 /// The versions of the releases among `tags`, one to a line, that a system
-/// can be updated from: the newest first.
+/// can be updated from and that keep no record: the newest first.
 fn releases(tags: &str) -> Vec<String> {
     let first = Version::parse(FIRST).expect("a version");
+    let last = Version::parse(LAST).expect("a version");
     let mut versions: Vec<(Version<'_>, &str)> = tags
         .lines()
         .filter_map(|tag| tag.strip_prefix('v'))
         .filter_map(|text| Some((Version::parse(text)?, text)))
-        .filter(|(version, _)| *version >= first)
+        .filter(|(version, _)| *version >= first && *version <= last)
         .collect();
     versions.sort_by(|a, b| b.cmp(a));
     versions.into_iter().map(|(_, text)| text.to_owned()).collect()
@@ -133,8 +139,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_releases_a_system_updates_from_come_newest_first() {
-        let tags = "v0.14.1\nv0.15.0\nv0.9.0-part.1\nv1.0.0-alpha.1\nv0.16.0\nvscode\n";
+    fn the_releases_of_before_the_record_come_newest_first() {
+        let tags = "v0.14.1\nv0.15.0\nv0.9.0-part.1\nv1.0.0-alpha.1\nv1.0.0-alpha.2\nv0.16.0\n\
+                    v1.0.0\nvscode\n";
         assert_eq!(releases(tags), ["1.0.0-alpha.1", "0.16.0", "0.15.0"]);
     }
 

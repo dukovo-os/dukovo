@@ -239,13 +239,16 @@ impl Keeper {
 
     /// Keeps it until the service ends.
     pub fn run(mut self) {
-        // The kernel gives this thread what nobody else wants.
+        // findd is started by a question, which waits until the index is open.
+        let mut next = self.hear().then(|| self.go_on());
+        self.shared.looked_for();
+        // From here on the kernel gives this thread what nobody else wants.
         if let Err(why) = set_policy(Policy::Idle) {
             report(&format!("the index is kept at the usual priority: {why}"));
         }
-        while self.hear() {
-            let next = self.go_on();
-            self.wait(next);
+        while let Some(due) = next {
+            self.wait(due);
+            next = self.hear().then(|| self.go_on());
         }
         if let Some(mut index) = self.index.take() {
             let _ = index.write_down(&self.shared);
