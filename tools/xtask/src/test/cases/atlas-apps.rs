@@ -177,10 +177,18 @@ fn installs(vm: &mut Vm) -> Result<(), String> {
     on_the_disk_beside_work(vm, "not installed", "true", "bundle list | grep -c slips")?;
     vm.expect("0")?;
     comes_up(vm, |vm| vm.press(&["ret"]))?;
-    keys(vm, &["shift-tab", "ret"])?;
+    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
+    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
+    vm.keep_screen(&folder.join("install-sheet.ppm"))?;
+    keys(vm, &["shift-tab"])?;
+    vm.keep_screen(&folder.join("install-sheet-tab.ppm"))?;
+    keys(vm, &["ret"])?;
+    std::thread::sleep(SHOWS);
+    vm.keep_screen(&folder.join("install-after.ppm"))?;
+    on_the_disk_beside_work(vm, "installed", "bundle list | grep -q slips", "bundle list | wc -l")?;
     // Its file goes to the Trash once the app is there.
     let gone = format!("[ ! -e w/{BUNDLE_FILE} ]");
-    on_the_disk_beside_work(vm, "installed", &gone, "bundle list | grep -c slips")?;
+    on_the_disk_beside_work(vm, "in the Trash", &gone, "bundle list | grep -c slips")?;
     vm.expect("1")
 }
 

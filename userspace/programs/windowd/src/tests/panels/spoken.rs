@@ -39,7 +39,7 @@ fn describes(desk: &Desk, world: &mut World) -> usize {
 }
 
 #[test]
-fn a_panel_that_shows_is_a_window_to_the_reader_with_its_name_its_tree_and_the_keyboard() {
+fn a_panel_that_shows_is_a_window_to_the_reader_whose_tree_names_it() {
     let mut world = World::one_screen();
     let window = world.program();
     world.show(&window, (320, 200), 5);
@@ -62,7 +62,8 @@ fn a_panel_that_shows_is_a_window_to_the_reader_with_its_name_its_tree_and_the_k
         panic!("{came:?}");
     };
     let number = *id;
-    assert_eq!((&title[..], &program[..], *kind), ("panel", "", Kind::Own));
+    // The name that the desktop knows it by is no word for a person.
+    assert_eq!((&title[..], &program[..], *kind), ("", "", Kind::Own));
     // Its tree is asked for, passed on, and done with.
     assert!(desk.does(&mut world, wants));
     desk.does(&mut world, move |client| client.update_panel(bar, "{}"));

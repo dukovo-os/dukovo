@@ -372,6 +372,10 @@ impl Preview<'_> {
 const MARK_LINE: i32 = 2;
 const MARK_EDGE: i32 = 1;
 
+/// The room between what is read and the line, so that it lies against no
+/// letter: what a program marks may begin with the first one.
+const MARK_ROOM: i32 = 2;
+
 /// What the renderer knows the parts of the reading mark by: the four
 /// sides of its line, and the four of the dark line outside it.
 #[derive(Debug)]
@@ -394,6 +398,12 @@ pub struct Mark<'a> {
     pub parts: &'a MarkParts,
 }
 
+/// `area`, larger by `room` on each side.
+fn around(area: Rectangle<i32, Logical>, room: i32) -> Rectangle<i32, Logical> {
+    let size = (area.size.w + 2 * room, area.size.h + 2 * room);
+    Rectangle::new(area.loc - Point::from((room, room)), size.into())
+}
+
 /// The four sides of a line `width` wide just outside `area`.
 fn sides(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>; 4] {
     let (at, size) = (area.loc, area.size);
@@ -408,14 +418,12 @@ fn sides(area: Rectangle<i32, Logical>, width: i32) -> [Rectangle<i32, Logical>;
 
 impl Mark<'_> {
     /// Adds the mark's parts to `pieces`, for the screen `onto`: a line
-    /// of the theme's color just outside the area, and a dark line
-    /// outside that.
+    /// of the theme's color outside the area, with [`MARK_ROOM`] between, and
+    /// a dark line outside that.
     pub fn pieces(&self, theme: &Theme, onto: Onto, pieces: &mut Vec<Piece>) {
-        let outer = Rectangle::new(
-            self.area.loc - Point::from((MARK_LINE, MARK_LINE)),
-            (self.area.size.w + 2 * MARK_LINE, self.area.size.h + 2 * MARK_LINE).into(),
-        );
-        let line = sides(self.area, MARK_LINE).map(|side| (side, theme.reading_mark_color));
+        let inner = around(self.area, MARK_ROOM);
+        let outer = around(inner, MARK_LINE);
+        let line = sides(inner, MARK_LINE).map(|side| (side, theme.reading_mark_color));
         let edge = sides(outer, MARK_EDGE).map(|side| (side, Colour::BLACK));
         for (id, (rect, color)) in self.parts.parts.iter().zip(line.into_iter().chain(edge)) {
             pieces.push(Piece::Solid(SolidColorRenderElement::new(

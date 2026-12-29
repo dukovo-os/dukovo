@@ -34,6 +34,11 @@ each process does; metricsd(8) measures once a minute and writes every ten.
 - **Only a program of the person's own is paused**: by its resource domain, and
   never the desktop, a part of the session, a service, or what the window itself
   runs in. The kernel would refuse most of these; the window does not offer them.
+- **One rule says which app a process is of, for what is shown** (the module
+  `which` of the crate `launchers`): the path that the kernel names counts only
+  where the file there is one that the process runs code from. A program that
+  only looks like another is called "NAME, from an unknown place". Nothing that
+  a program may do rests on this; the window server has its own answer for that.
 - **A tool opens from another by its name**: `cx.open_tool("monitor")`, which
   docd(8) carries out as it does a page of Settings. Only tools that show
   something and start with nothing said to them are on the list
@@ -45,9 +50,10 @@ each process does; metricsd(8) measures once a minute and writes every ten.
 ## Consequences
 
 - A paused app's window does not answer. The window server says that it is
-  paused, holds the pointer's moves back from it, and names System monitor as
-  the place where it goes on. It does not have it go on itself: it knows one
-  process of the app and not all of them.
+  paused, holds the pointer's moves back from it, and its box has **Go on**.
+  The window server knows one process of the app and not all of them, so authd
+  has the whole program go on, which it finds as it does to end one (ADR 1217):
+  the request is `go-on-program`. An administrator's window has no such button.
 - A shell that started a paused program takes it for a stopped job, as after
   Ctrl+Z.
 - A person's AI client is a program of their own like others, so another client

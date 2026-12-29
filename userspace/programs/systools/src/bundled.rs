@@ -708,6 +708,21 @@ fn managed_check(uid: u32, wanted: &Wanted<'_>) -> Result<(), String> {
     }
 }
 
+/// What an install that the person says no to ends with, and one whose
+/// question is left, which is a no too.
+const AS_YOU_SAID: &str = "not installed, as you said";
+const NO_ANSWER: &str = "not installed: no answer came";
+
+/// Writes to the log why the file that `asker` handed over was not installed:
+/// the window that says it may be gone before anyone looks for the cause. A no
+/// of the person's is no fault.
+fn log_refusal(asker: u32, why: &str) {
+    if ![AS_YOU_SAID, NO_ANSWER].contains(&why) {
+        let why = why.replace(char::is_control, " ");
+        eprintln!("bundled: no app installed for {}: {why}", whom(Place::User(asker)));
+    }
+}
+
 fn install(
     shared: &Shared,
     talk: Option<&mut Connection>,
@@ -1177,8 +1192,8 @@ fn install_in(
             talk.send(&Answer::Question).map_err(|e| format!("{e}"))?;
             match talk.line(ANSWER_TIME).as_deref() {
                 Ok("yes") => {}
-                Ok(_) => return Err("not installed, as you said".into()),
-                Err(_) => return Err("not installed: no answer came".into()),
+                Ok(_) => return Err(AS_YOU_SAID.into()),
+                Err(_) => return Err(NO_ANSWER.into()),
             }
         }
     }
@@ -6134,7 +6149,12 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
             Some(fd) if fds.is_empty() => {
                 let only = sha256.as_deref();
                 let how = How { yes, facts, only, handed: true, ..How::default() };
-                install(shared, Some(&mut connection), asker, &File::from(fd), everyone, how)
+                let file = File::from(fd);
+                let done = install(shared, Some(&mut connection), asker, &file, everyone, how);
+                if let Err(why) = &done {
+                    log_refusal(asker, why);
+                }
+                done
             }
             _ => Err("an install request comes with its archive, and nothing else".into()),
         },

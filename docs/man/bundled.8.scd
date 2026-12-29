@@ -127,7 +127,8 @@ root's, mode 0444, or 0555 for a program; each folder root's, 0555),
 renames it to its name in place of the same ID from the same key, records
 it, binds the ID to its key, and to its catalog if it came from one, at
 its first install there, links its commands and its fonts, and writes a
-security event to the audit log. Anything that fails removes the folder it made, and nothing is recorded.
+security event to the audit log. Anything that fails removes the folder it made, and nothing is recorded;
+the log has the reason, unless it is that the person said no.
 
 As no one may write a sealed file, the processes that run a bundle's
 programs share one copy of their pages, and opening one of its files to

@@ -954,37 +954,38 @@ fn a_box_shows_around_what_the_reader_reads_unless_the_person_wants_none() {
     let reader = world.reads();
     let (left, top) = middle(SIZE);
     // A place of the window, from the corner of the window's own
-    // pixels: a line of the theme's color just outside it, a dark line
-    // outside that, and the window's own within.
+    // pixels: the window's own for two more pixels around it, a line of the
+    // theme's color, a dark line outside that, and the window's own within.
     world.reader_asks(&reader, |reader| reader.mark(1, Some([40, 30, 100, 20])));
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
-    assert_eq!(world.colour(left + 38, top + 40), MARK);
-    assert_eq!(world.colour(left + 37, top + 40), [0, 0, 0]);
-    assert_eq!(world.colour(left + 141, top + 51), MARK);
-    assert_eq!(world.colour(left + 142, top + 52), [0, 0, 0]);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
+    assert_eq!(world.colour(left + 36, top + 40), MARK);
+    assert_eq!(world.colour(left + 35, top + 40), [0, 0, 0]);
+    assert_eq!(world.colour(left + 143, top + 53), MARK);
+    assert_eq!(world.colour(left + 144, top + 54), [0, 0, 0]);
     assert_eq!(world.colour(left + 40, top + 30), pattern::colour(7, 40, 30));
-    assert_eq!(world.colour(left + 36, top + 40), pattern::colour(7, 36, 40));
+    assert_eq!(world.colour(left + 38, top + 40), pattern::colour(7, 38, 40));
+    assert_eq!(world.colour(left + 34, top + 40), pattern::colour(7, 34, 40));
     // The person wants no mark (windowd.json(5), `reader.mark`).
     let usual =
         || Settings { look: Looks { still: true, ..Looks::default() }, ..Settings::default() };
     world.desktop.set(&Settings { reader_mark: false, ..usual() }).unwrap();
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    assert_eq!(world.colour(left + 37, top + 40), pattern::colour(7, 37, 40));
     world.desktop.set(&usual()).unwrap();
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
     // A place of the desktop's own, from the corner of the desktop.
     world.reader_asks(&reader, |reader| reader.mark(0, Some([10, 10, 50, 20])));
-    assert_eq!(world.colour(9, 20), MARK);
-    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    assert_eq!(world.colour(7, 20), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), pattern::colour(7, 37, 40));
     world.reader_asks(&reader, |reader| reader.mark(0, None));
-    assert_eq!(world.colour(9, 20), crate::screens::BACKGROUND);
+    assert_eq!(world.colour(7, 20), crate::screens::BACKGROUND);
     // The mark goes with the reader.
     world.reader_asks(&reader, |reader| reader.mark(1, Some([40, 30, 100, 20])));
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
     world.ask(&reader, |client| client.read_no_more().unwrap());
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), pattern::colour(7, 39, 40));
+    assert_eq!(world.colour(left + 37, top + 40), pattern::colour(7, 37, 40));
 }
 
 #[test]
