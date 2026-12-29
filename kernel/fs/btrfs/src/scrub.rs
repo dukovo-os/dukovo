@@ -21,7 +21,8 @@
 //! was away has old copies: a checksum or a header finds them, as any
 //! other bad copy, and a scrub that writes the good copies over them
 //! brings it up to date; data without checksums is written over from a
-//! disk that did not miss them.
+//! disk that did not miss them, and so is a tree block that is sound but
+//! not the one the others have (ADR 1344).
 
 use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, SECTOR, Segment, SegmentMut};
@@ -36,7 +37,7 @@ use crate::format::{Key, RootItem, item, tree, u64_at, uuid_at};
 use crate::fs::Inner;
 use crate::superblock::{self, Superblock};
 use crate::tree::{self as trees, Cursor, Fault, Root};
-use crate::volume::{Disk, Volume};
+use crate::volume::Volume;
 
 /// The bytes of extents a run reads while it holds the transaction.
 const RUN_BYTES: u64 = 16 << 20;
@@ -66,10 +67,11 @@ pub(crate) fn scrub(inner: &Inner, repair: bool) -> Result<Scrub> {
     }
     let mut counts = Scrub { fsid: volume.superblock().fsid, ..Scrub::default() };
     let mut pages = mem::vec();
-    {
+    let put_in = {
         let _txn = inner.reading();
         supers(volume, &mut counts)?;
-    }
+        volume.put_in()
+    };
     let mut next = 0;
     loop {
         let _txn = inner.reading();
@@ -81,14 +83,13 @@ pub(crate) fn scrub(inner: &Inner, repair: bool) -> Result<Scrub> {
         for device in volume.disks().iter().filter_map(|d| d.device()) {
             device.flush()?;
         }
-        if counts.uncorrectable_errors == 0 && volume.disks().iter().any(Disk::behind) {
+        let mut txn = inner.reading();
+        if counts.uncorrectable_errors == 0 && volume.caught_up(put_in) {
             // Their superblocks still name the commits they missed, as
             // commits leave a disk behind alone: caught up, they are
             // written. A log of fsyncs is in no superblock the commit
             // wrote, so a commit writes them then, and drops the log (ADR
             // 0154).
-            let mut txn = inner.reading();
-            volume.caught_up();
             match txn.as_deref_mut() {
                 Some(txn) if txn.writer.logging.written() => inner.commit_locked(txn)?,
                 _ => Writer::write_superblocks(volume, &volume.superblock_bytes()?, true)?,
@@ -223,9 +224,19 @@ fn tree_block(volume: &Volume, want: &Root, repair: bool, counts: &mut Scrub) ->
             continue;
         }
         match trees::check_copy(volume, want, bytes) {
-            (None, bytes) => {
-                good.get_or_insert(bytes);
-            }
+            (None, bytes) => match &good {
+                None => good = Some(bytes),
+                Some(kept) if *kept == bytes => {}
+                // Sound, but of another time: a disk that was written on its
+                // own while it was away numbered its transactions as the
+                // others did, and may have put another block here in one of
+                // the same number. Disks that missed commits come last, so
+                // the block kept is not theirs.
+                Some(_) => {
+                    counts.verify_errors += sectors;
+                    bad[copy] = true;
+                }
+            },
             (Some(fault), _) => {
                 match fault {
                     Fault::Sum => counts.csum_errors += sectors,

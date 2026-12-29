@@ -3821,7 +3821,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "btrfs-raid",
-        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
+        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, writes 128 MiB more than its chunks have room for, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
         firmware: Firmware::Uefi,
         media: Media::Usb,
         cmdline: "lockdep -- /system/tests/storage write",
@@ -3834,8 +3834,8 @@ pub const CASES: &[Case] = &[
         script: raid_write,
         disks: RAID_DISKS,
         second: Some(SecondBoot {
-            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --replace 2 \
-                      vdc --add vdd --balance --remove 1",
+            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --more 128 \
+                      --replace 2 vdc --add vdd --balance --remove 1",
             before: raid_pull,
             script: raid_check,
         }),
@@ -12540,7 +12540,8 @@ fn raid_boot(vm: &mut Vm, case: &Case, pulled: bool, behind: bool) -> Result<(),
     let (first, second) = (&names[0], &names[1]);
     if pulled {
         vm.expect(&format!(
-            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others"
+            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others. \
+             Replace the missing (device ID 2), or a disk more lost may lose data"
         ))?;
     }
     if behind {
@@ -12580,11 +12581,12 @@ fn raid_write(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// The `btrfs-raid` test's second boot, with the second disk pulled out:
-/// the program reads every file back from the first, puts the third disk
-/// in the place of the second (device 2), which the kernel rebuilds from
-/// the first's copies, adds the fourth (device 3), moves every chunk,
-/// and takes the first out (device 1), its chunks moved to the others,
-/// reading every file back after each.
+/// the program reads every file back from the first, writes more than the
+/// chunks there have room for (ADR 1344), puts the third disk in the place
+/// of the second (device 2), which the kernel rebuilds from the first's
+/// copies, adds the fourth (device 3), moves every chunk, and takes the
+/// first out (device 1), its chunks moved to the others, reading every file
+/// back after each.
 fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     raid_boot(vm, case, true, false)?;
     let names = disk_names(case.disks);
@@ -12595,6 +12597,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     };
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: simple quotas on"))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more written", 128 << 20))?;
     vm.expect(&format!(
         "Btrfs: disk 2 replaced by {third}, and rebuilt from the other disks' copies; 0 errors \
          no copy mends"
@@ -12609,6 +12612,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect(&format!("storage: /volumes/{first}: disk 1 removed"))?;
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: quota group 0/5 counts "))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more read back", 128 << 20))?;
     storage_end(vm, "check")
 }
 

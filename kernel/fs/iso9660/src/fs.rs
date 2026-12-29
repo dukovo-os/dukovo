@@ -13,7 +13,7 @@ use core::fmt;
 
 use radix_block::DeviceRef;
 use radix_block::cache::BlockCache;
-use radix_vfs::mem::{self, KArc, KVec};
+use radix_vfs::mem::{self, KArc, zeroed};
 use radix_vfs::nodes::Nodes;
 use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, NodeRef, Result, Wanted};
 
@@ -165,16 +165,6 @@ fn descriptors_from(cache: &BlockCache, session: u64) -> Result<(Volume, Option<
         return Err(Error::Corrupt);
     }
     Ok((primary, joliet.map(|(v, _)| v).filter(good)))
-}
-
-/// `len` zero bytes on the heap.
-fn zeroed(len: usize) -> Result<KVec<u8>> {
-    let mut bytes = mem::vec_with_capacity(len)?;
-    while bytes.len() < len {
-        // Room was made above.
-        let _ = bytes.push_within_capacity(0);
-    }
-    Ok(bytes)
 }
 
 /// Reads the record at byte `at` into `out`; returns its length, 0 where

@@ -60,17 +60,17 @@ in the top 2 GiB so it can use the `kernel` code model (32-bit signed
 absolute addresses). Sections are page-aligned so the kernel can map them
 with different permissions; `__kernel_*` symbols mark their bounds.
 
-`.ksyms` is a 2 MiB read-only section of zeros, defined in `boot.rs` (1 MiB
-until Phase 4, when the debug kernel's table grew past it). After
+`.ksyms` is a 2 MiB read-only section of zeros, defined in `boot.rs`. After
 linking, `ob build` writes the symbol table into it in place (format in
 `radix-debug(7)`), so backtraces need no debug information and no address
 in the image moves. Only symbols within 4 GiB of the section are kept,
 which leaves out the boot code at 16 MiB.
 
-`.krelocs` is a 128 KiB read-only section of zeros that `ob build` fills
-the same way with the kernel's relocation table: every location that
-holds an absolute address into the image, which the trampoline moves when
-it moves the kernel (KASLR, ADR 0018). The kernel is linked with
+`.krelocs` is a read-only section of zeros, 384 KiB or, in a debug kernel,
+768 KiB (`KRELOCS_ROOM` in `boot.rs`), that `ob build` fills the same way
+with the kernel's relocation table: every location that holds an absolute
+address into the image, which the trampoline moves when it moves the kernel
+(KASLR, ADR 0018). The kernel is linked with
 `--emit-relocs` so the table can be made, and the relocation sections are
 removed afterwards, because GRUB refuses ELF files that have them.
 
