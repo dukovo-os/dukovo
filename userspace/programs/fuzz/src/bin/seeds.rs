@@ -915,6 +915,9 @@ fn main() {
     // An escape cut off by a letter of two bytes, and one of three.
     let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
     put("fluent-args", "cut-escape", cut.as_bytes());
+    // More fraction digits than a number has, asked for and written.
+    let digits = "m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }\n    .a = { 1.0000000000000000000000000 ->\n    [one] one\n   *[other] other\n}\n";
+    put("fluent-args", "many-digits", &seed(&[digits, "n=f0.5"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [

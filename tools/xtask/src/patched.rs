@@ -191,6 +191,7 @@ mod tests {
             "resvg",
             "simplecss",
             "tiny-skia",
+            "fluent-bundle",
             "fluent-syntax",
             "parley",
             "reedline",

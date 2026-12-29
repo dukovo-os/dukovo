@@ -82,6 +82,15 @@ version = "0.12.0"
 sha256 = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
 license = "BSD-3-Clause"
 
+# The messages of DukUI. The patch holds a number in one to 100 fraction
+# digits, and has its plural form found however many it has. A greater count
+# panicked and ended the program.
+[[crate]]
+name = "fluent-bundle"
+version = "0.16.0"
+sha256 = "01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4"
+license = "Apache-2.0 OR MIT"
+
 # The parser of DukUI's messages. The patch has it report an escape that a
 # letter other than ASCII cuts off, where it panicked and ended the program.
 [[crate]]

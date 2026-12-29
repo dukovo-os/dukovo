@@ -137,6 +137,31 @@ fn number_formats_and_selects_as_fluent_defines_it() {
 }
 
 #[test]
+fn a_number_shows_and_selects_however_many_digits_a_message_asks_for() {
+    let text = Text::message_in(
+        "size",
+        "size = { $n } of { NUMBER($n, minimumFractionDigits: 1000000000000000000000) }\n    \
+         .few = { NUMBER($n, minimumFractionDigits: 60) ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .written = { 1.00000000000000000000000000000000 ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .price = { NUMBER($n, style: \"currency\", minimumFractionDigits: 1000000000000) }\n",
+    );
+    let english = Translations::english();
+    for (value, shown) in [(1.0, "1"), (0.5, "0.5")] {
+        let text = text.clone().arg("n", value);
+        let digits = plain(&english.format(&text));
+        let (count, padded) = digits.split_once(" of ").unwrap();
+        assert_eq!(count, shown);
+        assert_eq!(padded.split_once('.').unwrap().1.len(), 100, "{padded}");
+        // English has its one form for a whole 1 alone, with no digit after.
+        assert_eq!(english.attribute(&text, "few").as_deref(), Some("other"));
+        assert_eq!(english.attribute(&text, "written").as_deref(), Some("other"));
+        assert!(english.attribute(&text, "price").is_some());
+    }
+}
+
+#[test]
 fn a_language_the_catalog_lacks_reads_english() {
     let translations = Translations::new(&["ja", "en-US"], &catalog());
     assert_eq!(plain(&translations.format(&greeting())), "Hello, Ana");
