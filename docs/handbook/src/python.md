@@ -170,12 +170,8 @@ built on libedit. TLS checks
 certificates against the system's root certificates
 (dukovo-certificates(7)). `sqlite3` is built on the SQLite that Dukovo's
 own programs link, with its FTS5, R-Tree and JSON functions but no
-loadable extensions. The default rollback journal works between any
-number of programs. WAL mode works only in exclusive locking mode, by one
-connection (`PRAGMA locking_mode=EXCLUSIVE` before `PRAGMA
-journal_mode=WAL`): SQLite shares a WAL database's index between
-connections through a shared writable mapping of a file, which Radix does
-not give yet (ADR 0511).
+loadable extensions. The default rollback journal and WAL mode both work
+between any number of programs.
 
 These modules are missing, as Dukovo does not have the library each
 needs yet: `dbm.gnu` and `dbm.ndbm`, and `tkinter`, with IDLE and

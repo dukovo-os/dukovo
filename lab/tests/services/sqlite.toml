@@ -3,14 +3,12 @@
 
 # SQLite from the catalog (ADR 0511): the sqlite3 shell and the library
 # it and Dukovo's own programs link. The shell runs by its path, as a
-# script or Ansible runs it, so no question is asked. A database in
-# exclusive locking mode takes the WAL journal, with its index in memory;
-# the rollback journal works between two processes through fcntl's
-# byte-range locks, and a reader is not held up by a writer. WAL between
-# connections needs shared writable mappings of files, which Radix does not
-# give yet, so it is not here (docs/deferred.md). The expected texts are
-# worked out by the database, so that the typed lines never match.
-about = "SQLite from the catalog works: its sqlite3 shell, which has no .recover, WAL in exclusive locking mode, a backup, the rollback journal between two processes, and the Rust test program that links the library (ADR 0511)"
+# script or Ansible runs it, so no question is asked. The rollback journal
+# works between two processes through fcntl's byte-range locks, and so does
+# the WAL journal, whose index is a file that both map; a reader is not held
+# up by a writer. The expected texts are worked out by the database, so that
+# the typed lines never match.
+about = "SQLite from the catalog works: its sqlite3 shell, which has no .recover, WAL, a backup, the rollback journal and WAL between two processes, and the Rust test program that links the library (ADR 0511)"
 time = "5m"
 host_needs = ["scp"]
 
@@ -40,13 +38,11 @@ expect_not = "ENABLE_DBPAGE_VTAB"
 [[step]]
 run = """sh -c '/applications/sqlite/bin/sqlite3 :memory: .recover 2>&1; echo "sqlite3 $?"'"""
 expect = ['unknown command or invalid arguments:  "recover"', "sqlite3 1"]
-# WAL in exclusive locking mode, 10000 rows from a recursive query, and
-# what the database says of them: the sum is 3 * (10000 * 10001 / 2). Then
-# a backup to a second file.
+# WAL, 10000 rows from a recursive query, and what the database says of
+# them: the sum is 3 * (10000 * 10001 / 2). Then a backup to a second file.
 [[step]]
 run = "sh -c 'cd /users/lab/sqlite-check && /applications/sqlite/bin/sqlite3 main.db'"
 input = '''
-PRAGMA locking_mode=EXCLUSIVE;
 PRAGMA journal_mode=WAL;
 CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER);
 WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10000)
@@ -60,10 +56,9 @@ SELECT 'fts=' || count(*) FROM docs WHERE docs MATCH 'turtle';
 .backup backup.db
 '''
 expect = ["wal", "rows=10000 sum=150015000", "integrity=ok", "json=7", "fts=1"]
-# The backup is a copy of the pages, with the WAL flag in the header, so it
-# opens in exclusive locking mode too.
+# The backup is a copy of the pages, with the WAL flag in the header.
 [[step]]
-run = '''/applications/sqlite/bin/sqlite3 -cmd 'PRAGMA locking_mode=EXCLUSIVE' /users/lab/sqlite-check/backup.db "SELECT 'backup=' || count(*) FROM t"'''
+run = '''/applications/sqlite/bin/sqlite3 /users/lab/sqlite-check/backup.db "SELECT 'backup=' || count(*) FROM t"'''
 expect = "backup=10000"
 # Two sqlite3 processes on a database with the rollback journal. The first
 # writes a row and holds the transaction open for eight seconds; its journal
@@ -86,6 +81,23 @@ wait
 $sq lock.db "SELECT 'rows after=' || count(*) FROM t"
 '''
 expect = ["reader=3", "database is locked", "rows after=4"]
+# The same with the WAL journal. The writer has the lock once a third
+# process is refused it.
+[[step]]
+run = "sh"
+input = '''
+cd /users/lab/sqlite-check || exit 1
+sq=/applications/sqlite/bin/sqlite3
+$sq wal.db "PRAGMA journal_mode=WAL; CREATE TABLE t(v); INSERT INTO t VALUES (1), (2), (3)"
+( printf '.timeout 5000\nBEGIN IMMEDIATE;\nINSERT INTO t VALUES (4);\n'; sleep 8; printf 'COMMIT;\n' ) | $sq wal.db &
+n=0
+while $sq wal.db "BEGIN IMMEDIATE; ROLLBACK" 2>/dev/null && [ "$n" -lt 60 ]; do sleep 1; n=$((n + 1)); done
+$sq wal.db "SELECT 'wal reader=' || count(*) FROM t"
+$sq -cmd '.timeout 200' wal.db "INSERT INTO t VALUES (5)"
+wait
+$sq wal.db "SELECT 'wal rows after=' || count(*) FROM t"
+'''
+expect = ["wal reader=3", "database is locked", "wal rows after=4"]
 # The Rust program that links the library through rusqlite, on the same
 # disk.
 [[step]]

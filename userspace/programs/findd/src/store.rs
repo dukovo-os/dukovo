@@ -13,8 +13,8 @@
 //!
 //! One connection writes ([`Store::open`]), and each program that asks has
 //! one that reads ([`Store::open_to_read`]). The database has SQLite's
-//! rollback journal, since Dukovo has no WAL (ADR 0511): a reader waits
-//! for a write to end, which takes a few milliseconds.
+//! rollback journal, not WAL, whose index every reader writes too: a
+//! reader waits for a write to end, which takes a few milliseconds.
 //!
 //! All of it can be made again from the files. So a database that is
 //! damaged, or of another version, is not mended but thrown away.
