@@ -10,6 +10,7 @@ use window_protocols::client::ShellTold;
 use window_test::{Heard, Open};
 
 use super::desktopd::Desktopd;
+use super::typed::program;
 use super::who::{app, quiet_app};
 use super::*;
 use crate::clipboard::input::PASTE_WINDOW;
@@ -347,4 +348,25 @@ fn a_program_outside_a_sandbox_brings_nothing_forward_by_the_press_of_an_app() {
         matches!(&told[..], [ShellTold::OpensFor { token: 8, pressed: false, .. }]),
         "{told:?}"
     );
+}
+
+#[test]
+fn what_desktopd_starts_of_the_system_s_is_its_launcher_s_by_the_token_and_nobody_else_is() {
+    let (mut world, desktopd, _programs) = at_work();
+    // How many windows are Help's, and how many no launcher's.
+    let whose = |world: &mut World| {
+        let list = desktopd.list(world);
+        let of = |id| list.windows.iter().filter(|window| window.launcher.as_deref() == id).count();
+        (of(Some("help")), of(None))
+    };
+    desktopd.shell.open_for(8, "help", "", "").unwrap();
+    let told = desktopd.told(&mut world);
+    let [ShellTold::OpensFor { token: 8, activation, .. }] = &told[..] else { panic!("{told:?}") };
+    // Whoever makes one up or comes late with it is a program as any.
+    let [made_up, help, late] = [41, 42, 43].map(|process| program(&mut world, process, Kind::Own));
+    world.opens_with(&made_up, "help".to_owned(), 3);
+    assert_eq!(whose(&mut world), (0, 1));
+    world.opens_with(&help, activation.clone(), 4);
+    world.opens_with(&late, activation.clone(), 5);
+    assert_eq!(whose(&mut world), (1, 2));
 }

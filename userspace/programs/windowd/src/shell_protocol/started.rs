@@ -10,6 +10,13 @@
 //! program so says whose its windows are ([`super::belongs`]), which the
 //! program itself has no part in.
 //!
+//! What desktopd starts itself, as a page of Help or a file that another
+//! program had opened, is answered by nobody. desktopd says before which
+//! launcher it starts, and gives the program the token that it is told
+//! ([`Started::expect`]). A program of the system's that names that token for
+//! its window is that launcher's then ([`Started::came`]): once, as the token
+//! is good for one.
+//!
 //! In a screen session a window server that takes another's place started
 //! none of the programs whose windows come back to it. sessiond, which has
 //! each of them started, tells it what they were started for before desktopd
@@ -54,12 +61,13 @@ struct Program {
     quiet: bool,
 }
 
-/// A bundle's app that desktopd starts itself, with what another program had
-/// opened. Its process is not known.
+/// A program that desktopd starts itself, with what another had opened. Its
+/// process is not known.
 #[derive(Debug)]
 struct Expected {
     launcher: String,
-    /// The token that it is given, which it may name or not.
+    /// The token that it is given. A program of the system's names it, and an
+    /// app in a sandbox may.
     token: String,
     first: First,
 }
@@ -102,9 +110,6 @@ impl Started {
     /// says. The system's own programs name the one they are given.
     pub fn expect(&mut self, launcher: &str, token: &str, first: First) {
         self.expected.retain(|one| first.at_ns.saturating_sub(one.first.at_ns) <= EXPECTED_NS);
-        if !launcher.contains('/') {
-            return;
-        }
         if self.expected.len() == EXPECTED_MOST {
             self.expected.pop_front();
         }
@@ -112,9 +117,19 @@ impl Started {
         self.expected.push_back(Expected { launcher, token, first });
     }
 
-    /// The program that was given `token` named it for a window.
-    pub fn came(&mut self, token: &str) {
-        self.expected.retain(|expected| expected.token != token);
+    /// The program that was given `token` named it for a window: `process`, if
+    /// it is one of the person's own outside a sandbox. That process is of the
+    /// launcher that the token was made for from here on, if that is one of the
+    /// system's and the process is known as no other's. Returns whether it is.
+    pub fn came(&mut self, token: &str, process: Option<u64>) -> bool {
+        let at = self.expected.iter().position(|expected| expected.token == token);
+        let Some(expected) = at.and_then(|at| self.expected.remove(at)) else { return false };
+        let is_systems = !expected.launcher.contains('/');
+        let process = process.filter(|process| is_systems && self.launcher_of(*process).is_none());
+        if let Some(process) = process {
+            self.add(process, &expected.launcher, None);
+        }
+        process.is_some()
     }
 
     /// The process `process` is a terminal that the system started, and its
@@ -267,7 +282,7 @@ mod tests {
         started.expect("settings", "a3", first(3));
         assert_eq!(started.first_of(90, None), None, "a program of the system's names its token");
         assert_eq!(started.first_of(90, Some("org.example.other")), None);
-        started.came("a1");
+        started.came("a1", None);
         assert_eq!(started.first_of(90, Some(NOTES)), Some(first(2)));
         assert_eq!(started.first_of(90, Some(NOTES)), None);
         started.expect("org.example.notes/main", "a4", first(4));
@@ -278,6 +293,27 @@ mod tests {
         }
         assert_eq!(started.first_of(90, Some(NOTES)), Some(first(1)));
         assert_eq!(started.expected.len(), EXPECTED_MOST - 1);
+    }
+
+    #[test]
+    fn a_program_of_the_system_s_is_the_launcher_s_whose_token_it_names_once() {
+        let mut started = Started::default();
+        let first = First { by_person: true, at_ns: 1 };
+        for (launcher, token) in
+            [("help", "a1"), ("atlas", "a2"), ("org.example.notes/main", "a3"), ("help", "a4")]
+        {
+            started.expect(launcher, token, first);
+        }
+        assert!(!started.came("made up", Some(40)));
+        assert!(started.came("a1", Some(40)));
+        assert_eq!(started.launcher_of(40), Some("help"));
+        assert!(!started.came("a1", Some(41)), "it is good once");
+        assert!(!started.came("a2", Some(40)), "it is Help still");
+        assert_eq!(started.launcher_of(40), Some("help"));
+        // A bundle's app is known by its runner, and one in a sandbox is none
+        // of the system's.
+        assert!(!started.came("a3", Some(42)) && !started.came("a4", None));
+        assert_eq!(started.launcher_of(42), None);
     }
 
     #[test]

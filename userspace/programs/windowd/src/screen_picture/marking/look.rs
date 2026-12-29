@@ -23,7 +23,7 @@ use super::{Bar, HANDLES, Marking, Pointed, Thing, Way, handle_at};
 use crate::look::Dress;
 use crate::picture::{Fit, Picture};
 use crate::scene::{Onto, Piece, solid};
-use crate::screen_picture::eyedropper::look::{code, draw_large};
+use crate::screen_picture::eyedropper::look::{Under, code, draw_large};
 
 /// How much of a screen the dimming covers, of 255.
 const DIM_COVER: u8 = 130;
@@ -182,14 +182,23 @@ fn draw_handle(dress: &Dress, zoom: Zoom) -> Picture {
 
 /// The pixels at the pointer of `marking` large, with the place on the screen
 /// and the color, which `C` copies.
-fn draw_pointed(dress: &Dress, marking: &Marking, stills: &[Picture]) -> Option<Picture> {
+pub(super) fn draw_pointed(
+    dress: &Dress,
+    marking: &Marking,
+    stills: &[Picture],
+) -> Option<Picture> {
     let (on, at, copied) = marking.pointed();
     let (screen, still) = (&marking.screens()[on], stills.get(on)?);
     let color = color_of(still, at)?;
     let place = format!("{}, {}", at.0, at.1);
-    let says = if copied { "copied" } else { "C copies" };
-    let code = format!("{}  {says}", code(color));
-    Some(draw_large(dress, (screen.zoom, screen.size), still, at, [&place, &code]))
+    let under = Under {
+        first: &place,
+        second: &code(color),
+        aside: if copied { "  copied" } else { "  C copies" },
+        // No digit or letter of a code is wider than D.
+        longest: "#DDDDDD  C copies",
+    };
+    Some(draw_large(dress, (screen.zoom, screen.size), still, at, &under))
 }
 
 /// The red, green and blue of the pixel (`x`, `y`) of `still`.

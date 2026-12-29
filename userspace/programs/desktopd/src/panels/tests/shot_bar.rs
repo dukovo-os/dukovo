@@ -69,6 +69,35 @@ fn a_press_on_the_bar_asks_the_window_server_which_says_what_holds() {
 }
 
 #[test]
+fn the_gear_leaves_the_marking_and_then_opens_its_page_of_settings() {
+    let mut stage = stage();
+    open(&mut stage);
+    stage.asked();
+    stage.app.click(Role::Button, "Settings for pictures of the screen");
+    let asked = stage.asked();
+    let [ShellRequest::LeaveShot, ShellRequest::Launch { launcher, task, .. }] = &asked[..] else {
+        panic!("{asked:?}")
+    };
+    assert_eq!((&launcher[..], task.as_deref()), ("settings", Some("screen-capture")));
+}
+
+#[test]
+fn the_line_over_the_bar_says_what_letting_go_does() {
+    let mut stage = stage();
+    open(&mut stage);
+    let of = |stage: &mut Stage, words| stage.app.expect(Role::Label, words);
+    of(
+        &mut stage,
+        "Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc",
+    );
+    open_with(&mut stage, ShotChoices { stays: true, ..ShotChoices::default() });
+    of(
+        &mut stage,
+        "Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc",
+    );
+}
+
+#[test]
 fn the_delay_is_chosen_from_a_menu() {
     let mut stage = stage();
     open(&mut stage);

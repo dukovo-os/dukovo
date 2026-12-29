@@ -145,7 +145,8 @@ pub const TABLE: &[Row] = &[
     panels("end", &["Ctrl+Alt+Backspace"]),
     Row { change: Change::Never, ..panels("secure", &["Ctrl+Alt+Delete"]) },
     Row { run: 12, change: Change::Never, ..panels("console", &["Ctrl+Alt+F1"]) },
-    pictures("picture_part", &["Print"]),
+    // Many small keyboards have no Print.
+    pictures("picture_part", &["Print", "Super+Shift+S"]),
     pictures("picture_window", &["Alt+Print"]),
     pictures("picture_screen", &["Super+Print"]),
     aids("magnify", &["Super++"]),

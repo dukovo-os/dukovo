@@ -40,6 +40,8 @@
 //! token is spent with the answer, and the started program is given another
 //! that is worth the same. A program that names none is held to the answer by
 //! its bundle ([`Started::expect`](crate::shell_protocol::started::Started::expect)).
+//! A program of the system's that names it is known by it for the launcher that
+//! desktopd started.
 //!
 //! When a window does not come forward, `WAYLAND_DEBUG=1` in its program
 //! shows the token's `set_serial`, if there was one, and the `activate`;
@@ -273,7 +275,11 @@ impl XdgActivationHandler for Shell {
         let Some(window) = self.window_with(&surface) else { return };
         let by = surface.client().map(|client| client.id());
         // The start that the token was for has come to its window.
-        self.desktopd.owners.started.came(&token);
+        let who = surface.client().map(|client| Peer::of(&client).who.clone());
+        let own = who.filter(|who| who.kind == Kind::Own).map(|who| who.process);
+        if self.desktopd.owners.started.came(&token, own) {
+            self.desktopd.owners_changed();
+        }
         if self.windows.framed(&window).is_none() {
             let named = window.user_data().get_or_insert(Named::default);
             named.0.replace(Some((data, by)));

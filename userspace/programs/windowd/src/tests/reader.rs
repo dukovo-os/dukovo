@@ -716,6 +716,35 @@ fn what_the_scale_s_keys_did_is_said() {
     assert_eq!(ctrl_alt(&mut world, KEY_MINUS), ["Scale 125 percent"]);
 }
 
+/// Back through a window with the reader's keys: Shift goes down again and
+/// again, and each time with Tab.
+#[test]
+fn shift_with_a_key_of_the_reader_s_is_not_shift_pressed_alone() {
+    let mut world = World::one_screen();
+    let reader = world.reads();
+    for _ in 0..6 {
+        world.key(KEY_CAPSLOCK, true);
+        world.chord(KEY_LEFTSHIFT, KEY_TAB);
+        world.key(KEY_CAPSLOCK, false);
+    }
+    world.settle();
+    assert_eq!(world.desktop.chose(), []);
+
+    // Held by sticky keys, it is Shift for one command and up after it.
+    for _ in 0..5 {
+        world.tap(KEY_LEFTSHIFT);
+    }
+    world.tap(KEY_LEFTSHIFT);
+    world.reader_told(&reader);
+    world.key(KEY_CAPSLOCK, true);
+    world.tap(KEY_TAB);
+    world.tap(KEY_TAB);
+    world.key(KEY_CAPSLOCK, false);
+    let told = world.reader_told(&reader);
+    let keys: Vec<_> = told.into_iter().filter(|told| matches!(told, Told::Key(..))).collect();
+    assert_eq!(keys, [Told::Key(KEY_TAB, true), Told::Key(KEY_TAB, false)]);
+}
+
 #[test]
 fn what_sticky_keys_and_mouse_keys_do_is_said() {
     let mut world = World::one_screen();

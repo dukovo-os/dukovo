@@ -35,12 +35,15 @@ pub struct ShotChoices {
     pub pointer: bool,
     /// Whether a window has its shadow in it.
     pub shadow: bool,
+    /// Whether a part stays until Enter once it is drawn, which the person has
+    /// set and the bar does not change.
+    pub stays: bool,
 }
 
 impl Default for ShotChoices {
     /// A part of the screen at once, without the pointer and without a shadow.
     fn default() -> ShotChoices {
-        ShotChoices { of: Shot::Part, delay: 0, pointer: false, shadow: false }
+        ShotChoices { of: Shot::Part, delay: 0, pointer: false, shadow: false, stays: false }
     }
 }
 

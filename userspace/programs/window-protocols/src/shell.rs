@@ -295,7 +295,7 @@ pub static SHOTS: Interface = Interface {
         message("save", &[Uint, Uint]),
     ],
     events: &[
-        about("bar", &[Object(AllowNull::No), Uint, Uint, Uint, Uint], None, &[&WL_OUTPUT]),
+        about("bar", &[Object(AllowNull::No), Uint, Uint, Uint, Uint, Uint], None, &[&WL_OUTPUT]),
         message("no_bar", &[]),
         about(
             "taken",
@@ -541,7 +541,7 @@ pub mod shots {
     pub const LEAVE: u16 = 3;
     /// The request `save`: number, serial.
     pub const SAVE: u16 = 4;
-    /// The event `bar`: output, of, delay, pointer, shadow.
+    /// The event `bar`: output, of, delay, pointer, shadow, stays.
     pub const BAR: u16 = 0;
     /// The event `no_bar`.
     pub const NO_BAR: u16 = 1;
@@ -683,6 +683,9 @@ pub mod state {
     pub const FIXED: u32 = 1024;
     /// Another tab of its frame shows in its place.
     pub const BEHIND: u32 = 2048;
+    /// It does not answer because the person paused its program: `STUCK` is
+    /// set too.
+    pub const PAUSED: u32 = 4096;
 }
 
 /// What a surface lies over.
@@ -1197,6 +1200,7 @@ mod tests {
             ("state.everywhere", state::EVERYWHERE),
             ("state.fixed", state::FIXED),
             ("state.behind", state::BEHIND),
+            ("state.paused", state::PAUSED),
         ];
         let area_entries = [
             ("sees.window", area::SEES_WINDOW),

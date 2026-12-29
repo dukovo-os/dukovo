@@ -293,6 +293,8 @@ windows-list = Windows
 # What the screen reader calls a window, with its app.
 window-name = { $title }, { $app }
 window-minimized = { $name }, minimized
+window-paused = { $name }, paused
+window-paused-title = { $title } (paused)
 window-stuck = { $name }, not answering
 window-stuck-title = { $title } (not answering)
 window-private = { $name }, contents hidden
@@ -513,7 +515,9 @@ shot-pointer = Pointer
 # Whether a window has its shadow in the picture.
 shot-shadow = Shadow
 shot-take = Take it
+shot-settings = Settings for pictures of the screen
 shot-area-hint = Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc
+shot-area-stays-hint = Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc
 shot-window-hint = A press takes the window under the pointer · Esc
 shot-screen-hint = A press takes the screen with the pointer · Esc
 

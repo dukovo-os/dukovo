@@ -70,7 +70,9 @@ fn pictured() -> Rc<Pack> {
     copy("help/answers", "answers", &ANSWERS, "md");
     copy("handbook/src", "chapters", &CHAPTERS, "md");
     copy("man", "man", &MANUALS, "scd");
-    let summary: String = CHAPTERS.iter().map(|name| format!("- [{name}]({name}.md)\n")).collect();
+    let summary: Vec<String> =
+        CHAPTERS.iter().map(|name| format!("- [{name}]({name}.md)\n")).collect();
+    let summary = summary.concat();
     std::fs::write(own.join("chapters/SUMMARY.md"), summary).expect("the list");
     let from = Sources {
         handbook: &own.join("chapters"),

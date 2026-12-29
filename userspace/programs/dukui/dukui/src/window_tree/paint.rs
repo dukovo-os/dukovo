@@ -524,7 +524,8 @@ fn framed(walk: &PaintWalk<'_>, node: &Retained, painter: &mut Painter<'_>, arou
         if let Some(elements) = walk.elements {
             edges(elements, node.place.outset(RING_GAP + RING), RING_GAP + RING);
         }
-        let outline = modifiers.clip.unwrap_or(Outline::Rounded(Corner::Button));
+        let outline = modifiers.clip.or(modifiers.ring);
+        let outline = outline.unwrap_or(Outline::Rounded(Corner::Button));
         let path = outline.path(ring, inside.tokens);
         painter.stroke(&path, color_named(inside.tokens, "focus"), &StrokeStyle::new(RING));
     }

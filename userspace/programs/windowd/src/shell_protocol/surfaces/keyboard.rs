@@ -326,6 +326,26 @@ impl Shell {
         }
     }
 
+    /// Gives the keyboard to the small picture of the one that was taken last,
+    /// or back to the window if that has it. Returns whether the picture has it
+    /// then, or none where no such picture shows.
+    pub fn turn_keys_to_shot(&mut self) -> Option<bool> {
+        let small = self.desktopd.surfaces.shot_taken().filter(|small| small.takes_keys());
+        let surface = small?.surface.clone();
+        if self.panel_with_keys() == Some(&surface) {
+            self.keys_from(&surface);
+            return Some(false);
+        }
+        self.keys_to(&surface);
+        Some(true)
+    }
+
+    /// Whether the small picture has the keyboard.
+    pub fn shot_has_keys(&self) -> bool {
+        let small = self.desktopd.surfaces.shot_taken();
+        small.is_some_and(|small| self.panel_with_keys() == Some(&small.surface))
+    }
+
     /// The surface of the bar of a picture, if it has the keyboard.
     pub fn shot_bar_with_keys(&self) -> Option<WlSurface> {
         let bar = self.desktopd.surfaces.shot_bar()?;

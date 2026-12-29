@@ -114,6 +114,12 @@ pub(crate) fn control_height(tokens: &Resolved, size: ControlSize) -> f64 {
     }
 }
 
+/// The height of an option at `size`, a sixth less than that of a button, which
+/// stays the larger of the two where they stand side by side.
+pub(crate) fn option_height(tokens: &Resolved, size: ControlSize) -> f64 {
+    (control_height(tokens, size) * 5.0 / 6.0).round()
+}
+
 impl LayoutCx<'_> {
     /// The size token `name`, in logical pixels.
     pub(crate) fn token_size(&self, name: &str) -> f64 {
@@ -229,6 +235,28 @@ pub(crate) fn button_face(
     }
     let line = 1.0 + f64::from(cx.high_contrast());
     let edge = RoundedRect::new(rect.inset(line / 2.0), radius);
+    painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
+}
+
+/// Draws the face of an option in `rect`: flat with round ends, and in the
+/// colors of a chosen item while `state` is selected. Its words have the color
+/// of [`PaintCx::item_ink`].
+pub(crate) fn option_face(
+    cx: &PaintCx<'_>,
+    painter: &mut Painter<'_>,
+    rect: Rect,
+    state: LookState,
+) {
+    let (top, bottom, border) = match (state.selected, state.hovered || state.pressed) {
+        (true, _) => ("item.selected.1", "item.selected.2", "item.selected.border"),
+        (false, true) => ("item.hover.1", "item.hover.2", "item.hover.border"),
+        (false, false) => ("pane", "pane", "border"),
+    };
+    let radius = rect.height() / 2.0;
+    let fill = two_stops(&rect, cx.color_named(top), cx.color_named(bottom));
+    painter.fill(&RoundedRect::new(rect, radius), fill);
+    let line = 1.0 + f64::from(cx.high_contrast());
+    let edge = RoundedRect::new(rect.inset(line / 2.0), radius - line / 2.0);
     painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
 }
 

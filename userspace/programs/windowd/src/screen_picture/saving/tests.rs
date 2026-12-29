@@ -8,6 +8,8 @@ use std::io::{BufRead as _, BufReader};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 
+use settings_file::windows::PICTURE_FOLDER;
+
 use super::*;
 
 /// How long a test waits for the saver before it fails.
@@ -73,8 +75,9 @@ fn the_notification_says_what_was_saved_what_was_left_out_and_why_nothing_was() 
     assert!(said(2).body.ends_with("\n2 windows were left out."));
     let full = notification(Err(&io::ErrorKind::StorageFull.into()), 0);
     assert_eq!(full.title, "Picture not saved");
-    assert_eq!(full.body, "The disk is full. It is copied, to paste.");
-    assert!(full.actions.is_empty());
+    assert_eq!(full.body, "The disk is full. Copy it to paste it elsewhere.");
+    let actions: Vec<_> = full.actions.iter().map(|action| action.label.as_str()).collect();
+    assert_eq!(actions, ["Copy"]);
 }
 
 /// A stand-in for notifyd with one connection.
@@ -206,8 +209,11 @@ fn the_end_of_the_desktop_waits_for_the_pictures_that_are_not_saved_yet() {
 fn a_picture_is_copied_and_saved_and_its_buttons_copy_it_again_and_delete_it() {
     let (home, listener) = home("buttons");
     let mut saver = Saver::start(home.clone(), home.join("socket"), false).unwrap();
-    let taken =
-        Taken { pixels: pixels((600, 10), [9, 8, 7]), left_out: 2, folder: FOLDER.to_owned() };
+    let taken = Taken {
+        pixels: pixels((600, 10), [9, 8, 7]),
+        left_out: 2,
+        folder: PICTURE_FOLDER.to_owned(),
+    };
     let (made, path) = saves(&mut saver, taken.clone());
     let png = made.png;
     assert_eq!((decoded(&png).0, made.size), ((600, 10), (600, 10)));
@@ -238,7 +244,8 @@ fn a_picture_is_copied_and_saved_and_its_buttons_copy_it_again_and_delete_it() {
     notifyd.sent(10);
     notifyd.tells(&Told::Closed { id: 10, key: None });
     notifyd.presses(10, "delete");
-    let next = Taken { pixels: pixels((1, 1), [0; 3]), left_out: 0, folder: FOLDER.to_owned() };
+    let next =
+        Taken { pixels: pixels((1, 1), [0; 3]), left_out: 0, folder: PICTURE_FOLDER.to_owned() };
     saves(&mut saver, next);
     notifyd.sent(11);
     assert_eq!(files(&folder).len(), 2);
@@ -264,7 +271,38 @@ fn a_picture_that_cannot_be_saved_is_copied_and_the_notification_says_why() {
         let (sent, _) = notifyd.sent(1);
         assert_eq!(sent.title, "Picture not saved");
         assert!(sent.body.starts_with(why), "{}", sent.body);
-        assert!(sent.actions.is_empty());
+        // Something else may be on the clipboard by then.
+        notifyd.presses(1, "copy");
+        assert_eq!(copied(&mut saver), made.png);
     }
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn of_the_pictures_that_cannot_be_saved_the_last_few_are_kept_to_be_copied() {
+    let (home, listener) = home("unsaved");
+    fs::write(home.join("file"), "").unwrap();
+    let mut saver = Saver::start(home.clone(), home.join("socket"), false).unwrap();
+    let mut notifyd = None;
+    let pngs: Vec<Png> = (0..=UNSAVED_MOST as u8)
+        .map(|at| {
+            let pixels = pixels((4, 4), [at; 3]);
+            let (made, _) =
+                saves(&mut saver, Taken { pixels, left_out: 0, folder: "~/file".into() });
+            let notifyd = notifyd.get_or_insert_with(|| {
+                let mut notifyd = Notifyd::takes(&listener);
+                notifyd.request();
+                notifyd
+            });
+            notifyd.sent(u64::from(at));
+            made.png
+        })
+        .collect();
+    let mut notifyd = notifyd.unwrap();
+    notifyd.presses(1, "copy");
+    assert_eq!(copied(&mut saver), pngs[1]);
+    notifyd.presses(0, "copy");
+    let (told, _) = notifyd.sent(99);
+    assert_eq!(told.title, "Picture not copied");
     fs::remove_dir_all(home).unwrap();
 }

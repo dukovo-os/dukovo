@@ -41,6 +41,7 @@ mod lock;
 mod mouse;
 mod notifications;
 mod power;
+mod screen_capture;
 mod search;
 mod shared;
 mod shortcuts;
@@ -75,6 +76,7 @@ pub const PAGES: &[Page] = &[
     documents::PAGE,
     startup::PAGE,
     added::PAGE,
+    screen_capture::PAGE,
     search::PAGE,
     date_time::PAGE,
     accessibility::PAGE,

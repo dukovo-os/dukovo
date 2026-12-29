@@ -23,6 +23,8 @@
 //! The notification is sent on one connection to notifyd that stays open
 //! for the answers. Copy hands the file's bytes back again and Delete
 //! removes the file, each only while the file is the one that was written.
+//! Of a picture whose file could not be written Copy has the picture itself:
+//! something else may be on the clipboard by the time that is known.
 //! A notification that notifyd closed is forgotten, and so are the oldest
 //! beyond what notifyd keeps.
 
@@ -45,9 +47,6 @@ use super::taking::Pixels;
 use super::{Taken, WAITING_MOST};
 use crate::screens::scale_down;
 
-/// The folder pictures are saved in unless the person sets another.
-pub const FOLDER: &str = "~/pictures/screenshots";
-
 /// How wide the small picture on the notification is at most, in pixels.
 const SMALL_WIDTH: u32 = 480;
 
@@ -58,6 +57,11 @@ const ANSWER_TIME: Duration = Duration::from_secs(5);
 /// yet: longer than those of large screens take, and with what else the end
 /// waits for less than the keeper gives it.
 const FINISH_MOST: Duration = Duration::from_secs(2);
+
+/// How many pictures whose files could not be written are kept to be copied:
+/// each is a few megabytes, and on a disk that is full every one that is taken
+/// comes to them.
+const UNSAVED_MOST: usize = 3;
 
 /// Whom the notifications are from, as they say it.
 const APP: &str = "Pictures of the screen";
@@ -175,8 +179,8 @@ fn notification(saved: Result<&Written, &io::Error>, left_out: usize) -> Send {
             ("Picture saved", format!("{}{left_out}", written.name()), actions)
         }
         Err(why) => {
-            let why = in_words(why);
-            ("Picture not saved", format!("{why} It is copied, to paste.{left_out}"), Vec::new())
+            let body = format!("{} Copy it to paste it elsewhere.{left_out}", in_words(why));
+            ("Picture not saved", body, vec![action(COPY, "Copy")])
         }
     };
     Send { title: title.to_owned(), body, app: Some(APP.to_owned()), actions, ..Send::default() }
@@ -296,6 +300,15 @@ struct Held {
     folder: String,
 }
 
+/// What the buttons of a picture's notification are for.
+enum Of {
+    /// The file that was written.
+    File(Written),
+    /// A picture whose file could not be, while it is one of the last
+    /// [`UNSAVED_MOST`].
+    Unsaved(Option<Png>),
+}
+
 /// The thread's own side.
 struct Thread {
     home: PathBuf,
@@ -310,9 +323,9 @@ struct Thread {
     last: u32,
     /// The connection that hears the buttons, once one was made.
     notifyd: Option<Client>,
-    /// The notifications that are kept, by their numbers, and the file of
-    /// each: as many as notifyd keeps of one sender, the oldest first.
-    sent: VecDeque<(u64, Written)>,
+    /// The notifications that are kept, by their numbers, and what each is of:
+    /// as many as notifyd keeps of one sender, the oldest first.
+    sent: VecDeque<(u64, Of)>,
 }
 
 impl Thread {
@@ -396,19 +409,29 @@ impl Thread {
         let path = written.as_ref().ok().map(|written| written.path().to_owned());
         self.say(Heard::Written(number, path));
         let send = notification(written.as_ref(), left_out);
-        match (self.send(send, &small), written) {
-            (Ok(id), Ok(written)) => {
-                self.sent.push_back((id, written));
-                if self.sent.len() > notifications::KEPT_EACH {
-                    self.sent.pop_front();
-                }
+        match self.send(send, &small) {
+            Ok(id) => {
+                let of = written.map_or_else(|_| Of::Unsaved(Some(png)), Of::File);
+                self.keep(id, of);
             }
-            (Ok(_), Err(_)) => {}
-            (Err(why), _) => {
+            Err(why) => {
                 self.notifyd = None;
                 eprintln!("desktop: a picture's notification could not be sent: {why}");
             }
         }
+    }
+
+    /// Keeps what the notification `id` is of, and lets the oldest go.
+    fn keep(&mut self, id: u64, of: Of) {
+        self.sent.push_back((id, of));
+        if self.sent.len() > notifications::KEPT_EACH {
+            self.sent.pop_front();
+        }
+        let unsaved = self.sent.iter_mut().rev().filter_map(|(_, of)| match of {
+            Of::Unsaved(png) => Some(png),
+            Of::File(_) => None,
+        });
+        unsaved.skip(UNSAVED_MOST).for_each(|png| *png = None);
     }
 
     /// Sends `send` with the PNG `small` and returns its number. What is
@@ -453,15 +476,12 @@ impl Thread {
         }
     }
 
-    /// Tells the person that the button `action` did nothing with the file
-    /// `written`, and why.
-    fn did_not(&mut self, action: &str, written: &Written, why: &io::Error) {
-        eprintln!("desktop: {}: {why}", written.name());
+    /// Tells the person that the button `action` did nothing, and why.
+    fn did_not(&mut self, action: &str, body: String) {
         let title =
             if action == COPY { "Picture not copied" } else { "Picture not deleted" }.to_owned();
-        let body = format!("{} is gone, or another file has its name.", written.name());
         let app = Some(APP.to_owned());
-        // The line above has said it where a notification cannot.
+        // A line in the log has said it where a notification cannot.
         let _ = self.send(Send { title, body, app, ..Send::default() }, &[]);
     }
 
@@ -469,20 +489,35 @@ impl Thread {
     /// that is gone.
     fn told(&mut self, told: Told) {
         match told {
-            Told::Answer(Answer { id, action: Some(action), .. }) => {
-                let written = self.sent.iter().find(|(of, _)| *of == id);
-                let Some((_, written)) = written.cloned() else { return };
-                let done = match action.as_str() {
-                    COPY => written.read().map(|bytes| self.say(Heard::Copied(Arc::new(bytes)))),
-                    DELETE => written.delete(),
-                    _ => return,
-                };
-                if let Err(why) = done {
-                    self.did_not(&action, &written, &why);
-                }
-            }
+            Told::Answer(Answer { id, action: Some(action), .. }) => self.pressed(id, &action),
             Told::Closed { id, .. } => self.sent.retain(|(of, _)| *of != id),
             _ => {}
+        }
+    }
+
+    /// The person pressed the button `action` of the notification `id`.
+    fn pressed(&mut self, id: u64, action: &str) {
+        let of = self.sent.iter().find(|(other, _)| *other == id).map(|(_, of)| of);
+        let (name, done) = match (of, action) {
+            (Some(Of::File(written)), COPY) => (written.name(), written.read().map(Some)),
+            (Some(Of::File(written)), DELETE) => (written.name(), written.delete().map(|()| None)),
+            (Some(Of::Unsaved(Some(png))), COPY) => {
+                let png = png.clone();
+                return self.say(Heard::Copied(png));
+            }
+            (Some(Of::Unsaved(None)), COPY) => {
+                eprintln!("desktop: a picture that could not be saved is kept no more");
+                return self.did_not(action, "Others were taken since that are not saved.".into());
+            }
+            _ => return,
+        };
+        match done {
+            Ok(Some(bytes)) => self.say(Heard::Copied(Arc::new(bytes))),
+            Ok(None) => {}
+            Err(why) => {
+                eprintln!("desktop: {name}: {why}");
+                self.did_not(action, format!("{name} is gone, or another file has its name."));
+            }
         }
     }
 }

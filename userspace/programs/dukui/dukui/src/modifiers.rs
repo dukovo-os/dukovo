@@ -226,6 +226,9 @@ pub(crate) struct Modifiers {
     pub(crate) holds_notes: bool,
     /// Whether `.own_focus_ring()` keeps the focus ring from it.
     pub(crate) own_ring: bool,
+    /// The outline that the focus ring follows where the element is not cut to
+    /// one: a button's, unless a control of another shape says its own.
+    pub(crate) ring: Option<Outline>,
 }
 
 impl Modifiers {

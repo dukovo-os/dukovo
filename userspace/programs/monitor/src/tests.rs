@@ -794,3 +794,25 @@ fn measure(count: u64, kib: impl Fn() -> u32) {
     let more = kib().saturating_sub(before);
     println!("{count}: a second's update in {:?}, {more} KiB more", spent / 60);
 }
+
+/// The "Go on" of a paused row is in the row, which is read as one: with the
+/// keyboard on it the reader said nothing.
+#[test]
+fn the_way_through_the_window_by_tab_is_told_at_each_step() {
+    let mut computer = Computer::new();
+    computer.process(300).stopped = true;
+    computer.write();
+    let mut seen = Seen::new(computer);
+    seen.go(5);
+    let words = |seen: &mut Seen| seen.app.focused().map(|at| at.text()).unwrap_or_default();
+    while words(&mut seen) != "Who uses most" {
+        seen.app.press("Tab");
+    }
+    let mut told = Vec::new();
+    for key in ["End", "Tab", "Shift+Tab"] {
+        seen.app.press(key);
+        told.push(words(&mut seen));
+    }
+    let row = "Photo import: paused, 312 MB memory";
+    assert_eq!(told, [row, "Go on", row]);
+}

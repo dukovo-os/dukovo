@@ -682,6 +682,10 @@ mod tests {
         assert_eq!(picture(ModifiersState { ctrl: true, ..Default::default() }), None);
         assert_eq!(picture(ModifiersState { shift: true, ..Default::default() }), None);
         assert_eq!(BUILT.picture(&held(false, false), KEY_S), None);
+        let shift = |logo| ModifiersState { shift: true, ..held(false, logo) };
+        assert_eq!(BUILT.picture(&shift(true), KEY_S), Some(Shot::Part));
+        assert_eq!(BUILT.picture(&shift(false), KEY_S), None);
+        assert_eq!(BUILT.picture(&held(false, true), KEY_S), None, "it searches");
     }
 
     #[test]

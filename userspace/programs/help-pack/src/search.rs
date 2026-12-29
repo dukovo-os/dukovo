@@ -33,6 +33,11 @@ const FORM: f32 = 3.0;
 const BEGINS: f32 = 1.5;
 const MISTYPED: f32 = 1.5;
 
+/// What the manual of another program than the system's own counts, unless
+/// the program is asked for by its name: hundreds of them say "file", "back"
+/// and "password" of something else than the person means.
+const OF_ANOTHER: f32 = 0.4;
+
 /// The endings that make another form of an English word.
 const ENDINGS: &[&str] = &["ing", "es", "ed", "er", "s", "d", "e"];
 
@@ -58,11 +63,21 @@ impl Pack {
         let mut found: Vec<(u32, f32)> = found
             .into_iter()
             .filter(|(_, (count, _))| count * 2 >= best)
-            .map(|(page, (count, sum))| (page, sum * f32::from(count)))
+            .map(|(page, (count, sum))| {
+                (page, sum * f32::from(count) * self.meant_by(page, &wanted))
+            })
             .collect();
         found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         let page = |(at, _): (u32, f32)| self.index.pages.get(at as usize);
         found.into_iter().filter_map(page).take(most).collect()
+    }
+
+    /// How much of what the page `at` counts is left, as what it is about is
+    /// what the words `wanted` mean.
+    fn meant_by(&self, at: u32, wanted: &[String]) -> f32 {
+        let Some(page) = self.index.pages.get(at as usize) else { return 0.0 };
+        let named = || words(&page.id).next().is_some_and(|name| wanted.contains(&name));
+        if page.of_another && !named() { OF_ANOTHER } else { 1.0 }
     }
 
     /// The pages that `word` counts for, and how much for each.
@@ -72,7 +87,7 @@ impl Pack {
         // "deleted" and "deleting" are both forms of what begins "delet".
         for ending in ENDINGS {
             if let Some(stem) = word.strip_suffix(ending).filter(|stem| stem.len() >= 3) {
-                self.add_beginning(&mut pages, stem, FORM);
+                self.add_forms(&mut pages, stem);
                 break;
             }
         }
@@ -103,6 +118,17 @@ impl Pack {
                 _ => BEGINS,
             };
             self.add(pages, known, times);
+        }
+    }
+
+    /// Adds the pages with a form of the word whose letters without its
+    /// ending are `stem`. "Filter" begins as "file" does and is another word.
+    fn add_forms(&self, pages: &mut HashMap<u32, f32>, stem: &str) {
+        let begins = self.index.words.range(stem.to_owned()..);
+        for (known, _) in begins.take_while(|(known, _)| known.starts_with(stem)) {
+            let ending = &known[stem.len()..];
+            let is_form = ending.is_empty() || ENDINGS.contains(&ending) || ending == "ion";
+            self.add(pages, known, if is_form { FORM } else { BEGINS });
         }
     }
 

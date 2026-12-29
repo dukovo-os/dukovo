@@ -981,9 +981,10 @@ asks for one with a key (*desktop*(1), *KEYS*), in the desktop's shell or
 in a window's menu. No program can ask for one, and none is told of one.
 The keys of the test input (*TEST INPUT*) take none.
 
-*Print* has every screen stand still and dimmed until the person has marked
-what they want. desktopd draws the bar for it at the bottom of the screen that
-the pointer is on (ADR 1317), with an area chosen each time:
+*Print*, or *Super+Shift+S*, has every screen stand still and dimmed until the
+person has marked what they want. desktopd draws the bar for it at the bottom of the screen that
+the pointer is on (ADR 1317), with an area chosen each time unless
+*picture_as_last* is set (*windowd.json*(5)):
 
 *Area*
 	A drag marks a part, with its size in pixels at its corner, and letting
@@ -992,7 +993,8 @@ the pointer is on (ADR 1317), with an area chosen each time:
 	pixel, and with *Ctrl* by 16; with *Shift* they change its size, and
 	one that is held goes on. A drag with *Shift* keeps the shape the part
 	has. *Enter* takes the part, or the whole screen where none is marked.
-	The part that was taken last is there the next time.
+	The part that was taken last is there the next time. With
+	*picture_stays* each part stays, as with *Alt*.
 
 	The pixels around the pointer show large beside it, with the place and
 	the color. *C* copies the color's code.
@@ -1009,6 +1011,7 @@ taken at once or after 3 or 10 seconds. The desktop goes on meanwhile, with the
 seconds that are left in a corner, and what was marked is taken as it is then:
 for a menu that a key would close. *Esc* ends the count.
 
+The gear leaves the marking and opens the page of Settings for all this.
 What is chosen on the bar holds until the session ends. Where desktopd does not
 run or does not answer for a second, windowd draws a bar of its own on top of
 the screen, with *A part*, *A window*, *The whole screen* and *In 5 seconds*,
@@ -1024,6 +1027,12 @@ the screen the pointer is on, for five seconds or for as long as the person uses
 it. Its file is written as it goes from there, and sooner when it is dragged or
 opened, when the next picture is taken, and when the session ends. Where desktopd
 does not run and while the session is locked, it is written at once.
+
+The keys reach all of this. *Tab* goes through the bar and *Space* presses what
+it is at. The screen reader says what each choice has the arrows do, each window
+and screen they come to, the seconds of a count, and what was taken with its
+width and height. *Super+A* sends the keyboard to the small picture, which stays
+while it has it, and back.
 
 A picture has the screen's own pixels, without what lies over them for
 the person's eyes alone: the color filter, the tint, the magnifier, the

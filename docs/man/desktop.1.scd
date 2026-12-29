@@ -1368,7 +1368,7 @@ letter.
 	choose a line, *Enter* takes it, and *Esc* puts the menu away. *Right*
 	opens the menu of a line that has one, and *Left* closes that.
 
-*Print*
+*Print*, *Super+Shift+S*
 	Has the screens stand still for you to mark what a picture is taken
 	of: a part, a window or a whole screen (*windowd*(1), *PICTURES OF THE
 	SCREEN*).
@@ -1471,8 +1471,10 @@ The touchpad key, *Super+Ctrl+F24*
 
 *Super+A*
 	Sends the keyboard to the card that asks you something, and back
-	(*windowd*(1), *CARDS*). With no card, lists what AI clients do now, as
-	a press on the mark that names one does (*windowd*(1), *AI CLIENTS*).
+	(*windowd*(1), *CARDS*). With no card, sends it to the small picture of
+	the screen that was just taken, and back (*windowd*(1), *PICTURES OF THE
+	SCREEN*). With neither, lists what AI clients do now, as a press on the
+	mark that names one does (*windowd*(1), *AI CLIENTS*).
 
 *Shift* five times
 	Turns sticky keys on, or off if they are on (*STICKY AND SLOW

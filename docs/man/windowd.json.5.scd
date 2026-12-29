@@ -832,12 +832,16 @@ it was before it.
 
 # PICTURES OF THE SCREEN
 
-Two keys of the object itself, in no group, say how a picture of the
-screen is saved (*windowd*(1), *PICTURES OF THE SCREEN*):
+Five keys of the object itself, in no group, say how a picture of the
+screen is taken and saved (*windowd*(1), *PICTURES OF THE SCREEN*). The page
+*Screen capture* of Settings has them:
 
 ```
 "picture_folder": "~/pictures/screenshots",
-"picture_pointer": false
+"picture_pointer": false,
+"picture_shadow": false,
+"picture_stays": false,
+"picture_as_last": false
 ```
 
 *picture_folder*
@@ -849,6 +853,20 @@ screen is saved (*windowd*(1), *PICTURES OF THE SCREEN*):
 *picture_pointer*
 	*true* has the pointer in a picture of a screen or a part, as it was
 	when the picture was asked for. As built it is *false*.
+
+*picture_shadow*
+	*true* has a window's shadow in the picture of that window, on a clear
+	ground. As built it is *false*. The bar has both of these too, for one
+	picture and those after it.
+
+*picture_stays*
+	*true* has the frame around a part stay once it is drawn, with its
+	handles, until *Enter* takes it. As built it is *false*: letting go
+	takes the part, and *Alt* held then has the frame stay.
+
+*picture_as_last*
+	*true* has the bar open with what the last picture was of: an area, a
+	window or a screen. As built it is *false*: it opens with an area.
 
 # GLOBAL SHORTCUTS
 
@@ -987,7 +1005,7 @@ sleep             Sleep
 end               Ctrl+Alt+Backspace
 secure            Ctrl+Alt+Delete
 console           Ctrl+Alt+F1 to Ctrl+Alt+F12
-picture_part      Print
+picture_part      Print or Super+Shift+S
 picture_window    Alt+Print
 picture_screen    Super+Print
 magnify           Super++

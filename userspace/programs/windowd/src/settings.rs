@@ -34,7 +34,7 @@ use settings_file::desktop::{Switcher, Whose};
 use settings_file::hours::{self, WallClock};
 use settings_file::keys::DesktopKeys;
 use settings_file::region::{Region, formats_of_session, is_tag, tag_of_locale};
-use settings_file::windows::{fixed_keys, fixes, takes};
+use settings_file::windows::{PICTURE_FOLDER, fixed_keys, fixes, names_a_folder, takes};
 use settings_file::{Reading, object_of, with};
 use touchpad::{ClickMethod, PalmRule, ThreeFingerTap};
 use window_frame::theme::{self, Chosen, Scheme};
@@ -44,7 +44,6 @@ use window_protocols::look::{Measurement, Temperature};
 use crate::global_shortcuts::{self, Kept};
 use crate::magnify::{self, LENS_BUILT, LENS_LEAST, PERCENT_LEAST, PERCENT_MOST};
 use crate::mouse_keys;
-use crate::screen_picture::saving::FOLDER;
 use screen_colors::filter::Kind;
 
 pub mod at_sign_in;
@@ -609,14 +608,6 @@ fn names_a_theme(name: &str) -> bool {
         && name.chars().all(|letter| plain(letter) || letter == '-')
 }
 
-/// Whether `folder` names a folder in full: from the top, or from the
-/// person's home folder with `~/`. It is no longer than a path may be, and
-/// what is said of it holds no control character.
-fn names_a_folder(folder: &str) -> bool {
-    let whole = folder.starts_with('/') || folder.starts_with("~/");
-    whole && folder.len() < libc::PATH_MAX as usize && !folder.contains(char::is_control)
-}
-
 /// The most seconds a screen may stay unused before it locks: a day.
 const LOCK_AFTER_SECONDS: RangeInclusive<u32> = 0..=86400;
 
@@ -731,6 +722,13 @@ pub struct Settings {
     pub picture_folder: String,
     /// Whether the pointer is in those pictures.
     pub picture_pointer: bool,
+    /// Whether a window has its shadow in the picture of it.
+    pub picture_shadow: bool,
+    /// Whether the frame around a part stays until Enter once it is drawn.
+    pub picture_stays: bool,
+    /// Whether the bar opens with what the last picture was of, and not with
+    /// an area each time.
+    pub picture_as_last: bool,
     /// Whether a box shows around what the screen reader reads
     /// (ADR 0883).
     pub reader_mark: bool,
@@ -808,8 +806,11 @@ impl Default for Settings {
             pointer: PointerLooks::default(),
             middle_click_paste: false,
             locate_pointer: false,
-            picture_folder: FOLDER.to_owned(),
+            picture_folder: PICTURE_FOLDER.to_owned(),
             picture_pointer: false,
+            picture_shadow: false,
+            picture_stays: false,
+            picture_as_last: false,
             reader_mark: true,
             colors: Colors::default(),
             tint: Tint::default(),
@@ -1058,9 +1059,14 @@ impl Settings {
                     }
                     continue;
                 }
-                "picture_pointer" => {
-                    let shows = reading.flag(key, value);
-                    self.picture_pointer = shows.unwrap_or(self.picture_pointer);
+                "picture_pointer" | "picture_shadow" | "picture_stays" | "picture_as_last" => {
+                    let set = match key.as_str() {
+                        "picture_pointer" => &mut self.picture_pointer,
+                        "picture_shadow" => &mut self.picture_shadow,
+                        "picture_stays" => &mut self.picture_stays,
+                        _ => &mut self.picture_as_last,
+                    };
+                    *set = reading.flag(key, value).unwrap_or(*set);
                     continue;
                 }
                 "region" => {
@@ -1869,6 +1875,11 @@ mod tests {
                     accepted(json!("23:59"));
                     refused(json!("24:00"));
                 }
+                Takes::Folder(_) => {
+                    accepted(json!("~/shots"));
+                    accepted(json!("/shots"));
+                    refused(json!("shots"));
+                }
                 Takes::Flag(built) => {
                     accepted(json!(!built));
                     refused(json!("yes"));
@@ -2077,6 +2088,26 @@ mod tests {
             let wrong = settings.lay("a", &text, Whose::Person);
             assert_eq!(wrong.len(), 1, "{folder}");
             assert_eq!(settings.picture_folder, "~/shots");
+        }
+    }
+
+    #[test]
+    fn a_picture_s_shadow_its_frame_and_what_the_bar_opens_with_are_each_set_by_itself() {
+        type Of = fn(&Settings) -> bool;
+        let keys: [(&str, Of); 3] = [
+            ("picture_shadow", |set| set.picture_shadow),
+            ("picture_stays", |set| set.picture_stays),
+            ("picture_as_last", |set| set.picture_as_last),
+        ];
+        for (key, _) in keys {
+            let mut settings = Settings::default();
+            let wrong = settings.lay("a", &format!(r#"{{"{key}": true}}"#), Whose::Person);
+            assert!(wrong.is_empty(), "{wrong:?}");
+            for (other, of) in keys {
+                assert_eq!(of(&settings), other == key, "{other} with {key}");
+            }
+            let wrong = settings.lay("a", &format!(r#"{{"{key}": 1}}"#), Whose::Person);
+            assert_eq!(wrong.len(), 1, "{key}");
         }
     }
 

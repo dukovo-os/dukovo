@@ -271,10 +271,10 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+Ctrl+S | Turns the screen reader on and off, in a desktop you signed in to at the screen ([The screen reader and braille](#the-screen-reader-and-braille)). |
 | Super+N | With the taskbar, opens the center with the notifications and puts it away. So does a tap of four fingers on the touchpad. |
 | Super+Shift+N | Closes the notifications that the desktop shows itself ([Notifications](#notifications)). |
-| Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, lists what AI clients do now ([AI clients](#ai-clients)). |
+| Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, puts it on the small picture that was just taken ([Pictures of the screen](#pictures-of-the-screen)), or lists what AI clients do now ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
-| Print | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
+| Print, Super+Shift+S | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
 | Alt+Print, Super+Print | Take a picture of the window you work in, or of the screen the pointer is on. |
 | The volume keys | In a graphical session, louder or quieter by 5 in a hundred, and mute, with the level shown on the screen. |
 | Ctrl+Alt+T | Opens a terminal in the desktop. It does nothing while the screen is locked. |
@@ -1025,8 +1025,8 @@ program still uses it, you are told which.
 
 ## Pictures of the screen
 
-Press Print. The screens stand still and dim, and a bar at the bottom offers
-what the picture is of:
+Press Print, or Super+Shift+S. The screens stand still and dim, and a bar at the
+bottom offers what the picture is of:
 
 - **Area**: drag to mark a part. Letting go takes it. Hold Alt as you let go, and
   the frame stays: pull its handles, move it with the arrow keys by one dot, or
@@ -1048,6 +1048,17 @@ so. A window that hides its contents, and one that runs as the
 administrator, are a plain plate in it. No program can take a picture of the
 screen unless you allow it and pick what it sees, and an AI client that works in
 your windows can take none.
+
+With the keys alone, Tab goes through the bar and Space presses a choice. The
+arrows move the frame, or go from window to window or from screen to screen, and
+Enter takes what is marked. The screen reader says each of them, and what was
+taken with its size. Super+A puts the keyboard on the small picture: Enter opens
+it, the menu key has the rest, and Super+A or Esc goes back. Once it is gone, its
+notification is in the notification center (Super+N).
+
+The gear on the bar opens **Settings > Screen capture**: where the pictures go,
+whether the bar begins with what you took last, whether a frame waits for Enter
+without Alt, and whether a window's shadow and the pointer are in the picture.
 
 ## A color of the screen
 

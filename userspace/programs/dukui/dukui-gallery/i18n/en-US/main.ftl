@@ -29,6 +29,7 @@ welcome-switches = Press Ctrl+Shift+I for the inspector. Its Switches panel chan
 unavailable-reason = This one is switched off to show how it looks
 caption-rest = Push button, main button, icon button, round button and button with a badge, then each unavailable
 caption-on = Toggle button
+caption-options = Options of the button beside them
 caption-held = Button that destroys, and one that has to be held
 caption-working = Work under way
 caption-menus = Menu button and split button

@@ -40,11 +40,16 @@ use crate::screen_picture::marking::{
 };
 use crate::screen_picture::saving::Png;
 use crate::screen_picture::taking::{self, On, Pixels};
-use crate::screen_picture::{Asked, Counting, HeldArrow, Shown, Stage, Taken, Then, WAITING_MOST};
+use crate::screen_picture::{
+    Asked, Counting, HeldArrow, Picturing, Shown, Stage, Taken, Then, WAITING_MOST,
+};
 use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::surfaces::Panel;
 use crate::tips::Help;
+
+/// What the reader calls a picture of a part of a screen.
+const A_PART: &str = "a part";
 
 impl<L: Link> Desktop<L>
 where
@@ -285,6 +290,7 @@ where
             place.overlaps(on.area) && !screen.pixels_of(**place).shared(&part).is_empty()
         };
         let left_out = places(&self.shell.windows, For::Person).iter().filter(is_in).count();
+        let of = if part == whole { self.called(on.area) } else { A_PART.to_owned() };
         for pixels in stills {
             let pixels = if part == whole {
                 pixels
@@ -292,7 +298,7 @@ where
                 let still = Picture::of_screen(on.zoom, on.size, &pixels.bytes);
                 Pixels { size: (part.w as u32, part.h as u32), bytes: still.part(part) }
             };
-            self.keep_picture(pixels, left_out);
+            self.keep_picture(pixels, left_out, &of);
         }
         Ok(())
     }
@@ -336,19 +342,34 @@ where
         if shadow {
             pixels = taking::with_shadow(&mut self.renderer, windows, framed, &pixels)?;
         }
-        self.keep_picture(pixels, 0);
+        let of = format!("the window {}", framed.title());
+        self.keep_picture(pixels, 0, &of);
         Ok(())
     }
 
-    /// Keeps `pixels` for `main` to have saved, unless too many wait.
-    fn keep_picture(&mut self, pixels: Pixels, left_out: usize) {
+    /// What the reader calls a picture of the screen at `area`: by its number
+    /// where there are several.
+    fn called(&self, area: Rectangle<i32, Logical>) -> String {
+        let screens = self.screens.as_pictured();
+        match screens.iter().position(|screen| screen.area == area) {
+            Some(at) if screens.len() > 1 => format!("screen {} of {}", at + 1, screens.len()),
+            _ => "the screen".to_owned(),
+        }
+    }
+
+    /// Keeps `pixels` for `main` to have saved, unless too many wait. The
+    /// reader says that they are `of` this, and how many, which is what a
+    /// person sees of the small picture.
+    fn keep_picture(&mut self, pixels: Pixels, left_out: usize, of: &str) {
         if self.picturing.taken.len() >= WAITING_MOST {
             self.pictures_wait();
             return;
         }
         let folder = self.picturing.folder.clone();
+        let (width, height) = pixels.size;
         self.picturing.taken.push(Taken { pixels, left_out, folder });
-        self.shell.reader.did("Picture taken");
+        let says = format!("Picture of {of} taken, {width} by {height} pixels");
+        self.shell.reader.did(&says);
     }
 
     /// Tells the person that a picture was not kept, as too many wait to be
@@ -411,6 +432,7 @@ where
         } else {
             Marking::new(screens, seen, at)
         };
+        marking.have_parts_stay(self.picturing.choices.stays && !is_for_app);
         if let Some((area, part)) = self.picturing.last.filter(|_| !is_for_app) {
             let screen = marking.screens().iter().position(|screen| screen.area == area);
             screen.into_iter().for_each(|screen| marking.with_part(screen, part));
@@ -419,12 +441,15 @@ where
         let does = if for_app.is_some() { "Mark what it gets" } else { "Take a picture" };
         self.shell.reader.did(does);
         self.picturing.for_app = for_app;
-        self.shell.reader.did(&marking.says());
         let pointer = (pointer, self.picturing.choices.pointer);
         let shown = Shown::new(&dress, marking, stills, windows, left_out, pointer);
         self.picturing.stage = Some(Stage::Marking(Box::new(shown)));
         if !is_for_app {
             self.begin_shot_bar(monotonic_ns());
+        }
+        if let Some(marking) = self.picturing.marking() {
+            let says = if is_for_app { marking.says() } else { marking.says_way() };
+            self.shell.reader.did(&says);
         }
         self.shell.changed.windows = true;
         Ok(())
@@ -524,6 +549,9 @@ where
         if !self.picturing.marks() {
             return false;
         }
+        if self.shell.clipboard.inputs.driven {
+            return self.driven_button(code, pressed);
+        }
         if self.bar_button(time_ns, at, code, pressed) {
             return true;
         }
@@ -546,11 +574,31 @@ where
         true
     }
 
+    /// A program that drives the desktop has the button `code` go down or up
+    /// while the person marks: nothing hears it, and what the person holds they
+    /// hold still. Returns whether that is so, and not where the button went
+    /// down before the marking began.
+    fn driven_button(&mut self, code: u16, pressed: bool) -> bool {
+        let Picturing { driven, on_bar, .. } = &mut self.picturing;
+        if pressed {
+            driven.push(code);
+        } else if let Some(was) = driven.iter().position(|other| *other == code) {
+            driven.swap_remove(was);
+        } else {
+            return self.on_banner.contains(&code) || on_bar.contains(&code);
+        }
+        true
+    }
+
     /// The pointer is to go to `at`. Returns whether the person marks: no
-    /// program hears of the motion then.
+    /// program hears of the motion then. It goes nowhere for a program that
+    /// drives the desktop, which would move what the person drags.
     pub(super) fn marking_moves(&mut self, time_ns: u64, at: Point<f64, Logical>) -> bool {
         if !self.picturing.marks() {
             return false;
+        }
+        if self.shell.clipboard.inputs.driven {
+            return true;
         }
         let on_bar = self.bar_moves(time_ns, at);
         self.screens.point(at);
@@ -678,6 +726,9 @@ where
     fn does_then(&mut self, then: Then) {
         // The session may be locked by now, or a card up.
         if !self.lets_picture() {
+            if self.shows_here() {
+                self.tell("No picture", "A question came first. Answer it, and press Print again.");
+            }
             return;
         }
         let done = match then {
@@ -699,8 +750,12 @@ where
             let how = (Some(shown), self.picturing.choices.shadow);
             return self.picture_window(&shown.windows[at], For::Person, how);
         }
+        let of = match thing {
+            Thing::Screen(on) => self.called(shown.marking.screens()[on].area),
+            Thing::Part(..) | Thing::Window(_) => A_PART.to_owned(),
+        };
         if let Some((pixels, left_out)) = shown.taken(thing) {
-            self.keep_picture(pixels, left_out);
+            self.keep_picture(pixels, left_out, &of);
         }
         Ok(())
     }
@@ -709,8 +764,17 @@ where
     /// where it is, and one that held it has it back where it was.
     pub(super) fn end_marking(&mut self, time_ns: u64) {
         self.shell.changed.windows = true;
+        self.let_buttons_go();
         let at = self.picturing.held_at.take().unwrap_or_else(|| self.shell.pointer_at());
         self.put(time_ns, at);
+    }
+
+    /// The buttons that are held as a marking ends are the next one's no more:
+    /// one that the bar had comes up for it as for any panel, and one that a
+    /// program held for nobody.
+    fn let_buttons_go(&mut self) {
+        self.picturing.on_bar.clear();
+        self.on_banner.append(&mut self.picturing.driven);
     }
 
     /// Whatever is under way of a picture ends without one: the session
@@ -718,7 +782,7 @@ where
     pub(super) fn drop_marking(&mut self) {
         self.picturing.held_at = None;
         self.picturing.arrow = None;
-        self.picturing.on_bar.clear();
+        self.let_buttons_go();
         if let Some(object) = self.picturing.for_app.take() {
             // The app hears of the lock, if it is that.
             self.settle_captures();

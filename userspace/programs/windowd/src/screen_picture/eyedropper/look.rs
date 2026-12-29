@@ -20,8 +20,9 @@ use crate::picture::Picture;
 use crate::scene::{Onto, Piece};
 use crate::screen_picture::marking::look::{draw_box, rooms};
 
-/// How many pixels show large, across and down: an odd number, so that one is
-/// in the middle.
+/// How many pixels show large, across at the least and down: an odd number, so
+/// that one is in the middle. More do across where the words under them need
+/// the room.
 const SHOWN: (i32, i32) = (11, 9);
 
 /// The side of a pixel that shows large, in points.
@@ -85,29 +86,47 @@ fn beside(at: (i32, i32), size: (i32, i32), screen: (i32, i32), away: i32) -> (i
     (place(at.0, size.0, screen.0), place(at.1, size.1, screen.1))
 }
 
+/// What two lines under the pixels that show large say.
+pub struct Under<'a> {
+    /// The first line.
+    pub first: &'a str,
+    /// The second, as dark or light as the first.
+    pub second: &'a str,
+    /// What follows it in a quieter color.
+    pub aside: &'a str,
+    /// The longest that the second line comes to with its aside. The box has
+    /// room for it whatever they are now, so that it keeps its size while the
+    /// pointer moves.
+    pub longest: &'a str,
+}
+
 /// The pixels around the pixel `at` of `still`, the picture of a screen of
-/// `size` pixels at `zoom`, each large, and two lines of `says` under them.
+/// `size` pixels at `zoom`, each large, and `under` them two lines.
 pub fn draw_large(
     dress: &Dress,
     (zoom, screen): (Zoom, (i32, i32)),
     still: &Picture,
     at: (i32, i32),
-    [first, second]: [&str; 2],
+    under: &Under<'_>,
 ) -> Picture {
     let theme = &dress.theme.zoomed(zoom);
     let (colors, letters, line) = (&theme.consent, &*dress.letters, theme.hairline);
     let (aside, above, _) = rooms(theme);
     let (face, small) = (theme.text.title_face(), theme.text.menu_face());
     let side = SIDE * line;
-    let grid = (SHOWN.0 * side, SHOWN.1 * side);
+    let widest = letters.width(face, under.first).max(letters.width(small, under.longest));
+    // Two more at a time keep the one that is pointed at in the middle.
+    let more = (widest + aside - SHOWN.0 * side + 2 * side - 1).max(0) / (2 * side) * 2;
+    let shown = (SHOWN.0 + more, SHOWN.1);
+    let grid = (shown.0 * side, shown.1 * side);
     let foot = above + letters.rows(face) + letters.rows(small) + above;
     // The line around the box goes past it, and is a part of it here.
     let edge = 2 * line;
     let size = (grid.0 + 2 * edge, grid.1 + foot + 2 * edge);
     let (x, y) = beside(at, size, screen, AWAY * line);
     let around = Rect::new(x, y, size.0, size.1);
-    let from = (at.0 - SHOWN.0 / 2, at.1 - SHOWN.1 / 2);
-    let there = Rect::new(from.0, from.1, SHOWN.0, SHOWN.1);
+    let from = (at.0 - shown.0 / 2, at.1 - shown.1 / 2);
+    let there = Rect::new(from.0, from.1, shown.0, shown.1);
     let seen = there.shared(&Rect::new(0, 0, screen.0, screen.1));
     let pixels = still.part(seen);
     Picture::of(zoom, around.grown(line), |canvas| {
@@ -128,9 +147,12 @@ pub fn draw_large(
         outline(canvas, cell(at.0, at.1).grown(line), line, colors.warn);
         let room = grid.0 - aside;
         let (left, top) = (corner.0 + aside / 2, corner.1 + grid.1 + above);
-        words(canvas, letters, (left, top), room, face, first, colors.text, None);
-        let under = top + letters.rows(face);
-        words(canvas, letters, (left, under), room, small, second, colors.muted, None);
+        words(canvas, letters, (left, top), room, face, under.first, colors.text, None);
+        let top = top + letters.rows(face);
+        words(canvas, letters, (left, top), room, small, under.second, colors.text, None);
+        let after = letters.width(small, under.second);
+        let (left, room) = (left + after, room - after);
+        words(canvas, letters, (left, top), room, small, under.aside, colors.muted, None);
     })
 }
 
@@ -197,11 +219,14 @@ impl Drawn {
     /// `still`, if they are not drawn.
     pub fn settle(&mut self, dress: &Dress, still: &Still, at: At, color: Option<[u8; 3]>) {
         if self.large.as_ref().is_none_or(|(was, _)| *was != at) {
-            // Where no program is told the color, that is what it says.
-            let hidden = || (HIDDEN.to_owned(), "No app is told it".to_owned());
+            // Where no program is told the color, that is what it says, which
+            // is longer than any color's name.
+            let longest = "No app is told it";
+            let hidden = || (HIDDEN.to_owned(), longest.to_owned());
             let (code, name) = color.map_or_else(hidden, |color| (code(color), called(color)));
+            let under = Under { first: &code, second: "", aside: &name, longest };
             let on = (still.on.zoom, still.on.size);
-            let large = draw_large(dress, on, &still.picture, at.1, [&code, &name]);
+            let large = draw_large(dress, on, &still.picture, at.1, &under);
             self.large = Some((at, large));
         }
     }

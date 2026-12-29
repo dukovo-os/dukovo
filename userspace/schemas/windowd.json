@@ -836,6 +836,21 @@
       "description": "Whether a picture of the screen has the pointer in it.",
       "type": "boolean"
     },
+    "picture_shadow": {
+      "title": "Shadow in pictures",
+      "description": "Whether the picture of a window has its shadow in it.",
+      "type": "boolean"
+    },
+    "picture_stays": {
+      "title": "Frame stays",
+      "description": "Whether the frame around a part of the screen stays until Enter once it is drawn.",
+      "type": "boolean"
+    },
+    "picture_as_last": {
+      "title": "Same as last time",
+      "description": "Whether the bar opens with what the last picture was of, and not with an area.",
+      "type": "boolean"
+    },
     "at_sign_in": {
       "title": "At sign-in",
       "description": "The command your desktop starts with when you sign in, as a list of words. It counts in your own file alone.",
@@ -957,7 +972,10 @@
           "keys.apps",
           "global_shortcuts",
           "picture_folder",
-          "picture_pointer"
+          "picture_pointer",
+          "picture_shadow",
+          "picture_stays",
+          "picture_as_last"
         ]
       }
     }

@@ -50,11 +50,11 @@ fn every_page_is_accessible() {
 #[test]
 fn every_page_looks_as_pictured() {
     let light = Variants::one(Scheme::Light, 100, Direction::LeftToRight);
-    let schemes = Variants::DEFAULT.union(light);
     for page in PageName::ALL {
         let mut app = TestApp::new(app(page));
         app.resize(800, 900);
-        app.snapshot_in(page.slug(), schemes);
+        app.snapshot(page.slug());
+        app.snapshot_sums(page.slug(), light);
         let title = format::in_words(&page.title());
         let top = app.find(Role::Heading, &title).place();
         app.turn_wheel(Role::Heading, &title, 1_000.0, Modifiers::NONE);

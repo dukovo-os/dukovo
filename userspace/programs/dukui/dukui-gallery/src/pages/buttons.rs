@@ -117,6 +117,22 @@ impl Component for Buttons {
                 toggle(true, ButtonsCommand::LockedBold).as_button(),
             ),
             beside(
+                t!("caption-options"),
+                wrap![
+                    toggle(self.bold, ButtonsCommand::Bold).as_option(),
+                    menu_button(
+                        t!("buttons-size"),
+                        menu![
+                            t!("buttons-size"),
+                            menu::radio_items(self.size, ButtonsCommand::Size)
+                        ]
+                    )
+                    .as_option(),
+                    button(ButtonsCommand::Save).primary(),
+                ],
+                toggle(true, ButtonsCommand::LockedBold).as_option(),
+            ),
+            beside(
                 t!("caption-menus"),
                 wrap![
                     menu_button(

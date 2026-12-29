@@ -19,7 +19,7 @@
 //!
 //! `asks` has words that people ask with and the answer does not say.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -83,12 +83,16 @@ pub fn pack(from: &Sources<'_>) -> io::Result<Vec<u8>> {
     for file in files(from.man, "scd")? {
         manual(&mut manuals, &file, scd::markdown(&read(&file)?))?;
     }
+    let own: BTreeSet<String> = manuals.values().map(|(id, _)| id.clone()).collect();
     for file in from.programs.map(|folder| files(folder, "html")).transpose()?.unwrap_or_default() {
         manual(&mut manuals, &file, html::markdown(&read(&file)?))?;
     }
     for (id, body) in manuals.values() {
         let text = format!("# {id}\n\n{body}");
         made.add(id, id, &summary_of(body), Kind::Manual, Topic::Commands, None, &text)?;
+        if !own.contains(id) {
+            made.of_another();
+        }
     }
     made.finish()
 }
@@ -205,11 +209,19 @@ impl Made {
             summary: summary.to_owned(),
             kind,
             topic,
+            of_another: false,
             do_it,
             at,
             len: self.texts.len() - at,
         });
         Ok(())
+    }
+
+    /// Says that the last page is of a program that is not the system's own.
+    fn of_another(&mut self) {
+        if let Some(page) = self.index.pages.last_mut() {
+            page.of_another = true;
+        }
     }
 
     /// Has the last page found by the words `asks` too, as if they stood in

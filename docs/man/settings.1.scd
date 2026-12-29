@@ -364,6 +364,14 @@ with no row.
 	row is open and the keyboard is in its first field, unless a program's
 	file is named so, whose row is open instead.
 
+*screen-capture*
+	Pictures of the screen, which *Print* or *Super+Shift+S* takes
+	(*windowd*(1)): the folder they are saved in, whether the bar begins
+	with an area each time or with what was taken last, whether the frame
+	around an area stays until *Enter*, and whether a window has its
+	shadow and the pointer is in the picture. The gear on the bar opens
+	this page.
+
 *search*
 	Whether the Super menu finds files as well as apps, whether search
 	looks at what is inside files and works on battery, and whether your

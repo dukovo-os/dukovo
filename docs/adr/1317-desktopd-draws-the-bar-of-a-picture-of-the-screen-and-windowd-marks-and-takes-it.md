@@ -27,6 +27,9 @@ switches and a way to Settings is what DukUI is for, and windowd has no DukUI.
   holds once windowd says so, so the bar cannot show what is not.
 - **Each request carries the press it follows from, and a press is good for
   one.** windowd passes a request over whose serial is not one of the person's.
+  The gear on the bar is the one press that does two things: it ends the marking
+  and starts Settings, whose window could not show over the still screens. Its
+  serial is good for that start as well, and for nothing else.
 - **Nothing that drives the desktop starts, changes or takes a picture.** An
   input that came from a program, be it the test input or an AI client the
   person let drive a window, is marked as such on its way in. It opens no
@@ -52,6 +55,9 @@ switches and a way to Settings is what DukUI is for, and windowd has no DukUI.
   where desktopd shows none, when a drag of it begins, and when the person does
   something else with it that needs the file; before the next picture; and at the
   end of the session. A session that is locked shows none.
+- **Super+A puts the keyboard on the small picture**, as it does on a card, and
+  back. The picture's notification does not reach as far: it comes when the small
+  one has gone, copies and deletes, and does not open the file or offer an app.
 - **desktopd is given the picture only after the person took it.** The clipboard,
   whose contents desktopd keeps for the person anyway, has the same bytes.
 

@@ -252,6 +252,8 @@ pub struct Marking {
     shape: Option<(i32, i32)>,
     /// Whether the part stays until Enter, and a drag in it moves it.
     kept: bool,
+    /// Whether each part does, as with Alt held.
+    stays: bool,
     holds: Holds,
     /// The pixel of the screen that is pointed at.
     pixel: (i32, i32),
@@ -277,6 +279,7 @@ impl Marking {
             drag: Drag::Marks,
             shape: None,
             kept: false,
+            stays: false,
             holds: Holds::default(),
             pixel: (0, 0),
             copied: false,
@@ -298,6 +301,11 @@ impl Marking {
         if !part.is_empty() && whole.is_some_and(|whole| part.shared(&whole) == part) {
             self.part = Some((on, part));
         }
+    }
+
+    /// Has each part stay once it is drawn if `stays`, until Enter takes it.
+    pub fn have_parts_stay(&mut self, stays: bool) {
+        self.stays = stays;
     }
 
     /// Has desktopd draw the bar if `elsewhere`, or windowd itself.
@@ -388,6 +396,15 @@ impl Marking {
         }
     }
 
+    /// What the screen reader says once the person chose what the picture is
+    /// of: what the keys do then, and what is lit already.
+    pub fn says_way(&self) -> String {
+        let (keys, lit) = (self.way.spoken(), self.says());
+        // The window that a press takes among the parts is none of the keys'.
+        let is_theirs = self.way != Way::Part || matches!(self.lit(), Some(Thing::Part(..)));
+        if lit == keys || !is_theirs { keys.to_owned() } else { format!("{keys} {lit}") }
+    }
+
     /// The pointer went to `at`.
     pub fn moved(&mut self, at: Point<f64, Logical>) -> Does {
         let before = (self.on, self.window, self.part, self.pixel);
@@ -459,7 +476,7 @@ impl Marking {
             return Does::Nothing;
         }
         if std::mem::take(&mut self.drags) {
-            self.kept = self.holds.alt || self.drag != Drag::Marks;
+            self.kept = self.stays || self.holds.alt || self.drag != Drag::Marks;
             let taken = self.part.filter(|_| !self.kept);
             return taken.map_or(Does::Changed, |(on, part)| Does::Takes(Thing::Part(on, part)));
         }

@@ -138,6 +138,12 @@
     "words": "own programs scripts commands launchers custom own programs scripts commands launchers custom"
   },
   {
+    "group": "Apps",
+    "id": "screen-capture",
+    "title": "Screen capture",
+    "words": "screenshot screenshots print screen picture of the screen snip frame bar Pictures go to Pictures go to folder save location where screenshots The bar begins with An area What I took last An area The frame stays until I press Enter A window Its shadow is in the picture The pointer It is in the picture"
+  },
+  {
     "group": "Settings",
     "id": "search",
     "title": "Search",

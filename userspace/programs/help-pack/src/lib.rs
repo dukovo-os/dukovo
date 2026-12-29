@@ -111,6 +111,9 @@ pub struct Page {
     pub kind: Kind,
     /// Where it is listed.
     pub topic: Topic,
+    /// It is the man page of a program that is not the system's own.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub of_another: bool,
     /// The button of an answer that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub do_it: Option<DoIt>,

@@ -60,6 +60,9 @@ const ASKED: &[(&str, &str)] = &[
     ("why does this app open when I sign in", "stop-an-app-starting-by-itself"),
     ("which app opens a pdf", "choose-what-opens-a-file"),
     ("share a folder with windows", "share-a-folder"),
+    ("take a screenshot", "take-a-picture-of-the-screen"),
+    ("how do I take a picture of the screen", "take-a-picture-of-the-screen"),
+    ("print screen", "take-a-picture-of-the-screen"),
     ("turn off notifications", "quiet-an-app"),
     ("keybord layout", "add-a-keyboard-layout"),
     ("backup(8)", "backup(8)"),
@@ -80,6 +83,23 @@ fn a_question_has_its_answer_first() {
     for nothing in ["", " ?! ", "qzxvqzxv"] {
         assert!(pack.search(nothing, 3).is_empty(), "{nothing:?}");
     }
+}
+
+#[test]
+fn the_manual_of_another_program_comes_after_the_system_s_pages_unless_it_is_named() {
+    let pack = Pack::read(real()).expect("a pack");
+    let place = |asked: &str, id: &str| {
+        let found = pack.search(asked, 50);
+        found.iter().position(|page| page.id == id).unwrap_or(usize::MAX)
+    };
+    const FILTER: &str = "git-filter-branch(1)";
+    let asked = "how do i get a deleted file back";
+    assert_eq!(place(asked, "get-a-deleted-file-back"), 0);
+    for own in ["backup(8)", "updates", "files"] {
+        assert!(place(asked, own) < place(asked, FILTER), "{own}");
+    }
+    assert_eq!(place("git-filter-branch", FILTER), 0);
+    assert!(place("git", FILTER) < 2, "it counts in full by its first word");
 }
 
 /// `cargo test --release -p help-pack -- --ignored --nocapture`

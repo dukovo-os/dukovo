@@ -454,6 +454,30 @@ fn access_nodes_skip_layouts_and_read_a_group_as_one() {
     }
 }
 
+/// With the keyboard on a control of a group that is read as one, as the
+/// button in a list's row, the reader said the group again, or nothing.
+#[test]
+fn a_control_in_a_group_read_as_one_is_told_while_it_has_the_keyboard() {
+    let button = || Tracer { focus: Focus::Stop, name: "Go on", ..Tracer::new(10.0, 10.0) };
+    let view = col![row![probe(10.0, 10.0), button().element()].read_as_one()];
+    let mut window = shown(&view, 200.0, 100.0);
+    assert!(window.access_nodes()[0].children.is_empty());
+
+    window.set_focus(Some(vec![0, 1]));
+    let nodes = window.access_nodes();
+    let [group] = nodes.as_slice() else { panic!("{} nodes", nodes.len()) };
+    assert_eq!(group.node.parts().len(), 2, "the group's own words stay");
+    let [control] = group.children.as_slice() else { panic!("not the control alone") };
+    assert_eq!(
+        (&*control.path, control.node.name()),
+        (&[0, 1][..], Some(&Text::verbatim("Go on")))
+    );
+    assert_eq!(super::focused(&nodes, &[0, 1]), Some(control.id));
+
+    window.set_focus(None);
+    assert!(window.access_nodes()[0].children.is_empty());
+}
+
 #[test]
 fn a_press_on_the_padding_is_not_a_press_on_the_control() {
     let target =

@@ -54,9 +54,9 @@ collapsed.
 | `calendar` | `Grid` | Arrows move by a day and a week, Page Up and Page Down by a month, Home and End within the week; Enter and Space pick |
 
 The look changes some of it. A toggle with `.switch()` is a `Switch`, and one with
-`.as_button()` a `ToggleButton`. In a choice with `.segmented()` the arrows only move, and
-Space picks. A choice with `.combo()` is a `ComboBox`: Up or Down opens its list, letters
-find a line, Enter picks it, and Escape leaves the choice as it was.
+`.as_button()` or `.as_option()` a `ToggleButton`. In a choice with `.segmented()` the arrows
+only move, and Space picks. A choice with `.combo()` is a `ComboBox`: Up or Down opens its
+list, letters find a line, Enter picks it, and Escape leaves the choice as it was.
 
 ## Typing
 

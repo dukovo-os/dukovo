@@ -92,7 +92,7 @@ use crate::widget::{
     AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyCode, KeyEvent,
     Loop, PointerButton, PointerPhase, TextInputState, UpdateCx,
 };
-use access::{AccessNode, Numbers};
+use access::{AccessNode, Describing, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
 use motion::MotionBook;
@@ -1033,16 +1033,11 @@ impl WindowTree {
                 self.dialogs.iter_mut().for_each(|(_, adapter)| adapter.restart());
             }
             let window = geometry::Transform::scale(self.env.text_size);
+            let focus = self.focus.path.as_deref();
+            let (keymap, numbers) = (&self.env.keymap, &mut self.numbers);
+            let mut by = Describing { keymap, numbers, focus };
             if self.read_apart.is_empty() {
-                access::describe(
-                    root,
-                    window,
-                    &mut Vec::new(),
-                    &self.env.keymap,
-                    &mut self.numbers,
-                    false,
-                    &mut nodes,
-                );
+                access::describe(root, window, &mut Vec::new(), &mut by, false, &mut nodes);
             } else {
                 // The root is the host's stack, which is neither moved nor
                 // read itself, so its children are described as it would
@@ -1050,15 +1045,7 @@ impl WindowTree {
                 for (index, child) in root.children.iter_mut().enumerate() {
                     if child.laid.placed && !self.read_apart.contains(&index) {
                         let mut path = vec![index];
-                        access::describe(
-                            child,
-                            window,
-                            &mut path,
-                            &self.env.keymap,
-                            &mut self.numbers,
-                            false,
-                            &mut nodes,
-                        );
+                        access::describe(child, window, &mut path, &mut by, false, &mut nodes);
                     }
                 }
             }
@@ -1146,15 +1133,9 @@ impl WindowTree {
         }
         let mut nodes = Vec::new();
         let window = geometry::Transform::identity();
-        access::describe(
-            node,
-            window,
-            &mut path.to_vec(),
-            &self.env.keymap,
-            &mut self.numbers,
-            false,
-            &mut nodes,
-        );
+        let (keymap, numbers) = (&self.env.keymap, &mut self.numbers);
+        let mut by = Describing { keymap, numbers, focus: None };
+        access::describe(node, window, &mut path.to_vec(), &mut by, false, &mut nodes);
         let [node] = nodes.as_slice() else { return None };
         node.node.words(&self.env).filter(|words| !words.trim().is_empty())
     }
@@ -1171,6 +1152,7 @@ impl WindowTree {
             node = child;
         }
         let (numbers, env) = (&mut self.numbers, &self.env);
+        let mut by = Describing { keymap: &env.keymap, numbers, focus: None };
         let mut at = path.to_vec();
         let mut names = Vec::with_capacity(node.children.len());
         for (index, child) in node.children.iter_mut().enumerate() {
@@ -1178,7 +1160,7 @@ impl WindowTree {
             if child.laid.placed {
                 at.push(index);
                 let window = geometry::Transform::identity();
-                access::describe(child, window, &mut at, &env.keymap, numbers, false, &mut nodes);
+                access::describe(child, window, &mut at, &mut by, false, &mut nodes);
                 at.pop();
             }
             let name = |node| access::first_words(node, env);

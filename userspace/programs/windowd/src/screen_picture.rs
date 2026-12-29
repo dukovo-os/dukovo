@@ -25,6 +25,7 @@ pub mod marking;
 pub mod saving;
 pub mod taking;
 
+use settings_file::windows::PICTURE_FOLDER;
 use smithay::backend::renderer::pixman::{PixmanError, PixmanRenderer};
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::backend::ObjectId;
@@ -312,18 +313,27 @@ pub struct Picturing {
     /// The arrow key that is held down, if one is.
     pub arrow: Option<HeldArrow>,
     /// What the person chose for their pictures. Whether the pointer is in one
-    /// begins as they have set it (`picture_pointer`).
+    /// and whether a window has its shadow begin as they have set it
+    /// (`picture_pointer`, `picture_shadow`).
     pub choices: ShotChoices,
+    /// Whether the bar opens with what the last picture was of
+    /// (`picture_as_last`), and not with an area.
+    pub as_last: bool,
     /// The part they took last, and the area of the desktop of its screen.
     pub last: Option<(Rectangle<i32, Logical>, Rect)>,
     /// How far desktopd is with its bar for the marking.
     pub bar: BarComes,
     /// The one that was taken last, while it shows small.
     pub standing: Option<Standing>,
+    /// The person sent the keyboard to that one, by the key for it.
+    pub shot_was_given_keys: bool,
     /// The numbers of those whose files are to be written.
     pub writes: Vec<u32>,
     /// The buttons that went down on desktopd's bar, until they come up.
     pub on_bar: Vec<u16>,
+    /// Those that a program that drives the desktop holds since the marking
+    /// began, until they come up.
+    pub driven: Vec<u16>,
     /// The folder pictures are saved in (`picture_folder`).
     pub folder: String,
 }
@@ -338,12 +348,15 @@ impl Picturing {
             held_at: None,
             arrow: None,
             choices: ShotChoices::default(),
+            as_last: false,
             last: None,
             bar: BarComes::Here,
             standing: None,
+            shot_was_given_keys: false,
             writes: Vec::new(),
             on_bar: Vec::new(),
-            folder: saving::FOLDER.to_owned(),
+            driven: Vec::new(),
+            folder: PICTURE_FOLDER.to_owned(),
         }
     }
 

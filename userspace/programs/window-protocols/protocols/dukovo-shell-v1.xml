@@ -363,7 +363,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
         answer to the person's input there and is still good, and once. The
         answer is `opens_for` with the same token. Where the press does not
         count, the next window of an app in a sandbox that names no token
-        opens behind the person's work.
+        opens behind the person's work. The first program outside a sandbox
+        that names the token of the answer for a window is known as
+        `launcher`, if that is one of the system's.
       </description>
       <arg name="token" type="uint"/>
       <arg name="launcher" type="string"/>
@@ -985,6 +987,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="its size is not to be changed"/>
       <entry name="behind" value="2048"
              summary="another tab of its frame shows in its place"/>
+      <entry name="paused" value="4096"
+             summary="it is stuck because the person paused its program"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -1280,7 +1284,10 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     </request>
 
     <request name="leave">
-      <description summary="take no picture, as Escape does"/>
+      <description summary="take no picture, as Escape does">
+        The serial stays good for `launch` once, for a press that opens
+        the settings of the pictures.
+      </description>
       <arg name="serial" type="uint"/>
     </request>
 
@@ -1303,6 +1310,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="delay" type="uint"/>
       <arg name="pointer" type="uint"/>
       <arg name="shadow" type="uint"/>
+      <arg name="stays" type="uint"
+           summary="1 where the frame stays until Enter, as the person set it"/>
     </event>
 
     <event name="no_bar">

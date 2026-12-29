@@ -205,6 +205,7 @@ fn a_paused_program_is_said_to_be_paused_and_where_it_goes_on() {
     let mut world = World::one_screen();
     world.desktop.shell_mut().windows.stands_still = Some(|_| true);
     let program = shows_as(&mut world, Kind::Own);
+    let desktopd = Desktopd::on(&mut world);
     sticks(&mut world);
     let (layout, (left, top)) = framed(SIZE);
     world.shows_frame(&layout, (left, top), &Look { title: "window-test (paused)", ..look(true) });
@@ -214,6 +215,8 @@ fn a_paused_program_is_said_to_be_paused_and_where_it_goes_on() {
     let reads = world.desktop.stuck_box().expect("no box shows").reads();
     assert_eq!(reads.title, "window-test is paused");
     assert!(reads.what.starts_with("System monitor has it go on."), "{}", reads.what);
+    let paused = state::STUCK | state::PAUSED;
+    assert_eq!(desktopd.list(&mut world).windows[0].state & paused, paused);
     world.pongs(&program);
     assert!(world.desktop.stuck_box().is_none());
 }

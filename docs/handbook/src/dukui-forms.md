@@ -45,6 +45,13 @@ puts words that are no control in a row of the same columns. `form_row(control, 
 with two controls, such as a field and the button that fills it: the first keeps its label and its
 place in the columns.
 
+A `toggle` has four looks. `.switch()` is for a setting that holds at once, and `.as_button()` for
+something that stays on in a tool bar. `.as_option()` is for a bar in which one button acts and the
+others say how, such as **Area**, **Window** and **Pointer** beside **Take it**: options are round
+at their ends and a little lower, so that the square button stands out. A command's icon stands
+before the option's label. An option with more than two values is a
+`menu_button(label, menu).as_option()` with `menu::radio_items` in its menu.
+
 ## The values and their commands
 
 Each control's label comes from its command's message, so a screen reader knows which label

@@ -604,6 +604,9 @@ where
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.locate = settings.locate_pointer;
         self.picturing.choices.pointer = settings.picture_pointer;
+        self.picturing.choices.shadow = settings.picture_shadow;
+        self.picturing.choices.stays = settings.picture_stays;
+        self.picturing.as_last = settings.picture_as_last;
         self.picturing.folder.clone_from(&settings.picture_folder);
         self.shell.appearance.set(settings);
         self.shell.cards.show_for(self.shell.appearance.stays(ASK_WITHIN_NS));
@@ -754,6 +757,7 @@ where
         if !locked {
             self.color();
         } else {
+            self.save_standing();
             self.end_drives(now_ns);
         }
         if locked {
@@ -1155,7 +1159,10 @@ where
                     self.keys_from = Some(KeysFrom { window, panel: self.manager.takes_keys() });
                     self.shell.changed.windows = true;
                 } else if !self.locked {
-                    self.list_clients();
+                    match self.shell.turn_keys_to_shot() {
+                        Some(has) => self.picturing.shot_was_given_keys = has,
+                        None => self.list_clients(),
+                    }
                 }
             }
         }
@@ -2189,6 +2196,9 @@ where
             Pressed::Command(code) if keys::modifier(code) => self.struck(time_ns, code, true),
             Pressed::Command(code) => {
                 self.shell.reader.key(code, keyboard.modifier_state().shift);
+                for (code, pressed) in self.aids.command(code) {
+                    self.told(time_ns, code, pressed);
+                }
                 self.settle();
             }
             Pressed::Taken => {}

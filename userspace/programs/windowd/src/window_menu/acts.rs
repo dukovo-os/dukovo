@@ -96,6 +96,9 @@ pub fn act(shell: &mut Shell, window: &Window, does: Does) {
                 share_bar(shell, app, shares);
             }
         }
+        // A program that drives the desktop has none taken: this one shows
+        // what is private in the window, too.
+        Does::Picture if shell.clipboard.inputs.driven => {}
         Does::Picture => {
             shell.picture_asked = Some(screen_picture::Asked::Window(window.clone()));
         }

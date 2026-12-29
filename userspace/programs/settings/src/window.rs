@@ -341,6 +341,7 @@ pub(crate) fn help_on(id: &str) -> &'static str {
         "installed-apps" => "remove-an-app",
         "layouts" => "add-a-keyboard-layout",
         "notifications" => "quiet-an-app",
+        "screen-capture" => "take-a-picture-of-the-screen",
         "shared-folders" => "share-a-folder",
         "startup-apps" => "stop-an-app-starting-by-itself",
         "storage" => "free-room-on-a-disk",

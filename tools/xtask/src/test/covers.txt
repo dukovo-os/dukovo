@@ -439,6 +439,11 @@ caddy userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
 caddy userspace/programs/systools/src/bundles/ userspace/programs/systools/src/authd.rs
 caddy userspace/programs/systools/src/cert.rs userspace/programs/systools/src/certd.rs
 caddy userspace/spark/src/certificates.rs userspace/posix/connectloop.c
+capture-bar userspace/programs/windowd/ userspace/programs/desktopd/ userspace/programs/dukui/ userspace/programs/window-protocols/ userspace/programs/desktop-keys/
+capture-bar userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/audio/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+capture-bar userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/terminal/ userspace/programs/input/ kernel/lib/input/
+capture-bar tools/xtask/src/test/cases/desktop-reader.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-windows.rs
+capture-bar tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 caps kernel/cap/
 card-reader kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 card-reader userspace/programs/systools/src/eject.rs userspace/programs/systools/src/mkfs.rs

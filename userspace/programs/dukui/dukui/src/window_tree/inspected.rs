@@ -134,31 +134,18 @@ impl WindowTree {
         let points = geometry::Transform::scale(self.env.text_size);
         let mut nodes = Vec::new();
         let content = root.children.get_mut(layer)?.children.get_mut(0)?;
+        let focus = self.focus.path.as_deref();
+        let (keymap, numbers) = (&self.env.keymap, &mut self.numbers);
+        let mut by = access::Describing { keymap, numbers, focus };
         if content.laid.placed {
-            access::describe(
-                content,
-                points,
-                &mut vec![layer, 0],
-                &self.env.keymap,
-                &mut self.numbers,
-                false,
-                &mut nodes,
-            );
+            access::describe(content, points, &mut vec![layer, 0], &mut by, false, &mut nodes);
         }
         let own = nodes.len();
         for &popup in popups {
             let Some(child) = root.children.get_mut(popup).filter(|child| child.laid.placed) else {
                 continue;
             };
-            access::describe(
-                child,
-                points,
-                &mut vec![popup],
-                &self.env.keymap,
-                &mut self.numbers,
-                false,
-                &mut nodes,
-            );
+            access::describe(child, points, &mut vec![popup], &mut by, false, &mut nodes);
         }
         super::link_tips(&mut nodes, &self.tips);
         Some((nodes, own))

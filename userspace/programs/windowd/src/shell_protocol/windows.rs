@@ -197,6 +197,7 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
     let bits = [
         (framed.minimized(), state::MINIMIZED),
         (framed.stuck(), state::STUCK),
+        (framed.paused(), state::PAUSED),
         (shell.windows.private(&framed.window), state::PRIVATE),
         (hints.edited, state::EDITED),
         (framed.everywhere(), state::EVERYWHERE),

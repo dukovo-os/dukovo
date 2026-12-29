@@ -37,8 +37,10 @@ const SMALL: f64 = 18.0;
 const HIGHEST: f64 = 208.0;
 
 /// The permissions with which an app sees files that nobody handed it,
-/// beside those of files.
-const SEES_ALL: [&str; 2] = ["runs-with-your-access", "admin.users-files"];
+/// beside those of files. What debugs the person's other programs reads what
+/// those have open, and what administers disks reads the disks.
+const SEES_ALL: [&str; 4] =
+    ["runs-with-your-access", "admin.users-files", "admin.storage", "processes.debug"];
 
 /// The number of the sheet that opens next.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);

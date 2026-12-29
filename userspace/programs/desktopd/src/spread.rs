@@ -115,9 +115,9 @@ pub(crate) fn arranged_places(room: Rect, entries: &[Entry], text: f64) -> Vec<R
 }
 
 /// What of `entry` moves a place, a label or what is over the window.
-fn shown(entry: &Entry) -> (u64, &str, &str, Rect, bool, bool, bool) {
-    let Entry { id, title, app, place, stuck, private, minimized, .. } = entry;
-    (*id, title, app, *place, *stuck, *private, *minimized)
+fn shown(entry: &Entry) -> (u64, &str, &str, Rect, (bool, bool), bool, bool) {
+    let Entry { id, title, app, place, stuck, paused, private, minimized, .. } = entry;
+    (*id, title, app, *place, (*stuck, *paused), *private, *minimized)
 }
 
 impl Board {

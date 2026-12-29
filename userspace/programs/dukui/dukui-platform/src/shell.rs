@@ -401,7 +401,9 @@ pub enum ShellRequest {
     ChooseShot(ShotChoice),
     /// Takes the picture that the person marks.
     TakeShot,
-    /// Has the person mark no more, and takes none.
+    /// Has the person mark no more, and takes none. The press that this is
+    /// asked for is good for one [`ShellRequest::Launch`] after it as well:
+    /// the bar's gear starts Settings, which shows only then.
     LeaveShot,
     /// Has the file of the picture with this number written now, as the person
     /// does something with it: [`ShellEvent::ShotSaved`] answers.

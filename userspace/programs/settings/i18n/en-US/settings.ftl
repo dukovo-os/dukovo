@@ -986,6 +986,26 @@ icon-pictures = Pictures
 icon-disk = Disk
 icon-server = Server
 
+## Screen capture
+
+screen-capture = Screen capture
+screen-capture-words = screenshot screenshots print screen picture of the screen snip frame bar
+screen-capture-note = Pictures of a part of the screen, a window or a whole screen. Each is saved as PNG and copied, ready to paste.
+shot-folder = Pictures go to
+shot-folder-words = folder save location where screenshots
+shot-folder-title = Choose the folder for pictures of the screen
+shot-begins = The bar begins with
+shot-an-area = An area
+shot-as-last = What I took last
+shot-area = An area
+shot-stays = The frame stays until I press Enter
+shot-stays-note = You can then move it and change its size before the picture is taken.
+shot-window = A window
+shot-shadow = Its shadow is in the picture
+shot-pointer-label = The pointer
+shot-pointer = It is in the picture
+shot-keys = Its keys are on
+
 ## Units of a slider
 
 unit-percent = %

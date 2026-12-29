@@ -919,6 +919,37 @@ fn a_toggle_button_keeps_the_pressed_colors_while_it_is_on() {
     assert!(near(pixel(&pixels(&mut off, 120, 40), 120, left, 12), token(tokens, "button.border")));
 }
 
+#[test]
+fn an_option_is_lower_than_a_button_round_at_its_ends_and_filled_while_it_is_on() {
+    let tokens = Resolved::built_in();
+    let view = |on| col![toggle(on, Cmd::Pin).as_option()];
+    let mut on = shown_in(env(), &view(true), 120.0, 40.0);
+    let mut off = shown_in(env(), &view(false), 120.0, 40.0);
+    let found = nodes(&mut on);
+    assert_eq!(found[0].node.role(), Some(Role::ToggleButton));
+    assert!(found[0].node.has_state(State::Checked));
+    let place = place(&on, &[0]);
+    assert_eq!(place.height(), 20.0);
+    let (left, top) = (place.left() as u16, place.top() as u16);
+    let (on, off) = (pixels(&mut on, 120, 40), pixels(&mut off, 120, 40));
+    let at = |data: &[u8], x, y| pixel(data, 120, left + x, top + y);
+    let middle = (place.width() / 2.0) as u16;
+    assert!(near(at(&on, middle, 0), token(tokens, "item.selected.border")));
+    assert!(near(at(&off, middle, 0), token(tokens, "border")));
+    assert!(near(at(&off, 5, 10), token(tokens, "pane")));
+    assert_eq!(at(&on, 0, 0), at(&off, 0, 0), "nothing is drawn at the corner");
+}
+
+#[test]
+fn a_press_on_an_option_sends_the_other_value_and_a_locked_one_says_why() {
+    let mut window =
+        shown(&col![toggle(true, Cmd::Pin).as_option(), toggle(false, Cmd::Locked).as_option()]);
+    assert_eq!(click(&mut window, &[0]), [Cmd::Pin(false)]);
+    assert!(click(&mut window, &[1]).is_empty());
+    let found = nodes(&mut window);
+    assert_eq!(found[1].node.disabled_reason(), Some(&Text::verbatim("The note is locked")));
+}
+
 /// The switch of a toggle 120 px wide in a window 140 by 30, drawn.
 fn switch_pixels(value: bool, direction: Direction) -> (Rect, Vec<u8>) {
     let view = col![toggle(value, Cmd::Pin).switch().width(crate::layout::Length::Fixed(120.0))];

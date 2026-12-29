@@ -10,7 +10,7 @@
 //! it: windowd draws its own bar then (`desktop/picturing.rs`).
 //!
 //! No request is done without a serial of the person's that is good for a
-//! picture ([`Use::Picture`]). When a press on the bar does nothing, look at
+//! picture ([`Use::Picture`], [`Use::LeavingPicture`]). When a press on the bar does nothing, look at
 //! the log: it says that the desktop asked without the person's input.
 
 use std::ffi::CString;
@@ -79,8 +79,8 @@ impl Desktopd {
         match bar {
             Some((screen, choices)) => {
                 let Some(output) = self.output_of(screen) else { return };
-                let ShotChoices { of, delay, pointer, shadow } = choices;
-                let numbers = [of as u32, delay, pointer.into(), shadow.into()];
+                let ShotChoices { of, delay, pointer, shadow, stays } = choices;
+                let numbers = [of as u32, delay, pointer.into(), shadow.into(), stays.into()];
                 let args = [Argument::Object(output)].into_iter();
                 send(&self.display, object, shots::BAR, args.chain(numbers.map(Argument::Uint)));
             }
@@ -187,8 +187,9 @@ impl ObjectData<Shell> for OfShots {
             _ => return None,
         };
         let is_for_one = shell.desktopd.shots.told.is_some() || matches!(wish, Wish::Save(_));
+        let spent_on = if wish == Wish::Leave { Use::LeavingPicture } else { Use::Picture };
         if is_for_one
-            && shell.person_has(serial, Use::Picture, "work the bar of a picture")
+            && shell.person_has(serial, spent_on, "work the bar of a picture")
             && shell.desktopd.shots.wishes.len() < WISHES_MOST
         {
             shell.desktopd.shots.wishes.push(wish);

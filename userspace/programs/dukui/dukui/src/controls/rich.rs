@@ -241,7 +241,8 @@ impl<C> IntoElement<C> for RichTextView<C> {
             kind.web = web.into();
             children.extend(pictures);
         }
-        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(self.made)
+        // The ring is around the link that the keyboard is at, or the text.
+        Element::new(Kind::Widget(Rc::new(kind)), children, false).made(self.made).own_focus_ring()
     }
 }
 

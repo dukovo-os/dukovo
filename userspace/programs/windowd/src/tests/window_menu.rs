@@ -699,3 +699,25 @@ fn what_is_kept_on_top_and_on_all_desktops_is_so_at_the_next_sign_in() {
         assert_eq!(world.menu_line(words).check, Check::On, "{words}");
     }
 }
+
+#[cfg(feature = "test-input")]
+#[test]
+fn a_program_that_drives_the_desktop_takes_no_picture_from_the_menu() {
+    use super::test_input::{send, with_window};
+
+    let (mut world, _program, tester) = with_window();
+    world.opens_menu();
+    let at = world.menu_line("Take a picture of it").at;
+    let (x, y) = (at.loc.x + at.size.w / 2, at.loc.y + at.size.h / 2);
+    let done = send(&mut world, &tester, move |driver| {
+        driver.input().pointer_to(x.into(), y.into()).unwrap();
+        for down in [true, false] {
+            driver.input().button(BTN_LEFT.into(), down).unwrap();
+        }
+    });
+    done.unwrap();
+    world.takes_nothing();
+    // The person takes it there.
+    world.has_menu_do("Take a picture of it");
+    world.picture();
+}

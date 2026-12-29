@@ -28,6 +28,9 @@ use crate::widget::PaintCx;
 /// How wide the bar beside a quote is.
 const BAR: f64 = 3.0;
 
+/// How wide the line of the focus ring is.
+const RING: f64 = 2.0;
+
 /// The ground of words that were found, of the highlight's color.
 const FOUND: f32 = 0.3;
 
@@ -46,6 +49,39 @@ fn note_color(kind: NoteKind) -> Token {
 
 fn shifted(rect: Rect, by: Vector) -> Rect {
     Rect::new(rect.origin + by, rect.size)
+}
+
+/// The middle of the ring around the whole text in `bounds`: outside it, as
+/// its words begin at its edge, with [`ROOM`] free inside the line. A side
+/// whose end of the text is in the `visible` part is in it whole, however
+/// little room there is; one that the text runs past goes with the text.
+fn ring_of_all(bounds: Rect, visible: Rect) -> Rect {
+    let half = RING / 2.0;
+    let (ring, most) = (bounds.outset(f64::from(ROOM) + half), visible.inset(half));
+    let start = |ring: f64, text: f64, seen: f64, most: f64| {
+        if text < seen { ring } else { ring.max(most) }
+    };
+    let end = |ring: f64, text: f64, seen: f64, most: f64| {
+        if text > seen { ring } else { ring.min(most) }
+    };
+    Rect::from_points(
+        Point::new(
+            start(ring.left(), bounds.left(), visible.left(), most.left()),
+            start(ring.top(), bounds.top(), visible.top(), most.top()),
+        ),
+        Point::new(
+            end(ring.right(), bounds.right(), visible.right(), most.right()),
+            end(ring.bottom(), bounds.bottom(), visible.bottom(), most.bottom()),
+        ),
+    )
+}
+
+/// The middle of the ring around words of a link in `rect`, which is as tall
+/// as their line. At the sides it is in the middle of the space that parts
+/// them from the words beside them.
+fn ring_of_words(rect: Rect) -> Rect {
+    let aside = Vector::new(RING, RING / 2.0);
+    Rect::from_points(rect.origin - aside, Point::new(rect.right(), rect.bottom()) + aside)
 }
 
 impl RichWidget {
@@ -91,16 +127,24 @@ impl RichWidget {
             }
             cx.paint_children(painter);
             self.draw_copy_button(cx, painter, page);
-            if cx.ringed() {
+        });
+        if cx.ringed() {
+            // The ring around words of the first or the last line in view goes
+            // over the text's edge.
+            let over = Vector::new(0.0, RING);
+            let end = Point::new(inside.right(), inside.bottom());
+            let room = Rect::from_points(inside.origin - over, end + over);
+            painter.clip(&room, |painter| {
                 for rect in &self.ring {
-                    let around = shifted(*rect, page).inset(-1.0);
+                    let around = ring_of_words(shifted(*rect, page));
                     cx.focus_ring(painter, &RoundedRect::new(around, 3.0));
                 }
-            }
-        });
+            });
+        }
         if cx.ringed() && self.stop.is_none() {
             let radius = cx.token_size("corner.field");
-            cx.focus_ring(painter, &RoundedRect::new(bounds.inset(1.0), radius));
+            let ring = ring_of_all(bounds, painter.visible());
+            cx.focus_ring(painter, &RoundedRect::new(ring, radius));
         }
         if let Some(bar) = self.bar() {
             paint_bar(cx, painter, bounds, &bar, true);

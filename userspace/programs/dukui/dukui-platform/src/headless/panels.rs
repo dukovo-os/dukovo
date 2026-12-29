@@ -38,6 +38,8 @@ const PANELS_MOST: usize = 64;
 enum Bought {
     /// To close windows, which it can be asked for again.
     Closing,
+    /// To leave the marking of a picture, after which it can start one program.
+    Leaving,
     /// Anything else.
     Another,
 }
@@ -77,11 +79,13 @@ impl Desk {
         }
         let buys = match request {
             ShellRequest::Close(_) => Bought::Closing,
+            ShellRequest::LeaveShot => Bought::Leaving,
             _ => Bought::Another,
         };
         match self.bought.replace(buys) {
             None => Ok(()),
             Some(Bought::Closing) if buys == Bought::Closing => Ok(()),
+            Some(Bought::Leaving) if matches!(request, ShellRequest::Launch { .. }) => Ok(()),
             before => {
                 self.bought = before;
                 Err(refused("what the person did was asked something for already"))
@@ -407,7 +411,7 @@ fn along(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::{Backdrop, LENGTH_MOST, Layer, ShellKey, ShellKeyKind, ShellKeyPhase};
+    use crate::shell::{Backdrop, How, LENGTH_MOST, Layer, ShellKey, ShellKeyKind, ShellKeyPhase};
     use crate::{Claim, Edge, Placement, Platform, WindowOptions};
 
     fn screen(number: u32, x: i32, scale: u32) -> Screen {
@@ -625,6 +629,18 @@ mod tests {
         }
         platform.tell_desktop(ShellEvent::Key(key));
         assert!(asks(&mut platform, ShellRequest::Clear), "another act");
+        // The gear of a picture's bar leaves the marking and starts Settings.
+        platform.tell_desktop(ShellEvent::Key(key));
+        let starts = || ShellRequest::Launch {
+            token: 1,
+            launcher: "settings".to_owned(),
+            task: None,
+            folder: None,
+            how: How::Person,
+        };
+        let asked = [ShellRequest::LeaveShot, ShellRequest::Clear, starts(), starts()];
+        let let_in = asked.map(|request| asks(&mut platform, request));
+        assert_eq!(let_in, [true, false, true, false]);
     }
 
     #[test]

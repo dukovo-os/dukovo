@@ -8,9 +8,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use input::abi::{BTN_LEFT, KEY_ENTER, KEY_SYSRQ};
+use input::abi::{BTN_LEFT, KEY_A, KEY_ENTER, KEY_LEFTMETA, KEY_SYSRQ};
 use window_protocols::client::ShotsTold;
 use window_protocols::shell::SHOT_TAKEN;
+use window_test::Client;
 
 use super::World;
 use super::moving::pass;
@@ -93,6 +94,19 @@ fn it_stays_while_the_pointer_is_on_it_but_not_for_ever() {
 }
 
 #[test]
+fn super_a_puts_the_keys_on_it_and_back_and_it_stays_while_it_has_them() {
+    let mut bar = standing();
+    bar.world.chord(KEY_LEFTMETA, KEY_A);
+    assert_eq!(bar.asks(Client::keyboard_on_panel), Some(0));
+    pass(&mut bar.world, BEFORE + 2 * AFTER);
+    assert_eq!((writes(&mut bar), told(&mut bar)), (vec![], vec![]));
+    bar.world.chord(KEY_LEFTMETA, KEY_A);
+    assert_eq!(bar.asks(Client::keyboard_on_panel), None);
+    pass(&mut bar.world, AFTER);
+    assert_eq!((writes(&mut bar), told(&mut bar)), (vec![1], vec![ShotsTold::PutAway(1)]));
+}
+
+#[test]
 fn what_the_person_does_with_it_has_the_file_written_at_once_and_only_once() {
     let mut bar = standing();
     let serial = bar.pressed();
@@ -156,6 +170,16 @@ fn while_the_session_is_locked_a_picture_is_written_at_once() {
     bar.world.desktop.lock(true, now);
     made(&mut bar.world, 1);
     assert_eq!((writes(&mut bar), told(&mut bar)), (vec![1], vec![]));
+}
+
+#[test]
+fn a_session_that_locks_has_the_file_of_the_one_that_stands_written() {
+    let mut bar = standing();
+    let now = bar.world.now();
+    bar.world.desktop.lock(true, now);
+    assert_eq!(writes(&mut bar), [1]);
+    pass(&mut bar.world, BEFORE + AFTER);
+    assert_eq!((writes(&mut bar), told(&mut bar)), (vec![], vec![ShotsTold::PutAway(1)]));
 }
 
 #[test]

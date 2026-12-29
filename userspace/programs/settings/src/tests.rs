@@ -36,6 +36,7 @@ mod drives;
 mod help;
 mod installed;
 mod names;
+mod screen_capture;
 mod search;
 mod shared;
 mod storage;

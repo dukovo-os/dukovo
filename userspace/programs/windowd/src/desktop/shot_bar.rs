@@ -63,9 +63,13 @@ where
             return;
         }
         self.picturing.bar = BarComes::Asked;
-        self.picturing.choices.of = Shot::Part;
+        if !self.picturing.as_last {
+            self.picturing.choices.of = Shot::Part;
+        }
+        let way = way_of(self.picturing.choices.of);
         if let Some(Stage::Marking(shown)) = &mut self.picturing.stage {
             shown.marking.bar_is_elsewhere(true);
+            shown.marking.choose(way);
             shown.settle(self.shell.windows.dress());
         }
     }
@@ -73,8 +77,13 @@ where
     /// Does what the person pressed on the bar, tells desktopd what the bar
     /// shows, and gives it the keyboard.
     pub(super) fn settle_shot_bar(&mut self) {
-        for wish in self.shell.desktopd.take_shot_wishes() {
-            self.do_wish(wish);
+        let wishes = self.shell.desktopd.take_shot_wishes();
+        if !wishes.is_empty() {
+            // Each is the person's, whose press it had, though a program that
+            // drives the desktop may be what it settles for just then.
+            let driven = std::mem::take(&mut self.shell.clipboard.inputs.driven);
+            wishes.into_iter().for_each(|wish| self.do_wish(wish));
+            self.shell.clipboard.inputs.driven = driven;
         }
         let marking = self.picturing.marking().filter(|marking| !marking.has_own_bar());
         let area = marking.map(|marking| marking.screens()[marking.on()].area);
@@ -104,6 +113,7 @@ where
             Wish::Leave => self.marks_on(now_ns, |_| Does::Leaves, false),
             Wish::Save(number) => self.save_shot(number),
             Wish::Choose(choice) => {
+                let chooses_way = matches!(choice, ShotChoice::Of(_));
                 let choices = &mut self.picturing.choices;
                 match choice {
                     ShotChoice::Of(of) => choices.of = of,
@@ -116,6 +126,9 @@ where
                     shown.with_pointer = pointer;
                 }
                 self.marks_on(now_ns, |marking| marking.choose(way), false);
+                if let Some(marking) = self.picturing.marking().filter(|_| chooses_way) {
+                    self.shell.reader.did(&marking.says_way());
+                }
             }
         }
     }

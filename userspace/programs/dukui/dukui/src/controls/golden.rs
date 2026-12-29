@@ -38,7 +38,7 @@ use crate::layout::{Length, Size};
 use crate::style::{ControlSize, Corner, Outline, Scheme};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env, Shared};
-use crate::{IntoElement, Text, col, row};
+use crate::{IntoElement, Text, col, menu, row};
 
 const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 
@@ -116,6 +116,17 @@ pub(crate) fn panel<C>(
     workers: &dyn TileWorkers,
 ) -> Picture {
     panel_with(&view.node, size, variant, scale, false, &|_| {}, workers)
+}
+
+/// `panel`, after `prepare` has had its tree.
+pub(crate) fn panel_after<C>(
+    view: &Element<C>,
+    size: Size,
+    variant: (Scheme, f64, Direction),
+    scale: f64,
+    prepare: &dyn Fn(&mut WindowTree),
+) -> Picture {
+    panel_with(&view.node, size, variant, scale, false, prepare, &CallingThread)
 }
 
 /// `panel`, with the person reducing motion where `reduce_motion`. Every
@@ -352,6 +363,29 @@ fn toggles_in_their_variants() {
     .padding(8.0)
     .spacing(7.0);
     sheets("toggle", Size::new(210.0, 250.0), &view);
+}
+
+#[test]
+fn options_beside_the_button_that_they_are_of() {
+    let delay = || {
+        menu::menu_button(
+            Text::verbatim("At once"),
+            menu![Text::verbatim("At once"), menu::item(Cmd::Save)],
+        )
+    };
+    let view: E = col![
+        row![
+            toggle(true, Cmd::Pin).as_option(),
+            toggle(false, Cmd::Pin).as_option(),
+            delay().as_option(),
+        ]
+        .spacing(6.0),
+        row![toggle(true, Cmd::Locked).as_option(), toggle(false, Cmd::Locked).as_option()]
+            .spacing(6.0),
+    ]
+    .padding(8.0)
+    .spacing(7.0);
+    sheets("option", Size::new(250.0, 70.0), &view);
 }
 
 #[test]

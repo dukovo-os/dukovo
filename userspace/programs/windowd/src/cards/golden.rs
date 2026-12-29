@@ -24,6 +24,11 @@ const GROUND: [u8; 4] = [96, 48, 16, 255];
 
 /// The desktop's look in `scheme`.
 pub fn dress(scheme: Scheme) -> Dress {
+    dress_of(&Looks { scheme, ..Looks::default() })
+}
+
+/// The desktop's look by the settings `looks`, with letters of the test's own.
+pub fn dress_of(looks: &Looks) -> Dress {
     let folder = std::env::temp_dir().join(format!(
         "card-fonts-{}-{:?}",
         std::process::id(),
@@ -33,8 +38,7 @@ pub fn dress(scheme: Scheme) -> Dress {
     let font = include_bytes!("../../../dukui/dukui-render/testdata/NotoSans-Ascii.ttf");
     fs::write(folder.join("latin.ttf"), font).unwrap();
     let places = Places { fonts: vec![folder.clone()], ..Places::default() };
-    let looks = Looks { scheme, ..Looks::default() };
-    let (dress, wrong) = Dress::default().as_set(&looks, &places);
+    let (dress, wrong) = Dress::default().as_set(looks, &places);
     fs::remove_dir_all(&folder).unwrap();
     assert_eq!(wrong, [""; 0]);
     dress

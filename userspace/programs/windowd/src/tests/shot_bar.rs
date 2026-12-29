@@ -8,7 +8,8 @@
 
 use display_pattern::pattern;
 use input::abi::{
-    BTN_LEFT, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_RIGHT, KEY_SPACE, KEY_SYSRQ, KEY_TAB,
+    BTN_LEFT, KEY_ENTER, KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_RIGHT, KEY_SPACE, KEY_SYSRQ,
+    KEY_TAB,
 };
 use window_protocols::client::{ShellShots, ShotChoice, ShotChoices, ShotsTold};
 use window_protocols::shell::edge::BOTTOM;
@@ -16,10 +17,13 @@ use window_protocols::shell::{SHOT_BAR, Shot};
 use window_test::panels::{Backdrop, Ink, Keyboard, Layer, Lies};
 use window_test::{Client, Heard};
 
+use super::consent::{Actionsd, change};
 use super::desktopd::Desktopd;
 use super::moving::pass;
+use super::screens::{set, to_second};
 use super::{Program, World, middle};
 use crate::screen_picture::marking::Way;
+use crate::settings::Settings;
 use crate::shell_protocol::HANGS_NS;
 
 /// The bar of these tests: 400 by 48 points, 24 over the bottom.
@@ -157,6 +161,73 @@ fn a_press_on_the_bar_marks_nothing_and_does_what_desktopd_says_it_is_for() {
     bar.shots.leave(serial).unwrap();
     assert_eq!(bar.told(), [None]);
     bar.world.takes_nothing();
+}
+
+#[test]
+fn the_bar_opens_with_what_the_last_picture_was_of_where_the_person_set_that() {
+    let mut bar = Bar::new();
+    let settings = Settings { picture_as_last: true, picture_shadow: true, ..Settings::default() };
+    bar.world.desktop.set(&settings).unwrap();
+    let first = ShotChoices { shadow: true, ..ShotChoices::default() };
+    bar.world.tap(KEY_SYSRQ);
+    assert_eq!(bar.told(), [Some(first)]);
+    bar.shows();
+    bar.chooses(ShotChoice::Of(Shot::Screen));
+    bar.world.tap(KEY_ESC);
+    bar.told();
+    bar.world.tap(KEY_SYSRQ);
+    assert_eq!(bar.told(), [Some(ShotChoices { of: Shot::Screen, ..first })]);
+    assert_eq!(bar.way(), Way::Screen);
+}
+
+#[test]
+fn a_window_is_chosen_and_taken_by_the_keys_alone_and_the_reader_says_each_step() {
+    let mut bar = Bar::new();
+    let reader = bar.world.reads();
+    bar.world.own_words(&reader);
+    bar.opens();
+    let mark = "A part. The arrows mark it, with Shift its size, and Enter takes it.";
+    assert_eq!(bar.world.own_words(&reader), ["Take a picture", mark]);
+    bar.world.tap(KEY_SPACE);
+    bar.desktopd.told(&mut bar.world);
+    let serial = bar.asks(|client| Ok(client.input_serial())).unwrap();
+    bar.shots.choose(ShotChoice::Of(Shot::Window), serial).unwrap();
+    bar.told();
+    // The pointer is on a window already.
+    let goes = "A window. The arrows go through the windows, and Enter takes one. \
+                The window window-test";
+    assert_eq!(bar.world.own_words(&reader), [goes]);
+    bar.world.tap(KEY_RIGHT);
+    assert_eq!(bar.world.own_words(&reader), ["The window window-test"]);
+    bar.world.tap(KEY_ENTER);
+    let says = bar.world.own_words(&reader);
+    let (width, height) = bar.size_taken();
+    let taken = format!("Picture of the window window-test taken, {width} by {height} pixels");
+    assert_eq!(says, [taken]);
+}
+
+#[test]
+fn on_a_screen_of_another_zoom_a_frame_is_measured_in_that_screen_s_pixels() {
+    let mut world = World::new(&[Some((1024, 768)), Some((800, 600))], false);
+    set(&mut world, r#"{"screens": {"virtio0/1": {"scale": 2}}}"#);
+    let program = world.program();
+    world.show(&program, (320, 200), 7);
+    let mut bar = Bar::with(world, program);
+    let reader = bar.world.reads();
+    to_second(&mut bar.world);
+    bar.world.tap(KEY_SYSRQ);
+    bar.told();
+    // The first arrow marks the middle, half as wide and as high.
+    bar.world.tap(KEY_RIGHT);
+    bar.world.own_words(&reader);
+    bar.world.tap(KEY_ENTER);
+    let says = bar.world.own_words(&reader);
+    assert_eq!(bar.size_taken(), (400, 300));
+    assert_eq!(says, ["Picture of a part taken, 400 by 300 pixels"]);
+    bar.world.chord(KEY_LEFTMETA, KEY_SYSRQ);
+    let says = bar.world.own_words(&reader);
+    assert_eq!(bar.size_taken(), (800, 600));
+    assert_eq!(says, ["Picture of screen 2 of 2 taken, 800 by 600 pixels"]);
 }
 
 #[test]
@@ -375,4 +446,83 @@ fn no_program_that_drives_the_desktop_presses_the_bar_or_gives_it_a_key() {
     bar.world.tap(KEY_ENTER);
     drives_keys(&mut bar.world, &tester, &[KEY_ESC]);
     assert_eq!(bar.world.desktop.picturing().1, Some(3));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn no_program_that_drives_the_desktop_moves_or_ends_the_drag_of_the_person() {
+    use super::test_input::{send, with_window};
+
+    let (world, program, tester) = with_window();
+    let mut bar = Bar::with(world, program);
+    bar.opens();
+    bar.world.point(100, 100);
+    bar.world.button(BTN_LEFT, true);
+    bar.world.point(200, 160);
+    let done = send(&mut bar.world, &tester, |driver| {
+        driver.input().pointer_to(400.0, 400.0).unwrap();
+        for down in [false, true, false] {
+            driver.input().button(BTN_LEFT.into(), down).unwrap();
+        }
+    });
+    done.unwrap();
+    bar.world.takes_none_yet();
+    bar.world.button(BTN_LEFT, false);
+    let taken = bar.size_taken();
+    assert!(taken.0.abs_diff(100) <= 1 && taken.1.abs_diff(60) <= 1, "{taken:?}");
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn what_the_person_pressed_is_done_while_a_program_drives_the_desktop() {
+    use super::test_input::{sends_meanwhile, with_window};
+
+    let (world, program, tester) = with_window();
+    let mut bar = Bar::with(world, program);
+    bar.opens();
+    let serial = bar.pressed();
+    bar.shots.take(serial).unwrap();
+    sends_meanwhile(&tester, |driver| {
+        driver.input().pointer_to(5.0, 5.0).unwrap();
+        for down in [true, false] {
+            driver.input().key(KEY_TAB.into(), down).unwrap();
+        }
+    });
+    assert_eq!(bar.told(), [None]);
+    assert_eq!(bar.size_taken(), (1024, 768));
+}
+
+#[test]
+fn a_button_held_on_the_bar_as_the_picture_is_taken_keeps_no_drag_from_the_next() {
+    let mut bar = Bar::new();
+    bar.opens();
+    bar.world.point(ON_BAR.0, ON_BAR.1);
+    bar.world.button(BTN_LEFT, true);
+    bar.world.tap(KEY_ENTER);
+    assert_eq!(bar.size_taken(), (1024, 768));
+    bar.world.button(BTN_LEFT, false);
+    bar.world.tap(KEY_SYSRQ);
+    bar.told();
+    bar.world.point(100, 100);
+    bar.world.button(BTN_LEFT, true);
+    bar.world.point(200, 160);
+    bar.world.button(BTN_LEFT, false);
+    let taken = bar.size_taken();
+    assert!(taken.0.abs_diff(100) <= 1 && taken.1.abs_diff(60) <= 1, "{taken:?}");
+}
+
+#[test]
+fn the_person_is_told_when_a_question_kept_the_picture_from_being_taken() {
+    let mut bar = Bar::new();
+    let actionsd = Actionsd::on(&mut bar.world);
+    bar.opens();
+    bar.chooses(ShotChoice::Delay(3));
+    bar.world.tap(KEY_ENTER);
+    let _card = actionsd.asks(&mut bar.world, 1, false, change("Notes"));
+    // The corner that windowd's own notices show in.
+    let corner = |world: &mut World| world.colour(850, 40);
+    let before = corner(&mut bar.world);
+    pass(&mut bar.world, 3_100);
+    bar.world.takes_nothing();
+    assert_ne!(corner(&mut bar.world), before, "nothing says that no picture was taken");
 }

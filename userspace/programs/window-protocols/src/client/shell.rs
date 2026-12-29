@@ -930,11 +930,12 @@ impl Hears for ShotsTold {
                     Argument::Uint(delay),
                     Argument::Uint(pointer),
                     Argument::Uint(shadow),
+                    Argument::Uint(stays),
                 ],
             ) => {
                 let (of, delay) = (Shot::of(*of)?, *delay);
-                let (pointer, shadow) = (*pointer != 0, *shadow != 0);
-                let choices = ShotChoices { of, delay, pointer, shadow };
+                let [pointer, shadow, stays] = [pointer, shadow, stays].map(|is| *is != 0);
+                let choices = ShotChoices { of, delay, pointer, shadow, stays };
                 Some(ShotsTold::Bar(output.into(), choices))
             }
             (shots::NO_BAR, []) => Some(ShotsTold::NoBar),

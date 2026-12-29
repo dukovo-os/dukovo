@@ -3,9 +3,13 @@
 
 use input::abi::{KEY_A, KEY_DOWN, KEY_ENTER, KEY_ESC, KEY_LEFT, KEY_RIGHT, KEY_TAB};
 use smithay::utils::{Logical, Point, Rectangle};
+use window_frame::theme::{Scheme, Size};
 use window_frame::{Rect, Zoom};
 
 use super::*;
+use crate::cards::golden::{dress_of, is_as_its_picture};
+use crate::picture::Picture;
+use crate::settings::Looks;
 
 /// Two screens side by side: 1000 by 800 at one pixel to a point, and 1600
 /// by 1200 at two, which is 800 by 600 points. Each has a bar in its top
@@ -274,6 +278,15 @@ fn the_part_from_before_is_there_and_a_drag_beside_its_handles_takes_another() {
 }
 
 #[test]
+fn a_frame_that_is_set_to_stay_waits_for_enter_without_alt() {
+    let mut marking = marking();
+    marking.have_parts_stay(true);
+    let left = drag(&mut marking, (100.0, 100.0), (500.0, 400.0), Holds::default());
+    assert_eq!(left, Does::Changed);
+    assert_eq!(marking.key(KEY_ENTER, false, false), Does::Takes(part(0, (100, 100, 400, 300))));
+}
+
+#[test]
 fn a_part_that_is_not_whole_on_its_screen_any_more_is_not_there() {
     let mut marking = marking();
     marking.with_part(0, Rect::new(900, 100, 400, 300));
@@ -305,4 +318,27 @@ fn while_desktopd_draws_the_bar_nothing_of_it_is_windowd_s() {
     assert_eq!(marking.key(KEY_TAB, false, false), Does::Nothing);
     marking.choose(Way::Screen);
     assert_eq!(marking.key(KEY_ENTER, false, false), Does::Takes(Thing::Screen(0)));
+}
+
+#[test]
+fn the_box_with_the_pixels_has_room_for_all_its_words_at_every_size_of_text() {
+    let size = (1000, 800);
+    let sky: Vec<u8> = (0..size.0 * size.1)
+        .flat_map(|at| [0xDD, 0xB2, 0x7F, 255].map(|channel| channel - (at % 7) as u8 * 4))
+        .collect();
+    let stills = [Picture::of_screen(Zoom::ONE, size, &sky)];
+    let mut marking = marking();
+    marking.moved(at(832.0, 500.0));
+    for (picture, scheme, size) in [
+        ("marking-pixels", Scheme::Dark, Size::Normal),
+        ("marking-pixels-largest", Scheme::Dark, Size::Largest),
+        ("marking-pixels-contrast", Scheme::HighContrast, Size::Normal),
+    ] {
+        let dress = dress_of(&Looks { scheme, size, ..Looks::default() });
+        let large = look::draw_pointed(&dress, &marking, &stills).unwrap();
+        let (face, letters) = (dress.theme.text.menu_face(), &dress.letters);
+        let words = letters.width(face, "#DDDDDD  C copies");
+        assert!(large.rect().w > words, "{picture}: {words} in {:?}", large.rect());
+        is_as_its_picture(picture, (large.rect().w, large.rect().h), &large.pixels());
+    }
 }

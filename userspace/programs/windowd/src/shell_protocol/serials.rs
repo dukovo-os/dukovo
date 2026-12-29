@@ -9,7 +9,8 @@
 //! ([`Inputs`]), and it is good for one [`Use`]: a desktop that goes wrong
 //! and repeats a request raises nothing twice, and none of its timers does.
 //! Closing windows and starting apps alone may repeat, for one press that
-//! asks for several.
+//! asks for several, and the press that ends the marking of a picture may
+//! start what it was for, such as Settings.
 //!
 //! A step of the wheel has no serial. Over a surface of the desktop's it
 //! lets one request alone, to go to another desktop of a screen
@@ -49,6 +50,17 @@ pub enum Use {
     /// so that the serial of what a program that drives the desktop pressed
     /// is not good for it.
     Picture,
+    /// The person marks no picture any more, and it is theirs alone too. The
+    /// serial stays good for starting one program, which could not show while
+    /// the screens stand still.
+    LeavingPicture,
+}
+
+impl Use {
+    /// Whether only what the person pressed themselves is good for it.
+    fn is_the_person_s_alone(self) -> bool {
+        matches!(self, Use::Picture | Use::LeavingPicture)
+    }
 }
 
 /// The most programs that one act of the person starts, which is also how
@@ -65,10 +77,15 @@ struct Spending {
 impl Spending {
     /// Whether the serial is good for `what` once more.
     fn again(&mut self, what: Use) -> bool {
+        if self.on == Use::LeavingPicture && what == Use::Starting {
+            // As many as there may be, so that this one is the last.
+            *self = Spending { on: Use::Starting, times: STARTS_MOST };
+            return true;
+        }
         self.times += 1;
         self.on == what
             && match what {
-                Use::Request | Use::Picture => false,
+                Use::Request | Use::Picture | Use::LeavingPicture => false,
                 Use::Closing => true,
                 Use::Starting => self.times <= STARTS_MOST,
             }
@@ -100,7 +117,7 @@ impl Spent {
     ) -> bool {
         let first = Spending { on: what, times: 1 };
         let event = (serial != ACT).then_some(serial);
-        if what == Use::Picture && inputs.is_driven(program, event) {
+        if what.is_the_person_s_alone() && inputs.is_driven(program, event) {
             return false;
         }
         if serial == ACT {
@@ -216,6 +233,22 @@ mod tests {
         assert!(take(&inputs, 2_000));
         inputs.brought(&desktop, 3_000);
         assert!(!take(&inputs, 3_001 + PASTE_WINDOW_NS));
+    }
+
+    #[test]
+    fn the_press_that_ends_the_marking_starts_one_program_and_nothing_else() {
+        let (desktop, _) = two();
+        let (mut inputs, mut spent) = (Inputs::default(), Spent::default());
+        inputs.sent(&desktop, 7, true, 1_000);
+        let mut take = |what| spent.take(&inputs, &desktop, 7, what, 1_000);
+        assert!(take(Use::LeavingPicture));
+        assert!(!take(Use::Picture) && !take(Use::Request) && !take(Use::LeavingPicture));
+        assert!(take(Use::Starting));
+        assert!(!take(Use::Starting), "one is what the press was for");
+        inputs.driven = true;
+        inputs.sent(&desktop, 8, true, 1_000);
+        let mut take = |what| spent.take(&inputs, &desktop, 8, what, 1_000);
+        assert!(!take(Use::LeavingPicture), "a program pressed that");
     }
 
     #[test]

@@ -19,19 +19,26 @@ use dukui::shell::{
 };
 use dukui::{Attributes, SetsValue};
 
-use super::{EDGE, over, points};
+use super::{EDGE, acts, over, points};
 use crate::desk::Desk;
 use crate::look::{Ground, ground, words};
+use crate::menus::Action;
 
 /// How wide the bar is, on a screen with the room.
-const WIDE: f64 = 720.0;
+const WIDE: f64 = 680.0;
 
 /// How far over what the taskbar leaves free it stands.
 const OVER_EDGE: i32 = 18;
 
 /// Room between two controls of a group, and around them on the sheet.
 const BETWEEN: f64 = 6.0;
-const AROUND: f64 = 9.0;
+const AROUND: f64 = 8.0;
+
+/// Room between the line of help's plate and the bar.
+const UNDER: f64 = 7.0;
+
+/// The page of Settings for these pictures.
+const PAGE: &str = "screen-capture";
 
 /// What reaches the bar.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,6 +53,8 @@ enum ShotCommand {
     Shadow(bool),
     /// Take it.
     Take,
+    /// Mark no more, and open the page of Settings.
+    Settings,
     /// The window server told something.
     Told(ShellEvent),
 }
@@ -74,12 +83,17 @@ impl Commands for ShotCommand {
             ShotCommand::Pointer(_) => "shot-bar.pointer",
             ShotCommand::Shadow(_) => "shot-bar.shadow",
             ShotCommand::Take => "shot-bar.take",
+            ShotCommand::Settings => "shot-bar.settings",
             ShotCommand::Told(_) => "shot-bar.told",
         }
     }
 
     fn attributes(&self) -> Attributes {
-        Attributes::new()
+        match self {
+            ShotCommand::Of(Shot::Part, _) => Attributes::new().icon("screenshot"),
+            ShotCommand::Settings => Attributes::new().icon("gear"),
+            _ => Attributes::new(),
+        }
     }
 
     fn message(&self) -> Option<Text> {
@@ -91,6 +105,7 @@ impl Commands for ShotCommand {
             ShotCommand::Pointer(_) => t!("shot-pointer"),
             ShotCommand::Shadow(_) => t!("shot-shadow"),
             ShotCommand::Take => t!("shot-take"),
+            ShotCommand::Settings => t!("shot-settings"),
             ShotCommand::Told(_) => return None,
         })
     }
@@ -98,6 +113,7 @@ impl Commands for ShotCommand {
 
 /// The bar while the person marks on `screen`.
 struct ShotBar {
+    desk: Shared<Desk>,
     screen: ScreenId,
     choices: ShotChoices,
 }
@@ -115,12 +131,15 @@ pub(super) fn open<T: Component>(
     let place = PanelPlace { size: (width, 0), edges: edge::BOTTOM, margin, reserve: 0 };
     // By this name windowd leaves it out of every picture.
     let panel = over(screen, SHOT_BAR, place);
-    cx.open_window(Window::new(ShotBar { screen, choices }).panel(panel).unique(screen.0));
+    cx.open_window(
+        Window::new(ShotBar { desk: desk.clone(), screen, choices }).panel(panel).unique(screen.0),
+    );
 }
 
-/// What is said over the bar of a picture of `of`: how the person marks it.
-fn hint(of: Shot) -> Text {
-    match of {
+/// What is said over the bar with these `choices`: how the person marks.
+fn hint(choices: ShotChoices) -> Text {
+    match choices.of {
+        Shot::Part if choices.stays => t!("shot-area-stays-hint"),
         Shot::Part => t!("shot-area-hint"),
         Shot::Window => t!("shot-window-hint"),
         Shot::Screen => t!("shot-screen-hint"),
@@ -136,18 +155,18 @@ impl ShotBar {
     }
 
     fn controls(&self) -> Element<ShotCommand> {
-        let ShotChoices { of, delay, pointer, shadow } = self.choices;
+        let ShotChoices { of, delay, pointer, shadow, .. } = self.choices;
         let one = |shot: Shot| {
-            toggle(of == shot, move |on| ShotCommand::Of(shot, on)).as_button().into_element()
+            toggle(of == shot, move |on| ShotCommand::Of(shot, on)).as_option().into_element()
         };
         let ways = row![one(Shot::Part), one(Shot::Window), one(Shot::Screen)].spacing(BETWEEN);
         // A window alone has a shadow of its own.
         let shadow = (of == Shot::Window)
-            .then(|| toggle(shadow, ShotCommand::Shadow).as_button().into_element());
+            .then(|| toggle(shadow, ShotCommand::Shadow).as_option().into_element());
         let line = ground(Ground::Divide, spacer()).width(Length::Fixed(1.0));
         let how = row![
-            menu_button(when(delay), self.delays()),
-            toggle(pointer, ShotCommand::Pointer).as_button(),
+            menu_button(when(delay), self.delays()).as_option(),
+            toggle(pointer, ShotCommand::Pointer).as_option(),
             shadow,
         ];
         let parts = wrap![
@@ -155,11 +174,15 @@ impl ShotBar {
             line.height(Length::Fixed(20.0)),
             how.spacing(BETWEEN).accessible_name(t!("shot-how")),
         ];
-        row![parts.spacing(2.0 * BETWEEN).width(Length::Fill), button(ShotCommand::Take).primary()]
-            .spacing(BETWEEN)
-            .align(Align::Center)
-            .padding(AROUND)
-            .width(Length::Fill)
+        row![
+            parts.spacing(2.0 * BETWEEN).width(Length::Fill),
+            button(ShotCommand::Take).primary(),
+            button(ShotCommand::Settings).icon_only().flat(),
+        ]
+        .spacing(BETWEEN)
+        .align(Align::Center)
+        .padding(AROUND)
+        .width(Length::Fill)
     }
 }
 
@@ -167,13 +190,17 @@ impl Component for ShotBar {
     type Command = ShotCommand;
 
     fn view(&self) -> Element<ShotCommand> {
-        let hint = words(hint(self.choices.of)).halo().centered().into_element();
-        let hint = row![hint.width(Length::Fill)].padding(BETWEEN).width(Length::Fill);
+        let hint = row![words(hint(self.choices)).centered()]
+            .padding(Inset::vertical(3.0).horizontal(10.0));
+        let hint = dukui::col![ground(Ground::Plate, hint)].align(Align::Center);
         let sheet = ground(Ground::Sheet, self.controls()).width(Length::Fill);
         let bar = ground(Ground::Frame, dukui::col![sheet].padding(EDGE).width(Length::Fill));
-        dukui::col![hint, bar.width(Length::Fill).accessible_name(t!("shot-bar"))]
-            .spacing(0.0)
-            .width(Length::Fill)
+        dukui::col![
+            hint.width(Length::Fill),
+            bar.width(Length::Fill).accessible_name(t!("shot-bar"))
+        ]
+        .spacing(UNDER)
+        .width(Length::Fill)
     }
 
     fn run(&mut self, command: ShotCommand, cx: &mut Cx<ShotBar>) {
@@ -183,6 +210,12 @@ impl Component for ShotBar {
             ShotCommand::Pointer(on) => ShotChoice::Pointer(on),
             ShotCommand::Shadow(on) => ShotChoice::Shadow(on),
             ShotCommand::Take => return cx.ask_shell(ShellRequest::TakeShot),
+            ShotCommand::Settings => {
+                // The press is good for both in this order: a window that opens
+                // would not show over the still screens.
+                cx.ask_shell(ShellRequest::LeaveShot);
+                return acts::act(Action::Settings(PAGE.to_owned()), self.screen, &self.desk, cx);
+            }
             ShotCommand::Told(ShellEvent::ShotBar(bar)) => {
                 match bar.filter(|(screen, _)| *screen == self.screen) {
                     Some((_, choices)) => self.choices = choices,

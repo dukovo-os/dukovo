@@ -103,9 +103,7 @@ impl KeyAids {
             // The key takes what held for it: those go up after it
             // has gone down.
             let mut keys = vec![(code, true)];
-            for modifier in self.sticky.used() {
-                keys.extend(self.unstick(Some(modifier)));
-            }
+            keys.extend(self.used());
             return (keys, Did::Nothing);
         }
         if pressed {
@@ -135,6 +133,21 @@ impl KeyAids {
             Did::Nothing => vec![(code, false)],
         };
         (keys, did)
+    }
+
+    /// The key `code`, no modifier, went down as a command of the screen
+    /// reader's, which the programs' keyboard does not hear of. What held for
+    /// the next key held for this one, and Shift held with it was not
+    /// pressed alone. Gives the keys that go up for it.
+    pub fn command(&mut self, code: u16) -> Vec<Key> {
+        self.sticky.pressed(code);
+        self.used()
+    }
+
+    /// The keys that go up as what held for one key is used by it.
+    fn used(&mut self) -> Vec<Key> {
+        let used: Vec<Modifier> = self.sticky.used().into_iter().collect();
+        used.into_iter().flat_map(|modifier| self.unstick(Some(modifier))).collect()
     }
 
     /// The key `code` goes up, and with it what was stuck of
