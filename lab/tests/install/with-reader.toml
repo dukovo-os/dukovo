@@ -114,10 +114,25 @@ serial = "consoled: text size larger"
 serial = "consoled: sticky keys on"
 [[step]]
 serial = "consoled: the screen reader is listening"
+# The graphical sign-in shows its one person, and the account opens the
+# desktop.
 [[step]]
-screen = "Name:"
+serial = "sessiond: the screens show the panel of ada"
 [[step]]
 screenshot = "installed-accessibility"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: ada signed in at the screen: session "
+[[step]]
+serial = "desktopd drew the desktop within "
+[[step]]
+screenshot = "installed-desktop"
+# The rest is typed at a text console.
+[[step]]
+keys = ["ctrl-alt-f2"]
+[[step]]
+screen = "Name:"
 [[step]]
 type = "ada\n"
 [[step]]

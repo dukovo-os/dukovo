@@ -40,7 +40,7 @@ expect = ["142913828922", "node-rc=0"]
 # bundle's lib: run with the bundle's node, with the whole bundle in view.
 [[step]]
 run = "sh -c 'cd /tmp && b=/users/lab/applications/node@26 && linux run --allow $b --allow-jit -- $b/bin/node $b/bin/npm --version && linux run --allow $b --allow-jit -- $b/bin/node $b/bin/npx --version'"
-expect = ["11.20.0"]
+expect = ["11.21.3"]
 expect_not = ["Error", "ERR"]
 [[step]]
 run = "sh -c 'cd /tmp && linux run -- /users/lab/applications/node@26/bin/node -p 1 2>&1 | tail -n 3'"
