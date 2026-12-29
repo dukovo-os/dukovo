@@ -516,18 +516,28 @@ pub fn stat_at(dir: impl AsFd, name: &CStr) -> io::Result<libc::stat> {
 }
 
 /// What the filesystem holding `path` has: its sizes, room and longest
-/// name, as statvfs(3) gives them.
+/// name, as statvfs(3) gives them. A folder that the caller may not list,
+/// such as a stick that is somebody else's, says it too, as on Linux.
 ///
 /// # Errors
 ///
 /// What finding `path` fails with.
 pub fn statvfs(path: &Path) -> io::Result<libc::statvfs> {
     let path = c_path(path)?;
+    // Dukovo's C library opens the path of statvfs(3) to read it, which such
+    // a folder refuses. O_PATH only names a folder; anything else it opens
+    // to read there as well, so a terminal is not to become the controlling
+    // one, nor a named pipe to wait for a writer.
+    let flags = libc::O_PATH | libc::O_CLOEXEC | libc::O_NOCTTY | libc::O_NONBLOCK;
+    // SAFETY: the path is a C string, which open only reads.
+    let fd = checked(unsafe { libc::open(path.as_ptr(), flags) })?;
+    // SAFETY: open just made the descriptor, and nothing else holds it.
+    let named = unsafe { OwnedFd::from_raw_fd(fd) };
     // SAFETY: all zeros is a valid statvfs, which is numbers alone.
     let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
-    // SAFETY: the path is a C string, and the call fills the statvfs it is
+    // SAFETY: the descriptor is open, and the call fills the statvfs it is
     // given.
-    checked(unsafe { libc::statvfs(path.as_ptr(), &raw mut stats) })?;
+    checked(unsafe { libc::fstatvfs(named.as_raw_fd(), &raw mut stats) })?;
     Ok(stats)
 }
 
@@ -622,7 +632,7 @@ mod tests {
         make_fifo, may_access, open_at, own_folder, set_mode, set_times, set_xattr, stat_at,
         statvfs, unlock, xattr, xattr_names,
     };
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 
     #[test]
     fn a_name_beneath_a_folder_opens_and_has_a_status() {
@@ -810,7 +820,12 @@ mod tests {
     }
 
     #[test]
-    fn the_root_has_a_filesystem_with_a_longest_name() {
+    fn a_folder_that_may_not_be_listed_says_what_its_filesystem_has() {
         assert!(statvfs(std::path::Path::new("/")).unwrap().f_namemax > 0);
+        let dir = scratch("room");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let room = statvfs(&dir);
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(room.unwrap().f_blocks > 0);
     }
 }

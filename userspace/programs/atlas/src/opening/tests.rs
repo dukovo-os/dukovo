@@ -11,6 +11,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use dukui::access::Role;
 use dukui::prelude::*;
@@ -363,6 +364,17 @@ fn an_app_s_file_shows_what_it_may_do_and_is_installed_once_the_person_says_so()
             assert_eq!(work.items.items[0].path, home.path("documents/meander.dkv"));
             break;
         }
+    }
+    let begun = Instant::now();
+    loop {
+        app.settle();
+        let said = app.note().expect("a note says that it was installed").text;
+        if said == "Meander was installed. meander.dkv moved to the Trash" {
+            break;
+        }
+        assert_eq!(said, "Meander was installed");
+        assert!(begun.elapsed() < PATIENCE, "nothing says that the file went");
+        thread::sleep(Duration::from_millis(10));
     }
 }
 
