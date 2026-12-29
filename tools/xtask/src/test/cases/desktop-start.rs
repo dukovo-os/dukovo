@@ -28,9 +28,9 @@
 //! its picture. Here the screen says only whether a window shows.
 
 use super::super::*;
-use super::desktop_games::{DISKS, VOLUME, rubble_menu, shown};
 use super::desktop_terminal::window_shows;
 use super::desktop_windows::CARD_AND_TABLET;
+use super::games_play::{DISKS, VERSION, installs, playing, shown};
 use super::help_session::as_root;
 use super::session_prompts::{alice_in_front, rest_of_line, shell_is_hers};
 use super::session_sign_in::{prepare, powers_off};
@@ -59,7 +59,7 @@ pub(super) const PANEL_SHOWS: Duration = Duration::from_secs(3);
 
 /// The game's bundle, and its data under root's folder.
 const GAME: &str = "org.dukovo.rubble";
-const GAME_DATA: &str = "/users/.app-data/1000/rubble/scores.json";
+const GAME_DATA: &str = "/users/.app-data/1000/rubble";
 
 /// [`prepare`] for a person who never set anything: with no windowd.json,
 /// and with neither a time after which the screens turn off nor one before
@@ -79,13 +79,7 @@ pub(super) fn boot_untouched(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
-    answer_prompt(
-        vm,
-        "$",
-        &format!("clear; bundle install --yes {VOLUME}/{GAME}-1.0.0.dkv | grep installed"),
-    )?;
-    vm.expect_screen(&[&format!("installed {GAME} 1.0.0, for you")])?;
+    installs(vm, [GAME])?;
     powers_off(vm)
 }
 
@@ -177,11 +171,11 @@ fn by_keyboard(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// and brings it back.
 fn plays(vm: &mut Vm, alice: u64) -> Result<(), String> {
     start(vm, alice, "rubble")?;
-    shown(vm, "the game's menu", rubble_menu)?;
+    shown(vm, "the game", playing)?;
     vm.press(&["meta_l-4"])?;
-    shown(vm, "the terminal, with the game minimized", |image| !rubble_menu(image))?;
+    shown(vm, "the terminal, with the game minimized", |image| !playing(image))?;
     vm.press(&["meta_l-4"])?;
-    shown(vm, "the game's menu again", rubble_menu)
+    shown(vm, "the game again", playing)
 }
 
 /// Uninstalls the game, which is open, from its menu in the Super menu.
@@ -195,13 +189,13 @@ fn uninstalls(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["ret"])?;
     std::thread::sleep(PANEL_SHOWS);
     vm.press(&["ret"])?;
-    vm.expect(&format!(" removed {GAME} 1.0.0 for alice\n"))?;
-    shown(vm, "the terminal, with the game gone", |image| !rubble_menu(image))?;
+    vm.expect(&format!(" removed {GAME} {VERSION} for alice\n"))?;
+    shown(vm, "the terminal, with the game gone", |image| !playing(image))?;
 
     // The terminal has the keyboard again. The game's data is out of her
     // programs' reach, so she looks for it as an administrator.
     window_shows(vm)?;
-    let look = as_root(&format!("test -f {GAME_DATA}"));
+    let look = as_root(&format!("test -d {GAME_DATA}"));
     vm.type_text(&format!("{look}; logger the-data-is-there $?\n"))?;
     vm.expect("alice: the-data-is-there 0")
 }

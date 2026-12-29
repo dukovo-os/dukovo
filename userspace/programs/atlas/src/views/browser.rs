@@ -72,7 +72,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name) -> Element<AtlasCommand> {
         name.shrink_priority(1),
         goes_on.then(|| sign(Sign::Beneath, 8.0, Token::Muted)),
     ];
-    line.spacing(6.0).align(Align::Center).padding(Inset::of(2.0, 6.0))
+    line.spacing(6.0).align(Align::Center).padding(Inset::vertical(2.0).horizontal(6.0))
 }
 
 /// What stands in a column with no rows.
@@ -89,7 +89,7 @@ fn nothing(folder: &Folder) -> Element<AtlasCommand> {
         _ => t!("atlas-unreadable"),
     };
     let words = text(words).caption().text_align(TextAlign::Center).width(Length::Fill);
-    words.padding(Inset::of(12.0, 8.0))
+    words.padding(Inset::vertical(12.0).horizontal(8.0))
 }
 
 /// What the chosen file `item` of the list `list` is, with what is inside it.

@@ -23,8 +23,8 @@ use display_pattern::pattern;
 use dukui_platform::clipboard::{Content, Offer};
 use dukui_platform::{
     Area, Button, Commit, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
-    Placement, Platform, PlatformError, PointerKind, Rect, Role, Scheme, Size, Spots, Wayland,
-    WindowAnswer, WindowId, WindowOptions, WindowState,
+    Placement, Platform, PlatformError, PointerHold, PointerKind, PointerMotion, Rect, Role,
+    Scheme, Size, Spots, Wayland, WindowAnswer, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
@@ -541,6 +541,71 @@ fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
         )
     });
     assert!(told.iter().all(|event| matches!(event, Event::Pointer(_))), "{told:?}");
+}
+
+/// Has `window` hold the pointer, if it `holds` it, and returns what the app
+/// is told it came to.
+fn hold(world: &mut World, app: &App, window: WindowId) -> PointerHold {
+    let told = ask(world, app, move |pump| {
+        assert!(pump.platform.holds_pointers());
+        pump.platform.hold_pointer(window, true).unwrap();
+        pump.until(|event| matches!(event, Event::PointerHold { .. }))
+    });
+    let Some(&Event::PointerHold { window: of, hold }) = told.last() else { panic!("{told:?}") };
+    assert_eq!(of, window);
+    hold
+}
+
+#[test]
+fn a_window_holds_the_pointer_and_is_told_of_the_mouse_until_the_person_goes() {
+    let (mut world, app, window) = with_window();
+    let mouse = |event: &Event| match event {
+        Event::Motion(motion) => Some(*motion),
+        _ => None,
+    };
+    assert_eq!(hold(&mut world, &app, window), PointerHold::Held);
+    let now = world.now();
+    world.desktop.moved(now, 3, -5);
+    let told = ask(&mut world, &app, move |pump| pump.until(|event| mouse(event).is_some()));
+    let motion = told.last().and_then(mouse).unwrap();
+    assert_eq!(motion, PointerMotion { window, by: (3.0, -5.0), raw: (3.0, -5.0), ..motion });
+    assert_eq!(motion.time.as_micros(), u128::from(now / 1000));
+    // The window lets the pointer go: it moves again, and is where it was.
+    ask(&mut world, &app, move |pump| {
+        pump.platform.hold_pointer(window, false).unwrap();
+        pump.send();
+    });
+    world.settle();
+    assert_eq!(world.desktop.pointer_at(), (512.0, 384.0));
+    let now = world.now();
+    world.desktop.moved(now, 1, 1);
+    let told = ask(&mut world, &app, |pump| pump.until(|event| matches!(event, Event::Pointer(_))));
+    assert!(!told.iter().any(|event| mouse(event).is_some()), "{told:?}");
+    // Held again, until the person works in another window: no app keeps the
+    // pointer from them.
+    assert_eq!(hold(&mut world, &app, window), PointerHold::Held);
+    let other = world.program();
+    world.show(&other, (320, 200), 9);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::PointerHold { hold: PointerHold::LetGo, .. }))
+    });
+    let at = world.desktop.pointer_at();
+    let now = world.now();
+    world.desktop.moved(now, 4, 0);
+    assert_ne!(world.desktop.pointer_at(), at);
+}
+
+#[test]
+fn a_window_is_told_that_a_pointer_put_at_places_is_not_held() {
+    let (mut world, app, window) = with_window();
+    world.point(500, 380);
+    assert_eq!(hold(&mut world, &app, window), PointerHold::Refused);
+    // The person takes a mouse, and the window has the pointer then.
+    let now = world.now();
+    world.desktop.moved(now, 1, 0);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::PointerHold { hold: PointerHold::Held, .. }))
+    });
 }
 
 #[test]

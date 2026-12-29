@@ -12,8 +12,8 @@
 //! has. [`KeyboardLayout`] holds the letter keys of the layouts the tests need;
 //! the digits and the other keys are the US layout's on each.
 
-use dukui_platform::Named;
 use dukui_platform::keys::us_latin;
+use dukui_platform::{KeyPrints, Named};
 
 /// Names the layout of the keyboard a [`TestApp`](super::TestApp) types on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,6 +26,9 @@ pub enum KeyboardLayout {
     Russian,
     /// The French AZERTY layout: A and Q, and Z and W, change places.
     French,
+    /// The German QWERTZ layout: Y and Z change places, and umlauts have
+    /// keys of their own.
+    German,
 }
 
 impl KeyboardLayout {
@@ -38,7 +41,22 @@ impl KeyboardLayout {
                 &[(16, "йцукенгшщзхъ"), (30, "фывапролджэ"), (44, "ячсмитьбю")]
             }
             KeyboardLayout::French => &[(16, "azertyuiop"), (30, "qsdfghjklm"), (44, "wxcvbn")],
+            KeyboardLayout::German => &[(16, "qwertzuiopü"), (30, "asdfghjklöä"), (44, "yxcvbnm")],
         }
+    }
+
+    /// What the layout's keys print, as the window server's platform tells
+    /// it: none for the US layout, which is what a key shows untold.
+    pub(super) fn prints(self) -> KeyPrints {
+        // The keys beyond the rows of letters whose print the tests look at.
+        let marks: &[(u32, char)] = match self {
+            KeyboardLayout::Us => return KeyPrints::new(),
+            KeyboardLayout::Russian => &[],
+            KeyboardLayout::French => &[(50, ',')],
+            KeyboardLayout::German => &[(12, 'ß'), (41, '^'), (53, '-')],
+        };
+        let rows = self.rows().iter().flat_map(|(first, row)| (*first..).zip(row.chars()));
+        rows.chain(marks.iter().copied()).collect()
     }
 
     /// The lower-case letter the key of `code` types, if it is a letter

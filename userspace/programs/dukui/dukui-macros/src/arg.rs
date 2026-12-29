@@ -9,8 +9,9 @@
 use proc_macro2::{Span, TokenStream};
 use quote::{ToTokens as _, quote, quote_spanned};
 
-use crate::common::{Context, kebab, refuse_kept_message_id, site};
+use crate::common::{Context, Derived, kebab, refuse_kept_message_id, site};
 use crate::facts;
+use crate::fluent::Messages;
 use crate::value;
 
 #[allow(
@@ -18,7 +19,7 @@ use crate::value;
     reason = "lib.rs hands a derive its input as `fn(DeriveInput)`"
 )]
 pub(crate) fn derive_command_arg(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
-    let code = command_arg(Context::of_crate(), input)?;
+    let code = command_arg(Context::of_crate(), input)?.told();
     let facts = facts::offered("argument", &input.ident, &input.to_token_stream());
     Ok(quote!(#code #facts))
 }
@@ -54,13 +55,15 @@ fn folder() -> TokenStream {
     quote! { ::dukui::__private::folder }
 }
 
-fn command_arg(context: &Context, input: &syn::DeriveInput) -> syn::Result<TokenStream> {
+fn command_arg(context: &Context, input: &syn::DeriveInput) -> syn::Result<Derived> {
     reject_generics(input, Noun::Argument)?;
     let name = &input.ident;
     let folder = folder();
+    let mut faults = Vec::new();
     let (shape, extra) = match &input.data {
         syn::Data::Enum(data) => {
-            let (tracking, messages) = require_choices(context, name, data)?;
+            require_choices(name, data)?;
+            let (tracking, messages) = words_of_choices(context, name, data, &mut faults);
             let plain = data.variants.iter().map(|variant| (&variant.ident, TokenStream::new()));
             let choices = choices_impl(name, data, &messages);
             (variants_shape(plain), quote! { #tracking #choices })
@@ -104,12 +107,13 @@ fn command_arg(context: &Context, input: &syn::DeriveInput) -> syn::Result<Token
     };
     let folder_type = folder_type_impl(name, &shape);
     let value = value::impls(name, &input.data);
-    Ok(quote! {
+    let code = quote! {
         #folder_type
         #value
         impl ::dukui::CommandArg for #name {}
         #extra
-    })
+    };
+    Ok(Derived { code, faults })
 }
 
 fn query_value(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
@@ -205,15 +209,8 @@ fn union_error(name: &syn::Ident, span: Span, noun: Noun) -> syn::Error {
     )
 }
 
-/// Checks that each variant of the enum is plain and has its Fluent
-/// message, and returns the tokens that make the compiler watch the
-/// files the messages are in, with each variant's message in the order
-/// of the variants: its ID, and its English entry.
-fn require_choices(
-    context: &Context,
-    name: &syn::Ident,
-    data: &syn::DataEnum,
-) -> syn::Result<(TokenStream, Vec<(String, String)>)> {
+/// Checks that the enum has variants, all of them plain.
+fn require_choices(name: &syn::Ident, data: &syn::DataEnum) -> syn::Result<()> {
     if data.variants.is_empty() {
         return Err(syn::Error::new_spanned(
             name,
@@ -235,8 +232,23 @@ fn require_choices(
             ));
         }
     }
-    let messages =
-        context.messages.as_ref().map_err(|reason| syn::Error::new(name.span(), reason))?;
+    Ok(())
+}
+
+/// The tokens that make the compiler watch the files the messages are in,
+/// and each variant's message in the order of the variants: its ID, and its
+/// English entry, which is empty where the message is missing. All that are
+/// go to `faults`.
+fn words_of_choices(
+    context: &Context,
+    name: &syn::Ident,
+    data: &syn::DataEnum,
+    faults: &mut Vec<syn::Error>,
+) -> (TokenStream, Vec<(String, String)>) {
+    let messages = context.messages.as_ref();
+    if let Err(reason) = messages {
+        faults.push(syn::Error::new(name.span(), reason));
+    }
     let enum_id = kebab(&name.to_string());
     let mut found = Vec::new();
     for variant in &data.variants {
@@ -245,12 +257,18 @@ fn require_choices(
             Some(library) => format!("{library}-{enum_id}-{variant_id}"),
             None => format!("{enum_id}-{variant_id}"),
         };
-        refuse_kept_message_id(&id, variant.ident.span())?;
-        let message = messages.require(&id, &in_words(&variant_id), variant.ident.span())?;
-        let source = message.source.clone();
+        let span = variant.ident.span();
+        let source = messages.map_or(Ok(String::new()), |messages| {
+            refuse_kept_message_id(&id, span)?;
+            Ok(messages.require(&id, &in_words(&variant_id), span)?.source.clone())
+        });
+        let source = source.unwrap_or_else(|fault| {
+            faults.push(fault);
+            String::new()
+        });
         found.push((id, source));
     }
-    Ok((messages.tracking(), found))
+    (messages.map_or_else(|_| TokenStream::new(), Messages::tracking), found)
 }
 
 /// The `Choices` impl of an enum of plain variants: the variants in the
@@ -368,7 +386,7 @@ fn new_id_impl(name: &syn::Ident, inner: &syn::Type) -> TokenStream {
 #[cfg(test)]
 mod tests {
     use super::{command_arg, query_value};
-    use crate::common::Context;
+    use crate::common::{Context, Derived};
 
     const ORDER: &str = "note-order-title = Title\nnote-order-date-changed = Date changed\n";
 
@@ -379,7 +397,7 @@ mod tests {
     }
 
     fn arg(ftl: &str, library: Option<&str>, input: &syn::DeriveInput) -> syn::Result<String> {
-        command_arg(&Context::for_tests(ftl, library), input).map(flat)
+        command_arg(&Context::for_tests(ftl, library), input).and_then(Derived::whole).map(flat)
     }
 
     fn error_of(result: syn::Result<String>) -> String {
@@ -409,6 +427,20 @@ mod tests {
             "`note-order-date-changed` is not in i18n/en-US. Add a line such as \
              `note-order-date-changed = Date changed` to i18n/en-US/main.ftl."
         );
+    }
+
+    #[test]
+    fn a_type_without_its_words_has_its_traits_and_one_error_for_each_word() {
+        let input: syn::DeriveInput = syn::parse_quote! { enum NoteOrder { Title, DateChanged } };
+        let derived = command_arg(&Context::for_tests("", None), &input).unwrap();
+        let faults: Vec<String> = derived.faults.iter().map(ToString::to_string).collect();
+        assert!(faults[0].starts_with("`note-order-title` is not in"), "{faults:?}");
+        assert!(faults[1].starts_with("`note-order-date-changed` is not in"), "{faults:?}");
+        assert_eq!(faults.len(), 2);
+        let told = flat(derived.told());
+        assert!(told.contains("impl::dukui::CommandArgforNoteOrder{}"));
+        assert!(told.contains("impl::dukui::ChoicesforNoteOrder"));
+        assert_eq!(told.matches("compile_error").count(), 2);
     }
 
     #[test]
@@ -506,7 +538,7 @@ mod tests {
     fn a_missing_english_folder_is_reported_on_the_enum() {
         let context = Context { messages: Err("i18n/en-US is missing".into()), library: None };
         let input = syn::parse_quote! { enum NoteOrder { Title } };
-        let error = command_arg(&context, &input).unwrap_err();
+        let error = command_arg(&context, &input).and_then(Derived::whole).unwrap_err();
         assert_eq!(error.to_string(), "i18n/en-US is missing");
     }
 

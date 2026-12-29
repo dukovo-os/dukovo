@@ -203,8 +203,10 @@ fn events(group: &Group, schemas: Schemas<'_>, findings: &mut Findings) {
 }
 
 /// Warns about keys that commands of two groups share: in a window that
-/// has both, one of them runs for the other's keys.
+/// has both, one of them runs for the other's keys. Escape is each window's
+/// and each pane's own way out, and the innermost that has one takes it.
 fn shortcuts(folders: &[Folder], findings: &mut Findings) {
+    let way_out = shortcut::parse_sequence("Escape").ok();
     let mut taken: Vec<(Vec<Shortcut>, &str, String)> = Vec::new();
     for group in folders.iter().flat_map(|folder| &folder.groups) {
         let prefix = group.prefix.as_str();
@@ -222,6 +224,9 @@ fn shortcuts(folders: &[Folder], findings: &mut Findings) {
                     ));
                     continue;
                 };
+                if way_out.as_ref() == Some(&chords) {
+                    continue;
+                }
                 match taken.iter().find(|(held, _, _)| *held == chords) {
                     Some((_, other, by)) if *other != prefix => findings.push(Finding::warns(
                         "shortcut-shared",

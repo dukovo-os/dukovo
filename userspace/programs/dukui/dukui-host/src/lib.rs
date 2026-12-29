@@ -28,6 +28,7 @@
 
 mod desk;
 pub mod folder;
+pub mod game;
 mod icon;
 mod paint;
 mod region;

@@ -53,6 +53,7 @@ mod chooser;
 #[cfg(test)]
 mod chooser_tests;
 mod clipboard;
+mod contrast;
 mod documents;
 mod drag;
 #[cfg(feature = "preview")]
@@ -88,6 +89,7 @@ mod dialog_part_tests;
 mod dialog_tests;
 #[doc(hidden)]
 pub mod frames;
+mod game;
 mod image;
 mod input;
 #[cfg(test)]
@@ -99,6 +101,8 @@ mod layout;
 mod left;
 #[cfg(test)]
 mod locale_tests;
+#[cfg(test)]
+mod long_press_tests;
 mod machine;
 #[cfg(test)]
 mod memory_tests;
@@ -117,6 +121,8 @@ mod opening;
 #[cfg(test)]
 mod opening_tests;
 mod owner;
+#[cfg(test)]
+mod pan_tests;
 mod permission;
 #[cfg(test)]
 mod permission_tests;
@@ -134,9 +140,12 @@ mod recorded;
 mod recording;
 #[cfg(test)]
 mod recording_tests;
+#[cfg(test)]
+mod region_tests;
 mod restarted;
 #[cfg(test)]
 mod restore_tests;
+mod server;
 mod service;
 #[cfg(test)]
 mod service_tests;
@@ -176,6 +185,8 @@ mod tip_tests;
 mod title_bar_tests;
 #[cfg(test)]
 mod touch_tests;
+#[cfg(test)]
+mod turn_tests;
 mod typing;
 #[cfg(test)]
 mod undo_bar_tests;
@@ -188,11 +199,14 @@ use std::sync::atomic::AtomicBool;
 
 pub use app::{TestApp, TestWindow, advanced};
 pub use chains::{ChainMark, ChainRecord, OpenedLink};
+pub use contrast::{assert_shape_shows, assert_words_read};
 pub use dukui_text::Direction;
 pub use effects::{Effects, SpawnedTask};
 pub use explore::{Explore, Step};
 pub use files::{TestFile, TestFolder, file_ref};
 pub use found::{Found, Moving, MovingKind};
+pub(crate) use game::key_at;
+pub use game::{FrameCost, FrameCosts, FrameReport, TestFrame};
 pub use image::snapshot_image;
 pub use input::Modifiers;
 pub use keyboard::KeyboardLayout;

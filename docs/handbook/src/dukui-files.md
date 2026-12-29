@@ -35,6 +35,11 @@ and finds it again after a restart by its token, until the person takes it back
 in Settings. Without a desktop, and for a program that runs as root, DukUI's own
 dialog opens, and shows what the app can see.
 
+A name that stands in a file may be somebody else's: a million letters, or a
+mark that turns the words around it. `dukui::text::safe_name(name, 40)` gives
+what can be shown of it and kept, at most 40 letters, or `None` if that is
+nothing.
+
 ## Read and write
 
 Calls that read the disk are async, for tasks. Each has a blocking twin,
@@ -116,6 +121,11 @@ the app that has a window of its own. It is called once for each kind of window.
 `.opens_together(open)` gives one window to all the files and links of one request that `open`
 returns one for, as for pictures that are looked at one after the other. Arguments that begin with
 `-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
+
+Files that start the app come as soon as its window has started, which can be before a model has
+read what it keeps on the disk: `ready()` holds back scripts and AI clients, and not what the
+person opens. Where the files need that model, keep them in the state and take them once a
+subscription to `changes(&self.shelf, ..)` tells that the model has it.
 
 The app says in its `bundle.toml` which files those are. Then it is one of
 the apps under **Open with** in Atlas, and a person can have it open such

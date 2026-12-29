@@ -183,7 +183,7 @@ fn ring_place(window: f64, (picture, pointer): (Rect, Point), reads: Direction) 
 
 /// The part `full`, from 0 to 1, of a circle of `radius` around `center`,
 /// from its top the way a clock runs.
-fn arc(center: Point, radius: f64, full: f64) -> Path {
+pub(super) fn arc(center: Point, radius: f64, full: f64) -> Path {
     let angle = full.clamp(0.0, 0.9999) * TAU;
     let mut path = Path::new();
     path.move_to(Point::new(center.x, center.y - radius));
@@ -459,6 +459,7 @@ impl WindowTree {
                 ring: None,
                 layers: None,
                 elements: None,
+                raised: None,
                 over: None,
                 motion: &self.motion,
                 over_frame: 0.0,

@@ -1,0 +1,8 @@
+format = 1
+prefix = "field"
+
+[commands.open]
+flags = ["view"]
+description = "Opens the tile of a number."
+args = [{ name = "value", type = "u32" }]
+value = "value"

@@ -60,6 +60,7 @@ mod keys;
 mod looks;
 mod mcp_client;
 mod mcp_files;
+mod mcp_games;
 mod panes;
 mod screens;
 mod seeing;

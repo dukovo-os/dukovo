@@ -25,8 +25,8 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face, same_act,
-    two_stops,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face,
+    same_act, two_stops,
 };
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
@@ -377,7 +377,7 @@ impl ToggleWidget {
         } else {
             Face::Rest
         };
-        button_face(cx, painter, bounds, face, false);
+        button_face(cx, painter, bounds, face, Emphasis::Plain);
         if self.has_content {
             paint_on_face(cx, painter, face);
             return;

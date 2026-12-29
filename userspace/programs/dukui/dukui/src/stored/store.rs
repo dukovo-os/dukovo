@@ -14,6 +14,12 @@
 //! frames' clock, and sleeps no longer than [`Store::wake_in`]. Quitting
 //! writes at once what is still to be written, and the app waits for it as
 //! for its `.latest` tasks.
+//!
+//! Before a model is written the file is looked at, and where another
+//! program wrote it meanwhile nothing is written: the runtime puts the two
+//! together ([`Written::Elsewhere`]) and the next write has both. The files
+//! are looked at too when the person comes back to the app, and when the
+//! app asks ([`Store::look`]).
 
 use std::any::TypeId;
 use std::collections::BTreeMap;
@@ -25,12 +31,12 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use super::StoredStatus;
-use super::disk::{Disk, Loaded};
+use super::disk::{Disk, Loaded, News};
 use super::encode::{NoForm, Tree};
 use crate::chain::SavedMark;
 use crate::pool::{self, BlockingKind};
 use crate::task::{Event, Inbox};
-use crate::{FileError, FileErrorKind, Priority, log};
+use crate::{FileError, FileErrorKind, Priority, log, system};
 
 /// How long after the last change a file is written.
 const QUIET: Duration = Duration::from_millis(500);
@@ -52,6 +58,20 @@ pub(crate) type Encode = Box<dyn FnOnce() -> Result<Tree, NoForm> + Send>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct FileId(usize);
 
+/// Reads a model's file if another program wrote it.
+type LookAgain = fn(&Disk) -> Option<News>;
+
+/// How a write ended that did not fail.
+#[derive(Debug)]
+pub(crate) enum Written {
+    /// The file holds the value.
+    Whole,
+    /// The file was only looked at, and is as it was.
+    AsItWas,
+    /// Nothing was written, since another program wrote the file.
+    Elsewhere(Box<News>),
+}
+
 /// Something the person is told of a stored file, in a bar of the window
 /// they used last.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,8 +81,9 @@ pub(crate) enum Notice {
     Failing(FileError),
     /// The last write succeeded: the bar goes.
     Written,
-    /// A damaged file was renamed to this name.
-    SetAside(String),
+    /// A damaged file was renamed to `name`, and the copy of the day before
+    /// has taken its place or the defaults have.
+    SetAside { name: String, yesterday: bool },
 }
 
 /// A run of changes waiting to be written, on the frames' clock.
@@ -74,8 +95,8 @@ struct Waiting {
 
 /// Where the value of a file comes from.
 enum Source {
-    /// The stored model of this type, which the function copies as it is.
-    Model(TypeId, Box<dyn Fn() -> Encode>),
+    /// The stored model of the type `model`, which `copy` copies as it is.
+    Model { model: TypeId, copy: Box<dyn Fn() -> Encode>, look: LookAgain },
     /// DukUI, which gives each value to be written. What it keeps for
     /// itself is no loss the person is told of: a failure is only logged,
     /// and the next value is another try.
@@ -87,8 +108,12 @@ struct File {
     source: Source,
     /// Whether the value changed since the last turn.
     changed: bool,
+    /// Whether another program may have written the file.
+    look: bool,
     waiting: Option<Waiting>,
     writing: bool,
+    /// Whether the file is only being looked at.
+    looking: bool,
     failed: Option<FileError>,
     /// When a failed write is tried again.
     again: Option<u64>,
@@ -108,6 +133,8 @@ pub(crate) struct Store {
     quitting: bool,
     /// Whether nothing waits for its time, as while the person signs out.
     hurried: bool,
+    /// The same while another program waits for its turn.
+    letting_go: bool,
     /// The failure a test gives every write.
     refuse: Option<FileErrorKind>,
     /// While a recording is played, what the app's files held as it began.
@@ -122,7 +149,7 @@ fn nanos(time: Duration) -> u64 {
 impl File {
     /// When the file is next to be written.
     fn due(&self) -> Option<u64> {
-        if self.writing {
+        if self.is_busy() {
             return None;
         }
         let change = self.waiting.map(|waiting| {
@@ -130,6 +157,11 @@ impl File {
             quiet.min(waiting.first.saturating_add(nanos(LONGEST)))
         });
         change.into_iter().chain(self.again).min()
+    }
+
+    /// Whether the pool has the file in hand.
+    fn is_busy(&self) -> bool {
+        self.writing || self.looking
     }
 
     fn is_unwritten(&self) -> bool {
@@ -156,6 +188,7 @@ impl Store {
             failing: false,
             quitting: false,
             hurried: false,
+            letting_go: false,
             refuse: None,
             played: None,
         }
@@ -165,7 +198,7 @@ impl Store {
         &self.folder
     }
 
-    /// The file `name.toml`, before it is read or written.
+    /// The file `name.toml` of DukUI's own, before it is read or written.
     pub(crate) fn disk(&self, name: &str) -> Arc<Disk> {
         Arc::new(Disk::new(self.folder.join(format!("{name}.toml"))))
     }
@@ -183,7 +216,7 @@ impl Store {
         &self,
         name: &str,
         disk: &Disk,
-        encode: impl FnOnce(&T) -> Tree,
+        encode: impl Fn(&T) -> Tree,
     ) -> Loaded<T> {
         match self.played.as_ref().map(|files| files.get(name)) {
             Some(Some(text)) => disk.load_text(text, encode),
@@ -210,20 +243,29 @@ impl Store {
     /// have it.
     pub(crate) fn state(&self, id: FileId) -> Option<Tree> {
         match &self.files[id.0].source {
-            Source::Model(_, copy) => copy()().ok(),
+            Source::Model { copy, .. } => copy()().ok(),
             Source::Own(_) => None,
         }
     }
 
     /// Keeps the stored model of the type `model`, which `copy` copies, in
-    /// `disk`.
+    /// `disk`, which `look` looks at.
     pub(crate) fn keep(
         &mut self,
         disk: Arc<Disk>,
         model: TypeId,
         copy: impl Fn() -> Encode + 'static,
+        look: LookAgain,
     ) -> FileId {
-        self.add(disk, Source::Model(model, Box::new(copy)))
+        self.add(disk, Source::Model { model, copy: Box::new(copy), look })
+    }
+
+    /// Has each stored model's file be looked at, since another program may
+    /// have written it.
+    pub(crate) fn look(&mut self) {
+        for file in &mut self.files {
+            file.look = matches!(file.source, Source::Model { .. });
+        }
     }
 
     /// Keeps what [`Store::put`] is given in `disk`, a file of DukUI's own.
@@ -236,8 +278,10 @@ impl Store {
             disk,
             source,
             changed: false,
+            look: false,
             waiting: None,
             writing: false,
+            looking: false,
             failed: None,
             again: None,
             marks: Arc::default(),
@@ -263,6 +307,13 @@ impl Store {
     pub(crate) fn changed(&mut self, id: FileId) {
         // What is never written is not said to wait for it either.
         self.files[id.0].changed |= self.played.is_none();
+    }
+
+    /// The value of the file `id`, whose write gave way to another program's,
+    /// is written at the next turn: it has waited its time.
+    pub(crate) fn write_after(&mut self, id: FileId) {
+        self.changed(id);
+        self.files[id.0].again = Some(0);
     }
 
     /// The person is told of `notice` once a window shows.
@@ -294,8 +345,10 @@ impl Store {
                 file.again = Some(now.saturating_add(nanos(AGAIN)));
             }
             let due = file.due().is_some_and(|due| due <= now);
-            if due || (hurried && file.waiting.is_some() && !file.writing) {
+            if due || (hurried && file.waiting.is_some() && !file.is_busy()) {
                 self.write(index);
+            } else if file.look && !file.is_busy() {
+                self.only_look(index);
             }
         }
     }
@@ -305,7 +358,7 @@ impl Store {
         if self.played.is_some() {
             return None;
         }
-        if self.files.iter().any(|file| file.changed) {
+        if self.files.iter().any(|file| file.changed || file.look && !file.is_busy()) {
             return Some(Duration::ZERO);
         }
         let due = self.files.iter().filter_map(File::due).min()?;
@@ -317,24 +370,50 @@ impl Store {
         let file = &mut self.files[index];
         file.waiting = None;
         file.again = None;
-        let value = match &mut file.source {
-            Source::Model(_, copy) => Some(copy()),
-            Source::Own(given) => given.take(),
+        file.look = false;
+        let (value, look) = match &mut file.source {
+            Source::Model { copy, look, .. } => (Some(copy()), Some(*look)),
+            Source::Own(given) => (given.take(), None),
         };
         let Some(encode) = value else { return };
-        file.writing = true;
         let (disk, marks) = (Arc::clone(&file.disk), Arc::clone(&file.marks));
+        let today = system::today();
+        file.writing = true;
+        self.start(index, move || {
+            if let Some(news) = look.and_then(|look| look(&disk)) {
+                return Ok(Written::Elsewhere(Box::new(news)));
+            }
+            if let Some(kind) = refuse {
+                return Err(FileError::of(kind));
+            }
+            let tree = encode().map_err(|why| {
+                log::info(format_args!("a stored value was not written: {why}"));
+                FileError::of(FileErrorKind::Other)
+            })?;
+            disk.write(tree, &marks, today).map(|()| Written::Whole)
+        });
+    }
+
+    /// Looks whether another program wrote the file at `index`, and writes
+    /// nothing.
+    fn only_look(&mut self, index: usize) {
+        let file = &mut self.files[index];
+        file.look = false;
+        let Source::Model { look, .. } = file.source else { return };
+        file.looking = true;
+        let disk = Arc::clone(&file.disk);
+        self.start(index, move || {
+            Ok(look(&disk).map_or(Written::AsItWas, |news| Written::Elsewhere(Box::new(news))))
+        });
+    }
+
+    /// Has the blocking pool do `write` for the file at `index`.
+    fn start(
+        &self,
+        index: usize,
+        write: impl FnOnce() -> Result<Written, FileError> + Send + 'static,
+    ) {
         let inbox = Arc::clone(&self.inbox);
-        let write = move || match refuse {
-            Some(kind) => Err(FileError::of(kind)),
-            None => match encode() {
-                Ok(tree) => disk.write(tree, &marks),
-                Err(why) => {
-                    log::info(format_args!("a stored value was not written: {why}"));
-                    Err(FileError::of(FileErrorKind::Other))
-                }
-            },
-        };
         let job = move || {
             // A field's own type may panic as it is encoded, which ends the
             // app as a panic in a task does.
@@ -349,17 +428,24 @@ impl Store {
         pool::pools().blocking.push(priority, BlockingKind::LatestWrite, urgent, Box::new(job));
     }
 
-    /// The write of the file `id` ended.
-    pub(crate) fn wrote(&mut self, id: FileId, written: Result<(), FileError>) {
+    /// The write of the file `id` ended. Returns what another program wrote
+    /// instead, whose keys the model takes before it is written.
+    pub(crate) fn wrote(
+        &mut self,
+        id: FileId,
+        written: Result<Written, FileError>,
+    ) -> Option<News> {
         let file = &mut self.files[id.0];
-        file.writing = false;
+        (file.writing, file.looking) = (false, false);
         match written {
-            Ok(()) => file.failed = None,
+            Ok(Written::Whole) => file.failed = None,
+            Ok(Written::AsItWas) => return None,
+            Ok(Written::Elsewhere(news)) => return Some(*news),
             Err(error) => {
                 if file.failed.as_ref() != Some(&error) {
                     log::info(format_args!("a stored file could not be written: {error}"));
                 }
-                file.failed = matches!(file.source, Source::Model(..)).then_some(error);
+                file.failed = matches!(file.source, Source::Model { .. }).then_some(error);
             }
         }
         let failing = self.files.iter().find_map(|file| file.failed.clone());
@@ -369,6 +455,7 @@ impl Store {
             None => {}
         }
         self.failing = self.files.iter().any(|file| file.failed.is_some());
+        None
     }
 
     /// Tries the failed writes again at the next turn: the bar's Try Again.
@@ -387,8 +474,14 @@ impl Store {
         }
     }
 
+    /// Writes what waits for its time at the next turn, as
+    /// [`Store::hurry`], since another program waits for its turn.
+    pub(crate) fn let_go(&mut self, letting_go: bool) {
+        self.letting_go = letting_go;
+    }
+
     fn is_hurried(&self) -> bool {
-        self.quitting || self.hurried
+        self.quitting || self.hurried || self.letting_go
     }
 
     fn try_failed(&mut self) {
@@ -413,17 +506,17 @@ impl Store {
     }
 
     /// How many files are still to be written: while the app runs, those
-    /// being written, since the rest wait for their time.
+    /// being written or looked at, since the rest wait for their time.
     pub(crate) fn left(&self) -> usize {
         let hurried = self.is_hurried() && self.played.is_none();
-        let left = |file: &&File| file.writing || hurried && file.is_unwritten();
+        let left = |file: &&File| file.is_busy() || hurried && file.is_unwritten();
         self.files.iter().filter(left).count()
     }
 
     /// How the last write of each stored model went.
     pub(crate) fn statuses(&self) -> impl Iterator<Item = (TypeId, StoredStatus)> + '_ {
         self.files.iter().filter_map(|file| match file.source {
-            Source::Model(model, _) => Some((model, file.status())),
+            Source::Model { model, .. } => Some((model, file.status())),
             Source::Own(_) => None,
         })
     }

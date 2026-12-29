@@ -137,7 +137,7 @@ impl Component for Sketch {
         .on_key(key)
         .on_pad(pad)
         // ANCHOR: PenGesture
-        .gesture(pen_gesture(|gesture| match gesture {
+        .on_gesture(pen_gesture(|gesture| match gesture {
             PenGesture::DoubleTap => Some(SketchCommand::SwitchTool),
             PenGesture::Squeeze => Some(SketchCommand::RemoveLast),
             _ => None,

@@ -745,7 +745,7 @@ impl<'a> Found<'a> {
             id: u32,
         ) -> Option<&crate::access::Node> {
             nodes.iter().find_map(|node| {
-                if node.id == id { Some(&node.node) } else { find(&node.children, id) }
+                if node.id == id { Some(&*node.node) } else { find(&node.children, id) }
             })
         }
         let id = self.id;

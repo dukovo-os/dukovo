@@ -463,3 +463,12 @@ fn an_internal_command_may_have_fields_with_no_name() {
     let (path, text) = note(&format!("{}{moved}", command("new", "")));
     assert_eq!(App::of(&[(&path, &text)]).tested("note.new", "").said(), Vec::<String>::new());
 }
+
+#[test]
+fn two_groups_may_both_have_escape_for_their_way_out() {
+    let files =
+        ["note", "task"].map(|prefix| group(prefix, &command("back", "shortcut = [\"Escape\"]")));
+    let files: Vec<(&str, &str)> =
+        files.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+    assert_eq!(App::of(&files).tested("start", "").said(), Vec::<String>::new());
+}

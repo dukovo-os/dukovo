@@ -70,6 +70,7 @@ impl ListWidget {
             | Event::Popup(_)
             | Event::MenuAt(_)
             | Event::Pad(_)
+            | Event::PointerLock(_)
             | Event::Focus(_) => Handled::No,
         }
     }
@@ -490,6 +491,11 @@ impl ListWidget {
                     return Handled::Yes;
                 }
                 self.toggle_fold(cx, section)
+            }
+            (Action::ShowMenu, Some(Entry::Item(row))) if cx.via_child().is_some() => {
+                self.select_for_menu(cx, row);
+                // The menu around the list opens for it.
+                Handled::No
             }
             _ => Handled::No,
         }

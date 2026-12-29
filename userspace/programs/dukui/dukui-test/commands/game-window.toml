@@ -1,0 +1,14 @@
+format = 1
+prefix = "game-window"
+
+[internal.set-playing]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.said]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.left]
+args = [{ name = "value", type = "u64" }]
+value = "value"

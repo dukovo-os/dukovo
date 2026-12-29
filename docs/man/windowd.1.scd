@@ -1461,7 +1461,10 @@ surface has the pointer, its window is the one the person works in,
 and the desktop itself has no hold of the pointer, as while a window
 is dragged or the list of windows shows. One asked for once is gone
 when it stops holding; one asked for to last holds again when the
-person comes back to the window. When a lock ends, the pointer is
+person comes back to the window. A lock begins only for a pointer that a
+mouse moves: one that a tablet, a virtual machine's window or a helper
+from afar puts at places tells of no motion, and the program goes on
+hearing where it is. When a lock ends, the pointer is
 where the program last said it would have it, if that is on the
 surface.
 
@@ -1684,9 +1687,9 @@ of a release image has no code for it and offers nothing of the kind.
 Only the person's own programs are offered it; a program in a bundle's
 sandbox is not. A test binds it to press and release keys by their evdev
 codes, type text with the person's layout, move the pointer, press
-buttons, turn the wheels, scroll as two fingers on a touchpad do, and
-hear which windows are mapped and which has the keyboard. The input goes through the calls a keyboard's and a
-mouse's do, so the desktop's chords and its rules for the pointer apply
+buttons, turn the wheels, scroll as two fingers on a touchpad do, move a
+mouse, and hear which windows are mapped and which has the keyboard. The
+input goes through the calls a keyboard's and a mouse's do, so the desktop's chords and its rules for the pointer apply
 to it. The protocol's file is _dukovo-test-input-v1.xml_ of the window
 protocols; _dukui-driver_, a program a test carries, speaks it. With
 *WINDOWD_TEST_DESKTOPD* in its environment such a windowd starts
@@ -1737,6 +1740,10 @@ does after a touchpad.
 Version 6 adds the screens' frames: the request *frames* asks how many were
 drawn since a test last asked, how many of them came late and how long the
 longest took to draw.
+
+Version 8 adds the mouse: the request *mouse* is a report of a mouse that
+moved by counts right and down, for a program that holds the pointer and
+hears the mouse's own motion.
 
 While a test is bound, windowd asks the program of every window it
 describes for its tree, as it does while a reader listens, and stops

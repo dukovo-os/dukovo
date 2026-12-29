@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Butterfly
+sky 0 #88b870 96 #5c9860
+disc #c86890 52 80 7
+disc #d8c050 52 80 3
+disc #c8c0d8 142 14 7
+disc #d8c050 142 14 3
+disc #c8c0d8 150 78 6
+disc #d8c050 150 78 2
+disc #c86890 44 16 6
+disc #d8c050 44 16 2
+oval #383048 74 34 25 22
+oval #383048 118 34 25 22
+oval #383048 80 68 19 18
+oval #383048 112 68 19 18
+oval #d87838 75 34 20 17
+oval #d87838 117 34 20 17
+oval #d8b048 81 68 14 13
+oval #d8b048 111 68 14 13
+disc #c8d8e0 66 30 6
+disc #c8d8e0 126 30 6
+disc #383048 82 40 4
+disc #383048 110 40 4
+disc #a04860 80 68 5
+disc #a04860 112 68 5
+oval #302838 96 52 5 30
+disc #302838 96 24 7
+line #302838 2 94 20 86 8 80 6
+line #302838 2 98 20 106 8 112 6
+disc #302838 80 6 3
+disc #302838 112 6 3

@@ -40,6 +40,7 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasComman
         its_size.map(|words| text(words).caption().single_line()),
     ];
     let tile = row![cells::icon_of(atlas, id, item, size), lines.spacing(0.0)];
-    let tile = tile.spacing(10.0).align(Align::Center).padding(Inset::of(4.0, 8.0));
+    let tile =
+        tile.spacing(10.0).align(Align::Center).padding(Inset::vertical(4.0).horizontal(8.0));
     tile.tooltip(cells::tip(atlas, id, item))
 }

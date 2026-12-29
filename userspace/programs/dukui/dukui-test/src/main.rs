@@ -66,6 +66,11 @@
 //! by the pointer, an item that runs, and a dialog attached to the window
 //! that is answered. It is described in `widgets.rs`, and takes no socket.
 //!
+//! `dukui-test game` runs one whole DukUI app for the `dukui-game-canvas`
+//! test: a game's window, full screen, whose loop holds the pointer, counts
+//! what the mouse reports and goes on where the last start left it. It is
+//! described in `game.rs`, and takes no socket.
+//!
 //! `dukui-test notes` runs one whole DukUI app whose windows come back,
 //! for the `dukui-reconnect` test: a window with a button that counts,
 //! which goes on while the window server ends and another is started.
@@ -113,6 +118,7 @@
 #![forbid(unsafe_code)]
 
 mod frames;
+mod game;
 mod input;
 mod notes;
 mod sample;
@@ -131,7 +137,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test slips [FILE]\n       dukui-test time FILE";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test game\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test slips [FILE]\n       dukui-test time FILE";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +152,8 @@ enum Mode {
     Text,
     /// The app of the `dukui-widgets` test, run whole.
     Widgets,
+    /// The app of the `dukui-game-canvas` test, run whole.
+    Game,
     /// The app of the `dukui-reconnect` test, run whole.
     Notes,
     /// The app of the `dukui-time` test, run whole.
@@ -172,6 +180,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words == ["widgets"] {
         return Ok((Mode::Widgets, "widgets".to_owned()));
+    }
+    if words == ["game"] {
+        return Ok((Mode::Game, "game".to_owned()));
     }
     if words.first().is_some_and(|word| word == "notes") && words.len() <= 2 {
         return Ok((Mode::Notes, "notes".to_owned()));
@@ -232,6 +243,7 @@ fn main() -> ExitCode {
         Mode::Input(which) => input::run(which),
         Mode::Text => text::run(),
         Mode::Widgets => widgets::run(),
+        Mode::Game => game::run(),
         Mode::Notes => notes::run(),
         Mode::Time => time::run(),
         Mode::Sample => sample::run(),
@@ -297,6 +309,12 @@ mod tests {
         for line in ["widgets --name w", "widgets menu", "widgets widgets"] {
             assert_eq!(command_of(&words(line)), Err(USAGE.to_owned()), "{line}");
         }
+    }
+
+    #[test]
+    fn the_game_mode_takes_nothing_else() {
+        assert_eq!(command_of(&words("game")), Ok((Mode::Game, "game".to_owned())));
+        assert_eq!(command_of(&words("game --name g")), Err(USAGE.to_owned()));
     }
 
     #[test]

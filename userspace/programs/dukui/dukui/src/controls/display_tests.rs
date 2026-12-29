@@ -7,7 +7,7 @@
 //! looks, events and screen reader nodes. Their golden images are in
 //! `display_golden`.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ use dukui_tokens::{NamedColor, Resolved};
 
 use super::avatar::color_of;
 use super::calendar::{Month, nth_weekday};
-use super::canvas::{CanvasNode, MOST_NODES, double_tap_at, pen_gesture};
+use super::canvas::{Canvas, CanvasNode, MOST_NODES, double_tap_at, pen_gesture};
 use super::look::{Look, LookState, ShortcutPart, shortcut_parts};
 use super::meter::{Level, Region};
 use super::tests::{Cmd, click, env, near, nodes, pixel, pixels, place, shown, shown_in, token};
@@ -34,6 +34,7 @@ use crate::element::IntoElement;
 use crate::format::{self, PersonName};
 use crate::image::{Alpha, Image, ImageSource};
 use crate::layout::Length;
+use crate::style::Scheme;
 use crate::testing::TestApp;
 use crate::time::settings::{begin_batch, forget_batches, set_zone_for_test};
 use crate::time::{Date, DateTime, TimeZone, Weekday};
@@ -42,7 +43,7 @@ use crate::widget::{
     PointerPhase, ScrollDelta, ScrollPhase, pointer,
 };
 use crate::window_tree::WindowTree;
-use crate::window_tree::env::Direction;
+use crate::window_tree::env::{Direction, Env};
 use crate::{Attributes, CommandState, Component, CursorShape, Cx, SetsValue, Text, col, row};
 
 /// The platform's key `named`, pressed, as the widgets get it.
@@ -325,6 +326,84 @@ fn a_card_is_drawn_in_the_pane_color_with_a_border() {
     assert!(near(ground, token(tokens, "pane")), "{ground:?}");
     let edge = pixel(&data, 120, at.left() as u16 + 40, at.top() as u16);
     assert!(near(edge, token(tokens, "border")) || edge != ground, "{edge:?}");
+}
+
+#[test]
+fn a_card_s_picture_is_as_wide_as_the_card_and_its_content_is_under_it() {
+    let scene = canvas::<Cmd>(|painter: &mut Painter<'_>, view| {
+        painter.fill(&Rect::new(Point::new(0.0, 0.0), view.size()), Color::hex("#FF0000"));
+    });
+    let scene = scene.height(Length::Fixed(40.0));
+    let view = col![card(text(Text::verbatim("Best"))).picture(scene).width(Length::Fixed(90.0))];
+    let mut window = shown_in(env(), &view, 120.0, 90.0);
+    let (whole, words, picture) =
+        (place(&window, &[0]), place(&window, &[0, 0]), place(&window, &[0, 1]));
+    assert_eq!((picture.left(), picture.top()), (whole.left(), whole.top()));
+    assert_eq!(picture.size, Size::new(90.0, 40.0));
+    assert!(words.top() > picture.bottom() && words.bottom() < whole.bottom(), "{words:?}");
+    let data = pixels(&mut window, 120, 90);
+    let inside = pixel(&data, 120, whole.left() as u16 + 45, whole.top() as u16 + 20);
+    assert_eq!(inside, [0xff, 0, 0, 0xff]);
+    let corner = pixel(&data, 120, whole.left() as u16, whole.top() as u16);
+    assert_ne!(inside, corner, "the picture has the card's corners");
+}
+
+#[test]
+fn what_fills_a_card_with_a_picture_fills_what_the_picture_leaves() {
+    let scene = canvas::<Cmd>(|_: &mut Painter<'_>, _| {}).height(Length::Fixed(40.0));
+    let words = text(Text::verbatim("Best")).height(Length::Fill);
+    let sized = card(words).picture(scene).width(Length::Fixed(90.0)).height(Length::Fixed(80.0));
+    let window = shown_in(env(), &col![sized], 120.0, 90.0);
+    let (whole, words) = (place(&window, &[0]), place(&window, &[0, 0]));
+    assert_eq!(whole.height(), 80.0);
+    assert_eq!((words.top(), words.bottom()), (whole.top() + 47.0, whole.bottom() - 9.0));
+}
+
+#[test]
+fn a_card_over_a_scene_shows_a_little_of_it_unless_the_person_wants_less_transparency() {
+    let view = || {
+        let scene = canvas::<Cmd>(|painter: &mut Painter<'_>, view| {
+            painter.fill(&Rect::new(Point::new(0.0, 0.0), view.size()), Color::hex("#FF0000"));
+        });
+        crate::stack![
+            scene.describe(Text::verbatim("A scene")),
+            card(text(Text::verbatim("Best"))).over_scene()
+        ]
+    };
+    let inside = |env: Env| {
+        let mut window = shown_in(env, &view(), 120.0, 80.0);
+        let at = place(&window, &[1]);
+        pixel(&pixels(&mut window, 120, 80), 120, at.right() as u16 - 6, at.top() as u16 + 6)
+    };
+    let mut solid = env();
+    solid.reduce_transparency = true;
+    assert_ne!(inside(env()), inside(solid));
+}
+
+/// The room `.padding(..)` gives is inside the card's edge, so its ground
+/// goes under it, and nothing of the plate is left outside its corners.
+#[test]
+fn a_card_s_ground_goes_under_its_padding_and_ends_at_its_corners() {
+    let view = || {
+        let scene = canvas::<Cmd>(|painter: &mut Painter<'_>, view| {
+            painter.fill(&Rect::new(Point::new(0.0, 0.0), view.size()), Color::hex("#FF0000"));
+        });
+        let plate = card(text(Text::verbatim("Best"))).over_scene().padding(10.0);
+        crate::stack![scene.describe(Text::verbatim("A scene")), plate]
+    };
+    let mut window = shown_in(env(), &view(), 160.0, 100.0);
+    let (whole, words) = (place(&window, &[1]), place(&window, &[1, 0]));
+    assert_eq!(words.left() - whole.left(), 22.0, "the card's own padding and that added");
+    let data = pixels(&mut window, 160, 100);
+    let at = |left: f64, top: f64| pixel(&data, 160, left as u16, top as u16);
+    let near = |one: [u8; 4], two: [u8; 4]| one[0].abs_diff(two[0]) <= 6;
+    let ground = at(whole.left() + 16.0, whole.center().y);
+    let padding = at(whole.left() + 5.0, whole.center().y);
+    assert!(near(padding, ground), "{padding:?} {ground:?}");
+    // Of a square corner's pixel, the shadow leaves almost all of the scene.
+    let corner = at(whole.left() - 1.0, whole.top() - 1.0);
+    let beside = at(whole.left() - 1.0, whole.top() - 3.0);
+    assert!(near(corner, beside), "{corner:?} {beside:?}");
 }
 
 #[test]
@@ -687,6 +766,46 @@ fn today_is_marked_and_the_mark_moves_when_the_view_is_built_on_another_day() {
     );
 }
 
+#[test]
+fn a_filled_tile_that_is_today_has_a_line_under_its_number() {
+    today_is("2026-12-09T12:00:00Z");
+    crate::time::settings::set_first_day_for_test(Weekday::Sunday);
+    let done = [date(2026, 12, 8), date(2026, 12, 9)];
+    let month = calendar(date(2026, 12, 1), Day::Show).marked(done).tiles();
+    let element: Days = col![month].into_element();
+    let mut window = shown_days(&element, 340.0, 300.0);
+    let at = place(&window, &[0]);
+    let data = pixels(&mut window, 340, 300);
+    // Under the number of the tile in `column` of the second week.
+    let under = |column: f64| {
+        let (x, y) = (at.left() + (column + 0.5) * 47.0, at.top() + 66.0 + 2.0 * 42.0 - 10.0);
+        pixel(&data, 340, x as u16, y as u16)
+    };
+    let line = token(Resolved::built_in(), "button.prominent.text");
+    assert!(near(under(3.0), line), "today, the ninth: {:?}", under(3.0));
+    assert!(!near(under(2.0), line), "the day before");
+}
+
+#[test]
+fn tiles_are_pressed_where_they_are_and_the_chevrons_are_at_the_end() {
+    today_is("2026-12-09T12:00:00Z");
+    crate::time::settings::set_first_day_for_test(Weekday::Sunday);
+    let element: Days = col![calendar(date(2026, 12, 9), Day::Show).tiles()].into_element();
+    let mut window = shown_days(&element, 340.0, 300.0);
+    let at = place(&window, &[0]);
+    let mut press = |x: f64, y: f64| {
+        let target = Point::new(at.left() + x, at.top() + y);
+        window.event(&pointer(PointerPhase::Move, target));
+        commands_of::<Day>(&window.event(&pointer(PointerPhase::Down, target)))
+    };
+    // December 2026 begins on a Tuesday, the third day of the week.
+    assert_eq!(press(2.5 * 47.0, 66.0 + 21.0), [Day::Show(date(2026, 12, 1))]);
+    assert_eq!(press(6.5 * 47.0, 66.0 + 4.5 * 42.0), [Day::Show(date(2027, 1, 2))]);
+    let end = 7.0 * 47.0;
+    assert_eq!(press(end - 45.0, 20.0), [Day::Show(date(2026, 11, 9))]);
+    assert_eq!(press(end - 15.0, 20.0), [Day::Show(date(2027, 1, 9))]);
+}
+
 // Placeholders.
 
 #[test]
@@ -918,6 +1037,21 @@ fn a_canvas_draws_with_its_own_origin_and_its_own_size_and_nothing_outside_it() 
 }
 
 #[test]
+fn a_canvas_knows_the_scheme_it_shows_in() {
+    for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
+        let told = Rc::new(Cell::new(None));
+        let tell = told.clone();
+        let view = canvas::<Cmd>(move |_, view| tell.set(Some(view.scheme())))
+            .describe(Text::verbatim("A drawing"));
+        let mut shown_with = env();
+        shown_with.scheme = scheme;
+        let mut window = shown_in(shown_with, &col![view], 100.0, 60.0);
+        pixels(&mut window, 100, 60);
+        assert_eq!(told.get(), Some(scheme));
+    }
+}
+
+#[test]
 fn a_canvas_with_a_description_is_an_image_and_one_with_nodes_is_a_group_of_them() {
     let described = nodes(&mut canvas_window(blank()));
     assert_eq!(
@@ -1105,6 +1239,39 @@ fn a_canvas_takes_the_keys_it_answers_and_hands_the_rest_to_the_shortcuts() {
 }
 
 #[test]
+fn a_canvas_reads_its_size_and_its_direction_of_a_pointers_event() {
+    let view = blank().on_pointer(|event| {
+        assert_eq!(event.direction(), Direction::LeftToRight);
+        Some(Cmd::Pin(event.position().x > event.size().width / 2.0))
+    });
+    let mut window = canvas_window(view);
+    let place = window.window_place(&[0]).unwrap();
+    let mut right_half = |share: f64| {
+        let at = place.origin + Vector::new(place.width() * share, 1.0);
+        sent::<Cmd>(&mut window, &pointer(PointerPhase::Move, at))
+    };
+    assert_eq!((right_half(0.4), right_half(0.6)), (vec![Cmd::Pin(false)], vec![Cmd::Pin(true)]));
+}
+
+#[test]
+fn a_canvas_hears_a_key_go_down_apart_from_its_end() {
+    let Event::Key(space) = named_key(Named::Space) else { unreachable!() };
+    let of = |pressed, repeat| {
+        let platform = PlatformKey { pressed, repeat, ..space.to_platform() };
+        KeyEvent::new(&platform, KeySet::default())
+    };
+    let canceled = KeyEvent::cancel(space.code(), KeySet::default(), Duration::ZERO);
+    let life = [of(true, false), of(true, true), of(false, false), canceled].map(Event::Key);
+    let heard = |view: Canvas<Cmd>| {
+        let mut window = canvas_window(view);
+        assert_eq!(window.node(&[0]).unwrap().state.as_ref().unwrap().focus(), Focus::Stop);
+        life.clone().map(|event| window.deliver(&[vec![0]], &event).sent.len())
+    };
+    assert_eq!(heard(blank().on_key(|_| Some(Cmd::Save))), [1, 1, 0, 0]);
+    assert_eq!(heard(blank().on_key_up(|_| Some(Cmd::Save))), [0, 0, 1, 1]);
+}
+
+#[test]
 fn a_canvas_is_a_focus_stop_only_when_it_takes_keys_or_says_it_is_focusable() {
     let focus = |view| canvas_window(view).node(&[0]).unwrap().state.as_ref().unwrap().focus();
     assert_eq!(focus(blank()), Focus::None);
@@ -1138,8 +1305,8 @@ fn a_pads_events_reach_the_canvas_that_asks_for_them() {
 #[test]
 fn a_pens_own_gestures_and_a_double_tap_are_what_a_canvas_joins() {
     let view = blank()
-        .gesture(pen_gesture(|gesture| (gesture == PenGesture::Squeeze).then_some(Cmd::Save)))
-        .gesture(double_tap_at(|at| Cmd::Pin(at.x > 50.0)));
+        .on_gesture(pen_gesture(|gesture| (gesture == PenGesture::Squeeze).then_some(Cmd::Save)))
+        .on_gesture(double_tap_at(|at| Cmd::Pin(at.x > 50.0)));
     let mut window = canvas_window(view);
     let at = place(&window, &[0]);
     let squeeze = PointerEvent::builder(
@@ -1325,4 +1492,25 @@ fn today_and_a_marked_day_say_so_to_the_screen_reader() {
     assert_eq!(said("Wednesday, December 9, 2026"), "Today");
     assert_eq!(said("Tuesday, December 15, 2026"), "Has entries");
     assert_eq!(said("Thursday, December 10, 2026"), "");
+}
+
+#[derive(Default)]
+struct Labels;
+
+impl crate::Component for Labels {
+    type Command = Cmd;
+
+    fn view(&self) -> crate::Element<Cmd> {
+        crate::col![super::badge(Text::verbatim("today")).tone(super::BadgeTone::Ok)]
+    }
+
+    fn run(&mut self, _: Cmd, _: &mut crate::Cx<Labels>) {}
+}
+
+#[test]
+fn a_badge_of_words_is_read_as_its_words_and_takes_no_focus() {
+    let mut app = crate::testing::TestApp::showing(Labels);
+    app.expect(Role::Label, "today");
+    app.press("Tab");
+    app.check_accessibility();
 }

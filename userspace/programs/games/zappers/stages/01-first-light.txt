@@ -1,0 +1,22 @@
+name: First Light
+moves: sways 12
+dives: lowest 1
+
+star A 240 45 Kite
+star B 285 140 Dart
+star C 400 185 Kite
+star D 285 230 Dart
+star E 240 325 Kite
+star F 195 230 Dart
+star G 80 185 Kite
+star H 195 140 Dart
+line A B Dart
+line B C Dart
+line C D Dart
+line D E Dart
+line E F Dart
+line F G Dart
+line G H Dart
+line H A Dart
+wave bow left E E-F F F-G G G-H H H-A
+wave bow right A A-B B B-C C C-D D D-E

@@ -43,6 +43,11 @@ fn display() -> App {
 }
 
 #[dukui::preview]
+fn numbers() -> App {
+    app(PageName::Numbers)
+}
+
+#[dukui::preview]
 fn lists() -> App {
     app(PageName::Lists)
 }
@@ -65,4 +70,9 @@ fn bars() -> App {
 #[dukui::preview]
 fn drawing() -> App {
     app(PageName::Drawing)
+}
+
+#[dukui::preview]
+fn games() -> App {
+    app(PageName::Games)
 }
