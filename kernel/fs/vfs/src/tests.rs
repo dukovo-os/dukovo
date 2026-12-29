@@ -271,6 +271,64 @@ fn makes(access: Access) -> OpenFlags {
     OpenFlags { create: Some(access), want: want::WRITE, ..OpenFlags::default() }
 }
 
+/// A directory in which another program makes each file just before an
+/// open does, which finds it from then on if `shown`.
+struct Raced {
+    shown: bool,
+    made: AtomicBool,
+}
+
+impl Node for Raced {
+    fn stat(&self) -> crate::Stat {
+        let (id, size, allocated) = (3, 0, 0);
+        let (created, modified, accessed, changed) = (0, 0, 0, 0);
+        let (kind, links, device) = (Kind::Directory, 1, 0);
+        crate::Stat {
+            kind,
+            size,
+            allocated,
+            id,
+            created,
+            modified,
+            accessed,
+            changed,
+            links,
+            device,
+        }
+    }
+
+    fn lookup(&self, _name: &str) -> Result<NodeRef> {
+        if self.shown && self.made.load(Ordering::Relaxed) {
+            return Ok(mem::arc(Null(4))?);
+        }
+        Err(Error::NotFound)
+    }
+
+    fn create(&self, _name: &str, _kind: Kind, _access: Access) -> Result<NodeRef> {
+        self.made.store(true, Ordering::Relaxed);
+        Err(Error::Exists)
+    }
+
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+}
+
+#[test]
+fn an_open_that_would_make_a_file_opens_one_made_meanwhile() {
+    let open = |shown, exclusive| {
+        let root = FixedDir::new(1).unwrap();
+        root.add("raced", mem::arc(Raced { shown, made: false.into() }).unwrap()).unwrap();
+        let vfs = Vfs::new(SyntheticFs::make(FsKind::Dev, root).unwrap(), "dev").unwrap();
+        let flags = OpenFlags { exclusive, ..makes(FILE) };
+        vfs.open(&K, &vfs.root(), "raced/file", flags).map(|at| at.node.stat().id)
+    };
+    assert_eq!(open(true, false), Ok(4));
+    assert_eq!(open(true, true), Err(Error::Exists));
+    // A directory that refuses the name and never shows it.
+    assert_eq!(open(false, false), Err(Error::Exists));
+}
+
 #[test]
 fn the_second_gate_narrows_what_a_name_may_do() {
     let vfs = vfs();
