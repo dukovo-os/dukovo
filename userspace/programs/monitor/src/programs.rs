@@ -8,9 +8,10 @@
 //! makes beside a person's, `people/=screen-NAME` for the desktop and
 //! `people/=system-NAME` for the system's own programs that work for them.
 //! What it is called says the bundle's sealed folder or the launcher in the
-//! sealed image, by the path of its program. A process deeper in a person's
-//! domain runs in a container or as a Linux program, where paths are its own
-//! to choose, so it is only ever called by its file name.
+//! sealed image, by the file of its program that the kernel names
+//! ([`launchers::which`]). A process deeper in a person's domain runs in a
+//! container or as a Linux program, where paths are its own to choose, so it
+//! is only ever called by its file name.
 //!
 //! A name is a program's own to choose too, so of two programs that would show
 //! alike each has its folder with it.
@@ -20,15 +21,12 @@ use std::path::{Path, PathBuf};
 
 use dukui::image::Image;
 use dukui::prelude::*;
-use manifest::bundle;
+use launchers::which::{Apps, Facts, Origin};
 
 use crate::read::{self, Process, Sources};
 
 /// Where the system's programs are.
 const COMMANDS: &str = "/system/commands/";
-
-/// The program of the system's that is many.
-const MANY: &str = "/system/commands/coreutils";
 
 /// The most bytes of an icon, and the pixels it is drawn in: the largest that
 /// the window shows, at twice the size.
@@ -55,6 +53,8 @@ enum Key {
     App(PathBuf),
     /// A program of the person's session, by its path or else its name.
     Mine(String),
+    /// One whose path is another file's than the one it runs, by its name.
+    Unproven(String),
     /// One in a container of the person's or for Linux, by its name.
     Boxed(String),
     Service(String),
@@ -77,6 +77,8 @@ pub enum Called {
     In(String, String),
     /// The service of this name.
     Service(String),
+    /// By its file name alone: what stands at its path is not what it runs.
+    Unproven(String),
     Desktop,
     Others,
     Rest,
@@ -92,6 +94,7 @@ impl Called {
                 t!("monitor-named-in", name = shown(name), folder = shown(folder))
             }
             Called::Service(name) => t!("monitor-named-service", name = shown(name)),
+            Called::Unproven(name) => t!("monitor-named-unproven", name = shown(name)),
             Called::Desktop => t!("monitor-named-desktop"),
             Called::Others => t!("monitor-named-others"),
             Called::Rest => t!("monitor-named-rest"),
@@ -150,9 +153,11 @@ struct Known {
 /// Tells the programs apart.
 #[derive(Debug)]
 pub struct Programs {
-    /// The launchers of the system's programs, by the path of the program.
-    launchers: HashMap<String, launchers::Launcher>,
-    applications: Vec<PathBuf>,
+    apps: Apps,
+    processes: PathBuf,
+    /// The files that each process runs code from, by its number and the
+    /// path of its program: `maps` is long, and these do not change.
+    files: HashMap<(u64, Option<String>), Vec<u64>>,
     /// The number of this process.
     own: u64,
     known: HashMap<Key, Known>,
@@ -174,18 +179,14 @@ fn person(domain: &str) -> Option<(&str, &str, bool)> {
 
 impl Programs {
     pub fn new(from: &Sources) -> Programs {
-        let (all, passed) = launchers::system(&from.launchers);
+        let (apps, passed) = Apps::read(&from.launchers, from.applications.clone());
         for why in passed {
             eprintln!("monitor: {why}");
         }
-        // Of two launchers of one program the first that menus list counts.
-        let mut launchers = HashMap::new();
-        for system in all.iter().filter(|system| system.launcher.listed).chain(&all) {
-            launchers.entry(system.program.clone()).or_insert_with(|| system.launcher.clone());
-        }
         Programs {
-            launchers,
-            applications: from.applications.clone(),
+            apps,
+            processes: from.processes.clone(),
+            files: HashMap::new(),
             own: from.own,
             known: HashMap::new(),
             numbers: 0,
@@ -210,13 +211,16 @@ impl Programs {
         // One that has ended uses nothing, and no signal reaches it.
         let mut oldest: Vec<&Process> = processes.iter().filter(|p| !p.zombie).collect();
         oldest.sort_unstable_by_key(|process| (process.started_ns, process.number));
+        self.files.retain(|(number, _), _| by_number.contains_key(number));
         for process in oldest {
             let key = self.key(process, me);
-            let mine = matches!(key, Key::App(_) | Key::Mine(_) | Key::Boxed(_));
+            let mine = matches!(key, Key::App(_) | Key::Mine(_) | Key::Boxed(_) | Key::Unproven(_));
+            let unproven = matches!(key, Key::Unproven(_));
             let known = self.known(key);
             // A command of the system's with no terminal and no launcher is
             // a part of the session, such as the screen reader.
-            let systems = process.program.as_deref().is_some_and(|p| p.starts_with(COMMANDS));
+            let systems =
+                !unproven && process.program.as_deref().is_some_and(|p| p.starts_with(COMMANDS));
             // One that runs as the administrator is not theirs to signal.
             let own = mine
                 && known.called != Called::Rest
@@ -277,18 +281,7 @@ impl Programs {
 
     /// What tells the program of `process` from the others, for the person
     /// `me`.
-    fn key(&self, process: &Process, me: Option<&str>) -> Key {
-        let path_or_name = || match &process.program {
-            // One file is all of coreutils(1), and a process of it is named
-            // as the link that it was started by. The name of a program with
-            // a launcher is not taken from it.
-            Some(program) if program == MANY => {
-                let link = format!("{COMMANDS}{}", process.name);
-                if self.launchers.contains_key(&link) { program.clone() } else { link }
-            }
-            Some(program) => program.clone(),
-            None => process.name.clone(),
-        };
+    fn key(&mut self, process: &Process, me: Option<&str>) -> Key {
         if let Some(service) = process.domain.strip_prefix("services/") {
             let name = service.split('/').next().unwrap_or(service);
             return Key::Service(name.to_owned());
@@ -297,15 +290,27 @@ impl Programs {
             Some((_, name, _)) if Some(name) != me => Key::Others,
             Some(("screen", _, _)) => Key::Desktop,
             Some(("", _, true)) => Key::Boxed(process.name.clone()),
-            Some(("", _, false)) => {
-                let program = path_or_name();
-                match self.applications.iter().find_map(|all| folder_in(all, &program)) {
-                    Some(folder) => Key::App(folder),
-                    None => Key::Mine(program),
-                }
-            }
-            _ => Key::System(path_or_name()),
+            Some(("", _, false)) => match self.origin(process) {
+                Origin::Bundle(folder) => Key::App(folder),
+                Origin::Program(program) => Key::Mine(program),
+                Origin::Another(_) => Key::Unproven(process.name.clone()),
+            },
+            _ => match self.origin(process) {
+                Origin::Bundle(_) => Key::System(process.program.clone().unwrap_or_default()),
+                Origin::Program(program) => Key::System(program),
+                Origin::Another(_) => Key::Unproven(process.name.clone()),
+            },
         }
+    }
+
+    fn origin(&mut self, process: &Process) -> Origin {
+        let of = (process.number, process.program.clone());
+        let files = self
+            .files
+            .entry(of)
+            .or_insert_with(|| processes::program_files_in(&self.processes, process.number));
+        let facts = Facts { name: &process.name, program: process.program.as_deref(), files };
+        self.apps.origin(&facts).0
     }
 
     fn known(&mut self, key: Key) -> Known {
@@ -337,30 +342,35 @@ impl Programs {
         };
         match key {
             Key::App(folder) => {
-                let app = app(folder);
+                let app = self.apps.app(&Origin::Bundle(folder.clone()));
                 let short = || folder.file_name().unwrap_or_default().to_string_lossy();
-                let (name, icon) = app.unwrap_or_else(|| (short().into_owned(), None));
+                let name =
+                    app.as_ref().map_or_else(|| short().into_owned(), |app| app.name.clone());
+                let icon = app.and_then(|app| app.icon).and_then(|file| icon(&file));
                 let called = self.called(&name, folder);
                 let folder = folder.display().to_string();
                 Known { icon, launched: true, folder, ..plain(called) }
             }
-            Key::Mine(program) | Key::System(program) => match self.launchers.get(program) {
-                Some(launcher) => Known {
-                    icon: icon(Path::new(&launcher.icon)),
-                    launched: true,
-                    folder: COMMANDS.trim_end_matches('/').to_owned(),
-                    ..plain(Called::Plain(launcher.name.clone()))
-                },
-                None => {
-                    let path = Path::new(program);
-                    let name = path
-                        .file_name()
-                        .map_or(program.as_str().into(), |name| name.to_string_lossy());
-                    let folder = path.parent().unwrap_or(path);
-                    let called = self.called(&name, folder);
-                    Known { folder: folder.display().to_string(), ..plain(called) }
+            Key::Mine(program) | Key::System(program) => {
+                match self.apps.app(&Origin::Program(program.clone())) {
+                    Some(app) => Known {
+                        icon: app.icon.and_then(|file| icon(&file)),
+                        launched: true,
+                        folder: COMMANDS.trim_end_matches('/').to_owned(),
+                        ..plain(Called::Plain(app.name))
+                    },
+                    None => {
+                        let path = Path::new(program);
+                        let name = path
+                            .file_name()
+                            .map_or(program.as_str().into(), |name| name.to_string_lossy());
+                        let folder = path.parent().unwrap_or(path);
+                        let called = self.called(&name, folder);
+                        Known { folder: folder.display().to_string(), ..plain(called) }
+                    }
                 }
-            },
+            }
+            Key::Unproven(name) => plain(Called::Unproven(name.chars().take(NAME_MOST).collect())),
             Key::Boxed(name) => plain(self.called(name, Path::new(""))),
             Key::Service(name) => plain(Called::Service(name.clone())),
             Key::Desktop => plain(Called::Desktop),
@@ -373,34 +383,12 @@ impl Programs {
     /// its folder where a program of the system's has that name.
     fn called(&self, name: &str, folder: &Path) -> Called {
         let name: String = name.chars().take(NAME_MOST).collect();
-        let like =
-            |other: &launchers::Launcher| other.name.to_lowercase() == name.trim().to_lowercase();
-        if self.launchers.values().any(like) {
+        if self.apps.is_systems_name(&name) {
             Called::In(name, folder.display().to_string())
         } else {
             Called::Plain(name)
         }
     }
-}
-
-/// The folder of the bundle in `all` that `program` is of.
-fn folder_in(all: &Path, program: &str) -> Option<PathBuf> {
-    let mut parts = Path::new(program).strip_prefix(all).ok()?.components();
-    let folder = parts.next()?;
-    // `commands` holds links to the runner and no bundle, and a path that
-    // climbs out leads anywhere.
-    let climbs = parts.clone().any(|part| !matches!(part, std::path::Component::Normal(_)));
-    let bundles = folder.as_os_str() != "commands" && parts.next().is_some() && !climbs;
-    bundles.then(|| all.join(folder))
-}
-
-/// The name and the icon of the bundle in `folder`, as its manifest has
-/// them.
-fn app(folder: &Path) -> Option<(String, Option<Image>)> {
-    let text = read::text(&folder.join("manifest.json"))?;
-    let manifest = bundle::from_json(&text).ok()?;
-    let icon = manifest.icon.and_then(|file| icon(&folder.join(file.to_string())));
-    Some((manifest.name.to_string(), icon))
 }
 
 fn icon(file: &Path) -> Option<Image> {

@@ -63,9 +63,7 @@ where
             return;
         }
         self.picturing.bar = BarComes::Asked;
-        if !self.picturing.as_last {
-            self.picturing.choices.of = Shot::Part;
-        }
+        self.picturing.choices.of = self.picturing.begins_with();
         let way = way_of(self.picturing.choices.of);
         if let Some(Stage::Marking(shown)) = &mut self.picturing.stage {
             shown.marking.bar_is_elsewhere(true);

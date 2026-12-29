@@ -345,11 +345,12 @@ fn an_app_s_file_shows_what_it_may_do_and_is_installed_once_the_person_says_so()
 fn the_sheet_says_that_an_app_sees_no_files_only_of_one_that_cannot_reach_them() {
     let blind = "Not see your files, unless you hand it one";
     // What debugs the person's other programs reads what those read, and what
-    // administers disks reads the disks.
+    // administers disks or services reads the disks, or starts what reads them.
     for (may, is_blind) in [
         ("network.local", true),
         ("processes.debug", false),
         ("admin.storage", false),
+        ("admin.services", false),
         ("admin.users-files", false),
         ("runs-with-your-access", false),
         ("files.documents", false),

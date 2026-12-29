@@ -14,8 +14,6 @@ publish.workspace = true
 dukui = { path = "../dukui/dukui" }
 # The names and icons of the system's own programs.
 launchers = { path = "../launchers" }
-# The names and icons of bundles' programs.
-manifest = { path = "../manifest", features = ["bundle"] }
 # The signals that pause a program and have it go on.
 libc = "0.2.191"
 sysapi = { path = "../sysapi" }

@@ -119,7 +119,9 @@ shown on all desktops at the next sign-in as well.
 A window whose program does not answer for 5 seconds after the person turned
 to it says *(not answering)* behind its title and is darker. Closing it
 shows a box: *Wait*, or *End it*, which ends the program and loses what was
-not saved in it (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*).
+not saved in it (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*). The window
+of a program that was paused says *(paused)*, and its box has *Go on* too,
+which has the program run again.
 
 If *windows.shake* is on (*windowd.json*(5)), a window that is shaken from
 side to side by its title bar minimizes the others, and brings them back

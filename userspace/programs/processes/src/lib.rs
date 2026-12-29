@@ -302,6 +302,37 @@ pub fn processes() -> io::Result<Vec<Process>> {
     Ok(numbers()?.into_iter().filter_map(|number| process(number).ok()).collect())
 }
 
+/// The most files of code that are kept of one process.
+const PROGRAM_FILES_MOST: usize = 512;
+
+/// The node numbers of the files that process `number` of `folder`, the
+/// kernel's `/processes`, runs code from, as its `maps` has them. None are
+/// given for a process that is not the reader's to see, or that has ended.
+#[must_use]
+pub fn program_files_in(folder: &Path, number: u64) -> Vec<u64> {
+    let maps = read(folder.join(number.to_string()).join("maps"), LIST_MOST);
+    maps.map_or_else(|_| Vec::new(), |maps| parse_program_files(&maps))
+}
+
+/// The node numbers of the files that `maps` maps to be run.
+#[must_use]
+pub fn parse_program_files(maps: &[u8]) -> Vec<u64> {
+    let mut files: Vec<u64> = maps
+        .split(|&byte| byte == b'\n')
+        .filter_map(|line| {
+            // The range, the access, the offset, the device, the node.
+            let mut words = line.split(|&byte| byte == b' ').filter(|word| !word.is_empty());
+            let access = words.nth(1)?;
+            let node = std::str::from_utf8(words.nth(2)?).ok()?.parse().ok()?;
+            (access.get(2) == Some(&b'x') && node != 0).then_some(node)
+        })
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    files.truncate(PROGRAM_FILES_MOST);
+    files
+}
+
 /// The arguments process `number`'s program started with.
 pub fn cmdline(number: u64) -> Vec<OsString> {
     let Ok(bytes) = read(format!("{PROC}/{number}/cmdline"), LIST_MOST) else { return Vec::new() };
@@ -768,5 +799,17 @@ mod tests {
         assert_eq!((s.all.user_ns, s.all.system_ns, s.all.idle_ns), (6, 8, 10));
         assert_eq!(s.disk_reads, 9);
         assert_eq!(s.boot_time_ns, 100);
+    }
+}
+
+#[cfg(test)]
+mod program_files_tests {
+    #[test]
+    fn only_the_files_that_code_runs_from_count() {
+        let maps = b"00400000-00401000 r--p 00000000 00:00 7    /system/commands/a\n\
+            00401000-00402000 r-xp 00001000 00:00 8    /system/commands/a\n\
+            00402000-00403000 r-xp 00001000 00:00 8    /system/commands/a\n\
+            7fff0000-7fff1000 r-xp 00000000 00:00 0    [vdso]\nnot a line\n";
+        assert_eq!(super::parse_program_files(maps), [8]);
     }
 }

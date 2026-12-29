@@ -5218,6 +5218,7 @@ dependencies = [
 name = "launchers"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "libc",
  "manifest",
  "serde_json",
  "settings-file",
@@ -5592,7 +5593,6 @@ dependencies = [
  "dukui",
  "launchers",
  "libc",
- "manifest",
  "processes",
  "serde_json",
  "sysapi",

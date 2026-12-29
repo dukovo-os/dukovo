@@ -107,6 +107,7 @@ impl Component for Captures {
         let sheet = ground(Ground::Sheet, rows).width(Length::Fill);
         ground(Ground::Frame, dukui::col![sheet].padding(EDGE).width(Length::Fill))
             .width(Length::Fill)
+            .window_title(t!("captures-list"))
     }
 
     fn run(&mut self, command: CaptureCommand, cx: &mut Cx<Captures>) {

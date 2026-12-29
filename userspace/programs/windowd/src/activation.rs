@@ -277,7 +277,7 @@ impl XdgActivationHandler for Shell {
         // The start that the token was for has come to its window.
         let who = surface.client().map(|client| Peer::of(&client).who.clone());
         let own = who.filter(|who| who.kind == Kind::Own).map(|who| who.process);
-        if self.desktopd.owners.started.came(&token, own) {
+        if self.desktopd.owners.started.came(&token, own, monotonic_ns()) {
             self.desktopd.owners_changed();
         }
         if self.windows.framed(&window).is_none() {

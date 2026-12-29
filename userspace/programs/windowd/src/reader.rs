@@ -647,21 +647,22 @@ impl Reader {
     }
 
     /// Tells the reader of the panels of `panels` that show and that it was
-    /// not told of: as windows of desktopd's, with the names desktopd gave
-    /// them.
+    /// not told of: as windows of desktopd's without a title. What the person
+    /// calls one is in its tree; the name that desktopd gave it is for the log
+    /// and for windowd's rules, and no word of theirs.
     fn panels(&mut self, panels: &Surfaces) {
-        for (name, what) in panels.all_named() {
+        for (_, what) in panels.all_named() {
             if self.known.iter().any(|known| known.what == what) {
                 continue;
             }
             let number = self.next();
             let args =
-                [Argument::Uint(number), text(name), text(""), Argument::Uint(Kind::Own as u32)];
+                [Argument::Uint(number), text(""), text(""), Argument::Uint(Kind::Own as u32)];
             self.send(event::WINDOW, args);
             self.knows(Known {
                 number,
                 what,
-                title: name.to_owned(),
+                title: String::new(),
                 program: String::new(),
                 shape: (Fills::Nothing, false, 0),
             });

@@ -125,6 +125,15 @@ impl TestApp {
         }
     }
 
+    /// What the screen reader calls the panel that the test drives as the
+    /// keyboard comes to it: its `.window_title`, or nothing where its view
+    /// has none.
+    pub fn panel_title(&mut self) -> String {
+        self.show();
+        let engine = self.engine();
+        engine.host.platform().title(engine.window()).unwrap_or_default().to_owned()
+    }
+
     /// Gives the panel that the test drives the keyboard, as a press on one
     /// that takes it does.
     ///

@@ -334,6 +334,8 @@ pub struct Shell {
     /// The programs the person ended because they did not answer, until the
     /// session has them ended.
     pub ends: Vec<Stuck>,
+    /// The paused programs that the person chose to have go on.
+    pub go_ons: Vec<Stuck>,
     /// What changed.
     pub changed: Changed,
     /// The lock lights the keyboards are to show, when they changed.
@@ -435,6 +437,7 @@ impl Shell {
             shook: None,
             answers: Answers::default(),
             ends: Vec::new(),
+            go_ons: Vec::new(),
             picture_asked: None,
             changed: Changed::default(),
             lights: None,

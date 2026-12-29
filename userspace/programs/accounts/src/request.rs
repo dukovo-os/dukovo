@@ -82,6 +82,7 @@
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
 //! end-program\0412\0803\0
+//! go-on-program\0412\0803\0
 //! screen-events\0
 //! screen-sessions\0412,530\0
 //! app-desktop\0
@@ -1165,6 +1166,15 @@ pub enum Request {
         /// The session.
         number: u64,
         /// The process whose window does not answer.
+        process: u64,
+    },
+    /// Has the program that `process` is of in screen session `number`,
+    /// which the person paused, go on: all of its processes. Answered `ok`
+    /// and how many they were. sessiond's to ask, for the session's person.
+    GoOnProgram {
+        /// The session.
+        number: u64,
+        /// The process whose window is paused.
         process: u64,
     },
     /// The screen sessions' events: the connection stays open, and authd
@@ -2654,6 +2664,11 @@ impl Request {
                 joined = process.to_string();
                 vec![b"end-program", number.as_bytes(), joined.as_bytes()]
             }
+            Request::GoOnProgram { number: session, process } => {
+                number = session.to_string();
+                joined = process.to_string();
+                vec![b"go-on-program", number.as_bytes(), joined.as_bytes()]
+            }
             Request::ScreenEvents => vec![b"screen-events"],
             Request::ScreenSessions { numbers } => {
                 joined = numbers.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
@@ -3280,6 +3295,10 @@ impl Request {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 process: text(process)?.parse().map_err(|_| malformed())?,
             }),
+            [b"go-on-program", number, process] => Ok(Request::GoOnProgram {
+                number: text(number)?.parse().map_err(|_| malformed())?,
+                process: text(process)?.parse().map_err(|_| malformed())?,
+            }),
             [b"screen-events"] => Ok(Request::ScreenEvents),
             [b"screen-sessions", numbers] => {
                 let numbers = text(numbers)?;
@@ -3460,6 +3479,7 @@ impl Request {
             | Request::AppAgain
             | Request::EndScreenSession { .. }
             | Request::EndProgram { .. }
+            | Request::GoOnProgram { .. }
             | Request::Presses
             | Request::Pressed { .. }
             | Request::Left { .. }
@@ -3730,6 +3750,9 @@ impl std::fmt::Debug for Request {
             }
             Request::EndProgram { number, process } => {
                 write!(f, "EndProgram {{ number: {number}, process: {process} }}")
+            }
+            Request::GoOnProgram { number, process } => {
+                write!(f, "GoOnProgram {{ number: {number}, process: {process} }}")
             }
             Request::ScreenEvents => write!(f, "ScreenEvents"),
             Request::Presses => write!(f, "Presses"),

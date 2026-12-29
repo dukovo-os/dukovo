@@ -163,6 +163,7 @@ impl Component for Volumes {
         let sheet = ground(Ground::Sheet, rows).width(Length::Fill);
         ground(Ground::Frame, dukui::col![sheet].padding(EDGE).width(Length::Fill))
             .width(Length::Fill)
+            .window_title(t!("volumes"))
     }
 
     fn run(&mut self, command: ListCommand, cx: &mut Cx<Volumes>) {

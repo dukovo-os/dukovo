@@ -192,6 +192,9 @@ fn in_words(why: &io::Error) -> String {
         io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "The disk is full.".into(),
         io::ErrorKind::PermissionDenied => "The folder is not yours to write in.".into(),
         io::ErrorKind::ReadOnlyFilesystem => "The disk can only be read.".into(),
+        io::ErrorKind::NotFound => {
+            "The folder is not there. If it is on a drive, plug that in.".into()
+        }
         io::ErrorKind::NotADirectory => "A file is where the folder would be.".into(),
         _ => format!("The file could not be written: {why}."),
     }

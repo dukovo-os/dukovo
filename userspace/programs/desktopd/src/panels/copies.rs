@@ -645,7 +645,11 @@ impl Component for Show {
         });
         let inside = col![sheet, keys].spacing(6.0).padding(EDGE).width(Length::Fill);
         let frame = ground(Ground::Frame, inside).width(Length::Fill).height(Length::Fill);
-        strokes(self.keys(), frame).width(Length::Fill).height(Length::Fill).panel_place(place)
+        strokes(self.keys(), frame)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .panel_place(place)
+            .window_title(t!("copies-list"))
     }
 
     fn run(&mut self, command: ShowCommand, cx: &mut Cx<Show>) {

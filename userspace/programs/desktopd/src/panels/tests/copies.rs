@@ -94,7 +94,7 @@ fn opened() -> Stage {
 /// The first words of the copies that show, as the reader has them.
 fn rows(stage: &mut Stage) -> Vec<String> {
     stage.app.settle();
-    let names = stage.app.find(Role::Window, "org.dukovo.desktop").items();
+    let names = stage.app.find(Role::Window, "What you copied").items();
     let first = |name: &String| name.split([',', ' ']).next().unwrap_or_default().to_owned();
     names.iter().map(first).collect()
 }
@@ -259,7 +259,7 @@ fn a_search_can_begin_with_p() {
     stage.app.press("Ctrl+A");
     stage.app.press("Delete");
     assert_eq!(rows(&mut stage).len(), 4);
-    let names = stage.app.find(Role::Window, "org.dukovo.desktop").items();
+    let names = stage.app.find(Role::Window, "What you copied").items();
     assert!(names.iter().all(|name| !name.ends_with("pinned")), "{names:?}");
 }
 

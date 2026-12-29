@@ -72,6 +72,13 @@ struct Expected {
     first: First,
 }
 
+impl Expected {
+    /// Whether its window may still come at `now_ns`.
+    fn is_waited_for(&self, now_ns: u64) -> bool {
+        now_ns.saturating_sub(self.first.at_ns) <= EXPECTED_NS
+    }
+}
+
 /// The programs that were started, in the order they were.
 #[derive(Debug)]
 pub struct Started {
@@ -109,7 +116,7 @@ impl Started {
     /// window of an app in a sandbox that names no token opens as `first`
     /// says. The system's own programs name the one they are given.
     pub fn expect(&mut self, launcher: &str, token: &str, first: First) {
-        self.expected.retain(|one| first.at_ns.saturating_sub(one.first.at_ns) <= EXPECTED_NS);
+        self.expected.retain(|one| one.is_waited_for(first.at_ns));
         if self.expected.len() == EXPECTED_MOST {
             self.expected.pop_front();
         }
@@ -120,11 +127,13 @@ impl Started {
     /// The program that was given `token` named it for a window: `process`, if
     /// it is one of the person's own outside a sandbox. That process is of the
     /// launcher that the token was made for from here on, if that is one of the
-    /// system's and the process is known as no other's. Returns whether it is.
-    pub fn came(&mut self, token: &str, process: Option<u64>) -> bool {
+    /// system's, the process is known as no other's and what was started is
+    /// waited for still at `now_ns`: a token that is found later, as in what a
+    /// program left behind, names nobody. Returns whether it is.
+    pub fn came(&mut self, token: &str, process: Option<u64>, now_ns: u64) -> bool {
         let at = self.expected.iter().position(|expected| expected.token == token);
         let Some(expected) = at.and_then(|at| self.expected.remove(at)) else { return false };
-        let is_systems = !expected.launcher.contains('/');
+        let is_systems = !expected.launcher.contains('/') && expected.is_waited_for(now_ns);
         let process = process.filter(|process| is_systems && self.launcher_of(*process).is_none());
         if let Some(process) = process {
             self.add(process, &expected.launcher, None);
@@ -282,7 +291,7 @@ mod tests {
         started.expect("settings", "a3", first(3));
         assert_eq!(started.first_of(90, None), None, "a program of the system's names its token");
         assert_eq!(started.first_of(90, Some("org.example.other")), None);
-        started.came("a1", None);
+        started.came("a1", None, 2);
         assert_eq!(started.first_of(90, Some(NOTES)), Some(first(2)));
         assert_eq!(started.first_of(90, Some(NOTES)), None);
         started.expect("org.example.notes/main", "a4", first(4));
@@ -304,15 +313,19 @@ mod tests {
         {
             started.expect(launcher, token, first);
         }
-        assert!(!started.came("made up", Some(40)));
-        assert!(started.came("a1", Some(40)));
+        assert!(!started.came("made up", Some(40), 2));
+        assert!(started.came("a1", Some(40), 2));
         assert_eq!(started.launcher_of(40), Some("help"));
-        assert!(!started.came("a1", Some(41)), "it is good once");
-        assert!(!started.came("a2", Some(40)), "it is Help still");
+        assert!(!started.came("a1", Some(41), 2), "it is good once");
+        assert!(!started.came("a2", Some(40), 2), "it is Help still");
         assert_eq!(started.launcher_of(40), Some("help"));
         // A bundle's app is known by its runner, and one in a sandbox is none
         // of the system's.
-        assert!(!started.came("a3", Some(42)) && !started.came("a4", None));
+        assert!(!started.came("a3", Some(42), 2) && !started.came("a4", None, 2));
+        assert_eq!(started.launcher_of(42), None);
+        // What was started never opened a window, and another finds its token.
+        started.expect("settings", "a5", first);
+        assert!(!started.came("a5", Some(42), 2 + EXPECTED_NS));
         assert_eq!(started.launcher_of(42), None);
     }
 

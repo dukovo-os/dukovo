@@ -256,6 +256,7 @@ impl Component for Center {
             .width(Length::Fill)
             .height(Length::Fill)
             .panel_place(self.place())
+            .window_title(t!("notifications"))
     }
 
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Center>) {

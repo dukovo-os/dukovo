@@ -922,3 +922,26 @@ fn a_value_that_moves_in_its_range_is_said_when_the_thing_has_the_keyboard() {
     );
     assert_eq!(world.said(), [say("45")]);
 }
+
+#[test]
+fn a_window_without_a_title_is_called_by_its_tree_which_is_waited_for() {
+    let mut world = World::new();
+    let panel = |world: &mut World, id: u32| {
+        world.desk.window(id, String::new(), String::new(), Kind::Own);
+        world.desk.keyboard(id);
+        world.settle();
+    };
+    panel(&mut world, 1);
+    assert_eq!(world.said(), [], "its tree is still to come");
+    world.update(1, DIALOG);
+    assert_eq!(world.said(), [now("Save, window"), say("OK, button")]);
+    // One that never sends a tree is said as well.
+    panel(&mut world, 2);
+    world.pass(Duration::from_millis(400));
+    assert_eq!(world.said(), []);
+    world.pass(Duration::from_millis(200));
+    assert_eq!(world.said(), [now("Window, window")]);
+    // Its tree comes late, and the window is not named again.
+    world.pass(Duration::from_secs(1));
+    assert_eq!(world.said(), []);
+}

@@ -795,6 +795,10 @@ impl Sessiond {
                     let request = Request::EndProgram { number, process };
                     self.authd.ask(request, &[], For::EndProgram(number, process), now);
                 }
+                Do::GoOnProgram(number, process) => {
+                    let request = Request::GoOnProgram { number, process };
+                    self.authd.ask(request, &[], For::GoOnProgram(number, process), now);
+                }
                 Do::AiService(number) => {
                     let request = Request::ScreenAiService { number };
                     self.authd.ask(request, &[], For::AiService(number), now);
@@ -1270,6 +1274,16 @@ impl Sessiond {
                 eprintln!("sessiond: session {number}: {why}");
                 if let Some(link) = self.links.get_mut(&number) {
                     link.say(&Said::NotEnded { process, why });
+                }
+            }
+            (For::GoOnProgram(number, process), Answer::Done(_)) => {
+                eprintln!("sessiond: session {number} has the program of process {process} go on");
+            }
+            (For::GoOnProgram(number, process), Answer::Refused(words)) => {
+                let why = refusal_words(&words);
+                eprintln!("sessiond: session {number}: {why}");
+                if let Some(link) = self.links.get_mut(&number) {
+                    link.say(&Said::NotGoneOn { process, why });
                 }
             }
             (For::AiService(number), answer) => {

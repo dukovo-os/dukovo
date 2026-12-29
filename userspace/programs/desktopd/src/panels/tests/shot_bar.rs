@@ -88,13 +88,26 @@ fn the_line_over_the_bar_says_what_letting_go_does() {
     let of = |stage: &mut Stage, words| stage.app.expect(Role::Label, words);
     of(
         &mut stage,
-        "Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc",
+        "Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc leaves",
     );
     open_with(&mut stage, ShotChoices { stays: true, ..ShotChoices::default() });
     of(
         &mut stage,
-        "Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc",
+        "Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc leaves",
     );
+    // Nothing is taken at once where the person chose to wait.
+    for (shot, says) in [
+        (
+            Shot::Part,
+            "Letting go takes it after 3 seconds. Hold Alt to set the edges first · Arrows move \
+             by one dot · Esc leaves",
+        ),
+        (Shot::Window, "A press takes the window under the pointer after 3 seconds · Esc leaves"),
+        (Shot::Screen, "A press takes the screen with the pointer after 3 seconds · Esc leaves"),
+    ] {
+        open_with(&mut stage, ShotChoices { of: shot, delay: 3, ..ShotChoices::default() });
+        of(&mut stage, says);
+    }
 }
 
 #[test]

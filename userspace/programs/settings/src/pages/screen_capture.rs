@@ -55,6 +55,8 @@ enum SavedCommand {
     Choose,
     /// The folder that was chosen, if one was.
     Chosen(Option<FileRef>),
+    /// This folder, as the setting has it, is there or is gone.
+    Looked(String, bool),
 }
 
 impl Commands for SavedCommand {
@@ -62,13 +64,14 @@ impl Commands for SavedCommand {
         match self {
             SavedCommand::Choose => "screen-capture.choose",
             SavedCommand::Chosen(_) => "screen-capture.chosen",
+            SavedCommand::Looked(..) => "screen-capture.looked",
         }
     }
 
     fn attributes(&self) -> Attributes {
         match self {
             SavedCommand::Choose => Attributes::new(),
-            SavedCommand::Chosen(_) => Attributes::new().internal(),
+            SavedCommand::Chosen(_) | SavedCommand::Looked(..) => Attributes::new().internal(),
         }
     }
 
@@ -80,11 +83,26 @@ impl Commands for SavedCommand {
 /// The folder that pictures are saved in, with a button for another.
 struct Saved {
     store: Shared<Store>,
+    /// The folder of the setting, if it was gone when it was looked for.
+    gone: Option<String>,
 }
 
 impl Saved {
     fn new(store: Shared<Store>) -> Saved {
-        Saved { store }
+        Saved { store, gone: None }
+    }
+
+    /// Looks whether `folder`, as the setting has it, is there: on a thread, as
+    /// one on another computer may take its time. One in the person's home
+    /// folder is made as the first picture is saved, and is not looked for.
+    fn look(folder: String, cx: &mut Cx<Saved>) {
+        if folder.starts_with('/') {
+            let look = move || {
+                let is_gone = !Path::new(&folder).is_dir();
+                (folder, is_gone)
+            };
+            cx.spawn_blocking(look, |(folder, is_gone)| SavedCommand::Looked(folder, is_gone));
+        }
     }
 }
 
@@ -107,7 +125,17 @@ impl Component for Saved {
         let value = self.store.get().value(FOLDER);
         let folder = value.as_str().unwrap_or_default();
         let path = text(Text::data(folder)).truncate(Truncate::Middle).max_width(PATH);
-        row![path, button(SavedCommand::Choose)].spacing(12.0).align(Align::Center)
+        let gone = (self.gone.as_deref() == Some(folder))
+            .then(|| text(t!("shot-folder-gone")).caption().into_element());
+        let button = button(SavedCommand::Choose).description(Text::data(folder));
+        let line = row![path, button].spacing(12.0).align(Align::Center);
+        col![line, gone].spacing(Space::Tight)
+    }
+
+    fn start(&self, cx: &mut Cx<Saved>) {
+        if let Some(folder) = self.store.get().value(FOLDER).as_str() {
+            Saved::look(folder.to_owned(), cx);
+        }
     }
 
     fn command_state(&self, _: &SavedCommand) -> CommandState {
@@ -124,9 +152,12 @@ impl Component for Saved {
                 cx.choose_folder(request, SavedCommand::Chosen);
             }
             SavedCommand::Chosen(None) => {}
+            SavedCommand::Looked(folder, is_gone) => self.gone = is_gone.then_some(folder),
             SavedCommand::Chosen(Some(folder)) => match path_of(&folder) {
                 Some(path) => {
-                    let value = json!(kept(path, self.store.get().home()));
+                    let folder = kept(path, self.store.get().home());
+                    let value = json!(folder);
+                    Saved::look(folder, cx);
                     cx.send(
                         &self.store,
                         StoreCommand::Edit(FOLDER, Edit::new(move |_| value.clone())),

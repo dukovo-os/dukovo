@@ -11,7 +11,7 @@
 //! once it is there. For a drag windowd writes it by itself.
 
 use dukui::drag::DragData;
-use dukui::image::Image;
+use dukui::image::{Image, decorative};
 use dukui::menu::{ContextMenu, item, separator, submenu_of};
 use dukui::prelude::*;
 use dukui::shell::{self, Panel, SHOT_TAKEN, ShellEvent, ShellRequest, ShotTaken};
@@ -32,6 +32,11 @@ use crate::look::{Ground, ground};
 /// How wide the panel is, and how high the picture on it is at the most.
 const WIDE: f64 = 250.0;
 const HIGH: f64 = 150.0;
+
+/// How long the longer side of the picture is at the least, and how high the
+/// place is that it is pressed at: a picture of a few dots is something to see
+/// and to take hold of too.
+const LEAST: f64 = 48.0;
 
 /// What reaches it.
 #[derive(Clone, Debug, PartialEq)]
@@ -107,6 +112,14 @@ pub(super) fn open<T: Component>(
     let (desk, files) = (desk.clone(), files.clone());
     let shows = Taken { desk, files, taken, small, path: None, then: None };
     cx.open_window(Window::new(shows).panel(panel).unique(number));
+}
+
+/// The width and height that a picture of `size` pixels asks for: its own, or
+/// more until the longer side has [`LEAST`].
+fn shown_at((width, height): (u32, u32)) -> (f64, f64) {
+    let (width, height) = (f64::from(width), f64::from(height));
+    let times = (LEAST / width.max(height).max(1.0)).max(1.0);
+    (width * times, height * times)
 }
 
 impl Taken {
@@ -198,23 +211,28 @@ impl Component for Taken {
         let (width, height) = self.taken.size;
         let says = t!("shot-taken", width = width, height = height);
         let small = self.small.clone().map(|small| {
-            image(small, says.clone()).framed().into_element().max_height(HIGH).max_width(WIDE)
+            let (across, down) = shown_at(self.taken.size);
+            let small = decorative(small).framed().size_hint(across, down);
+            small.into_element().max_height(HIGH).max_width(WIDE)
         });
         let picture = button(TakenCommand::Do(Does::Open))
             .flat()
-            .content(row![small].align(Align::Center))
+            .content(row![small].align(Align::Center).min_width(LEAST).min_height(LEAST))
             .into_element()
             .accessible_name(says)
             .drag(Taken::carried)
             .context_menu(Taken::menu);
         let words = text(t!("shot-copied")).style(TextStyle::body().weight(Weight::Bold));
-        let sheet = col![picture, words, text(t!("shot-then")).caption()]
+        let folder = file_work::split(&self.taken.path).map_or("/", |(folder, _)| folder);
+        let folder = self.files.get().places().words_in_list(folder);
+        let sheet = col![picture, words, text(t!("shot-then", folder = folder)).caption()]
             .spacing(6.0)
             .padding(10.0)
             .width(Length::Fill);
         let sheet = ground(Ground::Sheet, sheet).width(Length::Fill);
         ground(Ground::Frame, dukui::col![sheet].padding(EDGE).width(Length::Fill))
             .width(Length::Fill)
+            .window_title(t!("shot-small"))
     }
 
     fn run(&mut self, command: TakenCommand, cx: &mut Cx<Taken>) {

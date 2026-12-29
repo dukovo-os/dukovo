@@ -647,7 +647,7 @@ where
                     };
                     self.marked_for(&object, marked);
                 } else {
-                    self.keep_part(&shown, thing);
+                    self.keep_marked(&shown, thing);
                     match self.picturing.choices.delay {
                         0 => {
                             let done = self.taken(&shown, thing);
@@ -685,12 +685,17 @@ where
         self.settle();
     }
 
-    /// Keeps where the part `thing` of `shown` is, which is there again when
-    /// the person marks next.
-    fn keep_part(&mut self, shown: &Shown, thing: Thing) {
-        if let Thing::Part(on, part) = thing {
-            self.picturing.last = Some((shown.marking.screens()[on].area, part));
-        }
+    /// Keeps that the person took `thing` of `shown`, and where it is if it is
+    /// a part, which is there again when they mark next.
+    fn keep_marked(&mut self, shown: &Shown, thing: Thing) {
+        self.picturing.took = match thing {
+            Thing::Part(on, part) => {
+                self.picturing.last = Some((shown.marking.screens()[on].area, part));
+                Shot::Part
+            }
+            Thing::Window(_) => Shot::Window,
+            Thing::Screen(_) => Shot::Screen,
+        };
     }
 
     /// Counts `seconds` from `now_ns` in the corner of the screen `on` until

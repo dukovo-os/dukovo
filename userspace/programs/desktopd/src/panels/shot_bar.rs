@@ -138,11 +138,12 @@ pub(super) fn open<T: Component>(
 
 /// What is said over the bar with these `choices`: how the person marks.
 fn hint(choices: ShotChoices) -> Text {
+    let seconds = choices.delay;
     match choices.of {
         Shot::Part if choices.stays => t!("shot-area-stays-hint"),
-        Shot::Part => t!("shot-area-hint"),
-        Shot::Window => t!("shot-window-hint"),
-        Shot::Screen => t!("shot-screen-hint"),
+        Shot::Part => t!("shot-area-hint", seconds = seconds),
+        Shot::Window => t!("shot-window-hint", seconds = seconds),
+        Shot::Screen => t!("shot-screen-hint", seconds = seconds),
     }
 }
 
@@ -195,12 +196,10 @@ impl Component for ShotBar {
         let hint = dukui::col![ground(Ground::Plate, hint)].align(Align::Center);
         let sheet = ground(Ground::Sheet, self.controls()).width(Length::Fill);
         let bar = ground(Ground::Frame, dukui::col![sheet].padding(EDGE).width(Length::Fill));
-        dukui::col![
-            hint.width(Length::Fill),
-            bar.width(Length::Fill).accessible_name(t!("shot-bar"))
-        ]
-        .spacing(UNDER)
-        .width(Length::Fill)
+        dukui::col![hint.width(Length::Fill), bar.width(Length::Fill)]
+            .spacing(UNDER)
+            .width(Length::Fill)
+            .window_title(t!("shot-bar"))
     }
 
     fn run(&mut self, command: ShotCommand, cx: &mut Cx<ShotBar>) {

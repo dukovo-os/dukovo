@@ -70,3 +70,27 @@ fn a_folder_that_is_fixed_is_not_chosen_and_says_why() {
     stage.app.expect(Role::Label, "/pictures");
     assert!(!stage.app.find(Role::Button, "Choose...").is_enabled());
 }
+
+#[test]
+fn a_folder_that_is_gone_is_said_to_be_gone_and_one_at_home_is_made_later() {
+    let gone = "This folder is not there now. If it is on a drive, plug that in before you take a \
+                picture.";
+    for (folder, is_gone) in
+        [("/volumes/stick/shots", true), ("/tmp", false), ("~/not/made/yet", false)]
+    {
+        let files = Folder::with("", "");
+        let set = json!({ "picture_folder": folder }).to_string();
+        fs::write(files.files().windows.1, set).unwrap();
+        let mut stage = Stage::opened(files);
+        stage.go("Screen capture");
+        stage.app.settle();
+        stage.app.expect(Role::Label, folder);
+        assert_eq!(stage.app.has(Role::Label, gone), is_gone, "{folder}");
+        let choose = stage.app.find(Role::Button, "Choose...");
+        assert_eq!(choose.description(), folder, "who hears the page hears it with the button");
+        if is_gone {
+            stage.app.check_accessibility();
+            stage.app.snapshot("screen-capture-gone");
+        }
+    }
+}

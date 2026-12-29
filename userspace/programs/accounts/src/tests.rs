@@ -2045,6 +2045,10 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::EndProgram { number: 412, process: 803 },
             b"end-program\x00412\x00803\0".to_vec(),
         ),
+        (
+            Request::GoOnProgram { number: 412, process: 803 },
+            b"go-on-program\x00412\x00803\0".to_vec(),
+        ),
         (Request::ScreenEvents, b"screen-events\0".to_vec()),
         (
             Request::ScreenSessions { numbers: vec![412, 530] },

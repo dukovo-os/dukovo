@@ -42,6 +42,7 @@ use crate::desktop::shot_taken::Standing;
 use crate::look::Dress;
 use crate::picture::Picture;
 use crate::scene::{Onto, Over, Piece};
+use crate::settings::Settings;
 
 /// How many pictures may wait to be saved. Each holds its pixels until
 /// then, which are 33,177,600 bytes for a screen of 3840 by 2160, and one
@@ -316,9 +317,13 @@ pub struct Picturing {
     /// and whether a window has its shadow begin as they have set it
     /// (`picture_pointer`, `picture_shadow`).
     pub choices: ShotChoices,
-    /// Whether the bar opens with what the last picture was of
+    /// How they have set those two, the pointer first.
+    set: (bool, bool),
+    /// Whether the bar opens with what the last picture from it was of
     /// (`picture_as_last`), and not with an area.
-    pub as_last: bool,
+    as_last: bool,
+    /// What that picture was of.
+    pub took: Shot,
     /// The part they took last, and the area of the desktop of its screen.
     pub last: Option<(Rectangle<i32, Logical>, Rect)>,
     /// How far desktopd is with its bar for the marking.
@@ -348,7 +353,9 @@ impl Picturing {
             held_at: None,
             arrow: None,
             choices: ShotChoices::default(),
+            set: (false, false),
             as_last: false,
+            took: Shot::Part,
             last: None,
             bar: BarComes::Here,
             standing: None,
@@ -358,6 +365,28 @@ impl Picturing {
             driven: Vec::new(),
             folder: PICTURE_FOLDER.to_owned(),
         }
+    }
+
+    /// Pictures are taken and saved as `settings` say from now on. What the
+    /// person chose on the bar holds until they set that itself otherwise: a
+    /// setting of anything else brings them here too.
+    pub fn set(&mut self, settings: &Settings) {
+        let set = (settings.picture_pointer, settings.picture_shadow);
+        if self.set.0 != set.0 {
+            self.choices.pointer = set.0;
+        }
+        if self.set.1 != set.1 {
+            self.choices.shadow = set.1;
+        }
+        self.set = set;
+        self.choices.stays = settings.picture_stays;
+        self.as_last = settings.picture_as_last;
+        self.folder.clone_from(&settings.picture_folder);
+    }
+
+    /// What the bar opens with.
+    pub fn begins_with(&self) -> Shot {
+        if self.as_last { self.took } else { Shot::Part }
     }
 
     /// The marking under way, if one is.

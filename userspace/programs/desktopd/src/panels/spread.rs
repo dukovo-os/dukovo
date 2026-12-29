@@ -386,7 +386,7 @@ impl Component for SpreadPanel {
         let frame = self.desk.get().on_frame();
         let content =
             responsive(SpreadPanel::content).width(Length::Fill).height(Length::Fill).scheme(frame);
-        let element = surface(takes, content).panel_place(place());
+        let element = surface(takes, content).panel_place(place()).window_title(t!("windows"));
         if self.shown.any_window() { element } else { element.initial_focus() }
     }
 

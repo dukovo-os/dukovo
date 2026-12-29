@@ -93,6 +93,7 @@ monitor-days = { $count ->
 }
 monitor-named-in = { $name } in { $folder }
 monitor-named-service = { $name }, a service
+monitor-named-unproven = { $name }, from an unknown place
 monitor-named-desktop = The desktop
 monitor-named-others = Programs of other people
 monitor-named-rest = Other programs

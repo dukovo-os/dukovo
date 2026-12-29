@@ -748,6 +748,7 @@ impl Component for Taskbar {
             .context_menu(menu_of(Taskbar::bar_menu))
             .panel_place(bar_place(self))
             .panel_manner(self.manner())
+            .window_title(t!("taskbar"))
     }
 
     fn command_state(&self, command: &TaskbarCommand) -> CommandState {

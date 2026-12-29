@@ -294,6 +294,7 @@ impl Component for Notice {
             .width(Length::Fill)
             .height(Length::Fill)
             .panel_place(place(&desk, self.screen))
+            .window_title(t!("notice-of"))
     }
 
     fn run(&mut self, command: NoticeCommand, cx: &mut Cx<Notice>) {

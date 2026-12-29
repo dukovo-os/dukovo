@@ -20,7 +20,11 @@ use crate::link::Link;
 use crate::screen_picture::saving::{Heard, Made};
 
 /// How long it stands there.
-pub const STANDS_NS: u64 = 5_000_000_000;
+const STANDS_NS: u64 = 5_000_000_000;
+
+/// How long it does while a screen reader listens, which takes some ten seconds
+/// to say what was taken and which key goes to the small picture.
+const STANDS_HEARD_NS: u64 = 20_000_000_000;
 
 /// How long it stays at the most once nobody uses it any more.
 const AGAIN_NS: u64 = 1_500_000_000;
@@ -75,9 +79,10 @@ where
             && self.shell.desktopd.draws_shot_bar(now_ns)
             && screen.is_some_and(|screen| self.shell.desktopd.show_shot(&screen, made));
         if shows {
+            let stands = if self.shell.reader.listens() { STANDS_HEARD_NS } else { STANDS_NS };
             self.picturing.standing = Some(Standing {
                 number,
-                until_ns: now_ns.saturating_add(STANDS_NS),
+                until_ns: now_ns.saturating_add(self.shell.appearance.stays(stands)),
                 most_ns: now_ns.saturating_add(MOST_NS),
                 is_saved: false,
             });
@@ -145,7 +150,8 @@ where
             return;
         };
         if now_ns < standing.most_ns && self.is_shot_used() {
-            let until_ns = now_ns.saturating_add(AGAIN_NS).min(standing.most_ns);
+            let again_ns = self.shell.appearance.stays(AGAIN_NS);
+            let until_ns = now_ns.saturating_add(again_ns).min(standing.most_ns);
             self.picturing.standing = Some(Standing { until_ns, ..standing });
             return;
         }

@@ -172,12 +172,45 @@ fn the_bar_opens_with_what_the_last_picture_was_of_where_the_person_set_that() {
     bar.world.tap(KEY_SYSRQ);
     assert_eq!(bar.told(), [Some(first)]);
     bar.shows();
+    // What was chosen and not taken is none.
     bar.chooses(ShotChoice::Of(Shot::Screen));
     bar.world.tap(KEY_ESC);
     bar.told();
     bar.world.tap(KEY_SYSRQ);
+    assert_eq!(bar.told(), [Some(first)]);
+    bar.shows();
+    bar.chooses(ShotChoice::Of(Shot::Screen));
+    bar.world.tap(KEY_ENTER);
+    assert_eq!(bar.size_taken(), (1024, 768));
+    bar.told();
+    bar.world.tap(KEY_SYSRQ);
     assert_eq!(bar.told(), [Some(ShotChoices { of: Shot::Screen, ..first })]);
     assert_eq!(bar.way(), Way::Screen);
+}
+
+#[test]
+fn what_was_chosen_on_the_bar_holds_until_its_own_setting_is_another() {
+    let mut bar = Bar::new();
+    bar.opens();
+    bar.chooses(ShotChoice::Pointer(true));
+    bar.world.tap(KEY_ESC);
+    bar.told();
+    let opens_with = |bar: &mut Bar, settings: &Settings| {
+        bar.world.desktop.set(settings).unwrap();
+        bar.world.tap(KEY_SYSRQ);
+        let [Some(choices)] = bar.told()[..] else { panic!("it does not open") };
+        bar.world.tap(KEY_ESC);
+        bar.told();
+        (choices.pointer, choices.shadow)
+    };
+    let other = Settings { locate_pointer: true, ..Settings::default() };
+    assert_eq!(opens_with(&mut bar, &other), (true, false), "that one is none of its settings");
+    let shadow = Settings { picture_shadow: true, ..other };
+    assert_eq!(opens_with(&mut bar, &shadow), (true, true));
+    let pointer = Settings { picture_pointer: true, ..shadow };
+    assert_eq!(opens_with(&mut bar, &pointer), (true, true));
+    let neither = Settings { picture_pointer: false, ..pointer };
+    assert_eq!(opens_with(&mut bar, &neither), (false, true));
 }
 
 #[test]

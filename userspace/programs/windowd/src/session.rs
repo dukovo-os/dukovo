@@ -412,6 +412,7 @@ impl Session {
             }
             self.start_apps();
             self.end_programs(now);
+            self.go_on_programs(now);
             self.pass_on(now);
             if self.desktop.due(now).is_some_and(|due| due <= now) {
                 self.desktop.draw(now).map_err(|err| err.to_string())?;
@@ -691,6 +692,24 @@ impl Session {
             };
             if let Err(why) = ended {
                 self.desktop.not_ended(now_ns, program.process, &why);
+            }
+        }
+    }
+
+    /// Has the paused programs go on that the person chose so, as
+    /// [`Self::end_programs`] ends them.
+    fn go_on_programs(&mut self, now_ns: u64) {
+        for program in self.desktop.take_go_ons() {
+            let told = match &mut self.screen {
+                Some(screen) if !screen.link.is_gone() => {
+                    screen.link.say(&Says::GoOnProgram(program.process));
+                    Ok(())
+                }
+                Some(_) => Err("the session's service does not answer".to_owned()),
+                None => stuck::go_on(program),
+            };
+            if let Err(why) = told {
+                self.desktop.not_gone_on(now_ns, program.process, &why);
             }
         }
     }
@@ -987,6 +1006,9 @@ impl Session {
                 }
                 Said::NotEnded { process, why } => {
                     self.desktop.not_ended(time::monotonic_ns(), process, &why);
+                }
+                Said::NotGoneOn { process, why } => {
+                    self.desktop.not_gone_on(time::monotonic_ns(), process, &why);
                 }
                 Said::AiActions { serial, rule } => self.desktop.ai_rule(serial, rule),
                 Said::WhoAsks { serial, app } => self.desktop.who_asks(serial, &app),

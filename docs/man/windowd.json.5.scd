@@ -394,8 +394,8 @@ menus and lists, the notifications and the tips (*windowd*(1),
 	How long what goes away by itself stays, such as a message that
 	closes itself: *usual*, the default, or *longer*, three times as
 	long. Notifications, cards that ask, the levels of the volume and
-	the screen, the numbers of the windows, the trial of a screen's
-	change and apps of *dukui*(7) follow it.
+	the screen, the numbers of the windows, the small picture of the
+	screen, the trial of a screen's change and apps of *dukui*(7) follow it.
 
 *look.cursor*
 	How Left and Right move the text cursor where text reads in both
@@ -865,8 +865,9 @@ screen is taken and saved (*windowd*(1), *PICTURES OF THE SCREEN*). The page
 	takes the part, and *Alt* held then has the frame stay.
 
 *picture_as_last*
-	*true* has the bar open with what the last picture was of: an area, a
-	window or a screen. As built it is *false*: it opens with an area.
+	*true* has the bar open with what the last picture that was taken from it
+	was of: an area, a window or a screen. As built it is *false*: it opens
+	with an area.
 
 # GLOBAL SHORTCUTS
 

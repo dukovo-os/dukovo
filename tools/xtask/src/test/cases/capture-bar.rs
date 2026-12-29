@@ -9,8 +9,9 @@
 //!
 //! - Print opens the bar, whose first choice has the keyboard. A drag takes a
 //!   part, the reader says how large it is, and the small picture at the
-//!   corner says that it is copied. Once that is gone its file is in alice's
-//!   folder, with the size of the frame.
+//!   corner says that it is copied. Super+A puts the keyboard on it and back.
+//!   Once that is gone its file is in alice's folder, with the size of the
+//!   frame.
 //! - Print again, and with the keys alone a window, after a wait of 3
 //!   seconds: the bar's Window, an arrow to her terminal, the wait from the
 //!   menu, and Take it.
@@ -67,11 +68,14 @@ pub const CASE: Case = Case {
 /// says of a key to be in the log, on a machine without KVM.
 const SHOWS: Duration = Duration::from_secs(4);
 
-/// How long the small picture stands at the corner before its file is written.
-const STANDS: Duration = Duration::from_secs(5);
+/// How long the reader may take to say something of a key.
+const SAYS_WITHIN: Duration = Duration::from_secs(60);
 
 /// The wait that is chosen on the bar.
 const WAIT: Duration = Duration::from_secs(3);
+
+/// What the reader says as the small picture comes to the corner.
+const SMALL_COMES: &str = "goes to the small picture";
 
 /// The folder of alice's pictures.
 const FOLDER: &str = "/users/alice/pictures/screenshots";
@@ -94,7 +98,9 @@ fn captures(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     terminal(vm, alice)?;
     takes_a_part(vm)?;
     takes_a_window(vm)?;
-    // The small picture stands for five seconds from here.
+    // It stands for twenty seconds from here, as the reader is on. A lock that
+    // comes later still finds the file, which was written as it went.
+    said(vm, SMALL_COMES)?;
     vm.press(&["meta_l-l"])?;
     vm.expect(&format!("sessiond: session {alice} is locked"))?;
     vm.expect(&format!("sessiond: the screens show the lock of session {alice}"))?;
@@ -113,9 +119,13 @@ fn takes_a_part(vm: &mut Vm) -> Result<(), String> {
     let at = |x: i32, y: i32| (f64::from(x), f64::from(y));
     drag_within(vm, at(left, top), at(left + width, top + height))?;
     said(vm, &format!("Picture of a part taken, {width} by {height} pixels"))?;
+    said(vm, SMALL_COMES)?;
     said(vm, "On the clipboard")?;
     shot(vm, "capture-bar-small")?;
-    std::thread::sleep(STANDS + SHOWS);
+    vm.press(&["meta_l-a"])?;
+    said(vm, &format!("Picture of the screen, {width} by {height} pixels"))?;
+    vm.press(&["meta_l-a"])?;
+    said(vm, "Terminal")?;
     has_pictures(vm, 1)?;
     vm.type_text(&format!(
         "logger \"picture-is $(xxd -p -s 16 -l 8 \"$(ls -d {FOLDER}/*.png | tail -n 1)\")\"\n"
@@ -176,6 +186,14 @@ fn goes_to(vm: &mut Vm, name: &str) -> Result<(), String> {
     for _ in 0..TABS_MOST {
         let from = vm.log().len();
         vm.press(&["tab"])?;
+        let until = Instant::now() + SAYS_WITHIN;
+        while !vm.log().get(from..).unwrap_or_default().contains(SAYS) {
+            if Instant::now() > until {
+                return Err(format!("nothing is said of Tab on the bar after {heard:?}"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // It may say the group first, and then the control in it.
         std::thread::sleep(SHOWS);
         let log = vm.log();
         let since = log.get(from..).unwrap_or_default().lines();
@@ -190,9 +208,13 @@ fn goes_to(vm: &mut Vm, name: &str) -> Result<(), String> {
     Err(format!("Tab did not come to `{name}` on the bar, but to {heard:?}"))
 }
 
-/// Checks that alice's folder has `count` pictures.
+/// Waits until alice's folder has `count` pictures, and checks that it has no
+/// more. The last is written as the small one goes from the corner.
 fn has_pictures(vm: &mut Vm, count: usize) -> Result<(), String> {
-    vm.type_text(&format!("logger pictures-now $(ls {FOLDER} | wc -l)\n"))?;
+    vm.type_text(&format!(
+        "sh -c 'until [ $(ls {FOLDER} | wc -l) -ge {count} ]; do sleep 1; done'; \
+         logger pictures-now $(ls {FOLDER} | wc -l)\n"
+    ))?;
     vm.expect("alice: pictures-now ")?;
     let is = rest_of_line(vm)?;
     if is != count.to_string() {

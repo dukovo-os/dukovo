@@ -274,6 +274,8 @@ fn pictures(name: &str, stage: impl Fn() -> Stage, open: impl Fn(&mut Stage)) {
         stage.look(look);
         open(&mut stage);
         stage.app.settle();
+        // What the screen reader calls the panel, when the keyboard comes to it.
+        assert!(!stage.app.panel_title().is_empty(), "{name} has no title");
         let (scheme, text_size, direction) = look;
         stage.app.snapshot_in(name, Variants::one(scheme, text_size, direction));
     }

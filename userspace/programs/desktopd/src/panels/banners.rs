@@ -177,7 +177,11 @@ impl Component for Banners {
         if !from_top {
             banners.reverse();
         }
-        dukui::col(banners).spacing(EDGE).width(Length::Fill).panel_place(place)
+        dukui::col(banners)
+            .spacing(EDGE)
+            .width(Length::Fill)
+            .panel_place(place)
+            .window_title(t!("notifications"))
     }
 
     fn run(&mut self, command: NoteCommand, cx: &mut Cx<Banners>) {

@@ -603,11 +603,7 @@ where
         self.shell.windows.still = settings.look.still;
         self.shell.clipboard.primary.allow(settings.middle_click_paste);
         self.locate = settings.locate_pointer;
-        self.picturing.choices.pointer = settings.picture_pointer;
-        self.picturing.choices.shadow = settings.picture_shadow;
-        self.picturing.choices.stays = settings.picture_stays;
-        self.picturing.as_last = settings.picture_as_last;
-        self.picturing.folder.clone_from(&settings.picture_folder);
+        self.picturing.set(settings);
         self.shell.appearance.set(settings);
         self.shell.cards.show_for(self.shell.appearance.stays(ASK_WITHIN_NS));
         self.shell.changed.windows |= self.marks != settings.reader_mark;
@@ -1720,14 +1716,29 @@ where
     /// The program that runs as `process` was not ended, for `why`, in words
     /// that go after its name: the person reads it in a notice.
     pub fn not_ended(&mut self, now_ns: u64, process: u64, why: &str) {
+        self.not_done(now_ns, process, "was not ended", why);
+    }
+
+    /// Tells the person that the program of `process` does not go on, and
+    /// why.
+    pub fn not_gone_on(&mut self, now_ns: u64, process: u64, why: &str) {
+        self.not_done(now_ns, process, "does not go on", why);
+    }
+
+    fn not_done(&mut self, now_ns: u64, process: u64, what: &str, why: &str) {
         let is = |framed: &&Framed| Stuck::of(&framed.window).is_some_and(|p| p.process == process);
         let framed = self.shell.windows.opened().iter().find(is);
         let name = framed.map(Framed::title).filter(|title| !title.is_empty());
-        let title = format!("{} was not ended", name.unwrap_or("The program"));
+        let title = format!("{} {what}", name.unwrap_or("The program"));
         let mut letters = why.chars();
         let first = letters.next().map(|first| first.to_uppercase().to_string());
         let body = format!("{}{}.", first.unwrap_or_default(), letters.as_str());
         self.notified(now_ns, own_notice(&title, &body));
+    }
+
+    /// The paused programs that the person chose to have go on.
+    pub fn take_go_ons(&mut self) -> Vec<Stuck> {
+        core::mem::take(&mut self.shell.go_ons)
     }
 
     /// Shows the help line in the middle of the first screen of an

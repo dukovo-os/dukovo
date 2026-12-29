@@ -312,6 +312,14 @@ pub enum Said {
         /// Why, in words for the person of at most [`WORDS_MAX`] bytes.
         why: String,
     },
+    /// The program of [`Says::GoOnProgram`] does not go on. One that does
+    /// answers its window server again.
+    NotGoneOn {
+        /// The process that was named.
+        process: u64,
+        /// Why, in words for the person of at most [`WORDS_MAX`] bytes.
+        why: String,
+    },
     /// An app asks for an administrator's rights, and the secure screen
     /// is to say which client had it ask: [`Says::WhoAsked`] with this
     /// number answers.
@@ -492,6 +500,9 @@ impl Said {
             ("not-ended", Some(process), Some(first)) => {
                 Said::NotEnded { process: process_of(process)?, why: why_of(first, words)? }
             }
+            ("not-gone-on", Some(process), Some(first)) => {
+                Said::NotGoneOn { process: process_of(process)?, why: why_of(first, words)? }
+            }
             ("ai-actions", Some(serial), Some(rule)) if words.next().is_none() => {
                 Said::AiActions { serial: number_of(serial)?, rule: AiRule::of(rule)? }
             }
@@ -567,6 +578,9 @@ impl fmt::Display for Said {
             }
             Said::NotEnded { process, why } => {
                 write!(f, "not-ended {process} {}", plain(why, WORDS_MAX, ' '))
+            }
+            Said::NotGoneOn { process, why } => {
+                write!(f, "not-gone-on {process} {}", plain(why, WORDS_MAX, ' '))
             }
             Said::AiActions { serial, rule } => {
                 write!(f, "ai-actions {serial} {}", rule.word())
@@ -724,6 +738,9 @@ pub enum Says {
     /// ended, as its window does not answer: authd ends it, or
     /// [`Said::NotEnded`] says why not.
     EndProgram(u64),
+    /// The person would have the paused program that connected as this
+    /// process go on: authd has it, or [`Said::NotGoneOn`] says why not.
+    GoOnProgram(u64),
     /// What the account's managers allow AI clients is asked:
     /// [`Said::AiActions`] with this number answers. With a client's
     /// name, what they allow that client; empty, every client.
@@ -977,6 +994,7 @@ impl Says {
             ("launch", rest) => launch_of(rest)?,
             ("run", rest) => run_of(rest)?,
             ("end-program", process) => Says::EndProgram(process_of(process)?),
+            ("go-on-program", process) => Says::GoOnProgram(process_of(process)?),
             ("ai-actions", rest) => match rest.split_once(' ') {
                 Some((serial, client)) => Says::AiActions(number_of(serial)?, client_name(client)?),
                 None => Says::AiActions(number_of(rest)?, String::new()),
@@ -1044,6 +1062,7 @@ impl fmt::Display for Says {
                 launcher.as_ref().map_or(Ok(()), |launcher| write!(f, " {launcher}"))
             }
             Says::EndProgram(process) => write!(f, "end-program {process}"),
+            Says::GoOnProgram(process) => write!(f, "go-on-program {process}"),
             Says::AiActions(serial, client) if client.is_empty() => {
                 write!(f, "ai-actions {serial}")
             }
@@ -1406,6 +1425,7 @@ mod tests {
             Said::Started { serial: 5, process: Err("the app  is not installed".into()) },
             Said::Started { serial: 6, process: Err(String::new()) },
             Said::NotEnded { process: 803, why: "it is not  running".into() },
+            Said::NotGoneOn { process: 803, why: "it is not running".into() },
             Said::AiActions { serial: 7, rule: AiRule::Allowed },
             Said::AiActions { serial: 8, rule: AiRule::Unknown },
             Said::WhoAsks { serial: 9, app: "org.dukovo.disks".into() },
@@ -1619,6 +1639,7 @@ mod tests {
             Says::Picture,
             Says::Terminal,
             Says::EndProgram(803),
+            Says::GoOnProgram(803),
             Says::ActionsLog,
             Says::Sleep,
             Says::Volume(VolumeKey::Up),

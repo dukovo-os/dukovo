@@ -17,6 +17,7 @@ use super::World;
 use super::moving::pass;
 use super::shot_bar::{Bar, ON_BAR};
 use crate::screen_picture::saving::{Heard, Made};
+use crate::settings::{Looks, Settings};
 
 /// Less than it stands, and what is more than the rest of that, in
 /// milliseconds: what the desktop does between takes some, too.
@@ -71,6 +72,31 @@ fn it_stands_for_five_seconds_and_its_file_is_written_as_it_goes() {
     bar.world.desktop.picture_heard(0, Heard::Written(2, None));
     let path = Some("/home/pictures/two.png".to_owned());
     assert_eq!(told(&mut bar), [ShotsTold::Saved(1, path), ShotsTold::Saved(2, None)]);
+}
+
+#[test]
+fn it_stands_longer_for_who_set_that_and_for_who_hears_the_desktop() {
+    let look = Looks { longer: true, ..Looks::default() };
+    let mut bar = Bar::new();
+    bar.world.desktop.set(&Settings { look, ..Settings::default() }).unwrap();
+    made(&mut bar.world, 1);
+    told(&mut bar);
+    pass(&mut bar.world, BEFORE + 2 * AFTER);
+    assert_eq!((writes(&mut bar), told(&mut bar)), (vec![], vec![]));
+
+    let mut bar = Bar::new();
+    let reader = bar.world.reads();
+    made(&mut bar.world, 1);
+    told(&mut bar);
+    let says = bar.world.own_words(&reader);
+    assert_eq!(says, ["Super+A goes to the small picture"]);
+    // A sentence before that one is still being said when five seconds are over.
+    for _ in 0..4 {
+        pass(&mut bar.world, BEFORE);
+        assert_eq!((writes(&mut bar), told(&mut bar)), (vec![], vec![]));
+    }
+    pass(&mut bar.world, 2 * BEFORE);
+    assert_eq!((writes(&mut bar), told(&mut bar)), (vec![1], vec![ShotsTold::PutAway(1)]));
 }
 
 #[test]

@@ -1012,8 +1012,8 @@ seconds that are left in a corner, and what was marked is taken as it is then:
 for a menu that a key would close. *Esc* ends the count.
 
 The gear leaves the marking and opens the page of Settings for all this.
-What is chosen on the bar holds until the session ends. Where desktopd does not
-run or does not answer for a second, windowd draws a bar of its own on top of
+What is chosen on the bar holds until the session ends or that setting
+is changed. Where desktopd does not run or does not answer for a second, windowd draws a bar of its own on top of
 the screen, with *A part*, *A window*, *The whole screen* and *In 5 seconds*,
 after which the desktop stands still again. So it does while the person marks
 what an app gets.
@@ -1024,9 +1024,11 @@ a screen that comes or goes end the marking without a picture.
 
 A picture is on the clipboard at once, and desktopd shows it small at a corner of
 the screen the pointer is on, for five seconds or for as long as the person uses
-it. Its file is written as it goes from there, and sooner when it is dragged or
-opened, when the next picture is taken, and when the session ends. Where desktopd
-does not run and while the session is locked, it is written at once.
+it. It stands for twenty while the screen reader is on, and longer where
+*look.time* is *longer* (*windowd.json*(5)). Its file is written as it goes from
+there, and sooner when it is dragged or opened, when the next picture is taken,
+when the session locks and when it ends. Where desktopd does not run and while
+the session is locked, it is written at once.
 
 The keys reach all of this. *Tab* goes through the bar and *Space* presses what
 it is at. The screen reader says what each choice has the arrows do, each window

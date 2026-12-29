@@ -231,6 +231,8 @@ pub enum Do {
     /// Ask authd to end the program that this process is of, in the session
     /// (`end-program`).
     EndProgram(Number, u64),
+    /// Have a paused program of a session's person go on (`go-on-program`).
+    GoOnProgram(Number, u64),
     /// Ask authd for what the service that answers AI clients needs in the
     /// session (`screen-ai-service`).
     AiService(Number),
@@ -626,6 +628,11 @@ impl Sessions {
                 return Ok(vec![Do::Say(number, Said::NotEnded { process, why })]);
             }
             Says::EndProgram(process) => return Ok(vec![Do::EndProgram(number, process)]),
+            Says::GoOnProgram(process) if !in_front || session.locked => {
+                let why = NOT_IN_FRONT.to_owned();
+                return Ok(vec![Do::Say(number, Said::NotGoneOn { process, why })]);
+            }
+            Says::GoOnProgram(process) => return Ok(vec![Do::GoOnProgram(number, process)]),
             Says::AiService => return Ok(vec![Do::AiService(number)]),
             // Asked as the desktop starts, which is before it is in front.
             Says::Notifications => return Ok(vec![Do::Notifications(number)]),
@@ -1436,6 +1443,8 @@ mod tests {
         let mut sessions = ana_in_front();
         let end = || Says::EndProgram(803);
         assert_eq!(sessions.said(40, end(), 2 * S), Ok(vec![Do::EndProgram(40, 803)]));
+        let go_on = sessions.said(40, Says::GoOnProgram(803), 2 * S);
+        assert_eq!(go_on, Ok(vec![Do::GoOnProgram(40, 803)]));
         let refused = |number| {
             let said = Said::NotEnded { process: 803, why: NOT_IN_FRONT.to_owned() };
             Ok(vec![Do::Say(number, said)])

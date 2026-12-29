@@ -6,6 +6,8 @@
 ## The taskbar
 
 super-menu = Super menu
+# What the screen reader calls the taskbar.
+taskbar = Taskbar
 # What a tip names, with the keys that do it, such as Super+D.
 with-keys = { $name }, { $keys }
 more-apps = More apps
@@ -214,6 +216,8 @@ run-shell = This box starts one program, and gives it the words behind its name.
 
 ## What was copied
 
+# What the screen reader calls the list.
+copies-list = What you copied
 copies-field = Find a copy
 copies-paste = Paste
 copies-paste-plain = Paste as plain text
@@ -465,6 +469,7 @@ card-up = Connected
 card-down = Not connected
 tunnel-name = WireGuard { $name }
 using-power = Using the most power
+using-power-in = { $name } in { $folder }
 counting = Counting...
 copy-date = Copy the date
 show-week-numbers = Show week numbers
@@ -494,12 +499,14 @@ capture-things = { $count ->
     [one] { $app } sees one thing
    *[other] { $app } sees { $count } things
 }
+captures-list = What apps see of the screen
 capture-stop = Stop
 capture-stop-of = Stop: { $says }
 
 ## The bar of a picture of the screen
 
-shot-bar = Picture of the screen
+# What the screen reader says as the bar opens.
+shot-bar = Take a picture of the screen
 shot-of = What the picture is of
 shot-area = Area
 shot-window = Window
@@ -516,15 +523,27 @@ shot-pointer = Pointer
 shot-shadow = Shadow
 shot-take = Take it
 shot-settings = Settings for pictures of the screen
-shot-area-hint = Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc
-shot-area-stays-hint = Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc
-shot-window-hint = A press takes the window under the pointer · Esc
-shot-screen-hint = A press takes the screen with the pointer · Esc
+shot-area-hint = { $seconds ->
+    [0] Letting go takes it. Hold Alt to set the edges first · Arrows move by one dot · Esc leaves
+   *[other] Letting go takes it after { $seconds } seconds. Hold Alt to set the edges first · Arrows move by one dot · Esc leaves
+}
+shot-area-stays-hint = Drag a frame and pull its edges, then press Enter · Arrows move by one dot · Esc leaves
+shot-window-hint = { $seconds ->
+    [0] A press takes the window under the pointer · Esc leaves
+   *[other] A press takes the window under the pointer after { $seconds } seconds · Esc leaves
+}
+shot-screen-hint = { $seconds ->
+    [0] A press takes the screen with the pointer · Esc leaves
+   *[other] A press takes the screen with the pointer after { $seconds } seconds · Esc leaves
+}
 
 ## The small picture of the one that was taken
 
+# What the screen reader calls the panel that it stands in.
+shot-small = The last picture of the screen
 shot-copied = On the clipboard
-shot-then = Press to open it, or drag it anywhere. Then it goes to Screenshots.
+# The folder is the one that the person saves these pictures in.
+shot-then = Press to open it, or drag it anywhere. Then it goes to { $folder }.
 # What the screen reader says of the small picture.
 shot-taken = Picture of the screen, { $width } by { $height } pixels
 shot-open = Open the picture
@@ -546,6 +565,8 @@ month-before = The month before
 month-after = The month after
 unmute = Unmute
 list-open = Open
+# What the screen reader calls the list of drives and sticks.
+volumes = Drives
 open-volume = Open { $name }
 eject-volume = Eject { $name }
 

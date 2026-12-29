@@ -1083,6 +1083,8 @@ impl WindowHost {
     fn retitle<P: Platform>(&mut self, app: &mut Common<P>) {
         let title = match &self.mods.title {
             Some(title) => self.tree.env().text(title),
+            // The app's name says nothing of one panel among many.
+            None if self.panel.is_some() => String::new(),
             None => {
                 app::name_in(&app.shared.translations).unwrap_or_else(|| self.opened_title.clone())
             }

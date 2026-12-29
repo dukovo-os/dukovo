@@ -83,6 +83,7 @@ pub enum For {
     App(Number, u32, Option<String>),
     /// The end of the program that this process is of, in session `number`.
     EndProgram(Number, u64),
+    GoOnProgram(Number, u64),
     /// What the service that answers AI clients needs in session `number`:
     /// [`Authd::given`] has the descriptors.
     AiService(Number),

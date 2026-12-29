@@ -572,6 +572,33 @@ fn more_programs_than_are_told_apart_are_one_that_cannot_be_paused() {
 }
 
 #[test]
+fn a_program_that_runs_another_file_than_its_path_s_is_not_called_by_the_path() {
+    let computer = Computer::new();
+    let mut programs = crate::programs::Programs::new(&computer.sources());
+    let path = computer.root.join("applications/imitator/bin/app");
+    computer.app("imitator", "Holiday pictures");
+    computer.put("applications/imitator/bin/app", "x");
+    let process = |number: u64| {
+        let status =
+            format!("name: app\ndomain: people/alice\nparent: 1\nprogram: {}\n", path.display());
+        read::process(processes::parse_status(number, status.as_bytes()))
+    };
+    let node = std::os::unix::fs::MetadataExt::ino(&fs::metadata(&path).expect("the file"));
+    let maps = |number: u64, node: u64| {
+        let line = format!("00401000-00402000 r-xp 00000000 00:00 {node} /a\n");
+        computer.put(&format!("processes/{number}/maps"), &line);
+    };
+    maps(700, node);
+    maps(701, node + 1);
+    let status = "name: monitor\ndomain: people/alice\nparent: 1\n";
+    let own = read::process(processes::parse_status(OWN, status.as_bytes()));
+    let (of, all) = programs.sort(&[own, process(700), process(701)]);
+    let called = |number| &all.iter().find(|p| p.id == of[&number]).expect("it").called;
+    assert_eq!(*called(700), crate::programs::Called::Plain("Holiday pictures".to_owned()));
+    assert_eq!(*called(701), crate::programs::Called::Unproven("app".to_owned()));
+}
+
+#[test]
 fn a_child_that_ended_does_not_hide_that_its_program_is_paused() {
     let mut computer = Computer::new();
     computer.process(300).stopped = true;
@@ -804,7 +831,7 @@ fn the_way_through_the_window_by_tab_is_told_at_each_step() {
     computer.write();
     let mut seen = Seen::new(computer);
     seen.go(5);
-    let words = |seen: &mut Seen| seen.app.focused().map(|at| at.text()).unwrap_or_default();
+    let words = |seen: &mut Seen| seen.app.focused().map_or_else(String::new, |at| at.text());
     while words(&mut seen) != "Who uses most" {
         seen.app.press("Tab");
     }

@@ -214,7 +214,9 @@ fn a_paused_program_is_said_to_be_paused_and_where_it_goes_on() {
     world.settle();
     let reads = world.desktop.stuck_box().expect("no box shows").reads();
     assert_eq!(reads.title, "window-test is paused");
-    assert!(reads.what.starts_with("System monitor has it go on."), "{}", reads.what);
+    assert!(reads.what.starts_with("Go on has it run again."), "{}", reads.what);
+    let words: Vec<_> = reads.buttons.iter().map(|button| button.words).collect();
+    assert_eq!(words, ["Wait", "Go on", "End it"]);
     let paused = state::STUCK | state::PAUSED;
     assert_eq!(desktopd.list(&mut world).windows[0].state & paused, paused);
     world.pongs(&program);
@@ -387,6 +389,52 @@ fn a_program_of_the_desktop_s_own_is_known_by_who_it_serves() {
     world.tap(KEY_ENTER);
     let part = Stuck { process: PROCESS, user: PERSON, desktop: true };
     assert_eq!(world.desktop.take_ends(), [part]);
+}
+
+/// The programs the person chose to have go on.
+fn go_ons(world: &mut World) -> Vec<u64> {
+    world.desktop.take_go_ons().iter().map(|program| program.process).collect()
+}
+
+#[test]
+fn go_on_is_chosen_by_a_press_or_by_the_keys_and_leaves_the_window() {
+    let mut world = World::one_screen();
+    world.desktop.shell_mut().windows.stands_still = Some(|_| true);
+    let program = shows_as(&mut world, Kind::Own);
+    sticks(&mut world);
+    // Nothing but the person's own press has it go on.
+    world.chord(KEY_LEFTALT, KEY_F4);
+    assert!(go_ons(&mut world).is_empty());
+    let button = button(&world, "Go on");
+    press(&mut world, button);
+    assert!(world.desktop.stuck_box().is_none());
+    assert_eq!(go_ons(&mut world), [PROCESS]);
+    assert!(ends(&mut world).is_empty());
+    world.chord(KEY_LEFTALT, KEY_F4);
+    world.tap(KEY_TAB);
+    assert_eq!(keyed(&world), "Go on");
+    world.tap(KEY_ENTER);
+    assert_eq!(go_ons(&mut world), [PROCESS]);
+    world.chord(KEY_LEFTALT, KEY_F4);
+    world.tap(KEY_RIGHT);
+    world.tap(KEY_RIGHT);
+    assert_eq!(keyed(&world), "End it");
+    world.tap(KEY_SPACE);
+    assert_eq!(ends(&mut world), [PROCESS]);
+    assert!(go_ons(&mut world).is_empty());
+    // Go on was no close of the window.
+    assert!(!told(&mut world, &program).contains(&Heard::Close));
+}
+
+#[test]
+fn a_paused_administrator_s_window_is_not_offered_go_on() {
+    let mut world = World::one_screen();
+    world.desktop.shell_mut().windows.stands_still = Some(|_| true);
+    let _program = shows_as(&mut world, Kind::Elevated);
+    sticks(&mut world);
+    world.chord(KEY_LEFTALT, KEY_F4);
+    let reads = world.desktop.stuck_box().expect("no box shows").reads();
+    assert_eq!(reads.buttons.len(), 1);
 }
 
 #[test]

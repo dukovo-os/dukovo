@@ -1041,13 +1041,14 @@ seconds, which gives you time to open a menu. *Pointer* has the pointer in the
 picture. Esc leaves.
 
 The picture is copied, ready to paste, and a small one stands at the corner for
-five seconds. Press it to open it, or drag it into a window: a mail, a chat, a
-folder. A right press offers *Open with*, *Save as* and *Move to Trash*. When it
-goes, the picture is saved in `~/pictures/screenshots`, and a notification says
-so. A window that hides its contents, and one that runs as the
-administrator, are a plain plate in it. No program can take a picture of the
-screen unless you allow it and pick what it sees, and an AI client that works in
-your windows can take none.
+five seconds, or for twenty while the screen reader is on. Press it to open it,
+or drag it into a window: a mail, a chat, a folder. A right press offers *Open
+with*, *Save as* and *Move to Trash*. When it goes, the picture is saved in
+`~/pictures/screenshots`, or in the folder you chose, and a notification says so.
+A window that hides its contents, and one that runs as the administrator, are a
+plain plate in it. No program can take a picture of the screen unless you allow
+it and pick what it sees, and an AI client that works in your windows can take
+none.
 
 With the keys alone, Tab goes through the bar and Space presses a choice. The
 arrows move the frame, or go from window to window or from screen to screen, and
@@ -1059,6 +1060,8 @@ notification is in the notification center (Super+N).
 The gear on the bar opens **Settings > Screen capture**: where the pictures go,
 whether the bar begins with what you took last, whether a frame waits for Enter
 without Alt, and whether a window's shadow and the pointer are in the picture.
+A folder that is not there, such as one on a drive that is not plugged in, is
+said to be gone below its path.
 
 ## A color of the screen
 

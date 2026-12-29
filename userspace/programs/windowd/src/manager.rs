@@ -1593,8 +1593,10 @@ impl Manager {
     /// not answer.
     fn choose_stuck(&mut self, shell: &mut Shell, choice: stuck::Choice) {
         let Hold::Stuck(sheet) = &self.hold else { return };
-        if choice == stuck::Choice::End {
-            shell.ends.extend(Stuck::of(sheet.window()));
+        match choice {
+            stuck::Choice::End => shell.ends.extend(Stuck::of(sheet.window())),
+            stuck::Choice::GoOn => shell.go_ons.extend(Stuck::of(sheet.window())),
+            stuck::Choice::Wait => {}
         }
         self.let_go(shell);
     }

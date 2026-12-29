@@ -1161,6 +1161,9 @@ impl Authd {
                 Request::EndProgram { number, process } => {
                     (self.end_program(&files, *number, *process, peer), now)
                 }
+                Request::GoOnProgram { number, process } => {
+                    (self.go_on_program(&files, *number, *process, peer), now)
+                }
                 Request::ScreenEvents => (self.screen_events(i, &files, peer), now),
                 Request::ScreenSessions { numbers } => {
                     (self.screen_sessions(&files, numbers, peer), now)

@@ -45,9 +45,10 @@ switches and a way to Settings is what DukUI is for, and windowd has no DukUI.
   the person marks what an app gets. Print works without desktopd.
 
 - **A picture is on the clipboard at once, and its file is written later.** A
-  small one stands at a corner for five seconds, and longer while the person has
-  the pointer on it, has its menu open or drags it, though for two minutes at the
-  most. The file is written as it goes. Until then the picture is in memory alone.
+  small one stands at a corner for five seconds, or twenty while the screen reader
+  is on, which has two sentences to say first, and for longer where the person set
+  that things stay longer. While they have the pointer or the keyboard on it, have
+  its menu open or drag it, it stays, though for two minutes at the most. The file is written as it goes. Until then the picture is in memory alone.
   *Move to Trash* writes it first, so that the person can take it back from there.
 - **windowd holds the picture and keeps the time.** desktopd is given the bytes of
   the file to be, to show and to drag, and that is all it can do: a desktopd that
@@ -73,8 +74,8 @@ switches and a way to Settings is what DukUI is for, and windowd has no DukUI.
 
 ## Consequences
 
-- A program that waits for a file in the folder sees it five seconds after the
-  key. The name says when the picture was taken, not when it was written.
+- A program that waits for a file in the folder sees it once the small picture
+  has gone. The name says when the picture was taken, not when it was written.
 - Whoever loses power within those seconds loses the picture.
 - The bar comes a frame or two after the screens stand still.
 - The part that was marked last is kept in windowd's memory and is gone when the

@@ -38,6 +38,7 @@ pub mod own;
 pub mod run;
 mod system;
 pub mod trusted;
+pub mod which;
 
 use std::io::{self, BufRead, Read};
 use std::path::Path;

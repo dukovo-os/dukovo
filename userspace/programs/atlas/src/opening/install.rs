@@ -37,10 +37,9 @@ const SMALL: f64 = 18.0;
 const HIGHEST: f64 = 208.0;
 
 /// The permissions with which an app sees files that nobody handed it,
-/// beside those of files. What debugs the person's other programs reads what
-/// those have open, and what administers disks reads the disks.
-const SEES_ALL: [&str; 4] =
-    ["runs-with-your-access", "admin.users-files", "admin.storage", "processes.debug"];
+/// beside those of files and those that administer. What debugs the person's
+/// other programs reads what those have open.
+const SEES_ALL: [&str; 2] = ["runs-with-your-access", "processes.debug"];
 
 /// The number of the sheet that opens next.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);
@@ -273,7 +272,12 @@ fn may(offer: &Offer) -> Vec<(&'static str, Text, Option<Text>)> {
         };
         (icon, Text::data(lets), why.as_ref().map(|why| Text::data(&shown(why))))
     };
-    let sees = |May { name, .. }: &May| name.starts_with("files.") || SEES_ALL.contains(&&**name);
+    // What administers the computer reads the disks, or starts what reads them,
+    // as a service or for an account that it makes.
+    let sees = |May { name, .. }: &May| {
+        ["files.", "admin."].iter().any(|kind| name.starts_with(kind))
+            || SEES_ALL.contains(&&**name)
+    };
     let keeps = ("dialog-success", t!("atlas-install-may-keep"), None);
     let blind = ("dialog-blocked", t!("atlas-install-may-not-see"), None);
     let blind = (!offer.may.iter().any(sees)).then_some(blind);

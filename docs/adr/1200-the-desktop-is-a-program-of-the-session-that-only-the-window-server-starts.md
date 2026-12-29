@@ -54,7 +54,7 @@ any program can set to anything.
   itself, as a page of Help or a file that an app had opened, nobody
   answers for: it says before which launcher it starts and is told a
   token for it, and the one process of the person's own that names the
-  token is that launcher's. A bundle's app is known by the socket its
+  token within two minutes is that launcher's. A bundle's app is known by the socket its
   runner brought (ADR 1098). Only among the launchers of its own bundle
   does an app choose, by its application ID. Every other window is shown
   as a program with a plain icon, whatever it calls itself, and so is

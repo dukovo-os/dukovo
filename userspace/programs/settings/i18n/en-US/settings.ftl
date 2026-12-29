@@ -994,6 +994,7 @@ screen-capture-note = Pictures of a part of the screen, a window or a whole scre
 shot-folder = Pictures go to
 shot-folder-words = folder save location where screenshots
 shot-folder-title = Choose the folder for pictures of the screen
+shot-folder-gone = This folder is not there now. If it is on a drive, plug that in before you take a picture.
 shot-begins = The bar begins with
 shot-an-area = An area
 shot-as-last = What I took last
