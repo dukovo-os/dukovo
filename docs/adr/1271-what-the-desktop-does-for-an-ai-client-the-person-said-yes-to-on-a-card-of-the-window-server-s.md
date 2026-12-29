@@ -77,10 +77,19 @@ serials of ADR 1202 or a serial that somebody made up.
   since two clients can have one name. Put back and a client's own undo go by
   the notes: a key goes back only while it has the value that the change left,
   and not past what somebody else chose between.
-
+- **Four quick settings have no such note, and their cards say so.** The volume,
+  the brightness, the power mode and do not disturb stand in no file of the
+  person's: sessiond and notifyd hold how they are at the moment. The person
+  changes the volume and the brightness many times a day with keys that write no
+  note, so a value "from before" would soon be nobody's choice. The power mode
+  and do not disturb last longer, and can have a note once the service that
+  holds each keeps who changed it. Until then the card of all four says that the
+  person puts them back themselves, and that "Changed lately" does not list them.
 - **What is no act stays the desktop's.** The quick settings and the
   notifications touch no window: actionsd's card alone stands before them.
-  `for_clients::QUICK` names how strictly each quick setting is asked about.
+  `for_clients::QUICK` names how strictly each quick setting is asked about, and
+  a test holds it against the list of Settings' rows. What notifyd is asked for a
+  client is done once notifyd says so, and its refusal is what the client hears.
   Which notifications no client sees is one function
   (`for_clients::notes::may_tell`), over the sender and the words.
 

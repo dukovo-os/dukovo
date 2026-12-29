@@ -4,7 +4,9 @@
 //! The tests play everything around the service: the kernel that says who
 //! connects, bundled, the desktop, the apps and the clients.
 
-use dukui_actions_protocol::{Ask, By as MarkBy, Call, End, FromApp, Go, Held, Mark, ToApp};
+use dukui_actions_protocol::{
+    Ask, By as MarkBy, Call, End, FromApp, Go, Held, Mark, ToApp, VERSION,
+};
 use serde_json::{Value, json};
 use sysapi::lineage::{LoginKind, Process};
 
@@ -14,6 +16,7 @@ use crate::samples::{NOW, Scratch, assistant, mail, notes};
 use crate::state::WhoLeft;
 use crate::told::Told;
 
+mod boxes;
 mod data;
 mod stopped;
 
@@ -282,7 +285,8 @@ impl World {
         let link = Link(self.conns);
         let app = app.key.clone();
         self.hears(Heard::Reached { app, link: Ok(link), process: Some(900) });
-        let message = FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks };
+        let message =
+            FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks };
         self.hears(Heard::App { link, message });
         link
     }

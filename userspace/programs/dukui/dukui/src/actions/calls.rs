@@ -39,8 +39,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_actions_protocol::{
-    Arguments, AskNumber, CALLS_MOST, Call, CallNumber, Digest, End, FromApp, Go, Item, Stricter,
-    ToApp, Touched,
+    Arguments, AskNumber, CALLS_MOST, Call, CallNumber, Digest, End, FromApp, Go, Item, Shown,
+    Stricter, ToApp, Touched,
 };
 use serde_json::Value;
 
@@ -56,6 +56,11 @@ use crate::runtime::{Runtime, out_of_range};
 use crate::{AdministratorPlan, NotAdministered, Reason, Text, log};
 use find::{Found, Sought, find};
 use watch::Watches;
+
+/// Why a client's work is refused that the person is to be asked about more
+/// strictly than an older service can be told.
+pub(crate) const OLDER_SYSTEM: &str = "This computer's system is older than the app and cannot \
+     ask the person about this as it should. It works after a system update.";
 
 /// How much of a batch goes to clients' calls, in nanoseconds: the person's
 /// input ran before them, and the frame that answers it is still to be
@@ -653,6 +658,7 @@ impl Calls {
             let shown = runtime
                 .query_card(to, action, arguments)
                 .map_err(|why| Halt::ends(End::Refused { why }))?;
+            let shown = as_told(runtime, shown, open.call.go)?;
             if yes != Some(&shown.digest()) {
                 self.says.push(FromApp::Ready { call: *call, shown });
                 return Ok(Stage::ReadAsked(to));
@@ -741,6 +747,7 @@ impl Calls {
                 return Err(Halt::Waits);
             }
             let shown = runtime.card_of(to, command).map_err(|why| refused(&why))?;
+            let shown = as_told(runtime, shown, open.call.go)?;
             if yes != Some(&shown.digest()) {
                 self.says.push(FromApp::Ready { call, shown });
                 return Ok(Stage::Asked(asked));
@@ -942,6 +949,16 @@ impl Calls {
     pub(crate) fn take_says(&mut self) -> Vec<FromApp> {
         std::mem::take(&mut self.says)
     }
+}
+
+/// `shown` as the service is told it for a call it gave with `go`: the yes that
+/// comes back is to the words it read.
+fn as_told(runtime: &Runtime, shown: Shown, go: Go) -> Result<Shown, Halt> {
+    let version = runtime.version_spoken();
+    if shown.is_asked_whole(version, go) {
+        return Ok(shown.in_version(version));
+    }
+    Err(Halt::ends(End::Refused { why: OLDER_SYSTEM.to_owned() }))
 }
 
 /// The end of a call that is refused for `why`.

@@ -101,27 +101,27 @@ args = [{ name = "on", type = "bool", description = "On." }]
 returns = "string"
 
 [commands.set-do-not-disturb]
-flags = ["always-ask", "local"]
+flags = ["always-ask", "local", "long"]
 description = "Turns do not disturb on or off."
 args = [{ name = "on", type = "bool", description = "On." }]
 returns = "string"
 
 [commands.answer-notification]
-flags = ["always-ask"]
+flags = ["always-ask", "long"]
 description = "Replies to a notification that takes a reply."
 args = [{ name = "id", type = "u64", description = "The notification's number." }, { name = "text", type = "string", description = "The reply." }]
 returns = "string"
 card-leaves-out = ["id"]
 
 [commands.press-notification-button]
-flags = ["always-ask"]
+flags = ["always-ask", "long"]
 description = "Presses a button of a notification."
 args = [{ name = "id", type = "u64", description = "The notification's number." }, { name = "button", type = "string", description = "The button's ID." }]
 returns = "string"
 card-leaves-out = ["id", "button"]
 
 [commands.clear-notifications]
-flags = ["always-ask", "local"]
+flags = ["always-ask", "local", "long"]
 description = "Removes notifications for good."
 args = [{ name = "ids", type = "list", of = "u64", description = "Their numbers." }]
 returns = "string"

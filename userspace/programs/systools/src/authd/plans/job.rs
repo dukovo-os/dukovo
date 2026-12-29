@@ -50,7 +50,7 @@ pub(in super::super) fn does(args: &mut Args) -> Result<i32, Fail> {
 
 /// Has the commands of `plan` run by `run`, up to the first that fails.
 pub(super) fn parts(plan: &Plan, mut run: impl FnMut(&[String]) -> Result<(), String>) -> Came {
-    let commands = match kinds::look(plan, "") {
+    let commands = match kinds::look(plan, "", |_| None) {
         Ok(look) => look.commands,
         Err(refused) => return Came::Failed { after: 0, why: refused.write() },
     };

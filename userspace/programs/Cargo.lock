@@ -8563,6 +8563,7 @@ dependencies = [
  "settings-file",
  "supplies",
  "sysapi",
+ "toml 0.9.12+spec-1.1.0",
  "wayland-client",
  "window-protocols",
 ]
@@ -9351,6 +9352,7 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "acl",
+ "actions",
  "age",
  "audio",
  "authenticode",

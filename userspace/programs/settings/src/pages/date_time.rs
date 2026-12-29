@@ -35,6 +35,7 @@ use crate::key::Key::{self, Desktop, Windows};
 use crate::look::{Face, Ground, Press, press};
 use crate::rows::{Leaves, Row, note, own_that_leaves, ticks};
 use crate::store::{Changes, Store, StoreCommand};
+use crate::whole;
 
 const HOURS: Key = Windows("region.hours");
 const DATE: Key = Windows("region.date");
@@ -90,7 +91,9 @@ fn rows() -> Vec<Row> {
             .reads()
             .lets(HOURS, t!("hours"), hours_can(), Ai::Change)
             .lets(DATE, t!("dates"), dates_can(), Ai::Change)
-            .lets(FIRST_DAY, t!("week-starts"), first_day_can(), Ai::Change),
+            .lets(FIRST_DAY, t!("week-starts"), first_day_can(), Ai::Change)
+            .for_everyone("time.zone", t!("time-zone"), whole::zones_can(), None)
+            .for_everyone("time.automatic", t!("over-network"), TRUE_FALSE, None),
         ticks([
             (Desktop("taskbar.date"), t!("clock-date")),
             (Desktop("taskbar.seconds"), t!("clock-seconds")),
@@ -100,6 +103,9 @@ fn rows() -> Vec<Row> {
         note(t!("follow-country")).beside(),
     ]
 }
+
+/// timedatectl(1)'s words for the clock that the network sets.
+const TRUE_FALSE: Can = Can::OnOff(Some(["true", "false"]));
 
 /// What the hours of the day can be written as.
 fn hours_can() -> Can {

@@ -597,6 +597,9 @@ quiet-over = { $count ->
     [one] One notification came while you were not to be disturbed
    *[other] { $count } notifications came while you were not to be disturbed
 }
+notes-not-there = The notifications cannot be reached just now. Nothing was changed.
+notes-no-answer = The notifications did not answer, so this may not have happened.
+notes-refused = This was not done: { $why }.
 when-now = now
 when-minutes = { $count } min
 when-hours = { $count } h
@@ -753,6 +756,8 @@ for-clients-card-note = Notification
 for-clients-card-note-text = Its text
 for-clients-card-button = Button
 for-clients-card-notes = Removed
+for-clients-card-back = To put it back
+for-clients-card-by-hand = You change it yourself. “Changed lately” does not list it.
 for-clients-left-out-label = Left out
 for-clients-left-out = { $count ->
         [one] One notification with a code or of a kind that is not for this

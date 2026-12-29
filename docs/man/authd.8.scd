@@ -1015,7 +1015,9 @@ password, as nobody would be asked, and from a program that authd did not start,
 as whatever did may have it say so.
 
 authd keeps the plan and writes the words of the prompt from it; nothing the
-program says stands there. On the yes it gives that plan, in a memory file that
+program says stands there. Of each setting the prompt says what it is and what it
+becomes, as in "Keyboard layout: English (US) to German". authd reads the first
+itself, where the setting is kept, and leaves it out where it cannot. On the yes it gives that plan, in a memory file that
 nobody can change, to a child, *authd --do-plan*, which runs the system's own
 commands for it one after another, up to the first that fails. The program is
 answered when it is done, with _{"came": "done"}_ or with how many parts were done
@@ -1025,7 +1027,7 @@ has one prompt and at most 4 such plans at once. The audit log has the words of
 the prompt, and what came of it:
 
 ```
-alice allowed a change of settings (password typed): process 815 does "Change a setting of this computer?" (Time zone: Europe/Berlin; “Settings” asks for it; This changes how Dukovo works for everyone here.), for process 640
+alice allowed a change of settings (password typed): process 815 does "Change a setting of this computer?" (Time zone: UTC to Europe/Berlin; “Settings” asks for it; This changes how Dukovo works for everyone here.), for process 640
 alice's change of settings, process 815, is done
 ```
 
@@ -1056,7 +1058,7 @@ a terminal or an app started is refused, and has each change asked about.
 
 ```
 alice unlocked the page date-and-time (password typed) for settings, process 640
-alice allowed a change of settings (the page date-and-time is unlocked): process 822 does "Change a setting of this computer?" (Time zone: Europe/Berlin; ...), for process 640
+alice allowed a change of settings (the page date-and-time is unlocked): process 822 does "Change a setting of this computer?" (Time zone: UTC to Europe/Berlin; ...), for process 640
 the page date-and-time of settings, process 640, is locked again: nothing was changed for five minutes
 ```
 

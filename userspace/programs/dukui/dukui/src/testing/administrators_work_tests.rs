@@ -15,8 +15,9 @@ use crate::access::Role;
 use crate::command::uses;
 use crate::element::{Element, IntoElement};
 use crate::{
-    ActsOn, AdministratorPlan, AdministratorsWork, Attributes, Carried, Commands, Component, Cx,
-    NotAdministered, Origin, Reason, ServiceAct, Text, UnlockedPage, Url, button, col, text,
+    ActsOn, AdministratorPlan, AdministratorsWork, App, Attributes, Carried, Commands, Component,
+    Cx, Model, ModelCommands, ModelCx, NotAdministered, Origin, Reason, ServiceAct, Text,
+    UnlockedPage, Url, button, col, text,
 };
 
 #[derive(Default)]
@@ -227,6 +228,79 @@ fn the_trusted_prompt_goes_with_the_call_of_a_client_that_gives_it_up() {
     app.settle();
     assert_eq!(app.administrator_question(), None);
     app.expect(Role::Label, "0 ran");
+}
+
+/// What an app does for a client with no window open.
+struct Services;
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+enum Serve {
+    Restart,
+    Came(Result<(), String>),
+}
+
+impl Commands for Serve {
+    fn id(&self) -> &'static str {
+        match self {
+            Serve::Restart => "serve.restart",
+            Serve::Came(_) => "serve.came",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            Serve::Restart => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]).long(),
+            Serve::Came(_) => Attributes::new().internal(),
+        }
+    }
+
+    fn read_args<'de, D: Deserializer<'de>>(id: &str, _: D) -> Option<Result<Serve, D::Error>> {
+        (id == "serve.restart").then_some(Ok(Serve::Restart))
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::verbatim("Restart"))
+    }
+}
+
+impl ModelCommands for Serve {
+    type Model = Services;
+}
+
+impl Model for Services {
+    type Command = Serve;
+
+    fn acts_on(&self, command: &Serve, on: &mut ActsOn) {
+        if *command == Serve::Restart {
+            on.administrator(plan());
+        }
+    }
+
+    fn run(&mut self, command: Serve, cx: &mut ModelCx<Services>) {
+        match command {
+            Serve::Restart => {
+                cx.as_administrator(plan(), |came| {
+                    Serve::Came(came.map_err(|why| why.reason().in_english()))
+                });
+            }
+            Serve::Came(Ok(())) => {}
+            Serve::Came(Err(why)) => cx.fail(Text::data(&why)),
+        }
+    }
+}
+
+#[test]
+fn a_model_has_an_administrators_work_done_for_a_client_with_no_window() {
+    let app = || App::new("org.dukovo.test").model(Services).window(Page::default);
+    let mut app = TestApp::new(app());
+    let call = app.mcp_call("serve.restart", json!({}));
+    assert_eq!(app.administrator_question(), asked(Some("Test")));
+    app.answer_plan(Ok(()));
+    assert!(call.result().is_ok(), "{}", call.result().text());
+    assert_eq!(app.administrator_question(), None, "it is asked once");
+    let call = app.mcp_call("serve.restart", json!({}));
+    app.answer_plan(Err(NotAdministered::Canceled));
+    assert_eq!(call.result().text(), "The person declined.");
 }
 
 #[test]

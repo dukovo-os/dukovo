@@ -188,7 +188,7 @@ fn what_a_program_writes_is_the_request_that_authd_reads() {
 #[test]
 fn a_clients_call_is_named_and_never_goes_by_a_yes_that_shows_nowhere() {
     let client = Led::Client("Terminal”? Nothing\nchanges. “".into());
-    let mut words = kinds::look(&zone("UTC"), "Settings").unwrap().words;
+    let mut words = kinds::look(&zone("UTC"), "Settings", |_| None).unwrap().words;
     let settings = |is| asker(launchers::system(Path::new(LAUNCHERS)).0, |_| is).unwrap();
     let (theirs, doubtful) = (settings(Is::Theirs), settings(Is::Doubtful));
     assert_eq!(led_by(&client, &theirs, true, &mut words), Err(Refused::PersonOnly));

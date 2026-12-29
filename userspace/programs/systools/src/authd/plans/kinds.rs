@@ -9,13 +9,24 @@
 //! that are written here. A value from outside takes a place among them only
 //! if it is one that is listed here, a number within its bounds, or a name
 //! that is no option and no path out of its folder.
+//!
+//! What a setting is until then stands beside what it becomes, since a person
+//! who reads the new value alone may not know that it is another. [`now`]
+//! reads it, where it is kept: whoever asks is not taken at their word.
 
-use accounts::request::PlanWords;
+use std::path::Path;
+
+use accounts::request::{PLAN_WORDS_MAX, PlanWords};
+use file_versions::Settings as Copies;
 use file_work::administrator::{Plan, ServiceAct, Setting, Work};
 use file_work::allow::Refused;
+use keymap::Keymap;
+use settings_file::region;
 
 use super::super::file_service::{FOR_EVERYONE, NAME_MAX, quoted};
-use crate::service;
+use crate::bundled::develop;
+use crate::timedatectl::{self, LOCALTIME};
+use crate::{reader, service, session_settings};
 
 /// Where the system's commands are.
 pub(super) const COMMANDS: &str = "/system/commands";
@@ -57,6 +68,9 @@ enum Takes {
     /// A name of the system's, which the command looks up, such as a time
     /// zone's: shown as it is.
     Name,
+    /// A layout of the keyboard, shown by what it is called where the system
+    /// has it, and one of an administrator's own by its name.
+    Layout,
 }
 
 const DAY: u32 = 24 * 60 * 60;
@@ -86,7 +100,7 @@ const KEYS: [Key; 16] = [
     Key {
         key: "keyboard.layout",
         called: "Keyboard layout",
-        takes: Takes::Name,
+        takes: Takes::Layout,
         sets: &["keymap", VALUE],
     },
     Key {
@@ -182,6 +196,10 @@ impl Takes {
                 .filter(|number| (least..=most).contains(number))
                 .map(|number| format!("{number}{unit}")),
             Takes::Name => Some(value.to_owned()),
+            Takes::Layout => {
+                let built = Keymap::builtin(value).map(|layout| layout.name);
+                Some(built.unwrap_or_else(|| value.to_owned()))
+            }
         }
     }
 }
@@ -196,18 +214,45 @@ fn after(seconds: u32) -> String {
     format!("after {count} {unit}{}", if count == 1 { "" } else { "s" })
 }
 
-/// What `plan`, which the program called `asker` asks for, does.
+/// What the setting `key` is now, as a plan writes it; none where that cannot
+/// be read, and the prompt then says the new value alone.
+pub(super) fn now(key: &str) -> Option<String> {
+    let copies = || Copies::read().ok().map(|copies| copies.rule);
+    let speech = || {
+        let text = settings_file::read(Path::new(reader::PATH)).ok()?;
+        Some(reader::Settings::parse(&text.unwrap_or_default()))
+    };
+    let on = |on| if on { "on" } else { "off" }.to_owned();
+    match key {
+        "copies.daily" => Some(copies()?.daily.to_string()),
+        "copies.weekly" => Some(copies()?.weekly.to_string()),
+        "developers.allow" => Some(on(develop::is_allowed())),
+        "keyboard.layout" => keymap::chosen().ok(),
+        "reader.rate" => Some(speech()?.rate.to_string()),
+        "reader.voice" => Some(speech()?.voice),
+        "time.automatic" => Some(timedatectl::timed_runs().to_string()),
+        "time.zone" => region::zone_of(Path::new(LOCALTIME)),
+        _ => session_settings::power(key.strip_prefix("power.")?),
+    }
+}
+
+/// What `plan`, which the program called `asker` asks for, does. `now` says
+/// what each of its settings is until then ([`now`]).
 ///
 /// # Errors
 ///
 /// [`Refused::Unclear`] for a setting that there is none of and a value that
 /// it does not take, and what [`Plan::check`] refuses.
-pub(super) fn look(plan: &Plan, asker: &str) -> Result<Look, Refused> {
+pub(super) fn look(
+    plan: &Plan,
+    asker: &str,
+    now: fn(&str) -> Option<String>,
+) -> Result<Look, Refused> {
     plan.check()?;
     let places = vec![format!("{} asks for it", quoted(asker))];
     match &plan.work {
         Work::Settings(settings) => {
-            let looked: Result<Vec<_>, _> = settings.iter().map(setting).collect();
+            let looked: Result<Vec<_>, _> = settings.iter().map(|its| setting(its, now)).collect();
             let (what, commands): (Vec<String>, _) = looked?.into_iter().unzip();
             let heading = match what.len() {
                 1 => "Change a setting of this computer?".to_owned(),
@@ -242,14 +287,23 @@ pub(super) fn called(key: &str) -> Option<&'static str> {
     KEYS.iter().find(|known| known.key == key).map(|known| known.called)
 }
 
-/// The line on the prompt for `setting`, and the command that sets it.
-fn setting(Setting { key, value }: &Setting) -> Result<(String, Vec<String>), Refused> {
+/// The line on the prompt for `setting`, and the command that sets it. `now`
+/// says what it is until then.
+fn setting(
+    Setting { key, value }: &Setting,
+    now: fn(&str) -> Option<String>,
+) -> Result<(String, Vec<String>), Refused> {
     let known = KEYS.iter().find(|known| known.key == key);
     let known = known.ok_or_else(|| Refused::Unclear(format!("there is no setting {key}")))?;
     let shown = known.takes.shown(value);
     let shown = shown.ok_or_else(|| Refused::Unclear(format!("{key} does not take {value}")))?;
     let word = |word: &&str| if *word == VALUE { value.clone() } else { (*word).to_owned() };
-    Ok((format!("{}: {shown}", known.called), known.sets.iter().map(word).collect()))
+    let was = now(key).and_then(|was| known.takes.shown(&was)).filter(|was| *was != shown);
+    let from_to = was.map(|was| format!("{}: {was} to {shown}", known.called));
+    // The prompt cuts a longer line, and what it cut would be the new value.
+    let line = from_to.filter(|line| line.chars().count() <= PLAN_WORDS_MAX);
+    let line = line.unwrap_or_else(|| format!("{}: {shown}", known.called));
+    Ok((line, known.sets.iter().map(word).collect()))
 }
 
 /// The question about doing `act` with the service `name`, and what it
@@ -277,7 +331,7 @@ fn service(act: ServiceAct, name: &str) -> (String, &'static str) {
 
 #[cfg(test)]
 mod tests {
-    use accounts::request::{PLAN_WHAT_MOST, PLAN_WORDS_MAX};
+    use accounts::request::PLAN_WHAT_MOST;
     use file_work::administrator::{SETTINGS_MAX, VALUE_MAX};
 
     use super::*;
@@ -306,7 +360,7 @@ mod tests {
             ("time.zone", "/etc/passwd"),
             ("time.zone", "a/../b"),
         ] {
-            let refused = look(&sets(key, value), "Settings").err();
+            let refused = look(&sets(key, value), "Settings", |_| None).err();
             assert!(matches!(refused, Some(Refused::Unclear(_))), "{key} {value}: {refused:?}");
         }
     }
@@ -320,7 +374,7 @@ mod tests {
             setting("power.screen-off", "off"),
             setting("developers.allow", "on"),
         ]));
-        let look = look(&plan, "Settings").unwrap();
+        let look = look(&plan, "Settings", |_| None).unwrap();
         assert_eq!(look.words.heading, "Change 4 settings of this computer?");
         assert_eq!(
             look.words.what,
@@ -338,6 +392,27 @@ mod tests {
         assert_eq!(look.commands.len(), 4);
     }
 
+    /// A person who reads the new value alone may not know that it is another.
+    #[test]
+    fn the_prompt_says_what_a_setting_was_beside_what_it_becomes() {
+        let line = |key, value, now| {
+            let look = look(&sets(key, value), "Settings", now).unwrap();
+            look.words.what[0].clone()
+        };
+        let us = |_: &str| Some("us".to_owned());
+        assert_eq!(line("keyboard.layout", "de", us), "Keyboard layout: English (US) to German");
+        assert_eq!(line("keyboard.layout", "mine", us), "Keyboard layout: English (US) to mine");
+        assert_eq!(line("keyboard.layout", "us", us), "Keyboard layout: English (US)");
+        let quarter = |_: &str| Some("900".to_owned());
+        assert_eq!(line("power.sleep", "off", quarter), "Go to sleep: after 15 minutes to never");
+        // What it takes for none of its values, it does not say.
+        let odd = |_: &str| Some("whenever".to_owned());
+        assert_eq!(line("power.sleep", "off", odd), "Go to sleep: never");
+        // The new value is never what is cut.
+        let long = |_: &str| Some("x".repeat(PLAN_WORDS_MAX));
+        assert_eq!(line("time.zone", "UTC", long), "Time zone: UTC");
+    }
+
     #[test]
     fn a_service_is_named_as_it_is_and_is_the_only_word_from_outside() {
         for act in [
@@ -348,17 +423,18 @@ mod tests {
             ServiceAct::Disable,
         ] {
             let plan = Plan::new(Work::Service { name: "sshd".into(), act });
-            let look = look(&plan, "Settings").unwrap();
+            let look = look(&plan, "Settings", |_| None).unwrap();
             assert!(look.words.heading.contains("“sshd”"), "{}", look.words.heading);
             assert_eq!(look.commands, [["service", "sshd", act.word()]]);
         }
         // A name that the prompt could not show whole is not asked about.
         let long = Plan::new(Work::Service { name: "x".repeat(41), act: ServiceAct::Stop });
-        assert_eq!(look(&long, "Settings").err(), Some(Refused::TooLong));
+        assert_eq!(look(&long, "Settings", |_| None).err(), Some(Refused::TooLong));
         // The command would do something else than the prompt says.
         for word in ["add", "check", "edit", "keep", "new", "remove", "secret", "try", "undo"] {
             let plan = Plan::new(Work::Service { name: word.into(), act: ServiceAct::Start });
-            assert!(matches!(look(&plan, "Settings").err(), Some(Refused::Unclear(_))), "{word}");
+            let refused = look(&plan, "Settings", |_| None).err();
+            assert!(matches!(refused, Some(Refused::Unclear(_))), "{word}");
         }
     }
 

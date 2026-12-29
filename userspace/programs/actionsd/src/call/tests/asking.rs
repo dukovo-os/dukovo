@@ -887,7 +887,7 @@ fn a_yes_to_a_prompt_whose_app_does_not_come_is_told_so() {
     let (mut world, link, asker) = prompted("prompt-rests");
     let (card, _) = world.card();
     let hello = FromApp::Hello {
-        version: 1,
+        version: VERSION,
         windows: Vec::new(),
         documents: Vec::new(),
         marks: Vec::new(),

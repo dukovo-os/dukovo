@@ -13,10 +13,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use dukui_actions_protocol::{Ask, Digest, FromApp, Held, Mark, Shown, Wants, frame::FRAME_MAX};
+use dukui_actions_protocol::{
+    Ask, Digest, FromApp, Go, Held, Mark, Shown, Wants, frame::FRAME_MAX,
+};
 
 use super::{About, Card, Work, no};
 use crate::Text;
+use crate::actions::calls::OLDER_SYSTEM;
 use crate::chain::{self, ClientCall};
 use crate::command::{AnyCommand, uses};
 use crate::ids::{Address, ModelId};
@@ -97,6 +100,7 @@ impl Runtime {
         for card in &mut asking.cards {
             (card.number, card.follows) = (None, None);
         }
+        asking.version = None;
         asking.withdrawn.clear();
         asking.told.clear();
         asking.ended.clear();
@@ -197,6 +201,10 @@ impl Runtime {
                     return Err("Nothing waits for it.".to_owned());
                 };
                 let shown = self.shown(item.to, &*item.command).map_err(|why| why.in_english())?;
+                // The service asks by the action's class, or not at all.
+                if !shown.is_asked_whole(self.version_spoken(), Go::Run) {
+                    return Err(OLDER_SYSTEM.to_owned());
+                }
                 if !shown.acts.is_empty() {
                     // The yes to this card brings no serial back.
                     return Err("Only the call itself has the desktop do something.".to_owned());

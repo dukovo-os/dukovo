@@ -84,7 +84,7 @@ starts one of a setting that has a note.
 
 # AI CLIENTS
 
-An AI client that you let use Settings (*actionsd*(8)) has five actions:
+An AI client that you let use Settings (*actionsd*(8)) has six actions:
 
 *settings.find*
 	Finds settings by words: what each can be, what the client may do with
@@ -99,6 +99,17 @@ An AI client that you let use Settings (*actionsd*(8)) has five actions:
 	Changes up to 20 settings, all or none. One card lists each with what it
 	is and what it becomes. If somebody changed one of them while the card
 	was open, nothing is changed.
+
+*settings.set-for-everyone*
+	Changes up to 4 settings of the whole computer, all or none: the layout
+	of the keyboard, the time zone and whether the network sets the clock,
+	when the screen turns off and the computer sleeps, what the lid, the
+	power button and an almost empty battery do, the voice and the speed of
+	the screen reader, and how many copies of files are kept from each day and
+	each week. No card asks about it, but the system itself, for an
+	administrator's password (*authd*(8)): it names the client and has a line
+	for each setting with what it is and what it becomes. That is so each
+	time, also while you have a page unlocked.
 
 *settings.show*
 	Opens the page of a setting, for you to change it.
@@ -115,8 +126,8 @@ for a shorter time, and more kept of what you copy and look for. Pages that
 have lists and pictures of their own, such as the screens and the
 shortcuts, a client can only show you.
 
-The startup apps, the programs you added, the page For developers and when
-the screen locks are not there for a client: it hears that there is no such
+The startup apps, the programs you added, the page For developers, whether
+apps that nobody checked may start, and when the screen locks are not there for a client: it hears that there is no such
 setting, as of a name that never was one. A setting that a manager
 fixed cannot be changed.
 

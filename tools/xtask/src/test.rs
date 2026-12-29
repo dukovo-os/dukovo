@@ -733,6 +733,11 @@ const DUKUI_DOCUMENTS_FILES: u8 = 84;
 /// `bundle-fonts` test ([`cases::bundle_fonts::make_disk`]).
 const BUNDLE_FONTS_FILES: u8 = 89;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the bundles of the Linux base,
+/// Node.js 24 and Python for the `box-programs` test
+/// ([`cases::box_programs::make_disk`]).
+const BOX_FILES: u8 = 90;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -2292,6 +2297,7 @@ fn needs_packing(case: &Case) -> bool {
         matches!(
             disk.fat,
             BUNDLE_FILES
+                | BOX_FILES
                 | CADDY_FILES
                 | CATALOG_SITE
                 | DEV_TOOLS_FILES
@@ -6570,6 +6576,11 @@ fn make_disks(
         }
         if disk.fat == LINUX_VIEW_FILES {
             cases::linux_view::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == BOX_FILES {
+            cases::box_programs::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }

@@ -482,8 +482,12 @@ fn the_marks_of_a_client_end_when_the_person_takes_the_app_back() {
     let client = world.client(typing(5));
     world.call(client, &board(), "note.list", &json!({}));
     let link = world.app_is_reached(&board());
-    let hello =
-        |marks| FromApp::Hello { version: 1, windows: Vec::new(), documents: Vec::new(), marks };
+    let hello = |marks| FromApp::Hello {
+        version: VERSION,
+        windows: Vec::new(),
+        documents: Vec::new(),
+        marks,
+    };
     world.app_says(link, hello(vec![first, page]));
     let heard = world.app_hears(link);
     let [ToApp::Hello { .. }, ToApp::EndMarks { marks }, ToApp::Call(_)] = &heard[..] else {

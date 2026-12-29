@@ -41,6 +41,7 @@ pub mod rows;
 pub mod search;
 pub mod start;
 pub mod store;
+pub mod whole;
 pub mod window;
 
 use dukui::App;

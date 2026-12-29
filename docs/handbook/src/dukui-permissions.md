@@ -98,6 +98,8 @@ program never learns the password.
   `on.administrator(plan)`. Then the person has one question, Dukovo's own, in place of a card
   and that. It comes before the command runs, which finds the plan done:
   `cx.as_administrator` answers `Ok(())` for the same plan and `NotAllowed` for another.
+- A model does the same with its own `cx`, for what a client asks of the app while no window of
+  it is open.
 - `NotAdministered` says why nothing changed, and `why.reason()` is the sentence for the
   person.
 

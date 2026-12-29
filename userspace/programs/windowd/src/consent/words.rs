@@ -142,6 +142,9 @@ fn called(client: &Client, begins: bool) -> Words {
         }
         Client::Program { owner, .. } => words.name(short(&owner.name)).say("'s client"),
         Client::Plugin { app, name } => words.name(short(name)).say(" in ").name(short(&app.name)),
+        Client::Boxed { program, name, .. } => {
+            words.name(short(program)).say(" in the box ").name(short(name))
+        }
         Client::Remote { .. } => words.say(if begins { "The client" } else { "the client" }),
     }
 }
@@ -156,6 +159,9 @@ fn cut(text: &str) -> Option<String> {
 /// command line it says it was started with, whose words are its own to
 /// choose.
 fn details(client: &Client) -> Vec<(String, String)> {
+    if let Client::Boxed { path, .. } = client {
+        return vec![("Program".to_owned(), shown(path))];
+    }
     let (Client::Program { path, command, .. } | Client::Remote { path, command, .. }) = client
     else {
         return Vec::new();
@@ -189,6 +195,10 @@ fn who(client: &Client) -> Option<Part> {
         Client::Plugin { app, name } => {
             let words = words.name(short(name)).say(", a plug-in of ").name(short(&app.name));
             (Icon::Client, words, None)
+        }
+        Client::Boxed { name, path, .. } => {
+            let words = words.say("A program in your box ").name(short(name)).say(": ");
+            (Icon::Client, words.code(short(path)), None)
         }
         Client::Remote { user, over, from, path, .. } => {
             let (began, then) = match over {

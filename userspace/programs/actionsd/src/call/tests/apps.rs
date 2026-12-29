@@ -265,7 +265,7 @@ fn an_app_that_ends_ends_its_calls_and_those_that_waited_start_it_again() {
 #[test]
 fn an_app_that_breaks_the_protocol_is_left_and_its_calls_end() {
     let hello = || FromApp::Hello {
-        version: 1,
+        version: VERSION,
         windows: Vec::new(),
         documents: Vec::new(),
         marks: Vec::new(),
@@ -334,7 +334,7 @@ fn the_first_word_of_an_app_is_its_hello_in_a_version_there_is() {
     world.call(client, &board(), "note.list", &json!({}));
     let link = world.app_is_reached(&board());
     world.app_says(link, nothing(9));
-    assert_eq!(world.app_hears(link)[0], ToApp::Hello { version: 1 });
+    assert_eq!(world.app_hears(link)[0], ToApp::Hello { version: VERSION });
 }
 
 #[test]

@@ -22,6 +22,12 @@
 //! reaches an app's data: `bundle` asks for it through `actions`, and is
 //! the program the report is read from.
 //!
+//! A program in a box (ADR 1311) is known by the box: the person typed the
+//! line `actions box`, whose process became the box's runner, and every
+//! process that comes from it is in the box. That process is named here as
+//! any other when it tells of the box, and only a line the person typed
+//! makes one ([`Facts::boxes`]).
+//!
 //! [`name`] is a function of what it is given and nothing else, so each
 //! way to be taken for someone else is a report in its tests. What it does
 //! not know yet of a process it says ([`Unnamed::Ask`]), and is called
@@ -30,6 +36,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use actions::boxes::Boxed;
 use consent::{App, Client, Over};
 use sysapi::lineage::{FileId, Lineage, LoginKind, Process};
 
@@ -70,8 +77,10 @@ pub struct Facts<'a> {
     /// ([`crate::typed`]).
     pub typed: bool,
     /// Whether the connection is for the person's own requests
-    /// (`manage`).
+    /// (`manage`, and `box`, which starts nothing by itself).
     pub manage: bool,
+    /// The boxes the person started, each by the process that runs it.
+    pub boxes: &'a BTreeMap<u64, Boxed>,
 }
 
 /// What bundled said of a process.
@@ -157,6 +166,7 @@ pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
     }
     match owner(above, facts)? {
         Some(Above::App { run, first }) => Ok(in_app(command, client, run, first, facts)),
+        Some(Above::Box { boxed }) => Ok(in_box(client, boxed)),
         Some(Above::Terminal { window }) => Ok(in_terminal(command, client, above, window, facts)),
         None if ends_in_a_runner(above, facts.account) => refused(Refused::AppUnknown),
         None => refused(Refused::NoOwner),
@@ -167,12 +177,17 @@ pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
 enum Above<'a> {
     /// An app, whose first process may be the client.
     App { run: &'a Run, first: bool },
+    /// A box, whose runner the person started in a terminal.
+    Box { boxed: &'a Boxed },
     /// A terminal, the one of this number in the session, from 1.
     Terminal { window: u32 },
 }
 
 fn owner<'a>(above: &[Process], facts: &Facts<'a>) -> Result<Option<Above<'a>>, Unnamed> {
     for (at, process) in above.iter().enumerate() {
+        if let Some(boxed) = facts.boxes.get(&process.number) {
+            return Ok(Some(Above::Box { boxed }));
+        }
         if let Some(place) = facts.terminals.iter().position(|one| *one == process.number) {
             let window = u32::try_from(place + 1).unwrap_or(u32::MAX);
             return Ok(Some(Above::Terminal { window }));
@@ -256,6 +271,25 @@ fn in_terminal(
         local: true,
         name: clients_of(&terminal.name),
         shown: program(client, terminal, true),
+    }
+}
+
+/// A client in the box `boxed`. What it is called begins with the program
+/// the box was made for, or in a box with a shell with the file it runs,
+/// and always says the box.
+fn in_box(client: &Process, boxed: &Boxed) -> Named {
+    let path = path_of(client);
+    let program = if boxed.program.is_empty() {
+        path.rsplit('/').next().unwrap_or_default().to_owned()
+    } else {
+        boxed.program_name().to_owned()
+    };
+    Named {
+        identity: Identity::Boxed(boxed.clone()),
+        owner: Owner::Terminal,
+        local: true,
+        name: format!("{program} in the box {}", boxed.name),
+        shown: Client::Boxed { program, name: boxed.name.clone(), path },
     }
 }
 

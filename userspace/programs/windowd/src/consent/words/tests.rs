@@ -115,6 +115,18 @@ fn a_first_card_says_who_asks_before_what_it_asks() {
         written(plugin, Asks::Use { rule })[..2],
         ["Web search, a plug-in of Mail", "It wants to use your apps with an AI client."]
     );
+    let boxed = Client::Boxed {
+        program: "agent".to_owned(),
+        name: "Code".to_owned(),
+        path: "/users/ada/bin/agent".to_owned(),
+    };
+    assert_eq!(
+        written(boxed, Asks::Use { rule })[..2],
+        [
+            "A program in your box Code: /users/ada/bin/agent",
+            "It wants to use your apps with an AI client.",
+        ]
+    );
     let typed = Client::Typed { terminal: app("Terminal"), window: 2 };
     assert_eq!(
         written(typed, Asks::Use { rule })[0],
@@ -612,6 +624,7 @@ fn every_card() -> Vec<Card> {
             command: mine("agent"),
         },
         Client::Plugin { app: app("Mail"), name: mine("Search") },
+        Client::Boxed { program: mine("agent"), name: mine("Code"), path: mine("/path") },
         Client::Remote {
             user: mine("ops"),
             over: Over::Ssh,

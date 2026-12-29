@@ -347,6 +347,7 @@ fn identity(which: &Which) -> Option<Identity> {
         Which::No { against: Against::Shell { shell }, .. } => {
             Some(Identity::Typed { shell: *shell })
         }
+        Which::No { against: Against::Boxed { boxed }, .. } => Some(Identity::Boxed(boxed.clone())),
         Which::No { against: Against::Plugin { .. } | Against::Owner { .. }, .. } => None,
     }
 }
@@ -373,6 +374,12 @@ fn named(grants: &Grants) -> Vec<Shown> {
                     Some(Identity::Typed { shell }) => format!("shell {shell}"),
                     Some(Identity::Process { process } | Identity::Plugin { process, .. }) => {
                         format!("process {process}")
+                    }
+                    Some(Identity::Boxed(boxed)) => {
+                        let first = boxed.folders.first().map(|folder| folder.path.as_str());
+                        let program = boxed.program.join(" ");
+                        let what = [first.unwrap_or_default(), &program].join(" ");
+                        plain(what.trim_end())
                     }
                     None => "refused".into(),
                 };

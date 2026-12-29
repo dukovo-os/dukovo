@@ -520,7 +520,7 @@ impl Authd {
             return Err(Refused::Busy);
         }
         let screen = self.screens.of_login(peer.login, peer.user).ok_or(Refused::NoScreen)?;
-        let mut words = kinds::look(&plan, &asker.name)?.words;
+        let mut words = kinds::look(&plan, &asker.name, kinds::now)?.words;
         let silent = accounts::elevates_without_password(person, &files.groups);
         let press = match led_by(led, asker, silent, &mut words)? {
             Some(serial) => Some(self.asks_about_press(screen, peer, serial, now)?),

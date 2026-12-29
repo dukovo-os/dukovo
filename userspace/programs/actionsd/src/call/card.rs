@@ -42,6 +42,9 @@ const NAMED_LEAST: usize = 40;
 /// sign-ins, for which no app answers. No app's ID is one word.
 const REMOTE: &str = "remote";
 
+/// The same for the clients in a box of the person's.
+const BOXED: &str = "box";
+
 /// What stands for a name that is empty.
 const NO_NAME: &str = "(no name)";
 
@@ -75,6 +78,7 @@ pub(super) fn managers_name(who: &Named) -> Option<String> {
             Client::Typed { terminal, .. } | Client::Program { owner: terminal, .. } => {
                 &terminal.id
             }
+            Client::Boxed { .. } => BOXED,
             _ => return None,
         },
     };
@@ -108,6 +112,11 @@ fn client(client: &Client) -> Client {
         Client::Plugin { app, name: plugin } => {
             app.name = name(&app.name);
             *plugin = name(plugin);
+        }
+        Client::Boxed { program, name: called, path } => {
+            *program = name(program);
+            *called = name(called);
+            *path = name(path);
         }
         Client::Remote { user, from, path, command, .. } => {
             *user = name(user);

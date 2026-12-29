@@ -5,10 +5,18 @@
 //! of them, show one to the person, and take back what they changed.
 //!
 //! A person lets a client use Settings as they let it use an app
-//! (actionsd(8)). There are five actions and not one for each setting, since a
+//! (actionsd(8)). There are six actions and not one for each setting, since a
 //! client that got hundreds would be slow and confused. What a client may do
 //! with a setting is its class ([`crate::ai`]), and the strictest of a call
 //! counts for all of it.
+//!
+//! What everyone on the computer lives with has an action of its own,
+//! `settings.set-for-everyone`: that an action uses an administrator's rights
+//! is true of each of its calls or of none. Its question is the system's
+//! trusted prompt, which names the client and has a line for each setting,
+//! with no card before it (ADR 1272), also while the person has a page unlocked:
+//! a page is unlocked for their own hand. authd(8) makes the prompt's words
+//! and does the plan, by its own list of the settings.
 //!
 //! A setting that is never offered is not there for a client: every way to it
 //! goes through [`Clients::offered`], which gives nothing for it as for a name
@@ -22,19 +30,22 @@
 use std::cell::OnceCell;
 use std::collections::BTreeSet;
 
+use dukui::command::uses;
 use dukui::prelude::*;
-use dukui::{ActsOn, Arguments, Origin, Stricter};
+use dukui::{ActsOn, AdministratorPlan, Arguments, NotAdministered, Origin, Stricter};
+use file_work::administrator::SETTINGS_MAX;
 use serde_json::{Value, json};
 use settings_file::lately::{self, Note, Who};
 
 use crate::ai::{Ai, Can, Setting, settings};
 use crate::change::{self, NotSet, Sets};
 use crate::changed::{in_effect, setting_of};
-use crate::key::Key;
+use crate::key::word_of;
 use crate::last::Last;
 use crate::pages::Page;
 use crate::search::nearest;
 use crate::store::{FILTER, FILTERS_ON, Store, StoreCommand};
+use crate::whole;
 use crate::window::Frame;
 
 /// The most settings that one call changes or reads: as many as a person reads
@@ -60,6 +71,8 @@ pub enum ClientMay {
     Change,
     /// Change it, after a question each time.
     ChangeAfterAsking,
+    /// Change it for everyone, after an administrator's password.
+    ChangeForEveryone,
     /// Show it to the person, who changes it.
     ShowOnly,
     /// Only show it: a manager set it for good.
@@ -118,7 +131,13 @@ pub enum SettingsCommand {
         /// 1 to 20 settings.
         settings: Vec<NewValue>,
     },
-    /// Opens the page of a setting for the person to change it.
+    /// Changes settings of the whole computer. The system asks an administrator.
+    #[command(local, long, uses(uses::SYSTEM_ELEVATE))]
+    SetForEveryone {
+        /// 1 to 4 settings.
+        settings: Vec<NewValue>,
+    },
+    /// Shows the person the page of a setting.
     #[command(local)]
     Show {
         /// Its name.
@@ -127,12 +146,15 @@ pub enum SettingsCommand {
     /// Takes back what you changed, unless somebody changed it since.
     #[command(local, returns = ClientChange)]
     Undo {
-        /// The numbers that settings.set gave.
+        /// What settings.set gave.
         changes: Vec<u64>,
     },
     /// The files were written, or not, and why.
     #[command(internal)]
     Wrote(Result<Vec<u64>, Text>),
+    /// The settings of the computer are changed, or not, and why.
+    #[command(internal)]
+    Allowed(Result<(), NotAdministered>),
 }
 
 /// The settings, as AI clients can use them.
@@ -145,7 +167,6 @@ pub struct Clients {
 /// One setting that a call changes.
 struct Changes<'a> {
     its: &'a Setting,
-    key: Key,
     from: Value,
     to: Value,
 }
@@ -169,11 +190,18 @@ impl Clients {
     }
 
     /// What `settings` would change, or why none of it can be: each is one
-    /// that is offered, that no manager fixed and that takes the value.
-    fn changes(&self, settings: &[NewValue]) -> Result<Vec<Changes<'_>>, CommandState> {
-        if settings.is_empty() || settings.len() > MOST {
-            return Err(CommandState::unavailable(t!("client-how-many", most = MOST as u32)));
+    /// that is offered, that no manager fixed and that takes the value. They
+    /// are all of the whole computer, if `whole`, or all of the person's.
+    fn changes(
+        &self,
+        settings: &[NewValue],
+        whole: bool,
+    ) -> Result<Vec<Changes<'_>>, CommandState> {
+        let most = if whole { SETTINGS_MAX } else { MOST };
+        if settings.is_empty() || settings.len() > most {
+            return Err(CommandState::unavailable(t!("client-how-many", most = most as u32)));
         }
+        let store = self.store.get();
         let no = |why| Err(CommandState::unavailable(why));
         let mut names = BTreeSet::new();
         let mut changes = Vec::new();
@@ -184,25 +212,48 @@ impl Clients {
             if !names.insert(&its.name) {
                 return no(t!("client-twice", setting = Text::data(&its.name)));
             }
-            let (Some(key), false) =
-                (its.key, its.ai == Ai::Read || matches!(its.can, Can::ByHand))
-            else {
+            if by_hand(its) {
                 return no(t!("client-by-hand", title = its.title.clone()));
-            };
-            let store = self.store.get();
-            if store.is_fixed(key) {
+            }
+            if its.key.is_some_and(|key| store.is_fixed(key)) {
                 return no(t!("client-fixed"));
             }
-            let Some(to) = its.can.read(key, value) else {
+            if its.whole != whole {
+                let of_whole = t!("client-for-everyone", setting = Text::data(&its.name));
+                let of_one = t!("client-for-one", setting = Text::data(&its.name));
+                return no(if its.whole { of_whole } else { of_one });
+            }
+            let to = its.can.read(its.key, value);
+            let is_there = |_: &Value| !whole || whole::has(store.computer(), &its.name, value);
+            let Some(to) = to.filter(is_there) else {
                 let takes = Text::data(&its.can.takes());
                 return no(t!("client-takes", setting = Text::data(&its.name), takes = takes));
             };
-            changes.push(Changes { its, key, from: store.value(key), to });
+            let from = its.key.map_or_else(|| its.now(&store), |key| store.value(key));
+            changes.push(Changes { its, from, to });
         }
-        if changes.iter().all(|change| change.its.can.now(&change.from) == change.to) {
+        let is_so = |change: &Changes<'_>| change.its.can.now(&change.from) == change.to;
+        // What a client is to ask for before it hears it, it does not hear by
+        // trying either: the person sees that nothing would change.
+        if changes.iter().all(|change| is_so(change) && !change.its.reads) {
             return no(t!("client-is-so"));
         }
         Ok(changes)
+    }
+
+    /// What an administrator is asked to allow for `settings`, whatever they
+    /// are now: once it is done they are what they were to be. None where one
+    /// is no setting that a client can change.
+    fn plan(&self, settings: &[NewValue]) -> Option<AdministratorPlan> {
+        let one = |NewValue { setting, value }: &NewValue| {
+            let its = self.offered(setting).filter(|its| its.whole)?;
+            Some((its.name.clone(), word_of(&its.can.read(None, value)?)))
+        };
+        let sets = settings.iter().map(one).collect::<Option<Vec<_>>>()?;
+        let mut sets = sets.into_iter();
+        let (key, value) = sets.next()?;
+        let first = AdministratorPlan::setting(key, value);
+        Some(sets.fold(first, |plan, (key, value)| plan.and_setting(key, value)))
     }
 
     /// Says one setting's change on the card, and how strictly it is asked
@@ -217,11 +268,12 @@ impl Clients {
 
     /// `its` as a search tells of it.
     fn told(its: &Setting, store: &Store) -> ClientSetting {
-        let by_hand = its.ai == Ai::Read || matches!(its.can, Can::ByHand);
         let may = if its.key.is_some_and(|key| store.is_fixed(key)) {
             ClientMay::Nothing
-        } else if by_hand {
+        } else if by_hand(its) {
             ClientMay::ShowOnly
+        } else if its.whole {
+            ClientMay::ChangeForEveryone
         } else if its.ai == Ai::Ask {
             ClientMay::ChangeAfterAsking
         } else {
@@ -286,6 +338,11 @@ impl Clients {
     }
 }
 
+/// Whether only the person sets `its`, on its page.
+fn by_hand(its: &Setting) -> bool {
+    its.ai == Ai::Read || matches!(its.can, Can::ByHand)
+}
+
 /// Why nothing was changed, for the client.
 fn not_set(why: NotSet) -> Text {
     match why {
@@ -306,7 +363,10 @@ impl Model for Clients {
     fn command_state(&self, command: &SettingsCommand) -> CommandState {
         match command {
             SettingsCommand::Set { settings } => {
-                self.changes(settings).err().unwrap_or_else(CommandState::available)
+                self.changes(settings, false).err().unwrap_or_else(CommandState::available)
+            }
+            SettingsCommand::SetForEveryone { settings } => {
+                self.changes(settings, true).err().unwrap_or_else(CommandState::available)
             }
             SettingsCommand::Show { setting } => match self.offered(setting) {
                 Some(_) => CommandState::available(),
@@ -325,7 +385,7 @@ impl Model for Clients {
                     Some(_) => CommandState::available(),
                 }
             }
-            SettingsCommand::Wrote(_) => CommandState::available(),
+            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) => CommandState::available(),
         }
     }
 
@@ -333,8 +393,19 @@ impl Model for Clients {
         match command {
             SettingsCommand::Set { settings } => {
                 on.instead_of("settings");
-                for Changes { its, from, to, .. } in self.changes(settings).unwrap_or_default() {
+                for Changes { its, from, to } in self.changes(settings, false).unwrap_or_default() {
                     Clients::say(its, &from, &to, on);
+                }
+            }
+            SettingsCommand::SetForEveryone { settings } => {
+                on.instead_of("settings");
+                // For the card that comes before the prompt where the prompt
+                // cannot say all.
+                for Changes { its, from, to } in self.changes(settings, true).unwrap_or_default() {
+                    Clients::say(its, &from, &to, on);
+                }
+                if let Some(plan) = self.plan(settings) {
+                    on.administrator(plan);
                 }
             }
             SettingsCommand::Show { setting } => {
@@ -350,7 +421,7 @@ impl Model for Clients {
                     Clients::say(its, &from, &to, on);
                 }
             }
-            SettingsCommand::Wrote(_) => {}
+            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) => {}
         }
     }
 
@@ -370,11 +441,10 @@ impl Model for Clients {
     fn run(&mut self, command: SettingsCommand, cx: &mut ModelCx<Clients>) {
         match command {
             SettingsCommand::Set { settings } => {
-                let mut sets: Vec<Sets> = match self.changes(&settings) {
-                    Ok(changes) => changes
-                        .into_iter()
-                        .map(|Changes { key, from, to, .. }| Sets { key, from, to })
-                        .collect(),
+                let set =
+                    |Changes { its, from, to }: Changes<'_>| Some(Sets { key: its.key?, from, to });
+                let mut sets: Vec<Sets> = match self.changes(&settings, false) {
+                    Ok(changes) => changes.into_iter().filter_map(set).collect(),
                     // It could when the person was asked.
                     Err(_) => return cx.fail(t!("client-since")),
                 };
@@ -387,6 +457,18 @@ impl Model for Clients {
                 let (files, built, who) = (store.at().clone(), store.as_built(), Clients::who(cx));
                 let work = move || change::set_all(&files, &built, &sets, &who).map_err(not_set);
                 cx.spawn_blocking(work, SettingsCommand::Wrote);
+            }
+            SettingsCommand::SetForEveryone { settings } => {
+                let Some(plan) = self.plan(&settings) else {
+                    return cx.fail(t!("client-none"));
+                };
+                // For a client the prompt asked about it before, and it is done.
+                cx.as_administrator(plan, SettingsCommand::Allowed);
+            }
+            SettingsCommand::Allowed(done) => {
+                if let Err(why) = done {
+                    cx.fail(why.reason());
+                }
             }
             SettingsCommand::Undo { changes } => {
                 let (home, who) = (self.store.get().home().to_owned(), Clients::who(cx));
@@ -419,8 +501,8 @@ impl Model for Clients {
 
 #[queries]
 impl Clients {
-    /// Finds settings by words, such as "text size": what each can be, what
-    /// you may do with it, and mostly what it is now.
+    /// Finds settings by words, such as "text size": what each can be and what
+    /// you may do with it.
     #[query(local)]
     fn find(&self, words: String) -> Result<Vec<ClientSetting>, Text> {
         let mut words = words;

@@ -55,6 +55,7 @@ pub mod run;
 pub mod search;
 pub mod session;
 pub mod settings_pages;
+pub mod slot;
 pub mod spread;
 pub mod startup;
 pub mod steady;

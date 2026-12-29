@@ -12,7 +12,7 @@ use std::sync::Arc;
 use file_work::write::Hash;
 use tokio::sync::oneshot;
 
-use super::{Cx, CxCore};
+use super::{Cx, CxCore, ModelCx};
 use crate::administrator::not_allowed;
 use crate::chain::WorkOf;
 use crate::command::uses;
@@ -23,7 +23,7 @@ use crate::log;
 use crate::runtime::administrator::{Asks, By, Waits};
 use crate::task::{Spawning, TaskRecord};
 use crate::{
-    AdministratorPlan, AdministratorsWork, Commands, NotAdministered, Origin, UnlockedPage,
+    AdministratorPlan, AdministratorsWork, Commands, Model, NotAdministered, Origin, UnlockedPage,
 };
 
 impl<T: Component> Cx<T> {
@@ -277,6 +277,64 @@ impl<T: Component> Cx<T> {
         make: impl FnOnce(Option<u32>) -> T::Command + 'static,
     ) -> Spawning<'_, T::Command> {
         self.core.last_press(make)
+    }
+}
+
+impl<T: Model> ModelCx<T> {
+    /// Has the system ask an administrator to let `plan` be done, and sends the
+    /// command `make` builds once it is, or with why it is not, as
+    /// [`Cx::as_administrator`] does: for what an AI client asks of the app
+    /// with no window open. The question names the client, and is the only one
+    /// where the model's `acts_on` says the same plan
+    /// ([`ActsOn::administrator`](crate::ActsOn::administrator)).
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    /// use dukui::command::uses;
+    /// use dukui::{ActsOn, AdministratorPlan, NotAdministered};
+    ///
+    /// struct Clocks;
+    ///
+    /// #[derive(Commands)]
+    /// #[commands(prefix = "clock", model = Clocks)]
+    /// enum ClocksCommand {
+    ///     /// Has the computer use the time of a zone.
+    ///     #[command(uses(uses::SYSTEM_ELEVATE))]
+    ///     Use {
+    ///         /// Such as Europe/Berlin.
+    ///         zone: String,
+    ///     },
+    ///     #[command(internal)]
+    ///     Came(Result<(), NotAdministered>),
+    /// }
+    ///
+    /// impl Model for Clocks {
+    ///     type Command = ClocksCommand;
+    ///
+    ///     fn acts_on(&self, command: &ClocksCommand, on: &mut ActsOn) {
+    ///         if let ClocksCommand::Use { zone } = command {
+    ///             on.administrator(AdministratorPlan::setting("time.zone", zone));
+    ///         }
+    ///     }
+    ///
+    ///     fn run(&mut self, command: ClocksCommand, cx: &mut ModelCx<Self>) {
+    ///         match command {
+    ///             ClocksCommand::Use { zone } => {
+    ///                 let plan = AdministratorPlan::setting("time.zone", zone);
+    ///                 cx.as_administrator(plan, ClocksCommand::Came);
+    ///             }
+    ///             ClocksCommand::Came(Ok(())) => {}
+    ///             ClocksCommand::Came(Err(why)) => cx.fail(why.reason()),
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn as_administrator(
+        &mut self,
+        plan: AdministratorPlan,
+        make: impl FnOnce(Result<(), NotAdministered>) -> T::Command + 'static,
+    ) -> Spawning<'_, T::Command> {
+        self.core.as_administrator(plan, make)
     }
 }
 

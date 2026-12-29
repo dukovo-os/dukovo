@@ -11,7 +11,7 @@ use crate::log::{Canceler, End as Ends};
 
 impl World {
     /// The person stops every client.
-    fn stops(&mut self) {
+    pub(super) fn stops(&mut self) {
         self.state.stopped = true;
         self.calls.stop(&mut self.state, self.now);
     }

@@ -637,6 +637,10 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         words.remove(0);
         return started(&words);
     }
+    // No request reaches authd from a box, and this says so at once.
+    if crate::bundles::boxed::inside().is_some() {
+        return Err(fail(crate::bundles::boxed::OUTSIDE.into()));
+    }
     let mut args = Args::new(args.tool, words);
     let action = options(&mut args)?;
     if util::own_user() == 0 {

@@ -9,16 +9,23 @@ args = [{ name = "settings", type = "list", of = "new-value", description = "1 t
 returns = "client-change"
 card-leaves-out = ["settings"]
 
+[commands.set-for-everyone]
+flags = ["local", "long"]
+description = "Changes settings of the whole computer. The system asks an administrator."
+args = [{ name = "settings", type = "list", of = "new-value", description = "1 to 4 settings." }]
+uses = ["system.elevate"]
+card-leaves-out = ["settings"]
+
 [commands.show]
 flags = ["local"]
-description = "Opens the page of a setting for the person to change it."
+description = "Shows the person the page of a setting."
 args = [{ name = "setting", type = "string", description = "Its name." }]
 card-leaves-out = ["setting"]
 
 [commands.undo]
 flags = ["local"]
 description = "Takes back what you changed, unless somebody changed it since."
-args = [{ name = "changes", type = "list", of = "u64", description = "The numbers that settings.set gave." }]
+args = [{ name = "changes", type = "list", of = "u64", description = "What settings.set gave." }]
 returns = "client-change"
 card-leaves-out = ["changes"]
 
@@ -26,9 +33,13 @@ card-leaves-out = ["changes"]
 args = [{ name = "value", type = "result", of = { type = "list", of = "u64" } }]
 value = "value"
 
+[internal.allowed]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
 [queries.find]
 flags = ["local"]
-description = "Finds settings by words, such as \"text size\": what each can be, what you may do with it, and mostly what it is now."
+description = "Finds settings by words, such as \"text size\": what each can be and what you may do with it."
 args = [{ name = "words", type = "string" }]
 returns = { type = "list", of = "client-setting" }
 
@@ -42,7 +53,7 @@ returns = { type = "list", of = "client-value" }
 fields = [{ name = "changes", type = "list", of = "u64" }]
 
 [types.client-may]
-variants = ["change", "change-after-asking", "show-only", "nothing"]
+variants = ["change", "change-after-asking", "change-for-everyone", "show-only", "nothing"]
 
 [types.client-setting]
 fields = [{ name = "setting", type = "string" }, { name = "title", type = "string" }, { name = "page", type = "string" }, { name = "takes", type = "string" }, { name = "may", type = "client-may" }, { name = "now", type = "option", of = "string" }]

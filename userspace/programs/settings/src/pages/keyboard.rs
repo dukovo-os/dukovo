@@ -5,8 +5,6 @@
 //! held key repeats with a field to try it in, and the keys worth knowing
 //! as the desktop has them now.
 
-use std::fs;
-use std::path::Path;
 use std::time::Duration;
 
 use dukui::Attributes;
@@ -23,6 +21,7 @@ use crate::key::Key::Windows;
 use crate::look::Ground;
 use crate::rows::{Row, heading, link, note, own, slider};
 use crate::store::Store;
+use crate::whole::{self, layout_in};
 
 /// How wide the list of the layouts and the field to try in are.
 const LAYOUTS: f64 = 240.0;
@@ -69,7 +68,8 @@ fn rows() -> Vec<Row> {
             .label(t!("layout-label"))
             .words(t!("layout-words"))
             .ai(Ai::Read)
-            .reads(),
+            .reads()
+            .for_everyone("keyboard.layout", t!("whole-layout"), whole::layouts_can(), None),
         slider(Windows("keyboard.repeat_delay_ms"), t!("repeat-delay"))
             .seconds()
             .ends(t!("short"), t!("long"))
@@ -144,13 +144,6 @@ impl SetsValue<String> for LayoutCommand {
     }
 }
 
-/// The layout that the setting at `file` names, or the one as built.
-fn set_in(file: &Path) -> String {
-    let text = fs::read_to_string(file).ok();
-    text.and_then(|text| keymap::layout_setting(&text).ok())
-        .unwrap_or_else(|| keymap::DEFAULT.to_owned())
-}
-
 /// How often the page reads what is set while it shows.
 const LOOKS: Duration = Duration::from_secs(3);
 
@@ -166,7 +159,7 @@ struct Layout {
 
 impl Layout {
     fn new(store: Shared<Store>) -> Layout {
-        let chosen = set_in(&store.get().computer().keyboard);
+        let chosen = layout_in(&store.get().computer().keyboard);
         Layout { of: layouts(), chosen, store, asking: false, refused: None }
     }
 }
@@ -210,7 +203,7 @@ impl Component for Layout {
         match command {
             // Against what is set by now, which may not be what shows.
             LayoutCommand::Choose(name)
-                if !self.asking && name != set_in(&self.store.get().computer().keyboard) =>
+                if !self.asking && name != layout_in(&self.store.get().computer().keyboard) =>
             {
                 (self.asking, self.refused) = (true, None);
                 let elevate = self.store.get().computer().elevate.clone();
@@ -222,7 +215,7 @@ impl Component for Layout {
             }
             LayoutCommand::Choose(_) | LayoutCommand::Look => {
                 if !self.asking {
-                    self.chosen = set_in(&self.store.get().computer().keyboard);
+                    self.chosen = layout_in(&self.store.get().computer().keyboard);
                 }
             }
             LayoutCommand::Chosen(name, done) => {

@@ -31,7 +31,7 @@ mod telling;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use dukui_actions_protocol::{ASKS_MOST, Answer, AskNumber, CallNumber, Client, Digest};
+use dukui_actions_protocol::{ASKS_MOST, Answer, AskNumber, CallNumber, Client, Digest, VERSION};
 
 use super::marks::Found;
 use super::{Queued, Runtime, drop_unrun};
@@ -103,6 +103,10 @@ pub(super) struct Asking {
     over: bool,
     /// The app's name, as the person knows it.
     app_name: String,
+    /// The version of the protocol that the service said it speaks. Nothing
+    /// that an older one does not have is said before that: it is all about
+    /// the calls of clients, which the service begins.
+    version: Option<u32>,
     /// How many connections to the service are over, which numbers the one
     /// there is, or the next.
     connection: u64,
@@ -423,6 +427,16 @@ impl Runtime {
         }
     }
 
+    /// The service there is speaks `version` of the protocol.
+    pub(crate) fn service_speaks(&mut self, version: u32) {
+        self.asking.version = Some(version);
+    }
+
+    /// The version of the protocol that what the service is told is in.
+    pub(crate) fn version_spoken(&self) -> u32 {
+        self.asking.version.unwrap_or(VERSION)
+    }
+
     /// The connection ended, or none came. What the calls of clients hold is
     /// refused: a later connection knows none of them. With `hope` that one
     /// is asked again for the app's own work, which is refused too without.
@@ -522,11 +536,12 @@ impl Runtime {
 
     fn command_pass(&mut self, item: &Queued, refusal: Refusal, yes: Option<Yes>) -> Pass {
         let Some(call) = self.call_to_ask_for(&item.chain) else { return Pass::No(refusal) };
+        let version = self.version_spoken();
         let follows = match yes {
             Some(yes)
                 if self
                     .shown(item.to, &*item.command)
-                    .is_ok_and(|shown| shown.digest() == yes.to) =>
+                    .is_ok_and(|shown| shown.in_version(version).digest() == yes.to) =>
             {
                 return Pass::Go;
             }

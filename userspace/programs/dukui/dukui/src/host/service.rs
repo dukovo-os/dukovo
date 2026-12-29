@@ -137,7 +137,7 @@ impl<P: Platform> AppHost<P> {
     /// Has a test play the service, over the connection it gets back.
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn play_service(&mut self) -> Far {
-        let (link, far) = Far::pair(self.app.event_loop.waker());
+        let (link, far) = Far::pair(self.app.event_loop.waker(), VERSION);
         self.greet(link);
         far
     }
@@ -152,7 +152,11 @@ impl<P: Platform> AppHost<P> {
         let Some(link) = &self.service.link else { return };
         // Read first: nothing comes after the end.
         let over = link.over();
-        for message in link.take() {
+        let heard = link.take();
+        if let Some(version) = link.version() {
+            self.app.runtime.service_speaks(version);
+        }
+        for message in heard {
             self.service.calls.hear(&mut self.app.runtime, message);
         }
         if let Some(over) = over {
@@ -217,9 +221,10 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
-    /// Tells the service `message`, or what fits of it.
+    /// Tells the service `message` in the version it speaks, or what fits of
+    /// it.
     pub(super) fn say(&mut self, message: FromApp) {
-        let mut message = Some(message);
+        let mut message = Some(message.in_version(self.app.runtime.version_spoken()));
         while let (Some(link), Some(said)) = (&self.service.link, message.take()) {
             if let Err(fault) = link.send(&said) {
                 log::system(format_args!("a message to the service for AI clients: {fault}"));

@@ -44,6 +44,7 @@ mod address;
 pub(crate) mod advice;
 pub(crate) mod app_data;
 pub(crate) mod as_service;
+pub(crate) mod boxed;
 pub(crate) mod catalogs;
 pub(crate) mod confine;
 mod data;
@@ -177,6 +178,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     }
     if subcommand.as_deref() == Some(crate::signin::RUNNER_WORD) {
         return started::main(args);
+    }
+    if subcommand.as_deref() == Some(boxed::WORD) {
+        return boxed::main(args);
     }
     let mut operands = Vec::new();
     let mut name = None;

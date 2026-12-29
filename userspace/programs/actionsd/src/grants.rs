@@ -25,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
+use actions::boxes::Boxed;
 use consent::Note;
 use dukui_actions_protocol::Digest;
 use manifest::bundle::actions::{Action, ActionKind, ActionOwner, Class, Risk, SENDING};
@@ -266,6 +267,8 @@ struct Stored {
     version: Version<VERSION>,
     remotes: bool,
     clients: Vec<StoredClient>,
+    #[serde(default)]
+    boxes: Vec<StoredBox>,
     noes: Vec<No>,
     managed: Vec<Against>,
 }
@@ -274,6 +277,14 @@ struct Stored {
 #[serde(deny_unknown_fields)]
 struct StoredClient {
     client: AppKey,
+    access: Access,
+}
+
+/// What a box of the person's is allowed.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredBox {
+    boxed: Boxed,
     access: Access,
 }
 
@@ -328,9 +339,14 @@ impl Grants {
     /// What `store` has of them; and, for the log, why it was not read.
     pub fn open(store: &Store) -> (Grants, Option<String>) {
         let (stored, lost) = store.read::<Stored>(FILE);
-        let clients = stored.clients.into_iter().map(|StoredClient { client, mut access }| {
+        let clients = stored.clients.into_iter();
+        let clients =
+            clients.map(|StoredClient { client, access }| (Identity::App(client), access));
+        let boxes = stored.boxes.into_iter();
+        let boxes = boxes.map(|StoredBox { boxed, access }| (Identity::Boxed(boxed), access));
+        let clients = clients.chain(boxes).map(|(client, mut access)| {
             access.stored = access.called;
-            (Identity::App(client), access)
+            (client, access)
         });
         let grants = Grants {
             clients: clients.collect(),
@@ -359,10 +375,17 @@ impl Grants {
             }
             _ => None,
         });
+        let boxes = self.clients.iter().filter_map(|(client, access)| match client {
+            Identity::Boxed(boxed) => {
+                Some(StoredBox { boxed: boxed.clone(), access: access.lasting() })
+            }
+            _ => None,
+        });
         let stored = Stored {
             version: Version,
             remotes: self.remotes,
             clients: clients.collect(),
+            boxes: boxes.collect(),
             noes: self.noes.lasting(),
             // A shell's number is another process's after the next start of
             // the machine, which no manager said yes to.
@@ -896,7 +919,7 @@ impl Grants {
         let clients = self.clients.iter().flat_map(|(client, access)| {
             let own = match client {
                 Identity::App(app) | Identity::Plugin { app, .. } => Some(app),
-                Identity::Typed { .. } | Identity::Process { .. } => None,
+                Identity::Typed { .. } | Identity::Process { .. } | Identity::Boxed(_) => None,
             };
             own.into_iter().chain(access.apps.iter().map(|granted| &granted.app))
         });
@@ -1050,7 +1073,7 @@ fn terms(app: &App, action: &Action) -> Digest {
 pub(crate) fn is_of(client: &Identity, app: &AppKey) -> bool {
     match client {
         Identity::App(of) | Identity::Plugin { app: of, .. } => of == app,
-        Identity::Typed { .. } | Identity::Process { .. } => false,
+        Identity::Typed { .. } | Identity::Process { .. } | Identity::Boxed(_) => false,
     }
 }
 

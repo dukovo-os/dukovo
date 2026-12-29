@@ -43,6 +43,7 @@ use self::view::{Base, Entry, Inputs, Terminal, View};
 use crate::args::{Arg, Args};
 use crate::bundled;
 use crate::bundles::app_data::{Folder, Folders};
+use crate::bundles::boxed;
 use crate::bundles::folder::Dir;
 use crate::bundles::guarded::{self, Guarded};
 use crate::bundles::protocol::Find;
@@ -319,6 +320,9 @@ fn launch(run: Launch<'_>) -> Result<i32, Fail> {
         if !asked.is_empty() {
             view = facts.plan(&asked).map_err(refused)?;
         }
+    }
+    if let Some(boxed) = boxed::inside() {
+        boxed::in_linux(&mut view, boxed, &home, &Guarded::of_box(&home));
     }
     for note in &view.notes {
         eprintln!("linux: {note}");

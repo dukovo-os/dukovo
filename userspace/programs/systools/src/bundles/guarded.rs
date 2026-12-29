@@ -87,6 +87,7 @@ use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
+use actions::boxes::{HIDDEN, STARTS};
 use launchers::own;
 use launchers::trusted::{DESKTOP_STATE, WINDOWS_STATE};
 
@@ -309,6 +310,26 @@ impl Guarded {
                 for name in linked_files(&joined(&home, place)) {
                     guarded.follow(&home, &joined(place, &name), Kind::Linked);
                 }
+            }
+        }
+        guarded
+    }
+
+    /// The places in `home` for a box (ADR 1311): these, what a shell and
+    /// git go by, to read alone, and [`HIDDEN`], of which the box finds
+    /// nothing.
+    #[must_use]
+    pub fn of_box(home: &str) -> Guarded {
+        let mut guarded = Guarded::of(home);
+        let Some(home) = real(home) else { return guarded };
+        for place in STARTS {
+            guarded.follow(&home, place, Kind::Linked);
+        }
+        for place in HIDDEN {
+            let before = guarded.places.len();
+            guarded.follow(&home, place, Kind::Linked);
+            for found in guarded.places[before..].iter_mut().filter(|found| !found.way) {
+                found.from = NOTHING.into();
             }
         }
         guarded

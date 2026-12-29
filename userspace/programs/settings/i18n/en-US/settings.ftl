@@ -63,6 +63,12 @@ settings-set = Change settings
        *[other] Change { $settings-count } settings
     }
     .arg-settings = Settings
+settings-set-for-everyone = Change settings for everyone
+    .card = { $settings-count ->
+        [one] Change a setting for everyone on this computer
+       *[other] Change { $settings-count } settings for everyone on this computer
+    }
+    .arg-settings = Settings
 settings-show = Show a setting
     .card = Show a setting on its page
     .arg-setting = Setting
@@ -89,6 +95,17 @@ client-failed = Nothing was changed: { $why }
 client-no-change = There is no such change of yours that can be taken back.
 client-changed-since = Somebody changed that since, so it stays.
 client-no-words = Say what to look for, such as "text size".
+# { $setting } is the name that a client gives a setting, such as power.sleep.
+client-for-everyone = { $setting } is for everyone on this computer: set it with settings.set-for-everyone.
+client-for-one = { $setting } is this person's alone: set it with settings.set.
+
+## The settings of the whole computer, as they are called away from their pages:
+## in "Changed lately" and for an AI client.
+whole-layout = Keyboard layout
+whole-copies-daily = Copies of files kept from each day
+whole-copies-weekly = Copies of files kept from each week
+whole-reader-voice = The screen reader's voice
+whole-reader-rate = Words a minute that the screen reader reads
 
 ## Changed lately
 

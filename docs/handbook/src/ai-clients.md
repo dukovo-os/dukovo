@@ -52,6 +52,37 @@ terminal's, and you are asked again for the next one. An app that is a
 client itself keeps what you allowed until you take it back or it goes 90
 days without using it.
 
+## A box for a client in a terminal
+
+An app runs in a sandbox. A client that you start in a terminal does not: it
+has all of your files and every command. A box gives it the folders you pick
+and nothing else of yours:
+
+```
+actions box --folder ~/Code agent
+```
+
+With no program you get a shell in the box, and `Code:` before each line says
+that you are in it. git, Python, node and the other programs of your bundles
+work there. Your keys, your other files, your desktop and `elevate` do not,
+and there is no internet unless you say `--internet`. The box is called after
+its folder. `actions box Code` starts it again, and `actions box list` and
+`actions box remove Code` do what they say.
+
+What you allow the client is kept for the box, so it does not ask the same
+each day. If you change the box's folders, its program or its internet, it
+asks again.
+
+Two things to know:
+
+- What a program writes in your folders is run by you, if you build or start
+  it later. Look at the changes before you do, and before you use git there,
+  as a repository can name programs that git runs.
+- With the internet, a box also reaches what your computer offers to everyone
+  on the network. It never reaches what listens on 127.0.0.1 alone.
+
+ADR 1311 says how it is made.
+
 ## Your files
 
 A client that you let use Atlas can find files, tell you about them, open and

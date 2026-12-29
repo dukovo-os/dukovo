@@ -86,6 +86,8 @@ impl<S: Read + Write> App<S> {
 mod tests {
     use std::os::unix::net::UnixStream;
 
+    use dukui_actions_protocol::VERSION;
+
     use super::*;
 
     fn connected() -> (App<UnixStream>, UnixStream) {
@@ -95,7 +97,7 @@ mod tests {
     }
 
     fn hello() -> FromApp {
-        FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks: vec![] }
+        FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] }
     }
 
     #[test]

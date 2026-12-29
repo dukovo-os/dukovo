@@ -23,6 +23,11 @@ usage: actions [--json]
        actions log [--since DAY] [--app ID] [--client NAME] [--json] [--wait]
        actions remote [on|off]
        actions stop [on|off]
+       actions box --folder FOLDER [--read FOLDER] [--internet] [--name NAME]
+                   [PROGRAM [ARGUMENT]...]
+       actions box NAME
+       actions box list [--json]
+       actions box remove NAME
        actions data NUMBER
 
 With no command, list what AI clients may do, and what was refused for
@@ -35,6 +40,7 @@ good.
   remote            say or set whether clients from outside the desktop
                     are let in
   stop              stop every client, or let them go on with off
+  box               run a program, or a shell, that has these folders alone
   data NUMBER       ask for a run that reaches an app's data (for bundle)
 
       --as-plugin NAME  run for a plug-in of the app that starts it
@@ -43,6 +49,10 @@ good.
       --app ID          only of this app
       --client NAME     only of this client
       --json            print lines of JSON
+      --folder FOLDER   a folder that the box may change
+      --read FOLDER     a folder that the box may read
+      --internet        the box reaches the internet
+      --name NAME       what the box is called (else as its first folder)
       --wait            wait for a key after the log
       --help            show this help
       --version         show the version
@@ -61,8 +71,28 @@ pub enum Asked {
     Call { tool: String, arguments: Map<String, Value>, text: bool },
     /// A request of the person's own.
     Person { request: Request, json: bool, wait: bool },
+    /// `actions box`.
+    Box(BoxAsked),
     /// `actions data`: for the run that waits under this number.
     Data { run: u64 },
+}
+
+/// What `actions box` asks for.
+#[derive(Debug, PartialEq)]
+pub enum BoxAsked {
+    /// A box of these folders, each with whether it may be changed.
+    Make {
+        folders: Vec<(String, bool)>,
+        internet: bool,
+        name: Option<String>,
+        program: Vec<String>,
+    },
+    /// The box of this name, as it was made.
+    Start(String),
+    List {
+        json: bool,
+    },
+    Remove(String),
 }
 
 /// The options and operands after a subcommand.
@@ -159,6 +189,7 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> 
             let on = on_or_off("stop", rest)?.unwrap_or(true);
             Ok(person(Request::Stop { on: Some(on) }, false))
         }
+        "box" => read_box(rest).map(Asked::Box),
         "data" => match rest {
             [run] => match actions::number(run) {
                 Some(run) => Ok(Asked::Data { run }),
@@ -182,6 +213,59 @@ fn mcp(rest: &[String]) -> Result<Asked, String> {
         ));
     }
     Ok(Asked::Mcp { plugin })
+}
+
+/// Reads what follows `box`. The first word that is no option begins the
+/// program, whose own options are not looked at.
+fn read_box(rest: &[String]) -> Result<BoxAsked, String> {
+    match rest {
+        [word] if word == "list" => return Ok(BoxAsked::List { json: false }),
+        [word, json] if word == "list" && json == "--json" => {
+            return Ok(BoxAsked::List { json: true });
+        }
+        [word, name] if word == "remove" => return Ok(BoxAsked::Remove(name.clone())),
+        [word, ..] if word == "list" => return Err("box list takes at most --json".into()),
+        [word, ..] if word == "remove" => return Err("box remove takes the name of a box".into()),
+        [name] if !name.starts_with('-') => return Ok(BoxAsked::Start(name.clone())),
+        [name, ..] if !name.starts_with('-') => {
+            return Err(format!(
+                "box {name} takes nothing more: it starts what the box was made for. For another \
+                 program give the box's folders with --folder"
+            ));
+        }
+        _ => {}
+    }
+    let (mut folders, mut internet, mut name) = (Vec::new(), false, None);
+    let mut words = rest.iter();
+    let mut program = Vec::new();
+    while let Some(word) = words.next() {
+        let (option, joined) = match word.split_once('=') {
+            Some((option, value)) => (option, Some(value.to_owned())),
+            None => (word.as_str(), None),
+        };
+        let mut value = || {
+            let value = joined.clone().or_else(|| words.next().cloned());
+            value.ok_or_else(|| format!("{option} takes a value"))
+        };
+        match option {
+            "--folder" => folders.push((value()?, true)),
+            "--read" => folders.push((value()?, false)),
+            "--name" => name = Some(value()?),
+            "--internet" if joined.is_none() => internet = true,
+            "--" => {
+                program.extend(words.by_ref().cloned());
+            }
+            _ if word.starts_with('-') => return Err(format!("unknown option {word}")),
+            _ => {
+                program.push(word.clone());
+                program.extend(words.by_ref().cloned());
+            }
+        }
+    }
+    if folders.is_empty() {
+        return Err("a box needs a folder: actions box --folder FOLDER".into());
+    }
+    Ok(BoxAsked::Make { folders, internet, name, program })
 }
 
 fn call(rest: &[String]) -> Result<Asked, String> {
@@ -332,6 +416,59 @@ mod tests {
             of(&["log", "--wait"]),
             Ok(Asked::Person { request: whole, json: false, wait: true })
         );
+    }
+
+    #[test]
+    fn a_box_is_made_of_folders_and_a_program() {
+        let make = |folders: &[(&str, bool)], internet, name: Option<&str>, program: &[&str]| {
+            Ok(Asked::Box(BoxAsked::Make {
+                folders: folders.iter().map(|(path, write)| ((*path).into(), *write)).collect(),
+                internet,
+                name: name.map(str::to_owned),
+                program: program.iter().map(|word| (*word).into()).collect(),
+            }))
+        };
+        assert_eq!(of(&["box", "--folder", "Code"]), make(&[("Code", true)], false, None, &[]));
+        assert_eq!(
+            of(&[
+                "box",
+                "--folder=a",
+                "--read",
+                "b",
+                "--internet",
+                "--name",
+                "n",
+                "git",
+                "-C",
+                "x"
+            ]),
+            make(&[("a", true), ("b", false)], true, Some("n"), &["git", "-C", "x"])
+        );
+        assert_eq!(
+            of(&["box", "--folder", "a", "--", "--odd", "--folder"]),
+            make(&[("a", true)], false, None, &["--odd", "--folder"])
+        );
+        for words in [
+            &["box"][..],
+            &["box", "--internet"],
+            &["box", "--folder"],
+            &["box", "--internet=yes", "--folder", "a"],
+            &["box", "--home", "--folder", "a"],
+        ] {
+            assert!(of(words).is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn a_box_is_started_listed_and_removed_by_its_name() {
+        let asked = |asked| Ok(Asked::Box(asked));
+        assert_eq!(of(&["box", "Code"]), asked(BoxAsked::Start("Code".into())));
+        assert_eq!(of(&["box", "list"]), asked(BoxAsked::List { json: false }));
+        assert_eq!(of(&["box", "list", "--json"]), asked(BoxAsked::List { json: true }));
+        assert_eq!(of(&["box", "remove", "Code"]), asked(BoxAsked::Remove("Code".into())));
+        for words in [&["box", "Code", "git"][..], &["box", "remove"], &["box", "list", "x"]] {
+            assert!(of(words).is_err(), "{words:?}");
+        }
     }
 
     #[test]

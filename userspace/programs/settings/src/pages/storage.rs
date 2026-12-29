@@ -39,12 +39,16 @@ use file_work::said::{Ended, How};
 
 use super::search::again;
 use super::{Group, Page};
-use crate::ai::Ai;
+use crate::ai::{Ai, Can};
 use crate::key::Key::Files;
-use crate::rows::{Row, choice, heading, link, own};
+use crate::rows::{self, Row, choice, heading, link, own};
 use crate::start::Shows;
 use crate::store::Store;
 use kept::Kept;
+
+/// How many copies of files can be kept from each day and each week, as
+/// snap(1) takes it.
+const COPIES: Can = Can::Whole(0..=366, rows::Shows::Number);
 
 pub(super) const PAGE: Page = Page {
     id: "storage",
@@ -80,7 +84,9 @@ fn rows() -> Vec<Row> {
         heading(t!("earlier")),
         own("copies", [], |store| copies::Copies::new(&store))
             .words(t!("earlier-words"))
-            .ai(Ai::Read),
+            .ai(Ai::Read)
+            .for_everyone("copies.daily", t!("whole-copies-daily"), COPIES, None)
+            .for_everyone("copies.weekly", t!("whole-copies-weekly"), COPIES, None),
         link(None, t!("storage-versions"), "documents"),
     ]
 }

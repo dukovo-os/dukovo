@@ -113,6 +113,16 @@ pub enum Client {
         /// The plug-in's name, as the app gives it.
         name: String,
     },
+    /// A program in a box of the person's, which has some of their folders
+    /// and nothing else of theirs.
+    Boxed {
+        /// What the program is called.
+        program: String,
+        /// The box's name.
+        name: String,
+        /// The path of the file it runs, in the box.
+        path: String,
+    },
     /// A program outside the person's desktop.
     Remote {
         /// The account that signed in.
@@ -517,6 +527,11 @@ impl Client {
             Client::Plugin { app, name } => {
                 app.check()?;
                 needed("the plug-in's name", name, NAME_MOST)
+            }
+            Client::Boxed { program, name, path } => {
+                needed("the program's name", program, NAME_MOST)?;
+                needed("the box's name", name, NAME_MOST)?;
+                needed("the client's path", path, NAME_MOST)
             }
             Client::Remote { user, from, path, command, .. } => {
                 needed("the client's account", user, NAME_MOST)?;

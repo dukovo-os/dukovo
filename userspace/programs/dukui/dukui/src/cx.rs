@@ -671,10 +671,12 @@ macro_rules! shared_calls {
             /// What tells the AI client whose call this command belongs to
             /// from every other for good, for notes of who changed what: the
             /// name in [`origin`](Self::origin) may be another client's too.
-            /// None for what no client's call set going.
+            /// None for what no client's call set going, and for a
+            /// call from an older system, which has no such word.
             #[must_use]
             pub fn client_key(&self) -> Option<&str> {
-                self.core.chain.call().map(|call| call.client.key.as_str())
+                let call = self.core.chain.call()?;
+                Some(call.client.key.as_str()).filter(|key| !key.is_empty())
             }
 
             /// The serial under which the window server does what the

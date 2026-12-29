@@ -19,6 +19,8 @@ audio = { path = "../audio" }
 # getfacl(1)'s and setfacl(1)'s access lists, in their attributes (ADR
 # 0256).
 acl = { path = "../acl" }
+# What a box for an AI client is (ADR 1311), whose view bundle(1) builds.
+actions = { path = "../actions" }
 # authd(8)'s account files and Argon2id hashes, and what it is asked
 # (ADR 0218).
 accounts = { path = "../accounts", features = ["hash", "ntlm"] }

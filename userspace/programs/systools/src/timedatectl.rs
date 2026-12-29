@@ -121,7 +121,7 @@ pub fn timezone() -> String {
 }
 
 /// Whether timed runs: its process number names a process.
-fn timed_runs() -> bool {
+pub(crate) fn timed_runs() -> bool {
     fs::read_to_string(timed::PID)
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok())

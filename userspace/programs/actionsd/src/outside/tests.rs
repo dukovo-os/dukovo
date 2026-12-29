@@ -20,7 +20,9 @@ use std::time::Instant;
 use actions::Greeting;
 use consent::DESKTOP;
 use dukui_actions_protocol::frame::{Frames, frame};
-use dukui_actions_protocol::{By as MarkBy, Call, End, FromApp, Go, Mark, Piece, Shown, ToApp};
+use dukui_actions_protocol::{
+    By as MarkBy, Call, End, FromApp, Go, Mark, Piece, Shown, ToApp, VERSION,
+};
 use serde_json::{Value, json};
 use sysapi::dir::Dir;
 use sysapi::lineage::{LoginKind, Process};
@@ -600,10 +602,10 @@ impl World {
         let id = client.requests("tools/call", &call);
         self.until("the app to be reached", |world| world.bundled.app.is_some().then_some(()));
         let hello =
-            FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks: vec![] };
+            FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] };
         self.bundled.app.as_mut().unwrap().says(&hello);
         let version = self.app_gets();
-        assert!(matches!(version, ToApp::Hello { version: 1 }), "{version:?}");
+        assert!(matches!(version, ToApp::Hello { version: VERSION }), "{version:?}");
         match self.app_gets() {
             ToApp::Call(call) => (call.call, id),
             other => panic!("{other:?}"),
@@ -802,7 +804,8 @@ fn asked_for_words(world: &mut World, client: &mut FakeClient) -> (Call, u64) {
     let call = json!({"name": "notes_note_secrets", "arguments": {}});
     let id = client.requests("tools/call", &call);
     world.until("the app to be reached", |world| world.bundled.app.is_some().then_some(()));
-    let hello = FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks: vec![] };
+    let hello =
+        FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] };
     world.bundled.app.as_mut().unwrap().says(&hello);
     world.app_gets();
     let ToApp::Call(call) = world.app_gets() else { panic!("no call") };
@@ -963,10 +966,11 @@ fn the_desktop_s_app_comes_over_the_window_server_and_the_one_from_before_is_ove
     // One for another app is let go.
     let mut other = world.desktop.hands_over("org.example.notes");
     let mut first = world.desktop.hands_over(DESKTOP);
-    let hello = FromApp::Hello { version: 1, windows: vec![], documents: vec![], marks: vec![] };
+    let hello =
+        FromApp::Hello { version: VERSION, windows: vec![], documents: vec![], marks: vec![] };
     first.says(&hello);
     let greeting = world.until("the hello", |_| first.gets());
-    assert_eq!(greeting, ToApp::Hello { version: 1 });
+    assert_eq!(greeting, ToApp::Hello { version: VERSION });
     assert!(other.stream.read(&mut [0; 1]).is_ok_and(|count| count == 0), "it is closed");
 
     // The desktop starts anew: the connection from before is over.

@@ -22,6 +22,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use actions::Greeting;
+use actions::boxes::Boxed;
 use actions::manage::Reply;
 use consent::App as Shown;
 use dukui_actions_protocol::FromApp;
@@ -42,7 +43,7 @@ use crate::state::{Asker, CardNumber, ClientNumber, Conn, Does, Happened, Link, 
 use crate::store::Store;
 use crate::told::Told;
 use crate::typed::TypedLines;
-use crate::who::{AppKey, Named};
+use crate::who::{AppKey, Identity, Named};
 
 mod data;
 mod person;
@@ -65,6 +66,10 @@ const CONNS_OF_ONE: usize = 16;
 const REFUSED_MOST: usize = 8;
 
 /// What a connection past those is told.
+/// What `actions box` hears when no line of the person's started it.
+const NOT_TYPED: &str = "this box was not started by a line typed in a terminal window of this \
+                         desktop";
+
 const TOO_MANY: &str = "Too many connections to this person's apps are open. Try again when some \
      are closed.";
 
@@ -339,6 +344,9 @@ pub struct Broker {
     /// What bundled said of each process that a client came through, for as
     /// long as the process runs.
     runs: BTreeMap<u64, Known>,
+    /// The boxes the person started, each by its runner's process, for as
+    /// long as that runs.
+    boxes: BTreeMap<u64, Boxed>,
     /// The processes bundled was asked about and has not answered for.
     asked: BTreeSet<u64>,
     /// The processes that asked for the service and may be an app's.
@@ -395,6 +403,7 @@ impl Broker {
             calls,
             conns: BTreeMap::new(),
             runs: BTreeMap::new(),
+            boxes: BTreeMap::new(),
             asked: BTreeSet::new(),
             wanting: BTreeSet::new(),
             typed: TypedLines::default(),
@@ -665,7 +674,8 @@ impl Broker {
                 _ => None,
             },
             typed: connected.typed,
-            manage: *greeting == Greeting::Manage,
+            manage: matches!(greeting, Greeting::Manage | Greeting::Box(_)),
+            boxes: &self.boxes,
         };
         match naming::name(&connected.lineage, &facts) {
             Err(Unnamed::Ask(process)) => {
@@ -675,6 +685,10 @@ impl Broker {
             }
             Err(Unnamed::Refused(why)) => self.refuse(conn, &why.to_string(), now),
             Ok(named) if let Some(run) = run => self.asks_for_data(conn, named, run),
+            Ok(named) if let Greeting::Box(boxed) = greeting => {
+                let boxed = Boxed::clone(boxed);
+                self.starts_box(conn, &named, boxed);
+            }
             Ok(named) if !named.local && !self.state.grants.remotes_allowed() => {
                 self.refuse(conn, REMOTES_ARE_OFF, now);
             }
@@ -693,11 +707,31 @@ impl Broker {
         }
     }
 
+    /// Knows the process that connected as the runner of `boxed`, if the
+    /// person typed the line. A program that starts a box by itself could
+    /// call it by the name of one that has grants.
+    fn starts_box(&mut self, conn: Conn, named: &Named, boxed: Boxed) {
+        let Some(connected) = self.conns.get(&conn) else { return };
+        let typed = matches!(named.identity, Identity::Typed { .. });
+        let line = match connected.lineage.processes.first() {
+            Some(runner) if typed => {
+                let process = runner.number;
+                self.boxes.insert(process, boxed);
+                self.state.does.push(Does::Watch { process });
+                actions::BOX_KNOWN
+            }
+            _ => NOT_TYPED,
+        };
+        self.ends_with(conn, line.into());
+    }
+
     /// Refuses a connection in these words.
     fn refuse(&mut self, conn: Conn, why: &str, now: Now) {
         let Some(connected) = self.conns.get_mut(&conn) else { return };
         if matches!(connected.stage, Stage::Unnamed(Greeting::Manage | Greeting::Data(_))) {
             self.ends_with(conn, manage::line(&Reply::Error { why: why.into() }));
+        } else if matches!(connected.stage, Stage::Unnamed(Greeting::Box(_))) {
+            self.ends_with(conn, why.into());
         } else {
             connected.stage = Stage::Refuses(why.into(), now.tick + GREETS_WITHIN);
         }
@@ -892,6 +926,7 @@ impl Broker {
 
     fn ended(&mut self, process: u64, now: Now) {
         self.runs.remove(&process);
+        self.boxes.remove(&process);
         self.asked.remove(&process);
         self.wanting.remove(&process);
         let is = |named: &Named| named.identity.ends_with() == Some(process);

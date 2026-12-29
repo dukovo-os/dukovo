@@ -83,6 +83,17 @@ pub struct Row {
     /// The settings of an element of the page's own that can be set without
     /// it.
     lets: Vec<Lets>,
+    /// Those of the whole computer that an AI client can change without it.
+    whole: Vec<Whole>,
+}
+
+/// A setting of the whole computer.
+struct Whole {
+    /// Its key, as authd(8) lists it.
+    key: &'static str,
+    title: Text,
+    can: Can,
+    there: Option<fn(&Store) -> bool>,
 }
 
 /// A setting that an element of a page's own changes.
@@ -224,6 +235,7 @@ fn row(kind: Kind) -> Row {
         ai: None,
         reads: false,
         lets: Vec::new(),
+        whole: Vec::new(),
     }
 }
 
@@ -562,6 +574,24 @@ impl Row {
         self
     }
 
+    /// The row changes the setting `key` of the whole computer, called
+    /// `title`, which can be what `can` says and is on the computers that
+    /// `there` says. An AI client may have it changed by an administrator's yes
+    /// at the trusted prompt, each time ([`Ai::Ask`]); no other class fits what
+    /// everyone here lives with. What keeps others out, or lets more run than
+    /// before, as `developers.allow`, is not said here at all.
+    #[must_use]
+    pub fn for_everyone(
+        mut self,
+        key: &'static str,
+        title: Text,
+        can: Can,
+        there: Option<fn(&Store) -> bool>,
+    ) -> Row {
+        self.whole.push(Whole { key, title, can, there });
+        self
+    }
+
     /// Whether it shows.
     pub(crate) fn is_there(&self, store: &Store) -> bool {
         self.there.is_none_or(|there| there(store))
@@ -687,6 +717,7 @@ impl Row {
             can,
             ai,
             reads: self.reads,
+            whole: false,
             there: self.there,
             finds: Finds::default(),
         };
@@ -724,8 +755,14 @@ impl Row {
                     .lets
                     .iter()
                     .map(|lets| its(Some(lets.key), lets.title.clone(), lets.can.clone(), lets.ai));
+                let whole = self.whole.iter().map(|whole| Setting {
+                    name: whole.key.to_owned(),
+                    whole: true,
+                    there: whole.there,
+                    ..its(None, whole.title.clone(), whole.can.clone(), Ai::Ask)
+                });
                 let own = its(None, called(), Can::ByHand, ai);
-                [own].into_iter().chain(lets).collect()
+                [own].into_iter().chain(lets).chain(whole).collect()
             }
         }
     }

@@ -31,7 +31,6 @@ use notifications::{Change, Notification, Request, Switch};
 use settings_file::lately::{self, Who};
 use supplies::mode::{Mode, Now};
 
-use self::hands::{Outcome, Slot};
 use crate::desk::{Desk, DeskCommand};
 use crate::menus::Action;
 use crate::notes::{Notes, NotesCommand};
@@ -39,6 +38,7 @@ use crate::panels::ask_from_client;
 use crate::preferences::set_dark;
 use crate::quick::{self, Quick};
 use crate::session::Ask;
+use crate::slot::Slot;
 
 /// How strictly the person is asked about a quick setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,7 +51,8 @@ pub enum Class {
 
 /// Each quick setting that a client can set, by the word of its command
 /// (`desktop.set-<word>`), with how strictly it is asked about. A row of
-/// Settings that sets the same has the same class.
+/// Settings that sets the same has the same class, which a test holds against
+/// the list of Settings' rows.
 pub const QUICK: [(&str, Class); 5] = [
     ("volume", Class::Changes),
     ("brightness", Class::Changes),
@@ -258,7 +259,7 @@ pub struct ForClients {
     notes: Shared<Notes>,
     quick: Shared<Quick>,
     /// The acts that the window server has yet to answer, by their serials.
-    waiting: BTreeMap<u32, Slot>,
+    waiting: BTreeMap<u32, Slot<Acted>>,
 }
 
 /// What a client can do with the desktop.
@@ -370,13 +371,13 @@ pub enum ClientCommand {
         on: bool,
     },
     /// Turns do not disturb on or off.
-    #[command(local, always_ask, returns = String)]
+    #[command(local, long, always_ask, returns = String)]
     SetDoNotDisturb {
         /// On.
         on: bool,
     },
     /// Replies to a notification that takes a reply.
-    #[command(always_ask, returns = String)]
+    #[command(long, always_ask, returns = String)]
     AnswerNotification {
         /// The notification's number.
         id: u64,
@@ -384,7 +385,7 @@ pub enum ClientCommand {
         text: String,
     },
     /// Presses a button of a notification.
-    #[command(always_ask, returns = String)]
+    #[command(long, always_ask, returns = String)]
     PressNotificationButton {
         /// The notification's number.
         id: u64,
@@ -392,7 +393,7 @@ pub enum ClientCommand {
         button: String,
     },
     /// Removes notifications for good.
-    #[command(local, always_ask, returns = String)]
+    #[command(local, long, always_ask, returns = String)]
     ClearNotifications {
         /// Their numbers.
         ids: Vec<u64>,
@@ -581,7 +582,7 @@ impl ForClients {
         let slot = Slot::default();
         self.waiting.insert(serial.get(), slot.clone());
         hands::act(serial, cx);
-        cx.spawn(Outcome(slot), move |outcome| ClientCommand::Acted(own, outcome));
+        cx.spawn(slot.filled(), move |outcome| ClientCommand::Acted(own, outcome));
     }
 
     fn acted(&mut self, own: Own, outcome: Acted, cx: &mut ModelCx<ForClients>) {
@@ -613,6 +614,13 @@ impl ForClients {
             move || quick::answer(&socket, &line, what).map(drop),
             ClientCommand::Answered,
         );
+    }
+
+    /// Asks notifyd for `request`, and goes on with what it answers.
+    fn ask_notes(&self, request: Request, cx: &mut ModelCx<ForClients>) {
+        let slot = Slot::default();
+        cx.send(&self.notes, NotesCommand::AskFor(request, slot.clone()));
+        cx.spawn(slot.filled(), ClientCommand::Answered);
     }
 
     /// Turns the dark theme as the person would, and notes that the client
@@ -663,6 +671,13 @@ impl Model for ForClients {
     fn acts_on(&self, command: &ClientCommand, on: &mut ActsOn) {
         if let Some((act, _)) = self.acts(command) {
             on.act(act);
+        }
+        if let ClientCommand::SetVolume { .. }
+        | ClientCommand::SetBrightness { .. }
+        | ClientCommand::SetPowerMode { .. }
+        | ClientCommand::SetDoNotDisturb { .. } = command
+        {
+            on.text(t!("for-clients-card-back"), t!("for-clients-card-by-hand"));
         }
         match command {
             ClientCommand::SetVolume { percent } if *percent < QUIETEST && self.reader_speaks() => {
@@ -737,22 +752,16 @@ impl Model for ForClients {
             ClientCommand::SetDark { on } => self.dark(on, cx),
             ClientCommand::SetDoNotDisturb { on } => {
                 let switch = if on { Switch::On } else { Switch::Off };
-                let change = Change::DoNotDisturb(switch);
-                cx.send(&self.notes, NotesCommand::Ask(Request::Set { change }));
-                cx.reply("Done".to_owned());
+                self.ask_notes(Request::Set { change: Change::DoNotDisturb(switch) }, cx);
             }
             ClientCommand::AnswerNotification { id, text } => {
-                cx.send(&self.notes, NotesCommand::Ask(Request::Reply { id, text }));
-                cx.reply("Done".to_owned());
+                self.ask_notes(Request::Reply { id, text }, cx);
             }
             ClientCommand::PressNotificationButton { id, button } => {
-                let request = Request::Press { id, action: Some(button) };
-                cx.send(&self.notes, NotesCommand::Ask(request));
-                cx.reply("Done".to_owned());
+                self.ask_notes(Request::Press { id, action: Some(button) }, cx);
             }
             ClientCommand::ClearNotifications { ids } => {
-                cx.send(&self.notes, NotesCommand::Ask(Request::Clear { ids }));
-                cx.reply("Done".to_owned());
+                self.ask_notes(Request::Clear { ids }, cx);
             }
             ClientCommand::Answered(Ok(())) => cx.reply("Done".to_owned()),
             ClientCommand::Answered(Err(why)) => cx.fail(why),

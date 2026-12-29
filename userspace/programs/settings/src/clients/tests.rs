@@ -8,15 +8,16 @@
 use std::fs;
 use std::time::{Duration, Instant};
 
-use dukui::testing::{Answer as Says, TestApp, TestCall, json};
+use dukui::testing::{AdministratorQuestion, Answer as Says, TestApp, TestCall, json};
 use settings_file::lately::Lately;
 
 use super::*;
 use crate::app;
-use crate::key::Key::{Desktop, Files, Windows};
+use crate::key::Key::{self, Desktop, Files, Windows};
 use crate::tests::Folder;
 
 const NONE: &str = "There is no such setting.";
+const FOR_EVERYONE: &str = "settings.set-for-everyone";
 
 struct Stage {
     app: TestApp,
@@ -56,11 +57,11 @@ impl Stage {
     }
 
     fn set(&mut self, settings: &[(&str, &str)]) -> TestCall {
-        let settings: Vec<Value> = settings
-            .iter()
-            .map(|(setting, value)| json!({"setting": setting, "value": value}))
-            .collect();
-        self.app.mcp_call("settings.set", json!({ "settings": settings }))
+        self.app.mcp_call("settings.set", of(settings))
+    }
+
+    fn set_for_everyone(&mut self, settings: &[(&str, &str)]) -> TestCall {
+        self.app.mcp_call(FOR_EVERYONE, of(settings))
     }
 
     /// Sets `settings` with the person's yes, and gives the changes' numbers.
@@ -94,6 +95,12 @@ impl Stage {
     }
 }
 
+/// The arguments that set `settings`.
+fn of(settings: &[(&str, &str)]) -> Value {
+    let one = |(setting, value): &(&str, &str)| json!({"setting": setting, "value": value});
+    json!({ "settings": settings.iter().map(one).collect::<Vec<Value>>() })
+}
+
 /// The names and the page of a setting that is never offered give what words
 /// that were never a setting give: nothing by a search, and the same refusal
 /// in the same words by everything else.
@@ -103,11 +110,14 @@ fn a_setting_that_is_never_offered_is_not_there_by_any_way() {
     let never: Vec<String> =
         settings().into_iter().filter(|its| its.ai == Ai::Never).map(|its| its.name).collect();
     assert!(never.iter().any(|name| name == "session.lock_after"), "{never:?}");
-    for name in never.iter().map(String::as_str).chain(["nothing.like_this", ""]) {
+    // One of authd's list that no page gives to a client.
+    let others = ["developers.allow", "nothing.like_this", ""];
+    for name in never.iter().map(String::as_str).chain(others) {
         assert_eq!(stage.refused("settings.get", json!({ "settings": [name] })), NONE, "{name}");
         assert_eq!(stage.refused("settings.show", json!({ "setting": name })), NONE, "{name}");
-        let set = json!({ "settings": [{ "setting": name, "value": "on" }] });
-        assert_eq!(stage.refused("settings.set", set), NONE, "{name}");
+        for set in ["settings.set", FOR_EVERYONE] {
+            assert_eq!(stage.refused(set, of(&[(name, "on")])), NONE, "{set}: {name}");
+        }
     }
     for words in ["startup apps", "lock the screen", "own programs", "developers"] {
         let found = stage.told("settings.find", json!({ "words": words }));
@@ -389,4 +399,100 @@ fn a_search_over_every_setting_takes_20_ms_at_most() {
         let fastest = (0..20).map(|_| one()).min().unwrap();
         assert!(fastest <= Duration::from_millis(20), "{words}: {fastest:?}");
     }
+}
+
+/// Two questions for one change teach a person to press through the first.
+#[test]
+fn a_setting_of_the_computer_has_the_trusted_prompt_and_no_card() {
+    let mut stage = Stage::new();
+    let keyboard = stage.folder.files().computer.keyboard;
+    let call = stage.set_for_everyone(&[("keyboard.layout", "de"), ("time.automatic", "on")]);
+    let plan = AdministratorPlan::setting("keyboard.layout", "de");
+    let plan = plan.and_setting("time.automatic", "true");
+    let asked = AdministratorQuestion::Plan { plan, client: Some("Test".into()) };
+    assert_eq!(stage.app.administrator_question(), Some(asked));
+    assert!(!call.is_done());
+    // authd has done it by the time that the answer comes.
+    fs::create_dir_all(keyboard.parent().unwrap()).unwrap();
+    fs::write(keyboard, keymap::setting_text("de")).unwrap();
+    stage.app.answer_plan(Ok(()));
+    assert!(call.result().is_ok(), "{}", call.result().text());
+    assert_eq!(stage.app.administrator_question(), None);
+    assert_eq!(stage.app.cards(), []);
+    let layout = stage.app.mcp_call("settings.get", json!({ "settings": ["keyboard.layout"] }));
+    stage.app.answer_card(Says::Allow);
+    stage.app.settle();
+    assert_eq!(layout.result().structured().unwrap()[0]["now"], "de");
+}
+
+#[test]
+fn a_no_at_the_trusted_prompt_is_a_refusal_like_that_of_a_card() {
+    let mut stage = Stage::new();
+    for (answer, heard) in [
+        (NotAdministered::Canceled, "The person declined."),
+        (NotAdministered::NotAdministrator, "Only an administrator can change this."),
+    ] {
+        let call = stage.set_for_everyone(&[("power.sleep", "900")]);
+        stage.app.answer_plan(Err(answer));
+        assert_eq!(call.result().text(), heard);
+    }
+    assert_eq!(stage.app.cards(), []);
+}
+
+/// A client that takes the one action for the other is led to the right one,
+/// and nobody is asked meanwhile.
+#[test]
+fn each_action_names_the_other_for_a_setting_that_is_not_its_own() {
+    let mut stage = Stage::new();
+    let one = stage.refused(FOR_EVERYONE, of(&[("power.sleep", "off"), ("taskbar.size", "48")]));
+    assert_eq!(one, "taskbar.size is this person's alone: set it with settings.set.");
+    let whole = stage.refused("settings.set", of(&[("taskbar.size", "48"), ("time.zone", "UTC")]));
+    let says = "time.zone is for everyone on this computer: set it with settings.set-for-everyone.";
+    assert_eq!(whole, says);
+    assert_eq!(stage.app.administrator_question(), None);
+    let found = stage.told("settings.find", json!({ "words": "sleep plugged in" }));
+    let sleep = found.as_array().unwrap().iter().find(|its| its["setting"] == "power.sleep");
+    let sleep = sleep.unwrap_or_else(|| panic!("{found}"));
+    assert_eq!(sleep["may"], "change-for-everyone");
+    assert_eq!(
+        (&sleep["takes"], &sleep["now"]),
+        (&json!("off, or 1 to 86400 seconds"), &json!("off"))
+    );
+}
+
+/// A person types a password for no plan that the system then refuses.
+#[test]
+fn what_the_computer_does_not_have_or_take_is_refused_before_anybody_is_asked() {
+    let system = r#"{"fixed": ["taskbar.edge"], "taskbar": {"edge": "left"}}"#;
+    let mut stage = Stage::with("", system);
+    for (settings, why) in [
+        (vec![("time.zone", "Europe/Nowhere")], "time.zone takes one of these: a time zone, "),
+        (vec![("time.zone", "../passwd")], "time.zone takes one of these: "),
+        (vec![("keyboard.layout", "klingon")], "keyboard.layout takes one of these: us, "),
+        (vec![("power.sleep", "0900")], "power.sleep takes one of these: off, or 1 to "),
+        (vec![("copies.daily", "367")], "copies.daily takes one of these: 0 to 366."),
+        (vec![("power.sleep", "off")], "That is what it is."),
+        (vec![("power.sleep", "60"), ("power.sleep", "off")], "power.sleep is there twice."),
+        // There is no lid here to close.
+        (vec![("power.lid-close", "nothing")], NONE),
+        // A manager's word is the same for both actions, and says no more.
+        (vec![("taskbar.edge", "top")], "This cannot be changed here."),
+        (vec![], "Give from 1 to 4 settings in one call."),
+        (vec![("power.sleep", "60"); 5], "Give from 1 to 4 settings in one call."),
+    ] {
+        let why_not = stage.refused(FOR_EVERYONE, of(&settings));
+        assert!(why_not.starts_with(why), "{settings:?}: {why_not}");
+    }
+    assert_eq!(stage.app.administrator_question(), None);
+}
+
+/// What a client has to ask for before it hears it, it cannot find out by
+/// setting it and hearing that it is so.
+#[test]
+fn a_client_does_not_learn_what_an_aid_is_by_trying_to_set_it() {
+    let mut stage = Stage::new();
+    let call = stage.set(&[("magnifier.on", "off")]);
+    let card = stage.app.card().expect("the person is asked");
+    assert!(card.text.contains("off to off"), "{}", card.text);
+    assert!(!call.is_done());
 }

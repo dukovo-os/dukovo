@@ -30,7 +30,8 @@ any program with any environment and descriptors, and draw any window.
 
 - **The words come from the plan.** authd writes them from its own list of settings and
   acts. A plan with a word for the prompt in it is refused, and so is one that the prompt
-  cannot show whole.
+  cannot show whole. Beside what a setting becomes stands what it is, which authd reads
+  itself: a person who reads the new value alone may not know that it is another.
 
 - **What was shown is what is done.** authd reads a plan once and keeps it. After the yes it
   gives that plan, in a sealed memory file, to a child that checks it again and runs the
@@ -51,6 +52,11 @@ any program with any environment and descriptors, and draw any window.
   before the command runs: after a no it never does, after a yes the plan is done, and the
   command can have no other done. So none can say that the prompt asks and then change something
   that was asked about nowhere.
+
+- **Settings has an action of its own for this**, `settings.set-for-everyone`, apart from the
+  one for a person's settings: that an action uses an administrator's rights is true of all its
+  calls. Each names the other for a setting that is not its own. A setting that keeps others out
+  or lets more run, such as `developers.allow`, is on authd's list and is not there for a client.
 
 - **That the prompt asks in the card's place is a word that counts from the sealed image alone**,
   and only for an action that uses an administrator's rights. actionsd shows its card to any

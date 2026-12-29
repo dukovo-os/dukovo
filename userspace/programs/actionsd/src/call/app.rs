@@ -76,6 +76,8 @@ pub(super) struct Peer {
     link: Option<Link>,
     /// The process at its other end.
     pub(super) process: Option<u64>,
+    /// The version of the protocol that it and this program speak.
+    version: u32,
     /// Whether it was started for a client.
     started: bool,
     /// Whether it runs and asked for the connection itself.
@@ -147,6 +149,7 @@ impl Peer {
             way: Way::Asked,
             link: None,
             process: None,
+            version: VERSION,
             started: false,
             wanted: false,
             due: None,
@@ -207,10 +210,12 @@ impl Calls {
         self.apps.get(app).is_some_and(|peer| peer.way == Way::Up)
     }
 
-    /// Tells `app` something, if it is connected.
+    /// Tells `app` something in the version it speaks, if it is connected.
     pub(super) fn say(&self, state: &mut State, app: &AppKey, message: ToApp) {
-        if let Some(link) = self.apps.get(app).and_then(|peer| peer.link) {
-            state.does.push(Does::Tell { link, message });
+        if let Some(peer) = self.apps.get(app)
+            && let Some(link) = peer.link
+        {
+            state.does.push(Does::Tell { link, message: message.in_version(peer.version) });
         }
     }
 
@@ -499,10 +504,12 @@ impl Calls {
                     return Err(Breach("speaks no version there is"));
                 }
                 peer.way = Way::Up;
+                peer.version = version.min(VERSION);
+                let version = peer.version;
                 peer.windows = first_windows(windows);
                 self.app_due(app, None);
                 self.marks.told(app, marks, &|mark| self.apps.get(app)?.left_by(mark));
-                self.say(state, app, ToApp::Hello { version: version.min(VERSION) });
+                self.say(state, app, ToApp::Hello { version });
                 self.say_ended(state, app);
                 self.opened(state, app, first_documents(documents));
                 self.watch_again(state, app, now);

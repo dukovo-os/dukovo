@@ -53,6 +53,10 @@ pub struct Computer {
     pub session: PathBuf,
     /// timedatectl(1).
     pub timedatectl: PathBuf,
+    /// The file with the process number of timed(8), while that runs.
+    pub timed: PathBuf,
+    /// session.toml(5), which has what the computer does when nobody uses it.
+    pub session_settings: PathBuf,
     /// hardware(8).
     pub hardware: PathBuf,
     /// brightness(1).
@@ -118,6 +122,8 @@ impl Computer {
             elevate: "/system/commands/elevate".into(),
             session: "/system/commands/session".into(),
             timedatectl: "/system/commands/timedatectl".into(),
+            timed: "/system/live/timed/pid".into(),
+            session_settings: "/system/settings/session.toml".into(),
             hardware: "/system/commands/hardware".into(),
             brightness: "/system/commands/brightness".into(),
             backlight: "/kernel/class/backlight".into(),
@@ -156,6 +162,8 @@ impl Computer {
             elevate: at("elevate"),
             session: at("session"),
             timedatectl: at("timedatectl"),
+            timed: at("timed"),
+            session_settings: at("session.toml"),
             hardware: at("hardware"),
             brightness: at("brightness"),
             backlight: at("backlight"),

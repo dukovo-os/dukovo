@@ -363,6 +363,9 @@ boot-manager-speech-stick kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtas
 boot-manager-speech-stick tools/xtask/src/image/uefi.rs userspace/programs/installer/
 boot-manager-speech-stick userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
 boot-manager-speech-stick ports/espeak-ng/
+box-programs userspace/programs/actions/ userspace/programs/systools/src/bundles/boxed.rs userspace/programs/systools/src/bundles/boxed/
+box-programs userspace/programs/systools/src/bundles/guarded.rs userspace/programs/systools/src/bundles/run.rs userspace/programs/systools/src/linux/
+box-programs kernel/radix/src/net/space.rs kernel/fs/vfs/ ports/node-24/ ports/python/ ports/git/ tools/xtask/src/bundles.rs
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
 braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs

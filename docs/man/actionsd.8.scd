@@ -64,6 +64,12 @@ started it, never for the file it runs.
 	terminal runs itself, as the window of the actions log does, is the
 	person too, for the person's own requests alone.
 
+*A box*
+	Whatever runs in a box that the person started with *actions box*
+	(*actions*(1)), by a line they typed. It is called by its program and
+	the box, *agent in the box Code*, and keeps what it was allowed as long
+	as the box has the same folders, program and internet.
+
 *One process*
 	Every other client: a script, a program in a terminal, a helper of
 	an app. It is shown under the app or the terminal it came from, and

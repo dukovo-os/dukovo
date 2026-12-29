@@ -39,6 +39,41 @@
 //! Everything the app sends is data to actionsd, which trusts it no
 //! further than the app itself: an app can say wrong words about its own
 //! commands, and never about who asks or about another app.
+//!
+//! # Versions
+//!
+//! An app brings the DukUI it was built with, and the system is updated by
+//! itself, so either side may be the older. The app's hello says the highest
+//! version it speaks ([`VERSION`]), the service's answer the lower of the two,
+//! and both speak that from there on. A message with a word that its reader
+//! does not know ends the connection, so an older peer is sent nothing that
+//! its version did not have: `in_version` of [`ToApp`], [`FromApp`] and
+//! [`Shown`] takes it out.
+//!
+//! Whoever changes a message does all of this, in one change:
+//!
+//! 1. [`VERSION`] goes up by one, unless no released system or SDK has the
+//!    last number yet.
+//! 2. What is new has a serde default, or is a message of its own, so that
+//!    what an older peer says reads as before. Nothing is renamed or removed
+//!    while an app that says it still runs.
+//! 3. `in_version` leaves it out for every version before. Where something
+//!    is lost by that, it is held to the strictest that the older peer can
+//!    say, or refused in plain words ([`Shown::is_asked_whole`]), and the
+//!    person is never asked less.
+//! 4. The absence of a word means the class that the manifest gives the
+//!    action, and a card.
+//! 5. What is new enters [`Shown::digest`] only when it is there, so that both
+//!    count the same digest of the same words.
+//! 6. `src/recorded` gets the messages of the version that was the last, as
+//!    the crate of that version wrote them. The tests read them all, and
+//!    write to such a peer what it wrote itself.
+//!
+//! Version 1 is that of the SDK 1.0.0-alpha.2. Version 2 says how strictly one
+//! call is asked about ([`Shown::stricter`]), what the desktop does for it
+//! ([`Shown::acts`]), that the trusted prompt asks ([`Shown::by_prompt`]) and
+//! what the person answered there ([`End::Declined`]), holds work
+//! ([`ToApp::Hold`]), and knows a client for good ([`Client::key`]).
 
 #![forbid(unsafe_code)]
 
@@ -46,6 +81,7 @@ pub mod frame;
 mod shown;
 #[cfg(test)]
 mod tests;
+mod versions;
 
 use std::num::NonZeroU32;
 
@@ -58,7 +94,7 @@ pub use shown::{Digest, Item, Shown, Stricter};
 /// The version of the protocol this crate speaks. An app built with a
 /// later DukUI than the system's actionsd knows speaks the lower of the
 /// two ([`FromApp::Hello`], [`ToApp::Hello`]).
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The most calls of one app's that are open at once. actionsd holds the
 /// next ones back.
@@ -94,7 +130,9 @@ pub struct Client {
     pub name: String,
     /// What tells it from every other client for good, also once actionsd
     /// or the computer started again, when a number and a name may be
-    /// another's. It says nothing else of the client.
+    /// another's. It says nothing else of the client. Empty from a peer of
+    /// version 1, which knows none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub key: String,
 }
 

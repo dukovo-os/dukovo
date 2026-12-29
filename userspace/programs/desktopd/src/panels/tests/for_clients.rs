@@ -4,15 +4,19 @@
 //! What AI clients ask of the desktop, as a client calls it, with the window
 //! server and actionsd stood in for.
 
-use std::time::Instant;
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use dukui::DesktopAct;
 use dukui::shell::{Acted, ShellDesktops};
-use dukui::testing::{Answer, CallResult};
-use notifications::{Action, Notification, Told};
+use dukui::testing::{Answer, CallResult, TestCall};
+use notifications::{Action, Notification, Request, Told};
 use serde_json::{Value, json};
 
-use super::notes::{asked, came, linked, note, tell_on};
+use super::notes::{came, linked, note, tell_on};
 use super::quick::{lines, sessiond};
 use super::*;
 
@@ -257,12 +261,15 @@ fn notifications_with_codes_are_left_out_and_counted() {
 #[test]
 fn what_a_client_does_with_a_notification_goes_to_notifyd_after_a_yes() {
     let mut stage = stage();
-    let notifyd = linked(&mut stage);
-    let one = note(1, "mail", "Ana", "See you on Thursday");
-    tell_on(&mut stage, 1, Told::Notification(Box::new(one)));
-    assert!(call(&mut stage, "clear-notifications", json!({ "ids": [1] })).is_ok());
-    let requests = asked(&mut stage, &notifyd);
-    assert!(requests.contains(&notifications::Request::Clear { ids: vec![1] }), "{requests:?}");
+    let asked = answers(linked(&mut stage), |_| Some(Told::Done));
+    one_note(&mut stage);
+    let clears = Request::Clear { ids: vec![1] };
+    let call = stage.app.mcp_call("desktop.clear-notifications", json!({ "ids": [1] }));
+    assert!(!asked.lock().unwrap().contains(&clears), "the person said nothing yet");
+    stage.app.answer_card(Answer::Allow);
+    assert!(until_done(&mut stage, &call).is_ok());
+    let asked = asked.lock().unwrap();
+    assert!(asked.contains(&clears), "{asked:?}");
 }
 
 #[test]
@@ -284,12 +291,7 @@ fn sixty_windows_are_listed_in_a_moment() {
 fn each_quick_setting_is_asked_about_as_its_row_says() {
     for (word, class) in crate::for_clients::QUICK {
         let mut stage = stage();
-        let arguments = match word {
-            "volume" | "brightness" => json!({ "percent": 50 }),
-            "power-mode" => json!({ "mode": "saver" }),
-            _ => json!({ "on": true }),
-        };
-        let _call = stage.app.mcp_call(&format!("desktop.set-{word}"), arguments);
+        let _call = stage.app.mcp_call(&format!("desktop.set-{word}"), sets(word));
         let card = stage.app.card().unwrap();
         assert_eq!(card.relaxable, class == crate::for_clients::Class::Changes, "{word}");
     }
@@ -322,20 +324,184 @@ fn a_command_with_no_act_asks_nothing_of_the_window_server() {
     for (command, arguments) in others {
         let mut stage = stage();
         sessiond(&stage, |_| "ok\n");
-        let _notifyd = linked(&mut stage);
-        let one = Notification {
-            reply: Some("Reply".into()),
-            actions: vec![Action { id: "play".into(), label: "Play".into(), does: None }],
-            ..note(1, "mail", "Ana", "Are we on?")
-        };
-        tell_on(&mut stage, 1, Told::Notification(Box::new(one)));
-        stage.app.settle();
+        let notifyd = linked(&mut stage);
+        answers(notifyd, |_| Some(Told::Done));
+        one_note(&mut stage);
         stage.asked();
-        let result = call(&mut stage, command, arguments);
+        let call = stage.app.mcp_call(&format!("desktop.{command}"), arguments);
+        stage.app.answer_card(Answer::Allow);
+        let result = until_done(&mut stage, &call);
         assert!(result.is_ok(), "{command}: {result:?}");
         let asked = stage.asked();
         // The dark theme changes the colors, which the desktop hears of from
         // the window server and asks nothing for.
         assert!(asked.is_empty(), "{command}: {asked:?}");
+    }
+}
+
+/// A notification with a reply and a button, from Ana.
+fn one_note(stage: &mut Stage) {
+    let one = Notification {
+        reply: Some("Reply".into()),
+        actions: vec![Action { id: "play".into(), label: "Play".into(), does: None }],
+        ..note(1, "mail", "Ana", "Are we on?")
+    };
+    tell_on(stage, 1, Told::Notification(Box::new(one)));
+    stage.app.settle();
+}
+
+/// Plays notifyd at the other end of `stream`, which answers each request with
+/// what `told` says of it, in the order they came, and hangs up at one that it
+/// says nothing of. Returns what it was asked so far.
+fn answers(stream: UnixStream, told: fn(&Request) -> Option<Told>) -> Arc<Mutex<Vec<Request>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    thread::spawn(move || {
+        let mut to = stream.try_clone().unwrap();
+        for line in BufReader::new(stream).lines() {
+            let Ok(line) = line else { return };
+            let request = serde_json::from_str(&line).unwrap();
+            let Some(answer) = told(&request) else { return };
+            heard.lock().unwrap().push(request);
+            if writeln!(to, "{}", serde_json::to_string(&answer).unwrap()).is_err() {
+                return;
+            }
+        }
+    });
+    asked
+}
+
+/// Turns the desktop until `call`, whose end hangs on another thread, ends.
+#[track_caller]
+fn until_done(stage: &mut Stage, call: &TestCall) -> CallResult {
+    let until = Instant::now() + Duration::from_secs(20);
+    while !call.is_done() {
+        assert!(Instant::now() < until, "it does not end");
+        thread::sleep(Duration::from_millis(1));
+        stage.app.settle();
+    }
+    call.result()
+}
+
+/// What notifyd is asked for a client.
+fn of_notifyd() -> [(&'static str, Value); 4] {
+    [
+        ("answer-notification", json!({ "id": 1, "text": "Yes" })),
+        ("press-notification-button", json!({ "id": 1, "button": "play" })),
+        ("clear-notifications", json!({ "ids": [1] })),
+        ("set-do-not-disturb", json!({ "on": true })),
+    ]
+}
+
+/// The desktop of [`stage`] with one notification, and the answer to a call of
+/// `command` that the person allowed, with a notifyd that says `told`.
+fn asked_of_notifyd(
+    command: &str,
+    arguments: Value,
+    told: fn(&Request) -> Option<Told>,
+) -> (Stage, CallResult) {
+    let mut stage = stage();
+    answers(linked(&mut stage), told);
+    one_note(&mut stage);
+    let call = stage.app.mcp_call(&format!("desktop.{command}"), arguments);
+    stage.app.answer_card(Answer::Allow);
+    let result = until_done(&mut stage, &call);
+    (stage, result)
+}
+
+/// Whether the desktop asks `request` by itself.
+fn is_its_own(request: &Request) -> bool {
+    matches!(request, Request::FullScreen { .. } | Request::Seen | Request::Picture { .. })
+}
+
+fn how_many_are_kept() -> usize {
+    dukui::Shared::<crate::notes::Notes>::of_app().get().kept().len()
+}
+
+#[test]
+fn what_the_notifications_say_is_done_is_done_and_goes_from_the_desktop() {
+    for (command, arguments) in of_notifyd() {
+        let (_stage, result) = asked_of_notifyd(command, arguments, |_| Some(Told::Done));
+        assert!(result.is_ok(), "{command}: {result:?}");
+        let left = usize::from(command == "set-do-not-disturb");
+        assert_eq!(how_many_are_kept(), left, "{command}");
+    }
+}
+
+#[test]
+fn a_refusal_of_the_notifications_is_what_the_client_hears_and_nothing_goes() {
+    for (command, arguments) in of_notifyd() {
+        let (_stage, result) = asked_of_notifyd(command, arguments, |request| {
+            let refusal = Told::Error("there is no notification 1".into());
+            Some(if is_its_own(request) { Told::Done } else { refusal })
+        });
+        assert!(result.is_error(), "{command}");
+        let why = "This was not done: there is no notification 1.";
+        assert_eq!(result.text(), why, "{command}");
+        assert_eq!(how_many_are_kept(), 1, "{command}");
+    }
+}
+
+#[test]
+fn a_client_does_not_wait_for_notifications_that_are_gone() {
+    let arguments = json!({ "ids": [1] });
+    let hangs_up = |request: &Request| is_its_own(request).then_some(Told::Done);
+    let (mut stage, result) = asked_of_notifyd("clear-notifications", arguments.clone(), hangs_up);
+    let no_answer = "The notifications did not answer, so this may not have happened.";
+    assert_eq!(result.text(), no_answer);
+    // The next is told at once that there is nobody to ask.
+    let result = call(&mut stage, "clear-notifications", arguments);
+    let nobody = "The notifications cannot be reached just now. Nothing was changed.";
+    assert_eq!(result.text(), nobody);
+}
+
+/// The arguments of the command that sets the quick setting `word`.
+fn sets(word: &str) -> Value {
+    match word {
+        "volume" | "brightness" => json!({ "percent": 50 }),
+        "power-mode" => json!({ "mode": "saver" }),
+        _ => json!({ "on": true }),
+    }
+}
+
+#[test]
+fn a_change_that_no_note_can_put_back_says_so_on_its_card() {
+    for (word, _) in crate::for_clients::QUICK {
+        let mut stage = stage();
+        let _call = stage.app.mcp_call(&format!("desktop.set-{word}"), sets(word));
+        let text = stage.app.card().unwrap().text;
+        assert_eq!(text.contains("does not list it"), word != "dark", "{word}: {text}");
+    }
+}
+
+/// Settings has the volume on no row that a client finds, and shows the
+/// brightness, the power mode and do not disturb on rows without a key, which a
+/// client can only have shown to the person.
+#[test]
+fn a_quick_setting_has_the_class_of_the_same_row_of_settings() {
+    use crate::for_clients::{Class, QUICK};
+    let rows = include_str!("../../../../settings/src/ai/classes.txt");
+    let class_of = |row: &str| {
+        let of = |line: &str| Some(line.strip_prefix(row)?.strip_prefix(": ")?.to_owned());
+        rows.lines().find_map(of)
+    };
+    for (word, class) in QUICK {
+        let (row, by_key) = match word {
+            "volume" => {
+                assert!(!rows.contains("volume"), "it has a row: which class is it?");
+                continue;
+            }
+            "brightness" => ("display: display/brightness", false),
+            "power-mode" => ("power: power/power", false),
+            "dark" => ("colors: look.theme", true),
+            "do-not-disturb" => ("notifications: notifications/notifications", false),
+            other => panic!("{other} is new: which row of Settings is it?"),
+        };
+        let same = match class {
+            _ if !by_key => "Read",
+            Class::Changes => "Change",
+            Class::AlwaysAsked => "Ask",
+        };
+        assert_eq!(class_of(row).as_deref(), Some(same), "{word}");
     }
 }

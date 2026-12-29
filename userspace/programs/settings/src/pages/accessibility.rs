@@ -21,7 +21,7 @@ use crate::change::Edit;
 use crate::computer::Outcome;
 use crate::host::{self, Voice};
 use crate::key::Key::{self, Windows};
-use crate::rows::{Row, choice, heading, own, slider, ticks, word_ticks};
+use crate::rows::{Row, Shows, choice, heading, own, slider, ticks, word_ticks};
 use crate::store::{Store, StoreCommand};
 
 const MARK: Key = Windows("reader.mark");
@@ -32,6 +32,9 @@ const FOLLOWED: [&str; 4] = ["pointer", "focus", "caret", "reader"];
 
 /// The voices offered, as eSpeak NG names them.
 const VOICES: [&str; 8] = ["en", "en-us", "de", "es", "fr", "it", "pt", "cs"];
+
+/// How many words a minute eSpeak NG can read.
+const RATES: std::ops::RangeInclusive<u32> = 80..=450;
 
 /// The element that says why the reader was not changed.
 const REFUSED: &str = "reader-refused";
@@ -139,6 +142,9 @@ fn seeing() -> Vec<Row> {
 }
 
 fn reading() -> Vec<Row> {
+    let voices =
+        Can::One { of: VOICES.map(|voice| (voice, voice_name(voice))).into(), unset: None };
+    let rates = Can::Whole(RATES, Shows::Number);
     vec![
         heading(t!("screen-reader")),
         own("reader", [MARK], Reader::new)
@@ -147,7 +153,9 @@ fn reading() -> Vec<Row> {
             .words(t!("reader-words"))
             .ai(Ai::Read)
             .reads()
-            .lets(MARK, t!("reader-mark"), Can::OnOff(None), Ai::Change),
+            .lets(MARK, t!("reader-mark"), Can::OnOff(None), Ai::Change)
+            .for_everyone("reader.voice", t!("whole-reader-voice"), voices, None)
+            .for_everyone("reader.rate", t!("whole-reader-rate"), rates, None),
     ]
 }
 
@@ -480,7 +488,7 @@ impl Reader {
             .accessible_name(t!("reader-voice"))
             .width(Length::Fixed(240.0));
         let speed = dukui::slider(self.shown.rate, ReaderCommand::Rate)
-            .range(80..=450)
+            .range(RATES)
             .step(5)
             .said(|rate| t!("words-a-minute", rate = rate))
             .ends(t!("slow"), t!("fast"))

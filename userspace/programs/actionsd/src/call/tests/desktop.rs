@@ -50,8 +50,8 @@ impl World {
         let link = Link(self.links);
         self.calls.desktop_came(&mut self.state, link, self.now);
         let (windows, documents, marks) = (Vec::new(), Vec::new(), Vec::new());
-        self.app_says(link, FromApp::Hello { version: 1, windows, documents, marks });
-        assert_eq!(self.app_hears(link), [ToApp::Hello { version: 1 }]);
+        self.app_says(link, FromApp::Hello { version: VERSION, windows, documents, marks });
+        assert_eq!(self.app_hears(link), [ToApp::Hello { version: VERSION }]);
         link
     }
 

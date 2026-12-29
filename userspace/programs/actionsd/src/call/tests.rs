@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use dukui_actions_protocol::{
     Answer as ToldApp, Ask, Call, CallNumber, Document, End, FromApp, Go, Held, Mark, Piece, Shown,
-    Target, ToApp, Touched, Window,
+    Target, ToApp, Touched, VERSION, Window,
 };
 use manifest::bundle::actions::{ActionId, AppKind};
 use serde_json::{Value, json};
@@ -34,6 +34,7 @@ mod desktop;
 mod doubt;
 mod held;
 mod logged;
+mod older;
 mod presses;
 mod prompt;
 mod running;
@@ -251,8 +252,11 @@ impl World {
 
     fn app_runs_with(&mut self, app: &App, windows: Vec<Window>, marks: Vec<Mark>) -> Link {
         let link = self.app_is_reached(app);
-        self.app_says(link, FromApp::Hello { version: 1, windows, documents: Vec::new(), marks });
-        let hello = ToApp::Hello { version: 1 };
+        self.app_says(
+            link,
+            FromApp::Hello { version: VERSION, windows, documents: Vec::new(), marks },
+        );
+        let hello = ToApp::Hello { version: VERSION };
         let hellos = self.take(|does| match does {
             Does::Tell { link: to, message } if *to == link && *message == hello => Some(()),
             _ => None,

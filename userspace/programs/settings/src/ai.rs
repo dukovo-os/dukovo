@@ -24,6 +24,7 @@
 use std::ops::RangeInclusive;
 
 use dukui::{Text, t};
+use file_work::administrator::VALUE_MAX;
 use serde_json::{Value, json};
 use settings_file::hours::minute_of_day;
 
@@ -32,6 +33,10 @@ use crate::pages::{PAGES, Page};
 use crate::rows::Shows;
 use crate::search::Finds;
 use crate::store::{Store, rounded};
+use crate::whole::{self, after};
+
+/// The most seconds of [`Can::After`]: a day.
+const DAY: u32 = 24 * 60 * 60;
 
 /// What an AI client may do with a setting, from the freest to the strictest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +72,15 @@ pub enum Can {
     Number(RangeInclusive<f64>),
     /// A time of the day, "HH:MM". Without a value it is this one.
     Time(&'static str),
+    /// So many seconds after the last touch, up to a day, or `off`.
+    After,
+    /// A name that the computer looks up.
+    Name {
+        /// Which, for a client.
+        such: String,
+        /// What one is called.
+        said: fn(&str) -> Text,
+    },
     /// What the person alone sets, on its page.
     ByHand,
 }
@@ -81,8 +95,11 @@ pub struct Setting {
     pub name: String,
     /// The row of the page that has it, by the name it is scrolled to by.
     pub row: &'static str,
-    /// Its key, unless it is an element.
+    /// Its key, unless it is an element or of the whole computer.
     pub key: Option<Key>,
+    /// Whether it is of the whole computer, by the name that authd(8) lists it
+    /// by ([`crate::whole`]).
+    pub whole: bool,
     /// What the page calls it.
     pub title: Text,
     /// What it is called away from its page: with the page, where another
@@ -144,6 +161,8 @@ impl Can {
                 None => Text::data(&word_of(&value)),
             },
             Can::Time(_) => Text::data(&word_of(&value)),
+            Can::After => after(word_of(&value).parse().unwrap_or(0)),
+            Can::Name { said, .. } => said(&word_of(&value)),
             Can::ByHand => Text::verbatim(""),
         }
     }
@@ -163,9 +182,11 @@ impl Can {
         }
     }
 
-    /// The value of `key` that a client writes as `word`, if it can be that.
+    /// The value of `key`, or of a setting of the whole computer, that a
+    /// client writes as `word`, if it can be that.
     #[must_use]
-    pub fn read(&self, key: Key, word: &str) -> Option<Value> {
+    pub fn read(&self, key: Option<Key>, word: &str) -> Option<Value> {
+        let value_of = |word: &str| key.map_or_else(|| word.into(), |key| key.value_of(word));
         match self {
             Can::OnOff(words) => {
                 let on = match word {
@@ -175,9 +196,7 @@ impl Can {
                 };
                 Some(words.map_or(json!(on), |[ticked, not]| json!(if on { ticked } else { not })))
             }
-            Can::One { of, .. } => {
-                of.iter().any(|(its, _)| *its == word).then(|| key.value_of(word))
-            }
+            Can::One { of, .. } => of.iter().any(|(its, _)| *its == word).then(|| value_of(word)),
             Can::Whole(range, _) => {
                 word.parse::<u32>().ok().filter(|number| range.contains(number)).map(Value::from)
             }
@@ -186,6 +205,13 @@ impl Can {
                 Some(rounded(number))
             }
             Can::Time(_) => minute_of_day(word).map(|_| json!(word)),
+            // Written in one way only, as authd takes it.
+            Can::After => {
+                let seconds = word.parse::<u32>().ok().filter(|it| (1..=DAY).contains(it));
+                let is = word == "off" || seconds.is_some_and(|it| it.to_string() == word);
+                is.then(|| json!(word))
+            }
+            Can::Name { .. } => is_name(word).then(|| json!(word)),
             Can::ByHand => None,
         }
     }
@@ -201,6 +227,8 @@ impl Can {
             }
             Can::Number(range) => format!("{} to {}", range.start(), range.end()),
             Can::Time(_) => "00:00 to 23:59".to_owned(),
+            Can::After => format!("off, or 1 to {DAY} seconds"),
+            Can::Name { such, .. } => such.clone(),
             Can::ByHand => "set on its page alone".to_owned(),
         }
     }
@@ -221,11 +249,24 @@ impl Setting {
         self.ai != Ai::Never && self.there.is_none_or(|there| there(store))
     }
 
-    /// What it is now, or nothing for an element.
+    /// What it is now, or nothing for an element, and for a setting of the
+    /// whole computer that cannot be read.
     #[must_use]
     pub fn now(&self, store: &Store) -> Value {
+        if self.whole {
+            let word = whole::now(store.computer(), &self.name);
+            return word.and_then(|word| self.can.read(None, &word)).unwrap_or(Value::Null);
+        }
         self.key.map_or(Value::Null, |key| self.can.now(&store.value(key)))
     }
+}
+
+/// Whether `word` can be a name that the computer looks up: no option of a
+/// command, and no way out of a folder. authd(8) holds each plan to the same.
+fn is_name(word: &str) -> bool {
+    word.len() <= VALUE_MAX
+        && word.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_/+".contains(&b))
 }
 
 /// Whether `key` going from `from` to `to` may leave the person unable to go

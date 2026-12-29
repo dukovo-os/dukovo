@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 #
 # What an AI client may do with each setting: its page, its name and its
-# class (settings/src/ai.rs says what the classes are). Before a line here
-# changes, think of who loses by it.
+# class (settings/src/ai.rs says what the classes are). One "for everyone" is
+# the computer's, and a change of it has the system's trusted prompt. Before a
+# line here changes, think of who loses by it.
 display: display/screens: Read
 display: display/brightness: Read
 display: display/night-light: Read
@@ -15,9 +16,19 @@ clipboard: clipboard.hours: Change
 power: power/power: Read
 power: session.lock_after: Never
 power: session.lock_on_lid: Never
+power: power.screen-off: Ask, for everyone
+power: power.screen-off-on-battery: Ask, for everyone
+power: power.sleep: Ask, for everyone
+power: power.sleep-on-battery: Ask, for everyone
+power: power.lid-close: Ask, for everyone
+power: power.lid-close-on-battery: Ask, for everyone
+power: power.power-button: Ask, for everyone
+power: power.battery-critical-does: Ask, for everyone
 storage: storage/storage: Read
 storage: trash.days: Change
 storage: storage/copies: Read
+storage: copies.daily: Ask, for everyone
+storage: copies.weekly: Ask, for everyone
 developers: developers/developers: Never
 wallpaper: wallpaper/pictures: Read, read when asked
 wallpaper: wallpaper.fit: Change
@@ -102,6 +113,7 @@ mouse: touchpad.click: Change
 mouse: trackpoint.speed: Change
 mouse: trackpoint.middle_scroll: Change
 keyboard: keyboard/layout: Read, read when asked
+keyboard: keyboard.layout: Ask, for everyone, read when asked
 keyboard: keyboard.repeat_delay_ms: Change
 keyboard: keyboard.repeat_rate: Change
 keyboard: keyboard/try: Read
@@ -153,6 +165,8 @@ date-and-time: date-and-time/time-zone: Read, read when asked
 date-and-time: region.hours: Change, read when asked
 date-and-time: region.date: Change, read when asked
 date-and-time: region.first_day: Change, read when asked
+date-and-time: time.zone: Ask, for everyone, read when asked
+date-and-time: time.automatic: Ask, for everyone, read when asked
 date-and-time: taskbar.date: Change
 date-and-time: taskbar.seconds: Change
 accessibility: look.size: Change, read when asked
@@ -170,6 +184,8 @@ accessibility: magnifier.shape: Change, read when asked
 accessibility: magnifier.pointer: Change, read when asked
 accessibility: accessibility/reader: Read, read when asked
 accessibility: reader.mark: Change, read when asked
+accessibility: reader.voice: Ask, for everyone, read when asked
+accessibility: reader.rate: Ask, for everyone, read when asked
 accessibility: keyboard.sticky_keys: Ask, read when asked
 accessibility: keyboard.slow_keys: Ask, read when asked
 accessibility: keyboard.slow_keys_delay_ms: Ask, read when asked

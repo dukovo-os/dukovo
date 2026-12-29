@@ -70,6 +70,7 @@ use manifest::service::Ports;
 
 use super::advice::Developed;
 use super::app_data::{self, Folders, Wanted};
+use super::boxed;
 use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
 use super::developed::{asks, opened};
@@ -574,7 +575,11 @@ fn add_ons_folder(found: &Found, uid: u32) -> Result<String, String> {
         bundled::EVERYONE.to_string()
     } else {
         let user = bundled::account(uid)?;
-        format!("{}/{}", user.home.trim_end_matches('/'), bundled::APPLICATIONS)
+        let home = user.home.trim_end_matches('/');
+        // A box reads the person's applications, and keeps its add-ons in
+        // its own home.
+        let within = if boxed::inside().is_some() { ".add-ons" } else { bundled::APPLICATIONS };
+        format!("{home}/{within}")
     };
     let add_ons = format!("{applications}/{}", bundled::ADD_ONS);
     for path in [&applications, &add_ons] {
@@ -617,6 +622,10 @@ fn stamp(path: &str) -> Option<(i64, i64, u64)> {
 
 /// Has bundled link the commands of the person's add-ons anew.
 fn link_add_ons() -> Result<(), String> {
+    // A box has its own, which no session of the person's finds.
+    if boxed::inside().is_some() {
+        return Ok(());
+    }
     let (_stream, mut input) = ask(&Request::AddOns, None)?;
     match answer(&mut input).map_err(|f| f.message)? {
         Answer::Ok(_) => Ok(()),
@@ -966,6 +975,10 @@ pub(crate) fn allowed_your_access(found: &Found, said: &[Grant]) -> bool {
 /// Whether a command of `found`'s bundle that runs with your access may:
 /// once the person allowed runs-with-your-access, asked with a warning.
 fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
+    // In a box it has what the box has, which the person chose.
+    if boxed::inside().is_some() {
+        return Ok(());
+    }
     let request = your_access_request();
     let grant = said.iter().find(|g| g.permission == YOUR_ACCESS);
     let step = match grants::step(&found.id, YOUR_ACCESS, &request, grant)? {
@@ -1415,8 +1428,10 @@ fn start_once(
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = chosen(&sealed, choice).map_err(fail)?;
-    let by_authd =
-        chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid());
+    let in_box = boxed::inside().is_some();
+    let by_authd = !in_box
+        && chosen.runs_with != RunsWith::YourAccess
+        && started_by_authd(sysapi::process::uid());
     if hearing.is_some_and(|hearing| hearing.trace.is_some()) {
         let boxed = by_authd && sealed.manifest.runtime != Runtime::Linux;
         tracing::may(true, boxed).map_err(|why| fail(format!("{}: {why}", found.id)))?;
@@ -1464,17 +1479,16 @@ fn start_chosen(
     let program = open_program(sealed, &chosen.path).map_err(fail)?;
     let path = format!("{}/{}", sealed.path, chosen.path);
     let args = [&chosen.arguments[..], args].concat();
+    // In a box each program is one of the box, which has nothing that the
+    // box does not have.
+    let in_box = boxed::inside().is_some();
+    let your_access_too = in_box || chosen.runs_with == RunsWith::YourAccess;
     if sealed.manifest.runtime == Runtime::Linux {
-        let linux = Linux {
-            found,
-            said,
-            sealed,
-            your_access: chosen.runs_with == RunsWith::YourAccess,
-            program: &chosen.program,
-        };
+        let linux =
+            Linux { found, said, sealed, your_access: your_access_too, program: &chosen.program };
         return linux.run(program, path, chosen.arg0.clone(), args, by).map(Ended::With);
     }
-    if chosen.runs_with == RunsWith::YourAccess {
+    if your_access_too {
         your_access(found, said).map_err(fail)?;
         by.runs(&sealed.manifest);
         // As a program of the system's: with all the caller holds, and so
@@ -1674,6 +1688,9 @@ impl Linux<'_> {
 fn your_jit(found: &Found, manifest: &Manifest, said: &[Grant]) -> Result<Option<bool>, String> {
     const JIT: &str = "memory.jit";
     let Some(request) = manifest.permissions.get(JIT) else { return Ok(None) };
+    if boxed::inside().is_some() {
+        return Ok(Some(request.need == Need::Required));
+    }
     let grant = said.iter().find(|g| g.permission == JIT);
     let step = match grants::step(&found.id, JIT, request, grant)? {
         Step::Ask => grants::answered(&found.id, JIT, request, &ask_person(found, JIT)?)?,
@@ -2283,6 +2300,19 @@ pub(crate) mod sandbox {
         let held = held();
         let end = startup::SLOT_NETWORK + startup::NETWORK_SLOTS;
         let mut to = startup::SLOT_NETWORK;
+        // In a box: the network space it is in.
+        let space = capability::info(&SYS, startup::SLOT_NETWORK);
+        if space.is_ok_and(|info| info.kind == ObjectKind::NetworkSpace) {
+            return process::share(
+                &SYS,
+                child,
+                startup::SLOT_NETWORK,
+                startup::SLOT_NETWORK,
+                Rights::ALL,
+                0,
+            )
+            .map_err(failed("giving it its network".into()));
+        }
         let mut give = |from: u32, first: u32, count: u32, right: Rights| -> Result<(), String> {
             if to >= end {
                 return Err("it asks for more ranges of ports than a program holds".into());

@@ -32,6 +32,7 @@ use crate::look::{Face, press, title};
 use crate::rows::{Row, own};
 use crate::start::Starter;
 use crate::store::{Changes, Store, StoreCommand};
+use crate::whole::after;
 
 const LOCK_AFTER: Key = Windows("session.lock_after");
 const LOCK_ON_LID: Key = Windows("session.lock_on_lid");
@@ -131,8 +132,55 @@ fn rows() -> Vec<Row> {
             .words(t!("power-search"))
             .ai(Ai::Read)
             .lets(LOCK_AFTER, t!("lock-screen"), Can::ByHand, Ai::Never)
-            .lets(LOCK_ON_LID, t!("lock-on-sleep"), Can::ByHand, Ai::Never),
+            .lets(LOCK_ON_LID, t!("lock-on-sleep"), Can::ByHand, Ai::Never)
+            .for_everyone("power.screen-off", Sets::ScreenOff.name(), Can::After, None)
+            .for_everyone(
+                "power.screen-off-on-battery",
+                Sets::ScreenOffOnBattery.name(),
+                Can::After,
+                Some(on_battery),
+            )
+            .for_everyone("power.sleep", Sets::Sleep.name(), Can::After, None)
+            .for_everyone(
+                "power.sleep-on-battery",
+                Sets::SleepOnBattery.name(),
+                Can::After,
+                Some(on_battery),
+            )
+            .for_everyone("power.lid-close", Sets::Lid.name(), can(Sets::Lid), Some(with_lid))
+            .for_everyone(
+                "power.lid-close-on-battery",
+                Sets::LidOnBattery.name(),
+                can(Sets::LidOnBattery),
+                Some(|store| with_lid(store) && on_battery(store)),
+            )
+            .for_everyone(
+                "power.power-button",
+                Sets::PowerButton.name(),
+                can(Sets::PowerButton),
+                None,
+            )
+            .for_everyone(
+                "power.battery-critical-does",
+                Sets::BatteryCriticalDoes.name(),
+                can(Sets::BatteryCriticalDoes),
+                Some(on_battery),
+            ),
     ]
+}
+
+/// What `of`, which takes a word, can be.
+fn can(of: Sets) -> Can {
+    let words = words_of(of).iter().map(|word| (*word, does(of, word)));
+    Can::One { of: words.collect(), unset: None }
+}
+
+fn on_battery(store: &Store) -> bool {
+    has_battery(&store.computer().power_supply)
+}
+
+fn with_lid(store: &Store) -> bool {
+    has_lid(&store.computer().inputs)
 }
 
 /// A key of session.toml(5) that the page sets, by the name of its option.
@@ -348,16 +396,6 @@ fn uses(starter: &Starter, terminal: &Path) -> Result<(), Text> {
 fn hear(session: &Path) -> Result<Said, Text> {
     let text = computer::ask(session, &["settings", "--json"])?;
     serde_json::from_str(&text).map(Said).map_err(|_| t!("computer-unread"))
-}
-
-/// A time of `seconds` in the words of a box.
-fn after(seconds: u64) -> Text {
-    match seconds {
-        0 => t!("never"),
-        seconds if seconds % 3600 == 0 => t!("after-hours", hours = seconds / 3600),
-        seconds if seconds % 60 == 0 => t!("after-minutes", minutes = seconds / 60),
-        seconds => t!("after-seconds", seconds = seconds),
-    }
 }
 
 /// `times` with `now` among them, in order, and never last.
