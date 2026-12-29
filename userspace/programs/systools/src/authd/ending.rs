@@ -20,7 +20,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use accounts::request::Answer;
+use accounts::request::{Answer, StartedFor};
 
 use super::screens::failed;
 use super::{Authd, END_PASSES, Files, Peer, people, run_notes};
@@ -219,8 +219,8 @@ impl System for Machine<'_> {
         let numbers: Vec<String> = processes.iter().map(u64::to_string).collect();
         let mut command = vec![KILL, "-KILL"];
         command.extend(numbers.iter().map(String::as_str));
-        let started =
-            self.authd.start_in_screen(self.files, self.number, self.user, &command, None);
+        let command = (&*command, StartedFor::Person);
+        let started = self.authd.start_in_screen(self.files, self.number, self.user, command, None);
         started.map(|_| ())
     }
 

@@ -77,6 +77,12 @@ path = [
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The names of the system's commands, a line each, which the SDK reads whole.
+[[annotations]]
+path = "userspace/programs/sdk/app-build/src/system-commands.txt"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # JSON has no comments.
 [[annotations]]
 path = [
@@ -90,14 +96,16 @@ SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The catalog's keys and signed TUF metadata (ADR 0381), and the system
 # releases' (ADR 0467): JSON, signed as written, so a header could not be
-# added even if JSON had comments; and the release keys in PEM, which
-# openssl reads as they are (ADR 0779).
+# added even if JSON had comments; and the release keys and the Secure Boot
+# certificates, which openssl and firmware read as they are (ADR 0779).
 [[annotations]]
 path = [
   "catalog/keys/*.json",
   "catalog/metadata/*.json",
   "releases/keys/*.json",
   "releases/keys/*.pem",
+  "releases/keys/secure-boot/*.der",
+  "releases/keys/secure-boot/*.pem",
   "releases/metadata/*.json",
   "releases/stand-in-root.json",
 ]
@@ -373,9 +381,17 @@ SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
 # The system's default user and group lists (ADR 0090) and the console
-# greeting (consoled(8)), whose formats have no comments.
+# greeting (consoled(8)), whose formats have no comments, and those of
+# earlier releases.
 [[annotations]]
-path = ["userspace/defaults/group", "userspace/defaults/issue", "userspace/defaults/passwd"]
+path = [
+    "userspace/defaults/group",
+    "userspace/defaults/issue",
+    "userspace/defaults/passwd",
+    "userspace/earlier-settings/*/group",
+    "userspace/earlier-settings/*/issue",
+    "userspace/earlier-settings/*/passwd",
+]
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
@@ -608,10 +624,24 @@ path = "userspace/programs/dukui/dukui-gallery/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 
+# The pages that the examples of printing give
+# (userspace/programs/sdk/examples/src/guides/printing.rs).
+[[annotations]]
+path = "userspace/programs/sdk/examples/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
 # Atlas's window as it is expected to look, drawn by its own tests
 # (userspace/programs/atlas/src/work_window/tests/pictures.rs).
 [[annotations]]
 path = "userspace/programs/atlas/tests/golden/*.png"
+SPDX-FileCopyrightText = "2026 The Dukovo contributors"
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+# The marks on a file's icon as they are expected to look, drawn by their own
+# test (userspace/programs/file-kit/src/marks.rs).
+[[annotations]]
+path = "userspace/programs/file-kit/tests/golden/*.png"
 SPDX-FileCopyrightText = "2026 The Dukovo contributors"
 SPDX-License-Identifier = "Apache-2.0 OR MIT"
 

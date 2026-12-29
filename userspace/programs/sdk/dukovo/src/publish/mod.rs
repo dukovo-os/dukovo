@@ -17,6 +17,7 @@
 //! without the key does the first and leaves the package, and one that has
 //! it does the second with `--built`, and runs nothing of the app's.
 
+pub mod committed;
 mod first;
 mod git;
 mod github;
@@ -30,8 +31,9 @@ mod place;
 mod site;
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
-use app_build::bundle::{FILE, Kind, Publish};
+use app_build::bundle::{Kind, Publish};
 use app_build::cargo::Profile;
 use app_build::project::Project;
 use app_build::stage;
@@ -84,16 +86,13 @@ pub const PUBLISH: Command = Command {
         flag("because", Some("WORDS"), "why it is withdrawn, for the people who have it"),
         flag("harmful", None, "the withdrawn version does harm: computers stop it at once"),
         flag("renew", None, "sign the feed again, for the next 30 days"),
+        flag("reproducible", None, "the same file on every system; the app is a little slower"),
         flag(
             "built",
             Some("FOLDER"),
             "publish the package another job of CI built, tested and packed",
         ),
-        flag(
-            FIRST,
-            None,
-            "it is the app's first version, where its address cannot be reached to see",
-        ),
+        flag(FIRST, None, "it is the app's first version, where there is a reason to doubt it"),
         flag("key", Some("FILE"), "sign with the key in this file"),
     ],
     words: &[],
@@ -110,6 +109,12 @@ fn publish(env: &Env, given: &Given) -> Result<()> {
         && let Some(option) = ["because", "harmful"].iter().find(|option| given.has(option))
     {
         return Err(Error::new(format!("--{option} is for --withdraw VERSION")));
+    }
+    if given.has("reproducible")
+        && let Some(way) = ways.iter().find(|way| **way != "test")
+    {
+        return Err(Error::new("--reproducible is for a version that is built here")
+            .hint(format!("With --{way} nothing is built. `dukovo pack` takes the option too.")));
     }
     let folder = work::app_folder(env)?;
     if let Some(version) = given.value("withdraw") {
@@ -160,6 +165,8 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     let built = given.value("built").map(|built| env.here.join(built));
     let is_test = given.has("test");
     let version = project.version()?.to_string();
+    // Before the look at the files, so that none is changed between the two.
+    let began = SystemTime::now();
     let commit = commit_of(&git, &project, &publish, built.as_deref())?;
     if is_a_job() && !is_test && !git.has_tag_here(&tag_of(&version))? {
         return Err(Error::new(format!("the tag {} is not at this commit", tag_of(&version)))
@@ -231,7 +238,8 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
             (bundle, work, left.join(page::PICTURES))
         }
         None => {
-            let staged = made(env, &site, before.as_deref())?;
+            let staged = made(env, &site, before.as_deref(), pack::profile(given))?;
+            check_made_of(&git, folder, (&commit, began), &staged)?;
             let pictures = staged.builds.join(page::PICTURES);
             (staged.folder, staged.builds, pictures)
         }
@@ -241,9 +249,14 @@ fn put_out(env: &Env, given: &Given, folder: &Path) -> Result<()> {
     }
     let version = site.version()?.to_string();
     let file = work.join(pack::file_name(&site.project, &version));
-    pack::sign_and_pack(&bundle, &site.project.bundle.id, &site.key, &file)?;
+    pack::sign_and_pack(&bundle, &site.project.bundle, &site.key, &file)?;
     let bytes = std::fs::read(&file).context(|| format!("reading {}", file.display()))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    if !is_test {
+        // Its number may have been out before the feed that there is.
+        let sha256 = crate::hash::hex(&dkv::sums::sha256(&bytes));
+        site.is_released(&version, bytes.len() as u64, &sha256)?;
+    }
     let size = size_in_words(bytes.len() as u64);
     let signer = key::short(&site.key.public());
     good(env, "pack", &format!("pack: {name}, {size}, signed by {signer}"));
@@ -354,25 +367,36 @@ fn commit_of(
              Commit them, or put them aside with `git stash --include-untracked`.",
         ));
     }
-    let files = stage::own_files(project).map_err(|wrong| wrong.error(&project.folder))?;
-    let mut files: Vec<String> = files
-        .values()
-        .map(|file| file.components().map(|part| part.as_os_str().to_string_lossy()))
-        .map(|parts| parts.collect::<Vec<_>>().join("/"))
-        .collect();
-    let of_the_build = [FILE, "Cargo.toml", "Cargo.lock"];
-    let of_the_build = of_the_build.into_iter().filter(|name| project.folder.join(name).exists());
-    files.extend(of_the_build.map(str::to_string));
-    let unknown = git.unknown(&project.folder, &files)?;
+    let unknown = git.unknown(&project.folder, &committed::files_of(project)?)?;
     if !unknown.is_empty() {
-        return Err(Error::new(format!("Git ignores {}", git::named(&unknown))).hint(
-            "The version is made of them, and could not be made again from its commit.\n\
-             Take them out of .gitignore, or add them with `git add --force`.",
-        ));
+        return Err(committed::ignored(&unknown));
     }
     git.head()?.ok_or_else(|| {
         Error::new("the repository has no commit yet").hint("git add . && git commit")
     })
+}
+
+/// Checks that the project in `folder` is at `commit` still, as it was when
+/// this `began`, and that `staged` was made of it. A build takes minutes, in
+/// which the developer goes on working, and packing itself brings `commands/`
+/// up to date with the code.
+fn check_made_of(
+    git: &Git,
+    folder: &Path,
+    (commit, began): (&str, SystemTime),
+    staged: &Staged,
+) -> Result<()> {
+    let (project, publish) = published(folder)?;
+    let again = "A version is made of one commit. Nothing was published: run the command again.";
+    if commit_of(git, &project, &publish, None)? != commit {
+        let error = "the project is at another commit than when this began";
+        return Err(Error::new(error).hint(again));
+    }
+    if let Some(program) = &staged.program {
+        committed::check_sources(git, folder, (program, &staged.builds), began)?;
+    }
+    parcel::hold_to(&project, &staged.folder)
+        .map_err(|why| Error::new(format!("what was packed {why}")).hint(again))
 }
 
 /// Says that `version` is out already. What of it is not done, as when the
@@ -404,15 +428,16 @@ fn is_out(
     Ok(())
 }
 
-/// Checks, builds and tests the app, and gives what was made. `before`
-/// is the manifest of the version that is out, which it is compared with.
-fn made(env: &Env, site: &Site, before: Option<&str>) -> Result<Staged> {
+/// Checks, builds with `profile` and tests the app, and gives what was made.
+/// `before` is the manifest of the version that is out, which it is compared
+/// with.
+fn made(env: &Env, site: &Site, before: Option<&str>, profile: Profile) -> Result<Staged> {
     if let Some(before) = before {
         // What people have is what counts, whatever was packed here since.
         let builds = pack::builds_of(env, &site.project)?;
         pack::keep(&check::packed(&builds, &site.project.bundle.id), before)?;
     }
-    let staged = pack::stage_app(env, Profile::Release, For::Pack)?;
+    let staged = pack::stage_app(env, profile, For::Pack)?;
     let previews = match staged.previews {
         0 => String::new(),
         1 => " in 1 preview".to_string(),

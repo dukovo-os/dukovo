@@ -140,6 +140,9 @@ pub(crate) fn describe(
             path.pop();
         }
     }
+    if node.modifiers.still {
+        children.iter_mut().for_each(only_read);
+    }
     link_labels(&mut children);
     if let Some(widget) = &node.state {
         let groups = widget.access_groups();
@@ -223,7 +226,12 @@ pub(crate) fn describe(
         children.clear();
     }
     if written.role().is_none() {
-        out.append(&mut children);
+        if out.is_empty() {
+            // Nothing is copied through the wrappers around one element.
+            *out = children;
+        } else {
+            out.append(&mut children);
+        }
         return;
     }
     out.push(AccessNode {
@@ -236,6 +244,14 @@ pub(crate) fn describe(
         children,
         part: None,
     });
+}
+
+/// Has nothing offered of `node` and what is in it but to be read.
+fn only_read(node: &mut AccessNode) {
+    node.node.offer_nothing();
+    node.offers.clear();
+    node.sends = None;
+    node.children.iter_mut().for_each(only_read);
 }
 
 /// The words a hover card's content shows, in reading order, which the

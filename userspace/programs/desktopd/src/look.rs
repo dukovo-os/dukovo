@@ -36,7 +36,7 @@ pub use plate::{AppFace, Face, Plate, mark, plate};
 pub use strokes::{Stroke, letter, strokes};
 pub use toned::{Under, toned};
 pub use wheel::wheel;
-pub use words::{Words, aside, heading, link, name, on_accent, small_heading, words};
+pub use words::{Words, aside, heading, link, name, on_accent, small_heading, unsaved, words};
 
 /// White that lets all but `share` of what is under it through.
 fn white(share: f32) -> Color {

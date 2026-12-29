@@ -548,8 +548,10 @@ fn worker(root: &std::path::Path) -> (Worker, Keys) {
         shares: vec![Share {
             name: "Docs".into(),
             folder: root.to_string_lossy().into_owned(),
+            inode: None,
             comment: String::new(),
             read_only: true,
+            smb: true,
             nfs: Vec::new(),
             nfs_sec: Vec::new(),
         }],
@@ -634,6 +636,7 @@ fn the_worker_seeds_reach_the_commands() {
     let root = folder().join("..").join(format!("smbd-seeds-{}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(root.join("sub")).unwrap();
+    let root = fs::canonicalize(&root).unwrap();
     fs::write(root.join("a.txt"), b"seed\n").unwrap();
     let denied = wire::status::ACCESS_DENIED;
     let expected: [&[u32]; 4] = [

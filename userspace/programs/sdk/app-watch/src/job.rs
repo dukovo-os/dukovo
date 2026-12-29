@@ -205,7 +205,8 @@ pub fn in_a_group(cmd: &mut Command) {
     }
 }
 
-/// Ends `child`, which [`in_a_group`] started, and the programs it started.
+/// Ends `child`, which [`in_a_group`] started, and on Unix the programs it
+/// started.
 pub fn end(child: &mut Child) {
     #[cfg(unix)]
     {
@@ -213,7 +214,8 @@ pub fn end(child: &mut Child) {
         // One that has ended is not there to be ended.
         let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
     }
-    // On Windows Cargo has the programs it starts end with it.
+    // On Windows this ends `child` alone. Cargo has the programs it starts end
+    // with it; what an app or a program of tests started runs on.
     #[cfg(not(unix))]
     let _ = child.kill();
 }

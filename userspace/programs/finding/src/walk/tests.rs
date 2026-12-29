@@ -6,7 +6,8 @@ use std::ops::ControlFlow;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::{FAR, Inside, Look, Step, leads_to_folder, target, walk};
+use super::{FAR, Found, Inside, Look, Step, leads_to_folder, target, walk};
+use crate::ask::{Answer, Find};
 use crate::order::Why;
 use crate::question::Question;
 use crate::text;
@@ -180,4 +181,32 @@ fn a_walk_ends_when_it_is_told_to() {
     assert_eq!((near.unwrap().len(), steps), (0, 2));
     let nothing = |_: Step| ControlFlow::Continue(());
     assert!(walk(&look("/no/such", &Question::read("a")), None, &mut { nothing }).is_err());
+}
+
+#[test]
+fn a_folder_that_cannot_be_read_is_counted() {
+    let scratch = Scratch::new("unlisted", &[("a/tax", "x"), ("b/tax", "x")]);
+    let top = scratch.0.to_str().unwrap().to_owned();
+    let find = Find { question: Question::read("tax"), most: 10, ..Find::default() };
+    let mut found = Found::default();
+    let gone = format!("{top}/gone");
+    let walk = |found: &mut Found, folder: &str, say: &mut dyn FnMut(Answer) -> ControlFlow<()>| {
+        let look = look(folder, &find.question);
+        assert!(found.walk(&look, &find, &mut Plain, say).is_continue());
+    };
+    walk(&mut found, &gone, &mut |_| ControlFlow::Continue(()));
+    assert_eq!((found.done.unlisted, &found.done.first_unlisted), (1, &Some(gone.clone())));
+    // Those in the folder are listed one after the other: the second is
+    // gone once the first was told of.
+    walk(&mut found, &top, &mut |answer| {
+        if let Answer::Found(rows) = answer {
+            for row in rows {
+                let other = if row.path.ends_with("a/tax") { "b" } else { "a" };
+                let _ = fs::remove_dir_all(scratch.0.join(other));
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    assert_eq!((found.done.unlisted, found.done.first_unlisted), (2, Some(gone)));
+    assert_eq!(found.done.found, 1);
 }

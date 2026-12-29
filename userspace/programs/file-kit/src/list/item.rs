@@ -47,7 +47,7 @@ pub struct Access {
     /// What the person may do with it.
     pub may: May,
     /// Whether an access list lets others at it whom its rights do not
-    /// name.
+    /// name. One who may only come through a folder is not one of them.
     pub shared: bool,
     /// Whether it came from elsewhere and is a program or a script, about
     /// which somebody is asked before it first runs (ADR 1228).
@@ -176,7 +176,8 @@ impl Found {
 pub struct Item {
     /// What the row is known by, in the list, the selection and commands:
     /// its name, or its path where the list gathers files of many folders:
-    /// in the Trash, in a search and among the recent files.
+    /// in the Trash, in a search, among the recent files and among the
+    /// folders of others.
     pub key: Name,
     /// Its name. [`names::shown`](crate::names::shown) makes it safe to
     /// show.
@@ -234,10 +235,16 @@ impl Item {
     }
 
     /// Whether it is a row among files of many folders, each at the path
-    /// that is its key.
+    /// that is its key. No name has a slash.
     #[must_use]
     pub fn is_gathered(&self) -> bool {
-        self.found.is_some() || self.opened.is_some()
+        self.trashed.is_none() && self.key.starts_with('/')
+    }
+
+    /// The number of the file on its drive, once its facts are known.
+    #[must_use]
+    pub fn inode(&self) -> Option<u64> {
+        Some(self.facts.as_ref()?.seen?.ino)
     }
 
     /// Its path in `folder`.
@@ -253,13 +260,8 @@ impl Item {
     /// work that makes something.
     #[must_use]
     pub fn planned(&self, folder: &str, to: Option<String>) -> Planned {
-        Planned {
-            path: self.path(folder),
-            to,
-            free: false,
-            seen: self.facts.as_ref().and_then(|facts| facts.seen),
-            into: None,
-        }
+        let seen = self.facts.as_ref().and_then(|facts| facts.seen);
+        Planned { to, seen, ..Planned::new(self.path(folder)) }
     }
 
     /// The size a row says: that of a file, or what a folder holds once it

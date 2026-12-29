@@ -31,14 +31,16 @@ use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
+use crate::document::ToOpen;
 use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::file::FileRef;
 use crate::find_window::WindowAsk;
 use crate::global_shortcuts::Proposal;
+use crate::host::MadeWindow;
 use crate::i18n::pieces;
-use crate::ids::Address;
+use crate::ids::{Address, ModelId};
 use crate::key::{ElementKey, ModelKey};
 use crate::layout::{Edge, Point};
 use crate::log;
@@ -46,12 +48,13 @@ use crate::model::{Model, Shared};
 use crate::notification::NotifyCall;
 use crate::part::Part;
 use crate::permission::PermissionCall;
+use crate::print::PrintOutcome;
 use crate::rng::Rng;
-use crate::runtime::Ask;
+use crate::runtime::{Ask, PrintAsk};
 use crate::sign_in::SignInCall;
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
-use crate::window::{IntoWindow, MakeRoot, WindowCall, WindowId};
+use crate::window::{IntoWindow, MakeRoot, UniqueKey, WindowCall, WindowId};
 use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text, Url};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
@@ -274,6 +277,8 @@ pub(crate) enum UiCall {
     PickEmoji(Pick),
     Choose(Box<Ask>),
     Chosen(Vec<FileRef>, Option<PathBuf>),
+    Print(Box<PrintAsk>),
+    PrintDone(PrintOutcome),
     Bar(BarAsk),
     Window(WindowCall),
 }
@@ -291,6 +296,8 @@ impl UiCall {
             UiCall::Announce(_)
             | UiCall::Choose(_)
             | UiCall::Chosen(..)
+            | UiCall::Print(_)
+            | UiCall::PrintDone(_)
             | UiCall::PickEmoji(_)
             | UiCall::Bar(_)
             | UiCall::Window(_) => None,
@@ -588,6 +595,16 @@ macro_rules! shared_calls {
                 self.core.chain.origin()
             }
 
+            /// The app that the client is or runs in whose call began the
+            /// chain, as the system knows it: none for another program, and
+            /// for a chain that no client's call began. Only a program of
+            /// the system is told. What it does for an app beyond its
+            /// sandbox it holds to what that app may do itself.
+            #[must_use]
+            pub fn client_app(&self) -> Option<&crate::ClientApp> {
+                self.core.chain.call()?.client.app.as_ref()
+            }
+
             /// Runs `future` on DukUI's async runtime, after the frame
             /// that shows this command's change (at once in `start`), and
             /// sends its output back here as the command `make` builds
@@ -870,29 +887,62 @@ pub struct ModelCx<T> {
 shared_calls!(Cx, Component);
 shared_calls!(ModelCx, Model);
 
+impl CxCore {
+    /// Asks for `window`, or for the open one with its `.unique` key to come
+    /// forward.
+    fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        self.open_made(MadeWindow::of(window.into_window()))
+    }
+
+    /// Opens a window whose component's type is not known, as
+    /// [`Core::open_window`] does.
+    fn open_made(&mut self, MadeWindow { component, make, spec }: MadeWindow) -> WindowId {
+        let origin = self.chain.origin().clone();
+        if let Some(key) = &spec.unique
+            && let Some(id) = context::unique_window(component, key)
+        {
+            self.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
+            return id;
+        }
+        let id = WindowId::new();
+        context::window_asked(id, component, spec.unique.clone());
+        // What a client's command makes a window of is the client's.
+        let marks = self.chain.leaves(self.what(), self.now);
+        let make: MakeRoot = Box::new(move |runtime| runtime.made_with(marks, make));
+        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
+        id
+    }
+}
+
 impl<T: Component> Cx<T> {
     /// Opens `window` and returns its ID; for a `.unique` key that is
     /// already open, brings that window forward and returns its ID, making
     /// nothing new (section 7.2). The window opens once the batch is done;
     /// an `.owned()` one belongs to this component's window.
     pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
-        let origin = self.core.chain.origin().clone();
-        let (component, spec) = window.into_window().into_parts();
-        let kind = TypeId::of::<C>();
-        if let Some(key) = &spec.unique
-            && let Some(id) = context::unique_window(kind, key)
-        {
-            self.core.ui.push(UiCall::Window(WindowCall::Focus { id, origin }));
-            return id;
-        }
-        let id = WindowId::new();
-        context::window_asked(id, kind, spec.unique.clone());
-        // What a client's command makes a window of is the client's.
-        let marks = self.core.chain.leaves(self.core.what(), self.core.now);
-        let make: MakeRoot =
-            Box::new(move |runtime| runtime.made_with(marks, |made| made.open_root(component)));
-        self.core.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
-        id
+        self.core.open_window(window)
+    }
+
+    /// Opens `file` as a document in a window of its own, as File > Open
+    /// does, or brings forward the window that has it: for an app's own list
+    /// of documents.
+    ///
+    /// # Panics
+    ///
+    /// In an app that has no [`App::documents`](crate::App::documents).
+    pub fn open_document(&mut self, file: impl Into<ToOpen>) {
+        let desk = context::desk().expect("the app has documents: `App::documents` in main");
+        self.core.open_made(desk.window_of(file.into()));
+    }
+
+    /// Opens a window with a new document, as File > New does.
+    ///
+    /// # Panics
+    ///
+    /// In an app that has no [`App::documents`](crate::App::documents).
+    pub fn new_document(&mut self) {
+        let desk = context::desk().expect("the app has documents: `App::documents` in main");
+        self.core.open_made(desk.window_of_new());
     }
 
     /// Brings the window `id` forward, if it is open.
@@ -937,6 +987,26 @@ impl<T: Component> Cx<T> {
     /// not know the key.
     pub fn show_palette(&mut self) {
         self.core.ui.push(UiCall::Window(WindowCall::Palette));
+    }
+
+    /// Says that the window this component is the root of is that of the
+    /// document `model`.
+    pub(crate) fn shows_document(&self, model: ModelId) {
+        if let Address::Instance(me) = self.core.me {
+            context::document_opened(model, me);
+        }
+    }
+
+    /// Has the window this component is the root of found by the `.unique`
+    /// key `key` from now on, or by none.
+    pub(crate) fn rekey_window(&mut self, key: Option<UniqueKey>) {
+        self.core.ui.push(UiCall::Window(WindowCall::Rekey(key)));
+    }
+
+    /// Undoes the last step of the window this component is in, as Ctrl+Z
+    /// does.
+    pub(crate) fn undo_in_window(&mut self) {
+        self.core.ui.push(UiCall::Window(WindowCall::Undo));
     }
 
     /// Closes the window this component is in, once the batch is done and
@@ -1123,6 +1193,15 @@ impl<T: Component> Cx<T> {
 }
 
 impl<T: Model> ModelCx<T> {
+    /// Opens `window` and returns its ID, as
+    /// [`Cx::open_window`] does: for a command that a client, a widget or a
+    /// notification's button sends, which finds no window of the app open. A
+    /// window that no person asked for opens behind the one in front, and an
+    /// `.owned()` one belongs to no other.
+    pub fn open_window<C: Component>(&mut self, window: impl IntoWindow<C>) -> WindowId {
+        self.core.open_window(window)
+    }
+
     /// Says this command changed the item of `key`, for `changed_keys`
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)
@@ -1164,6 +1243,7 @@ impl<T: Model> ModelCx<T> {
 }
 
 mod chooser;
+mod print;
 #[cfg(test)]
 mod tests;
 

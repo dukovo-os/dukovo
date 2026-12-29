@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
 
+use acl::{Acl, Entry, NO_ID, Tag};
 use file_inside::unpack::{Failed, Out, Unpacking};
 use file_work::archive::Unpack;
 use file_work::lines;
@@ -22,7 +23,9 @@ use file_work::said::NotKept;
 
 pub use others::{ELSEWHERE, Others};
 
-use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, Marks, NewRights, reach};
+use crate::files::{
+    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights, reach,
+};
 use crate::why::error;
 
 mod others;
@@ -84,6 +87,9 @@ type Nodes = BTreeMap<u64, Arc<Node>>;
 
 /// The number of each drive's top folder.
 const TOP: u64 = 2;
+/// How many files another computer keeps the numbers of: those that were
+/// looked at last. It has to be more than a job has in hand at once.
+const NUMBERS: usize = 12;
 
 #[derive(Clone, Debug)]
 pub struct Disk {
@@ -99,6 +105,10 @@ pub struct Disk {
     present: bool,
     nodes: Nodes,
     next: u64,
+    /// The numbers it gives of files that have another here.
+    numbers: BTreeMap<u64, u64>,
+    /// What it was asked about last, if it forgets numbers.
+    asked: Vec<u64>,
     /// What it held after each change since it was written out, the first
     /// as it was then, by the count of calls.
     past: Vec<(u64, Nodes)>,
@@ -113,12 +123,15 @@ pub struct DiskKind {
     pub remote: bool,
     /// Whether it is FAT: capitals do not count, no links, rights or owners.
     pub fat: bool,
+    /// Another name by which it finds a file with FAT, and the one that it
+    /// lists.
+    pub also: Option<(&'static str, &'static str)>,
     /// Whether several files are copied at once.
     pub quick: bool,
 }
 
 /// What goes wrong at a call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub enum Trouble {
     /// It fails with this error, once.
     Fails(i32),
@@ -129,6 +142,8 @@ pub enum Trouble {
     Cut,
     /// Somebody else changes a file or folder, by chance from this number.
     Others(u64),
+    /// Somebody else does this.
+    Does(fn(&mut Computer)),
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +160,15 @@ pub struct Computer {
     /// The folders that are not the person's: nothing in them can be made,
     /// renamed or removed.
     closed: BTreeSet<(u64, u64)>,
+    /// Further folders that lead to a drive of another computer: where each
+    /// is, its number, and which of the [`disks`](Computer::disks) it is.
+    ways: Vec<(String, u64, usize)>,
+    /// Whether a computer that has a folder answers a look at a name from
+    /// what it saw first, until somebody opens the file.
+    pub keeps_list: bool,
+    list: BTreeMap<Handle, Facts>,
+    /// The content of a file of which a read gives all but the last byte.
+    pub cut_short: Option<Vec<u8>>,
     /// What was read ahead each time: the names, and from which byte on.
     pub ahead: Vec<Vec<(String, u64)>>,
 }
@@ -155,7 +179,7 @@ pub struct Model {
     pub cut: Mutex<Option<Computer>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Handle {
     dev: u64,
     ino: u64,
@@ -173,6 +197,10 @@ impl Computer {
             rng,
             now: 1000,
             closed: BTreeSet::new(),
+            ways: Vec::new(),
+            keeps_list: false,
+            list: BTreeMap::new(),
+            cut_short: None,
             ahead: Vec::new(),
         }
     }
@@ -193,6 +221,8 @@ impl Computer {
             present: true,
             nodes,
             next: 3,
+            numbers: BTreeMap::new(),
+            asked: Vec::new(),
             past,
             saved: 0,
         };
@@ -200,6 +230,14 @@ impl Computer {
         if path == "/" {
             self.closed.insert((dev, TOP));
         }
+    }
+
+    /// Has the folder at `path` lead to the drive at `to` as well, as a
+    /// computer does that is reached by its name and by its address. Each
+    /// file has another number there.
+    pub fn attach_again(&mut self, path: &str, to: &str) {
+        let at = self.disks.iter().position(|disk| disk.path == to).expect("a drive");
+        self.ways.push((path.to_owned(), 1000 + self.ways.len() as u64, at));
     }
 
     /// Has the folder at `path` be somebody else's.
@@ -239,13 +277,13 @@ impl Computer {
     }
 
     fn disk(&self, dev: u64) -> io::Result<&Disk> {
-        let disk = self.disks.iter().find(|disk| disk.dev == dev && disk.present);
-        disk.ok_or_else(|| error(libc::ENXIO))
+        self.at(dev).map(|at| &self.disks[at])
     }
 
     fn at(&self, dev: u64) -> io::Result<usize> {
-        let at = self.disks.iter().position(|disk| disk.dev == dev && disk.present);
-        at.ok_or_else(|| error(libc::ENXIO))
+        let way = self.ways.iter().find(|way| way.1 == dev).map(|way| way.2);
+        let at = way.or_else(|| self.disks.iter().position(|disk| disk.dev == dev));
+        at.filter(|&at| self.disks[at].present).ok_or_else(|| error(libc::ENXIO))
     }
 
     fn get(&self, at: Handle) -> io::Result<&Node> {
@@ -310,7 +348,8 @@ impl Computer {
     /// Has the drive `source` hold what it may after it lost its power: all
     /// that was written out, and of what came after some of the changes, in
     /// their order. One that is not of the system's own kind may have names
-    /// of files whose content never came.
+    /// of files whose content never came. Another computer has every name, but
+    /// only the content of the files that were saved.
     fn lose_power(&mut self, source: &str) {
         let on_it = |disk: &&mut Disk| disk.source == source;
         let past = self.disks.iter_mut().filter(on_it).flat_map(|disk| disk.past.iter());
@@ -318,6 +357,15 @@ impl Computer {
         let last = *self.rng.of(&moments);
         let empties = self.rng.one_in(2);
         for disk in self.disks.iter_mut().filter(on_it) {
+            if disk.kind.remote {
+                for node in disk.nodes.values_mut().filter(|node| node.written > disk.saved) {
+                    if let What::File(_) = node.what {
+                        Arc::make_mut(node).what = What::File(Vec::new());
+                    }
+                }
+                disk.past = vec![(self.calls, disk.nodes.clone())];
+                continue;
+            }
             let kept = disk.past.iter().rposition(|&(calls, _)| calls <= last).unwrap_or(0);
             disk.nodes = disk.past.swap_remove(kept).1;
             if empties && disk.kind.removable {
@@ -341,26 +389,59 @@ impl Computer {
         }
     }
 
-    /// Gives every file and folder of the drive that is attached at `path` a
-    /// new number, as a server does that forgot them.
+    /// Has the drive that is attached at `path` forget all of its numbers, as
+    /// a server does that began anew.
     pub fn number_anew(&mut self, path: &str) {
-        let disk = self.disks.iter_mut().find(|disk| disk.path == path).expect("a drive");
-        let by = disk.next;
-        let anew = |number: u64| if number == TOP { TOP } else { number + by };
-        let nodes = std::mem::take(&mut disk.nodes);
-        disk.nodes = nodes.into_iter().map(|(number, node)| (anew(number), node)).collect();
-        for node in disk.nodes.values_mut() {
-            if let What::Folder(names) = &mut Arc::make_mut(node).what {
-                names.values_mut().for_each(|number| *number = anew(*number));
-            }
+        let at = self.disks.iter().position(|disk| disk.path == path).expect("a drive");
+        let nodes: Vec<u64> = self.disks[at].nodes.keys().copied().collect();
+        nodes.into_iter().filter(|&ino| ino != TOP).for_each(|ino| self.give_number(at, ino));
+        self.disks[at].asked = Vec::new();
+    }
+
+    /// Gives a file on the drive `at` a number that none had.
+    fn give_number(&mut self, at: usize, ino: u64) {
+        let disk = &mut self.disks[at];
+        disk.numbers.insert(ino, disk.next);
+        disk.next += 1;
+    }
+
+    /// The number that a file has to whoever looks at it.
+    fn number(&self, at: Handle) -> io::Result<u64> {
+        let disk = self.disk(at.dev)?;
+        let number = disk.numbers.get(&at.ino).copied().unwrap_or(at.ino);
+        Ok(if disk.dev == at.dev { number } else { number + 1_000_000 })
+    }
+
+    /// Takes that somebody asks for the numbers of a file. Another computer
+    /// has forgotten them if it was asked for enough others since.
+    fn ask(&mut self, of: Handle) -> io::Result<()> {
+        let at = self.at(of.dev)?;
+        if !self.disks[at].kind.remote || of.ino == TOP {
+            return Ok(());
         }
-        disk.next += by;
+        let known = self.disks[at].asked.iter().position(|&ino| ino == of.ino);
+        match known {
+            Some(known) => _ = self.disks[at].asked.remove(known),
+            None => self.give_number(at, of.ino),
+        }
+        let asked = &mut self.disks[at].asked;
+        asked.push(of.ino);
+        if asked.len() > NUMBERS {
+            asked.remove(0);
+        }
+        Ok(())
     }
 
     /// The name in `names` that is `name` to the drive.
     fn known(disk: &Disk, names: &BTreeMap<String, u64>, name: &str) -> Option<String> {
         if disk.kind.fat {
-            return names.keys().find(|known| known.eq_ignore_ascii_case(name)).cloned();
+            let is_it = |known: &&String| {
+                let is_short = || short_name(known).eq_ignore_ascii_case(name);
+                known.eq_ignore_ascii_case(name)
+                    || name.contains('~') && is_short()
+                    || disk.kind.also == Some((name, known))
+            };
+            return names.keys().find(is_it).cloned();
         }
         names.contains_key(name).then(|| name.to_owned())
     }
@@ -369,13 +450,20 @@ impl Computer {
     /// attached there.
     fn find(&self, at: Handle, name: &str) -> io::Result<Option<Handle>> {
         let names = self.folder(at)?;
+        if file_work::names::is_unread(name) {
+            return Ok(None);
+        }
         let Some(known) = Computer::known(self.disk(at.dev)?, names, name) else {
             return Ok(None);
         };
         let found = Handle { dev: at.dev, ino: names[&known] };
         let path = self.path_of(found);
-        let over = self.disks.iter().find(|disk| disk.present && disk.path == path);
-        Ok(Some(over.map_or(found, |disk| Handle { dev: disk.dev, ino: TOP })))
+        let disks = self.disks.iter().filter(|disk| disk.present);
+        let mut tops = disks.map(|disk| (&disk.path, disk.dev)).chain(
+            self.ways.iter().filter(|way| self.disks[way.2].present).map(|way| (&way.0, way.1)),
+        );
+        let over = tops.find(|(top, _)| **top == path);
+        Ok(Some(over.map_or(found, |(_, dev)| Handle { dev, ino: TOP })))
     }
 
     /// The path of a folder where a drive could be attached: two parts deep
@@ -433,7 +521,8 @@ impl Computer {
             self.put(above, What::Folder(BTreeMap::new()));
         }
         let above = self.look(above).expect("just made");
-        self.make(above, name, what, 0o644).expect("nothing is there");
+        let mode = if matches!(what, What::Folder(_)) { 0o755 } else { 0o644 };
+        self.make(above, name, what, mode).expect("nothing is there");
         self.save(above.dev).expect("the drive is there");
     }
 
@@ -458,7 +547,14 @@ impl Computer {
     /// Gives what is at `path` to another person and group, with `mode`.
     pub fn give(&mut self, path: &str, owner: (u32, u32), mode: u32) {
         let at = self.look(path).expect("it is there");
-        self.change(at, |node| (node.owner, node.mode) = (owner, mode)).expect("it is there");
+        if self.disk(at.dev).expect("the drive is there").kind.fat {
+            return;
+        }
+        let given = self.change(at, |node| {
+            (node.owner, node.mode) = (owner, mode);
+            node.lists.access = node.lists.access.take().map(|list| set_mode(&list, mode));
+        });
+        given.expect("it is there");
         self.save(at.dev).expect("the drive is there");
     }
 
@@ -498,6 +594,9 @@ impl Computer {
     pub fn take(&mut self, path: &str) {
         let (above, name) = file_work::split(path).expect("a path");
         let above = self.look(above).expect("a folder");
+        if let Some(at) = self.look(path) {
+            self.change(at, |node| node.links = node.links.saturating_sub(1)).expect("it is there");
+        }
         self.change_names(above, |names| {
             names.remove(name);
         })
@@ -517,8 +616,28 @@ impl Computer {
         if kind.fat && matches!(what, What::Link(_)) {
             return Err(error(libc::EOPNOTSUPP));
         }
-        let node = self.node(what);
-        let mode = if kind.fat { 0o755 } else { mode & !0o022 };
+        let mut node = self.node(what);
+        let above = self.get(at)?;
+        let inherited = above.lists.inherited.clone();
+        // A folder that has it passes its group on, and that it does so.
+        let passes_on = above.mode & 0o2000;
+        if passes_on != 0 {
+            node.owner.1 = above.owner.1;
+        }
+        let mode = match &inherited {
+            _ if kind.fat => 0o700,
+            Some(value) if !matches!(node.what, What::Link(_)) => {
+                // The list for new files stands in for the umask.
+                node.lists = with_mode(value, mode);
+                if matches!(node.what, What::Folder(_)) {
+                    node.lists.inherited.clone_from(&inherited);
+                }
+                mode_with(value, mode)
+            }
+            _ => mode & !0o022,
+        };
+        let is_folder = matches!(node.what, What::Folder(_));
+        let mode = if is_folder && !kind.fat { mode | passes_on } else { mode };
         let disk = &mut self.disks[disk];
         let ino = disk.next;
         disk.next += 1;
@@ -527,6 +646,14 @@ impl Computer {
             names.insert(name.to_owned(), ino);
         })?;
         Ok(Handle { dev: at.dev, ino })
+    }
+
+    /// Whether the folder `at` is `top`, or somewhere in it on the same drive.
+    fn is_in(&self, at: Handle, top: Handle) -> bool {
+        let inside = |names: &BTreeMap<String, u64>| {
+            names.values().any(|&ino| self.is_in(at, Handle { ino, ..top }))
+        };
+        at == top || self.folder(top).is_ok_and(inside)
     }
 
     /// Every file and link, by path, with what it holds, and every folder
@@ -560,7 +687,8 @@ impl Computer {
 
     fn facts(&self, at: Handle) -> io::Result<Facts> {
         let node = self.get(at)?;
-        let fat = self.disk(at.dev)?.kind.fat;
+        let disk = self.disk(at.dev)?;
+        let fat = disk.kind.fat;
         let (kind, size) = match &node.what {
             What::File(content) => (Kind::File, content.len()),
             What::Folder(names) => (Kind::Folder, names.len()),
@@ -578,7 +706,7 @@ impl Computer {
         Ok(Facts {
             seen: Seen {
                 dev: at.dev,
-                ino: at.ino,
+                ino: self.number(at)?,
                 folder: kind == Kind::Folder,
                 size,
                 modified,
@@ -622,6 +750,7 @@ impl Model {
                 computer.disks[disk].present = false;
             }
             Trouble::Others(seed) => computer.changed_by_others(seed),
+            Trouble::Does(does) => does(&mut computer),
             Trouble::Cut => {
                 let mut cut = computer.clone();
                 let sources: BTreeSet<_> = cut.disks.iter().map(|disk| disk.source).collect();
@@ -646,6 +775,13 @@ impl Model {
         computer.note(dev);
         Ok(changed)
     }
+}
+
+/// The short name by which a drive with FAT finds the first of those that
+/// begin as `name` does.
+fn short_name(name: &str) -> String {
+    let letters = name.chars().filter(char::is_ascii_alphanumeric).take(6);
+    letters.map(|letter| letter.to_ascii_uppercase()).chain("~1".chars()).collect()
 }
 
 impl Files for Model {
@@ -678,17 +814,35 @@ impl Files for Model {
     }
 
     fn facts(&self, folder: &Handle, name: &str) -> io::Result<Option<Facts>> {
-        let computer = self.call()?;
-        let at = computer.find(*folder, name)?;
-        at.map(|at| computer.facts(at)).transpose()
+        let mut computer = self.call()?;
+        let Some(at) = computer.find(*folder, name)? else { return Ok(None) };
+        computer.ask(at)?;
+        let facts = computer.facts(at)?;
+        if computer.keeps_list && computer.disk(at.dev)?.kind.remote {
+            let Seen { ino, .. } = facts.seen;
+            let mut first = *computer.list.entry(at).or_insert(facts);
+            first.seen.ino = ino;
+            return Ok(Some(first));
+        }
+        Ok(Some(facts))
     }
 
     fn facts_of(&self, held: Held<'_, Model>) -> io::Result<Facts> {
-        self.call()?.facts(of(held))
+        let mut computer = self.call()?;
+        computer.ask(of(held))?;
+        computer.facts(of(held))
     }
 
     fn real(&self, path: &str) -> io::Result<String> {
-        reach(self, path).map(|_| path.to_owned())
+        let mut real = String::from("/");
+        for part in path.split('/').filter(|part| !part.is_empty()) {
+            let next = file_work::join(&real, part);
+            real = match self.now().what(&next) {
+                Some(What::Link(target)) => target.clone(),
+                _ => next,
+            };
+        }
+        reach(self, &real).map(|_| real)
     }
 
     fn disks(&self, folders: &[String]) -> BTreeSet<String> {
@@ -701,17 +855,24 @@ impl Files for Model {
         computer.disks.iter().filter(here).map(|disk| disk.path.clone()).collect()
     }
 
+    fn umask(&self) -> u32 {
+        0o022
+    }
+
     fn drive(&self, path: &str) -> Drive {
         let computer = self.now();
-        let here = |disk: &&Disk| disk.present && file_work::is_in(path, &disk.path);
-        let disks = computer.disks.iter().filter(here);
-        let Some(disk) = disks.max_by_key(|disk| disk.path.len()) else {
+        let disks = computer.disks.iter().map(|disk| (&disk.path, disk, disk.source.to_owned()));
+        let ways =
+            computer.ways.iter().map(|(top, _, at)| (top, &computer.disks[*at], top.clone()));
+        let here =
+            disks.chain(ways).filter(|(top, disk, _)| disk.present && file_work::is_in(path, top));
+        let Some((top, disk, source)) = here.max_by_key(|(top, ..)| top.len()) else {
             return Drive::default();
         };
-        let DiskKind { clones, removable, remote, fat, quick } = disk.kind;
+        let DiskKind { clones, removable, remote, fat, quick, .. } = disk.kind;
         Drive {
-            source: disk.source.to_owned(),
-            top: disk.path.clone(),
+            source,
+            top: top.clone(),
             clones,
             removable,
             remote,
@@ -727,7 +888,17 @@ impl Files for Model {
     }
 
     fn write_out(&self, folder: &Handle) -> io::Result<()> {
-        self.call()?.save(folder.dev)
+        let mut computer = self.call()?;
+        let is_remote = computer.disk(folder.dev)?.kind.remote;
+        if is_remote { Ok(()) } else { computer.save(folder.dev) }
+    }
+
+    fn save(&self, file: &Handle) -> io::Result<()> {
+        let mut computer = self.call()?;
+        if !computer.disk(file.dev)?.kind.remote {
+            return computer.save(file.dev);
+        }
+        computer.change(*file, |node| node.written = 0)
     }
 
     fn make_folder(&self, folder: &Handle, name: &str, mode: u32) -> io::Result<()> {
@@ -762,7 +933,8 @@ impl Files for Model {
                 return Err(error(libc::EXDEV));
             }
             computer.may_add(*to)?;
-            if computer.disk(at.dev)?.kind.fat {
+            // A folder has one name, on every drive.
+            if computer.disk(at.dev)?.kind.fat || computer.folder(at).is_ok() {
                 return Err(error(libc::EPERM));
             }
             if computer.find(*to, new)?.is_some() {
@@ -790,6 +962,10 @@ impl Files for Model {
                 // A folder's own `..` changes.
                 computer.may(at)?;
             }
+            // Another may have moved the one into the other meanwhile.
+            if computer.is_in(*to, at) {
+                return Err(error(libc::EINVAL));
+            }
             let disk = computer.disk(at.dev)?;
             if disk.kind.fat && Names::Windows.check(new).is_err() {
                 return Err(error(libc::EINVAL));
@@ -805,6 +981,12 @@ impl Files for Model {
             computer.change_names(*to, |names| {
                 names.insert(new.to_owned(), at.ino);
             })?;
+            if computer.disk(at.dev)?.kind.fat {
+                // Its number is where its name is on the drive, and the new
+                // name is there before the old one goes.
+                let disk = computer.at(at.dev)?;
+                computer.give_number(disk, at.ino);
+            }
             computer.change(at, |_| ())
         })
     }
@@ -881,11 +1063,35 @@ impl Files for Model {
         })
     }
 
+    fn append(&self, folder: &Handle, name: &str, lines: &[u8]) -> io::Result<()> {
+        self.changing(folder.dev, |computer| {
+            computer.may_add(*folder)?;
+            let at = match computer.find(*folder, name)? {
+                Some(at) => at,
+                None => computer.make(*folder, name, What::File(Vec::new()), 0o600)?,
+            };
+            let (now, calls) = (computer.tick(), computer.calls);
+            computer.change(at, |node| {
+                if let What::File(content) = &mut node.what {
+                    if content.last().is_some_and(|last| *last != b'\n') {
+                        content.push(b'\n');
+                    }
+                    content.extend(lines);
+                }
+                (node.modified, node.written) = (now, calls);
+            })
+        })?;
+        // The power can go in between.
+        self.call()?.save(folder.dev)
+    }
+
     fn read(&self, file: &Handle, at: u64, to: &mut [u8]) -> io::Result<usize> {
         let computer = self.call()?;
         let What::File(content) = &computer.get(*file)?.what else {
             return Err(error(libc::EISDIR));
         };
+        let is_cut = computer.cut_short.as_ref() == Some(content);
+        let content = &content[..content.len() - usize::from(is_cut)];
         let rest = content.get(at as usize..).unwrap_or_default();
         // Fewer bytes than were asked for are no end.
         let len = rest.len().min(to.len()).min(6);
@@ -951,10 +1157,16 @@ impl Files for Model {
     ) -> io::Result<Vec<NotKept>> {
         let to = of(to);
         self.changing(to.dev, |computer| {
-            let lists = match from {
-                Some(from) if dress.lists => computer.get(of(from))?.lists.clone(),
-                _ => computer.get(to)?.lists.clone(),
-            };
+            let mut lists = computer.get(to)?.lists.clone();
+            if dress.lists == ListsFrom::SourceAlone {
+                lists = Lists::default();
+            }
+            if let Some(from) = from.filter(|_| dress.lists != ListsFrom::Folder) {
+                // One that the old file does not have stays as it is.
+                let Lists { access, inherited } = computer.get(of(from))?.lists.clone();
+                lists.access = access.or(lists.access);
+                lists.inherited = inherited.or(lists.inherited);
+            }
             computer.wear(to, dress, lists)
         })
     }
@@ -964,6 +1176,10 @@ impl Files for Model {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
             computer.wear(at, dress, Lists::default())
         })
+    }
+
+    fn inherited(&self, folder: &Handle) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.call()?.get(*folder)?.lists.inherited.clone())
     }
 
     fn marks(&self, file: &Handle) -> io::Result<Marks> {
@@ -996,7 +1212,7 @@ impl Files for Model {
     ) -> io::Result<()> {
         self.changing(folder.dev, |computer| {
             let at = computer.find(*folder, name)?.ok_or_else(|| error(libc::ENOENT))?;
-            if (at.dev, at.ino) != id {
+            if computer.facts(at)?.id() != id {
                 return Err(error(libc::ESTALE));
             }
             if computer.disk(at.dev)?.kind.fat {
@@ -1036,6 +1252,11 @@ impl Files for Model {
         Ok(Unpacking::played(here))
     }
 
+    fn now(&self) -> Moment {
+        let computer = Model::now(self);
+        Moment(computer.now, 5)
+    }
+
     fn wall_clock(&self) -> String {
         "2026-12-23T17:04:09".into()
     }
@@ -1058,10 +1279,39 @@ impl Computer {
                 node.mode = dress.mode;
                 node.owner = dress.owner.unwrap_or(node.owner);
                 node.lists = lists;
+                node.lists.access =
+                    node.lists.access.take().map(|list| set_mode(&list, dress.mode));
             }
         })?;
         Ok(if fat { vec![NotKept::Rights] } else { Vec::new() })
     }
+}
+
+/// The access list `value` once a file that has it was given `mode`, as the
+/// kernel does it.
+pub fn set_mode(value: &[u8], mode: u32) -> Vec<u8> {
+    let mut list = Acl::from_value(value).expect("a list");
+    let limit = if list.mask().is_some() { Tag::Mask } else { Tag::GroupObj };
+    for (tag, shift) in [(Tag::UserObj, 6), (limit, 3), (Tag::Other, 0)] {
+        list.set(Entry { tag, id: NO_ID, perm: (mode >> shift & 7) as u8 });
+    }
+    list.to_value()
+}
+
+/// The permissions of what is made with `mode` in a folder that has the list
+/// `value` for it.
+fn mode_with(value: &[u8], mode: u32) -> u32 {
+    let list = Acl::from_value(value).expect("a list");
+    let perm = |tag| list.get(tag, NO_ID).map_or(0, |entry| u32::from(entry.perm));
+    let group = list.mask().map_or_else(|| perm(Tag::GroupObj), u32::from);
+    (perm(Tag::UserObj) << 6 | group << 3 | perm(Tag::Other)) & mode
+}
+
+/// The access list of the same, if that says more than its permissions.
+fn with_mode(value: &[u8], mode: u32) -> Lists {
+    let access = set_mode(value, mode_with(value, mode));
+    let is_base = Acl::from_value(&access).expect("a list").is_base();
+    Lists { access: (!is_base).then_some(access), inherited: None }
 }
 
 fn of(held: Held<'_, Model>) -> Handle {

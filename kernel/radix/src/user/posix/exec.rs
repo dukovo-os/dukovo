@@ -50,7 +50,7 @@ use radix_abi::errors::Kernel;
 use radix_abi::process::{self, EXEC_MAX, EXIT_STOPPED, LimitKind, ProcessState};
 use radix_abi::startup::{self, Startup};
 use radix_abi::{Status, UserBuffer};
-use radix_cap::{Derivation, ObjectKind, Rights, SlotRef};
+use radix_cap::{CapError, Derivation, ObjectKind, Rights, SlotRef};
 use radix_elf::{Abi, Access, DUKOVO_LOADER, ElfError, Kind, NOTE_MAX, Program, marks_dukovo};
 use radix_hal::{UserAccess, UserMode};
 use radix_klog::warn;
@@ -113,13 +113,15 @@ fn read_exact(node: &NodeRef, offset: u64, out: &mut [u8]) -> Result<()> {
 }
 
 /// A program's file: where it is, the user map it was reached through, the
-/// numbers `stat` names it by, its size and its first bytes.
+/// numbers `stat` names it by, its size and its first bytes, and whether it
+/// is an interpreter that the process may not read ([`open_from`]).
 struct File {
     node: NodeRef,
     map: Option<UserMapRef>,
     numbers: FileNumbers,
     size: u64,
     head: Vec<u8, Kmalloc>,
+    unread: bool,
 }
 
 impl File {
@@ -150,7 +152,7 @@ impl File {
             }
         }
         let numbers = FileNumbers { mount: at.mount.id, id: stat.id };
-        Ok(File { node, map: map.cloned(), numbers, size: stat.size, head })
+        Ok(File { node, map: map.cloned(), numbers, size: stat.size, head, unread: false })
     }
 
     /// Reads it as a program, kept on the heap: two of them would not fit
@@ -202,9 +204,12 @@ fn root_of(process: &ProcessObject) -> Result<(FileRef, bool)> {
     Ok((root, cap.rights().contains(Rights::BYPASS)))
 }
 
-/// Opens the file at `path` from `process`'s root, which its root's name
-/// must be able to run: an interpreter's path, absolute or not.
-fn open_from(process: &ProcessObject, path: &[u8]) -> Result<File> {
+/// Opens the file at `path` from the root of `process`, which `user`'s
+/// thread has run a program: an interpreter's path, absolute or not. The
+/// root's name must be able to run it, and to read it unless the process
+/// may run what it may not read ([`users::runs_unread`]); denied
+/// otherwise.
+fn open_from(user: &UserRef, process: &ProcessRef, path: &[u8]) -> Result<File> {
     let mut path = path;
     while let [b'/', rest @ ..] = path {
         path = rest;
@@ -214,10 +219,19 @@ fn open_from(process: &ProcessObject, path: &[u8]) -> Result<File> {
     let vfs = fs::vfs().ok_or(error(Kernel::Gone))?;
     let flags = OpenFlags { want: want::EXECUTE, ..OpenFlags::default() };
     // A root whose user was ended runs nothing more (ADR 0220).
-    let me = Caller::new();
+    let own = ProcessRef::ptr_eq(process, &user.process);
+    let me = if own { Caller::new() } else { Caller::of(process) };
     let who = files::acting(&me, bypass, &root)?;
     let at = vfs.open(&who, &root.at, path, flags).map_err(fs::status)?;
-    File::open(&at, root.name.map.as_ref())
+    let map = root.name.map.as_ref();
+    let mut unread = false;
+    if let Err(denied) = who.check(&*at.node, want::READ) {
+        unread = users::runs_unread(user, process, &who, map, &at.node);
+        if !unread {
+            return Err(fs::status(denied));
+        }
+    }
+    Ok(File { unread, ..File::open(&at, map)? })
 }
 
 /// Reads the start of the file at `path` beneath `process`'s root into
@@ -403,7 +417,16 @@ pub fn exec(
     file: u32,
     block: UserBuffer,
 ) -> Result<Answer> {
-    exec_from(user, target, slot, label, file, Strings::Caller(block))
+    exec_from(user, target, slot, label, ToRun::Slot(file), Strings::Caller(block))
+}
+
+/// The file `exec` runs.
+pub enum ToRun {
+    /// The one in the caller's slot of this number.
+    Slot(u32),
+    /// One the caller may not read, with no capability to it: the Linux
+    /// table's `execve` finds it so (ADR 1346).
+    Unread(FileRef),
 }
 
 /// Where `exec`'s block of strings is.
@@ -414,26 +437,40 @@ pub enum Strings {
     Given(Vec<u8, Kmalloc>),
 }
 
-/// [`exec`], with the block where `block` says.
+/// [`exec`], with the file and the block where `file` and `block` say.
 #[inline(never)]
 pub fn exec_from(
     user: &UserRef,
     target: &ProcessRef,
     slot: u32,
     label: u32,
-    file: u32,
+    file: ToRun,
     block: Strings,
 ) -> Result<Answer> {
     let own = ProcessRef::ptr_eq(target, &user.process);
     if !own && target.state().0 != ProcessState::Created {
         return Err(Kernel::InvalidArgument.status(0));
     }
-    let (cap, file) = objects::file(user.process.cspace(), file, Rights::READ)?;
+    let (rights, file) = match file {
+        ToRun::Slot(slot) => {
+            let (cap, file) = objects::file(user.process.cspace(), slot, Rights::NONE)?;
+            (cap.rights(), file)
+        }
+        ToRun::Unread(file) => (Rights::NONE, file),
+    };
     // The name the file was opened for must be able to run it, and
-    // through a user map, the caller as the file shows it.
-    let me = Caller::new();
-    let who = files::who(&me, cap.rights(), &file)?;
+    // through a user map, the process that is to run it as the file shows
+    // it: a process the caller made runs it as itself, not as its maker.
+    let me = if own { Caller::new() } else { Caller::of(target) };
+    let who = files::who(&me, rights, &file)?;
     who.check(&*file.at.node, want::EXECUTE).map_err(fs::status)?;
+    let map = file.name.map.as_ref();
+    let unreadable = cap_error(CapError::MissingRights(Rights::READ));
+    // Whether the process may not read a part of what it runs.
+    let mut unread = !rights.contains(Rights::READ);
+    if unread && !users::runs_unread(user, target, &who, map, &file.at.node) {
+        return Err(unreadable);
+    }
     // A filter radix-process(2)'s `exec_filter` set waits for this exec,
     // and may give the process `no_new_privs` (ADR 0634).
     let filter = target.linux.exec_filter_waiting();
@@ -463,7 +500,8 @@ pub fn exec_from(
     if let Some(line) = shebang(&program_file.head) {
         let interpreter = copied(line.interpreter)?;
         let argument = line.argument.map(copied).transpose()?;
-        program_file = open_from(target, &interpreter)?;
+        program_file = open_from(user, target, &interpreter)?;
+        unread |= program_file.unread;
         if program_file.head.starts_with(b"#!") {
             return Err(error(Kernel::NotExecutable));
         }
@@ -499,7 +537,8 @@ pub fn exec_from(
     }
     let interpreter = match &interpreter_path {
         Some(path) => {
-            let file = open_from(target, path)?;
+            let file = open_from(user, target, path)?;
+            unread |= file.unread;
             let found = file.program()?;
             if found.image.kind != Kind::Relocatable || found.interpreter.is_some() {
                 return Err(error(Kernel::NotExecutable));
@@ -508,6 +547,12 @@ pub fn exec_from(
         }
         None => None,
     };
+    // A Dukovo program's calls are shown to its tracer, with what they are
+    // given, and a Linux program's are not (ADR 0610): only the latter runs
+    // unread (ADR 1346).
+    if unread && !linux {
+        return Err(unreadable);
+    }
 
     // The new address space, filled.
     let domain = target.account().domain().clone();
@@ -987,7 +1032,7 @@ fn start_created(
     install_space(process, start.space, false)?;
     let me = &user.process;
     let own = SlotRef::new(process.cspace(), startup::SLOT_PROCESS);
-    if matches!(caps::get(own), Err(radix_cap::CapError::Empty)) {
+    if matches!(caps::get(own), Err(CapError::Empty)) {
         let how = Derivation { rights: Rights::READ.union(Rights::CONTROL), ..Derivation::COPY };
         caps::derive(SlotRef::new(me.cspace(), slot), own, how).map_err(cap_error)?;
     }

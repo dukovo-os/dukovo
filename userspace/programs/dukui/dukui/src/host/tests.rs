@@ -22,12 +22,16 @@ use super::clock::{ClockHeard, ClockWatch};
 use crate::command::Route;
 use crate::element::{Act, Element};
 use crate::i18n::Catalog;
+use crate::ids::Address;
 use crate::render::Record;
 use crate::runtime::Runtime;
 use crate::widget::probe::Tracer;
 use crate::widget::{Event as WidgetEvent, PointerPhase};
 use crate::window_tree::env::Shared;
-use crate::{Attributes, CommandState, Commands, Component, Cx, col};
+use crate::{
+    Attributes, CommandState, Commands, Component, Cx, IntoElement as _, Origin, Text, col,
+    text_field,
+};
 
 const MS: u64 = 1_000_000;
 const REFRESH: u64 = 16_666_667;
@@ -139,14 +143,22 @@ fn opened(size: Size) -> (AppHost<Headless>, Tracer) {
 
 /// The counter's window opened with `options` and `shared`.
 fn opened_as(options: WindowOptions, shared: Shared) -> (AppHost<Headless>, Tracer) {
+    opened_on(Headless::default(), options, shared)
+}
+
+/// The same on `platform`.
+fn opened_on(
+    platform: Headless,
+    options: WindowOptions,
+    shared: Shared,
+) -> (AppHost<Headless>, Tracer) {
     at(10);
     ran();
     let add = button(CountCommand::Add);
     let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
     let root =
         runtime.open_root(Counter { count: 0, add: add.clone(), take: button(CountCommand::Take) });
-    let host =
-        AppHost::open_for_test(Headless::default(), runtime, root, options, shared, clock).unwrap();
+    let host = AppHost::open_for_test(platform, runtime, root, options, shared, clock).unwrap();
     (host, add)
 }
 
@@ -311,6 +323,20 @@ fn the_commands_are_asked_whether_they_can_run_only_after_a_batch_ran_or_the_vie
     click(&mut host, (10.0, 10.0));
     host.turn().unwrap();
     assert!(ASKED.get() > asked, "the add ran");
+}
+
+#[test]
+fn the_first_window_opens_in_the_look_that_was_told_by_then() {
+    let mut platform = Headless::default();
+    for scheme in [Scheme::HighContrast, Scheme::Light] {
+        platform.push(Event::Look(Look { scheme, text_size: 150, ..Look::default() }));
+    }
+    let (host, _) = opened_on(platform, WindowOptions::default(), Shared::for_tests());
+    let env = host.windows[0].tree.env();
+    assert_eq!((env.scheme, env.text_size), (Scheme::Light, 1.5));
+    // The app hears of it all the same, as the desktop does of its panels'.
+    let told = host.app.platform.look().map(|look| look.scheme);
+    assert_eq!(told, Some(Scheme::Light));
 }
 
 #[test]
@@ -569,4 +595,56 @@ fn a_wait_that_the_time_zone_ends_leaves_nothing_of_it_for_the_next() {
     assert!(started.elapsed() < long);
     assert_eq!(host.clock.heard(), ClockHeard::default());
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A field of text that shows once there is a text, as an editor's does when
+/// its file is read.
+struct Written(Option<String>);
+
+#[derive(Commands)]
+enum WrittenCommand {
+    /// The text there is now.
+    #[command(internal)]
+    Is(String),
+}
+
+impl Component for Written {
+    type Command = WrittenCommand;
+
+    fn view(&self) -> Element<WrittenCommand> {
+        let named = |text: &String| {
+            text_field(text, WrittenCommand::Is).accessible_name(Text::data("Body"))
+        };
+        col![self.0.as_ref().map(named)]
+    }
+
+    fn run(&mut self, command: WrittenCommand, _cx: &mut Cx<Written>) {
+        let WrittenCommand::Is(text) = command;
+        self.0 = Some(text);
+    }
+}
+
+/// Each frame of a long text costs all of its lines, so none is drawn that
+/// differs by the ring around it alone.
+#[test]
+fn a_field_that_comes_into_view_is_drawn_once_with_the_keyboard_in_it() {
+    at(10);
+    let mut runtime = Runtime::for_test("2026-12-18T12:00:00Z");
+    let root = runtime.open_root(Written(None));
+    let options = WindowOptions { app_id: "org.example.written".into(), ..Default::default() };
+    let platform = Headless::default();
+    let mut host =
+        AppHost::open_for_test(platform, runtime, root, options, Shared::for_tests(), clock)
+            .unwrap();
+    host.windows[0].keep_frames();
+    later(&mut host);
+    later(&mut host);
+    assert_eq!(host.windows[0].kept_frames().len(), 1, "nothing to show yet");
+    assert_eq!(host.windows[0].tree.focus(), None);
+    let read = Box::new(WrittenCommand::Is("Dear lake".into()));
+    host.app.runtime.send(Address::Instance(root), read, Origin::App);
+    later(&mut host);
+    later(&mut host);
+    assert!(host.windows[0].tree.focus().is_some());
+    assert_eq!(host.windows[0].kept_frames().len(), 1, "the text, with its ring and caret");
 }

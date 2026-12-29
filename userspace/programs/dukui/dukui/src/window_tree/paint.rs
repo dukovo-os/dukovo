@@ -286,7 +286,9 @@ pub(crate) fn paint_node(
         }
         None => at_opacity(&below, node, painter, around),
     };
-    let Some(layers) = walk.layers else { return paint(painter) };
+    let Some(layers) = walk.layers else {
+        return super::apart::told(walk.env, node, painter, paint);
+    };
     let place = node.place;
     let place = transform.map_or(place, |moved| super::access::bounds(moved, place));
     layers.over(place, painter, paint);

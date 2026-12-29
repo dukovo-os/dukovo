@@ -15,6 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::allow::Refused;
+use crate::apps::AppKey;
 use crate::archive::Password;
 use crate::plan::{Act, Item, Moment};
 use crate::said::{Answer as Choices, Clash, Ended, Entry, Group, Left, Limits, Progress, Why};
@@ -148,6 +149,25 @@ pub struct Work {
     /// Whether each copy is read back from the drive and compared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub check: bool,
+    /// The [`ledger`](crate::ledger) that the items' entries are added to,
+    /// for a copy or a move, by its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ledger: Option<String>,
+    /// The AI client whose call it is done for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<Client>,
+}
+
+/// An AI client that a program does work for.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Client {
+    /// The name that the person knows it by.
+    pub name: String,
+    /// The app that it is, or runs in. What an app has done through another
+    /// program is held to what is in its own hands: nothing is put where it
+    /// has files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<AppKey>,
 }
 
 impl Work {
@@ -157,7 +177,8 @@ impl Work {
     pub fn in_lines(self) -> (Work, VecDeque<Items>) {
         let size = |item: &Item| {
             // What is around the paths: their names, and the numbers of `seen`.
-            300 + item.path.len() + item.to.as_ref().map_or(0, String::len)
+            let more = [&item.to, &item.entry].into_iter().flatten().map(String::len);
+            300 + item.path.len() + more.sum::<usize>()
         };
         let groups = lines::grouped(self.items.items, size);
         let last = groups.len().saturating_sub(1);
@@ -169,6 +190,11 @@ impl Work {
         let items = rest.pop_front().unwrap_or_default();
         (Work { items, ..self }, rest)
     }
+}
+
+impl Client {
+    /// The most bytes of a name, which stands in a line of a menu.
+    pub const NAME_MAX: usize = 200;
 }
 
 /// Items of a work, as many as a line holds.
@@ -305,6 +331,9 @@ pub enum Refusal {
     /// It belongs to the system or is an installed app ([`crate::places`]):
     /// this is the first such item.
     Kept(String),
+    /// It would be put, as this path, where the app that it is done for
+    /// ([`Client::app`]) has files: the person gives an app its files.
+    Handed(String),
     /// An administrator would have to allow it, and that did not come to
     /// be.
     NotAllowed(Refused),
@@ -325,11 +354,26 @@ pub struct End {
     /// now, for the window to choose them: not what is in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made: Vec<String>,
+    /// Where the items of an AI client's work ([`Work::client`]) are now that
+    /// it moved, in place of [`End::made`]: the steps of a work have another
+    /// order than its items, so the client could not tell which is which.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub went: Vec<Went>,
 }
 
 impl End {
-    /// How many rows [`End::left`] and [`End::made`] have at most.
+    /// How many rows [`End::left`], [`End::made`] and [`End::went`] have at
+    /// most.
     pub const SHOWN: usize = 1_000;
+}
+
+/// An item that has another path now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Went {
+    /// The path it had.
+    pub from: String,
+    /// The one it has: in the Trash, if it was put there.
+    pub to: String,
 }
 
 /// What a work is about, in short: the program that shows it has the words.
@@ -350,13 +394,19 @@ pub struct Doing {
     /// The folder they go to, or what the one item becomes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
+    /// The AI client whose call it is done for ([`Work::client`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
 }
 
 impl Doing {
     /// What doing `act` with `items` is about, before it has a number.
     #[must_use]
     pub fn of(act: &Act, items: &[Item]) -> Doing {
-        let first = items.first();
+        // A folder that is made alone holds what the others are.
+        let mut about = items.iter().filter(|item| !item.alone);
+        let first = about.next();
+        let count = u64::from(first.is_some()) + about.count() as u64;
         let above = |path: &str| split(path).map(|(above, _)| above.to_owned());
         let to = first.and_then(|item| item.to.as_deref());
         // What these make is not what they are about.
@@ -366,10 +416,11 @@ impl Doing {
         Doing {
             id: 0,
             act: act.clone(),
-            count: items.len() as u64,
+            count,
             first: named.and_then(split).map_or_default(|(_, name)| name.to_owned()),
             from: first.and_then(|item| above(&item.path)),
             to: to.and_then(|to| if whole { Some(to.to_owned()) } else { above(to) }),
+            client: None,
         }
     }
 }
@@ -476,7 +527,7 @@ mod tests {
     fn the_words_are_these() {
         let line = |ask: Ask| serde_json::to_string(&Asked { id: 7, ask }).unwrap();
         let items = Items { items: vec![Item::going("/a", "/b")], more: false };
-        let work = Work { act: Act::Copy, items, check: false };
+        let work = Work { act: Act::Copy, items, check: false, ledger: None, client: None };
         let said = r#"{"id":7,"ask":{"do":{"do":"copy","items":[{"path":"/a","to":"/b"}]}}}"#;
         assert_eq!(line(Ask::Do(work.clone())), said);
         let asked: Asked = serde_json::from_str(said).unwrap();

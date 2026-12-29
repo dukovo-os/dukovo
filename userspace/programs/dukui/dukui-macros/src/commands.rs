@@ -37,8 +37,8 @@ use crate::value;
 pub(crate) fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     let context = Context::of_crate();
     let code = expand(input, context)?;
-    let package = std::env::var("CARGO_PKG_NAME").unwrap_or_default();
-    let records = Group::read(input, context)?.records(&package);
+    let records =
+        Group::read(input, context)?.records(&facts::package(), context.messages.as_ref().ok());
     let facts = facts::section(&format!("commands_{}", input.ident), &records);
     Ok(quote!(#code #facts))
 }
@@ -963,15 +963,15 @@ fn match_self(arms: &[TokenStream]) -> TokenStream {
 
 impl Group {
     /// The lines of the program's facts that say what commands the group
-    /// has. An internal one is for the app alone.
-    fn records(&self, package: &str) -> Vec<String> {
-        self.commands
-            .iter()
-            .filter(|command| !command.attrs.has("internal"))
-            .filter_map(|command| {
-                facts::command(package, &format!("{}.{}", self.prefix, command.name))
-            })
-            .collect()
+    /// has, and how it declares them. An internal one is for the app alone.
+    fn records(&self, package: &str, messages: Option<&Messages>) -> Vec<String> {
+        let what = format!("commands {}", self.prefix);
+        let offers = facts::offers(package, &what, &self.write_folder_test(messages));
+        let commands = self.commands.iter().filter(|command| !command.attrs.has("internal"));
+        let commands = commands.filter_map(|command| {
+            facts::command(package, &format!("{}.{}", self.prefix, command.name))
+        });
+        offers.into_iter().chain(commands).collect()
     }
 
     fn write(&self, tracking: &TokenStream, messages: Option<&Messages>) -> TokenStream {

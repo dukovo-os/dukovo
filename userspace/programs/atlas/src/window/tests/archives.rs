@@ -176,6 +176,7 @@ fn left_outside(below: &str) {
             path: format!("{into}/{name}"),
             to: None,
             why: Why::Archive(Trouble::Outside),
+            entry: None,
         };
         end.left = vec![outside("../../.profile"), outside("/etc/passwd")];
         (end.ended.done, end.ended.of, end.ended.left) = (38, 40, 2);

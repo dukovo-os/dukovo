@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look, Modifiers,
+    Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Modifiers,
     Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
 };
 
@@ -36,14 +36,15 @@ use super::saving::{Returning, Saving};
 use super::service::Service;
 use super::session::Session;
 use super::taskbar;
-use super::{AppHost, Common, WindowHost, lock};
+use super::{AppHost, Common, WindowHost, lock, look};
 use crate::context;
 use crate::find_window::WindowAsk;
-use crate::ids::InstanceId;
+use crate::ids::{Address, InstanceId};
 use crate::inspector::Switches;
 use crate::inspector::record::SystemValue;
 use crate::keep;
 use crate::log;
+use crate::origin::Origin;
 use crate::recording::batch::OwnKind;
 use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
@@ -130,7 +131,7 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn start(
         mut platform: P,
         mut runtime: Runtime,
-        shared: Shared,
+        mut shared: Shared,
         options: WindowOptions,
         clock: fn() -> u64,
     ) -> Result<AppHost<P>, PlatformError> {
@@ -142,11 +143,15 @@ impl<P: Platform> AppHost<P> {
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         runtime.set_app_name(options.title.clone());
+        // Without it the first window would open in the built-in theme, which
+        // takes long to read, and the look would come before it is drawn.
+        let look = platform.look().cloned().unwrap_or_default();
+        look::without_windows(&look, &mut shared);
         let app = Common {
             platform,
             runtime,
             event_loop,
-            look: Look::default(),
+            look,
             shared,
             render,
             reports,
@@ -478,6 +483,7 @@ impl<P: Platform> AppHost<P> {
         self.turn_memory(woke);
         self.run_first_batch();
         self.settle_windows();
+        context::set_ending(false);
         self.hold_frames();
         let now = (self.app.clock)();
         self.turn_connection(now)?;
@@ -583,11 +589,39 @@ impl<P: Platform> AppHost<P> {
         }
     }
 
+    /// The person went from the window of `root` to another: a document that
+    /// it shows may be saved now.
+    fn document_left(&mut self, root: InstanceId) {
+        let Some(desk) = context::desk() else { return };
+        let left = self.app.runtime.with_component(root, |component| desk.left(component));
+        if let Some(command) = left.flatten() {
+            self.app.runtime.send(Address::Instance(root), command, Origin::App);
+        }
+    }
+
+    /// The person pressed the title of `window`, which is at `at`: the
+    /// document that it shows says more of itself there.
+    fn title_pressed(&mut self, window: WindowId, at: Area) {
+        let Some(desk) = context::desk() else { return };
+        let Some(shown) = self.windows.iter().find(|shown| shown.id == window) else { return };
+        let text_size = shown.tree.env().text_size;
+        let start = f64::from(at.x) / text_size;
+        let root = shown.root;
+        let sheet = self.app.runtime.with_component(root, |root| desk.title_pressed(root, start));
+        if let Some(command) = sheet.flatten() {
+            self.app.runtime.person_input();
+            self.app.runtime.send(Address::Instance(root), command, Origin::App);
+        }
+    }
+
     /// Sends `event` to the window it is for.
     fn route(&mut self, event: Event) {
         match event {
             Event::Look(look) => {
                 self.app.look = look;
+                if self.windows.is_empty() {
+                    look::without_windows(&self.app.look, &mut self.app.shared);
+                }
                 for window in &mut self.windows {
                     window.enter();
                     window.retheme(&mut self.app);
@@ -595,6 +629,7 @@ impl<P: Platform> AppHost<P> {
                 }
                 self.tell_look();
             }
+            Event::TitlePressed { window, at } => self.title_pressed(window, at),
             Event::Clipboard(mimes) => self.app.runtime.clipboard_changed(mimes),
             Event::Drag { window, event } => self.drag_over(window, event),
             // A drop on a window of the app's came first, to that window.
@@ -617,6 +652,9 @@ impl<P: Platform> AppHost<P> {
                         self.app.runtime.tell_of_system(SystemEvent::Returned);
                     }
                     self.handle_at(index, event);
+                    if !focused {
+                        self.document_left(root);
+                    }
                 }
             }
             Event::Shortcut(told) => self.global_shortcut(told),
@@ -704,31 +742,54 @@ impl<P: Platform> AppHost<P> {
     }
 
     /// Opens, brings forward or closes a window as `call` asks, from a
-    /// component of the window whose root is `from`.
-    pub(super) fn carry_out(&mut self, from: InstanceId, call: WindowCall) {
+    /// component of the window whose root is `from`, or from a model.
+    pub(super) fn carry_out(&mut self, from: Option<InstanceId>, call: WindowCall) {
         match call {
             WindowCall::Open { id, make, spec, origin } => {
                 self.app.runtime.note_open_asked();
+                self.wake_quiet_for_window();
                 let root = make(&mut self.app.runtime);
-                let owner = spec.owned.then_some(from);
+                let owner = from.filter(|_| spec.owned);
                 let claim = Some(claim_of(&origin));
                 let opening = Opening { owner, claim, returning: None };
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
             WindowCall::TakeKeyboard { origin } => {
-                if let Some(id) = self.windows.iter().find(|w| w.root == from).map(|w| w.public) {
+                if let Some(id) =
+                    self.windows.iter().find(|w| Some(w.root) == from).map(|w| w.public)
+                {
                     self.bring_forward(id, claim_of(&origin));
                 }
             }
             WindowCall::Palette => {
-                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
                     window.enter();
                     window.open_palette(&mut self.app);
                 }
             }
+            WindowCall::Rekey(key) => {
+                let Some(index) = self.windows.iter().position(|w| w.open && Some(w.root) == from)
+                else {
+                    return;
+                };
+                context::rekey_window(self.windows[index].public, key.clone());
+                self.is_now_of(index, key);
+            }
+            WindowCall::Undo => {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
+                    window.enter();
+                    window.replay(&mut self.app, false);
+                }
+            }
             WindowCall::Close(None) => {
-                if let Some(window) = self.windows.iter_mut().find(|w| w.open && w.root == from) {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
                     window.enter();
                     // The app does so by itself when a recording is played.
                     window.end(&mut self.app);
@@ -1123,7 +1184,7 @@ impl WindowHost {
         let mods = window_mods(view, self.tree.focus());
         let retitle = mods.title != self.mods.title;
         let progressed = mods.progress != self.mods.progress;
-        let hints = Hints { edited: mods.edited, ..self.hints };
+        let hints = Hints { edited: mods.edited, opens: mods.title_opens, ..self.hints };
         let full = mods.full_screen.as_ref().map(|(full, _)| *full);
         self.mods = mods;
         self.tell_title_and_hints(app, retitle, hints);
@@ -1210,6 +1271,7 @@ pub(super) fn hints_of(spec: &WindowSpec) -> Hints {
     Hints {
         private: spec.private,
         edited: false,
+        opens: false,
         glass: spec.extend_glass,
         kind: match spec.kind {
             WindowKind::Normal => HintKind::Normal,
@@ -1225,6 +1287,7 @@ fn window_of(event: &Event) -> Option<WindowId> {
     match event {
         Event::Configure { window, .. }
         | Event::Room { window, .. }
+        | Event::TitlePressed { window, .. }
         | Event::Placed { window, .. }
         | Event::Dismissed { window }
         | Event::Focus { window, .. }

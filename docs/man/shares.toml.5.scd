@@ -28,6 +28,7 @@ shares_version = 1
 [[share]]
 name = "Music"
 folder = "/users/chase/Music"
+inode = 4711
 comment = "Chase's music"
 read-only = true
 nfs = ["192.168.1.0/24", "fd00::/64"]
@@ -44,7 +45,14 @@ nfs = ["192.168.1.0/24", "fd00::/64"]
 	name in any case.
 
 *folder* = _"path"_
-	The folder shared: an absolute path, without *.* or *..*.
+	The folder shared: an absolute path, without *.* or *..*. A folder
+	that the path reaches through a symbolic link is not served.
+
+*inode* = _number_
+	The inode number of that folder on its drive, which *share*(1) notes.
+	The share is served only while the folder at the
+	path has this number: another one that gets its name is not shared.
+	Unless set, the share is whatever folder is at the path.
 
 *comment* = _"text"_
 	Shown beside the name in the PC's list of shares: one line of at
@@ -53,6 +61,10 @@ nfs = ["192.168.1.0/24", "fd00::/64"]
 *read-only* = *true* | *false*
 	Whether nothing may be changed through the share, whatever the
 	files' modes allow; *false* unless set.
+
+*smb* = *true* | *false*
+	Whether *smbd*(8) serves the share; *true* unless set. *false* is for
+	a folder that only _nfs_ shares.
 
 *nfs* = [_"network"_, ...]
 	The networks whose machines *nfsd*(8) serves the share to over

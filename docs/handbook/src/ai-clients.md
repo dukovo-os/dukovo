@@ -46,6 +46,32 @@ terminal's, and you are asked again for the next one. An app that is a
 client itself keeps what you allowed until you take it back or it goes 90
 days without using it.
 
+## Your files
+
+A client that you let use Atlas can find files, tell you about them, open and
+show them, and tidy up: make folders, rename, copy, move, pack, and put files in
+the Trash and back. Each look and each change is asked about, on a card that
+names the files and the folders they are in.
+
+It works in your home folder, in the folder For everyone and on your drives.
+Some things stay with you:
+
+- Hidden files and folders, where programs keep keys, passwords and settings.
+  A folder that you hide is kept from clients too.
+- Files on other computers and on phones.
+- What is written in a file, but for the lines that a search finds: a client
+  that looks for words gets each line that has them. The rest only the app that
+  opens the file can give, if it offers it, and the card then names that app.
+- Emptying the Trash, deleting for good, sharing, and who may use a file.
+
+When a client opens a file, the card says with which app. A client that is an app
+itself is not handed a file in this way: Atlas opens one with that app only if you
+gave the app that file before, and puts nothing among the files that it has.
+
+No file is replaced: where a name is taken, the new one gets a number behind it.
+What a client did can be undone in Atlas with Ctrl+Z, as your own work can. The
+line in the menu says whose work it was.
+
 ## Seeing and taking back
 
 While a client acts, its name shows on the window it acts in and in a

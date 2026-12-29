@@ -50,6 +50,7 @@ use sysapi::poll::{self, PollFd};
 
 use super::app_data::{Given, Runs, Tree};
 use super::develop::{self, Files};
+use super::programs::Unreached;
 use super::{
     Shared, account, bundle_folder, data_name, from_folder, installed_manifest, is_named, menus,
     new_name, openers, readable, runnable, with_manifest,
@@ -60,8 +61,8 @@ use crate::bundles::folder::Dir;
 use crate::bundles::grants::{self, Grant, Said, Step};
 use crate::bundles::minisign::PublicKey;
 use crate::bundles::protocol::{
-    Answer, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started, app_socket,
-    data_others, started_process,
+    Answer, AppFrom, DATA_LINE_MAX, LINE_MAX, Offering, Request, RunOf, STARTED_MAX, Started,
+    app_socket, data_others, started_process,
 };
 use crate::bundles::registry::{Installed, Place, Registry};
 use crate::{signin, util};
@@ -633,19 +634,22 @@ fn answer<'scope>(
         };
         return send(&account.writer(), &answer.bytes(), &[]);
     }
+    if let Ok(Request::Reach { id }) = request {
+        // Before the writer is held: a program of the system may take a
+        // while, and what changed is told meanwhile.
+        let (answer, link) = match reach(shared, uid, &id) {
+            Ok(link) => (Answer::Ok(format!("reached {id}")), Some(link)),
+            Err(Unreached::Gone(why)) => (Answer::Error(why), None),
+            Err(Unreached::Refused(why)) => (Answer::Refused(why), None),
+        };
+        let link: Vec<BorrowedFd<'_>> = link.iter().map(AsFd::as_fd).collect();
+        return send(&account.writer(), &answer.bytes(), &link);
+    }
     let stream = account.writer();
-    let mut link = None;
     let bytes = match request {
         Ok(Request::RunOf { process }) => {
             run_of(shared, uid, process).map_or_else(Answer::Error, Answer::Run).bytes()
         }
-        Ok(Request::Reach { id }) => match reach(shared, uid, &id) {
-            Ok(app) => {
-                link = Some(app);
-                Answer::Ok(format!("reached {id}")).bytes()
-            }
-            Err(why) => Answer::Error(why).bytes(),
-        },
         Ok(Request::Apps) => {
             let apps = apps(shared, uid).into_iter().map(Answer::App);
             apps.chain([Answer::End]).flat_map(|line| line.bytes()).collect()
@@ -666,8 +670,7 @@ fn answer<'scope>(
         }
         Err(why) => Answer::Error(why).bytes(),
     };
-    let link: Vec<BorrowedFd<'_>> = link.iter().map(AsFd::as_fd).collect();
-    send(&stream, &bytes, &link)
+    send(&stream, &bytes, &[])
 }
 
 /// Says `changed` to the accounts whose apps a change in `place` is one
@@ -698,9 +701,11 @@ fn is_dukovos(settings: &Path, defaults: &Path) -> bool {
     root(defaults).is_some_and(|shipped| root(settings) == Some(shipped))
 }
 
-/// The apps the account `uid` can run, those from its person's folders
-/// first. Those without actions are listed too: a client can be a program
-/// in one, and its card names the app.
+/// The programs of the system that AI clients use, and the apps the account
+/// `uid` can run, those from its person's folders first. Those without
+/// actions are listed too: a client can be a program in one, and its card
+/// names the app. A bundle that has the ID of a program of the system is not
+/// listed: a call to it would reach that.
 fn apps(shared: &Shared, uid: u32) -> Vec<Offering> {
     let dukovos = is_dukovos(Path::new(catalogs::SETTINGS), Path::new(catalogs::DEFAULTS));
     let mut apps = develop::offered(shared, uid);
@@ -712,7 +717,8 @@ fn apps(shared: &Shared, uid: u32) -> Vec<Offering> {
     });
     // On a test machine, one may run under the ID of its release.
     apps.extend(installed.into_iter().filter(|one| registry.developed(uid, &one.id).is_none()));
-    apps
+    apps.retain(|app| !shared.programs.has(&app.id));
+    shared.programs.offerings().chain(apps).collect()
 }
 
 /// The apps of `registry` that the account `uid` can run: their own of an
@@ -742,8 +748,11 @@ fn offering(
             apps.push(Offering {
                 id: id.clone(),
                 version: installed.version.clone(),
-                key: installed.key,
-                dukovo: dukovos && bound.is_some_and(|bound| bound.catalog == DUKOVO),
+                from: if dukovos && bound.is_some_and(|bound| bound.catalog == DUKOVO) {
+                    AppFrom::Dukovo(installed.key)
+                } else {
+                    AppFrom::Other(installed.key)
+                },
                 folder,
             });
         }
@@ -843,15 +852,24 @@ fn run_of(shared: &Shared, uid: u32, process: u64) -> Result<RunOf, String> {
     run.ok_or_else(|| format!("process {process} is no app that authd started"))
 }
 
-/// `reach`: a connection to the socket on which app `id` of `uid`'s takes
-/// what other programs hand it, in the app's own `/tmp`, which no other
-/// program of theirs enters. No link in it leads the connection out of it.
-fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, String> {
+/// `reach`: a connection to the program `id` of the system, as
+/// [`Programs::reach`] makes one, or to the socket on which app `id` of
+/// `uid`'s takes what other programs hand it, in the app's own `/tmp`, which
+/// no other program of theirs enters. No link in it leads the connection out
+/// of it.
+///
+/// [`Programs::reach`]: super::programs::Programs::reach
+fn reach(shared: &Shared, uid: u32, id: &str) -> Result<UnixStream, Unreached> {
+    if shared.programs.has(id) {
+        return shared.programs.reach(uid, id);
+    }
     let name = new_name(shared, &shared.lock(), id);
     let folder = Dir::open(&format!("{}/{uid}/{name}", signin::APPS_TMP));
-    let folder = folder.map_err(|_| format!("{id} has not run since the system started"))?;
-    sysapi::net::connect_beneath(&folder, &app_socket(id))
-        .map_err(|e| format!("{id} takes nothing now: {}", util::strip_os_error(&e)))
+    let folder = folder
+        .map_err(|_| Unreached::Gone(format!("{id} has not run since the system started")))?;
+    sysapi::net::connect_beneath(&folder, &app_socket(id)).map_err(|e| {
+        Unreached::Gone(format!("{id} takes nothing now: {}", util::strip_os_error(&e)))
+    })
 }
 
 #[cfg(test)]
@@ -1386,12 +1404,13 @@ pub(super) mod tests {
         };
         let said = |dukovos| {
             let apps = offering(&registry, 1000, dukovos, folder);
-            apps.into_iter().map(|a| (a.id, a.version, a.dukovo)).collect::<Vec<_>>()
+            let is_dukovos = |app: &Offering| matches!(app.from, AppFrom::Dukovo(_));
+            apps.into_iter().map(|a| (is_dukovos(&a), a.id, a.version)).collect::<Vec<_>>()
         };
-        let notes = ("org.example.notes".to_string(), "2.0".to_string(), true);
-        let mail = ("org.example.mail".to_string(), "1.0".to_string(), false);
+        let notes = (true, "org.example.notes".to_string(), "2.0".to_string());
+        let mail = (false, "org.example.mail".to_string(), "1.0".to_string());
         assert_eq!(said(true), [notes.clone(), mail.clone()]);
-        assert_eq!(said(false), [(notes.0, notes.1, false), mail]);
+        assert_eq!(said(false), [(false, notes.1, notes.2), mail]);
     }
 
     #[test]

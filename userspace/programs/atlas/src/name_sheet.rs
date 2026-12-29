@@ -36,6 +36,8 @@ pub enum Names {
     Keep(Kept),
     /// The search that is kept with this name.
     Search(String),
+    /// The place on another computer with this path.
+    Place(String),
 }
 
 impl NameSheet {
@@ -51,8 +53,9 @@ impl NameSheet {
     /// Whether Enter does something with what is typed.
     fn is_ready(&self) -> bool {
         match self.names {
-            // Without a name a favorite has its folder's again.
-            Names::Favorite(_) => true,
+            // Without a name a favorite has its folder's again, and a place
+            // that of its share.
+            Names::Favorite(_) | Names::Place(_) => true,
             Names::Drive(_) => (1..=NAME_MAX).contains(&self.text.trim().len()),
             Names::Choose(_) => !self.text.trim().is_empty(),
             Names::Keep(_) | Names::Search(_) => is_name(self.text.trim()),
@@ -68,6 +71,7 @@ impl NameSheet {
             Names::Choose(_) => (t!("atlas-choose-by-name"), Some(t!("atlas-choose-example"))),
             Names::Keep(_) => (t!("atlas-keep-search"), Some(t!("atlas-keep-search-where"))),
             Names::Search(_) => (t!("atlas-name-search"), None),
+            Names::Place(_) => (t!("atlas-name-place"), Some(t!("atlas-name-place-here"))),
         };
         let done = AtlasCommand::Sheet(OnSheet::Done);
         let field = text_field(&self.text, |text| AtlasCommand::Sheet(OnSheet::Typed(text)))
@@ -111,6 +115,10 @@ impl Atlas {
                 let to = sheet.text.trim().to_owned();
                 cx.send(&self.common, CommonCommand::Change(Change::NameSearch { from, to }));
             }
+            (OnSheet::Done, Names::Place(path)) => {
+                let name = Some(sheet.text.trim().to_owned()).filter(|name| !name.is_empty());
+                self.name_place(path, name, cx);
+            }
             (OnSheet::Done, Names::Drive(name)) => {
                 let to = sheet.text.trim().to_owned();
                 if to != name {
@@ -122,7 +130,9 @@ impl Atlas {
 
     /// Chooses the rows whose names fit `pattern`, and no others.
     fn choose_fitting(&mut self, pattern: &str) {
+        let after = self.working.last();
         let pane = self.halves_mut().used_mut();
+        pane.chose(after);
         let fitting = pane.rows().map_or_default(|rows| rows.fitting(pattern));
         pane.chosen_mut().select_keys(fitting);
     }

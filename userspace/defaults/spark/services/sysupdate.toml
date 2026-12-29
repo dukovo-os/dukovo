@@ -71,6 +71,9 @@ memory = "128M"
 # - The Secure Boot state, which says whether the machine runs under its
 #   owner's own keys, and then a boot program signed by Dukovo alone is
 #   held for the owner's signature instead of being written (ADR 0967).
+# - authd's folder in /system/live, to read, where authd says whether it
+#   could start a session: an update nobody can sign in to is not proved
+#   (ADR 1363). Its sockets ask each client who it is.
 [permissions]
 files.root-subvolumes = ["@system.a", "@system.b", "@system.new", "@firmware"]
 files.efi-system = "read-write"
@@ -95,6 +98,7 @@ files.read = [
     "/system/state/bundled/installed",
     "/system/state/bundled/services",
     "/system/state/troubleshoot",
+    "/system/live/authd",
     "/system/boot/dukovo",
     "/system/state/secureboot",
     "/processes",

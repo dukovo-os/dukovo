@@ -62,8 +62,8 @@ struct Playing {
 }
 
 /// What an app asks of its windows, each with the root of the window that
-/// asks.
-pub(super) type Asked = VecDeque<(InstanceId, WindowCall)>;
+/// asks, or none where a model does.
+pub(super) type Asked = VecDeque<(Option<InstanceId>, WindowCall)>;
 
 impl Playing {
     /// Closes the windows that closed themselves, up to the next one that
@@ -76,19 +76,28 @@ impl Playing {
                     return;
                 }
                 WindowCall::Close(None) => self.close(host, from),
+                WindowCall::Rekey(key) => {
+                    if let Some(window) = self.windows.iter_mut().find(|had| Some(had.root) == from)
+                    {
+                        context::rekey_window(window.public, key.clone());
+                        window.spec.unique = key;
+                    }
+                }
                 // The recording has what the other window did then.
                 WindowCall::Close(Some(_))
                 | WindowCall::Focus { .. }
                 | WindowCall::TakeKeyboard { .. }
+                | WindowCall::Undo
                 | WindowCall::Palette => {}
             }
         }
     }
 
-    fn close<P: Platform>(&mut self, host: &mut AppHost<P>, root: InstanceId) {
-        let Some(at) = self.windows.iter().position(|window| window.root == root) else { return };
+    fn close<P: Platform>(&mut self, host: &mut AppHost<P>, root: Option<InstanceId>) {
+        let its = |window: &Shown| Some(window.root) == root;
+        let Some(at) = self.windows.iter().position(its) else { return };
         let window = self.windows.remove(at);
-        host.app.runtime.close_root(root);
+        host.app.runtime.close_root(window.root);
         context::window_gone(window.public);
     }
 
@@ -96,11 +105,11 @@ impl Playing {
     fn open_asked<P: Platform>(
         &mut self,
         host: &mut AppHost<P>,
-        (from, call): (InstanceId, WindowCall),
+        (from, call): (Option<InstanceId>, WindowCall),
     ) {
         let WindowCall::Open { id, make, spec, origin: _ } = call else { return };
         let root = make(&mut host.app.runtime);
-        let owner = spec.owned.then_some(from);
+        let owner = from.filter(|_| spec.owned);
         self.windows.push(Shown {
             public: id,
             root,
@@ -130,7 +139,7 @@ impl Playing {
             }
             Input::Close(window) => {
                 let root = host.app.runtime.root_of(*window)?;
-                self.close(host, root);
+                self.close(host, Some(root));
             }
             _ => host.app.runtime.play(input)?,
         }
@@ -231,8 +240,13 @@ impl<P: Platform> AppHost<P> {
         rehearsed: Rehearsed,
         goes_on: GoesOn,
     ) -> Result<Played, PlatformError> {
-        self.app.runtime.end_play(goes_on, rehearsed.played.is_whole());
-        if matches!(goes_on, GoesOn::AsNext | GoesOn::Apart) {
+        let is_whole = rehearsed.played.is_whole();
+        let by_itself = matches!(goes_on, GoesOn::AsNext | GoesOn::Apart);
+        if by_itself && !is_whole {
+            self.keep_later_drafts(&rehearsed.windows);
+        }
+        self.app.runtime.end_play(goes_on, is_whole);
+        if by_itself {
             self.hear_machine();
         }
         let claim = |in_front: bool| (!in_front).then_some(Claim::Nobody);
@@ -245,6 +259,17 @@ impl<P: Platform> AppHost<P> {
             self.open_own(OwnKind::First, claim(true))?;
         }
         Ok(played)
+    }
+
+    /// A part of a recording was played: the drafts of the documents that
+    /// `playing` shows may hold what the person wrote after it, and nothing
+    /// goes over that.
+    fn keep_later_drafts(&mut self, playing: &Playing) {
+        let Some(desk) = context::desk() else { return };
+        desk.part_was_played();
+        for window in &playing.windows {
+            self.app.runtime.with_component(window.root, |window| desk.set_draft_aside(window));
+        }
     }
 
     /// The app reads the machine's clock, language, power and network again,

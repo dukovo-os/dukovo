@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufWriter, Write as _};
+use std::io::{self, Seek as _, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 
 use app_build::{Context, Result};
@@ -28,21 +28,23 @@ const FILE_MOST: u64 = 4 << 30;
 #[derive(Debug)]
 pub struct Kept {
     path: PathBuf,
-    file: BufWriter<File>,
-    /// How many bytes there are.
+    file: File,
+    /// How many bytes of whole pieces stand behind the head, and how many may.
     length: u64,
+    most: u64,
     /// Why the last piece could not be written; what comes later is left
     /// out, as a trace with a hole says things that were not so.
     wrong: Option<io::Error>,
 }
 
 impl Kept {
-    /// The file `path`, with nothing yet.
+    /// The file `path`, with nothing yet. One that is to hold the `data` of
+    /// the app's reads and writes is its owner's alone to read.
     ///
     /// # Errors
     ///
     /// If it cannot be written.
-    pub fn begin(path: &Path) -> Result<Kept> {
+    pub fn begin(path: &Path, data: bool) -> Result<Kept> {
         let writing = || format!("writing {}", path.display());
         let folder = path.parent().unwrap_or(Path::new("."));
         std::fs::create_dir_all(folder).context(|| format!("making {}", folder.display()))?;
@@ -52,9 +54,15 @@ impl Kept {
         {
             return Err(why).context(writing);
         }
-        let mut file = BufWriter::new(File::create(path).context(writing)?);
+        let mut options = File::options();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, if data { 0o600 } else { 0o666 });
+        #[cfg(not(unix))]
+        let _ = data;
+        let mut file = options.open(path).context(writing)?;
         file.write_all(HEAD).context(writing)?;
-        Ok(Kept { path: path.to_path_buf(), file, length: 0, wrong: None })
+        Ok(Kept { path: path.to_path_buf(), file, length: 0, most: FILE_MOST, wrong: None })
     }
 
     /// Takes in the next `piece`, which holds whole parts.
@@ -62,32 +70,48 @@ impl Kept {
         if self.wrong.is_some() {
             return;
         }
-        self.length += piece.len() as u64;
-        let written = if self.length > FILE_MOST {
+        let length = self.length + piece.len() as u64;
+        let written = if length > self.most {
             Err(io::Error::other("it is longer than a trace may be"))
         } else {
             self.file.write_all(piece)
         };
-        self.wrong = written.err();
+        match written {
+            Ok(()) => self.length = length,
+            Err(why) => self.wrong = Some(why),
+        }
     }
 
     /// Ends the file with the lines of the app's code that its stacks lead
-    /// through, by `program`, and gives it with what it says.
+    /// through, by `program`, and gives it with what it says, and with why
+    /// the last pieces are not in it, if they are not.
     ///
     /// # Errors
     ///
     /// If it could not be written, or cannot be read.
-    pub fn finish(self, program: Option<&Path>) -> Result<(PathBuf, Trace)> {
-        let Kept { path, mut file, wrong, .. } = self;
+    pub fn finish(self, program: Option<&Path>) -> Result<(PathBuf, Trace, Option<io::Error>)> {
+        let Kept { path, mut file, length, wrong, .. } = self;
         let writing = || format!("writing the trace {}", path.display());
-        file.flush().map_err(|err| wrong.unwrap_or(err)).context(writing)?;
+        if wrong.is_some() {
+            // A full disk takes the start of a piece, and what stands behind
+            // that would be read as the rest of it.
+            let whole = HEAD.len() as u64 + length;
+            file.set_len(whole)
+                .and_then(|()| file.seek(SeekFrom::Start(whole)))
+                .context(writing)?;
+        }
         let reading = || format!("reading the trace {}", path.display());
         let mut loader =
             trace_model::begin(File::open(&path).context(reading)?).context(reading)?;
         let lines = lines_of(program, &loader.addresses(), loader.last_text()).take();
-        file.write_all(&lines).and_then(|()| file.flush()).context(writing)?;
+        match file.write_all(&lines) {
+            // Where a piece found no room the lines may find none either, and
+            // the trace is good without them.
+            Err(why) if wrong.is_none() => return Err(why).context(writing),
+            _ => {}
+        }
         loader.push(&lines).context(reading)?;
-        Ok((path, loader.finish()))
+        Ok((path, loader.finish(), wrong))
     }
 }
 
@@ -109,4 +133,41 @@ fn lines_of(program: Option<&Path>, addresses: &[u64], mut last: u32) -> Writer 
         }
     }
     writer
+}
+
+#[cfg(test)]
+mod tests {
+    use trace_model::sample;
+
+    use super::*;
+    use crate::outside::Scratch;
+
+    #[test]
+    fn a_trace_that_is_cut_is_read_up_to_there_and_says_why() {
+        let folder = Scratch::new("trace-cut");
+        let pieces = &sample::bytes()[HEAD.len()..];
+        let mut kept = Kept::begin(&folder.0.join(FILE), false).unwrap();
+        kept.most = pieces.len() as u64 + 5;
+        kept.put(pieces);
+        kept.put(pieces);
+        let (_, trace, wrong) = kept.finish(None).unwrap();
+        assert_eq!(trace.calls_made(), 8214);
+        let why = wrong.expect("it says that it was cut").to_string();
+        assert_eq!(why, "it is longer than a trace may be");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trace_with_what_the_app_read_is_its_owner_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = Scratch::new("trace-owned");
+        let path = folder.0.join(FILE);
+        let others_may = |data| {
+            Kept::begin(&path, data).unwrap();
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077 != 0
+        };
+        assert!(others_may(false), "as any file of the project");
+        assert!(!others_may(true));
+    }
 }

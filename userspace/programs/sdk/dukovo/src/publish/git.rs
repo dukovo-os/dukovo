@@ -19,6 +19,8 @@ use crate::key;
 
 /// The most changed files an error names.
 const NAMED_MOST: usize = 5;
+/// The words by which Git names each file it knows.
+const LIST_ALL: [&str; 3] = ["ls-files", "-z", "--recurse-submodules"];
 
 /// A Git repository with a work tree.
 #[derive(Clone, Debug)]
@@ -177,6 +179,64 @@ impl Git {
         let known = Git::ended(git.current_dir(folder), None)?;
         let known: BTreeSet<&str> = known.split('\0').collect();
         Ok(files.iter().filter(|file| !known.contains(file.as_str())).cloned().collect())
+    }
+
+    /// Those of the files `paths` that are in the repository's folder and that
+    /// Git does not know. What is no file, and what Git itself keeps in
+    /// `.git`, is left out.
+    ///
+    /// # Errors
+    ///
+    /// If Git fails.
+    pub fn unknown_of(&self, paths: &[PathBuf]) -> Result<Vec<String>> {
+        let files = self.names_of(paths.iter().filter(|path| path.is_file()));
+        let known = self.run(LIST_ALL)?;
+        let known: BTreeSet<&str> = known.split('\0').collect();
+        Ok(files.into_iter().filter(|file| !known.contains(file.as_str())).collect())
+    }
+
+    /// The files Git knows that are among `paths` or in a folder that is, and
+    /// such a folder itself.
+    ///
+    /// # Errors
+    ///
+    /// If Git fails.
+    pub fn known_of(&self, paths: &[PathBuf]) -> Result<Vec<String>> {
+        let named = self.names_of(paths);
+        let is_named = |file: &&str| {
+            Path::new(file).ancestors().any(|above| named.contains(&*above.to_string_lossy()))
+        };
+        let known = self.run(LIST_ALL)?;
+        let known = known.split('\0').filter(|file| !file.is_empty()).filter(is_named);
+        let folders = named.iter().filter(|name| self.top.join(name).is_dir());
+        // The repository's own folder has no name in it.
+        let folders = folders.map(|name| if name.is_empty() { "." } else { name });
+        Ok(known.chain(folders).map(str::to_string).collect())
+    }
+
+    /// What Git calls those of `paths` that are in the repository's folder,
+    /// but for what it keeps in `.git` itself.
+    fn names_of<'a>(&self, paths: impl IntoIterator<Item = &'a PathBuf>) -> BTreeSet<String> {
+        // Git's own names are without links on the way.
+        let top = std::fs::canonicalize(&self.top).unwrap_or_else(|_| self.top.clone());
+        let name = |path: &PathBuf| {
+            let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.clone());
+            let below = path.strip_prefix(&top).ok()?;
+            let is_its_own = below.starts_with(".git");
+            (!is_its_own).then(|| below.to_string_lossy().replace('\\', "/"))
+        };
+        paths.into_iter().filter_map(name).collect()
+    }
+
+    /// Whether `file` is as the last commit has it.
+    ///
+    /// # Errors
+    ///
+    /// If Git fails.
+    pub fn is_committed(&self, file: &Path) -> Result<bool> {
+        let words = ["status", "--porcelain", "--ignored", "--untracked-files=all", "--"];
+        let said = self.run(words.iter().map(OsStr::new).chain([file.as_os_str()]))?;
+        Ok(said.is_empty())
     }
 
     /// Whether this clone has `commit` with all its files.

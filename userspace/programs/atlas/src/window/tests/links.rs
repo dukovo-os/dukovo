@@ -5,6 +5,10 @@
 //! that it is for, and one that names nothing opens none.
 
 use dukui::clipboard::ClipboardData;
+use file_kit::work::Docd;
+use file_work::ask::Ask;
+use file_work::plan::Act;
+use file_work::testing::done;
 
 use super::*;
 use crate::app::app as whole;
@@ -101,15 +105,21 @@ fn from_a_file_that_comes_alone_the_arrows_go_to_those_like_it_in_its_folder() {
 }
 
 #[test]
-fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in() {
+fn a_file_or_a_folder_shows_in_the_folder_that_it_is_in_and_once_there() {
     let home = home();
     let link = |path: &str| format!("atlas://do/open-its-folder?{}", home.path(path));
-    let mut app = opened(&home, &[&link("documents/letters"), &link("documents/plan.txt")]);
-    assert_eq!(titles(&mut app), ["Documents", "Documents"]);
-    for (at, name) in [(1, "letters"), (2, "plan.txt")] {
-        app.window(at);
-        assert!(app.find(Role::Row, name).is_selected());
-    }
+    // A tab of the window that is open, as the settings have it.
+    let mut app = opened(&home, &[&link("documents/letters")]);
+    assert_eq!(app.windows(), 1);
+    app.expect(Role::Tab, "Documents");
+    assert!(app.find(Role::Row, "letters").is_selected());
+    // The folder is open now, and shows the other file where it is.
+    app.open_link(&link("documents/plan.txt"), Origin::Person);
+    app.settle();
+    assert_eq!(app.windows(), 1);
+    assert!(app.find(Role::Tab, "Documents").is_selected());
+    assert!(app.find(Role::Row, "plan.txt").is_selected());
+    assert!(!app.find(Role::Row, "letters").is_selected());
 }
 
 #[test]
@@ -125,4 +135,26 @@ fn a_link_that_names_nothing_of_atlas_opens_a_window_at_home_at_most() {
     let links = ["atlas://names/x-2", "atlas://names/7", "atlas://do/reboot?/a", "atlas://attic"];
     let mut app = opened(&home, &links);
     assert!(titles(&mut app).iter().all(|title| title == "Home"), "{:?}", titles(&mut app));
+}
+
+#[test]
+fn a_file_is_put_on_the_desktop_as_a_link() {
+    let home = home();
+    let docd = Played::new(&home, |_| vec![done(Some(1), Vec::new())]);
+    let common = home.common().served_by(Docd::new(docd.socket.clone()));
+    let mut app = atlas_of(common, Where::Folder(home.path("documents/letters")));
+    app.right_click(Role::Row, "anna.txt");
+    app.click(Role::MenuItem, "More");
+    app.click(Role::MenuItem, "Put on the desktop");
+    app.settle();
+    let work = loop {
+        if let Ask::Do(work) = docd.asked() {
+            break work;
+        }
+    };
+    let [item] = &work.items.items[..] else { panic!("{work:?}") };
+    let from = home.path("documents/letters/anna.txt");
+    let to = home.path("desktop/anna.txt");
+    assert_eq!((work.act.clone(), &item.path, item.to.as_ref()), (Act::Link, &from, Some(&to)));
+    assert!(item.free, "a name that is taken gets another");
 }

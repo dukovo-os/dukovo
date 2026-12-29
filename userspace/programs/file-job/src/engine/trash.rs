@@ -8,16 +8,16 @@ use std::io;
 use std::sync::Arc;
 
 use file_work::names::{self, NAME_MAX};
-use file_work::plan::{Item, Step};
+use file_work::plan::{Act, Item, Step};
 use file_work::said::Why;
 use file_work::trash::{ENDING, FILES, IN_HOME, INFO, Info, on_drive};
-use file_work::{is_in, join, split};
+use file_work::{is_in, join, places, split};
 
 use super::make::{give_file, give_folder};
 use super::moves::{How, Went};
 use super::{At, DEPTH_MAX, Done, Job, Next, Place};
 use crate::bins;
-use crate::files::{Dress, Facts, Files, Held, Kind};
+use crate::files::{Dress, Facts, Files, Held, Kind, ListsFrom};
 use crate::talk::Talk;
 use crate::why::{because, error, is_unsupported, why};
 
@@ -202,7 +202,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             return Ok(Ok(at));
         }
         self.gone.insert(self.hash(&path));
-        let seen = if bin.carries { self.seen_at(&at) } else { Some(facts.seen) };
+        let seen = if bin.carries {
+            self.seen_at(&at)
+        } else if self.known_drive(from).keeps_numbers() {
+            Some(facts.seen)
+        } else {
+            self.seen_at(&at).or(Some(facts.seen))
+        };
         if let Some(seen) = seen {
             self.touched.insert((seen.dev, seen.ino));
             self.note(Step::Trashed { from: path, at: at.clone(), seen });
@@ -238,7 +244,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         let (first, left) = (self.steps.steps.len(), self.open.left.len());
         self.throwing = true;
-        let taken = self.take(from, name, &bin.files.path, true);
+        let taken = self.take(from, name, &bin.files.path, true, true);
         self.throwing = false;
         let mut steps = if self.again {
             self.steps.take_those_of(&path, &bin.files.path_of(&thrown))
@@ -304,6 +310,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 Err(e) => match e.raw_os_error() {
                     Some(libc::EEXIST) => thrown = names::next_within(&thrown, folder, ROOM),
                     Some(libc::EXDEV) => return Ok(Err(Why::NoTrash)),
+                    _ if self.has_no_room(&e) => return Ok(Err(Why::NoTrash)),
                     _ => {
                         let left = self.open.left.len();
                         if self.failed(&path, None, &e)? == Next::LeftOut {
@@ -316,9 +323,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(Err(Why::Taken))
     }
 
+    /// Whether `error` says that a Trash has no room even for the few bytes
+    /// that note where a file was. Whoever deletes something then may do that
+    /// to make room, so it is as if there was no Trash: it can go for good.
+    fn has_no_room(&self, error: &io::Error) -> bool {
+        self.plan.act == Act::Trash && why(error) == Why::Full
+    }
+
     /// Takes the row back that [`Job::failed`] made after the first `len`,
     /// and gives its reason to whoever says it.
-    fn unsaid(&mut self, len: usize) -> Why {
+    pub(super) fn unsaid(&mut self, len: usize) -> Why {
         if self.open.left.len() > len {
             return self.open.left.pop().map_or(Why::NoTrash, |left| left.why);
         }
@@ -348,7 +362,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     ) -> Done<Result<String, Why>> {
         loop {
             let copy = names::part(name, self.plan.mark, self.files.random());
-            let e = match self.clone_all((from, name, facts), &bin.files, &copy, 0) {
+            let cloned = match bin.files.look(self.files) {
+                Ok(()) => self.clone_all((from, name, facts), &bin.files, &copy, 0),
+                Err(e) => Ok(Err(e)),
+            };
+            let e = match cloned {
                 Ok(Ok(())) => return Ok(Ok(copy)),
                 Ok(Err(e)) if e.raw_os_error() == Some(libc::EEXIST) => continue,
                 Ok(Err(e)) => e,
@@ -358,6 +376,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 }
             };
             self.drop_copy(&bin.files, &copy);
+            if self.has_no_room(&e) {
+                return Ok(Err(Why::NoTrash));
+            }
             let left = self.open.left.len();
             if self.failed(&from.path_of(name), None, &e)? == Next::LeftOut {
                 return Ok(Err(self.unsaid(left)));
@@ -389,7 +410,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         };
         if cloned.is_ok() {
-            self.note_carried(&from.path_of(name), facts.seen, new, How::Made);
+            self.note_carried(&from.path_of(name), facts.seen, new, How::Made, false);
         }
         Ok(cloned)
     }
@@ -417,7 +438,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let new_facts = files.facts_of(Held::Folder(&made))?;
             let source = Place::new(folder, from.path_of(name), &there);
             let made = Place::new(made, into.path_of(new), &new_facts);
-            let made = Place { owner: facts.owner, fresh: true, ..made };
+            let down = into.down.clone();
+            let made = Place { owner: facts.owner, fresh: true, down, ..made };
             Ok((Arc::new(source), names, Arc::new(made)))
         })();
         let (source, names, made) = match opened {
@@ -427,6 +449,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         for name in names {
             let facts = match files.facts(&source.folder, &name) {
                 Ok(Some(facts)) => facts,
+                Ok(None) if names::is_unread(&name) => return Ok(Err(because(Why::Unnamed))),
                 Ok(None) => continue,
                 Err(e) => return Ok(Err(e)),
             };
@@ -436,7 +459,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         }
         let from = Some(Held::Folder(&source.folder));
-        let dressed = files.dress(from, Held::Folder(&made.folder), &self.as_it_was(facts));
+        let dressed = files.dress(from, Held::Folder(&made.folder), &self.as_it_was(facts, into));
         Ok(dressed.map(|_| ()))
     }
 
@@ -448,7 +471,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     ) -> io::Result<()> {
         let target = self.files.target(&from.folder, name)?;
         self.files.make_link(&into.folder, new, &target)?;
-        self.files.dress_link(&into.folder, new, &self.as_it_was(facts)).map(|_| ())
+        self.files.dress_link(&into.folder, new, &self.as_it_was(facts, into)).map(|_| ())
     }
 
     fn clone_file(
@@ -465,18 +488,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if self.files.facts_of(Held::File(&old))?.seen != facts.seen {
             return Err(because(Why::Changed));
         }
-        let dress = self.as_it_was(facts);
+        let dress = self.as_it_was(facts, into);
         self.files.dress(Some(Held::File(&old)), Held::File(&copy), &dress).map(|_| ())
     }
 
     /// How what `facts` are of is to be in the Trash. A job as root leaves
     /// it its owner: what only an administrator could throw away is not the
     /// person's to read for that.
-    fn as_it_was(&self, facts: &Facts) -> Dress {
+    fn as_it_was(&self, facts: &Facts, into: &Place<F>) -> Dress {
         Dress {
-            mode: facts.mode & 0o1777,
+            mode: facts.mode & if facts.kind == Kind::Folder { 0o3777 } else { 0o1777 },
             owner: self.as_root().then_some(facts.owner),
-            lists: true,
+            lists: if into.handed().is_some() { ListsFrom::SourceAlone } else { ListsFrom::Source },
             accessed: facts.accessed,
             modified: facts.seen.modified,
         }
@@ -513,16 +536,17 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let mut items = Vec::new();
         let mut alone = Vec::new();
         for bin in &bins {
-            let names = self.files.names(&bin.files).unwrap_or_default();
+            let mut names = self.files.names(&bin.files).unwrap_or_default();
             let info = self.files.names(&bin.info).unwrap_or_default();
-            let known: HashSet<&str> = names.iter().map(String::as_str).collect();
-            let of = |note: &String| Some(note.strip_suffix(ENDING)?.to_owned());
-            alone.push(
-                info.iter()
-                    .filter_map(of)
-                    .filter(|name| !known.contains(&**name))
-                    .collect::<Vec<_>>(),
-            );
+            let mut noted: HashSet<&str> =
+                info.iter().filter_map(|note| note.strip_suffix(ENDING)).collect();
+            // One that is not whole is on its way in, or is found by the
+            // record of its job. Nothing says where it was.
+            names.retain(|name| !names::is_part(name) || noted.contains(&**name));
+            for name in &names {
+                noted.remove(&**name);
+            }
+            alone.push(noted.into_iter().map(str::to_owned).collect::<Vec<_>>());
             items.extend(names.iter().map(|name| Item::new(join(&bin.path, name))));
         }
         self.act(&items)?;
@@ -559,6 +583,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(&item.path, None, Why::Missing);
             return Ok(());
         };
+        let going = Item::going(&*item.path, &*to);
+        let keeper = places::in_the_way(&self.plan.act, &going, &self.plan.person.home);
+        if item.to.is_none()
+            && !self.as_root()
+            && let Some(keeper) = keeper
+        {
+            self.leave(&item.path, None, Why::Kept(keeper));
+            return Ok(());
+        }
         let Some((folder, _)) = split(&to) else {
             self.leave(&item.path, Some(&to), Why::Name);
             return Ok(());

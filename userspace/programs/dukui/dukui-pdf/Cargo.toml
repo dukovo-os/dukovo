@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-pdf"
+description = "DukUI's PDF files: the pages of a print job, drawn as scenes, written with their text as text, their fonts as subsets and what each part is for who has them read aloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dukui-render = { path = "../dukui-render" }
+# The file itself: its objects, fonts cut down to the glyphs used, tags and
+# pictures. Without shaping, which DukUI has done; the patch in
+# ../../patches has its picture decoders without their unsafe paths.
+krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
+# How wide a font has each glyph, and its axes.
+skrifa = { version = "0.50.0", default-features = false, features = ["libm"] }
+# Unpacks a file's streams for the tests that read it back.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"], optional = true }
+
+[features]
+# Reads a file back (`read`), for DukUI's tests.
+testing = ["dep:miniz_oxide", "dukui-render/testing"]
+
+[dev-dependencies]
+dukui-pdf = { path = ".", features = ["testing"] }
+dukui-text = { path = "../dukui-text", features = ["testing"] }
+
+[lints]
+workspace = true

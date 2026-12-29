@@ -77,6 +77,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
   - [Your first DukUI app](first-dukui-app.md)
   - [Publishing an app](publishing-an-app.md)
   - [Files in DukUI apps](dukui-files.md)
+  - [Documents](dukui-documents.md)
+  - [Printing and PDF](dukui-printing.md)
   - [Permissions in DukUI apps](dukui-permissions.md)
   - [Settings in DukUI apps](dukui-settings.md)
   - [Notifications in DukUI apps](dukui-notifications.md)

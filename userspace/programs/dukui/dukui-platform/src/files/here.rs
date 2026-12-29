@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, fchown};
 use std::path::Path;
 
 use super::FileErrorKind;
@@ -53,28 +53,82 @@ fn unsupported(error: io::Error) -> io::Error {
     }
 }
 
-/// The permission bits of a file.
-pub(super) type Mode = u32;
+/// The extended attribute that has a file's access list, which says what
+/// people and groups that are not the file's own may do.
+const LIST: &str = "system.posix_acl_access";
 
-/// The permission bits of `file`, without set-user-ID and set-group-ID.
-pub(super) fn mode_of(file: &Metadata) -> Mode {
-    file.permissions().mode() & 0o1777
+/// What of a file's permissions a new one in its place keeps.
+pub(super) struct Mode {
+    bits: u32,
+    owner: u32,
+    group: u32,
+    list: Option<Vec<u8>>,
 }
 
-pub(super) fn set_mode(file: &File, mode: Mode) -> io::Result<()> {
-    file.set_permissions(Permissions::from_mode(mode))
+#[cfg(test)]
+impl Mode {
+    /// Makes the list one that no filesystem takes.
+    pub(super) fn garble_list(&mut self) {
+        self.list = Some(vec![0]);
+    }
+}
+
+/// The mode of the file at `path`, of which the system says `metadata`,
+/// without set-user-ID and set-group-ID, and its access list.
+pub(super) fn mode_of(path: &Path, metadata: &Metadata) -> io::Result<Mode> {
+    let list = match attribute(path, LIST) {
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => None,
+        list => list?,
+    };
+    let bits = metadata.permissions().mode() & 0o1777;
+    Ok(Mode { bits, owner: metadata.uid(), group: metadata.gid(), list })
+}
+
+pub(super) fn set_mode(file: &File, mode: &Mode) -> io::Result<()> {
+    let own = file.metadata()?;
+    if own.uid() != mode.owner {
+        // The administrator alone may give a file away. Another person's
+        // copy stays theirs.
+        let _ = fchown(file, Some(mode.owner), None);
+    }
+    let has_group = own.gid() == mode.group || fchown(file, None, Some(mode.group)).is_ok();
+    let set = |bits| file.set_permissions(Permissions::from_mode(bits));
+    if has_group && mode.list.is_none() {
+        return set(mode.bits);
+    }
+    // What the old group may do is not for the writer's, and beside a list
+    // the group's bits are the most that anyone in the list may do: the group
+    // may do what everyone may.
+    set((mode.bits & !0o070) | ((mode.bits & 0o007) << 3))?;
+    if let Some(list) = mode.list.as_ref().filter(|_| has_group) {
+        // A file whose list cannot be kept is for fewer people, not for more.
+        let _ = sysapi::fs::set_xattr_of(file, LIST, Some(list));
+    }
+    Ok(())
+}
+
+/// Has a file that was written keep the time of that as it is closed, which
+/// it does here by itself.
+pub(super) fn keep_time(_written: &File) {}
+
+/// Whether what the system says of `one` and `other` is of the same file.
+pub(super) fn has_same_number(one: &Metadata, other: &Metadata) -> bool {
+    (one.dev(), one.ino()) == (other.dev(), other.ino())
 }
 
 /// Makes the file `path`, which must not be there, for its writer alone if
 /// it is `private`.
 pub(super) fn create_new(path: &Path, private: bool) -> io::Result<File> {
     let mode = if private { 0o600 } else { 0o666 };
-    OpenOptions::new().write(true).create_new(true).mode(mode).open(path)
+    OpenOptions::new().read(true).write(true).create_new(true).mode(mode).open(path)
 }
 
-/// Has the names in `folder` last through a power cut.
 pub(super) fn sync_folder(folder: &Path) -> io::Result<()> {
-    File::open(folder)?.sync_all()
+    match File::open(folder)?.sync_all() {
+        // A disk that syncs no folder, as a network drive, has no way to.
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => Ok(()),
+        done => done,
+    }
 }
 
 /// The error of a path whose links lead to no end.

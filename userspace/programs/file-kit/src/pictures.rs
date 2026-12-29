@@ -21,6 +21,7 @@ use dukui::image::Image;
 use dukui::prelude::*;
 use dukui::{Picture, Subscription};
 use file_work::inside::{Fact, Nothing};
+use file_work::phones::Photo;
 use file_work::plan::Moment;
 use futures_core::Stream;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -108,12 +109,25 @@ impl Wanted {
         }
         let with_facts = with_facts && !is_folder;
         let facts = item.facts.as_ref()?;
-        // Two pixels for a point: sharp on every screen.
-        let least = (points * 2.0).ceil() as u32;
-        let side = SIDES.into_iter().find(|side| *side >= least).unwrap_or(SIDES[2]);
         let stamp = (facts.modified, facts.size);
-        Some(Wanted { path: item.path(folder), stamp, side, with_facts })
+        Some(Wanted { path: item.path(folder), stamp, side: side(points), with_facts })
     }
+
+    /// The picture of `photo`, which is on a phone, for a place whose longer
+    /// side has so many `points`.
+    #[must_use]
+    pub fn of_photo(photo: &Photo, points: f64) -> Wanted {
+        let taken = Moment(photo.taken.unwrap_or_default(), 0);
+        let (path, stamp) = (photo.path.clone(), (taken, photo.size));
+        Wanted { path, stamp, side: side(points), with_facts: false }
+    }
+}
+
+/// The side to ask for, for a picture of so many `points`.
+fn side(points: f64) -> u32 {
+    // Two pixels for a point: sharp on every screen.
+    let least = (points * 2.0).ceil() as u32;
+    SIDES.into_iter().find(|side| *side >= least).unwrap_or(SIDES[2])
 }
 
 /// Whether `item` is of a kind that has pictures.

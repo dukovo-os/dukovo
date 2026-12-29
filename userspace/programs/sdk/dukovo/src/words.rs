@@ -25,6 +25,7 @@ use unic_langid::LanguageIdentifier;
 use crate::Env;
 use crate::cli::{Command, Given};
 use crate::outside;
+use crate::project::init::with_line_ends_of;
 use crate::say::{Say, Tone, printable, wrap};
 use crate::work;
 
@@ -149,6 +150,10 @@ fn line_of(text: &str, error: &ParserError) -> usize {
 
 /// The entries of `text`, and the lines that are no Fluent.
 fn parse(text: &str) -> (ast::Resource<&str>, Vec<usize>) {
+    if let Some(at) = app_build::project::nests_too_deep(text) {
+        let line = text.as_bytes().iter().take(at).filter(|byte| **byte == b'\n').count() + 1;
+        return (ast::Resource { body: Vec::new() }, vec![line]);
+    }
     match fluent_syntax::parser::parse(text) {
         Ok(resource) => (resource, Vec::new()),
         Err((resource, errors)) => {
@@ -560,7 +565,8 @@ fn add_to(say: Say, app: &Path, typed: &str) -> Result<()> {
         let path = folder.join(file);
         let before = if path.exists() { outside::read(&path, FILE_MOST)? } else { String::new() };
         std::fs::create_dir_all(&folder).context(|| format!("making {}", folder.display()))?;
-        outside::replace(&path, with_places(&before, &name, &places).as_bytes())?;
+        let after = with_line_ends_of(&before, with_places(&before, &name, &places));
+        outside::replace(&path, after.as_bytes())?;
         let shown = format!("{FOLDER}/{name}/{}", printable(file, 100));
         let count = places.len();
         let noun = if count == 1 { "message" } else { "messages" };
@@ -775,5 +781,14 @@ search =
         list_of(quiet(), &app.0).unwrap();
         let without = Scratch::new("words-none");
         assert!(list_of(quiet(), &without.0).unwrap_err().hint.unwrap().contains("main.ftl"));
+    }
+
+    #[test]
+    fn a_file_with_crlf_line_ends_keeps_them() {
+        let app = app("words-crlf");
+        app.write("i18n/de/main.ftl", "hello = Hallo, { $name }!\r\n");
+        add_to(quiet(), &app.0, "de").unwrap();
+        let text = app.text("i18n/de/main.ftl");
+        assert_eq!(text.matches("\r\n").count(), text.matches('\n').count(), "{text:?}");
     }
 }

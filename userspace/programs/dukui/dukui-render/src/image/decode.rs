@@ -88,6 +88,13 @@ pub struct Header {
 }
 
 impl Header {
+    /// The header of a still picture of `width` by `height` that is drawn
+    /// and comes from no file, as a page is before it is printed.
+    #[must_use]
+    pub fn still(width: u16, height: u16) -> Header {
+        Header { format: Format::Png, width: width.max(1), height: height.max(1), animated: false }
+    }
+
     /// The file's format.
     #[must_use]
     pub fn format(&self) -> Format {
@@ -339,8 +346,7 @@ pub(super) fn decode(bytes: &[u8], within: Option<(u16, u16)>) -> Result<Image, 
         }
         Format::WebP => decode_webp(bytes)?,
         Format::Svg => return unless_it_panics(|| decode_svg(bytes, within)),
-        // The caller holds the file and the limits bound the pixels.
-        Format::Tiff => tiff_file::decode(Cursor::new(bytes), usize::MAX)?,
+        Format::Tiff => tiff_file::decode(Cursor::new(bytes), tiff_file::ROOM)?,
         Format::Bmp => bmp::decode(bytes)?,
         Format::Ico => ico::decode(bytes, within)?,
         Format::Qoi => qoi::decode(bytes)?,

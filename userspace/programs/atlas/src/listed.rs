@@ -33,7 +33,8 @@ pub struct ListId(u64);
 pub struct Listed {
     id: ListId,
     place: Where,
-    /// None for the drives, which are no files, and while the pane rests.
+    /// None for the drives and for other computers, which are no files, and
+    /// while the pane rests.
     rows: Option<Folder>,
     /// What is chosen, by the keys of the rows.
     pub chosen: Selection<Name>,
@@ -76,6 +77,7 @@ impl Listed {
             Where::Earlier(was) => Some(Folder::new(was.path(), setup)),
             Where::Trash => Some(Folder::trash(common.docd().clone(), setup)),
             Where::Recent => Some(Folder::recent(common.docd().clone(), setup)),
+            Where::Shared => Some(Folder::shared(common.shared_file().into(), setup)),
             Where::Search(search) => {
                 Some(Folder::search(common.finder().clone(), Arc::clone(search), setup))
             }
@@ -84,6 +86,7 @@ impl Listed {
                 common.drives().ask_room();
                 None
             }
+            Where::Photos(_) | Where::Network => None,
         };
     }
 
@@ -145,11 +148,24 @@ impl Listed {
         self.rows.as_ref()?.get(key)
     }
 
-    /// What is chosen, in the order of the list.
+    /// What is chosen, in the order in which it was.
     #[must_use]
     pub fn chosen_items(&self) -> Vec<Arc<Item>> {
         let keys = self.chosen.keys();
         keys.iter().filter_map(|key| self.get(key).cloned()).collect()
+    }
+
+    /// The rows that are chosen, in the order in which they stand. It goes
+    /// through all rows: work that is asked for is given these, and what is
+    /// drawn makes do with [`Listed::chosen_items`].
+    #[must_use]
+    pub fn chosen_rows(&self) -> Vec<Arc<Item>> {
+        if self.chosen.is_empty() {
+            return Vec::new();
+        }
+        let keys = self.keys();
+        let chosen = keys.iter().filter(|key| self.chosen.contains(key));
+        chosen.filter_map(|key| self.get(key).cloned()).collect()
     }
 
     /// The rows on the screen.

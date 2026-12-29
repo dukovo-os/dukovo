@@ -21,14 +21,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufReader};
 use std::net::TcpStream;
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
-use manifest::shares::{self, Shares};
+use manifest::shares::{self, Share, Shares};
 use smb2::crypto::encryption::Cipher;
 use sysapi::fd::{self, Standard};
-use sysapi::fs::may_access;
+use sysapi::fs::{may_access, own_folder};
 use sysapi::{net, process};
 
 use crate::crypto::{self, Keys, Sealer, Signing};
@@ -107,25 +108,41 @@ pub struct Catalog {
     looked: Option<Instant>,
     /// Whether it was read.
     read: bool,
+    /// The names of the shares whose folder was not there, which the log
+    /// says once.
+    gone: BTreeSet<String>,
 }
 
 impl Catalog {
-    /// Reads shares.toml again if it changed since it was read, at most
-    /// once in [`CATALOG_EVERY`] unless `now` says so: whether it did.
-    pub fn refresh(&mut self, now: bool) -> bool {
-        let at = Instant::now();
-        if !now && self.looked.is_some_and(|looked| at.duration_since(looked) < CATALOG_EVERY) {
-            return false;
+    /// Whether [`CATALOG_EVERY`] went by since it was last looked at.
+    fn is_due(&self) -> bool {
+        self.looked.is_none_or(|looked| looked.elapsed() >= CATALOG_EVERY)
+    }
+
+    /// Has the log say, the first time, that the folder of `share` is not
+    /// there. That the person cannot come to it is no matter for the log.
+    fn say_gone(&mut self, share: &Share, why: &io::Error) {
+        let is_gone = matches!(why.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory);
+        if is_gone && self.gone.insert(share.name.clone()) {
+            let (name, folder) = (&share.name, &share.folder);
+            eprintln!("smbd: {name} is not served: {folder} is not the folder that was shared");
         }
-        self.looked = Some(at);
+    }
+
+    /// Reads shares.toml again if it changed since it was read, at most
+    /// once in [`CATALOG_EVERY`] unless `now` says so.
+    pub fn refresh(&mut self, now: bool) {
+        if !now && !self.is_due() {
+            return;
+        }
+        self.looked = Some(Instant::now());
         let stamp = fs::metadata(shares::PATH).and_then(|meta| meta.modified()).ok();
         if self.read && stamp == self.stamp {
-            return false;
+            return;
         }
         self.stamp = stamp;
         self.read = true;
         self.shares = read_shares();
-        true
     }
 
     /// What the srvsvc pipe tells of the shares, on machine `name`.
@@ -145,9 +162,15 @@ impl Catalog {
     }
 }
 
-/// The shares in shares.toml; none when it is not there or cannot be
-/// read, which the log says.
+/// The shares in shares.toml that SMB is to serve; none when it is not there
+/// or cannot be read, which the log says.
 pub fn read_shares() -> Shares {
+    let mut all = shares_in_file();
+    all.shares.retain(|share| share.smb);
+    all
+}
+
+fn shares_in_file() -> Shares {
     match fs::read_to_string(shares::PATH) {
         Ok(text) => shares::from_toml(&text).unwrap_or_else(|err| {
             eprintln!("smbd: {}: {err}; no shares until it is mended", shares::PATH);
@@ -279,8 +302,11 @@ impl Worker {
     }
 
     /// Serves the PC on `stream` until it goes, logs off, or breaks the
-    /// protocol.
+    /// protocol. It may be silent for any time in between.
     pub fn serve(&mut self, stream: &TcpStream) -> io::Result<()> {
+        // The time limit of the sign-in is the socket's, which the listener
+        // shares with this process.
+        stream.set_read_timeout(None)?;
         let mut reader = BufReader::with_capacity(256 * 1024, stream);
         let mut writer = stream;
         loop {
@@ -509,10 +535,14 @@ impl Worker {
         } else {
             self.catalog.refresh(true);
             let share = self.catalog.shares.find(name).ok_or(status::BAD_NETWORK_NAME)?;
-            let root = fs::canonicalize(&share.folder).map_err(|_| status::BAD_NETWORK_NAME)?;
-            if !root.is_dir() {
-                return Err(status::BAD_NETWORK_NAME);
-            }
+            let root = match folder_of(share) {
+                Ok(root) => root,
+                Err(err) => {
+                    let share = share.clone();
+                    self.catalog.say_gone(&share, &err);
+                    return Err(status::BAD_NETWORK_NAME);
+                }
+            };
             if !may_access(&root, libc::R_OK | libc::X_OK) {
                 return Err(status::ACCESS_DENIED);
             }
@@ -707,13 +737,15 @@ impl Worker {
         self.trees.clear();
     }
 
-    /// Reads shares.toml again when it changed, and disconnects the
-    /// trees of shares removed, or whose folder or read-only changed: the
-    /// PC then hears STATUS_NETWORK_NAME_DELETED and connects again.
+    /// Reads shares.toml again when it changed, and disconnects the trees
+    /// of shares removed, whose read-only changed, or whose folder is
+    /// another now: the PC then hears STATUS_NETWORK_NAME_DELETED and
+    /// connects again. Looks at most once in [`CATALOG_EVERY`].
     fn sync_shares(&mut self, extra: &mut Vec<Vec<u8>>) {
-        if !self.catalog.refresh(false) {
+        if !self.catalog.is_due() {
             return;
         }
+        self.catalog.refresh(false);
         let gone: Vec<u32> = self
             .trees
             .iter()
@@ -723,8 +755,7 @@ impl Worker {
                     None => true,
                     Some(share) => {
                         share.read_only != tree.read_only
-                            || fs::canonicalize(&share.folder).ok().as_deref()
-                                != Some(root.as_path())
+                            || folder_of(share).ok().as_ref() != Some(root)
                     }
                 }
             })
@@ -735,6 +766,14 @@ impl Worker {
             self.close_tree(id, extra);
         }
     }
+}
+
+/// The folder of `share`: the very one that was shared, and not another one
+/// that has its place or what a link there leads to.
+fn folder_of(share: &Share) -> io::Result<PathBuf> {
+    let path = PathBuf::from(&share.folder);
+    let folder = own_folder(&path)?;
+    if share.is_of(folder.ino()) { Ok(path) } else { Err(io::ErrorKind::NotFound.into()) }
 }
 
 /// Whether `code` is a failure, which a related request after it fails
@@ -817,7 +856,11 @@ pub fn run() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::net::TcpListener;
+    use std::thread;
+
     use super::*;
+    use crate::state::tests::handoff;
 
     #[test]
     fn message_numbers_are_used_once() {
@@ -842,6 +885,68 @@ mod tests {
         }
         assert_eq!(window.low, SEEN_MAX as u64 + 2);
         assert!(!window.take(0, 1));
+    }
+
+    #[test]
+    fn a_share_is_the_very_folder_that_was_shared() {
+        let place = std::env::temp_dir().canonicalize().unwrap();
+        let place = place.join(format!("smbd-very-folder-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&place);
+        let at = |name: &str| place.join(name);
+        fs::create_dir_all(at("lake")).unwrap();
+        let mut worker = Worker::new(handoff());
+        let text = format!(
+            "[[share]]\nname = \"Lake\"\nfolder = \"{}\"\ninode = {}\n",
+            at("lake").display(),
+            fs::metadata(at("lake")).unwrap().ino()
+        );
+        worker.catalog.shares = shares::from_toml(&text).unwrap();
+        let connect = |worker: &mut Worker| {
+            let path: Vec<u8> = "\\\\BOX\\Lake".encode_utf16().flat_map(u16::to_le_bytes).collect();
+            let mut message = vec![0; wire::HEADER];
+            message.extend([9, 0, 0, 0, 72, 0, u8::try_from(path.len()).unwrap(), 0]);
+            message.extend(path);
+            worker.tree_connect(&message, &mut Chain::default()).map(|_| ())
+        };
+        let trees = |worker: &mut Worker| {
+            // As when the time to look at the shares came.
+            worker.catalog.looked = None;
+            worker.sync_shares(&mut Vec::new());
+            worker.trees.len()
+        };
+        connect(&mut worker).unwrap();
+        assert_eq!(trees(&mut worker), 1);
+        // Another folder that gets its name is not shared.
+        fs::rename(at("lake"), at("moved")).unwrap();
+        fs::create_dir(at("lake")).unwrap();
+        assert_eq!(trees(&mut worker), 0);
+        assert_eq!(connect(&mut worker), Err(status::BAD_NETWORK_NAME));
+        assert_eq!(worker.catalog.gone.len(), 1);
+        // Nor is what a link there leads to, be it the shared folder itself.
+        fs::remove_dir(at("lake")).unwrap();
+        std::os::unix::fs::symlink("moved", at("lake")).unwrap();
+        assert_eq!(connect(&mut worker), Err(status::BAD_NETWORK_NAME));
+        // Once it is back it is served.
+        fs::remove_file(at("lake")).unwrap();
+        fs::rename(at("moved"), at("lake")).unwrap();
+        connect(&mut worker).unwrap();
+        assert_eq!(trees(&mut worker), 1);
+        fs::remove_dir_all(&place).unwrap();
+    }
+
+    #[test]
+    fn a_pc_may_be_silent_for_longer_than_a_sign_in_may_take() {
+        let limit = Duration::from_millis(50);
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let pc = TcpStream::connect(socket.local_addr().unwrap()).unwrap();
+        let (stream, _) = socket.accept().unwrap();
+        stream.set_read_timeout(Some(limit)).unwrap();
+        let silent = thread::spawn(move || {
+            thread::sleep(4 * limit);
+            drop(pc);
+        });
+        Worker::new(handoff()).serve(&stream).unwrap();
+        silent.join().unwrap();
     }
 
     #[test]

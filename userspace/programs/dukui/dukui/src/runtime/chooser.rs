@@ -46,6 +46,8 @@ pub(crate) struct Ask {
     title: Option<Text>,
     kinds: Vec<FileKind>,
     name: String,
+    /// The file whose folder it begins in.
+    beside: Option<FileRef>,
     by: Option<By>,
 }
 
@@ -58,7 +60,14 @@ pub(super) struct By {
 
 impl Ask {
     pub(crate) fn new(mode: Mode, title: Option<Text>, kinds: Vec<FileKind>, name: String) -> Ask {
-        Ask { mode, title, kinds, name, by: None }
+        Ask { mode, title, kinds, name, beside: None, by: None }
+    }
+
+    /// The ask for a chooser that begins in the folder of `file`, if there is
+    /// one.
+    pub(crate) fn beside(mut self, file: Option<FileRef>) -> Ask {
+        self.beside = file;
+        self
     }
 
     /// The ask as `asker` made it in `chain`.
@@ -196,14 +205,20 @@ impl Runtime {
     fn open_own_chooser(&mut self, window: InstanceId, ask: Ask, by: By) {
         let of_app = self.is_app_s_window(window);
         let folders = if of_app { self.choosers.of_app() } else { self.choosers.of_developer() };
+        // What is made beside a file that docd handed over by itself would be
+        // gone after the app's run.
+        let beside = ask.beside.filter(FileRef::has_neighbors);
+        let beside = beside.and_then(|file| file.path().parent().map(PathBuf::from));
+        let beside = beside.filter(|folder| folder.starts_with(&folders.within));
         let setup = Setup {
             mode: ask.mode,
             title: ask.title,
             kinds: ask.kinds,
             name: ask.name,
-            folder: folders.first,
+            folder: beside.unwrap_or(folders.first),
             within: folders.within,
             home: folders.home,
+            service: self.clipboard.service().cloned(),
         };
         let id = InstanceId::new();
         let root = Root {
@@ -276,6 +291,7 @@ impl Runtime {
     /// goes to the chooser, and in it, so that a key reaches the chooser's
     /// commands as it does those of any part placed in a dialog.
     pub(crate) fn chooser_node(&mut self, window: InstanceId) -> Option<Rc<Node>> {
+        const PART: &str = "Chooser";
         let id = self.choosers.open.get(&window)?.instance;
         let view = Rc::clone(self.instances.get(&id)?.view.as_ref()?);
         if let Some((from, node)) = &self.choosers.open.get(&window)?.node
@@ -283,10 +299,10 @@ impl Runtime {
         {
             return Some(Rc::clone(node));
         }
-        let content = part_node(id, Element::from_rc(self.with_parts(&view))).node;
+        let content = part_node(id, PART, Element::from_rc(self.with_parts(&view, id))).node;
         let dismissal = Act::new(Rc::new(Cmd::Cancel), Route::Own);
-        let open = Open { content, dismissal: Some(Press::Act(dismissal)) };
-        let node = part_node(id, hosting::<()>(None, Some(open))).node;
+        let open = Open { content, dismissal: Some(Press::Act(dismissal)), step: 0 };
+        let node = part_node(id, PART, hosting::<()>(None, Some(open))).node;
         self.choosers.open.get_mut(&window)?.node = Some((view, Rc::clone(&node)));
         Some(node)
     }
@@ -338,11 +354,15 @@ impl Runtime {
     }
 }
 
-/// `child` as the view of the part `id`, which commands from inside it go
-/// to.
-fn part_node(id: InstanceId, child: Element<()>) -> Element<()> {
-    // The chooser is reached by its own ID, never through a holder.
+/// `child` as the view of the part `id` of DukUI's own, called `type_name`,
+/// which commands from inside it go to.
+pub(super) fn part_node(
+    id: InstanceId,
+    type_name: &'static str,
+    child: Element<()>,
+) -> Element<()> {
+    // The part is reached by its own ID, never through a holder.
     let reach: Reach = Rc::new(|_: &mut dyn std::any::Any| None::<&mut dyn AnyPart>);
-    let part = PartNode { id, type_name: "Chooser", reach, on_command: None };
+    let part = PartNode { id, type_name, reach, on_command: None };
     Element::new(Kind::Part(part), vec![child], false)
 }

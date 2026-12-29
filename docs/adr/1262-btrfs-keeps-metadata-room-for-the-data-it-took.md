@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1262. Btrfs keeps metadata room for the data it took
 
-- Status: Accepted
+- Status: Accepted; and room in block groups that are there since [1343](1343-a-write-takes-room-in-block-groups-that-are-there.md)
 - Date: 2026-12-24
 
 ## Context

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The lab PC's side of containers/devcontainer: it asks the Docker API of the
+# The lab PC's side of containers/docker-api: it asks the Docker API of the
 # machine /_ping over `docker system dial-stdio` through SSH, as a Docker
 # client given DOCKER_HOST=ssh:// does, and prints the answer's body.
 #

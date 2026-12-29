@@ -19,7 +19,7 @@ use file_work::ask::{Ask, Asked, Hello};
 use file_work::inside::{self, Colored, Name, Nothing, Preview};
 use file_work::lines;
 use file_work::said::Group;
-use file_work::testing::{PATIENCE, photo, say};
+use file_work::testing::{PATIENCE, hills, photo, say};
 
 use crate::scratch::Scratch;
 
@@ -43,6 +43,9 @@ pub(crate) fn shows(app: &mut TestApp, at: usize, name: &str, text: &str) {
 #[derive(Clone, Default)]
 pub(crate) struct Insides {
     insides: Arc<Mutex<HashMap<String, Inside>>>,
+    /// The sizes of the photos that are on a phone, as a file would hold
+    /// them.
+    away: Arc<Mutex<HashMap<String, String>>>,
     /// The files that were asked for, in turn.
     asked: Arc<Mutex<Vec<String>>>,
 }
@@ -67,6 +70,11 @@ impl Insides {
     /// an archive.
     pub(crate) fn put(&self, path: String, preview: Preview, names: Vec<Name>) {
         self.insides.lock().unwrap().insert(path, (preview, names));
+    }
+
+    /// Has the photo at `path`, which is on a phone, be of the size `size`.
+    pub(crate) fn put_away(&self, path: String, size: &str) {
+        self.away.lock().unwrap().insert(path, size.to_owned());
     }
 
     /// Has the file at `path` be a text, which is `text`.
@@ -94,7 +102,11 @@ impl Insides {
                 inside::Ask::Kept { .. } => continue,
             };
             self.asked.lock().unwrap().push(file.clone());
-            let photo = photo(&file, side);
+            let away = self.away.lock().unwrap().get(&file).cloned();
+            let photo = match away {
+                Some(size) => hills(&file, &size, side),
+                None => photo(&file, side),
+            };
             let set = self.insides.lock().unwrap().get(&file).cloned();
             let (answer, names) = match (is_preview, &photo, set) {
                 (false, Some((picture, _)), _) => {

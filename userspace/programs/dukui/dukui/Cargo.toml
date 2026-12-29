@@ -40,6 +40,7 @@ testing = [
     "unstable-dynamic",
     "dukui-render/testing",
     "dukui-text/testing",
+    "dukui-pdf/testing",
     "dep:screen-colors",
 ]
 # An app shown on a developer's computer (ADR 1246): one of its previews, or
@@ -106,6 +107,8 @@ dukui-tokens = { path = "../dukui-tokens" }
 # Text: the fonts, the layout cache and the glyph runs a text's node and
 # its painting read.
 dukui-text = { path = "../dukui-text" }
+# PDFs: the pages of a print job, written with their text and tags.
+dukui-pdf = { path = "../dukui-pdf" }
 # The window server: the render thread's presenter, its buffers and frame timing.
 dukui-platform = { path = "../dukui-platform" }
 # The dead keys' accents and what each makes of the letter after it,

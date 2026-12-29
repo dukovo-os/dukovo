@@ -105,7 +105,7 @@ impl Retained {
             state: None,
             children: Vec::new(),
             stash: Vec::new(),
-            modifiers: Rc::default(),
+            modifiers: Modifiers::none(),
             made: node.made,
             offers: Vec::new(),
             sends: None,
@@ -200,7 +200,7 @@ impl Retained {
     /// Whether it stands for nothing: `Element::empty()`, or the `None` of
     /// an optional element, that says no size or padding of its own.
     pub(crate) fn is_nothing(&self) -> bool {
-        self.identity == Identity::Empty && *self.modifiers == Modifiers::default()
+        self.identity == Identity::Empty && self.modifiers == Modifiers::none()
     }
 }
 
@@ -522,11 +522,16 @@ fn children(
         ));
     }
     let last = last.unwrap_or_default();
-    let duplicated = duplicated_keys(new);
     // In a deferred view a node's `.id` names it across layouts, so an
     // unkeyed sibling with one matches by it, and one without by its
     // place among the others without.
     let by_id = matching.pool.is_some();
+    if stash.is_empty() && are_in_place(&last, new, by_id) {
+        let matched = last.into_iter().zip(new);
+        let matched = matched.map(|(last, child)| one(Some(last), child, parent, matching));
+        return (matched.collect(), stash, false);
+    }
+    let duplicated = duplicated_keys(new);
     let mut keyed: HashMap<(Identity, ElementKey), usize> = HashMap::new();
     let mut named: HashMap<(Identity, ElementKey), usize> = HashMap::new();
     let mut unkeyed: HashMap<Identity, VecDeque<usize>> = HashMap::new();
@@ -598,6 +603,18 @@ fn children(
         matching.drop_node(&gone.node);
     }
     (matched, kept, moved)
+}
+
+/// Whether each of the children `new` matches the one at its place in `last`,
+/// `by_id` too: nothing came, went or changed places, as in most views, and
+/// no table of the children is needed to match them.
+fn are_in_place(last: &[Retained], new: &[Rc<Node>], by_id: bool) -> bool {
+    last.len() == new.len()
+        && last.iter().zip(new).all(|(last, new)| {
+            last.identity == identity(new)
+                && last.key == new.key
+                && (!by_id || last.key.is_some() || last.id == new.name)
+        })
 }
 
 /// The keys that more than one of `nodes` has. Only a debug build's warning

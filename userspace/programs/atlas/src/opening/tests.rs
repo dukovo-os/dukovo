@@ -11,6 +11,7 @@ use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use dukui::access::Role;
 use dukui::prelude::*;
@@ -56,14 +57,16 @@ fn opener(launcher: &str, name: &str, step: Option<Step>) -> Opener {
     }
 }
 
-/// Pages opens texts, nano can, and Paint is there for pictures.
+/// Pages opens texts, nano can, as can Notes in the making, and Paint is
+/// there for pictures.
 fn table() -> Table {
     let pages = opener("org.example.pages/pages", "Pages", Some(Step::Person));
     let kind = |kind: &str, apps: Vec<Opener>| {
         let apps = apps.into();
         Openers { kind: kind.into(), words: String::new(), apps }
     };
-    let texts = kind("text/plain", vec![pages, opener("nano", "Text editor", None)]);
+    let notes = opener("org.example.notes.dev/notes", "Notes (developing)", None);
+    let texts = kind("text/plain", vec![pages, opener("nano", "Text editor", None), notes]);
     let paint = opener("org.example.paint/paint", "Paint", None);
     let nano = Launcher { id: "nano".into(), ..Launcher::default() };
     Table::of(vec![texts, kind("image/png", vec![paint])], [nano])
@@ -184,6 +187,27 @@ fn a_program_from_elsewhere_is_asked_about_twice() {
     app.expect(Role::Heading, "Run “setup.sh”?");
     app.press("enter");
     app.expect_none(Role::Heading, "Run “setup.sh”?");
+}
+
+#[test]
+fn an_app_in_the_making_opens_a_file_and_is_never_the_one_for_the_kind() {
+    let home = home();
+    let docd = opens_nothing(&home, acts);
+    let mut app = on(&home, &docd);
+    app.click(Role::Row, "plan.txt");
+    app.run(crate::commands::AtlasCommand::Key(file_kit::menus::Does::OpenWithOther));
+    app.settle();
+    // What was ticked for another app does not go along to this one.
+    let always = "Always open .txt files with it";
+    app.click(Role::CheckBox, always);
+    app.click(Role::ListItem, "Notes (developing)");
+    app.settle();
+    assert!(!app.find(Role::CheckBox, always).is_enabled());
+    assert!(!app.find(Role::CheckBox, always).is_checked());
+    app.press("enter");
+    app.settle();
+    let notes = With::of("org.example.notes.dev/notes");
+    assert_eq!(asked_to_open(&docd), (vec![home.path("documents/plan.txt")], Some(notes), false));
 }
 
 /// These are the keys that the boot test atlas-apps presses.
@@ -340,6 +364,17 @@ fn an_app_s_file_shows_what_it_may_do_and_is_installed_once_the_person_says_so()
             assert_eq!(work.items.items[0].path, home.path("documents/meander.dkv"));
             break;
         }
+    }
+    let begun = Instant::now();
+    loop {
+        app.settle();
+        let said = app.note().expect("a note says that it was installed").text;
+        if said == "Meander was installed. meander.dkv moved to the Trash" {
+            break;
+        }
+        assert_eq!(said, "Meander was installed");
+        assert!(begun.elapsed() < PATIENCE, "nothing says that the file went");
+        thread::sleep(Duration::from_millis(10));
     }
 }
 

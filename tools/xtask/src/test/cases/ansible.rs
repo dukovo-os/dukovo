@@ -6,7 +6,9 @@
 //! (src/ansible.rs). alice, the owner, puts a key of the test's in her
 //! authorized_keys and turns sshd on, as the *help-session* test does. At
 //! the console an administrator adds the test catalog, which lists
-//! ripgrep, from the second disk, and turns discoverd off.
+//! ripgrep, from the third disk, and turns discoverd off. The first disk is
+//! the system's own, whose root grows over the room after it, as Python
+//! takes 100 MB.
 //!
 //! The collection is the release of dukovo-os/ansible that
 //! src/test/ansible.lock pins, fetched once into .cache/ansible/. The host
@@ -17,7 +19,7 @@
 //!
 //! The first playbook, python.yml, installs Python on the machine, which
 //! has none, with `ansible.builtin.raw`: the bundle org.python.python, from
-//! its file on the first disk, for everyone; Ansible then runs its modules
+//! its file on the second disk, for everyone; Ansible then runs its modules
 //! with the interpreter at /applications/python@3.15/bin/python3,
 //! by its path. The second, site.yml, makes `ansible.builtin.setup` say the
 //! system is Dukovo, and runs each module of the collection as alice
@@ -40,10 +42,10 @@ const DIR: &str = "out/test/ansible";
 
 /// The bundle files' disk label, and where Spark mounts the disk: the
 /// first virtio disk after the installed system's.
-const BUNDLES: &str = "/volumes/vda";
+const BUNDLES: &str = "/volumes/vdb";
 
 /// The test catalog's disk label, and where Spark mounts it: the second.
-const CATALOG: &str = "/volumes/vdb";
+const CATALOG: &str = "/volumes/vdc";
 
 /// The feature site.yml adds.
 const FEATURE: &str = "file-sharing";
@@ -52,21 +54,29 @@ const FEATURE: &str = "file-sharing";
 /// under emulation, and the first install copies a bundle.
 const PLAYBOOK_SECONDS: u64 = 1800;
 
-/// The bundle files, which hold Python's, and the test catalog.
-const DISKS: &[Disk] =
-    &[bundle_files_disk(128 * 1024, "BUNDLES"), catalog_site_disk(64 * 1024, "CATALOG")];
+/// The installed system's root with 512 MiB of room after it, the bundle
+/// files, which hold Python's, and the test catalog.
+const DISKS: &[Disk] = &[
+    Disk {
+        label: image::ROOT_LABEL,
+        kib: 512 * 1024,
+        ..btrfs_disk(Bus::Virtio, 512, ROOT_ROOM, root_checked)
+    },
+    bundle_files_disk(128 * 1024, "BUNDLES"),
+    catalog_site_disk(64 * 1024, "CATALOG"),
+];
 
 pub const CASE: Case = Case {
     name: "ansible",
     about: "Ansible's collection dukovo.system manages an installed system over SSH from the host, the release src/test/ansible.lock pins: Python is installed with ansible.builtin.raw and found by its path; site.yml has setup name the system Dukovo and runs facts, feature, service, bundle from the test catalog, snapshot and update's channel through elevate, and run again reports changed=0; with the feature removed at the console, --check --diff reports it would be added, as JSON before and after, and changes nothing",
     firmware: Firmware::Uefi,
-    media: Media::Disk,
+    media: Media::Usb,
     cmdline: "",
     cpus: 2,
     // Each module starts a Python of its own.
     memory: "2G",
     reboot: false,
-    image: TestImage::Installed,
+    image: TestImage::Plain,
     cpu_model: None,
     qemu: &["-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"],
     script: ansible,
@@ -104,12 +114,18 @@ fn tail(said: &str) -> String {
     said[from..].trim().to_string()
 }
 
-/// The catalog on the second disk added by an administrator, and the
-/// image's own turned off, so that nothing here reaches the network; and a
-/// service that site.yml turns on, discoverd, turned off.
+/// The root grown over its disk's room, in use: its partition, then its
+/// Btrfs, named by a folder on it; the catalog on the third disk added by an
+/// administrator, and the image's own turned off, so that nothing here
+/// reaches the network; and a service that site.yml turns on, discoverd,
+/// turned off.
 fn prepared(vm: &mut Vm) -> Result<(), String> {
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vda at {BUNDLES}"))?;
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {CATALOG}"))?;
+    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {BUNDLES}"))?;
+    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdc at {CATALOG}"))?;
+    answer_prompt(vm, "$", &format!("clear; {}", as_root("rdisk --grow /devices/vda")))?;
+    vm.expect_screen(&["/devices/vda3 grows from 512 MiB to 1 GiB."])?;
+    answer_prompt(vm, "$", &format!("clear; {}", as_root("device resize max /system/settings")))?;
+    vm.expect_screen(&["Resized device id 1 of '/system/settings' to "])?;
     let add = format!("bundle catalog add test file://{CATALOG}/catalog {CATALOG}/root.json");
     answer_prompt(vm, "$", &format!("clear; {}", as_root(&add)))?;
     vm.expect_screen(&["added catalog test, which lists 1 bundle"])?;
@@ -213,11 +229,11 @@ mod tests {
 
     #[test]
     fn the_disks_are_where_the_test_says_spark_mounts_them() {
-        // The first virtio disk after the installed system's is vda, the
-        // next vdb, in the order of DISKS.
-        assert_eq!(DISKS.len(), 2);
-        assert_eq!(BUNDLES, "/volumes/vda");
-        assert_eq!(CATALOG, "/volumes/vdb");
+        // The installed system's disk is vda, the next vdb and vdc, in the
+        // order of DISKS.
+        assert_eq!(DISKS.len(), 3);
+        assert_eq!(BUNDLES, "/volumes/vdb");
+        assert_eq!(CATALOG, "/volumes/vdc");
     }
 
     #[test]

@@ -10,7 +10,10 @@ use std::sync::Arc;
 use dukui::Text;
 use file_work::ask::Doing;
 use file_work::drives::{Drive as Said, Kind, State, Whose};
+use file_work::network::{self, Computer, Place, Typed};
+use file_work::phones::{self, Phone};
 use file_work::plan::{Act, Moment};
+use file_work::shared::Off;
 use finding::order::{Rank, Why};
 use settings_file::desktop::Hidden;
 use settings_file::files::Look;
@@ -138,18 +141,34 @@ fn the_empty_part_offers_what_can_be_made_there_and_says_why_not() {
     assert!(line(&menu, &Does::Paste).refusal.is_some(), "the clipboard is empty");
     let menu = Around { pasting: Pasting::Files, ..around }.menu();
     assert_eq!(line(&menu, &Does::Paste).refusal, None);
-    // Nobody puts something into Dukovo's own folders by hand.
-    let window = Window::in_folder("/system/commands", []);
-    let menu = Around { pasting: Pasting::Files, ..window.around() }.menu();
-    for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
-        assert!(line(&menu, &does).refusal.is_some(), "{does:?}");
+    // Nobody puts something into Dukovo's own folders by hand, nor beside
+    // what another computer shares.
+    for shut in ["/system/commands", "/network/nas"] {
+        let window = Window::in_folder(shut, []);
+        let around = Around { pasting: Pasting::Files, ..window.around() };
+        for does in [Does::Paste, Does::NewFolder, Does::PasteLink] {
+            assert!(around.refusal(&does).is_some(), "{does:?} in {shut}");
+        }
+        let bar = Menu { name: "", row: Vec::new(), parts: around.bar() };
+        let offers_new = shut == "/system/commands";
+        for menu in [bar, around.menu()] {
+            assert_eq!(has(&menu, &Does::NewFolder), offers_new, "{shut}");
+        }
     }
 }
 
 #[test]
 fn undo_says_what_it_undoes() {
     let window = Window::in_folder("/users/dana", []);
-    let undo = Doing { id: 1, act: Act::Move, count: 3, first: "a".into(), from: None, to: None };
+    let undo = Doing {
+        id: 1,
+        act: Act::Move,
+        count: 3,
+        first: "a".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     let around = window.around();
     assert!(line(&around.menu(), &Does::Undo).refusal.is_some());
     let menu = Around { undo: Some(&undo), ..around }.menu();
@@ -176,8 +195,40 @@ fn a_file_and_a_folder_have_the_lines_that_make_sense_for_them() {
     assert!(has(&of_several, &Does::NewFolderWithThese));
     assert_eq!(said(&line(&of_file, &Does::Rename).words), "Rename");
     assert_eq!(said(&line(&of_several, &Does::Rename).words), "Rename 2 items…");
-    let row: Vec<_> = of_file.row.iter().map(|line| line.does.clone()).collect();
-    assert_eq!(row, [Does::Cut, Does::Copy, Does::Rename, Does::Trash]);
+    let row = |menu: &Menu| menu.row.iter().map(|line| line.does.clone()).collect::<Vec<_>>();
+    assert_eq!(row(&of_file), [Does::Cut, Does::Copy, Does::Rename, Does::Trash]);
+    assert_eq!(row(&of_folder), [Does::Cut, Does::Copy, Does::Rename, Does::Share, Does::Trash]);
+}
+
+#[test]
+fn a_folder_is_shared_unless_it_is_of_the_system_or_from_elsewhere() {
+    let refused =
+        |window: &Window, does: Does| window.around().line(does).refusal.map(|why| said(&why));
+    let shares = [Does::Share, Does::ShareWithPeople, Does::ShareOnNetwork];
+    for does in shares {
+        let shown = Window::in_folder("/users/dana/work", []);
+        assert_eq!(refused(&shown, does.clone()), None, "the folder that is shown");
+        let chosen = Window::in_folder("/users/dana", [folder("work")]);
+        assert_eq!(refused(&chosen, does.clone()), None);
+        let file = Window::in_folder("/users/dana", [file("a.txt")]);
+        assert_eq!(refused(&file, does.clone()).unwrap(), "Choose one folder to share");
+        let two = Window::in_folder("/users/dana", [folder("a"), folder("b")]);
+        assert!(refused(&two, does.clone()).is_some());
+        for elsewhere in ["/network/nas/media", "/phones/pixel", "/system/settings"] {
+            let shown = Window::in_folder(elsewhere, []);
+            assert!(refused(&shown, does.clone()).is_some(), "{elsewhere}");
+        }
+        assert!(refused(&Window::at(Where::Trash, [folder("a")]), does).is_some());
+    }
+    let off = [Off::Sharing];
+    let window = Window::in_folder("/users/dana", [folder("work")]);
+    let managed = Around { off: &off, ..window.around() };
+    assert!(managed.line(Does::ShareWithPeople).refusal.is_some());
+    assert_eq!(
+        managed.line(Does::ShareOnNetwork).refusal,
+        None,
+        "the network asks an administrator"
+    );
 }
 
 #[test]
@@ -412,6 +463,72 @@ fn a_drives_lines_go_by_how_it_is() {
 }
 
 #[test]
+fn a_phone_is_let_go_of_and_renames_once_nothing_is_copied() {
+    let phone = |kind| Phone {
+        path: "/phones/Pixel 9".into(),
+        name: "Pixel 9".into(),
+        kind,
+        known_by: "1".into(),
+        is_open: true,
+    };
+    let computer = Window::at(Where::Computer, []);
+    let pixel = phone(phones::Kind::Phone);
+    let menu = Around { phone: Some(&pixel), ..computer.around() }.menu();
+    assert!(has(&menu, &Does::Open) && has(&menu, &Does::BringIn));
+    assert_eq!(line(&menu, &Does::Disconnect).refusal, None);
+    let player = phone(phones::Kind::Player);
+    let menu = Around { phone: Some(&player), ..computer.around() }.menu();
+    assert!(!has(&menu, &Does::BringIn), "it plays music");
+
+    let window = Window::in_folder("/phones/Pixel 9/DCIM", [file("a.jpg")]);
+    let around = Around { phone: Some(&pixel), ..window.around() };
+    let refused = |works: bool| {
+        let around = Around { phone_works: works, ..around.clone() };
+        [Does::Rename, Does::Disconnect, Does::Copy].map(|does| around.refusal(&does).is_some())
+    };
+    assert_eq!(refused(false), [false; 3]);
+    assert_eq!(refused(true), [true, true, false]);
+    // It has no Trash.
+    assert_eq!(said(&around.line(Does::Trash).words), "Delete…");
+    assert_eq!(around.line(Does::Trash).icon, Does::DeleteForGood.icon());
+    let bar = Menu { name: "", row: Vec::new(), parts: Around { chosen: &[], ..around }.bar() };
+    assert!(has(&bar, &Does::BringIn));
+}
+
+#[test]
+fn a_terminal_signs_in_only_to_a_computer_with_ssh() {
+    let network = Window::at(Where::Network, []);
+    let offers = |offers: &[network::Kind]| Computer {
+        name: "Studio".into(),
+        host: "studio".into(),
+        at: None,
+        is_windows: false,
+        offers: offers.iter().map(|kind| (*kind, None)).collect(),
+    };
+    let both = offers(&[network::Kind::Smb, network::Kind::Sftp]);
+    let menu = Around { computer: Some(&both), ..network.around() }.menu();
+    assert_eq!(line(&menu, &Does::OpenInTerminal).refusal, None);
+    let shares = offers(&[network::Kind::Smb, network::Kind::Nfs]);
+    let menu = Around { computer: Some(&shares), ..network.around() }.menu();
+    assert!(!has(&menu, &Does::OpenInTerminal));
+
+    for (typed, signs_in) in [("sftp://dana@studio", true), ("smb://studio/media", false)] {
+        let Typed::Folder(address) = Typed::read(typed) else { panic!("{typed}") };
+        let place = Place {
+            path: "/network/studio".into(),
+            address,
+            name: None,
+            is_kept: true,
+            state: network::State::Waiting,
+            protocol: None,
+            is_encrypted: false,
+        };
+        let menu = Around { place: Some(&place), ..network.around() }.menu();
+        assert_eq!(has(&menu, &Does::OpenInTerminal), signs_in, "{typed}");
+    }
+}
+
+#[test]
 fn a_tab_can_be_pinned_and_the_only_one_closes_no_others() {
     let window = Window::in_folder("/users/dana", []);
     let around = window.around();
@@ -599,6 +716,10 @@ fn one_file_tells_for_all_that_are_chosen_what_may_be_done() {
         "/volumes/SANDISK",
         "/shared",
         "/processes/1",
+        "/network/nas",
+        "/network/nas/media",
+        "/network/nas:",
+        "/phones/Pixel 9",
     ];
     for folder in folders {
         let at = Where::Folder(folder.to_owned());

@@ -350,7 +350,7 @@ impl WindowTree {
     }
 
     /// The size the view this shows takes within `limits`.
-    fn natural_size(&mut self, limits: Constraints) -> Size {
+    pub(super) fn natural_size(&mut self, limits: Constraints) -> Size {
         let Some(root) = &mut self.root else { return Size::new(0.0, 0.0) };
         self.pass += 1;
         let pass = Pass { env: &self.env, number: self.pass, motion: &self.motion };
@@ -451,7 +451,7 @@ impl WindowTree {
     }
 
     /// Draws this tree with its corner at `at` of `painter`'s window.
-    fn paint_at(&self, at: Point, painter: &mut Painter<'_>) {
+    pub(super) fn paint_at(&self, at: Point, painter: &mut Painter<'_>) {
         let Some(root) = &self.root else { return };
         painter.transform(Transform::translate(Vector::new(at.x, at.y)), |painter| {
             let walk = paint::PaintWalk {

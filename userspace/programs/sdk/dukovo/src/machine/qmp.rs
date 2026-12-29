@@ -4,26 +4,32 @@
 //! QMP, QEMU's control protocol: one JSON object a line, commands answered
 //! in turn, with events between them.
 //!
-//! QEMU serves one client at a time, so a connection is made for what is
-//! asked and dropped again. Who speaks to it can run programs as whoever
+//! QEMU serves one client at a time and lets one or two more wait, so a
+//! connection is made for what is asked and dropped again. Those made to a
+//! QEMU that is held stay in that queue, and the next one finds it full: some
+//! systems have it wait for as long as that lasts, so connecting has a limit
+//! of its own ([`open`]). Who speaks to it can run programs as whoever
 //! started it, and it asks for no password. So it listens on a Unix socket
 //! in the machine's folder, which is its owner's alone, on Windows too: a
 //! port of 127.0.0.1 would serve every account of the computer.
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-#[cfg(unix)]
-use std::os::unix::net::UnixStream as Socket;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_build::{Context, Error, Result};
 use serde_json::{Value, json};
-#[cfg(windows)]
-use socket2::Socket;
+use socket2::{Domain, SockAddr, Socket, Type};
 
 /// How long QEMU may take to answer: saving or loading the memory of a
 /// large machine takes a while.
-const ANSWER_TIME: Duration = Duration::from_secs(120);
+const ANSWER_TIME: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 120 });
+/// How long QEMU may take to have room for a connection.
+const CONNECT_TIME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+/// The same where only whether it listens is asked.
+const LISTENS_TIME: Duration = Duration::from_secs(1);
+/// The time between two tries to connect.
+const CONNECT_PAUSE: Duration = Duration::from_millis(50);
 /// The longest line read, well over any answer QEMU gives here.
 const LINE_MAX: u64 = 1024 * 1024;
 /// The most events passed over while an answer is waited for.
@@ -35,19 +41,34 @@ pub struct Qmp {
     socket: BufReader<Socket>,
 }
 
-/// Connects to the Unix socket at `path`.
-#[cfg(unix)]
-fn open(path: &Path) -> io::Result<Socket> {
-    Socket::connect(path)
+/// Connects to the Unix socket at `path`, which the standard library cannot on
+/// Windows and nowhere with a limit: within `limit`, or with an error that
+/// [`is_full`] knows.
+fn open(path: &Path, limit: Duration) -> io::Result<Socket> {
+    let address = SockAddr::unix(path)?;
+    let socket = Socket::new(Domain::UNIX, Type::STREAM, None)?;
+    if cfg!(windows) {
+        socket.connect_timeout(&address, limit)?;
+        return Ok(socket);
+    }
+    // Linux says at once that the queue is full, and never when it has room
+    // again, which `connect_timeout` would wait to hear.
+    let began = Instant::now();
+    socket.set_nonblocking(true)?;
+    while let Err(why) = socket.connect(&address) {
+        if !is_full(&why) || began.elapsed() >= limit {
+            return Err(why);
+        }
+        std::thread::sleep(CONNECT_PAUSE);
+    }
+    socket.set_nonblocking(false)?;
+    Ok(socket)
 }
 
-/// Connects to the Unix socket at `path`, which the standard library cannot
-/// on Windows.
-#[cfg(windows)]
-fn open(path: &Path) -> io::Result<Socket> {
-    let socket = Socket::new(socket2::Domain::UNIX, socket2::Type::STREAM, None)?;
-    socket.connect(&socket2::SockAddr::unix(path)?)?;
-    Ok(socket)
+/// Whether [`open`] failed since what listens there takes no connection for
+/// now.
+fn is_full(why: &io::Error) -> bool {
+    matches!(why.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
 }
 
 impl Qmp {
@@ -55,13 +76,12 @@ impl Qmp {
     ///
     /// # Errors
     ///
-    /// If nothing listens there, or what does is no QEMU.
+    /// If nothing listens there, or what does is no QEMU or does not answer.
     // A socket's timeouts fail on Dukovo, where no test machine runs
     // (`check_host`), so nothing connects here.
-    #[cfg_attr(unix, allow(clippy::disallowed_methods))]
     pub fn connect(path: &Path) -> Result<Qmp> {
         let connecting = || "connecting to the test machine's control".to_string();
-        let socket = open(path).context(connecting)?;
+        let socket = open(path, CONNECT_TIME).context(connecting)?;
         socket.set_read_timeout(Some(ANSWER_TIME)).context(connecting)?;
         socket.set_write_timeout(Some(ANSWER_TIME)).context(connecting)?;
         let mut qmp = Qmp { socket: BufReader::new(socket) };
@@ -70,6 +90,13 @@ impl Qmp {
         }
         qmp.execute("qmp_capabilities", &json!({}))?;
         Ok(qmp)
+    }
+
+    /// Whether something still listens at the socket `path`, though it may
+    /// answer nothing: what ended does not.
+    #[must_use]
+    pub fn listens(path: &Path) -> bool {
+        open(path, LISTENS_TIME).map_or_else(|why| is_full(&why), |_| true)
     }
 
     fn read(&mut self) -> Result<Value> {
@@ -121,5 +148,44 @@ impl Qmp {
     pub fn monitor(&mut self, line: &str) -> Result<String> {
         let said = self.execute("human-monitor-command", &json!({ "command-line": line }))?;
         Ok(said.as_str().unwrap_or_default().trim().to_string())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use crate::outside::Scratch;
+
+    #[test]
+    fn a_control_whose_queue_is_full_listens_and_holds_nobody() {
+        let folder = Scratch::new("qmp-full");
+        let path = folder.0.join("q");
+        // As QEMU does, which takes no connection while it is held.
+        let held = Socket::new(Domain::UNIX, Type::STREAM, None).unwrap();
+        held.bind(&SockAddr::unix(&path).unwrap()).unwrap();
+        held.listen(1).unwrap();
+        let mut waiting = Vec::new();
+        let why = loop {
+            match open(&path, Duration::ZERO) {
+                Ok(socket) => waiting.push(socket),
+                Err(why) => break why,
+            }
+        };
+        assert!(is_full(&why) && waiting.len() < 5, "{why}: {}", waiting.len());
+        let began = Instant::now();
+        let error = Qmp::connect(&path).unwrap_err();
+        assert!(error.message.starts_with("connecting to the test machine's control"), "{error}");
+        assert!(Qmp::listens(&path));
+        assert!(began.elapsed() < Duration::from_secs(20), "{:?}", began.elapsed());
+
+        // One that waited as there was no room is served once there is.
+        let taker = std::thread::spawn(move || {
+            std::thread::sleep(CONNECT_PAUSE * 4);
+            held.accept().unwrap();
+            held
+        });
+        open(&path, Duration::from_secs(20)).unwrap();
+        drop(taker.join().unwrap());
+        assert!(!Qmp::listens(&path), "it ended");
     }
 }

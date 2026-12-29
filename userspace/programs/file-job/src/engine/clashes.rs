@@ -7,11 +7,11 @@
 use std::collections::HashMap;
 
 use file_work::lines::grouped;
-use file_work::names::Names;
+use file_work::names::{self, Names};
 use file_work::places;
-use file_work::plan::{Act, Item, Word};
+use file_work::plan::{Act, Item, Seen, Word};
 use file_work::said::{Answer, Choice, Clash, Report, Side, Why};
-use file_work::{join, split};
+use file_work::{is_in, join, split};
 
 use super::copy::{To, is_like};
 use super::moves::LOOKS;
@@ -26,9 +26,25 @@ pub(super) enum Over {
     Nothing,
     /// It goes to the Trash.
     Trash,
-    /// It is deleted for good: the person said so of a place without a
-    /// Trash.
-    ForGood,
+    /// It is deleted for good, if it still is what the person was shown: they
+    /// said so of a place without a Trash.
+    ForGood(Shown),
+}
+
+/// What the person was shown of something that is to be replaced for good.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Shown {
+    seen: Seen,
+    /// The sum of all that is in it, for a folder.
+    inside: Option<u64>,
+}
+
+/// Why something still has a name that something else was to have.
+pub(super) enum InTheWay {
+    /// It could not go.
+    Stays(Why),
+    /// It is not what the person was shown.
+    Another(Facts),
 }
 
 /// A file that met another with its name.
@@ -38,6 +54,9 @@ pub(super) struct Met {
     to: String,
     facts: Facts,
     there: Facts,
+    /// The sum of all that was in it when the person was asked, for a folder
+    /// that would be deleted.
+    inside: Option<u64>,
     covered: bool,
     /// Whether the person was told that what is there goes to the Trash.
     trash: bool,
@@ -56,6 +75,11 @@ pub(super) struct Chosen {
 }
 
 impl Met {
+    /// Whether it is of what is at `path`, or in there.
+    pub(super) fn is_from(&self, path: &str) -> bool {
+        is_in(&self.from, path)
+    }
+
     fn side(path: &str, facts: &Facts) -> Side {
         Side {
             path: path.to_owned(),
@@ -86,8 +110,8 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             return;
         }
         let (facts, there, covered) = (*facts, *there, to.covered);
-        let met =
-            Met { from, to: goal, facts, there, covered, trash: false, choice: None, kept: false };
+        let (inside, trash, choice, kept) = (None, false, None, false);
+        let met = Met { from, to: goal, facts, there, inside, covered, trash, choice, kept };
         self.clashes.push(met);
     }
 
@@ -127,6 +151,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             {
                 trash = self.bin_for(&into)?.is_some();
                 there = into.path_of(&self.known_name(&into, name));
+                if !trash {
+                    met.inside = self.sum_inside(&into, name, &met.there)?;
+                }
             }
             met.trash = trash;
             let (from, to) = (Met::side(&met.from, &met.facts), Met::side(&there, &met.there));
@@ -144,7 +171,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let unchosen: HashMap<u32, Choice> = answer.unchosen.iter().copied().collect();
         let open = self.clashes.iter_mut().filter(|met| met.choice.is_none());
         for ((id, met), told) in open.enumerate().zip(met) {
-            met.trash = told.trash;
+            (met.trash, met.inside) = (told.trash, told.inside);
             let id = id as u32;
             let chosen = by_hand.get(&id).copied();
             let unless_same = answer.leave_same && chosen.is_none();
@@ -172,9 +199,17 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         };
         let Some((goal, new)) = split(&met.to) else { return Ok(()) };
         let Some(into) = self.opened(goal, &met.from, Some(&met.to))? else { return Ok(()) };
-        let mut to = To { covered: met.covered, ..To::new(new) };
-        let there = self.tried(&met.from, Some(&met.to), |files| files.facts(&into.folder, new))?;
-        let Some(there) = there else { return Ok(()) };
+        let mut to = To { covered: met.covered && !self.is_said(goal), ..To::new(new) };
+        let there = loop {
+            match self.last_look(&into, new) {
+                Ok(there) => break there,
+                Err(e) => {
+                    if self.failed(&met.from, Some(&met.to), &e)? == Next::LeftOut {
+                        return Ok(());
+                    }
+                }
+            }
+        };
         // What it made there itself before a drive went is found when it
         // gets there, unless the drive took it back.
         let is_own = |job: &mut Self, there: &Facts| {
@@ -190,7 +225,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             // not what they meant.
             if self.is_ours(&into, new) {
                 to.free = true;
-            } else if !self.is_the_one(&met.there.seen, &there.seen) {
+            } else if !self.is_the_one(&met.there.seen, &there) {
                 self.clash((&from, &name, &facts), (&into, &to, &there));
                 return Ok(());
             }
@@ -202,12 +237,25 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             match choice {
                 _ if to.free => {}
                 Choice::KeepBoth => to.free = true,
-                Choice::LeaveOut => return self.stays_out(),
-                Choice::ReplaceOlder if !is_older => return self.stays_out(),
+                Choice::LeaveOut => return self.stays_out(&met.from),
+                Choice::ReplaceOlder if !is_older => return self.stays_out(&met.from),
                 Choice::Replace | Choice::ReplaceOlder => {
                     // For good only if that is what the person was told.
                     let bin = met.trash || self.bin_for(&into)?.is_some();
-                    to.over = if bin { Over::Trash } else { Over::ForGood };
+                    let moves = self.plan.act == Act::Move;
+                    if moves
+                        && !bin
+                        && self.holds_same((&from, &name, &facts), (&into, new, &there))?
+                        && self.may_be_one(&from, &into)
+                    {
+                        self.leave(&met.from, Some(&met.to), Why::Taken);
+                        return Ok(());
+                    }
+                    to.over = if bin {
+                        Over::Trash
+                    } else {
+                        Over::ForGood(Shown { seen: met.there.seen, inside: met.inside })
+                    };
                 }
             }
         }
@@ -217,7 +265,45 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
     }
 
-    fn stays_out(&mut self) -> Done<()> {
+    /// Whether the two folders may be one. Two ways can lead to one folder of
+    /// another computer, or to one that this computer shares, each with its
+    /// own numbers. The file that a move puts there would then be the very
+    /// one that it takes away. What is made in one folder shows whether it is
+    /// in the other too.
+    pub(super) fn may_be_one(&mut self, from: &At<F>, into: &At<F>) -> bool {
+        if !self.known_drive(from).remote && !self.known_drive(into).remote {
+            return false;
+        }
+        let ways = [from.id, into.id];
+        if let Some((known, is_one)) = self.one_folder
+            && known == ways
+        {
+            return is_one;
+        }
+        let new = names::part("one", self.plan.mark, self.files.random());
+        self.will_change(into);
+        self.parts.push((into.path.clone(), new.clone()));
+        let made = self.files.create(&into.folder, &new, 0o600).map(drop);
+        let found = made.and_then(|()| self.files.facts(&from.folder, &new));
+        let mut goes = (0..LOOKS).map(|_| self.files.remove(&into.folder, &new));
+        _ = goes.find(Result::is_ok);
+        // What cannot be found out now may be found out later.
+        let Ok(found) = found else { return true };
+        self.one_folder = Some((ways, found.is_some()));
+        found.is_some()
+    }
+
+    /// The sum of all that is in the folder `name`, as `there` says; none for
+    /// a file, or a folder that cannot be looked at whole.
+    fn sum_inside(&mut self, into: &At<F>, name: &str, there: &Facts) -> Done<Option<u64>> {
+        if there.kind != Kind::Folder {
+            return Ok(None);
+        }
+        self.sum_of(into, name, None)
+    }
+
+    fn stays_out(&mut self, path: &str) -> Done<()> {
+        self.stay_out.insert(self.hash(path));
         self.open.stayed += 1;
         self.count();
         Ok(())
@@ -230,13 +316,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         into: &At<F>,
         name: &str,
         over: Over,
-    ) -> Done<Result<Option<PutAway>, Why>> {
+    ) -> Done<Result<Option<PutAway>, InTheWay>> {
         let path = join(&into.path, name);
         if let Some(keeper) = places::keeper(&path, &self.plan.person.home) {
-            return Ok(Err(Why::Kept(keeper)));
+            return Ok(Err(InTheWay::Stays(Why::Kept(keeper))));
         }
         let there = loop {
-            match self.files.facts(&into.folder, name) {
+            match self.last_look(into, name) {
                 Ok(there) => break there,
                 Err(e) => {
                     if self.failed(&path, None, &e)? == Next::LeftOut {
@@ -246,14 +332,25 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         };
         let Some(there) = there else { return Ok(Ok(None)) };
-        if over == Over::ForGood {
+        if let Over::ForGood(shown) = over {
+            let inside = self.sum_inside(into, name, &there)?;
+            // Of a folder that cannot be looked at whole nobody knows whether
+            // it is what the person was shown.
+            if there.kind == Kind::Folder && inside.is_none() {
+                return Ok(Err(InTheWay::Stays(Why::Unreadable)));
+            }
+            let is_it =
+                self.as_numbered(&shown.seen, &there.seen) == shown.seen && inside == shown.inside;
+            if !is_it {
+                return Ok(Err(InTheWay::Another(there)));
+            }
             let (left, done) = (self.open.left.len(), self.pace.done);
             self.delete(into, name, &there, 0)?;
             self.pace.done = done;
             // What could not be deleted has its own row, and still stands
             // in the way.
             return Ok(match self.open.left.get(left) {
-                Some(row) => Err(row.why.clone()),
+                Some(row) => Err(InTheWay::Stays(row.why.clone())),
                 None => Ok(None),
             });
         }
@@ -262,13 +359,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         match self.throw_away(into, &known, &there)? {
             // Some of it is there still, and has rows of its own.
             Ok(_) if matches!(self.files.facts(&into.folder, &known), Ok(Some(_))) => {
-                Ok(Err(Why::Taken))
+                Ok(Err(InTheWay::Stays(Why::Taken)))
             }
             Ok(at) => {
                 let given = self.given.remove(&self.hash(&path));
                 Ok(Ok(Some(PutAway { at, name: known, steps, given })))
             }
-            Err(why) => Ok(Err(why)),
+            Err(why) => Ok(Err(InTheWay::Stays(why))),
         }
     }
 

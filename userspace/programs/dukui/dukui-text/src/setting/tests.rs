@@ -22,6 +22,7 @@ fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
         families: &stack.families,
         style,
         options: &Options::default(),
+        direction: Direction::LeftToRight,
         weights: &[],
         scale: 1.0,
         generation: fonts.generation(),
@@ -137,6 +138,7 @@ fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
             families: &stack.families,
             style: &style,
             options: &options,
+            direction: Direction::LeftToRight,
             weights: &options.weights,
             scale: 1.0,
             generation: fonts.generation(),
@@ -170,4 +172,21 @@ fn a_text_is_shaped_again_for_other_weights() {
     let plain = set(&[]);
     assert_ne!(set(&[(0..8, Weight::Bold)]), plain);
     assert_eq!(set(&[]), plain);
+}
+
+/// A mark, a space and a mark shape as one cluster, and a line that ends after
+/// the space has it as a word's end that it did not have before.
+#[test]
+fn a_line_ends_after_a_space_that_was_shaped_with_the_marks_beside_it() {
+    let text = "ש👍\u{94d} \u{301}مक\u{94d}";
+    let shaper = Shaper::new(Fonts::for_tests());
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let options = Options { direction, ..Options::default() };
+        for width in 1..120 {
+            let laid =
+                shaper.layout(text, &TextStyle::body(), &options, Some(f64::from(width)), 1.0);
+            let ends = laid.character_ends();
+            assert_eq!(ends.last(), Some(&text.len()), "{direction:?} at {width}");
+        }
+    }
 }

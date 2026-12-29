@@ -30,7 +30,7 @@ Three programs make it:
 
 admind also keeps a journal of what changed on the machine, and runs the
 actions that take longer than a request waits as tasks. Both are in one
-store file of admind's own, _/system/state/admind/store.db_ (ADR 0516).
+store file of admind's own, _/system/state/admind/store-2.db_ (ADR 0516).
 
 This page says how to reach the console, who may sign in, how, what the
 second steps are, how to unlock the console and what ends a session,
@@ -718,7 +718,7 @@ The sign-in rules and where it listens are in _/system/settings/admin.toml_.
 The pages are in _/system/resources/admin_, each with its SHA-256 in
 _manifest.txt_, and admind serves only the files that match.
 
-admind's own store, _/system/state/admind/store.db_, is one SQLite file, mode
+admind's own store, _/system/state/admind/store-2.db_, is one SQLite file, mode
 0600, that only admind writes. It holds the journal of what changed, the
 text of the last 20 versions of each file the journal names (64 MiB in all)
 and the tasks, and no secret: a secret's contents are never read into it.
@@ -795,7 +795,7 @@ _/system/settings/spark/services/admind.toml_
 _/system/resources/admin_
 	The console's pages, with _manifest.txt_.
 
-_/system/state/admind/store.db_
+_/system/state/admind/store-2.db_
 	The store: the journal of what changed, the versions of the files it
 	names, and the tasks.
 

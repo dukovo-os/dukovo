@@ -187,6 +187,7 @@ fn row(id: u64, state: State) -> Row {
             first: "a.jpg".into(),
             from: Some("/users/dana/pictures".into()),
             to: Some("/media/SANDISK".into()),
+            client: None,
         },
         back: false,
         administrator: false,
@@ -221,7 +222,7 @@ fn end_of(left: u64) -> End {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    End { act: None, ended, left: Vec::new(), made: Vec::new() }
+    End { act: None, ended, left: Vec::new(), made: Vec::new(), went: Vec::new() }
 }
 
 fn ended(left: u64) -> State {
@@ -393,7 +394,8 @@ fn the_speed_is_measured_as_the_seconds_go_by() {
 
 #[test]
 fn what_was_left_out_shows_why_and_can_be_tried_again() {
-    let left = Left { path: "/users/dana/pictures/b.jpg".into(), to: None, why: Why::Denied };
+    let left =
+        Left { path: "/users/dana/pictures/b.jpg".into(), to: None, entry: None, why: Why::Denied };
     let played = Played { left: vec![left], ..Played::default() };
     let mut done = row(3, ended(1));
     done.left = 1;

@@ -17,6 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dukui::Subscription;
 use dukui::prelude::*;
 use file_kit::names;
+use file_kit::work::Asked;
 use file_work::plan::{Act, Item as Planned};
 use uninstall::ELEVATE;
 use uninstall::install::{self, May, Offer, Question, Refusal, Trust};
@@ -364,11 +365,14 @@ impl Atlas {
         let Some(Sheet::Install(Installing { path, stage, trash, .. })) = self.sheet.take() else {
             return;
         };
-        if let Stage::Installs(offer) = stage {
-            cx.show_note(t!("atlas-install-done", name = shown(&offer.name)));
-        }
+        let Stage::Installs(offer) = stage else { return };
+        let done = t!("atlas-install-done", name = shown(&offer.name));
+        cx.show_note(done.clone());
         if trash {
-            self.ask(&Act::Trash, vec![Planned::new(path)], cx);
+            let file = vec![Planned::new(path)];
+            let asked = Asked::new(&Act::Trash, &file, self.used().place().clone());
+            // That the file went is said in the place of the note.
+            self.ask_for(asked.after(done), file, cx);
         }
     }
 }

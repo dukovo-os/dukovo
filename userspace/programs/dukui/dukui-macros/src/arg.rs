@@ -7,9 +7,10 @@
 //! the choices' messages and the marker trait.
 
 use proc_macro2::{Span, TokenStream};
-use quote::{quote, quote_spanned};
+use quote::{ToTokens as _, quote, quote_spanned};
 
 use crate::common::{Context, kebab, refuse_kept_message_id, site};
+use crate::facts;
 use crate::value;
 
 #[allow(
@@ -17,7 +18,9 @@ use crate::value;
     reason = "lib.rs hands a derive its input as `fn(DeriveInput)`"
 )]
 pub(crate) fn derive_command_arg(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
-    command_arg(Context::of_crate(), input)
+    let code = command_arg(Context::of_crate(), input)?;
+    let facts = facts::offered("argument", &input.ident, &input.to_token_stream());
+    Ok(quote!(#code #facts))
 }
 
 #[allow(
@@ -25,7 +28,9 @@ pub(crate) fn derive_command_arg(input: &syn::DeriveInput) -> syn::Result<TokenS
     reason = "lib.rs hands a derive its input as `fn(DeriveInput)`"
 )]
 pub(crate) fn derive_query_value(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
-    query_value(input)
+    let code = query_value(input)?;
+    let facts = facts::offered("value", &input.ident, &input.to_token_stream());
+    Ok(quote!(#code #facts))
 }
 
 /// What a derive calls the type it is on, in its errors.

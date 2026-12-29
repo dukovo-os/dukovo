@@ -126,7 +126,7 @@ pub fn done(act: Option<u64>, made: Vec<String>) -> Answer {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made }))
+    Answer::Ended(Box::new(End { act, ended, left: Vec::new(), made, went: Vec::new() }))
 }
 
 /// Says `answer` to the question number `id`, with the `pixels` of the
@@ -162,7 +162,18 @@ pub fn photo(path: &str, side: u32) -> Option<(Picture, File)> {
         }
         Err(_) => fs::read_to_string(path).ok()?,
     };
-    let (width, height) = text.trim().split_once(' ')?;
+    hills(path, &text, side)
+}
+
+/// The photo of the size `size` at `path`, as [`photo`] has it: for one that
+/// is in no folder of the test's.
+///
+/// # Panics
+///
+/// If there is no memory for it.
+#[must_use]
+pub fn hills(path: &str, size: &str, side: u32) -> Option<(Picture, File)> {
+    let (width, height) = size.trim().split_once(' ')?;
     let (width, height) = (width.parse::<u32>().ok()?, height.parse::<u32>().ok()?);
     let share = (f64::from(side) / f64::from(width.max(height))).min(1.0);
     let of = |length: u32| ((f64::from(length) * share).round() as u32).max(1);

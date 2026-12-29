@@ -21,6 +21,7 @@ use super::history::Event;
 use super::minisign::PublicKey;
 use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
+use dkv::develop::FromFolder;
 use dkv::flaws::Severity;
 use launchers::openers::{self, At};
 
@@ -181,8 +182,15 @@ pub enum Request {
     /// app's first, of a run of the account's.
     RunOf { process: u64 },
     /// A connection to the socket on which app `id` of the account's, which
-    /// runs, takes what other programs hand it ([`app_socket`]).
+    /// runs, takes what other programs hand it ([`app_socket`]), or to the
+    /// program of the system of that ID, which makes it itself
+    /// ([`Request::TakesCalls`]).
     Reach { id: String },
+    /// The process that asks is the program `id` of the system, was reached
+    /// for, and has this connection be the one that AI clients call it on
+    /// (ADR 1266). bundled looks at who it is, and answers `ok` before it
+    /// hands the connection on.
+    TakesCalls { id: String },
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
@@ -214,10 +222,11 @@ pub enum Request {
     Allow { number: u64 },
     /// Runs the app in the folder at `path`, which the asker opened and sends
     /// with the request, from that folder (ADR 1244): bundled checks it and
-    /// answers with the ID that runs it ([`Answer::Developed`]). With
-    /// `release_id` it has the ID of its manifest, on a test machine alone;
-    /// with `fresh`, its data is removed first.
-    Develop { path: String, release_id: bool, fresh: bool },
+    /// answers with the ID that runs it ([`Answer::Developed`]). Its ID has
+    /// the ending of `what`; with none it is the one of its manifest, on a
+    /// test machine alone. With `fresh`, its data is removed first. A package
+    /// of somebody else always begins with no data and no permission allowed.
+    Develop { path: String, what: Option<FromFolder>, fresh: bool },
     /// Lists the keys that may sign the folder of an app the asker runs (ADR
     /// 1252): a [`Answer::DevelopKey`] for each.
     DevelopKeys,
@@ -270,7 +279,7 @@ const SOCKET_ID_MOST: usize = 64;
 #[must_use]
 pub fn app_socket(id: &str) -> PathBuf {
     let base = id.split_once('@').map_or(id, |(base, _)| base);
-    let base = base.strip_suffix(dkv::develop::SUFFIX).unwrap_or(base);
+    let base = FromFolder::split(base).map_or(base, |(released, _)| released);
     let name = match base.len() {
         ..=SOCKET_ID_MOST => base.to_owned(),
         _ => sha256(base.as_bytes())[..32].to_owned(),
@@ -584,6 +593,7 @@ impl Request {
             Request::Account { uid } => format!("account\t{uid}\n"),
             Request::RunOf { process } => format!("run-of\t{process}\n"),
             Request::Reach { id } => format!("reach\t{id}\n"),
+            Request::TakesCalls { id } => format!("takes-calls\t{id}\n"),
             Request::Apps => "apps\n".into(),
             Request::Openers { of: Some((kind, name)), at } => {
                 openers::request(kind, name.as_deref(), *at)
@@ -593,9 +603,13 @@ impl Request {
                 openers::choose_request(kinds, launcher.as_deref(), *everyone)
             }
             Request::Wish { process } => format!("wish\t{process}\n"),
-            Request::Develop { path, release_id, fresh } => format!(
+            Request::Develop { path, what, fresh } => format!(
                 "develop\t{}\t{}\t{path}\n",
-                if *release_id { "release" } else { "dev" },
+                match what {
+                    None => "release",
+                    Some(FromFolder::Build) => "dev",
+                    Some(FromFolder::Package) => "package",
+                },
                 if *fresh { "fresh" } else { "keep" }
             ),
             Request::DevelopKeys => "develop-keys\n".into(),
@@ -771,6 +785,7 @@ impl Request {
             ["account", uid] => Ok(Request::Account { uid: checked_uid(uid)? }),
             ["run-of", process] => Ok(Request::RunOf { process: checked_number(process)? }),
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
+            ["takes-calls", id] => Ok(Request::TakesCalls { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
             ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
             ["openers", at, kind, name] => {
@@ -790,10 +805,11 @@ impl Request {
             ["wish", process] => Ok(Request::Wish { process: checked_number(process)? }),
             ["develop", id, data, path] => Ok(Request::Develop {
                 path: checked_developed(path)?,
-                release_id: match *id {
-                    "release" => true,
-                    "dev" => false,
-                    _ => return Err(format!("{id:?} is neither release nor dev")),
+                what: match *id {
+                    "release" => None,
+                    "dev" => Some(FromFolder::Build),
+                    "package" => Some(FromFolder::Package),
+                    _ => return Err(format!("{id:?} is neither release, dev nor package")),
                 },
                 fresh: match *data {
                     "fresh" => true,
@@ -987,13 +1003,41 @@ pub struct RunOf {
 pub struct Offering {
     pub id: String,
     pub version: String,
-    /// The key that signed the version installed.
-    pub key: PublicKey,
-    /// Whether it is bound to Dukovo's own catalog, which its manifest
-    /// cannot say of itself.
-    pub dukovo: bool,
-    /// The folder of the version installed.
+    pub from: AppFrom,
+    /// The folder of the version installed, or of what the image says of a
+    /// program of the system.
     pub folder: String,
+}
+
+/// Where an app that the account can run is from, which its manifest cannot
+/// say of itself, and the key that signed the version installed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppFrom {
+    /// It is a program of the system: the image's own seal is its proof.
+    Sealed,
+    /// It is bound to Dukovo's own catalog.
+    Dukovo(PublicKey),
+    Other(PublicKey),
+}
+
+impl AppFrom {
+    /// The key as a line has it, empty for none, and the word after it.
+    fn words(self) -> (String, &'static str) {
+        match self {
+            AppFrom::Sealed => (String::new(), "sealed"),
+            AppFrom::Dukovo(key) => (key.encoded(), "dukovo"),
+            AppFrom::Other(key) => (key.encoded(), "other"),
+        }
+    }
+
+    fn from_words(key: &str, word: &str) -> Result<AppFrom, String> {
+        match word {
+            "sealed" if key.is_empty() => Ok(AppFrom::Sealed),
+            "dukovo" => PublicKey::decode(key).map(AppFrom::Dukovo),
+            "other" => PublicKey::decode(key).map(AppFrom::Other),
+            _ => Err(format!("{word:?} is neither sealed, dukovo nor other")),
+        }
+    }
 }
 
 /// A command of a line's add-ons, as `run` finds it (ADR 0388): the
@@ -1178,6 +1222,10 @@ pub enum Answer {
     /// What became of one of several things asked, such as one bundle of
     /// an update.
     Note(String),
+    /// The program of the system that was asked for runs, and AI clients
+    /// may not use it, for this reason: to start it again changes nothing
+    /// (ADR 1266).
+    Refused(String),
     /// Done, and what was done.
     Ok(String),
     /// Not done, and why.
@@ -1198,15 +1246,11 @@ impl Answer {
                 format!("sheet {}\n{text}", text.len()).into_bytes()
             }
             Answer::Question => b"question\n".to_vec(),
-            Answer::App(app) => format!(
-                "app\t{}\t{}\t{}\t{}\t{}\n",
-                app.id,
-                app.version,
-                app.key.encoded(),
-                if app.dukovo { "dukovo" } else { "other" },
-                app.folder
-            )
-            .into_bytes(),
+            Answer::App(app) => {
+                let (key, from) = app.from.words();
+                let Offering { id, version, folder, .. } = app;
+                format!("app\t{id}\t{version}\t{key}\t{from}\t{folder}\n").into_bytes()
+            }
             Answer::End => b"end\n".to_vec(),
             Answer::Changed => b"changed\n".to_vec(),
             Answer::Document(text) => format!("document {}\n{text}", text.len()).into_bytes(),
@@ -1307,6 +1351,7 @@ impl Answer {
             .into_bytes(),
             Answer::Revoked(permission) => format!("revoked\t{permission}\n").into_bytes(),
             Answer::Withdrawn(why) => format!("withdrawn\t{}\n", one_line(why)).into_bytes(),
+            Answer::Refused(why) => format!("refused\t{}\n", one_line(why)).into_bytes(),
             Answer::Hit(h) => format!(
                 "hit\t{}\t{}\t{}\t{}\t{}\n",
                 h.catalog,
@@ -1495,12 +1540,7 @@ impl Answer {
             return Ok(Some(Answer::App(Offering {
                 id: checked_id(id).map_err(|why| bad(&why))?,
                 version: one_line(version),
-                key: PublicKey::decode(key).map_err(|why| bad(&why))?,
-                dukovo: match *from {
-                    "dukovo" => true,
-                    "other" => false,
-                    _ => return Err(bad("neither dukovo nor other")),
-                },
+                from: AppFrom::from_words(key, from).map_err(|why| bad(&why))?,
                 folder: one_line(folder),
             })));
         }
@@ -1597,6 +1637,9 @@ impl Answer {
                 rebuild_reason: (!rebuilt.is_empty()).then(|| one_line(rebuilt)),
                 news: (!news.is_empty()).then(|| one_line(news)),
             })));
+        }
+        if let ["refused", why] = words.as_slice() {
+            return Ok(Some(Answer::Refused(one_line(why))));
         }
         if let ["withdrawn", why] = words.as_slice() {
             return Ok(Some(Answer::Withdrawn(one_line(why))));
@@ -1734,6 +1777,7 @@ mod tests {
         assert_eq!(app_socket("org.example.notes"), named);
         assert_eq!(app_socket("org.example.notes@2"), named);
         assert_eq!(app_socket("org.example.notes.dev"), named);
+        assert_eq!(app_socket("org.example.notes.dev-package@2"), named);
         // As DukUI's `launch::single` names it.
         let long = format!("org.example.{}", "a".repeat(60));
         let named = Path::new("runtime/dukui/b3d5501d1fe6086455ce8b86d4f2daf6.sock");
@@ -1905,6 +1949,7 @@ mod tests {
             Request::Account { uid: 1000 },
             Request::RunOf { process: 71 },
             Request::Reach { id: "org.example.a".into() },
+            Request::TakesCalls { id: "org.example.a".into() },
             Request::Apps,
             Request::Openers { of: None, at: At::Desktop },
             Request::Openers {
@@ -1921,10 +1966,11 @@ mod tests {
             Request::Wish { process: 71 },
             Request::Develop {
                 path: "/users/alex/a folder/notes".into(),
-                release_id: false,
+                what: Some(FromFolder::Build),
                 fresh: true,
             },
-            Request::Develop { path: "/n".into(), release_id: true, fresh: false },
+            Request::Develop { path: "/n".into(), what: None, fresh: false },
+            Request::Develop { path: "/n".into(), what: Some(FromFolder::Package), fresh: false },
             Request::DevelopKeys,
             Request::DevelopKeyAdd { key: key(), from: "Alex's laptop".into() },
             Request::DevelopKeyRemove { key: key() },
@@ -2161,26 +2207,20 @@ mod tests {
             tonight: Some(Tonight { missed_ms: None, ..listed.tonight.clone().unwrap() }),
             ..listed.clone()
         };
-        // A hold with no reason, and one whose reason is a dash.
         // One that runs from a folder, and one whose folder is gone.
         let developed = |there| {
             let path = "/users/alex/a folder/notes".into();
             Listed { developed: Some(DevelopedIn { path, there }), ..unbound.clone() }
         };
         let (developed, gone) = (developed(true), developed(false));
+        // A hold with no reason, and one whose reason is a dash.
         let unsaid = Listed { held_reason: None, ..listed.clone() };
         let dash = Listed { held_reason: Some("-".into()), ..listed.clone() };
+        let lists = [listed, unbound, by_feed, fresh, unsaid, dash, developed, gone];
+        let lists = lists.map(Answer::Listed);
         let answers = [
             Answer::Sheet("Notes 0.1.0, for yourself\n  Signed by key RW...\n".into()),
             Answer::Question,
-            Answer::Listed(listed),
-            Answer::Listed(unbound),
-            Answer::Listed(by_feed),
-            Answer::Listed(fresh),
-            Answer::Listed(unsaid),
-            Answer::Listed(dash),
-            Answer::Listed(developed),
-            Answer::Listed(gone),
             Answer::Document("{\"format\":1,\"id\":\"org.example.notes\"}".into()),
             Answer::Lines(Lines {
                 id: "org.nodejs.node".into(),
@@ -2267,10 +2307,22 @@ mod tests {
             Answer::App(Offering {
                 id: "org.example.notes@2".into(),
                 version: "2.0.0".into(),
-                key: key(),
-                dukovo: true,
+                from: AppFrom::Dukovo(key()),
                 folder: "/users/alice/applications/notes@2".into(),
             }),
+            Answer::App(Offering {
+                id: "org.example.draw".into(),
+                version: "1.0.0".into(),
+                from: AppFrom::Other(key()),
+                folder: "/system/applications/draw".into(),
+            }),
+            Answer::App(Offering {
+                id: "org.dukovo.atlas".into(),
+                version: "1.0.0".into(),
+                from: AppFrom::Sealed,
+                folder: "/system/resources/actions/apps/org.dukovo.atlas".into(),
+            }),
+            Answer::Refused("Atlas was started from a terminal.".into()),
             Answer::End,
             Answer::Changed,
             Answer::Granted(Grant {
@@ -2357,9 +2409,10 @@ mod tests {
             Answer::Ok("installed org.example.notes 0.1.0".into()),
             Answer::Error("it is not signed".into()),
         ];
-        let bytes: Vec<u8> = answers.iter().flat_map(Answer::bytes).collect();
+        let answers: Vec<&Answer> = lists.iter().chain(&answers).collect();
+        let bytes: Vec<u8> = answers.iter().flat_map(|answer| answer.bytes()).collect();
         let mut input = io::Cursor::new(bytes);
-        for answer in &answers {
+        for answer in answers {
             assert_eq!(Answer::read(&mut input).unwrap().as_ref(), Some(answer));
         }
         assert_eq!(Answer::read(&mut input).unwrap(), None);

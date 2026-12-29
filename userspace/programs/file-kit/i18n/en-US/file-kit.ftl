@@ -36,6 +36,8 @@ file-kit-line-pin-tab = Pin
 file-kit-line-unpin-tab = Unpin
 file-kit-line-duplicate-tab = Duplicate
 file-kit-line-tab-to-window = Move to a new window
+file-kit-line-tab-left = Move to the left
+file-kit-line-tab-right = Move to the right
 file-kit-line-tab-beside = Put beside this one
 file-kit-line-sides-to-tabs = Make the two sides tabs
 file-kit-line-back = Back
@@ -59,6 +61,9 @@ file-kit-line-wallpaper = Set as wallpaper
 file-kit-line-extract-here = Extract here
 file-kit-line-extract-to = Extract to…
 file-kit-line-compress = Compress…
+file-kit-line-share-it = Share…
+file-kit-line-share-with-people = With people of this computer…
+file-kit-line-share-on-network = With computers on the network…
 file-kit-line-earlier-versions = Previous versions
 file-kit-line-open-its-folder = Open its folder
 file-kit-line-take-off-list = Take out of this list
@@ -87,6 +92,7 @@ file-kit-line-copy-beside = Copy to the other side
 file-kit-line-move-beside = Move to the other side
 file-kit-line-duplicate = Duplicate
 file-kit-line-make-link = Make a link
+file-kit-line-put-on-desktop = Put on the desktop
 file-kit-line-new-folder = Folder
 file-kit-line-new-folder-with-these = New folder with these
 file-kit-line-use-as-template = Use as a template
@@ -103,6 +109,7 @@ file-kit-line-put-this-back = { $count ->
 file-kit-line-empty-trash = Empty the Trash…
 file-kit-line-select-all = Select all
 file-kit-line-select-others = Choose the others
+file-kit-line-select-kind = Choose all of this kind
 file-kit-line-select-by-name = Choose by name…
 file-kit-line-larger = Larger
 file-kit-line-smaller = Smaller
@@ -129,6 +136,12 @@ file-kit-line-eject = Eject
 file-kit-line-unlock = Unlock…
 file-kit-line-rename-drive = Rename the drive…
 file-kit-line-what-uses-space = See what uses space
+file-kit-line-bring-in = Bring in photos…
+file-kit-line-connect = Connect…
+file-kit-line-keep-place = Keep in the sidebar
+file-kit-line-forget = Forget
+file-kit-line-copy-address = Copy address
+file-kit-line-delete = Delete…
 file-kit-line-largest-files = Largest files
 file-kit-line-properties = Properties
 file-kit-line-folder-properties = Properties of this folder
@@ -198,11 +211,16 @@ file-kit-cannot-paste = Nothing was cut or copied
 file-kit-cannot-paste-link = No files were cut or copied
 file-kit-cannot-with-nothing = Nothing is chosen
 file-kit-cannot-with-several = Choose one file alone
+file-kit-cannot-share = Choose one folder to share
+file-kit-cannot-share-elsewhere = This is on another computer, or on a phone
 file-kit-cannot-in-several-folders = These are in several folders. Choose those of one
 file-kit-cannot-looking = You are only looking here, as administrator
 file-kit-cannot-here = Nothing can be put here
 file-kit-cannot-in-the-trash = This is in the Trash. Put it back first
 file-kit-cannot-in-the-past = This is how it was. Nothing here can be changed
+file-kit-cannot-managers = Whoever manages your account turned this off
+file-kit-cannot-not-connected = Not connected now
+file-kit-cannot-phone-works = Files are being copied from the phone or to it now
 
 ## What new files are called.
 file-kit-name-new-folder = New folder
@@ -263,10 +281,15 @@ file-kit-place-system = System
 file-kit-place-users = Users
 file-kit-place-snapshots = Snapshots
 file-kit-place-volumes = Drives
+file-kit-place-phones = Phones and cameras
 file-kit-place-processes = Processes
 file-kit-place-devices = Devices
 file-kit-place-computer = Computer
+file-kit-place-photos = Bring in photos
 file-kit-place-recent = Recent
+file-kit-place-shared-with-me = Shared with me
+file-kit-place-everyone = For everyone
+file-kit-place-network = Network
 file-kit-place-trash = Trash
 file-kit-place-applications-line = Apps for everyone
 file-kit-place-shared-line = Files that people and services share
@@ -274,6 +297,8 @@ file-kit-place-system-line = Dukovo itself
 file-kit-place-users-line = Each person's own files
 file-kit-place-snapshots-line = The disk as it was earlier
 file-kit-place-volumes-line = The drives that are plugged in
+file-kit-place-phones-line = The phones and cameras that are plugged in
+file-kit-place-network-line = The folders of other computers
 file-kit-place-processes-line = What is running, shown as files
 file-kit-place-devices-line = The parts of this computer, shown as files
 
@@ -428,6 +453,7 @@ file-kit-doing-rights = { $count ->
     [1] Changing who may use { $name }
    *[other] Changing who may use { $count } items
 }
+file-kit-doing-share = Sharing { $name }
 file-kit-doing-pack = { $count ->
     [1] Compressing { $name } into { $to }
    *[other] Compressing { $count } items into { $to }
@@ -480,6 +506,7 @@ file-kit-act-rights = { $count ->
     [1] changing who may use { $name }
    *[other] changing who may use { $count } items
 }
+file-kit-act-share = sharing { $name }
 file-kit-act-pack = { $count ->
     [1] compressing { $name }
    *[other] compressing { $count } items
@@ -491,6 +518,9 @@ file-kit-act-unpack = { $count ->
 file-kit-act-last = the last change
 file-kit-undo = Undo { $what }
 file-kit-redo = Redo { $what }
+
+# Any of the lines above, of what was done for an AI client, by its name.
+file-kit-for-client = { $what } ({ $client })
 
 ## What was done, in the bar at the bottom and in notices
 
@@ -534,6 +564,7 @@ file-kit-done-rights = { $count ->
     [1] Who may use { $name } was changed
    *[other] Who may use { $count } items was changed
 }
+file-kit-done-share = Who { $name } is shared with was changed
 file-kit-done-pack = { $count ->
     [1] { $name } compressed into { $to }
    *[other] { $count } items compressed into { $to }
@@ -585,6 +616,8 @@ file-kit-held-other = It cannot go on: { $why }
 
 file-kit-ended-back = Undone: { $what }
 file-kit-ended-stopped = Stopped after { $done } of { $of }
+# "Meander was installed. meander.dkv moved to the Trash".
+file-kit-ended-after = { $before }. { $done }
 file-kit-ended-checked = { $done } and checked
 file-kit-ended-some-checked = { $done }, { $count } of them checked
 file-kit-ended-some-copied = { $done ->
@@ -654,6 +687,7 @@ file-kit-why-unreadable = It cannot be read. The drive may be failing
 file-kit-why-full = There is no room
 file-kit-why-read-only = It can only be read there
 file-kit-why-name = Its name cannot be used there
+file-kit-why-unnamed = Its name cannot be read here, so it cannot be opened
 file-kit-why-too-large = It is too large for that drive
 file-kit-why-in-use = A program is using it
 file-kit-why-changed = It was changed since
@@ -667,6 +701,8 @@ file-kit-why-too-deep = Its path is too long
 file-kit-why-differs = What was written is not what was read. The drive may be failing
 file-kit-why-drive-gone = The drive was taken out
 file-kit-why-server-gone = The other computer does not answer
+file-kit-why-not-back = Not all that was packed into it is back
+
 # What a new archive is called when several things go into it, before its
 # ending: “Taxes 2026 and more.zip”.
 file-kit-archive-and-more = { $name } and more
@@ -675,6 +711,7 @@ file-kit-archive-locked = It needs another password
 file-kit-archive-method = It was packed in a way that cannot be read
 file-kit-archive-outside = It would have gone outside the folder
 file-kit-archive-swells = There is far more in it than an archive of its size should have
+file-kit-archive-too-many = There are too many files for one ZIP file: TAR.ZST holds them
 file-kit-why-other = { $words }
 
 ## Why something cannot be moved, renamed or deleted by hand
@@ -683,9 +720,11 @@ file-kit-kept-system = This belongs to Dukovo. Changing it by hand could stop th
 file-kit-kept-app = This belongs to an app. It goes when the app is uninstalled
 file-kit-kept-home = This is your home folder
 file-kit-kept-home-folder = Apps look for this folder, so it stays
+file-kit-kept-device = Only the other computer or the phone itself can change this
 
 ## Why docd did not take what it was asked
 
+file-kit-refused-handed = The app that asks has files there, and only you give an app its files
 file-kit-refused-not-last = Something else was done since
 file-kit-refused-not-allowed = An administrator did not allow it
 file-kit-refused-no-administrator = Only an administrator can do this
@@ -717,6 +756,31 @@ file-kit-delete-question-more = { $more ->
     [0] This cannot be undone.
    *[other] { $name } and { $more } more. This cannot be undone.
 }
+
+## Phones and cameras
+
+file-kit-phone-kind = Phone
+file-kit-phone-kind-camera = Camera
+file-kit-phone-kind-player = Music player
+file-kit-phone-connected = { $name } is connected
+file-kit-phone-new = { $count ->
+    [1] 1 new photo.
+   *[other] { $count } new photos.
+}
+file-kit-phone-all-here = All photos of { $name } are here already
+file-kit-phone-all-here-camera = All photos of the { $name } are here already
+file-kit-phone-came-before = { $count } came in before.
+file-kit-phone-no-photos = No photos on this phone
+file-kit-phone-no-photos-camera = No photos on this camera
+file-kit-phone-no-photos-player = No photos on this player
+file-kit-phone-no-files = It shows no files. There may be no card in it.
+file-kit-phone-unlock = Unlock { $name }
+file-kit-phone-choose = Then choose File transfer on the phone.
+file-kit-phone-unlock-iphone = Unlock the iPhone and tap Allow or Trust
+file-kit-phone-allow-iphone = Its photos show up here after that.
+file-kit-phone-bring-in = Bring in photos
+file-kit-phone-open = Open
+file-kit-phone-disconnect = Disconnect
 
 ## What a drop does, beside the pointer
 
@@ -776,6 +840,16 @@ file-kit-search-unread = { $count ->
     [one] { $count } file is not read yet and was looked at by name alone.
    *[other] { $count } files are not read yet and were looked at by name alone.
 }
+file-kit-search-unlisted = { $count ->
+    [one] { $first } could not be read.
+   *[other] { $count } folders could not be read, the first of them { $first }.
+}
+file-kit-search-unproved = { $count ->
+    [one] { $count } file was not read for the words in quotes.
+   *[other] { $count } files were not read for the words in quotes.
+}
+# Two of the notes above, one after the other.
+file-kit-search-and-note = { $these } { $next }
 
 ## Files and folders as they were.
 
@@ -816,3 +890,44 @@ file-kit-index-saving = It goes on when the computer saves no power.
 file-kit-index-full = The drive is full. It goes on when there is room.
 file-kit-index-large = What search knows has the size it may have. No more files are read.
 file-kit-index-drive = What search knows could not be written. It is tried again.
+
+## The places on other computers, what they are reached by, and why one is
+## not.
+file-kit-network-share = { $share } on { $computer }
+file-kit-network-nfs = { $computer }, by NFS
+file-kit-network-offers-smb = Shared folders
+file-kit-network-offers-nfs = NFS
+file-kit-network-offers-sftp = SSH
+file-kit-network-smb-folder = The shared folder { $folder } on { $computer }, by Windows file sharing
+file-kit-network-smb = The computer { $computer }, by Windows file sharing
+file-kit-network-nfs-folder = The folder { $folder } on { $computer }, by NFS
+file-kit-network-nfs-computer = The computer { $computer }, by NFS
+file-kit-network-sftp-folder = The folder { $folder } on { $computer }, by SSH
+file-kit-network-sftp-computer = Your files on { $computer }, by SSH
+file-kit-network-computer = The computer { $computer }
+file-kit-network-example = Such as nas, \\nas\media or sftp://dana@nas
+file-kit-network-unknown = Atlas knows no address that begins with { $scheme }://
+file-kit-network-password = Leave the password out. It is asked for when it is needed.
+file-kit-network-unclear = This is not an address yet
+file-kit-network-waiting = Connects when you open it
+file-kit-network-asks-who = Asks who you are
+file-kit-network-unreachable = Not reachable now
+file-kit-network-encrypted = { $protocol }, encrypted
+file-kit-network-room = { $room }, { $protocol }
+file-kit-network-failed = { $name } could not be connected to
+file-kit-network-no-computer = There is no computer called { $computer } on the network
+file-kit-network-no-computer-how = See whether it is on, and on the same network as this one.
+file-kit-network-no-answer = { $computer } does not answer
+file-kit-network-no-answer-how = It may be asleep, off, or on another network.
+file-kit-network-not-offered = { $computer } does not share files this way
+file-kit-network-no-folder = { $computer } has no such folder
+file-kit-network-refused = { $computer } does not let you in there
+file-kit-network-refused-how = Ask whoever looks after it.
+file-kit-network-administrators = { $computer } lets only administrators in by NFS
+file-kit-network-administrators-how = An administrator connects this computer to it with the command nfs mount.
+file-kit-network-too-old = { $computer } speaks only an old version of file sharing
+file-kit-network-too-old-how = Others on the network could read and change everything on the way, so Dukovo does not use it.
+file-kit-network-other-key = { $computer } shows another key than before
+file-kit-network-other-key-how = It may be another computer that pretends to be it. If it was set up anew, take line { $line } out of the file { $file } and connect again.
+file-kit-network-no-place = This place is not there any more
+file-kit-network-off = An administrator turned off connecting to other computers for you

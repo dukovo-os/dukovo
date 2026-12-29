@@ -129,13 +129,17 @@ impl Table {
         apps
     }
 
-    /// Every app that opens files of some kind, each once, by its name.
+    /// Every app that opens files of some kind, each once, by its name, and
+    /// those that run from folders last.
     #[must_use]
     pub fn every(&self) -> Vec<Opener> {
         // The others are the schemes of links.
         let of_files = self.kinds.iter().filter(|(kind, _)| kind.contains('/'));
         let mut apps: Vec<&Opener> = of_files.flat_map(|(_, apps)| &**apps).collect();
-        let key = |app: &&Opener| (app.name.to_lowercase(), app.launcher.clone());
+        let key = |app: &&Opener| {
+            let developed = launchers::is_developed(&app.launcher);
+            (developed, app.name.to_lowercase(), app.launcher.clone())
+        };
         apps.sort_by_cached_key(key);
         apps.dedup_by(|one, before| one.launcher == before.launcher);
         apps.into_iter().map(|app| Opener { step: None, ..app.clone() }).collect()

@@ -10,6 +10,7 @@ use file_kit::order::{Column, Groups, Order};
 use file_kit::views::{POINTS, View};
 use settings_file::files::Look;
 
+use crate::bring_in::PhotosCommand;
 use crate::common::CommonCommand;
 use crate::kept::KeptCommand;
 use crate::pane::{Pane, PaneId};
@@ -150,7 +151,12 @@ impl Atlas {
     }
 
     pub(super) fn select_all(&mut self, cx: &mut Cx<Atlas>) {
+        if self.used().photos.is_some() {
+            self.on_photos(self.used().id(), PhotosCommand::ChooseAll(true), cx);
+        }
+        let after = self.working.last();
         let pane = self.halves_mut().used_mut();
+        pane.chose(after);
         let all = pane.keys();
         pane.chosen_mut().select_keys(all.iter().cloned());
         cx.focus(pane.list());
@@ -158,9 +164,22 @@ impl Atlas {
 
     /// Chooses the rows that are not chosen, and no others.
     pub(super) fn select_others(&mut self) {
+        let after = self.working.last();
         let pane = self.halves_mut().used_mut();
+        pane.chose(after);
         let others = others(pane, pane.chosen());
         pane.chosen_mut().select_keys(others);
+    }
+
+    /// Chooses all rows of the kinds that the chosen ones have.
+    pub(super) fn select_kind(&mut self) {
+        let after = self.working.last();
+        let pane = self.halves_mut().used_mut();
+        let Some(rows) = pane.rows() else { return };
+        let keys = pane.chosen().keys();
+        let all: Vec<Name> = keys.iter().flat_map(|key| rows.of_the_kind_of(key)).collect();
+        pane.chose(after);
+        pane.chosen_mut().select_keys(all);
     }
 }
 

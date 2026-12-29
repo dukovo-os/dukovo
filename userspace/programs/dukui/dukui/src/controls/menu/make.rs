@@ -9,7 +9,7 @@
 use std::marker::PhantomData;
 use std::rc::Rc;
 
-use super::spec::{Check, Group, Mark, Method, Spec};
+use super::spec::{Beside, Check, Group, Mark, Method, Spec};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
 use crate::element::{Act, MadeAt};
@@ -81,8 +81,8 @@ impl<C> Entry<C> {
     #[must_use]
     pub fn keys(mut self, keys: &str) -> Entry<C> {
         for spec in &mut self.specs {
-            if let Spec::Command { keys: shown, .. } = spec {
-                *shown = Some(keys.into());
+            if let Spec::Command { beside, .. } = spec {
+                *beside = Some(Beside::Keys(keys.into()));
             }
         }
         self
@@ -264,7 +264,7 @@ impl<C: Uses<G>, G: Commands> MenuCommand<C, OwnCommand> for G {
             act: Act::new(Rc::new(self), C::route()),
             label: None,
             check: Check::None,
-            keys: None,
+            beside: None,
             state: None,
             own: Rc::default(),
         }])
@@ -303,7 +303,7 @@ fn marked<C>(act: Act, check: Check) -> Entry<C> {
         act,
         label: None,
         check,
-        keys: None,
+        beside: None,
         state: None,
         own: Rc::default(),
     }])
@@ -356,7 +356,7 @@ where
             act: Act::new(Rc::new(make(choice)), C::route()),
             label: Some(label),
             check,
-            keys: None,
+            beside: None,
             state: None,
             own: Rc::default(),
         }
@@ -377,7 +377,7 @@ where
         act: Act::new(Rc::new(command), C::route()),
         label: None,
         check: Check::Tile,
-        keys: None,
+        beside: None,
         state: None,
         own: Rc::default(),
     };

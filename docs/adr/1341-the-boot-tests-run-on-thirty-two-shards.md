@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1341. The boot tests run on thirty-two shards
 
-- Status: Accepted; amends [0421](0421-a-pull-request-runs-the-boot-tests-its-changes-reach.md) and [0938](0938-the-boot-tests-run-on-twenty-four-shards-and-each-machine-keeps-memory-beside-the-boot-archive.md)
+- Status: Superseded by [1348](1348-the-boot-tests-run-on-thirty-six-shards.md); amended [0421](0421-a-pull-request-runs-the-boot-tests-its-changes-reach.md) and [0938](0938-the-boot-tests-run-on-twenty-four-shards-and-each-machine-keeps-memory-beside-the-boot-archive.md)
 - Date: 2026-12-26
 
 ## Context

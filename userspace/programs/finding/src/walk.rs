@@ -55,13 +55,16 @@ pub trait Inside {
     fn text(&mut self, path: &Path, name: &str) -> Option<String>;
 }
 
-/// What a walk found and how far it is, told after each few files.
+/// What a walk found and how far it is, told after each few files, and
+/// after each folder that cannot be read.
 #[derive(Debug, Default)]
 pub struct Step {
     /// The files that were found since the last step.
     pub rows: Vec<Row>,
     /// How many files and folders were looked at so far.
     pub seen: u64,
+    /// The folder that could not be read, or not to its end.
+    pub unlisted: Option<String>,
 }
 
 /// Where to look, and for what.
@@ -87,7 +90,8 @@ pub struct Look<'a> {
 ///
 /// # Errors
 ///
-/// When the folder cannot be read. One in it that cannot is passed over.
+/// When the folder cannot be read. One in it that cannot is told of as a
+/// [`Step::unlisted`] and passed over.
 pub fn walk<'a>(
     look: &Look<'a>,
     inside: Option<&'a mut dyn Inside>,
@@ -120,8 +124,13 @@ pub fn walk<'a>(
             let Some(next) = folders.pop_front() else {
                 return Ok(if walk.found { Vec::new() } else { walk.near });
             };
-            if let Ok(entries) = fs::read_dir(&next) {
-                break (next, entries);
+            match fs::read_dir(&next) {
+                Ok(entries) => break (next, entries),
+                Err(_) => {
+                    if walk.unlisted(next).is_break() {
+                        return Ok(Vec::new());
+                    }
+                }
             }
         };
     }
@@ -156,7 +165,11 @@ impl Found {
         let (mut left, mut found) = (find.most as usize, 0);
         let mut said = Instant::now();
         let mut ends = ControlFlow::Continue(());
+        let done = &mut self.done;
         let near = walk(look, inside, &mut |step| {
+            if let Some(folder) = step.unlisted {
+                unlisted(done, folder);
+            }
             found += step.rows.len() as u64;
             let mut rows = step.rows;
             rows.truncate(left);
@@ -172,8 +185,10 @@ impl Found {
             ends
         });
         self.done.found += found;
-        // A folder that cannot be read has nothing to find in it.
-        self.near.extend(near.unwrap_or_default());
+        match near {
+            Ok(near) => self.near.extend(near),
+            Err(_) => unlisted(&mut self.done, look.folder.to_owned()),
+        }
         ends
     }
 
@@ -187,6 +202,12 @@ impl Found {
         self.done.found = near.len() as u64;
         say_rows(near, say)
     }
+}
+
+/// Counts `folder` among those that could not be read.
+fn unlisted(done: &mut Done, folder: String) {
+    done.unlisted += 1;
+    done.first_unlisted.get_or_insert(folder);
 }
 
 /// Says `rows`, in as many answers as they need.
@@ -229,16 +250,21 @@ impl Walk<'_> {
         mut entries: fs::ReadDir,
         folders: &mut VecDeque<String>,
     ) -> ControlFlow<()> {
+        let mut is_cut = false;
         loop {
-            // An entry that cannot be read is passed over, and so is a name
-            // that is no text: nobody could type it.
+            // A name that is no text is passed over: nobody could type it.
             let together: Vec<Entry> = entries
                 .by_ref()
                 .take(TOGETHER)
-                .filter_map(|entry| Entry::new(entry.ok()?))
+                .filter_map(|entry| entry.map_err(|_| is_cut = true).ok())
+                .filter_map(Entry::new)
                 .collect();
             if together.is_empty() {
-                return ControlFlow::Continue(());
+                return if is_cut {
+                    self.unlisted(path.to_owned())
+                } else {
+                    ControlFlow::Continue(())
+                };
             }
             self.seen += together.len() as u64;
             for entry in &together {
@@ -257,6 +283,11 @@ impl Walk<'_> {
             }
             self.look_at(path, together)?;
         }
+    }
+
+    /// Tells that not all of the folder at `path` could be read.
+    fn unlisted(&mut self, path: String) -> ControlFlow<()> {
+        (self.each)(Step { rows: Vec::new(), seen: self.seen, unlisted: Some(path) })
     }
 
     /// Looks at `entries` of the folder at `path`: at their names, and then
@@ -290,14 +321,15 @@ impl Walk<'_> {
                 }
             }
         }
-        (self.each)(Step { rows, seen: self.seen })?;
+        (self.each)(Step { rows, seen: self.seen, unlisted: None })?;
         if self.inside.is_none() {
             return ControlFlow::Continue(());
         }
         for number in rest {
             let row = self.look_inside(path, &entries[number], held.missing(number));
             self.found |= row.is_some();
-            (self.each)(Step { rows: row.into_iter().collect(), seen: self.seen })?;
+            let rows = row.into_iter().collect();
+            (self.each)(Step { rows, seen: self.seen, unlisted: None })?;
         }
         ControlFlow::Continue(())
     }

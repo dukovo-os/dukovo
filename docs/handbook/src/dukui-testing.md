@@ -124,11 +124,12 @@ itself. It plays the steps from its own beginning, so a component that was
 given other data there can end in another state in the app.
 
 `is_whole()` is false when the recording no longer fits the app, and `played`
-says why. Three things keep a recording from fitting:
+says why. Four things keep a recording from fitting:
 
 - a command that carries a type which cannot be written down. DukUI's own
   types can, and so can a type of yours with `#[derive(CommandArg)]` or with
   serde's derives, as below. A `Secret` is written as an empty one;
+- a document of more than 4 MB, or one that is a folder of files;
 - an app that asks the clock or chance by itself and not through `cx`;
 - a command that was removed or takes something else since.
 

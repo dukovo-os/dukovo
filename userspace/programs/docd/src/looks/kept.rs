@@ -71,6 +71,8 @@ pub struct Key {
     number: u64,
     size: u64,
     changed: (i64, i64),
+    /// The kernel's time of the last change, which no program can set.
+    touched: (i64, i64),
 }
 
 impl Key {
@@ -78,7 +80,8 @@ impl Key {
     #[must_use]
     pub fn of(about: &Metadata) -> Key {
         let changed = (about.mtime(), about.mtime_nsec());
-        Key { drive: about.dev(), number: about.ino(), size: about.size(), changed }
+        let touched = (about.ctime(), about.ctime_nsec());
+        Key { drive: about.dev(), number: about.ino(), size: about.size(), changed, touched }
     }
 
     /// What its picture of `side` is called. The number of the drive is
@@ -86,8 +89,9 @@ impl Key {
     /// of one drive ([`Kept`]); two files of it can have one number only as
     /// one is a snapshot of the other, and then they differ in the rest.
     fn name(&self, side: u32) -> String {
-        let Key { number, size, changed: (seconds, nanoseconds), .. } = self;
-        format!("{number:x}-{size:x}-{seconds:x}.{nanoseconds:x}-{side}")
+        let Key { number, size, changed: (seconds, nanoseconds), touched, .. } = self;
+        let (at, part) = touched;
+        format!("{number:x}-{size:x}-{seconds:x}.{nanoseconds:x}-{at:x}.{part:x}-{side}")
     }
 }
 

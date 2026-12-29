@@ -10,7 +10,7 @@ use file_work::{join, split};
 use sysapi::dir::Dir;
 
 use super::item::{Item, What};
-use super::looking::{At, Eye, hidden_names};
+use super::looking::{self, At, Eye, hidden_names};
 use crate::order::{Order, Ranking};
 use crate::{Language, kinds};
 
@@ -20,6 +20,20 @@ use crate::{Language, kinds};
 pub fn at(paths: &[String]) -> Vec<Item> {
     let mut eye = Eye::new(Language::of_person());
     paths.iter().filter_map(|path| row(&mut eye, path)).collect()
+}
+
+/// The file at `path` as a row that was on the screen: also when it was made,
+/// if its drive says so, and what the person may do with it.
+#[must_use]
+pub fn in_full(path: &str) -> Option<Item> {
+    let mut eye = Eye::new(Language::of_person());
+    let row = row(&mut eye, path)?;
+    let (folder, name) = split(path)?;
+    let at = At { dir: Dir::open(folder).ok()?, path: folder.to_owned() };
+    let mut facts = row.facts.as_deref()?.clone();
+    facts.made = looking::made(&at, name);
+    facts.access = Some(looking::access(&at, name, row.what, &facts));
+    Some(row.with_facts(facts))
 }
 
 fn row(eye: &mut Eye, path: &str) -> Option<Item> {
@@ -69,7 +83,7 @@ pub fn beside(path: &str, order: Order, now: DateTime) -> Option<(Vec<Item>, usi
 
 #[cfg(test)]
 mod tests {
-    use super::{at, beside};
+    use super::{at, beside, in_full};
     use dukui::system::now;
 
     use crate::list::What;
@@ -87,6 +101,10 @@ mod tests {
         assert_eq!((&*plan.name, &*plan.key), ("plan.txt", paths[0].as_str()));
         assert_eq!(plan.facts.as_ref().map(|facts| facts.size), Some(15));
         assert_eq!(letters.what, What::Folder);
+        assert!(plan.access().is_none());
+        let plan = in_full(&paths[0]).unwrap();
+        assert!(plan.access().is_some_and(|access| access.may.change));
+        assert!(in_full(&paths[1]).is_none());
     }
 
     #[test]

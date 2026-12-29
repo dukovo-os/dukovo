@@ -576,7 +576,7 @@ fn a_window_beside_an_editor_has_its_lists_above_the_picture() {
     rig.app.click(Role::ComboBox, "Previews");
     rig.app.click(Role::ListItem, "Settings");
     assert!(rig.asked().contains(&(2, started(&test_of("settings::settings"), true))));
-    rig.app.click(Role::ToggleButton, "What it is shown with");
+    rig.app.click(Role::PopupButton, "What it is shown with");
     rig.app.expect(Role::ComboBox, "Theme");
 }
 

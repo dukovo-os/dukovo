@@ -44,7 +44,7 @@ pub struct EveryKey {
 #[commands(prefix = "atlas-keys")]
 pub enum KeysCommand {
     /// Closes the window.
-    #[command(shortcut = "Escape")]
+    #[command(not_scriptable, shortcut = "Escape")]
     Close,
     /// Something was typed to find.
     #[command(internal)]
@@ -90,7 +90,9 @@ impl Group {
     fn of(does: &Does) -> Option<Group> {
         use Does as D;
         Some(match does {
-            D::Back | D::Forward | D::Up | D::Home | D::EditPath | D::Search => Group::Going,
+            D::Back | D::Forward | D::Up | D::Home | D::EditPath | D::Search | D::Connect => {
+                Group::Going
+            }
             D::NewWindow
             | D::NewTab
             | D::CloseTab
@@ -159,6 +161,7 @@ fn words(does: &Does) -> Text {
         Does::OpenInTab => t!("atlas-keys-in-tab"),
         Does::OpenInWindow => t!("atlas-keys-in-window"),
         Does::ShowMenu => t!("atlas-keys-menu"),
+        Does::Connect => t!("atlas-network-connect"),
         Does::CopyPath => t!("atlas-keys-copy-path"),
         Does::NewFolder => t!("atlas-keys-new-folder"),
         Does::Rename => t!("atlas-keys-rename"),

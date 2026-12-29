@@ -40,7 +40,7 @@ pub use crate::{
 pub(crate) use opener::{
     MenuArg, bar_menu_button, context_menu_of, empty_menu_of, fold_menu_button,
 };
-pub(crate) use spec::{Ask, Check, Group, Mark, MenuSource, Need, Spec};
+pub(crate) use spec::{Ask, Beside, Check, Group, Mark, MenuSource, Need, Spec};
 pub(crate) use widget::{ItemKind, MENU};
 
 #[cfg(test)]

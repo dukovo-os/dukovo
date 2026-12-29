@@ -45,7 +45,11 @@ impl Atlas {
             About::Place(Where::Folder(path)) => {
                 common.drives().of(path).map(|drive| drive.said.device.clone())
             }
-            About::Place(_) | About::Tab(_) | About::Lately(_) => None,
+            About::Place(_)
+            | About::Tab(_)
+            | About::Lately(_)
+            | About::These(_)
+            | About::Folder(_) => None,
         }
     }
 
@@ -79,7 +83,7 @@ impl Atlas {
         let trash = self.sidebar.trash_on(drive);
         drop(common);
         if let Some(row) = work {
-            self.question = Some(Question::DriveWorks { drive: name, row: Box::new(row) });
+            self.asks(Question::DriveWorks { drive: name, row: Box::new(row) });
         } else if trash.is_empty() {
             self.eject_now(name, cx);
         } else {
@@ -146,6 +150,7 @@ impl Atlas {
     /// the drives that are being ejected.
     pub(crate) fn follow_drives(&mut self, cx: &mut Cx<Atlas>) {
         let common = self.common.get();
+        let mut in_use = None;
         if let Some((ask, why)) = common.asking().refused(&self.asker) {
             let name = asking::name(ask).to_owned();
             let words = common.drive_words(&name);
@@ -159,7 +164,7 @@ impl Atlas {
                         cx.find_window_of(u64::from(process), found);
                     }
                     let drive = name.clone();
-                    self.question = Some(Question::DriveInUse { drive, users, seen: None });
+                    in_use = Some(Question::DriveInUse { drive, users, seen: None });
                 }
                 why => self.trouble = Some(file_kit::drives::refused(why, words)),
             }
@@ -167,20 +172,21 @@ impl Atlas {
         }
         let leaves: Vec<String> = common.ejected().map(str::to_owned).collect();
         drop(common);
-        self.leave(&leaves, cx);
+        in_use.into_iter().for_each(|question| self.asks(question));
+        self.leave(&leaves, &Where::Computer, cx);
     }
 
-    /// Has each pane go to Computer that shows something in one of the
-    /// folders `below`, so that nothing of Atlas is open there.
-    fn leave(&mut self, below: &[String], cx: &mut Cx<Atlas>) {
+    /// Has each pane go to `to` that shows something in one of the folders
+    /// `below`, so that nothing of Atlas is open there.
+    pub(crate) fn leave(&mut self, below: &[String], to: &Where, cx: &mut Cx<Atlas>) {
         let is_there = |pane: &Pane| {
             pane.path().is_some_and(|path| below.iter().any(|drive| is_in(path, drive)))
         };
         let shown = self.halves().iter().filter(|pane| is_there(pane)).map(Pane::id);
         for id in shown.collect::<Vec<_>>() {
-            self.go(id, Where::Computer, Left::default(), cx);
+            self.go(id, to.clone(), Left::default(), cx);
         }
         let halves = self.tabs.iter_mut().flat_map(|tab: &mut _| Halves::iter_mut(&mut tab.holds));
-        halves.filter(|pane| is_there(pane)).for_each(Pane::step_out);
+        halves.filter(|pane| is_there(pane)).for_each(|pane| pane.step_out(to));
     }
 }

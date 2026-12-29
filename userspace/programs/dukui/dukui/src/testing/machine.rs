@@ -192,7 +192,6 @@ fn word(role: Role) -> &'static str {
 #[cfg(all(test, unix))]
 mod tests {
     use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
     use super::*;
@@ -216,8 +215,12 @@ mod tests {
                 log = log.display()
             );
             let driver = folder.join("driver");
-            fs::write(&driver, text).unwrap();
-            fs::set_permissions(&driver, fs::Permissions::from_mode(0o755)).unwrap();
+            // A shell writes it: what this process has open for writing is
+            // open for a moment in whatever another test starts just then,
+            // and does not run (ETXTBSY).
+            let write = r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#;
+            let wrote = Command::new("/bin/sh").args(["-c", write]).arg(&driver).arg(text).status();
+            assert!(wrote.unwrap().success());
             Fake { folder }
         }
 

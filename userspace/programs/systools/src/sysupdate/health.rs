@@ -335,8 +335,13 @@ pub fn run() -> Result<i32, Fail> {
             config.stable
         );
     }
+    // What the update made of edited settings is there to read at the first
+    // sign-in, which may come before the verdict.
+    let edited = settings_told();
+    crate::sign_in_notices::put("settings", &edited);
     let mut wanted = Vec::new();
     let result = watch(&config, trying)
+        .and_then(|()| sign_in(&config))
         .and_then(|()| checks(&config, &mut wanted))
         .and_then(|()| hardware(&root, trying));
     let passed = result.is_ok();
@@ -365,6 +370,14 @@ pub fn run() -> Result<i32, Fail> {
         let version = root.about(root.running).map_or_else(|| named.clone(), |about| about.version);
         for (name, why) in &wanted {
             tell_alertd(&wanted_alert(&version, name, why), Screen::Tell);
+        }
+    }
+    // The settings are told of once, by a start that stays: a fallback puts
+    // back those from before the update, and this file with them.
+    if passed && !edited.is_empty() {
+        tell_alertd(&settings_alert(&edited), Screen::Shown);
+        if let Err(err) = std::fs::remove_file(told_path()) {
+            println!("sysupdate: cannot remove {}: {err}", told_path().display());
         }
     }
     // A start seen through is timed again once its services settle, which
@@ -665,6 +678,84 @@ fn watch(config: &Config, trying: bool) -> Result<(), Failure> {
         }
         std::thread::sleep(EVERY);
     }
+}
+
+/// Whether a person could sign in, which authd finds out as it starts by
+/// starting a session for nobody (ADR 1363). The services being up does
+/// not say so: authd runs just as well when it cannot start a session. A
+/// machine with no screen passes like any other, and a slow one has until
+/// `config.deadline`. One that runs no authd has no sign-in to check.
+fn sign_in(config: &Config) -> Result<(), Failure> {
+    let answer =
+        power::request("show").map_err(|why| Failure::of(format!("Spark: {}", why.message)))?;
+    let document = show::parse(&answer).map_err(|why| Failure::of(format!("Spark: {why}")))?;
+    if !document.services.iter().any(|s| s.name == "authd" && s.state == State::Running) {
+        return Ok(());
+    }
+    let start = Instant::now();
+    // A service file of an older release, or of the administrator's own,
+    // may keep authd's folder from this check. That says nothing good of
+    // the others, and nothing bad of authd.
+    let folder = Path::new(accounts::SIGN_IN_CHECK).parent().unwrap_or(Path::new("/"));
+    if !folder.is_dir() {
+        return Err(Failure {
+            why: format!(
+                "whether a person can sign in is not known: sysupdate's service file needs \"{}\" \
+                 in files.read (BOOT-109)",
+                folder.display()
+            ),
+            failing: Some("sysupdate".into()),
+        });
+    }
+    loop {
+        let said = std::fs::read_to_string(accounts::SIGN_IN_CHECK).ok();
+        if let Some(checked) = judge(said.as_deref(), start.elapsed(), config.deadline) {
+            return checked.map_err(|why| Failure { why, failing: Some("authd".into()) });
+        }
+        std::thread::sleep(EVERY);
+    }
+}
+
+/// What `said`, authd's word on its check once that has ended, means after
+/// it was waited for so long; None to go on waiting.
+fn judge(said: Option<&str>, waited: Duration, deadline: u64) -> Option<Result<(), String>> {
+    match said {
+        Some(accounts::SIGN_IN_WORKS) => Some(Ok(())),
+        Some(why) => Some(Err(format!("nobody can sign in: {} (BOOT-109)", why.trim_end()))),
+        None if waited >= Duration::from_secs(deadline) => Some(Err(format!(
+            "authd did not say within {deadline} seconds whether a person can sign in (BOOT-109)"
+        ))),
+        _ => None,
+    }
+}
+
+/// Where Spark says what a new release made of the settings the
+/// administrator edited (ADR 1362).
+fn told_path() -> std::path::PathBuf {
+    Path::new("/").join(manifest::update::TOLD)
+}
+
+/// What the sign-in screens and an alert say of that: a line for each
+/// setting; none when there is nothing to tell.
+fn settings_told() -> Vec<String> {
+    let text = std::fs::read_to_string(told_path()).unwrap_or_default();
+    settings_lines(&text)
+}
+
+/// The lines of [`settings_told`] from what Spark wrote.
+fn settings_lines(text: &str) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut lines =
+        vec![String::from("The update met settings that were edited on this computer:")];
+    lines.extend(text.lines().map(String::from));
+    lines.push(
+        "The release's own is beside each as NAME.default, and what it was before as NAME.before \
+         if it changed."
+            .into(),
+    );
+    lines
 }
 
 /// Runs health.toml's checks: a required one that fails fails the
@@ -1032,6 +1123,14 @@ fn wanted_alert(version: &str, name: &str, why: &str) -> Alert {
         .about(About::Stopped)
 }
 
+/// The event that tells the owner what the update made of the settings they
+/// edited, as `lines` say (ADR 1362).
+fn settings_alert(lines: &[String]) -> Alert {
+    let title = "The update met settings that were edited";
+    Alert::new("update-settings".into(), Severity::Warning, title, &lines[1..].join("\n"))
+        .about(About::Stopped)
+}
+
 /// Tells alertd of `alert` as an event, waiting for it to start;
 /// `screen` says whether [`tell`] showed it on the consoles already.
 fn tell_alertd(alert: &Alert, screen: Screen) {
@@ -1102,6 +1201,31 @@ fn record(named: &str, result: &Result<(), Failure>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_start_is_good_only_once_a_session_could_be_started() {
+        let secs = Duration::from_secs;
+        let works = Some(accounts::SIGN_IN_WORKS);
+        assert_eq!(judge(works, secs(1), 600), Some(Ok(())));
+        // A slow machine is waited for, until the deadline.
+        assert_eq!(judge(None, secs(599), 600), None);
+        assert!(judge(None, secs(600), 600).unwrap().unwrap_err().contains("BOOT-109"));
+        let fails = Some("a session cannot be started: missing_rights\n");
+        assert_eq!(
+            judge(fails, secs(80), 600),
+            Some(Err(
+                "nobody can sign in: a session cannot be started: missing_rights (BOOT-109)".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn edited_settings_are_told_of_only_when_the_update_met_some() {
+        assert_eq!(settings_lines(""), Vec::<String>::new());
+        let lines = settings_lines("/system/settings/snap.toml: it was edited\n");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[1], "/system/settings/snap.toml: it was edited");
+    }
 
     #[test]
     fn reads_health_toml_and_its_defaults() {

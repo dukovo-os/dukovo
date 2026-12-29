@@ -27,6 +27,7 @@ enum PhotoCommand {
     Trash(DropData),
     Bin(DropData),
     Done(Option<DropOperation>),
+    Outside,
 }
 
 impl Commands for PhotoCommand {
@@ -36,6 +37,7 @@ impl Commands for PhotoCommand {
             PhotoCommand::Trash(_) => "photos.trash",
             PhotoCommand::Bin(_) => "photos.bin",
             PhotoCommand::Done(_) => "photos.done",
+            PhotoCommand::Outside => "photos.outside",
         }
     }
 
@@ -86,6 +88,11 @@ struct Photos {
     /// Whether the album is outlined under a drag.
     album_marked: bool,
     later: Later,
+    /// Whether the drag carries the app's own value alone, which keeps it in
+    /// its window while that is the only one.
+    own_alone: bool,
+    /// Whether all of it stands in the title bar.
+    in_title_bar: bool,
     /// How many times the `later` task ran.
     made: Arc<AtomicUsize>,
 }
@@ -98,6 +105,8 @@ impl Default for Photos {
             album_accepts: true,
             album_marked: true,
             later: Later::No,
+            own_alone: false,
+            in_title_bar: false,
             made: Arc::default(),
         }
     }
@@ -121,10 +130,12 @@ impl Photos {
                 })
             }
         };
-        data.and(DragData::own(7_u64))
-            .count(3)
+        let data =
+            if self.own_alone { DragData::own(7_u64) } else { data.and(DragData::own(7_u64)) };
+        data.count(3)
             .operations(&self.source_allows)
             .on_done(PhotoCommand::Done)
+            .on_dropped_outside(|| PhotoCommand::Outside)
     }
 
     fn can_drop(&self, offer: &DropOffer) -> Option<DropOperation> {
@@ -143,7 +154,7 @@ impl Component for Photos {
             .drop(&kinds, PhotoCommand::Album)
             .operations(&self.album_supports)
             .accepts(Photos::can_drop);
-        row![
+        let all = row![
             text(Text::verbatim("Photo")).drag(Photos::drag_photo),
             if self.album_marked { album } else { album.drop_unmarked() },
             text(Text::verbatim("Trash")).drop(&kinds, PhotoCommand::Trash),
@@ -156,7 +167,8 @@ impl Component for Photos {
                 .drop(&kinds, PhotoCommand::Bin),
         ]
         .spacing(40.0)
-        .into_element()
+        .into_element();
+        if self.in_title_bar { crate::layout::spacer().title_bar(all) } else { all }
     }
 
     fn run(&mut self, command: PhotoCommand, _: &mut Cx<Photos>) {
@@ -175,7 +187,7 @@ fn dropped() -> Vec<DropData> {
             PhotoCommand::Album(data) | PhotoCommand::Trash(data) | PhotoCommand::Bin(data) => {
                 Some(data)
             }
-            PhotoCommand::Done(_) => None,
+            PhotoCommand::Done(_) | PhotoCommand::Outside => None,
         })
         .collect()
 }
@@ -205,6 +217,14 @@ fn a_drop_serves_the_data_once_to_the_target_alone_and_tells_the_source() {
     assert_eq!(data.place::<u64, ()>(), Place::End);
     assert_eq!(told(), [Some(DropOperation::Move)]);
     assert_eq!(app.drag_outcome(), Some(Some(DropOperation::Move)));
+}
+
+#[test]
+fn what_stands_in_the_title_bar_is_dragged_and_takes_drops() {
+    let mut app = TestApp::showing(Photos { in_title_bar: true, ..Photos::default() });
+    app.drag(PHOTO, ALBUM);
+    assert_eq!(app.drag_outcome(), Some(Some(DropOperation::Move)));
+    assert_eq!(dropped().len(), 1);
 }
 
 #[test]
@@ -291,6 +311,26 @@ fn a_release_where_nothing_takes_drops_cancels() {
 }
 
 #[test]
+fn a_drag_let_go_outside_the_windows_tells_the_source_so() {
+    for own_alone in [true, false] {
+        SENT.with_borrow_mut(Vec::clear);
+        let mut app = TestApp::showing(Photos { own_alone, ..Photos::default() });
+        app.drag(PHOTO, NOWHERE);
+        assert_eq!(told(), [None]);
+        assert!(!sent().contains(&PhotoCommand::Outside), "let go on a window of its own");
+        SENT.with_borrow_mut(Vec::clear);
+        let from = app.middle_of(PHOTO.0, PHOTO.1);
+        let primary = |pressed| PointerKind::Button { button: Button::Primary, pressed };
+        app.pointer(PointerKind::Move, from, Modifiers::NONE);
+        app.pointer(primary(true), from, Modifiers::NONE);
+        app.pointer(PointerKind::Move, (-20.0, -20.0), Modifiers::NONE);
+        app.pointer(primary(false), (-20.0, -20.0), Modifiers::NONE);
+        app.settle();
+        assert_eq!(sent(), [PhotoCommand::Done(None), PhotoCommand::Outside], "{own_alone}");
+    }
+}
+
+#[test]
 fn escape_cancels_a_drag_and_tells_the_source_none() {
     let mut app = TestApp::showing(Photos::default());
     let (from, to) = (app.middle_of(PHOTO.0, PHOTO.1), app.middle_of(ALBUM.0, ALBUM.1));
@@ -303,6 +343,7 @@ fn escape_cancels_a_drag_and_tells_the_source_none() {
     app.settle();
     assert!(dropped().is_empty());
     assert_eq!(told(), [None]);
+    assert!(!sent().contains(&PhotoCommand::Outside), "a drag given up was let go nowhere");
 }
 
 #[test]

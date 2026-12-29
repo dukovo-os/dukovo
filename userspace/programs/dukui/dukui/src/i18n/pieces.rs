@@ -107,7 +107,32 @@ impl Pieced {
 /// `text` without the marks Fluent puts around each value, which would not
 /// pair up across the pieces it is cut into.
 pub(crate) fn without_isolates(text: &str) -> String {
-    text.chars().filter(|c| !matches!(c, '\u{2068}' | '\u{2069}')).collect()
+    text.chars().filter(|c| !is_isolate(*c)).collect()
+}
+
+fn is_isolate(c: char) -> bool {
+    matches!(c, '\u{2068}' | '\u{2069}')
+}
+
+/// Whether `name` starts with `word`, which is in lower case, as a person
+/// reads it: case does not count, and neither do the marks around a value.
+pub(crate) fn starts_with(name: &str, word: &str) -> bool {
+    // Most of a million names differ in their first letters, and those need
+    // no table of letters as long as they are ASCII.
+    let mut same = 0;
+    for (name, word) in name.bytes().zip(word.bytes()) {
+        if !name.is_ascii() || !word.is_ascii() {
+            break;
+        }
+        if name.to_ascii_lowercase() != word {
+            return false;
+        }
+        same += 1;
+    }
+    let (name, word) = (&name[same..], &word[same..]);
+    let read = name.chars().filter(|c| !is_isolate(*c));
+    let mut name = read.flat_map(char::to_lowercase);
+    word.chars().all(|letter| name.next() == Some(letter))
 }
 
 impl Translations {

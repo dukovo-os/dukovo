@@ -13,10 +13,13 @@
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use dukui::prelude::Secret;
 use dukui::{Text, t};
 use file_kit::drives::{Room, Source};
+use file_kit::household;
+use file_kit::network::Network;
 use settings_file::desktop::AreaIcon;
 use settings_file::region::formats_of_session;
 
@@ -83,6 +86,8 @@ pub struct Computer {
     pub terminal: PathBuf,
     /// The window server's socket.
     pub window_server: PathBuf,
+    /// How long the window server has to answer.
+    pub window_server_patience: Duration,
     /// What is known of the drives.
     pub drives: Source,
     /// The socket of authd(8), which ejects them.
@@ -93,13 +98,20 @@ pub struct Computer {
     pub findd: PathBuf,
     /// The snap.toml(5) of the system.
     pub snap: PathBuf,
+    /// share(1).
+    pub share: PathBuf,
+    /// The accounts, and what is shared with whom.
+    pub household: household::Files,
+    /// The places on other computers.
+    pub network: Network,
 }
 
 impl Computer {
-    /// Those of the system.
+    /// Those of the system, and of the person whose home folder is `home`.
     #[must_use]
-    pub fn of_the_system() -> Computer {
+    pub fn of_the_system(home: &Path) -> Computer {
         let person = sysapi::process::uid();
+        let own = sysapi::system::host_name().unwrap_or_default();
         Computer {
             bundle: "/system/commands/bundle".into(),
             elevate: "/system/commands/elevate".into(),
@@ -122,11 +134,15 @@ impl Computer {
             notifyd: notifications::SOCKET.into(),
             terminal: "/system/commands/terminal".into(),
             window_server: window_server_socket(),
+            window_server_patience: Duration::from_secs(2),
             drives: Source::of_the_system(person),
             authd: accounts::SOCKET.into(),
             docd: file_work::allow::socket(person).into(),
             findd: finding::client::socket(person),
             snap: file_versions::SETTINGS.into(),
+            share: "/system/commands/share".into(),
+            household: household::Files::of(person),
+            network: Network::of(person, &home.to_string_lossy(), &own),
         }
     }
 
@@ -156,6 +172,8 @@ impl Computer {
             notifyd: at("notifyd.sock"),
             terminal: at("terminal"),
             window_server: at("wayland.sock"),
+            // A computer that runs many tests at once is slow at times.
+            window_server_patience: Duration::from_mins(1),
             // The room is always the same, for pictures of the window, but
             // on a drive that has a file "free", which says how much it is.
             drives: Source {
@@ -177,6 +195,14 @@ impl Computer {
             docd: at("docd"),
             findd: at("findd"),
             snap: at("snap.toml"),
+            share: at("share"),
+            household: household::Files {
+                passwd: at("passwd"),
+                group: at("group"),
+                shared: at("shared.json"),
+                served: at("shares.toml"),
+            },
+            network: Network::in_folder(&folder.join("machine")),
         }
     }
 }

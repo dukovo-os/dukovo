@@ -5,8 +5,9 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Without Rust yet
 
-Apps for Dukovo are written in Rust. You can set it up in a few minutes, and a
-first app needs only a small part of the language.
+Apps for Dukovo are written in Rust. Other languages are to follow once the kit has
+proved itself in this one. You can set Rust up in a few minutes, and a first app needs
+only a small part of it.
 
 ## Linux and macOS
 

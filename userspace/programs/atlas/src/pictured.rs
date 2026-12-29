@@ -111,8 +111,11 @@ impl Atlas {
         let panes = || self.halves().iter();
         let seen = panes().flat_map(|pane| wanted(pane, places, Listed::seen));
         let ahead = panes().flat_map(|pane| wanted(pane, places, Listed::ahead));
+        let (width, _) = self.kept.get().photos.size.points();
+        let photos = panes().filter_map(|pane| pane.photos.as_ref());
+        let photos = photos.flat_map(|page| page.wanted(width));
         let files: Vec<Wanted> =
-            self.wanted_in_row().into_iter().chain(seen).chain(ahead).collect();
+            self.wanted_in_row().into_iter().chain(seen).chain(photos).chain(ahead).collect();
         drop(common);
         if files != self.pictures {
             self.pictures.clone_from(&files);

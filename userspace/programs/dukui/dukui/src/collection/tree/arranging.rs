@@ -39,6 +39,17 @@ where
         self
     }
 
+    /// The command of the item that the keyboard comes to, by an arrow or by
+    /// letters of its name. These select nothing then: Enter, Space and a
+    /// press do. It is for a tree whose items open as they are selected,
+    /// as the places at the side of a file manager do, where going past
+    /// one is not going there.
+    #[must_use]
+    pub fn on_walk(mut self, make: impl Fn(K) -> T::Command + 'static) -> Self {
+        self.source.inner.on_walk = Some(Rc::new(make));
+        self
+    }
+
     /// Sets items apart from the rest, fainter or busy, as a list's
     /// `.row_state`: `state` is given each item's key.
     #[must_use]

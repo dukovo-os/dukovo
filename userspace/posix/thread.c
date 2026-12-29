@@ -6,7 +6,8 @@
 // threads, where a thread's stack is, signals to a thread, a heap that the
 // child of a fork can use, thread names, descriptors two threads open at
 // once, the memory of threads that have ended, which the process gets
-// back, and a process that exits while another of its threads spins.
+// back, a process that exits while another of its threads spins, and
+// signals to threads that move from CPU to CPU.
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -16,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <ucontext.h>
 
 #include "check.h"
 
@@ -670,6 +672,114 @@ static void spinning(void) {
 	munmap(spinner, sizeof(*spinner));
 }
 
+enum { MOVERS = 6, MOVED_CPUS = 16, MOVED_MS = 2000 };
+
+// How the process of `moving` ends once a thread's registers, or the
+// signal it sent itself, are not its own.
+enum { WRONG_REGISTERS = 2, WRONG_THREAD = 3 };
+
+static pthread_t movers[MOVERS];
+static pthread_barrier_t movers_ready;
+static atomic_int movers_stop;
+static int moved_cpus[MOVED_CPUS];
+static int moved_cpu_count;
+
+// Where the thread's own stack is, and how many of its own signals it has
+// handled.
+static _Thread_local char *own_stack_near;
+static _Thread_local volatile int own_handled;
+
+// Ends the process if the registers that the handler returns to are not
+// the thread's own: their stack pointer is then far from its stack.
+static void on_moved(int signal, siginfo_t *info, void *context) {
+	(void)info;
+	const ucontext_t *state = context;
+	intptr_t away = (intptr_t)state->uc_mcontext.gregs[REG_RSP] - (intptr_t)own_stack_near;
+	if(away < -65536 || away > 65536)
+		_exit(WRONG_REGISTERS);
+	if(signal == SIGUSR1)
+		own_handled++;
+}
+
+// Sends itself a signal, and the next thread another signal and to another
+// CPU, again and again. The next thread is then most often in the kernel,
+// on its way into a handler or out of one.
+static void *moves(void *argument) {
+	int index = (int)(intptr_t)argument;
+	char here;
+	own_stack_near = &here;
+	pthread_barrier_wait(&movers_ready);
+	pthread_t next = movers[(index + 1) % MOVERS];
+	for(unsigned round = 0; !atomic_load(&movers_stop); round++) {
+		int before = own_handled;
+		pthread_kill(pthread_self(), SIGUSR1);
+		if(own_handled != before + 1)
+			_exit(WRONG_THREAD);
+		cpu_set_t one;
+		CPU_ZERO(&one);
+		CPU_SET(moved_cpus[(round + (unsigned)index) % (unsigned)moved_cpu_count], &one);
+		pthread_setaffinity_np(next, sizeof(one), &one);
+		if(round % 8 == 0)
+			pthread_kill(next, SIGUSR2);
+	}
+	// No thread ends while the one before it may still send it a signal.
+	pthread_barrier_wait(&movers_ready);
+	return NULL;
+}
+
+// A thread that moves to another CPU while the kernel sets up a handler
+// for it, or returns from one, goes on with its own registers. The threads
+// are a child's, which has 20 s, since a thread with wrong registers can
+// end its process or never end.
+static void moving(void) {
+	cpu_set_t all;
+	CPU_ZERO(&all);
+	CHECK(sched_getaffinity(0, sizeof(all), &all) == 0);
+	for(int cpu = 0; cpu < CPU_SETSIZE && moved_cpu_count < MOVED_CPUS; cpu++)
+		if(CPU_ISSET(cpu, &all))
+			moved_cpus[moved_cpu_count++] = cpu;
+	CHECK(moved_cpu_count > 0);
+	if(moved_cpu_count == 0)
+		return;
+	pid_t pid = check_fork();
+	if(pid == 0) {
+		struct sigaction action;
+		memset(&action, 0, sizeof(action));
+		action.sa_sigaction = on_moved;
+		action.sa_flags = SA_SIGINFO | SA_RESTART;
+		sigemptyset(&action.sa_mask);
+		CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+		CHECK(sigaction(SIGUSR2, &action, NULL) == 0);
+		CHECK(pthread_barrier_init(&movers_ready, NULL, MOVERS + 1) == 0);
+		for(intptr_t i = 0; i < MOVERS; i++)
+			CHECK(pthread_create(&movers[i], NULL, moves, (void *)i) == 0);
+		pthread_barrier_wait(&movers_ready);
+		check_sleep_ms(MOVED_MS);
+		atomic_store(&movers_stop, 1);
+		pthread_barrier_wait(&movers_ready);
+		for(int i = 0; i < MOVERS; i++)
+			CHECK(pthread_join(movers[i], NULL) == 0);
+		exit(check_failures != 0);
+	}
+	long long deadline = check_now_ns() + 20000000000LL;
+	int status;
+	pid_t got;
+	while((got = waitpid(pid, &status, WNOHANG)) == 0 && check_now_ns() < deadline)
+		check_sleep_ms(10);
+	CHECK(got == pid);
+	if(got != pid) {
+		kill(pid, SIGKILL);
+		check_wait(pid);
+		return;
+	}
+	if(WIFSIGNALED(status))
+		printf("thread: signal %d ended the threads that move\n", WTERMSIG(status));
+	CHECK(WIFEXITED(status));
+	CHECK(WEXITSTATUS(status) != WRONG_REGISTERS);
+	CHECK(WEXITSTATUS(status) != WRONG_THREAD);
+	CHECK(WEXITSTATUS(status) == 0);
+}
+
 int main(void) {
 	check_start("thread");
 	RUN(counts);
@@ -686,5 +796,6 @@ int main(void) {
 	RUN(descriptors);
 	RUN(given_back);
 	RUN(spinning);
+	RUN(moving);
 	return check_end();
 }

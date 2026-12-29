@@ -19,7 +19,7 @@ smb - mount a share of a Windows network, and list shares and folders
 
 smb is Dukovo's client of SMB 2 and 3, the protocol of Windows' shared
 folders, which Samba and most NAS boxes serve too. It signs in to the
-server, signed or encrypted as the server asks, and:
+server, signed, and encrypted where the server can with SMB 3, and:
 
 *mount* mounts the share, or a folder of it, at _directory_ as a
 filesystem it serves through _/devices/fuse_ (ADR 0226): every program
@@ -50,7 +50,9 @@ The modes shown are what the kernel checks. A *chmod*(1) that takes the
 write bits away marks the file read-only on the server, and one that
 gives them back unmarks it, and a file made without them, as
 *install -m 444* makes one, is made read-only; owners do not change
-(EPERM). Symbolic and hard links, device nodes and FIFOs are not made
+(EPERM). A link of the server's, a symbolic link or a junction, is shown
+as a symbolic link and is not walked into: removing it leaves what it
+leads to. Symbolic and hard links, device nodes and FIFOs are not made
 on a share (EPERM).
 
 What is asked of the kernel is answered for a second: another client's

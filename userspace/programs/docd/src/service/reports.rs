@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
-use file_work::ask::{Answer, End, Refusal};
+use file_work::ask::{Answer, End, Refusal, Went};
 use file_work::lines::ROWS_BYTES;
 use file_work::plan::{Act, Plan, Step, Word};
 use file_work::said::{Checked, Ended, How, Left, Report, Why};
@@ -16,6 +16,8 @@ use crate::desk::Conn;
 use crate::history::Done;
 use crate::jobs::{For, Halted, Job, Order, Stage};
 use crate::records::{Loaded, Note};
+use crate::sharing::Touched;
+use crate::versions::{Follow, Moved};
 
 impl Service {
     pub(super) fn report(&mut self, number: u64, report: Report) {
@@ -30,21 +32,30 @@ impl Service {
                 | Report::Clashes { more: false, .. }
                 | Report::Locked { .. }
         );
+        if halts && self.is_moving(number) {
+            return self.halts(number, &report);
+        }
+        let Some(job) = self.jobs.get_mut(number) else { return };
         match report {
             Report::On(disks) => job.disks = Some(disks.into_iter().collect()),
             Report::Kept(path) => {
-                if let Some(job) = self.drop_job(number) {
+                if self.is_moving(number) {
+                    self.does_not_move(number, file_work::apps::Refused::NotAllowed);
+                    self.drop_job(number);
+                } else if let Some(job) = self.drop_job(number) {
                     self.answer_last(job.asker, Answer::Refused(Refusal::Kept(path)));
                 }
                 return;
             }
             Report::Before(limits) => job.halted = Some(Halted::Before(Box::new(limits))),
             Report::Progress(progress) => job.progress = Some(progress),
-            Report::Named { path, to } => {
+            Report::Named { path, to, sum } => {
+                if job.order.is_some() {
+                    job.named.push((path.clone(), to.clone(), sum));
+                }
                 if job.noted.is_some() {
-                    self.does.push(Does::Note { job: number, note: Note::Named { path, to } });
-                } else {
-                    job.named.push((path, to));
+                    let note = Note::Named { path, to, sum };
+                    self.does.push(Does::Note { job: number, note });
                 }
                 return;
             }
@@ -135,17 +146,32 @@ impl Service {
         job.clashes = Vec::new();
         job.halted = None;
         job.stopping = false;
-        let act = (!job.steps.is_empty()).then_some(number);
-        let made = if job.asker.is_some() { made(&job.steps) } else { Vec::new() };
+        let touched = Touched::of(&job.doing.act, &job.steps);
+        self.does.extend(touched.map(Does::Shared));
+        // An act keeps the number of the job that did it first. What an undo
+        // did is done again, and not undone.
+        let act = match &job.is_for {
+            For::Undo(_) => None,
+            For::Redo(done) => Some(done.doing.id),
+            _ => Some(number),
+        };
+        let act = act.filter(|_| !job.steps.is_empty());
+        let (went, made) = match &job.asker {
+            Some(_) => made(&job.steps, &job.items),
+            None => (Vec::new(), Vec::new()),
+        };
+        let follows = job.went();
+        let moved: Vec<Moved> = job.steps.iter().filter_map(Moved::by).collect();
+        let moving = self.apps.moves.remove(&number);
         let mut bytes = 0;
         let fits = |left: &&Left| {
             bytes += Left::size(left);
             bytes <= ROWS_BYTES / 2
         };
         let left = job.left.iter().take(End::SHOWN).take_while(fits).cloned().collect();
-        let end = End { act, ended, left, made };
-        let bare = End { left: Vec::new(), made: Vec::new(), ..end.clone() };
-        let stays = bare.ended.left > 0 && job.is_seen();
+        let end = End { act, ended, left, made, went };
+        let bare = End { left: Vec::new(), made: Vec::new(), went: Vec::new(), ..end.clone() };
+        let stays = bare.ended.left > 0 && job.is_seen() && moving.is_none();
         if let Some(progress) = &mut job.progress {
             progress.now = None;
         }
@@ -157,7 +183,15 @@ impl Service {
         if stays {
             self.show_to(number, asker);
         }
-        self.answer_last(asker, Answer::Ended(Box::new(end)));
+        self.does.extend(follows.map(Does::Follow));
+        if let Some(moving) = moving {
+            self.moved(moving, asker, moved, end);
+        } else {
+            if !moved.is_empty() {
+                self.does.push(Does::Follow(Follow::Did(moved)));
+            }
+            self.answer_last(asker, Answer::Ended(Box::new(end)));
+        }
         if !stays {
             self.tell_rows();
             self.take_off(number);
@@ -176,6 +210,7 @@ impl Service {
         } else {
             BTreeSet::new()
         };
+        self.history.worked_in(&places, self.now.wall);
         let files = self.history.at(&places);
         match &job.is_for {
             For::Undo(done) => {
@@ -254,6 +289,11 @@ impl Service {
             };
             return self.ended(number, nothing);
         }
+        if self.is_moving(number) {
+            let why = Why::Other("the work was cut off".into());
+            self.does_not_move(number, file_work::apps::Refused::Failed(why));
+        }
+        let Some(job) = self.jobs.get_mut(number) else { return };
         job.stage = Stage::CutOff;
         job.goes_on = false;
         job.halted = None;
@@ -274,7 +314,7 @@ impl Service {
         let Some(job) = self.jobs.get_mut(number).filter(|job| job.stage == Stage::CutOff) else {
             return;
         };
-        let Some(Loaded { order, steps }) = loaded else {
+        let Some(Loaded { order, steps }) = loaded.or_else(|| known(job)) else {
             // Nobody knows any more what it was to do.
             let asker = job.asker.take();
             let end = super::asked::nothing_done(job);
@@ -283,6 +323,8 @@ impl Service {
             return self.answer_last(asker, Answer::Ended(Box::new(end)));
         };
         job.steps = steps;
+        job.ledger.clone_from(&order.plan.ledger);
+        job.through_none = order.plan.through_none;
         if leaves && job.is_back() {
             job.rest.clone_from(&order.steps);
         }
@@ -306,9 +348,30 @@ impl Service {
     }
 }
 
-/// The first things that `steps` made or moved, but not what is in one of
-/// them.
-fn made(steps: &[Step]) -> Vec<String> {
+/// What the job was to do and did, as far as docd knows without a record: all
+/// of it, if that could not be written.
+fn known(job: &Job) -> Option<Loaded> {
+    let mut order = Order::clone(job.order.as_deref()?);
+    order.plan.going_on = true;
+    for (path, to, sum) in &job.named {
+        order.named(path, to, *sum);
+    }
+    Some(Loaded { order, steps: job.steps.clone() })
+}
+
+/// Where the first of `items` are now that `steps` moved, and the paths of the
+/// first other things that they made or moved, but not what is in one of them.
+fn made(steps: &[Step], items: &BTreeSet<String>) -> (Vec<Went>, Vec<String>) {
+    /// From where to where a step moved something.
+    fn went(step: &Step) -> Option<(&String, &String)> {
+        match step {
+            Step::Moved { from, to, .. }
+            | Step::Found { from, to, .. }
+            | Step::Trashed { from, at: to, .. }
+            | Step::Back { at: from, path: to, .. } => Some((from, to)),
+            _ => None,
+        }
+    }
     fn path(step: &Step) -> Option<&String> {
         match step {
             Step::Made { path, .. } | Step::New { path, .. } | Step::Back { path, .. } => {
@@ -330,10 +393,16 @@ fn made(steps: &[Step]) -> Vec<String> {
         false
     };
     let mut bytes = 0;
-    let fits = |path: &&String| {
-        bytes += path.len();
+    let mut fits = |more: usize| {
+        bytes += more;
         bytes <= ROWS_BYTES / 2
     };
-    let made = steps.iter().filter_map(path).filter(|path| !is_in_another(path));
-    made.take(End::SHOWN).take_while(fits).cloned().collect()
+    let of_item = |step: &&Step| went(step).is_some_and(|(from, _)| items.contains(from));
+    let (moved, others): (Vec<&Step>, Vec<&Step>) = steps.iter().partition(of_item);
+    let moved = moved.into_iter().filter_map(went).take(End::SHOWN);
+    let moved = moved.take_while(|(from, to)| fits(from.len() + to.len()));
+    let moved = moved.map(|(from, to)| Went { from: from.clone(), to: to.clone() }).collect();
+    let made = others.into_iter().filter_map(path).filter(|path| !is_in_another(path));
+    let made = made.take(End::SHOWN).take_while(|path| fits(path.len())).cloned().collect();
+    (moved, made)
 }

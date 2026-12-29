@@ -11,7 +11,9 @@
 //!
 //! A node keeps its attributes as long as the answer that brought them
 //! says, then asks again (`GETATTR`). Names are asked for each time
-//! (`LOOKUP`): nothing is kept of them.
+//! (`LOOKUP`): nothing is kept of them. Nor are attributes kept so long for
+//! a program that looks through a file it holds open ([`Node::ask`]): it
+//! may look for what changed since it read the file.
 //!
 //! Reads and writes go to the program, a request of at most
 //! [`Connection::max_data`] bytes at a time, through a file the node
@@ -257,6 +259,20 @@ impl FuseFs {
     pub fn connection(&self) -> &KArc<Connection> {
         &self.shared.conn
     }
+
+    /// How full the program says that what holds its node `nodeid` is.
+    fn ask_info(&self, nodeid: u64) -> Option<FsInfo> {
+        let data = self.shared.conn.call(op::STATFS, nodeid, None, &[], None).ok()?;
+        let s = StatFs::read(&mut Reader::new(&data)).ok()?;
+        let block_size = if s.frsize != 0 { s.frsize } else { s.bsize };
+        Some(FsInfo {
+            block_size,
+            blocks: s.blocks,
+            free: s.bavail,
+            files: s.files,
+            free_files: s.ffree,
+        })
+    }
 }
 
 impl Drop for FuseFs {
@@ -275,21 +291,19 @@ impl FileSystem for FuseFs {
     }
 
     fn info(&self) -> FsInfo {
-        let asked = self.shared.conn.call(op::STATFS, abi::ROOT, None, &[], None);
+        let asked = self.ask_info(abi::ROOT);
         let mut info = self.info.lock();
-        if let Ok(data) = asked
-            && let Ok(s) = StatFs::read(&mut Reader::new(&data))
-        {
-            let block_size = if s.frsize != 0 { s.frsize } else { s.bsize };
-            *info = FsInfo {
-                block_size,
-                blocks: s.blocks,
-                free: s.bavail,
-                files: s.files,
-                free_files: s.ffree,
-            };
+        if let Some(asked) = asked {
+            *info = asked;
         }
         *info
+    }
+
+    fn info_at(&self, node: &dyn Node) -> FsInfo {
+        match Shared::own(&self.shared, node) {
+            Ok(node) if node.nodeid != abi::ROOT => self.ask_info(node.nodeid).unwrap_or_default(),
+            _ => self.info(),
+        }
     }
 
     fn read_only(&self) -> bool {
@@ -344,7 +358,7 @@ impl FuseNode {
         if (hooks().now)() < kept.until {
             return kept.attr;
         }
-        self.fetch().unwrap_or(kept.attr)
+        self.fetch(None).unwrap_or(kept.attr)
     }
 
     /// Its [`Stat`] made of attributes `a`.
@@ -363,9 +377,15 @@ impl FuseNode {
         }
     }
 
-    /// Asks for its attributes now.
-    fn fetch(&self) -> Result<Attr> {
-        let data = self.call(op::GETATTR, &[&[0u8; 16]])?;
+    /// Asks for its attributes now, of the program's open file `fh` if one
+    /// is given.
+    fn fetch(&self, fh: Option<u64>) -> Result<Attr> {
+        let mut body = [0u8; 16];
+        if let Some(fh) = fh {
+            body[..4].copy_from_slice(&abi::GETATTR_FH.to_le_bytes());
+            body[8..].copy_from_slice(&fh.to_le_bytes());
+        }
+        let data = self.call(op::GETATTR, &[&body])?;
         self.keep(&data)
     }
 
@@ -604,6 +624,22 @@ impl Node for FuseNode {
         self.stat_of(self.attr())
     }
 
+    /// Of a program's other errors, as of one that cannot tell what a file
+    /// without a name is, those kept are what is known.
+    fn ask(&self, is_open: bool) -> Result<()> {
+        let fh = {
+            let files = self.files.lock();
+            files.read.or(files.write).filter(|_| is_open)
+        };
+        if fh.is_none() && (hooks().now)() < self.cached.lock().until {
+            return Ok(());
+        }
+        match self.fetch(fh) {
+            Err(err @ (Error::NotConnected | Error::Io)) => Err(err),
+            Ok(_) | Err(_) => Ok(()),
+        }
+    }
+
     fn stat_kept(&self) -> Stat {
         let kept = self.cached.lock().attr;
         self.stat_of(kept)
@@ -762,9 +798,8 @@ impl Node for FuseNode {
                     if matches!(entry.name, b"." | b"..") || entry.name.is_empty() {
                         continue;
                     }
-                    // A name that is not UTF-8 cannot be named in a path
-                    // here: it is left out.
-                    let Ok(name) = core::str::from_utf8(entry.name) else { continue };
+                    let mut room = [0; radix_vfs::NAME_MAX];
+                    let name = radix_vfs::listed_name(entry.name, &mut room);
                     let kind = abi::kind_of_entry(entry.entry_type).unwrap_or(Kind::File);
                     if !f(entry.off, name, kind) {
                         return Ok(());
@@ -805,7 +840,7 @@ impl Node for FuseNode {
 
     fn write(&self, offset: u64, data: &dyn In) -> Result<usize> {
         let fh = self.file(true)?;
-        let offset = if offset == APPEND { self.fetch()?.size } else { offset };
+        let offset = if offset == APPEND { self.fetch(None)?.size } else { offset };
         let max = self.conn().max_data() as usize;
         let mut done = 0;
         while done < data.len() {

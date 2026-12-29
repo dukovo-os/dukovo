@@ -112,6 +112,7 @@ mod origin;
 pub mod outbound;
 pub mod par;
 mod part;
+pub mod pdf;
 mod permission;
 mod pool;
 mod popover;
@@ -119,7 +120,9 @@ mod power;
 pub mod prelude;
 #[cfg(feature = "preview")]
 mod preview;
+pub mod print;
 mod query;
+mod quoted;
 mod reconcile;
 pub mod recording;
 pub mod render;
@@ -220,7 +223,12 @@ pub use controls::{
 pub use cx::{Cx, ModelCx, Noting, Recipient, Sending};
 pub use deferred::{Idiom, SizeClass};
 pub use dialog::{Dialog, dialog, sheet, task_dialog};
-pub use document::{Edit, EditKind, TextDocument};
+pub use document::{
+    Autosave, Doc, DocChange, DocEdit, DocRead, DocState, Document, DocumentError, DocumentReader,
+    DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
+    StartPage, TextDocument, ToOpen, doc_changes, recent_documents,
+};
+pub use dukui_actions_protocol::ClientApp;
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
     queries, t, test,
@@ -258,6 +266,7 @@ pub use power::{Power, PowerSource, Thermal};
 #[doc(hidden)]
 pub use preview::native;
 pub use query::{DocumentId, Later, Names, Prompt, Query};
+pub use quoted::Quoted;
 pub use recording::{Played, Recording};
 pub use restore::Restore;
 pub use secret::Secret;

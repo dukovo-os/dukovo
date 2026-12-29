@@ -51,7 +51,9 @@ signed in, with their groups, as their shell would: the kernel decides
 what each open, read, write, rename and delete may do. It is not run by
 hand. It reads *shares.toml*(5) again within a second of a change: a
 share taken away, or whose folder or *read-only* changed, is no longer
-connected to.
+connected to. Nor is one whose folder is not at its path any more, or is
+reached there through a symbolic link: whatever has its name then was not
+shared, and the log says that the share is not served.
 
 Before a PC has signed in, a message is at most 64 KiB, a sign-in has
 60 seconds, and a connection three tries; at most 64 PCs sign in at

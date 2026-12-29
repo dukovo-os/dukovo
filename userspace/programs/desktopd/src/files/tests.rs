@@ -72,6 +72,7 @@ fn the_launcher_of_atlas_has_all_that_it_is_opened_for() {
         Opens::Computer,
         Opens::Trash,
         Opens::Recent,
+        Opens::BringIn(folder()),
         Opens::Work,
         Opens::Following(7),
         Opens::Names(7, 3),

@@ -168,6 +168,50 @@ fn numbered(stem: &str) -> (&str, u32) {
     parted.unwrap_or((stem, 1))
 }
 
+/// How many bytes of a name are the same in all that [`next`] makes of it.
+const KEPT: usize = 100;
+
+/// Whether a drive that takes capital letters for small ones has one file by
+/// both names.
+#[must_use]
+pub fn is_same(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other)
+        || !(one.is_ascii() && other.is_ascii()) && small(one) == small(other)
+}
+
+/// Whether what is to be called `one` may be called `other` in the end:
+/// with the number that a name gets which was taken ([`next`]), or as a
+/// drive takes it ([`Names::instead`], [`is_same`]). It says so rather too
+/// often: of a long name only the start counts.
+#[must_use]
+pub fn may_become(one: &str, other: &str) -> bool {
+    is_same(&bare(one), &bare(other))
+}
+
+fn small(name: &str) -> String {
+    // A few small letters have one capital letter.
+    name.to_uppercase().to_lowercase()
+}
+
+/// `name` without the numbers that [`next`] gives, as Windows takes it.
+fn bare(name: &str) -> String {
+    let mut bare = name.to_owned();
+    loop {
+        let (stem, ending) = stem_and_ending(&bare);
+        // A folder's number is behind its whole name.
+        let without = match (numbered(stem), numbered(&bare)) {
+            ((stem, 2..), _) => format!("{stem}{ending}"),
+            (_, (stem, 2..)) => stem.to_owned(),
+            _ => break,
+        };
+        bare = without;
+    }
+    let bare = Names::Windows.instead(&bare).unwrap_or(bare);
+    let (stem, ending) = stem_and_ending(&bare);
+    let whole = if ending.len() > KEPT { stem } else { &bare };
+    whole[..whole.floor_char_boundary(KEPT)].to_owned()
+}
+
 /// What a file is called while another gets its name, where two change
 /// theirs with each other: `report (k3f9).txt`, with four letters or digits
 /// of `random`. A person finds it if the power is cut right then.
@@ -212,6 +256,14 @@ pub fn is_part(name: &str) -> bool {
     part_letters(name).is_some()
 }
 
+/// Whether `name` is one that a folder's list has for a file whose own name
+/// is no text, if there is nothing by that name: U+FFFD stands in it for what
+/// cannot be read.
+#[must_use]
+pub fn is_unread(name: &str) -> bool {
+    name.contains(char::REPLACEMENT_CHARACTER)
+}
+
 /// Whether [`part`] gave `name` to a job with this `mark`.
 #[must_use]
 pub fn is_part_of(name: &str, mark: u32) -> bool {
@@ -230,7 +282,8 @@ fn fitted(stem: &str, middle: &str, ending: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        NAME_MAX, Names, Refused, aside, is_part, is_part_of, next, part, stem_and_ending,
+        NAME_MAX, Names, Refused, aside, is_part, is_part_of, is_same, may_become, next, part,
+        stem_and_ending,
     };
 
     #[test]
@@ -273,6 +326,46 @@ mod tests {
         assert!(part.len() <= NAME_MAX && is_part(&part), "{part}");
         let all_ending = format!("a.{}", "b".repeat(253));
         assert!(next(&all_ending, false).len() <= NAME_MAX);
+    }
+
+    #[test]
+    fn a_name_is_told_from_those_that_it_cannot_become() {
+        let endless = format!("a.{}", "b".repeat(150));
+        for name in [
+            "report.txt",
+            "report (2).txt",
+            "report (1).txt",
+            "v1 (2).2",
+            "v1 (2).2 (3)",
+            "who?.txt",
+            "con.txt",
+            "ends.",
+            ".profile",
+            &format!("{}.txt", "é".repeat(125)),
+            &endless,
+        ] {
+            for folder in [false, true] {
+                let mut taken = name.to_owned();
+                for _ in 0..12 {
+                    taken = next(&taken, folder);
+                    assert!(may_become(name, &taken), "{name:?} {taken:?}");
+                    assert!(may_become(&taken, name), "{name:?} {taken:?}");
+                }
+                let there = Names::Windows.instead(&taken).unwrap_or(taken);
+                assert!(may_become(name, &there.to_uppercase()), "{name:?} {there:?}");
+            }
+        }
+        assert!(may_become("report.txt", "REPORT.txt") && may_become("ÄÖ", "äö"));
+        for (one, other) in [
+            ("report.txt", "report.txt.zip"),
+            ("report.txt", "report"),
+            ("report (x).txt", "report.txt"),
+            ("a", "b"),
+            ("a", ""),
+        ] {
+            assert!(!may_become(one, other) && !may_become(other, one), "{one} {other}");
+        }
+        assert!(is_same("ÄÖ.txt", "äö.TXT") && !is_same("a (2)", "a"));
     }
 
     #[test]

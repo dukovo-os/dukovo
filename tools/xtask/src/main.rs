@@ -30,6 +30,7 @@ mod disc_drive;
 mod docs;
 mod doctor;
 mod dukui_speed;
+mod earlier_settings;
 mod elf;
 mod fixture;
 mod frames;
@@ -150,6 +151,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "docs",
         "Build the man pages, the handbook, the support center and the developer site into out/docs",
     ),
+    (
+        "earlier-settings",
+        "Take the default settings earlier releases shipped from their tags, for updates",
+    ),
     ("lint", "Check formatting and run Clippy with warnings denied"),
     ("fmt", "Format all Rust code"),
     ("signoff", "Check new commits for a Developer Certificate of Origin sign-off"),
@@ -193,8 +198,8 @@ patches."
         "sdk" => {
             "Usage: ./ob sdk
        ./ob sdk --machine
-       ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
-       ./ob sdk --local <folder> [--channel stable|beta]
+       ./ob sdk --index --keys <folder> [--serial <number>] [--first | --renew]
+       ./ob sdk --local <folder>
        ./ob sdk --action <folder>
 
 Makes the SDK's packages, which `dukovo` builds apps with where there is no
@@ -210,9 +215,11 @@ developer in with no password. It needs qemu-img. Never use it as a release.
 --index signs the list of what is packed, and of the programs of dukovo in
 out/sdk/programs, into out/sdk/repository, with the keys in the folder:
 root.json, signed by a person, and ROLE.key for each role whose secret is a
-file; --serial adds a YubiKey's release key. --local makes a repository in
-the folder signed with keys made for it, for trying things, and prints the
-variables that have dukovo use it.
+file; --serial adds a YubiKey's release key. The index that is out has to be
+there; --first begins one that lists nothing yet, and --renew signs the one
+that is out for another month. --local makes a repository in the folder,
+signed with keys made for it, for trying things, and prints the variables
+that have dukovo use it.
 
 --action lays out the GitHub Action setup-dukovo in the folder, with the
 SHA-256 of each dukovo in out/sdk/programs, which a job then brings."
@@ -974,6 +981,17 @@ the code of every page and takes the pages' pictures from it.
                search index is too big
   --out        The folder to write the site into"
         }
+        "earlier-settings" => {
+            "Usage: ./ob earlier-settings [--check]
+
+Writes the default settings that each release from 0.15.0 on shipped, from its
+tag, to userspace/earlier-settings/VERSION. They go with the image, so that an
+update knows a setting that nobody edited from one that the administrator did
+(ADR 1362). Run it after a release is tagged, and commit what it writes.
+
+Options:
+    --check    Write nothing, and fail if a tag's are missing"
+        }
         "lint" => {
             "Usage: ./ob lint
 
@@ -1710,6 +1728,11 @@ fn dispatch(argv: Vec<String>) -> Result<()> {
                 docs::build(&ctx, check)
             }
         },
+        "earlier-settings" => {
+            let check = args.flag("--check");
+            args.finish()?;
+            earlier_settings::command(&ctx, check)
+        }
         "lint" => {
             args.finish()?;
             lint::lint(&ctx)

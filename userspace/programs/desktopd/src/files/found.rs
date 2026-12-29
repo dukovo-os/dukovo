@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use file_kit::list::{FoundIn, Item};
+use file_kit::list::{Firsts, FoundIn, Item};
 use file_kit::names;
 use file_kit::search::Finder;
 use finding::hits::hits;
@@ -52,16 +52,18 @@ pub struct FoundFiles {
     stage: Stage,
     /// Whether nobody could say which there are when they were last asked.
     is_unknown: bool,
+    /// Whether something that may fit was not looked at.
+    is_partial: bool,
 }
 
 /// Asks `finder` for the files that `typed` finds, unless `goes_on` is no
 /// longer so once the typing rests. None if nobody can say which there are.
 /// It waits, so it is for a thread that may.
 #[must_use]
-pub fn look(finder: &Finder, typed: &str, goes_on: impl Fn() -> bool) -> Option<Vec<Arc<Item>>> {
+pub fn look(finder: &Finder, typed: &str, goes_on: impl Fn() -> bool) -> Option<Firsts> {
     thread::sleep(QUIET);
     if !goes_on() {
-        return Some(Vec::new());
+        return Some(Firsts { rows: Vec::new(), whole: true });
     }
     finder.first(typed, MOST, goes_on).ok()
 }
@@ -88,13 +90,22 @@ impl FoundFiles {
     /// others now than before it.
     ///
     /// [`among`]: FoundFiles::among
-    pub fn came(&mut self, typed: &str, files: Option<Vec<Arc<Item>>>) -> bool {
-        let (was_empty, was_unknown) = (self.files.is_empty(), self.is_unknown);
+    pub fn came(&mut self, typed: &str, found: Option<Firsts>) -> bool {
+        let was = (self.is_unknown, self.is_partial);
+        let was_empty = self.files.is_empty();
         self.stage = Stage::Done;
-        self.is_unknown = files.is_none();
-        self.files = files.unwrap_or_default();
+        self.is_unknown = found.is_none();
+        self.is_partial = found.as_ref().is_some_and(|found| !found.whole);
+        self.files = found.map_or_default(|found| found.rows);
         typed.clone_into(&mut self.typed);
-        !was_empty || !self.files.is_empty() || was_unknown != self.is_unknown
+        !was_empty || !self.files.is_empty() || was != (self.is_unknown, self.is_partial)
+    }
+
+    /// Whether something that may fit what is typed was not looked at, which
+    /// Atlas says more of.
+    #[must_use]
+    pub fn is_partial(&self) -> bool {
+        self.is_partial
     }
 
     /// Whether files may still come, so that nobody can say yet that nothing
@@ -139,8 +150,8 @@ impl FoundFiles {
             Hit { target: Target::File(item.key.to_string()), name, kind, matched }
         };
         let files: Vec<Hit> = self.files.iter().map(hit).collect();
-        // Atlas also says why nothing could be looked for.
-        let in_atlas = !files.is_empty() || self.is_unknown;
+        // Atlas also says why nothing could be looked for, and what was not.
+        let in_atlas = !files.is_empty() || self.is_unknown || self.is_partial;
         results.with_files(files, in_atlas.then_some(typed))
     }
 }
@@ -155,7 +166,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
 
-    use finding::ask::Answer;
+    use finding::ask::{Answer, Done};
     use finding::order::Why;
     use finding::testing::{done, findd, row};
 
@@ -216,6 +227,19 @@ mod tests {
     }
 
     #[test]
+    fn what_was_not_looked_at_leads_to_atlas_also_where_nothing_was_found() {
+        let home = scratch::folder("found-files-missed");
+        let socket = home.join("findd");
+        findd(&socket, |_| vec![(0, Answer::Done(Done { unproved: 2, ..Done::default() }))]);
+        let finder = Finder::at(socket, home.to_str().unwrap());
+        let mut found = FoundFiles::default();
+        found.typed("\"tax\"");
+        assert!(found.came("\"tax\"", look(&finder, "\"tax\"", || true)));
+        let results = found.among(Results::default(), "\"tax\"", true);
+        assert!(results.all_files.is_some());
+    }
+
+    #[test]
     fn nothing_is_asked_while_the_typing_goes_on_and_atlas_says_why_nobody_answers() {
         let finder = finder("found-files-quick");
         let asked = Cell::new(0);
@@ -223,7 +247,7 @@ mod tests {
             asked.set(asked.get() + 1);
             false
         });
-        assert_eq!((files, asked.get()), (Some(Vec::new()), 1));
+        assert_eq!((files.map(|found| found.rows), asked.get()), (Some(Vec::new()), 1));
 
         let nobody = Finder::at("/nowhere/findd", "/users/dana");
         let mut found = FoundFiles::default();
@@ -241,9 +265,10 @@ mod tests {
         assert_eq!(in_atlas(&found, "taxi").as_deref(), Some("taxi"));
         assert!(!found.came("taxi", None));
         found.typed("taxis");
-        assert!(found.came("taxis", Some(Vec::new())));
+        let none = || Some(Firsts { rows: Vec::new(), whole: true });
+        assert!(found.came("taxis", none()));
         assert_eq!(in_atlas(&found, "taxis"), None);
         found.typed("taxi");
-        assert!(!found.came("taxi", Some(Vec::new())));
+        assert!(!found.came("taxi", none()));
     }
 }

@@ -90,6 +90,18 @@
     "words": "keys hotkeys keyboard bindings chords change Shortcuts Switch windows Switch windows, the other way Switch the windows of this app Switch the windows of this app, the other way See every window See the windows of this app See the desktop through the windows, while held Close the window The window's menu Snap the window into a layout Window to the left half Window to the right half Window up, then maximized Window down, then minimized Window to the screen before Window to the screen after Show the desktop, and the windows again Every desktop with its windows New desktop Close this desktop The desktop before The desktop after Window to the desktop before Window to the desktop after Super menu Search in the Super menu The Super button's menu Run a command Your files Settings Clipboard history An app of the taskbar, by its place A new window of that app To the taskbar's buttons To the notification area The notifications Close the notifications that show To the question that waits, and back Terminal Lock the screen Sleep End the desktop at once The computer's own menu and passwords The consoles Picture of what you mark Picture of the window Picture of the screen Magnify the screen, and more Magnify it less Turn the magnifier off The screens as they were before a change Magnify in a lens, or the whole screen The color filter Everything larger Everything smaller Move the pointer with the number pad Screen reader on or off Touchpad on or off Brighter screen Darker screen The next brightness The least brightness Louder Quieter Sound off or on"
   },
   {
+    "group": "Devices",
+    "id": "drives",
+    "title": "Drives and phones",
+    "words": "usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone When I plug something in Sticks and drives Show the notice Open it in Atlas Do nothing Phones and cameras Show the notice Open it in Atlas Bring in its photos Do nothing Discs Show the notice Open it in Atlas Do nothing Nothing on a drive or phone ever runs by itself. This cannot be turned off. Drives for everyone here"
+  },
+  {
+    "group": "Network",
+    "id": "shared-folders",
+    "title": "Shared folders",
+    "words": "network share smb samba nfs sftp ssh windows mac connect server nas map drive people family Shared from this computer Places on other computers Set your sharing password..."
+  },
+  {
     "group": "Apps",
     "id": "atlas",
     "title": "Atlas",
@@ -100,6 +112,12 @@
     "id": "default-apps",
     "title": "Default apps",
     "words": "open with file associations file types always browser viewer editor By kind of file By app Web pages Mail Pictures Music Videos Text Archives"
+  },
+  {
+    "group": "Apps",
+    "id": "documents",
+    "title": "Documents",
+    "words": "save autosave versions history backup draft paper letter a4 print Saving Documents save By themselves When I press Save Also when I go to another window Earlier versions Keep them Fewer as they get older No new ones Room, at the most Now Never saved Paper Size Letter A4 Paper size"
   },
   {
     "group": "Apps",

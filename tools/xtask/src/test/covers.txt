@@ -61,6 +61,12 @@ atlas-apps userspace/programs/systools/src/bundled/ userspace/programs/systools/
 atlas-apps userspace/programs/systools/src/open/ userspace/programs/windowd/
 atlas-desktop userspace/programs/desktopd/ userspace/programs/atlas/ userspace/programs/docd/
 atlas-desktop userspace/programs/file-kit/ userspace/programs/file-work/ userspace/programs/file-job/
+atlas-client userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
+atlas-client userspace/programs/file-kit/ userspace/programs/file-work/ userspace/programs/launchers/
+atlas-client userspace/programs/systools/src/bundled/ userspace/programs/systools/src/started_by.rs
+atlas-client userspace/programs/actionsd/ userspace/programs/window-test/ userspace/launchers/
+atlas-client userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/host/
+atlas-client tools/xtask/src/bundles/system.rs
 atlas-drives userspace/programs/systools/src/volumed.rs userspace/programs/systools/src/at_screen.rs
 atlas-drives userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/eject.rs
 atlas-drives userspace/programs/systools/src/findmnt.rs userspace/programs/sysapi/src/watch.rs
@@ -84,6 +90,11 @@ atlas-settings userspace/programs/systools/src/authd/file_service.rs
 atlas-settings userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktopd/src/files/
 atlas-settings userspace/programs/desktopd/src/panels/super_menu/ userspace/launchers/
 atlas-settings userspace/programs/desktop-reader/ userspace/programs/reading/
+atlas-sharing userspace/programs/atlas/src/sharing/ userspace/programs/file-kit/
+atlas-sharing userspace/programs/file-job/src/engine/rights.rs userspace/programs/file-work/
+atlas-sharing userspace/programs/docd/ userspace/programs/acl/
+atlas-sharing userspace/programs/systools/src/authd/everyone.rs
+atlas-sharing userspace/programs/systools/src/share.rs userspace/programs/systools/src/share/
 atlas-find userspace/programs/findd/ userspace/programs/finding/ userspace/programs/docd/src/finder.rs
 atlas-find userspace/programs/systools/src/search.rs userspace/programs/settings-file/src/files.rs
 atlas-inside userspace/programs/file-worker/ userspace/programs/file-inside/
@@ -91,6 +102,19 @@ atlas-inside userspace/programs/file-versions/ userspace/programs/docd/src/looks
 atlas-inside userspace/programs/docd/src/looks/ userspace/programs/sysapi/src/walls.rs
 atlas-inside userspace/programs/atlas/ userspace/programs/file-job/
 atlas-inside userspace/launchers/preview.toml
+atlas-network userspace/programs/remote-files/ userspace/programs/folder-server/
+atlas-network userspace/programs/sftp/ userspace/programs/smb/ userspace/programs/nfs/
+atlas-network userspace/programs/smbd/ userspace/programs/nfsd/ userspace/programs/sshd/
+atlas-network userspace/programs/atlas/ userspace/programs/file-kit/src/network/
+atlas-network userspace/programs/file-work/src/network.rs userspace/programs/file-work/src/network/
+atlas-network userspace/programs/systools/src/discoverd.rs userspace/programs/systools/src/discoverd/
+atlas-network userspace/programs/systools/src/share.rs userspace/programs/systools/src/share/
+atlas-network userspace/posix/nastest.c
+atlas-phone userspace/programs/phone-files/ userspace/programs/folder-server/
+atlas-phone userspace/programs/systools/src/authd/served.rs userspace/programs/systools/src/authd/served/
+atlas-phone userspace/programs/systools/src/signin/served.rs userspace/programs/systools/src/at_screen.rs
+atlas-phone kernel/drivers/usb/src/image.rs kernel/drivers/usb/src/image/ kernel/radix/src/usb/image.rs
+atlas-phone kernel/radix/src/fs/still_image.rs
 atlas-small userspace/programs/atlas/ userspace/programs/docd/ userspace/programs/file-job/
 atlas-small userspace/programs/file-kit/
 atlas-troubles userspace/programs/docd/ userspace/programs/file-job/
@@ -802,6 +826,13 @@ dukui-window kernel/drivers/virtio/ ports/pixman/ ports/libxkbcommon/ ports/xkey
 dukui-window userspace/programs/sysapi/src/memory.rs userspace/programs/sysapi/src/memory/ kernel/radix/src/user/memory/
 dukui-window userspace/programs/patches/smithay-0.7.0.patch userspace/programs/patches/crates.toml
 dukui-window tools/xtask/src/userspace.rs tools/xtask/src/app.rs tools/xtask/src/bundles.rs userspace/programs/dukui/dukui-tool/ userspace/programs/sdk/app-build/ userspace/programs/dukui/dukui-driver/ tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
+dukui-documents userspace/programs/dukui/ userspace/programs/docd/ userspace/programs/file-work/ userspace/programs/file-kit/
+dukui-documents userspace/programs/sdk/samples/markdown/ userspace/programs/sdk/app-build/ userspace/programs/windowd/
+dukui-documents userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
+dukui-documents userspace/programs/systools/src/bundles/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/
+dukui-documents userspace/programs/systools/src/trash.rs userspace/programs/systools/src/trash/
+dukui-documents tools/xtask/src/app.rs tools/xtask/src/bundles.rs tools/xtask/src/userspace.rs
+dukui-documents tools/xtask/src/test/cases/dukui-documents.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-frames userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-frames userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-frames kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -1218,7 +1249,7 @@ nfs-kerberos userspace/programs/systools/src/netd.rs userspace/programs/systools
 nfsd kernel/net/ userspace/posix/nfsdtest.c userspace/programs/acl/ userspace/programs/nfsd/
 nfsd userspace/programs/systools/src/dig.rs userspace/programs/systools/src/mount.rs
 nfsd userspace/programs/systools/src/netd.rs userspace/programs/systools/src/share.rs
-nfsd userspace/programs/systools/src/signals.rs
+nfsd userspace/programs/systools/src/signals.rs userspace/programs/systools/src/signin/share_view.rs
 nginx ports/curl/ ports/nginx/ ports/openssl/ tools/xtask/src/bundles.rs tools/xtask/src/licenses.rs
 nginx tools/xtask/src/ports.rs userspace/programs/dkv/ userspace/programs/manifest/
 nginx userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles/
@@ -1711,6 +1742,18 @@ update-from-0.15.0-bios tools/xtask/src/test/upgrade.rs userspace/programs/slots
 update-from-0.15.0-bios userspace/programs/system-release/ userspace/programs/systools/src/subvolume.rs
 update-from-0.15.0-bios userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
 update-from-0.15.0-bios userspace/spark/src/main.rs userspace/programs/tuf/
+update-from-1.0.0-alpha.1 image/grub/installed.cfg.in image/grub/menu.cfg kernel/fs/btrfs/
+update-from-1.0.0-alpha.1 tools/xtask/src/fixture/release.rs tools/xtask/src/release.rs
+update-from-1.0.0-alpha.1 tools/xtask/src/test/upgrade.rs userspace/programs/slots/
+update-from-1.0.0-alpha.1 userspace/programs/system-release/ userspace/programs/systools/src/subvolume.rs
+update-from-1.0.0-alpha.1 userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+update-from-1.0.0-alpha.1 userspace/spark/src/main.rs userspace/programs/tuf/
+update-from-1.0.0-alpha.1-bios image/grub/installed.cfg.in image/grub/menu.cfg kernel/fs/btrfs/
+update-from-1.0.0-alpha.1-bios tools/xtask/src/fixture/release.rs tools/xtask/src/release.rs
+update-from-1.0.0-alpha.1-bios tools/xtask/src/test/upgrade.rs userspace/programs/slots/
+update-from-1.0.0-alpha.1-bios userspace/programs/system-release/ userspace/programs/systools/src/subvolume.rs
+update-from-1.0.0-alpha.1-bios userspace/programs/systools/src/sysupdate.rs userspace/programs/systools/src/sysupdate/
+update-from-1.0.0-alpha.1-bios userspace/spark/src/main.rs userspace/programs/tuf/
 update-hang image/grub/installed.cfg.in image/grub/menu.cfg kernel/drivers/watchdog/
 update-hang image/grub/rescue.cfg
 update-hang userspace/programs/slots/ userspace/programs/systools/src/sysupdate.rs

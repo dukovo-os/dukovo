@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use input::abi::{KEY_LEFTALT, KEY_SPACE, KEY_TAB};
+use manifest::bundle::FromFolder;
 use window_frame::letters::Fixed;
 use window_frame::panel::{Entry, Mark};
 use window_frame::{Canvas, Layout, Look, Theme};
@@ -329,8 +330,9 @@ fn a_window_of_an_app_in_the_making_says_so_however_its_program_names_it() {
         titles
     };
     assert_eq!(titles(&mut world), ["Letter", "Letter (developing)"]);
-    // The word is the one behind the app's name in the menus and Settings.
-    assert_eq!(window_frame::developed::WORD, manifest::bundle::DEVELOPING);
+    // The words are those behind the app's name in the menus and Settings.
+    let marks = [FromFolder::Build, FromFolder::Package].map(FromFolder::mark);
+    assert_eq!(window_frame::developed::WORDS, marks);
     // A title with no room behind it for the word gives way to it.
     let long: &'static str = "w".repeat(4000).leak();
     world.ask(&program, move |client| client.title(long).unwrap());
@@ -338,4 +340,13 @@ fn a_window_of_an_app_in_the_making_says_so_however_its_program_names_it() {
     let [other, own] = &titles(&mut world)[..] else { panic!("two windows") };
     assert_eq!(other, "Letter");
     assert!(own.ends_with("ww (developing)"), "{own}");
+}
+
+#[test]
+fn a_window_of_a_package_has_the_word_that_the_menus_have() {
+    let mut world = World::one_screen();
+    let desktopd = Desktopd::on(&mut world);
+    let program = world.program_as(app("org.example.notes.dev-package"));
+    shows(&mut world, &program, "Letter");
+    assert_eq!(desktopd.list(&mut world).windows[0].title, "Letter (package)");
 }

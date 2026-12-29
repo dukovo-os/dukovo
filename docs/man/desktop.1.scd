@@ -619,7 +619,8 @@ An app that runs from its developer's folder (*bundle*(1), DEVELOPING)
 stands beside the installed one of its name, and the desktop marks it
 wherever it shows: a wrench on its icon, *(developing)* behind its name and
 in the titles of its windows, and in the Super menu its folder as the
-second line. The ID that *bundled*(8) gave it says what it is, so no app
+second line. A package that somebody else made has *(package)* in the place
+of that word. The ID that *bundled*(8) gave it says what it is, so no app
 leaves the mark out or takes it. *System*, *For developers* in
 *settings*(1) lists these apps.
 
@@ -805,6 +806,19 @@ Once a day for as long as the main disk is almost full, a notification says
 how much room it has left and how much the Trash would give back, with *See
 what uses space* and *Empty the Trash...*. The desktop deletes nothing by
 itself.
+
+# DRIVES AND PHONES
+
+A drive, a disc, a phone or a camera that is plugged in is told of in a
+notification, with *Open*, and for a phone with *Bring in photos*. On the page
+_Drives and phones_ of *settings*(1) each kind can open in Atlas by itself
+instead, a phone's photos can be offered to bring in, or nothing happens.
+Nothing on them is ever run.
+
+A window that opens by itself takes no keys: it opens behind the one that is
+worked in, and its button on the taskbar calls until the person goes there.
+While the screen is locked, the person is away or a window fills the screen,
+nothing opens, and the notification is there afterwards.
 
 # THE CENTER
 

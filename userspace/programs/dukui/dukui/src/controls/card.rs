@@ -160,7 +160,8 @@ impl<C: 'static> IntoElement<C> for StatusPage<C> {
             .width(Length::Fixed(PAGE_ICON))
             .height(Length::Fixed(PAGE_ICON))
             .opacity(PAGE_ICON_OPACITY);
-        let mut parts: Vec<Element<C>> = vec![text(self.title).heading().into_element()];
+        let title: Words = text(self.title).heading().text_align(crate::TextAlign::Center);
+        let mut parts: Vec<Element<C>> = vec![title.into_element()];
         if let Some(description) = self.description {
             let words: Words = text(description).caption().text_align(crate::TextAlign::Center);
             parts.push(words.into_element().max_width(DESCRIPTION_WIDTH));

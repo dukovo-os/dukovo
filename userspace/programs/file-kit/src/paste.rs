@@ -63,6 +63,11 @@ pub struct Paste {
     pub act: Act,
     /// Their paths.
     pub paths: Vec<String>,
+    /// Whether they are on the clipboard as cut, which they leave once docd
+    /// has taken the work ([`leave`]).
+    pub cut: bool,
+    /// Whether they were dragged here from a window of this program.
+    pub own: bool,
 }
 
 /// What a paste into a folder brings.
@@ -139,24 +144,26 @@ impl Paste {
                     return Content::of(into, data).map(Came::Content);
                 };
                 let paths: Vec<String> = files.iter().filter_map(path_of).collect();
-                (!paths.is_empty()).then_some(Came::Files(Paste { into, act, paths }))
+                let cut = act == Act::Move;
+                (!paths.is_empty()).then_some(Came::Files(Paste {
+                    into,
+                    act,
+                    paths,
+                    cut,
+                    own: false,
+                }))
             });
             make(came.unwrap_or(Came::Nothing))
         });
     }
 
     /// The same once it is about to be done. Files that were cut can be
-    /// moved once, so they leave the clipboard, and what is on it by now
-    /// decides.
+    /// moved once: what is on the clipboard by now decides.
     #[must_use]
-    pub fn taken<T: Component>(self, cx: &mut Cx<T>) -> Paste {
-        if self.act != Act::Move {
-            return self;
+    pub fn taken(self) -> Paste {
+        if self.cut && !system::clipboard().has(DataKind::Cut) {
+            return Paste { act: Act::Copy, cut: false, ..self };
         }
-        if !system::clipboard().has(DataKind::Cut) {
-            return Paste { act: Act::Copy, ..self };
-        }
-        cx.copy(ClipboardData::text(""));
         self
     }
 
@@ -168,7 +175,8 @@ impl Paste {
             DropOperation::Move => Act::Move,
             DropOperation::Link => Act::Link,
         };
-        Paste { into, act, paths: paths_of(data) }
+        let own = data.kinds().contains(&DataKind::own::<Vec<String>>());
+        Paste { into, act, paths: paths_of(data), cut: false, own }
     }
 
     /// The items of a plan. What comes back to the folder it is in gets a
@@ -184,6 +192,16 @@ impl Paste {
             (!stays || self.act != Act::Move).then_some(item)
         };
         self.paths.iter().filter_map(one).collect()
+    }
+}
+
+/// Takes files that were cut off the clipboard, now that docd moves them.
+/// Until then they stay there: work that docd does not take can be asked for
+/// again.
+pub fn leave<T: Component>(cx: &mut Cx<T>) {
+    // Something else may have been copied since.
+    if system::clipboard().has(DataKind::Cut) {
+        cx.copy(ClipboardData::text(""));
     }
 }
 
@@ -211,7 +229,8 @@ mod tests {
     fn what_is_there_already_gets_a_name_of_its_own_and_is_not_moved() {
         let items = |act: Act| {
             let paths = vec!["/a/one".to_owned(), "/b/two".to_owned()];
-            let items = Paste { into: "/a".into(), act, paths }.items().into_iter();
+            let paste = Paste { into: "/a".into(), act, paths, cut: false, own: false };
+            let items = paste.items().into_iter();
             items.map(|item| (item.to.unwrap_or_default(), item.free)).collect::<Vec<_>>()
         };
         let both = |free| vec![("/a/one".to_owned(), true), ("/a/two".to_owned(), free)];

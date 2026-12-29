@@ -17,12 +17,15 @@ use crate::parts;
 use crate::window::Atlas;
 use crate::words;
 
+/// The least width of the column of folders where it shares the room.
+const FOLDER: f64 = 128.0;
+
 /// How large the icon of a row is, in points.
 const ICON: f64 = 18.0;
 /// The least height of a row.
 const ROW: f64 = 24.0;
 /// The least a name has before the other columns leave.
-const NAME: f64 = 250.0;
+const NAME: f64 = 320.0;
 /// The same among the recent files, whose folder and moment are what tells
 /// one from another.
 const RECENT: f64 = 140.0;
@@ -75,6 +78,9 @@ fn described(
     let turn = if column == Column::Kind { 1 } else { 20 - at as u32 };
     match column {
         Column::Name => described.required().least_width(least),
+        // Where it shares the room, a short word's worth holds it in a
+        // narrow table.
+        Column::Folder => described.least_width(FOLDER).leaves(turn),
         Column::Size => described.cell_align(Align::End).leaves(turn),
         _ => described.leaves(turn),
     }

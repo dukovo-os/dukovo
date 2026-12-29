@@ -605,6 +605,7 @@ fn look(active: bool) -> Look<'static> {
         elevated: false,
         developed: false,
         edited: false,
+        opens: false,
         kept: false,
         lit: Lit::NONE,
         pressed: None,

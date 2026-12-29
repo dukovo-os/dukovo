@@ -6,14 +6,17 @@
 //! [`Around::line`]'s.
 
 use dukui::{Text, t};
+use file_work::network;
+use file_work::phones::Kind;
 use settings_file::files::Look;
 
 use super::{Around, Does, Line, Menu, Part, Template, tidy};
 use crate::archives;
 use crate::drives::Drive;
 use crate::list::{There, What};
+use crate::network::words;
 use crate::order::{Column, Groups};
-use crate::places::Where;
+use crate::places::{Where, computer_of};
 use crate::wallpaper;
 
 /// The columns that a folder can be sorted by, in the order of the menus.
@@ -38,6 +41,9 @@ const SEARCH_COLUMNS: [Column; 6] =
 const RECENT_COLUMNS: [Column; 6] =
     [Column::Opened, Column::Name, Column::Folder, Column::Changed, Column::Kind, Column::Size];
 
+/// Those of the folders that others share.
+const SHARED_COLUMNS: [Column; 3] = [Column::Name, Column::Owner, Column::Changed];
+
 /// The groups, in the order of the menu.
 const GROUPS: [Groups; 5] = [Groups::No, Groups::Name, Groups::Kind, Groups::Day, Groups::Size];
 
@@ -47,6 +53,7 @@ fn columns(at: &Where) -> &'static [Column] {
         Where::Trash => &TRASH_COLUMNS,
         Where::Search(_) => &SEARCH_COLUMNS,
         Where::Recent => &RECENT_COLUMNS,
+        Where::Shared => &SHARED_COLUMNS,
         _ => &COLUMNS,
     }
 }
@@ -71,7 +78,9 @@ impl Around<'_> {
             (Where::Trash, [_, ..]) => self.in_trash(),
             (Where::Earlier(_), [_, ..]) => self.in_the_past(),
             (Where::Computer, _) if self.drive.is_some() => self.drive(),
+            (Where::Computer, _) if self.phone.is_some() => self.phone(),
             (Where::Computer, _) => self.computer(),
+            (Where::Network, _) => self.network(),
             (_, []) => self.empty_part(),
             (_, [_]) => self.one(),
             _ => self.several(),
@@ -80,7 +89,12 @@ impl Around<'_> {
 
     /// The row of pictures of a file's menu.
     fn row(&self) -> Vec<Line> {
-        [Does::Cut, Does::Copy, Does::Rename, Does::Trash].map(|does| self.line(does)).into()
+        let shares = matches!(self.chosen, [item] if item.is_folder());
+        let does = [Does::Cut, Does::Copy, Does::Rename]
+            .into_iter()
+            .chain(shares.then_some(Does::Share))
+            .chain([Does::Trash]);
+        does.map(|does| self.line(does)).collect()
     }
 
     /// The menu of the one file, folder, link, app or program chosen.
@@ -233,7 +247,7 @@ impl Around<'_> {
             self.sent("copy-to", t!("file-kit-line-copy-to-one"), Does::CopyInto, Does::CopyTo),
             self.sent("move-to", t!("file-kit-line-move-to-one"), Does::MoveInto, Does::MoveTo),
         ];
-        parts.extend(self.parts([Does::Duplicate, Does::MakeLink]));
+        parts.extend(self.parts([Does::Duplicate, Does::MakeLink, Does::PutOnDesktop]));
         if is_file {
             parts.push(self.part(Does::UseAsTemplate));
         }
@@ -277,6 +291,10 @@ impl Around<'_> {
             parts.extend(self.parts([Does::Undo, Does::SelectAll]));
             return Menu { name: "search-empty-part", row: Vec::new(), parts };
         }
+        if *self.at == Where::Shared {
+            parts.push(self.part(Does::SelectAll));
+            return Menu { name: "shared-empty-part", row: Vec::new(), parts };
+        }
         if *self.at == Where::Recent {
             parts.extend(self.parts([Does::Undo, Does::SelectAll]));
             parts.push(Part::Rule);
@@ -287,7 +305,7 @@ impl Around<'_> {
             parts.push(self.part(Does::SelectAll));
             return Menu { name: "earlier-empty-part", row: Vec::new(), parts };
         }
-        parts.push(self.news());
+        parts.extend(self.news());
         parts.extend(self.parts([Does::Paste, Does::PasteLink, Does::Undo]));
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::SelectAll, Does::OpenInTerminal, Does::EarlierVersions]));
@@ -352,9 +370,13 @@ impl Around<'_> {
         Part::More { id: "group", words: t!("file-kit-line-group"), icon: None, parts }
     }
 
-    /// "New", with a folder, the system's templates and the person's own.
+    /// "New", with a folder, the system's templates and the person's own. A
+    /// computer's folder has none: it holds what the computer shares.
     #[must_use]
-    pub fn news(&self) -> Part {
+    pub fn news(&self) -> Option<Part> {
+        if matches!(self.at, Where::Folder(path) if computer_of(path).is_some()) {
+            return None;
+        }
         let (systems, own): (Vec<_>, Vec<_>) =
             self.templates.iter().partition(|template| template.is_systems());
         let made = |from: Vec<&Template>| {
@@ -368,7 +390,8 @@ impl Around<'_> {
             parts.push(Part::Rule);
         }
         parts.push(self.part(Does::OpenTemplates));
-        Part::More { id: "new", words: t!("file-kit-line-new"), icon: Some("list-add"), parts }
+        let words = t!("file-kit-line-new");
+        Some(Part::More { id: "new", words, icon: Some("list-add"), parts })
     }
 
     /// The menu of Computer's empty part.
@@ -412,12 +435,92 @@ impl Around<'_> {
         self.drive.filter(|drive| drive.can_be_ejected()).map(|_| self.part(Does::Eject))
     }
 
+    /// The menu of the phone or the camera that is chosen, in Computer and
+    /// in the sidebar.
+    #[must_use]
+    pub fn phone(&self) -> Menu {
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.push(Part::Rule);
+        parts.extend(self.brings_in());
+        parts.push(self.part(Does::Disconnect));
+        Menu { name: "phone", row: Vec::new(), parts }
+    }
+
+    /// The menu of Network: of the place or the computer that is chosen
+    /// there, or of its empty part.
+    fn network(&self) -> Menu {
+        if self.place.is_some() {
+            return self.place();
+        }
+        if self.computer.is_some() {
+            let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+            parts.extend(self.signs_in());
+            parts.extend([Part::Rule, self.part(Does::CopyAddress)]);
+            return Menu { name: "other-computer", row: Vec::new(), parts };
+        }
+        let parts = self.parts([Does::Connect, Does::ReadAgain]);
+        Menu { name: "network-empty-part", row: Vec::new(), parts }
+    }
+
+    /// The menu of a place on another computer, in Network and in the
+    /// sidebar.
+    #[must_use]
+    pub fn place(&self) -> Menu {
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.extend(self.signs_in());
+        parts.push(Part::Rule);
+        parts.push(self.part(Does::Disconnect));
+        parts.extend(match self.place {
+            Some(place) if place.is_kept => self.parts([Does::RenameHere, Does::Forget]),
+            _ => self.parts([Does::KeepPlace]),
+        });
+        parts.extend([Part::Rule, self.part(Does::CopyAddress)]);
+        Menu { name: "network-place", row: Vec::new(), parts }
+    }
+
+    /// The line that signs in to the other computer in a terminal, which one
+    /// lets people do that lets them in by SSH.
+    fn signs_in(&self) -> Option<Part> {
+        let is_ssh = match (self.place, self.computer) {
+            (Some(place), _) => place.address.kind == network::Kind::Sftp,
+            (None, Some(computer)) => words::by_ssh(computer).is_some(),
+            (None, None) => false,
+        };
+        is_ssh.then(|| self.part(Does::OpenInTerminal))
+    }
+
+    /// The menu of Network's heading in the sidebar.
+    #[must_use]
+    pub fn sidebar_network(&self) -> Menu {
+        let mut parts = self.of_pressed([Does::Open, Does::OpenInTab, Does::OpenInWindow]);
+        parts.extend([Part::Rule, self.part(Does::Connect)]);
+        Menu { name: "sidebar-network", row: Vec::new(), parts }
+    }
+
+    /// Whether there is a phone whose photos can be brought in. What plays
+    /// music has none.
+    #[must_use]
+    pub fn brings_photos(&self) -> bool {
+        self.phone.is_some_and(|phone| phone.kind != Kind::Player)
+    }
+
+    fn brings_in(&self) -> Option<Part> {
+        self.brings_photos().then(|| self.part(Does::BringIn))
+    }
+
     /// The menu of a tab.
     #[must_use]
     pub fn tab(&self) -> Menu {
         let beside = if self.two_sides { Does::SidesToTabs } else { Does::TabBeside };
-        let mut parts =
-            self.parts([Does::NewTab, Does::PinTab, Does::DuplicateTab, Does::TabToWindow, beside]);
+        let mut parts = self.parts([
+            Does::NewTab,
+            Does::PinTab,
+            Does::DuplicateTab,
+            Does::TabLeft,
+            Does::TabRight,
+            Does::TabToWindow,
+            beside,
+        ]);
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::CloseTab, Does::CloseOthers, Does::Reopen]));
         Menu { name: "tab", row: Vec::new(), parts }
@@ -536,7 +639,8 @@ impl Around<'_> {
         let mut parts = vec![self.organize()];
         let has_chosen = !self.chosen.is_empty();
         match self.at {
-            Where::Administrator(_) | Where::Earlier(_) => {}
+            // The page that brings in photos has buttons of its own.
+            Where::Administrator(_) | Where::Earlier(_) | Where::Photos(_) => {}
             Where::Trash => parts.extend(self.parts([
                 Does::PutBack,
                 Does::PutBackTo,
@@ -549,12 +653,32 @@ impl Around<'_> {
                 if self.drive.is_some_and(|drive| drive.path().is_some()) {
                     parts.push(self.part(Does::WhatUsesSpace));
                 }
+                if self.phone.is_some() {
+                    parts.extend(self.of_pressed([Does::Open]));
+                    parts.extend(self.brings_in());
+                    parts.push(self.part(Does::Disconnect));
+                }
             }
+            Where::Network => {
+                if self.place.is_some() || self.computer.is_some() {
+                    parts.extend(self.of_pressed([Does::Open]));
+                }
+                parts.push(self.part(Does::Connect));
+                if self.place.is_some() {
+                    parts.push(self.part(Does::Disconnect));
+                }
+            }
+            Where::Shared => parts.extend(has_chosen.then(|| self.opens())),
             Where::Search(_) => parts.push(self.shows_in_its_folder()),
             Where::Recent => {
                 parts.extend(has_chosen.then(|| self.opens()));
                 parts.push(self.shows_in_its_folder());
                 parts.push(self.part(Does::TakeOffList));
+            }
+            // A computer's page has its shares and nothing else: nothing is
+            // made, shared or brought in there.
+            Where::Folder(path) if computer_of(path).is_some() => {
+                parts.extend(has_chosen.then(|| self.opens()));
             }
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
@@ -562,10 +686,13 @@ impl Around<'_> {
                     parts.extend(self.parts([Does::CopyBeside, Does::MoveBeside]));
                 } else {
                     parts.push(self.shares());
-                    parts.push(self.news());
+                    parts.extend(self.news());
                 }
             }
-            Where::Folder(_) => parts.push(self.news()),
+            Where::Folder(_) => {
+                parts.extend(self.news());
+                parts.extend(self.brings_in());
+            }
         }
         if self.by_size {
             parts.push(self.part(Does::LargestFiles));
@@ -583,7 +710,12 @@ impl Around<'_> {
     fn organize(&self) -> Part {
         let mut parts = self.parts([Does::Undo, Does::Redo]);
         parts.push(Part::Rule);
-        parts.extend(self.parts([Does::SelectAll, Does::SelectByName, Does::SelectOthers]));
+        parts.extend(self.parts([
+            Does::SelectAll,
+            Does::SelectByName,
+            Does::SelectKind,
+            Does::SelectOthers,
+        ]));
         parts.push(Part::Rule);
         parts.push(self.part(Does::TwoSides));
         parts.push(Part::More {
@@ -636,7 +768,7 @@ impl Around<'_> {
             id: "share",
             words: t!("file-kit-line-share"),
             icon: Some("share"),
-            parts: self.parts([Does::CopyPath]),
+            parts: self.parts([Does::ShareWithPeople, Does::ShareOnNetwork, Does::CopyPath]),
         }
     }
 

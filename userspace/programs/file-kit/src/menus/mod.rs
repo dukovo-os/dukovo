@@ -39,6 +39,7 @@ pub use around::{Around, Goal};
 pub use templates::{Template, made_folder as made_templates_folder, own_templates};
 
 use crate::order::{Column, Groups};
+use crate::phones::words::Action;
 
 /// Writes [`Does`] with the ID, the picture and the keys of what has no
 /// more to say than that.
@@ -175,6 +176,10 @@ does! {
     PinTab, "pin", Some("pin"), [];
     /// Opens a tab at the same place.
     DuplicateTab, "duplicate-tab", None, [];
+    /// Has the tab change places with the one before it.
+    TabLeft, "tab-left", None, [];
+    /// Has the tab change places with the one after it.
+    TabRight, "tab-right", None, [];
     /// Gives the tab a window of its own.
     TabToWindow, "tab-to-window", None, [];
     /// Shows the tab beside the one in front.
@@ -209,6 +214,12 @@ does! {
     ExtractTo, "extract-to", None, [];
     /// Packs what is chosen into an archive, after a window asked how.
     Compress, "compress", Some("package-x-generic"), [];
+    /// Shares the folder with people here or on the network.
+    Share, "share", Some("share"), [];
+    /// Shares it with people of this computer.
+    ShareWithPeople, "share-with-people", Some("system-users"), [];
+    /// Shares it with computers on the network.
+    ShareOnNetwork, "share-on-network", Some("network-workgroup"), [];
     /// Shows the file or the folder as it was before.
     EarlierVersions, "previous-versions", Some("clock"), [];
     /// Opens the folder in a new tab.
@@ -262,6 +273,8 @@ does! {
     Duplicate, "duplicate", None, ["Ctrl+D"];
     /// Makes a link beside it.
     MakeLink, "make-link", Some("insert-link"), [];
+    /// Makes a link in the Desktop folder.
+    PutOnDesktop, "put-on-desktop", Some("user-desktop"), [];
 
     /// Makes a folder.
     NewFolder, "new-folder", Some("folder-new"), ["Ctrl+Shift+N"];
@@ -293,6 +306,8 @@ does! {
     SelectAll, "select-all", None, ["Ctrl+A"];
     /// Chooses what is not chosen, and nothing else.
     SelectOthers, "select-others", None, ["Ctrl+Shift+I"];
+    /// Chooses all of the kinds that what is chosen has.
+    SelectKind, "select-kind", None, [];
     /// Chooses by a part of the name.
     SelectByName, "select-by-name", None, ["Ctrl+Shift+S"];
 
@@ -348,6 +363,20 @@ does! {
     RenameDrive, "rename-drive", Some("edit-rename"), [];
     /// Opens the drive with its largest folders first.
     WhatUsesSpace, "what-uses-space", None, [];
+    /// Shows the photos of the phone by day, to bring some in.
+    BringIn, "bring-in", Some("camera-photo"), [];
+    /// Lets go of the phone, so that it can be unplugged, or of the place on
+    /// another computer.
+    Disconnect, "disconnect", Some("media-eject"), [];
+
+    /// Asks for the address of a folder on another computer.
+    Connect, "connect", Some("network-workgroup"), ["Ctrl+Shift+K"];
+    /// Has the place on another computer there again after the next sign-in.
+    KeepPlace, "keep-place", Some("starred"), [];
+    /// Leaves the place on another computer, and forgets its password.
+    Forget, "forget", Some("list-remove"), [];
+    /// Copies the address that other computers know it by.
+    CopyAddress, "copy-address", Some("edit-copy"), [];
     /// Looks for the largest files in the folder and below.
     LargestFiles, "largest-files", None, [];
 
@@ -379,6 +408,36 @@ does! {
 }
 
 impl Does {
+    /// Whether it does something with files or with which are chosen, so that
+    /// its key does nothing while a person types a name or an address.
+    #[must_use]
+    pub fn is_for_files(&self) -> bool {
+        matches!(
+            self,
+            Does::Open
+                | Does::OpenInTab
+                | Does::OpenInWindow
+                | Does::Preview
+                | Does::Cut
+                | Does::Copy
+                | Does::Paste
+                | Does::PasteLink
+                | Does::CopyPath
+                | Does::Duplicate
+                | Does::NewFolder
+                | Does::Rename
+                | Does::Trash
+                | Does::DeleteForGood
+                | Does::Undo
+                | Does::Redo
+                | Does::SelectAll
+                | Does::SelectOthers
+                | Does::SelectKind
+                | Does::SelectByName
+                | Does::Properties
+        )
+    }
+
     /// The standard command that the line is, if it is one that every app
     /// has: the keys that a person gives to that are the line's too, and
     /// its files go through the clipboard as an answer to the person.
@@ -468,6 +527,8 @@ fn plain_words(does: &Does) -> Text {
         Does::NextTab => t!("file-kit-line-next-tab"),
         Does::TabBefore => t!("file-kit-line-tab-before"),
         Does::DuplicateTab => t!("file-kit-line-duplicate-tab"),
+        Does::TabLeft => t!("file-kit-line-tab-left"),
+        Does::TabRight => t!("file-kit-line-tab-right"),
         Does::TabToWindow => t!("file-kit-line-tab-to-window"),
         Does::TabBeside => t!("file-kit-line-tab-beside"),
         Does::SidesToTabs => t!("file-kit-line-sides-to-tabs"),
@@ -484,6 +545,9 @@ fn plain_words(does: &Does) -> Text {
         Does::ExtractHere => t!("file-kit-line-extract-here"),
         Does::ExtractTo => t!("file-kit-line-extract-to"),
         Does::Compress => t!("file-kit-line-compress"),
+        Does::Share => t!("file-kit-line-share-it"),
+        Does::ShareWithPeople => t!("file-kit-line-share-with-people"),
+        Does::ShareOnNetwork => t!("file-kit-line-share-on-network"),
         Does::EarlierVersions => t!("file-kit-line-earlier-versions"),
         Does::OpenInTab => t!("file-kit-line-open-in-tab"),
         Does::OpenInWindow => t!("file-kit-line-open-in-window"),
@@ -509,6 +573,7 @@ fn plain_words(does: &Does) -> Text {
         Does::MoveBeside => t!("file-kit-line-move-beside"),
         Does::Duplicate => t!("file-kit-line-duplicate"),
         Does::MakeLink => t!("file-kit-line-make-link"),
+        Does::PutOnDesktop => t!("file-kit-line-put-on-desktop"),
         Does::NewFolder => t!("file-kit-line-new-folder"),
         Does::NewFolderWithThese => t!("file-kit-line-new-folder-with-these"),
         Does::UseAsTemplate => t!("file-kit-line-use-as-template"),
@@ -520,6 +585,7 @@ fn plain_words(does: &Does) -> Text {
         Does::EmptyTrash => t!("file-kit-line-empty-trash"),
         Does::SelectAll => t!("file-kit-line-select-all"),
         Does::SelectOthers => t!("file-kit-line-select-others"),
+        Does::SelectKind => t!("file-kit-line-select-kind"),
         Does::SelectByName => t!("file-kit-line-select-by-name"),
         Does::Larger => t!("file-kit-line-larger"),
         Does::Smaller => t!("file-kit-line-smaller"),
@@ -546,6 +612,12 @@ fn plain_words(does: &Does) -> Text {
         Does::Unlock => t!("file-kit-line-unlock"),
         Does::RenameDrive => t!("file-kit-line-rename-drive"),
         Does::WhatUsesSpace => t!("file-kit-line-what-uses-space"),
+        Does::BringIn => t!("file-kit-line-bring-in"),
+        Does::Disconnect => Action::Disconnect.words(),
+        Does::Connect => t!("file-kit-line-connect"),
+        Does::KeepPlace => t!("file-kit-line-keep-place"),
+        Does::Forget => t!("file-kit-line-forget"),
+        Does::CopyAddress => t!("file-kit-line-copy-address"),
         Does::LargestFiles => t!("file-kit-line-largest-files"),
         Does::Properties => t!("file-kit-line-properties"),
         Does::FolderProperties => t!("file-kit-line-folder-properties"),

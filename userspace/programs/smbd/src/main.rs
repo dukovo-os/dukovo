@@ -13,25 +13,6 @@
 
 #![forbid(unsafe_code)]
 
-mod auth;
-mod commands;
-mod crypto;
-mod fs;
-#[cfg(test)]
-mod fuzz;
-mod info;
-mod listener;
-mod lsa;
-mod negotiate;
-mod rpc;
-mod sd;
-mod state;
-mod sys;
-#[cfg(test)]
-mod tests;
-mod wire;
-mod worker;
-
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: smbd [--worker]";
@@ -45,8 +26,8 @@ encrypted. Spark runs it while sharing is on: see share(1).
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
-        [] => listener::run(),
-        ["--worker"] => worker::run(),
+        [] => smbd::listen(),
+        ["--worker"] => smbd::work(),
         ["--help" | "-h"] => {
             println!("{USAGE}\n\n{HELP}");
             ExitCode::SUCCESS

@@ -429,6 +429,7 @@ fn role_of_kind(role: Kit) -> Role {
         // AccessKit has no view the graphics card draws; it is an object
         // embedded in the window.
         Kit::EmbeddedObject => Role::GpuView,
+        Kit::Splitter => Role::Separator,
         _ => Role::Unknown,
     }
 }

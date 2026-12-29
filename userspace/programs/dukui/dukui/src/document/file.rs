@@ -13,6 +13,7 @@
 //! typed takes the ending of the file. A `Mixed` file is saved with each
 //! break as the text holds it, so a line typed into one keeps `\n`.
 
+use std::cell::Cell;
 use std::error::Error;
 use std::fmt;
 
@@ -122,6 +123,28 @@ impl fmt::Display for Unencodable {
 
 impl Error for Unencodable {}
 
+thread_local! {
+    /// While this thread writes a draft, whether [`TextDocument::encode`]
+    /// took another encoding for it than it was given.
+    static FOR_DRAFT: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Calls `write`, in which [`TextDocument::encode`] never fails, and says as
+/// well whether a text is in another encoding for that.
+pub(super) fn for_draft<R>(write: impl FnOnce() -> R) -> (R, bool) {
+    /// Ends it when `write` panics as well.
+    struct Ends;
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            FOR_DRAFT.set(None);
+        }
+    }
+    FOR_DRAFT.set(Some(false));
+    let _ends = Ends;
+    let written = write();
+    (written, FOR_DRAFT.get().unwrap_or_default())
+}
+
 impl TextDocument {
     /// Reads a file's bytes as they are found: by their byte order mark if
     /// they have one, as UTF-8 if they are valid UTF-8, and otherwise as
@@ -168,7 +191,8 @@ impl TextDocument {
     ///
     /// If `encoding` is a legacy one and a character of the document has no
     /// spelling in it, which names the first. UTF-8 and UTF-16 spell every
-    /// character.
+    /// character. A draft that DukUI keeps of the document meanwhile holds
+    /// such a text in UTF-8, so nothing is lost.
     pub fn encode(
         &self,
         encoding: Encoding,
@@ -195,7 +219,13 @@ impl TextDocument {
                     Ok(())
                 })?;
             }
-            Encoding::Legacy(legacy) => self.encode_legacy(legacy, line_ending, &mut bytes)?,
+            Encoding::Legacy(legacy) => match self.encode_legacy(legacy, line_ending, &mut bytes) {
+                Err(_) if FOR_DRAFT.get().is_some() => {
+                    FOR_DRAFT.set(Some(true));
+                    return self.encode(Encoding::Utf8Bom, line_ending);
+                }
+                encoded => encoded?,
+            },
         }
         Ok(bytes)
     }

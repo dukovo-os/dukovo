@@ -8,8 +8,12 @@ use std::sync::Arc;
 
 use dukui::{Text, t};
 use file_work::ask::Doing;
+use file_work::is_in;
+use file_work::network::{Computer, Place, State};
+use file_work::phones::Phone;
 use file_work::places::{Keeper, closed, in_the_way, is_app, names_apart};
-use file_work::plan::{Act, Item as Planned};
+use file_work::plan::{Act, Item as Planned, Rights};
+use file_work::shared::Off;
 use launchers::openers::Opener;
 use settings_file::files::Look;
 
@@ -19,7 +23,7 @@ use crate::drives::Drive;
 use crate::kinds;
 use crate::list::{Item, What};
 use crate::paste::Pasting;
-use crate::places::{Places, Where};
+use crate::places::{NETWORK, PHONES, Places, Where, computer_of, has_trash};
 use crate::settings::{Favorite, PLACES_MOST};
 use crate::views::View;
 use crate::work::words;
@@ -51,6 +55,18 @@ pub struct Around<'a> {
     /// The drive that is chosen in Computer, or was pressed there or in the
     /// sidebar.
     pub drive: Option<&'a Drive>,
+    /// The phone or camera that is chosen in Computer, was pressed there or
+    /// in the sidebar, or has the folder shown.
+    pub phone: Option<&'a Phone>,
+    /// Whether files are being copied from that one, or to it.
+    pub phone_works: bool,
+    /// The place on another computer that is chosen in Network, or was
+    /// pressed there or in the sidebar.
+    pub place: Option<&'a Place>,
+    /// The other computer that is chosen in Network, or was pressed there.
+    pub computer: Option<&'a Computer>,
+    /// What the person's managers keep them from.
+    pub off: &'a [Off],
     /// How many rows there are.
     pub rows: usize,
     /// The apps that open what is chosen, the one that does so by itself
@@ -101,6 +117,11 @@ impl<'a> Around<'a> {
             view,
             chosen: &[],
             drive: None,
+            phone: None,
+            phone_works: false,
+            place: None,
+            computer: None,
+            off: &[],
             rows: 0,
             openers: &[],
             pasting: Pasting::Nothing,
@@ -136,6 +157,11 @@ impl<'a> Around<'a> {
         // A row of what is no folder is known by its whole path.
         let folder = self.at.path().unwrap_or("/");
         self.chosen.iter().map(move |item| item.path(folder))
+    }
+
+    /// Whether what is deleted here goes to the Trash.
+    fn has_trash(&self) -> bool {
+        self.folder().is_none_or(has_trash)
     }
 
     /// Whether the one thing that is chosen is an installed app.
@@ -199,15 +225,32 @@ impl<'a> Around<'a> {
             Does::Undo if self.undo.is_none() => Some(t!("file-kit-cannot-undo")),
             Does::Redo if self.redo.is_none() => Some(t!("file-kit-cannot-redo")),
             Does::Reopen if !self.closed_tabs => Some(t!("file-kit-cannot-reopen")),
-            Does::CloseOthers | Does::TabToWindow | Does::TabBeside if self.alone => {
+            Does::CloseOthers
+            | Does::TabToWindow
+            | Does::TabBeside
+            | Does::TabLeft
+            | Does::TabRight
+                if self.alone =>
+            {
                 Some(t!("file-kit-cannot-alone"))
             }
             Does::RenameDrive if self.drive.is_some_and(Drive::is_read_only) => {
                 self.drive.and_then(Drive::note)
             }
+            Does::Connect if self.off.contains(&Off::Connecting) => {
+                Some(t!("file-kit-cannot-managers"))
+            }
+            Does::Disconnect if self.place.is_some_and(|place| place.state != State::Connected) => {
+                Some(t!("file-kit-cannot-not-connected"))
+            }
+            // A phone does one thing at a time.
+            Does::Disconnect | Does::Rename if self.phone_works => {
+                Some(t!("file-kit-cannot-phone-works"))
+            }
             Does::SelectAll | Does::SelectOthers | Does::SelectByName if self.rows == 0 => {
                 Some(t!("file-kit-cannot-choose"))
             }
+            Does::SelectKind if self.chosen.is_empty() => Some(t!("file-kit-cannot-with-nothing")),
             Does::EmptyTrash if *self.at == Where::Trash && self.rows == 0 => {
                 Some(t!("file-kit-cannot-empty"))
             }
@@ -220,8 +263,31 @@ impl<'a> Around<'a> {
             }
             Does::Paste | Does::PasteLink | Does::NewFolder | Does::NewFrom(_) => self.shut_here(),
             Does::PasteInto => self.paths().next().and_then(|path| self.shut(&path)),
+            Does::Share | Does::ShareWithPeople | Does::ShareOnNetwork => {
+                self.refusal_to_share(does)
+            }
             _ => self.refusal_for_chosen(does),
         }
+    }
+
+    /// Why the folder that is chosen, or the one shown, cannot be shared.
+    fn refusal_to_share(&self, does: &Does) -> Option<Text> {
+        let path = match (self.at, self.chosen) {
+            (Where::Administrator(_), _) => return Some(t!("file-kit-cannot-looking")),
+            (Where::Earlier(_), _) => return Some(t!("file-kit-cannot-in-the-past")),
+            (Where::Trash, _) => return Some(t!("file-kit-cannot-here")),
+            (Where::Folder(path), []) => path.clone(),
+            (_, [item]) if item.is_folder() => self.paths().next()?,
+            _ => return Some(t!("file-kit-cannot-share")),
+        };
+        if [NETWORK, PHONES].iter().any(|elsewhere| is_in(&path, elsewhere)) {
+            return Some(t!("file-kit-cannot-share-elsewhere"));
+        }
+        if *does == Does::ShareWithPeople && self.off.contains(&Off::Sharing) {
+            return Some(t!("file-kit-cannot-managers"));
+        }
+        let all = Act::Rights(Rights { inside: true, ..Rights::default() });
+        in_the_way(&all, &Planned::new(path), self.places.home()).map(words::kept)
     }
 
     /// The part of [`Around::refusal`] for what is done with files.
@@ -235,6 +301,7 @@ impl<'a> Around<'a> {
             Does::Rename => Act::Rename,
             Does::Copy | Does::CopyTo | Does::CopyInto(_) | Does::CopyBeside => Act::Copy,
             Does::Duplicate | Does::MakeLink | Does::UseAsTemplate => Act::Copy,
+            Does::PutOnDesktop => Act::Copy,
             Does::ExtractHere | Does::ExtractTo | Does::Compress => Act::Copy,
             Does::PutBack | Does::PutBackTo => Act::PutBack,
             Does::CopyPath
@@ -275,6 +342,7 @@ impl<'a> Around<'a> {
                 Does::Rename
                     | Does::Duplicate
                     | Does::MakeLink
+                    | Does::PutOnDesktop
                     | Does::ExtractHere
                     | Does::Compress
                     | Does::NewFolderWithThese
@@ -297,8 +365,16 @@ impl<'a> Around<'a> {
     /// Why `does`, which is `act`, cannot be done with files as they were:
     /// they can be looked at, and copied to somewhere else.
     fn refusal_in_the_past(&self, does: &Does, act: &Act) -> Option<Text> {
-        let is_put_beside =
-            matches!(does, Does::Duplicate | Does::MakeLink | Does::ExtractHere | Does::Compress);
+        // A link would lead to what the past has, so it is refused like what
+        // goes beside its file.
+        let is_put_beside = matches!(
+            does,
+            Does::Duplicate
+                | Does::MakeLink
+                | Does::PutOnDesktop
+                | Does::ExtractHere
+                | Does::Compress
+        );
         let may_be = matches!(act, Act::Look | Act::Copy | Act::PutBack) && !is_put_beside;
         if may_be { None } else { self.shut_here() }
     }
@@ -337,13 +413,21 @@ impl<'a> Around<'a> {
             Where::Folder(path) => self.shut(path),
             Where::Administrator(_) => Some(t!("file-kit-cannot-looking")),
             Where::Earlier(_) => Some(t!("file-kit-cannot-in-the-past")),
-            Where::Computer | Where::Trash | Where::Recent | Where::Search(_) => {
-                Some(t!("file-kit-cannot-here"))
-            }
+            Where::Computer
+            | Where::Trash
+            | Where::Recent
+            | Where::Shared
+            | Where::Network
+            | Where::Search(_)
+            | Where::Photos(_) => Some(t!("file-kit-cannot-here")),
         }
     }
 
     fn shut(&self, folder: &str) -> Option<Text> {
+        if computer_of(folder).is_some() {
+            // It holds what the computer shares, and nothing else.
+            return Some(t!("file-kit-cannot-here"));
+        }
         closed(folder, self.places.home()).map(words::kept)
     }
 
@@ -361,6 +445,7 @@ impl<'a> Around<'a> {
             Does::PinTab => t!("file-kit-line-pin-tab"),
             Does::Rename => t!("file-kit-line-rename", count = count),
             Does::CopyPath => t!("file-kit-line-copy-path", count = count),
+            Does::Trash if !self.has_trash() => t!("file-kit-line-delete"),
             Does::CopyInto(path) | Does::MoveInto(path) => self.goal(path),
             Does::Go(path) => self.places.words(path),
             Does::OpenWith(app) => {
@@ -379,6 +464,9 @@ impl<'a> Around<'a> {
     /// A new file has the icon of its kind, one of the person's own templates
     /// that of templates.
     fn icon(&self, does: &Does) -> Option<&'static str> {
+        if *does == Does::Trash && !self.has_trash() {
+            return Does::DeleteForGood.icon();
+        }
         let Does::NewFrom(path) = does else { return does.icon() };
         let template = self.templates.iter().find(|template| template.path == *path);
         template.filter(|template| template.is_systems()).map_or(does.icon(), |template| {

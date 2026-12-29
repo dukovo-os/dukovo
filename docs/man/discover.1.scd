@@ -30,14 +30,15 @@ SERVICE  TYPE               AT                 ADDRESSES
 b        _workstation._tcp  b.local:9          192.168.50.2,fd50::2
 printer  _ipp._tcp          printer.local:631  192.168.50.7
 
-DEVICE        TYPES                     ENDPOINT               DESCRIBED AT
-192.168.50.9  wsdp:Device pub:Computer  urn:uuid:4f0b6a4e-...  http://192.168.50.9:5357/4f0b6a4e-...
+DEVICE        NAME       TYPES                     ENDPOINT               DESCRIBED AT
+192.168.50.9  STUDY-PC   wsdp:Device pub:Computer  urn:uuid:4f0b6a4e-...  http://192.168.50.9:5357/4f0b6a4e-...
 ```
 
 A service's name is its instance's, AT is its machine's name and port,
 and its addresses are IPv4 ones first. A device is listed by the address
-it answered from, with the types it says it is, the URN it keeps, and
-where it describes itself. A machine that offers its services by both is
+it answered from, with its name if it is a Windows computer that gave
+one, the types it says it is, the URN it keeps, and where it describes
+itself. A machine that offers its services by both is
 listed in each table.
 
 A program in a bundle runs discover only with the network.local

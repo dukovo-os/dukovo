@@ -26,6 +26,7 @@ fn system(id: &str, name: &str, program: &str, arguments: &[&str], terminal: boo
         task_arguments: BTreeMap::new(),
         pages: Vec::new(),
         links: None,
+        app: None,
     }
 }
 

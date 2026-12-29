@@ -81,3 +81,66 @@ name = "tiny-skia"
 version = "0.12.0"
 sha256 = "47ffee5eaaf5527f630fb0e356b90ebdec84d5d18d937c5e440350f88c5a91ea"
 license = "BSD-3-Clause"
+
+# The messages of DukUI. The patch has the plural form of a number with 20
+# fraction digits or more looked up without a power of ten that overflows,
+# and lets a message choose by a literal and have more placeables than are
+# written. Each ended the program.
+[[crate]]
+name = "fluent-bundle"
+version = "0.16.0"
+sha256 = "01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4"
+license = "Apache-2.0 OR MIT"
+
+# The parser of DukUI's messages. The patch has it report an escape that a
+# letter other than ASCII cuts off, where it panicked and ended the program.
+[[crate]]
+name = "fluent-syntax"
+version = "0.12.0"
+sha256 = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
+license = "Apache-2.0 OR MIT"
+
+# The layout of DukUI's text. The patch counts the word separators of a line
+# that ends inside a cluster by what it is once shaped again. The count went
+# below zero, which ended a program built with overflow checks.
+[[crate]]
+name = "parley"
+version = "0.14.0"
+sha256 = "61c998861be0826caf644770d2c2471af7c8167d39094dc863fa02e46de7ae73"
+license = "Apache-2.0 OR MIT"
+
+# The line editor of the shell. The patch has it keep the lines that were
+# typed ahead while a command ran, of which it lost all but the first.
+[[crate]]
+name = "reedline"
+version = "0.52.1"
+sha256 = "cc0282eb061a7d039435f10075f22988e0dd7468901ee247a803021786afc662"
+license = "MIT"
+
+# The reader of WebP pictures. The patch corrects a debug assertion that
+# refused the brightest pixels of a nearly clear frame.
+[[crate]]
+name = "image-webp"
+version = "0.2.5"
+sha256 = "7c8d2831f3eb9706eeac62164959a288f12c047a3c53b353c6c00d5d60eb5c7f"
+license = "MIT OR Apache-2.0"
+
+# The SMB client's sessions, messages and transport. The patch has a session
+# encrypted wherever the server can, and not only where it demands it, and
+# tells what the client sent to begin with, by which smb(1) finds out whether
+# somebody on the way had the two settle on less than they could.
+[[crate]]
+name = "smb2"
+version = "0.39.0"
+sha256 = "fdf2efe6ebfe83abf0813ef2de818ed1095cb36a19e7b2f6d44b3226238b202f"
+license = "MIT OR Apache-2.0"
+
+# PDF files. The patch has its decoders of JPEG and GIF without the features
+# DukUI goes without: those of one processor, which are unsafe code, and
+# the palettes that only writing a GIF needs. It also has a gradient around
+# a point give back the memory that writing it takes.
+[[crate]]
+name = "krilla"
+version = "0.8.2"
+sha256 = "27da593198b20eeba65caeb73c2bbeec3e53ab08fa549898312ce81c4fce5e33"
+license = "MIT OR Apache-2.0"

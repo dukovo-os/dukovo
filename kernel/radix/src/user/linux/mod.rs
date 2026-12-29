@@ -74,7 +74,7 @@ use radix_mm::{Flags, HEAP, Kmalloc};
 
 pub(crate) use process::VFORK;
 pub use robust::ending;
-pub use seccomp::{exec_filter, exec_filter_permitted, prepare_start};
+pub use seccomp::{deny_in_user_map, exec_filter, exec_filter_permitted, prepare_start};
 pub use state::{LinuxProcess, LinuxThread, starting};
 
 use super::methods::{self, Answer};

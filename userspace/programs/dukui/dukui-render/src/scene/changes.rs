@@ -353,7 +353,7 @@ fn same_image(one: &Image, other: &Image) -> bool {
 }
 
 fn same_run(one: &Run, other: &Run) -> bool {
-    let Run { font, size, coords, glyphs, one_position, color, antialias } = one;
+    let Run { font, size, coords, glyphs, one_position, color, antialias, spelled: _ } = one;
     *font == other.font
         && *size == other.size
         && *coords == other.coords

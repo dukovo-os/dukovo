@@ -96,13 +96,12 @@ $ dukovo test
 A test marked `#[dukui::test(machine)]` needs a real Dukovo and runs on
 the test machine.
 
-`commands/counter.toml` records what the app's commands are, and a bundle
-built without it offers no command to scripts or AI clients. Keep it in
-the source tree: a test fails when the commands and their file differ,
-and shows the difference. `DUKUI_BLESS=1 dukovo test` writes the file
-again from the code, and with the `CI` variable set a missing file fails
-like a difference. On Windows, delete the file and run `dukovo test`, which
-writes a missing one.
+`commands/counter.toml` records what the app's commands are, and the
+bundle offers them to scripts and AI clients from it. `dukovo run`,
+`dukovo test` and `dukovo pack` write it from the code, so you never edit
+it. Keep it in the source tree, where a review sees each change of what
+the app offers. In a job, with the `CI` variable set, a file that is not
+what the code declares fails the test, with the difference.
 
 ## See it as you write it
 
@@ -139,7 +138,7 @@ asks for one, with the reason people will read. Then:
 $ dukovo pack
 ```
 
-writes the signed `.dkv` file to hand out, the same bytes on every system.
+writes the signed `.dkv` file to hand out.
 It is signed with your developer key, which `dukovo` makes the first time:
 `dukovo key copy` saves a copy, without which the people who have your app
 get no more updates from you.

@@ -94,6 +94,12 @@ nothing of the rest of the system. It is not run by hand. nfsd reads
 workers again if a share changed: a share taken away answers no more,
 and a share made *read-only* refuses writes from then on.
 
+A share is its own folder. When a worker starts, *authd*(8) opens the
+folder by its path, through no symbolic link in any part of it, and leaves
+the share out when another folder is there than the one that was shared,
+which its log says. A worker that runs goes on serving the folder it was
+given, under whatever name that is by then, and never another one.
+
 A file's handle names its share, its device and its inode number: it
 lasts through renames and through nfsd's restarts, and a file removed
 is gone (NFS4ERR_STALE).

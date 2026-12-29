@@ -8,7 +8,6 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -54,6 +53,15 @@ impl Runner {
 
     fn write(&self, path: &str, text: &str) {
         fs::write(self.at(path), text).unwrap();
+    }
+
+    /// Writes a program. A shell writes it: what this process has open for
+    /// writing is open for a moment in whatever another test starts just
+    /// then, and does not run.
+    fn program(&self, path: &str, script: &str) {
+        let write = r#"printf '%s' "$1" > "$0" && chmod 755 "$0""#;
+        let wrote = Command::new("sh").args(["-c", write]).arg(self.at(path)).arg(script).status();
+        assert!(wrote.unwrap().success());
     }
 
     /// What the job's steps wrote to `path`, as pairs of a name and a value.
@@ -171,12 +179,11 @@ fn only_the_dukovo_that_the_action_names_is_run() {
     fs::create_dir(&action).unwrap();
     fs::copy(Path::new(ACTION).join("setup.sh"), action.join("setup.sh")).unwrap();
     // What it asks for goes to a file, and what it gets is the one here.
-    runner.write(
+    runner.program(
         "bin/curl",
         "#!/bin/sh\nfor last; do :; done\necho \"$last\" >\"$HOME/asked\"\n\
          while [ \"$1\" != --output ]; do shift; done\ncp \"$HOME/served\" \"$2\"\n",
     );
-    fs::set_permissions(runner.at("bin/curl"), fs::Permissions::from_mode(0o755)).unwrap();
     fs::copy(PROGRAM, runner.at("home/served")).unwrap();
     let none = "# Nothing is released yet.\n";
     runner.write("action/programs", none);

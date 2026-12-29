@@ -14,7 +14,7 @@ use dukui::testing::{Modifiers, TestApp};
 use file_kit::search::Finder;
 use file_work::apps::{Along, Answer, Choose, Choosing, How, Kind, Manage, Recent, Refused};
 use file_work::ask::{self, Ask};
-use file_work::plan::{Moment, Seen};
+use file_work::plan::{Act, Moment, Seen};
 use file_work::said::{self, Group};
 use finding::ask::{Answer as Finds, Ask as Asks};
 use finding::class::Class;
@@ -25,7 +25,7 @@ use super::of_number;
 use crate::kept::Kept;
 use crate::pictured::Pictured;
 use crate::scratch::Scratch;
-use file_work::testing::Played;
+use file_work::testing::{Played, done as is_done};
 
 /// The number of the chooser in these tests.
 const NUMBER: u64 = 7;
@@ -114,6 +114,7 @@ fn chooser_where(
             vec![ask::Answer::App(Answer::Along(along.clone()))]
         }
         Ask::Manage(Manage::Chosen { files, .. }) => vec![ask::Answer::App(takes(files))],
+        Ask::Do(_) => vec![is_done(None, Vec::new())],
         _ => Vec::new(),
     });
     let finder = Finder::at(home.path(".find"), home.path(""));
@@ -334,6 +335,24 @@ fn a_file_dropped_from_another_program_is_shown_where_it_is_and_stays_there() {
 }
 
 #[test]
+fn a_file_that_is_dragged_in_the_chooser_goes_where_it_is_dropped() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::One, texts()));
+    // A press on a row that is not chosen draws a frame.
+    app.click(Role::Row, "notes.txt");
+    app.advance(Duration::from_secs(1));
+    app.drag((Role::Row, "notes.txt"), (Role::Row, "taxes"));
+    let work = loop {
+        if let Ask::Do(work) = docd.asked() {
+            break work;
+        }
+    };
+    assert_eq!(work.act, Act::Move);
+    let to = work.items.items[0].to.clone();
+    assert_eq!(to, Some(home.path("documents/taxes/notes.txt")));
+}
+
+#[test]
 fn a_kind_gives_no_ending_to_a_name_that_is_not_there() {
     let home = home();
     let (mut app, _docd) = chooser(&home, asks(How::Save(String::new()), texts()));
@@ -418,6 +437,21 @@ fn a_picture_is_found_by_its_name_and_other_files_stay_away() {
 }
 
 #[test]
+fn a_folder_that_was_found_is_opened_on_the_way_to_a_file() {
+    let home = home();
+    home.write("documents/taxes/2025.txt", "Paid");
+    let (mut app, docd) = chooser(&home, asks(How::One, texts()));
+    app.press("ctrl+f");
+    app.type_text("tax");
+    until(&mut app, Role::ListItem, "taxes");
+    app.click(Role::ListItem, "taxes");
+    app.settle();
+    app.click(Role::Button, "Choose");
+    until(&mut app, Role::Row, "2025.txt");
+    got_nothing(&docd);
+}
+
+#[test]
 fn a_folder_that_was_found_is_the_choice() {
     let home = home();
     let (mut app, docd) = chooser(&home, asks(How::Folder, Vec::new()));
@@ -481,6 +515,16 @@ fn escape_chooses_nothing() {
 }
 
 #[test]
+fn a_chooser_that_the_window_server_closes_chooses_nothing() {
+    let home = home();
+    let (mut app, docd) = chooser(&home, asks(How::Save("notes.txt".into()), texts()));
+    app.window(0).close();
+    app.settle();
+    assert_eq!(app.windows(), 0);
+    got_nothing(&docd);
+}
+
+#[test]
 fn a_chooser_has_one_tab_and_no_trash() {
     let home = home();
     let (mut app, _docd) = chooser(&home, asks(How::One, pictures()));
@@ -490,4 +534,13 @@ fn a_chooser_has_one_tab_and_no_trash() {
     app.settle();
     app.expect(Role::Heading, "Choose a file");
     assert_eq!(app.windows(), 1);
+}
+
+#[test]
+fn the_button_that_chooses_stands_first_and_cancel_last() {
+    let home = home();
+    let (mut app, _docd) = chooser(&home, asks(How::One, pictures()));
+    let choose = app.find(Role::Button, "Choose").place().unwrap();
+    let cancel = app.find(Role::Button, "Cancel").place().unwrap();
+    assert!(choose[0] < cancel[0], "{choose:?} {cancel:?}");
 }

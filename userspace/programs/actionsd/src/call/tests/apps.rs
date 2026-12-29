@@ -99,6 +99,26 @@ fn an_id_longer_than_the_window_server_takes_starts_nothing() {
 }
 
 #[test]
+fn a_program_that_was_not_opened_from_the_desktop_is_not_started_again() {
+    let mut world = World::new("refused");
+    let client = world.person_with(5, &[&board()]);
+    let refused = |world: &mut World| {
+        let call = world.call(client, &board(), "note.list", &json!({}));
+        assert_eq!(world.reaches(), [board().key]);
+        let why = "Close Atlas, and open it from the desktop.".to_owned();
+        let link = Err(Unreached::Refused(why.clone()));
+        world.calls.reached(&mut world.state, &board().key, link, world.now);
+        assert_eq!(world.starts(), []);
+        world.told(call, Told::NotSoOpened(why));
+    };
+    refused(&mut world);
+    // The person may have done it by the next call.
+    refused(&mut world);
+    world.call(client, &board(), "note.list", &json!({}));
+    world.app_is_reached(&board());
+}
+
+#[test]
 fn an_app_reached_after_everybody_gave_up_is_left() {
     let mut world = World::new("reached-late");
     let client = world.person_with(5, &[&board()]);
@@ -356,4 +376,32 @@ fn an_app_that_was_removed_is_left_and_its_calls_are_taken_back() {
     assert!(world.is_left(link));
     world.told(asker, Told::AppStopped);
     world.is_at_rest();
+}
+
+#[test]
+fn a_program_of_the_system_is_told_which_app_a_client_is() {
+    let told = |named: Named, sealed: bool| {
+        let mut world = World::new("told-which-app");
+        let mut app = notes();
+        if sealed {
+            app.from = crate::catalog::From::Sealed;
+        }
+        world.state.catalog = catalog(vec![app.clone(), assistant()]);
+        world.state.grants.allow_remotes(true);
+        let client = world.client_with(named, &[&app]);
+        world.call(client, &app, "note.show", &note("7"));
+        let link = world.app_runs(&app);
+        world.app_gets(link).client.app.map(|app| (app.id, app.key))
+    };
+    let assistant = || Some((assistant().key.id, assistant().key.key));
+    assert_eq!(told(declared(), true), assistant());
+    // What runs in an app has no more than it has.
+    assert_eq!(told(plugin("Web search", 9), true), assistant());
+    let inside = Named { owner: declared().owner, ..program(9) };
+    assert_eq!(told(inside, true), assistant());
+    let elsewhere = Named { inside: Some(crate::samples::assistant().key), ..remote(9) };
+    assert_eq!(told(elsewhere, true), assistant());
+    assert_eq!(told(typing(5), true), None);
+    // Another app does nothing for it that the app could not.
+    assert_eq!(told(declared(), false), None);
 }

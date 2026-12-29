@@ -7,6 +7,8 @@
 
 use file_kit::places::Where;
 
+use crate::network::settled;
+
 /// How many places the menu of Back or Forward lists.
 pub const LISTED: usize = 15;
 
@@ -45,7 +47,7 @@ impl<L> History<L> {
     /// At `place`, with nothing before it.
     #[must_use]
     pub fn at(place: Where) -> History<L> {
-        History { before: Vec::new(), now: place, after: Vec::new() }
+        History { before: Vec::new(), now: settled(place), after: Vec::new() }
     }
 
     /// Where the view is.
@@ -58,6 +60,7 @@ impl<L> History<L> {
     /// end then. Going where the view is already changes nothing, and
     /// answers false.
     pub fn go(&mut self, place: Where, left: L) -> bool {
+        let place = settled(place);
         if place == self.now {
             return false;
         }

@@ -314,9 +314,24 @@ fn a_client_of_another_login_session_is_remote_whatever_started_it() {
         let (named, questions) = asked(&report(processes), &typed());
         let named = named.unwrap();
         is_one_process(&named, 300, &Owner::Remote);
-        assert!(!named.local && questions.is_empty());
+        assert!(!named.local && named.app().is_none());
+        assert_eq!(questions, [300], "it could be in an app");
         assert!(matches!(named.shown, Client::Remote { over, .. } if over == came), "{named:?}");
     }
+}
+
+#[test]
+fn an_app_is_known_in_another_login_session_and_does_not_answer_there() {
+    let there = |process| Process { login: 77, login_kind: Some(LoginKind::Ssh), ..process };
+    let processes = || [there(actions()), there(mail())].into_iter().chain(runner().map(there));
+    let client = named(processes(), &declared());
+    is_one_process(&client, APP, &Owner::Remote);
+    assert_eq!(client.app(), Some(&AppKey { id: "org.example.mail".into(), key: "K".into() }));
+    // Nobody could say what it is held to.
+    assert_eq!(refused(processes(), &Told::default()), Refused::AppUnknown);
+    let local = named([actions(), mail()].into_iter().chain(runner()), &declared());
+    assert_eq!(Owner::App(local.app().unwrap().clone()), mails());
+    assert_eq!(named([actions(), shell(), terminal(TERMINAL)], &typed()).app(), None);
 }
 
 #[test]
@@ -331,7 +346,7 @@ fn nobody_is_local_when_the_desktop_s_session_is_unknown() {
         session: 0,
         terminals: &[TERMINAL],
         terminal: &terminal,
-        runs: &BTreeMap::new(),
+        runs: &BTreeMap::from([(300, Known::NoApp)]),
         plugin: None,
         typed: true,
         manage: false,

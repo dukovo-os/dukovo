@@ -29,6 +29,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::places::Keeper;
+use crate::shared::News;
 
 /// The most items or steps a plan done as root may have. What is in a
 /// folder that it names counts as none.
@@ -140,6 +141,10 @@ pub enum Asked {
     /// which comes with the `ok`: by it docd learns which app a process is,
     /// and which apps open a kind of file.
     Bundled,
+    /// A folder of the person's own names other people in its access list,
+    /// or names others than before, or was moved. authd takes note of it and
+    /// tells those who are new to it.
+    Shared(News),
 }
 
 /// Work that a sign-out waits for. It has no sentence in it: the words are
@@ -258,6 +263,7 @@ mod tests {
     use super::{APPS_AT, Asked, Doing, Refused, Running, Socket, Told, apps_folder, socket};
     use crate::is_in;
     use crate::places::Keeper;
+    use crate::shared::News;
 
     fn copying() -> Running {
         Running { doing: Doing::Copying, count: 214, left_s: Some(120), percent: Some(64), more: 0 }
@@ -275,6 +281,11 @@ mod tests {
         assert_eq!(line(&Asked::Allow { program: 412 }), r#"{"allow":{"program":412}}"#);
         assert_eq!(serde_json::to_string(&Told::End).unwrap(), r#""end""#);
         assert_eq!(line(&Asked::Bundled), r#""bundled""#);
+        let news = News { path: "/users/dana/lake".into(), was: None, with: vec![1001] };
+        assert_eq!(
+            line(&Asked::Shared(news)),
+            r#"{"shared":{"path":"/users/dana/lake","with":[1001]}}"#
+        );
     }
 
     #[test]

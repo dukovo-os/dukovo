@@ -40,8 +40,9 @@ use crate::desktop_icons::Id;
 use crate::desktop_icons::edit::Change as IconChange;
 use crate::desktop_icons::light::Light;
 use crate::desktops::Names;
+use crate::files::by_itself::ByItself;
 use crate::files::recent::FileAct;
-use crate::files::{self, ATLAS, Folders, Lists};
+use crate::files::{self, ATLAS, Folders, Lists, Opens};
 use crate::first_time::{self, Notice};
 use crate::icons::{Icons, Made};
 use crate::log;
@@ -72,6 +73,7 @@ mod copies;
 mod desktop_icons;
 mod own;
 mod papers;
+mod phones;
 mod previews;
 mod slides;
 mod startup;
@@ -81,6 +83,8 @@ mod work;
 pub use copies::CopiesCommand;
 pub use desktop_icons::{DesktopCommand, DesktopItem};
 pub use own::{Gone, OwnCommand};
+use phones::AllPhones;
+pub use phones::PhonesCommand;
 pub use previews::PreviewCommand;
 pub use slides::SlidesCommand;
 pub use startup::StartupCommand;
@@ -189,6 +193,8 @@ pub enum DeskCommand {
     Folders(Folders),
     /// Something of the work on files, or of the room for it.
     Work(WorkCommand),
+    /// Something of the phones and cameras that are plugged in.
+    Phones(PhonesCommand),
     /// A test has the files looked at as when their change was quiet.
     #[cfg(test)]
     SettingsOnceQuiet,
@@ -247,6 +253,9 @@ pub enum DeskCommand {
     /// Do what a line of a menu asks. What opens a panel is the panels' own
     /// to do.
     Do(Action),
+    /// Have Atlas open this for something that was plugged in, behind what
+    /// the person works in.
+    OpenByItself(Opens),
     /// Draw this app's icon large.
     Enlarge(String),
     /// The pins of a list are to be these.
@@ -336,6 +345,7 @@ impl Commands for DeskCommand {
             DeskCommand::Settings => "desk.settings",
             DeskCommand::Folders(_) => "desk.folders",
             DeskCommand::Work(_) => "desk.work",
+            DeskCommand::Phones(_) => "desk.phones",
             #[cfg(test)]
             DeskCommand::SettingsOnceQuiet => "desk.settings-once-quiet",
             DeskCommand::Wallpaper(_) => "desk.wallpaper",
@@ -351,6 +361,7 @@ impl Commands for DeskCommand {
             DeskCommand::Open { .. } => "desk.open",
             DeskCommand::Show(_) => "desk.show",
             DeskCommand::Do(_) => "desk.do",
+            DeskCommand::OpenByItself(_) => "desk.open-by-itself",
             DeskCommand::Enlarge(_) => "desk.enlarge",
             DeskCommand::Pins(..) => "desk.pins",
             DeskCommand::Places(..) => "desk.places",
@@ -433,6 +444,7 @@ pub struct Desk {
     /// Those of Atlas's list on the taskbar.
     lists: Lists,
     work: Work,
+    phones: AllPhones,
     /// bundled's list, once it came, and the launchers of the person's own
     /// with what was wrong in their files.
     bundles: Option<Vec<Launcher>>,
@@ -466,6 +478,7 @@ pub struct Desk {
     screens: Vec<shell::Screen>,
     session: ShellSession,
     list: Arc<ShellList>,
+    by_itself: ByItself,
     history: History,
     /// Raised with whatever may change what shows under the windows.
     ground: u64,
@@ -557,6 +570,7 @@ impl Desk {
             Some(socket) => Docd::new(socket),
             None => Docd::of(person.uid),
         });
+        let phones = AllPhones::new(person.uid);
         let own = places.home.join(windows::PERSONAL);
         let [favorites, recent] = files::kept_in(&places.home);
         let beside = [Path::new(AUDIO), &places.windows, &own, &favorites, &recent];
@@ -596,6 +610,7 @@ impl Desk {
             preferences,
             lists: Lists::default(),
             work,
+            phones,
             bundles: None,
             system,
             own: Vec::new(),
@@ -618,8 +633,9 @@ impl Desk {
             screens: Vec::new(),
             session: ShellSession::default(),
             list: Arc::default(),
-            ground: 0,
+            by_itself: ByItself::default(),
             history: History::default(),
+            ground: 0,
             now,
             machine: Machine::default(),
             launches: HashMap::new(),
@@ -1115,6 +1131,7 @@ impl Desk {
                 }
             }
             ShellEvent::Windows(list) => {
+                let list = self.by_itself.calls(list, self.now);
                 self.history.windows(&list.windows, self.now);
                 let showing = |list: &ShellList| {
                     list.desktops.iter().map(|d| (d.screen, d.shown)).collect::<Vec<_>>()
@@ -1249,6 +1266,14 @@ impl Desk {
         self.history.starting(app, &self.list.windows, self.now);
         self.usage.opened(app, &self.index.typed(typed), seconds(cx.now()));
         self.launch(app, task, folder, how, cx);
+    }
+
+    /// Has Atlas open what `opens` says, which no press or key asked for.
+    fn open_by_itself(&mut self, opens: Opens, cx: &mut ModelCx<Desk>) {
+        let (task, folder) = opens.start();
+        self.by_itself.starts(&self.list, self.now);
+        self.history.starting(ATLAS, &self.list.windows, self.now);
+        self.launch(ATLAS, task, folder, How::Quiet, cx);
     }
 
     /// Asks for `app` to be started, and tells the person if it is not.
@@ -1837,6 +1862,7 @@ impl Model for Desk {
             }
             DeskCommand::Folders(folders) => self.lists.folders = folders,
             DeskCommand::Work(command) => self.work_command(command, cx),
+            DeskCommand::Phones(command) => self.phones_command(command, cx),
             DeskCommand::Wallpaper(hung) => self.hung(hung, cx),
             DeskCommand::Slides(command) => self.slides_command(command, cx),
             DeskCommand::Look => {
@@ -1871,6 +1897,7 @@ impl Model for Desk {
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
             DeskCommand::Do(action) => self.act(action, cx),
+            DeskCommand::OpenByItself(opens) => self.open_by_itself(opens, cx),
             DeskCommand::Enlarge(id) => {
                 if let Some(work) = self.icons.enlarge(&id, &self.places.bundled) {
                     cx.spawn_blocking(|| work.draw(), DeskCommand::Icons);
@@ -1962,11 +1989,14 @@ impl Model for Desk {
         let previews =
             times.into_iter().flatten().min().map(|due| self.clock.time_of(due, self.now));
         let [work, starts, waits, room] = self.work_subscriptions();
+        let [phones, told] = self.phones_subscriptions();
         subscriptions![
             work,
             starts,
             waits,
             room,
+            phones,
+            told,
             previews.map(|due| at(due, |_| DeskCommand::Preview(PreviewCommand::Due))),
             shell::events(DeskCommand::Told),
             system::events(|_| DeskCommand::Look),

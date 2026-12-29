@@ -270,6 +270,30 @@ fn an_answer_is_an_object_whatever_the_value_is() {
     assert!(list["note.summarize-note"].get("output_schema").is_none());
 }
 
+#[test]
+fn an_answer_marks_the_words_that_somebody_else_wrote() {
+    let quoted = json!({"type": "string", "x-dukovo-quoted": true});
+    let alone = notes_text_of("returns = \"string\"", "returns = \"quoted\"");
+    assert_eq!(alone["properties"]["value"], quoted, "{alone}");
+    let in_a_record = |text: &str| {
+        text.replace("returns = \"string\"", "returns = \"note-summary\"")
+            .replace("name = \"title\", type = \"string\"", "name = \"title\", type = \"quoted\"")
+    };
+    let record = notes_text_entry(in_a_record)["output_schema"].clone();
+    assert_eq!(record["properties"]["title"], quoted, "{record}");
+}
+
+#[test]
+fn an_argument_is_never_the_words_of_somebody_else() {
+    let said = |changed: &str, to: &str| {
+        let text = NOTE.replace(changed, to);
+        assert_ne!(text, NOTE);
+        App::of(&[("commands/note.toml", &text)]).tested("note.new", "").said().join("\n")
+    };
+    let zoom = said("name = \"zoom\", type = \"f32\"", "name = \"zoom\", type = \"quoted\"");
+    assert!(zoom.contains("`zoom` of the type `quoted`, which only an answer has"), "{zoom}");
+}
+
 /// The answer's schema of `note.text` after `from` in the folder's text is
 /// `to`.
 fn notes_text_of(from: &str, to: &str) -> Value {

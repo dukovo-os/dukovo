@@ -26,6 +26,7 @@ impl Does {
                 | Does::ExtractHere
                 | Does::ExtractTo
                 | Does::Compress
+                | Does::Share
                 | Does::EarlierVersions
                 | Does::OpenInTerminal
                 | Does::Run

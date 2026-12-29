@@ -250,6 +250,27 @@ with no row.
 	so (*windowd.json*(5), *keys*). "Find a shortcut" takes what a key
 	does, or the keys themselves.
 
+*drives*
+	What the desktop does when you plug in a stick or a drive, a phone or a
+	camera, or put in a disc: it shows a notification, opens it in Atlas,
+	brings in the photos of a phone, or does nothing (*files.json*(5),
+	_drives_). Nothing on a drive or a phone ever runs by itself. Under it
+	are the drives that everyone on this computer may use. "Add a drive..."
+	offers those that are plugged in, and "Take back" makes one its owner's
+	alone again. An administrator is asked for both.
+
+*shared-folders*
+	The folders of this computer that others can come to, on the network
+	or with an account here, and who can do what with each. "Change" opens
+	Atlas's window for sharing, and "End" ends all of it: people here lose
+	their rights to the folder, which "Undo" gives back, and an
+	administrator is asked for a folder that is shared on the network
+	(*share*(1)). "Set your sharing password..." asks for the password that
+	other computers sign in with, beside your name. Under them are the
+	places on other computers that you keep, with how you sign in to each.
+	"Forget" forgets the place and its password; nothing on the other
+	computer changes.
+
 *atlas*
 	Atlas, the file manager (*files.json*(5)): what a new window shows,
 	where folders open that other programs show, how things are opened,
@@ -279,6 +300,17 @@ with no row.
 	that the app was handed and can use, where "Take back..." takes them
 	from it after a question. What you choose is kept by *bundled*(8). An
 	administrator chooses for everyone with *open*(1).
+
+*documents*
+	What the apps do with documents (*documents.json*(5)): whether these
+	save by themselves or when you press Save, and then also as you go to
+	another window. Under *Earlier versions*, whether new ones are kept, how
+	much of a drive those of one app may take, and what they take now, with
+	a bar and "Clear" for each app. "Unknown app" has those that were found
+	again on a drive whose list was lost. *Never saved* lists what you wrote and
+	gave no name: "Open" starts the app, which shows it again, and "Delete"
+	deletes it after a question. *Paper* is the size that apps print on,
+	your country's until you choose.
 
 *startup-apps*
 	What starts when you sign in: each app with a switch, how long it

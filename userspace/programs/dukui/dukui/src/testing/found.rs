@@ -126,7 +126,7 @@ pub(super) fn outline(tree: &Tree, top: u32) -> String {
 impl TestApp {
     /// The screen reader's tree of the window, once the window shows all
     /// it has been told.
-    pub(super) fn reader(&mut self) -> &Tree {
+    pub(crate) fn reader(&mut self) -> &Tree {
         self.show();
         self.tree()
     }
@@ -162,6 +162,13 @@ impl TestApp {
     fn window_node(&mut self) -> u32 {
         let tree = self.reader();
         tree.root().map(|root| root.id).expect("the screen reader has the window's tree")
+    }
+
+    /// All that the screen reader has of the window, a line for each element.
+    #[cfg(test)]
+    pub(crate) fn all_said(&mut self) -> String {
+        let window = self.window_node();
+        outline(self.tree(), window)
     }
 
     /// The one element `search` finds in `scope`.

@@ -46,6 +46,9 @@ pub const SDK: &str = "/dukovo-sdk";
 const CARGO_HOME: &str = "/cargo";
 /// What a build folder outside the project is called there.
 const BUILD: &str = "/app-target";
+/// What the folder is called that a crate beside the project is in, by its
+/// name.
+const CRATES: &str = "/crates";
 
 /// The variables that would change what a build writes, or say otherwise
 /// than what it is given here.
@@ -73,7 +76,7 @@ const NOT_THE_CALLERS: [&str; 14] = [
 /// are the project's to make.
 fn is_of_the_host(name: &str, profile: Profile) -> bool {
     ["CFLAGS", "CXXFLAGS"].contains(&name)
-        || (matches!(profile, Profile::Release | Profile::Trace)
+        || (matches!(profile, Profile::Release | Profile::Reproducible | Profile::Trace)
             && (name == "CARGO_INCREMENTAL" || name.starts_with("CARGO_PROFILE_")))
 }
 
@@ -106,6 +109,10 @@ pub enum Profile {
     Trace,
     /// A version for others: the project's own release profile.
     Release,
+    /// A version for others that is the same to the byte whichever system it
+    /// is built on, macOS too: [`Profile::Release`] without the step of the
+    /// compiler that is not ([`Cargo::flags`]), and slower for it.
+    Reproducible,
 }
 
 impl Profile {
@@ -116,6 +123,7 @@ impl Profile {
             Profile::Watch => "dukovo-watch",
             Profile::Trace => "dukovo-trace",
             Profile::Release => "release",
+            Profile::Reproducible => "dukovo-reproducible",
         }
     }
 
@@ -160,6 +168,7 @@ impl Profile {
                 "package.\"*\".debug=false",
             ],
             Profile::Release => &[],
+            Profile::Reproducible => &["inherits=\"release\""],
         }
     }
 
@@ -203,6 +212,10 @@ impl Cargo<'_> {
         let given = given::given(self.kit, &self.package.workspace, true, |sub| self.plain(sub));
         let mut cmd = self.plain(subcommand);
         cmd.args(patches::configs(&given));
+        // What this Cargo writes is read, and with `quiet` in the person's
+        // settings libtest names no test. `verbose` there adds lines to the
+        // standard error alone.
+        cmd.args(["--config", "term.quiet=false"]);
         cmd
     }
 
@@ -222,7 +235,7 @@ impl Cargo<'_> {
     pub fn metadata(&self) -> Command {
         let mut cmd = self.host("metadata");
         cmd.args(["--format-version", "1", "--filter-platform", TARGET]);
-        cmd.arg("--config").arg(self.flags_setting());
+        cmd.arg("--config").arg(self.flags_setting(Profile::Release));
         cmd
     }
 
@@ -324,7 +337,8 @@ impl Cargo<'_> {
     /// one, and [`Self::settle`] has nothing to change in it.
     #[must_use]
     pub fn keeps_the_lock(&self) -> bool {
-        let patches = [self.kit.given(), self.kit.changed()].concat();
+        let offered = given::offered(self.kit, &self.package.workspace);
+        let patches = [offered, self.kit.changed()].concat();
         let lock = std::fs::read_to_string(self.package.workspace.join(kit::LOCK));
         lock.is_ok_and(|lock| patches::is_settled(&lock, &self.package.name, &patches))
     }
@@ -391,7 +405,7 @@ impl Cargo<'_> {
             cmd.arg("--config").arg(line);
         };
         config(format!("resolver.lockfile-path={}", toml_text(&crates.lock.display().to_string())));
-        config(self.flags_setting());
+        config(self.flags_setting(profile));
         cmd.args(patches::configs(&crates.settled.used));
         let compiler = self.toolchain.join("bin").join(compiler_name());
         let variable = TARGET.replace('-', "_");
@@ -431,8 +445,8 @@ impl Cargo<'_> {
     }
 
     /// [`Self::flags`] as a setting of Cargo's.
-    fn flags_setting(&self) -> String {
-        let flags: Vec<String> = self.flags().iter().map(|flag| toml_text(flag)).collect();
+    fn flags_setting(&self, profile: Profile) -> String {
+        let flags: Vec<String> = self.flags(profile).iter().map(|flag| toml_text(flag)).collect();
         format!("target.{TARGET}.rustflags=[{}]", flags.join(","))
     }
 
@@ -441,9 +455,20 @@ impl Cargo<'_> {
     /// library itself finds it in the target's folder. The maps are left to
     /// [`run_rustc`]: Cargo builds every crate again when a flag is another,
     /// so two apps with one folder of builds would build DukUI in turns.
-    fn flags(&self) -> Vec<String> {
+    ///
+    /// [`Profile::Reproducible`] leaves out LLVM's step that joins single
+    /// numbers into vectors. Of choices that are as good it takes the one
+    /// that a sort leaves first, and the C++ library that LLVM was built with
+    /// decides which that is: on macOS a function can become other code than
+    /// on Linux and Windows.
+    fn flags(&self, profile: Profile) -> Vec<String> {
         let libraries = self.toolchain.join("lib").join("rustlib").join(TARGET).join("lib");
-        vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())]
+        let mut flags =
+            vec!["-Zunstable-options".to_string(), format!("-Lnative={}", libraries.display())];
+        if profile == Profile::Reproducible {
+            flags.push("-Cno-vectorize-slp".to_string());
+        }
+        flags
     }
 
     /// The folders that are not the same on another computer, by name.
@@ -453,8 +478,8 @@ impl Cargo<'_> {
             (self.kit.folder.clone(), SDK),
             (self.folder(), BUILD),
         ];
-        if let Some(home) = cargo_home() {
-            named.push((home, CARGO_HOME));
+        if let Some(folder) = home() {
+            named.push((folder, CARGO_HOME));
         }
         // Cargo names a folder that is reached through a link by either
         // path.
@@ -508,13 +533,24 @@ fn not_built(what: String, settled: &Settled) -> Error {
 /// as the wrapper [`Cargo`] names: None when it is not.
 #[must_use]
 pub fn run_rustc(argv: &[String]) -> Option<ExitCode> {
+    let variable = |name| std::env::var(name).unwrap_or_default();
     let maps = Maps::decode(&std::env::var(MAPS).ok()?);
-    let crate_folder = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
+    let crate_folder = variable("CARGO_MANIFEST_DIR");
+    let maps = with_crate(maps, &crate_folder, &variable("CARGO_PKG_NAME"));
     let mut argv = argv.to_vec();
     if is_of_the_sdk(&crate_folder, &maps) && !argv.iter().any(|arg| arg.starts_with(CAP_LINTS)) {
         argv.push(format!("{CAP_LINTS}=allow"));
     }
     identity::run("dukovo", &argv, &maps, Some(TARGET), std::env::var_os(NEXT))
+}
+
+/// `maps` and, for the crate `name` in a `folder` that is in none of theirs,
+/// as one beside the project is, that folder by the crate's name.
+fn with_crate(maps: Maps, folder: &str, name: &str) -> Maps {
+    if folder.is_empty() || maps.has(folder) {
+        return maps;
+    }
+    maps.and([(folder.to_string(), format!("{CRATES}/{name}"))])
 }
 
 /// rustc's option for how much of a crate's warnings is said. Cargo has none
@@ -554,7 +590,8 @@ fn programs_of(messages: &str, tests: bool) -> Vec<PathBuf> {
 }
 
 /// Cargo's home: `$CARGO_HOME`, or `.cargo` in the home folder.
-fn cargo_home() -> Option<PathBuf> {
+#[must_use]
+pub fn home() -> Option<PathBuf> {
     std::env::var_os("CARGO_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(".cargo")))
@@ -658,6 +695,23 @@ mod tests {
     }
 
     #[test]
+    fn a_reproducible_build_is_a_release_without_the_step_that_is_another_on_macos() {
+        let scratch = Scratch::new("reproducible");
+        let settled = Settled { used: Vec::new(), unchanged: Vec::new() };
+        let crates = Crates { settled, lock: scratch.folder.join(kit::LOCK) };
+        let arguments = |profile| {
+            let cmd = scratch.cargo().build_command(profile, &crates);
+            cmd.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect::<Vec<_>>()
+        };
+        let has = |profile, words: &str| arguments(profile).iter().any(|arg| arg.contains(words));
+        assert!(!has(Profile::Release, "no-vectorize-slp"));
+        assert!(has(Profile::Reproducible, "\"-Cno-vectorize-slp\""));
+        assert!(has(Profile::Reproducible, "profile.dukovo-reproducible.inherits=\"release\""));
+        assert!(is_of_the_host("CFLAGS", Profile::Reproducible));
+        assert!(is_of_the_host("CARGO_PROFILE_RELEASE_DEBUG", Profile::Reproducible));
+    }
+
+    #[test]
     fn dukui_marks_what_an_app_does_in_every_build_but_one_for_others() {
         let scratch = Scratch::new("marks");
         let settled = Settled { used: Vec::new(), unchanged: Vec::new() };
@@ -695,6 +749,19 @@ mod tests {
         assert_eq!(not_built("it".into(), &settled(&[])).hint, None);
         let one = not_built("it".into(), &settled(&["rustix 0.38.44 (Dukovo's: 1.1.5)"]));
         assert!(one.hint.unwrap().contains("\n  rustix 0.38.44 (Dukovo's: 1.1.5)\n"));
+    }
+
+    #[test]
+    fn a_crate_beside_the_project_is_written_by_its_name() {
+        let maps = Maps::new([("/home/ana/counter".to_string(), APP.to_string())]);
+        let within = with_crate(maps.clone(), "/home/ana/counter/parts/words", "words");
+        assert_eq!(within, maps);
+        let beside = with_crate(maps, "/home/ana/counter-words", "words");
+        assert_eq!(
+            beside.normalize("/home/ana/counter-words/src/lib.rs"),
+            "/crates/words/src/lib.rs"
+        );
+        assert_eq!(beside.normalize("/home/ana/counter/src/main.rs"), "/app/src/main.rs");
     }
 
     #[test]
@@ -742,6 +809,24 @@ mod tests {
         let later = lock();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!((first.as_str(), later.as_str()), ("version = 4\n", "# the app's\n"));
+    }
+
+    #[test]
+    fn a_person_whose_cargo_is_quiet_has_each_test_named_too() {
+        let scratch = Scratch::new("quiet");
+        let app = &scratch.package.workspace;
+        write(&app.join("src/lib.rs"), "#[test]\nfn it_adds() {}\n").unwrap();
+        for setting in ["quiet = true", "verbose = true"] {
+            write(&app.join(".cargo/config.toml"), &format!("[term]\n{setting}\n")).unwrap();
+            let host = scratch.cargo().host("test");
+            // Without the SDK's toolchain, which there is none of here.
+            let mut cargo = Command::new("cargo");
+            cargo.args(host.get_args()).arg("--offline").current_dir(app);
+            let ran = cargo.env("CARGO_TARGET_DIR", &scratch.package.target).output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            let errors = String::from_utf8_lossy(&ran.stderr);
+            assert!(said.contains("\ntest it_adds ... ok\n"), "{setting}: {said}{errors}");
+        }
     }
 
     #[test]

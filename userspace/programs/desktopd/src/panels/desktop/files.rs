@@ -16,12 +16,15 @@ use dukui::layout::Point;
 use dukui::prelude::*;
 use file_kit::content::Draft;
 use file_kit::list::{Folder, Item, News, Phase};
+use file_kit::menus::Does;
 use file_kit::names::Name;
+use file_kit::paste;
 use file_kit::pictures::Wanted;
 use file_kit::places::Where;
 use file_kit::work::{Asked, Step, Then, Told, UNDO_FOR, words};
 use file_work::ask::End;
 use file_work::plan::{Act, Item as Planned};
+use file_work::said::Why;
 use file_work::{join, split};
 use settings_file::desktop::Sort;
 
@@ -117,9 +120,21 @@ impl Desktop {
 
     /// Files that work brought are there: they are chosen, and the name of one
     /// that the person made is typed.
-    fn arrived(&mut self, names: Vec<Name>, cx: &mut Cx<Desktop>) {
+    pub(super) fn arrived(&mut self, names: Vec<Name>, cx: &mut Cx<Desktop>) {
         // A file that is given a new name stays chosen as it is.
         if self.named_early().is_some_and(|early| names == slice::from_ref(early)) {
+            return;
+        }
+        // What the person does next is about what they chose, if they chose
+        // something since they asked for the work.
+        if self.chosen_after >= self.expected_of {
+            self.made = None;
+            return;
+        }
+        // An open menu is about what is chosen, so these wait until it is
+        // gone.
+        if self.is_covered {
+            self.held = Some(names);
             return;
         }
         let made = self.made.as_mut().filter(|made| names.contains(&made.name));
@@ -240,7 +255,7 @@ impl Desktop {
 
     /// Asks docd for `act` with `items`, which is known here as `asked`.
     /// Gives the number of the work.
-    fn ask_for(
+    pub(super) fn ask_for(
         &mut self,
         act: &Act,
         asked: Asked,
@@ -312,6 +327,10 @@ impl Desktop {
 
     /// docd told something of the work with the number `number`.
     pub(super) fn worked(&mut self, number: u64, step: Step, cx: &mut Cx<Desktop>) {
+        if matches!(step, Step::Job(_) | Step::Ended(_)) && self.working.takes_cut(number) {
+            paste::leave(cx);
+            cx.send(&self.files, DesktopFilesCommand::Cut(Vec::new()));
+        }
         match step {
             Step::Job(job) => {
                 self.working.began(number, job);
@@ -353,6 +372,13 @@ impl Desktop {
     fn ended(&mut self, number: u64, asked: Asked, end: &End, cx: &mut Cx<Desktop>) {
         let folder = self.files.get().folder();
         self.take_out(&asked, end, cx);
+        // What has no Trash where it lies can be deleted for good, which
+        // Atlas asks about.
+        if asked.doing.act == Act::Trash {
+            let kept = end.left.iter().filter(|left| left.why == Why::NoTrash);
+            let kept: Vec<String> = kept.map(|left| left.path.clone()).collect();
+            self.have_atlas(&Does::DeleteForGood, &kept, cx);
+        }
         let made = end.made.iter().filter_map(|path| split(path));
         let here = made.filter(|(above, _)| *above == folder).map(|(_, name)| Name::from(name));
         let here: Vec<Name> = here.collect();
@@ -367,6 +393,7 @@ impl Desktop {
             let act = end.act.filter(|_| asked.then == Then::Name);
             self.made = Some(Made { name: Arc::clone(name), act, shows: false });
         }
+        self.expected_of = number;
         if !here.is_empty()
             && let Some(folder) = &mut self.folder
             && let Some(names) = folder.expect(here).arrived
@@ -375,22 +402,21 @@ impl Desktop {
         }
         match asked.then {
             Then::Rest => {
-                let said = words::ended_here(&asked.doing, end, self.files.get().places());
-                let Some(said) = said else { return };
+                let Some(said) = asked.said(end, self.files.get().places()) else { return };
                 let note = cx.show_note(said).stays(UNDO_FOR);
                 if let Some(act) = end.act {
                     note.command(DesktopCommand::TakeBack(act));
                 }
             }
             // Nothing from before is put back here.
-            Then::Name | Then::Return(_) => {}
-            Then::Fill(paths) => {
+            Then::Name => {}
+            Then::Fill(these) => {
                 let Some(folder) = end.made.first() else { return };
-                let into = |path: &String| {
-                    let to = join(folder, split(path)?.1);
-                    Some(Planned::going(path.clone(), to))
+                let into = |item: Planned| {
+                    let to = join(folder, split(&item.path)?.1);
+                    Some(Planned { to: Some(to), ..item })
                 };
-                let items = paths.iter().filter_map(into).collect();
+                let items = these.into_iter().filter_map(into).collect();
                 self.ask(&Act::Move, items, Then::Rest, cx);
             }
         }

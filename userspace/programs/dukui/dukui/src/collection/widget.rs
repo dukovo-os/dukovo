@@ -95,8 +95,9 @@ pub(crate) struct ListWidget {
     pub(super) look: Look,
     /// The room around the rows, as the last layout measured it.
     pub(super) inset: f64,
-    /// The cells of a grid's rows, as the last layout set them.
-    pub(super) across: Across,
+    /// The cells of a grid's rows, as the last layout set them. Those of a
+    /// row come from `across`, for its section may have its own.
+    pub(super) whole: Across,
     /// Whether a grid's rows stand side by side as columns, and how.
     pub(super) sideways: Sideways,
     /// Where the pointer is in the list, while it is over it.
@@ -144,6 +145,9 @@ pub(crate) struct ListWidget {
     /// Which cell of its row the keyboard is on, in a list whose rows hold
     /// several (`ListSource::grid`).
     pub(super) cell: usize,
+    /// The cells of the grid's row that the keyboard left for the header of
+    /// a section, while it is there.
+    pub(super) left: Option<Across>,
     /// The row `cx.reveal` asked for, which the next layout scrolls into
     /// sight once it knows how tall the view is.
     pub(super) revealing: Option<Revealing>,
@@ -211,7 +215,7 @@ impl ListWidget {
             scrolling: kind.scrolling.clone(),
             look: kind.look,
             inset: 0.0,
-            across: Across::one(0.0),
+            whole: Across::one(0.0),
             sideways: Sideways::default(),
             pointer: None,
             hovered: None,
@@ -235,6 +239,7 @@ impl ListWidget {
             restate: false,
             cursor: None,
             cell: 0,
+            left: None,
             revealing: None,
             moving_to: None,
             folded: Vec::new(),
@@ -570,15 +575,15 @@ impl ListWidget {
     /// the host describes every row anew, in this frame.
     fn split_to_fit(&mut self, room: f64, tokens: &Resolved) {
         let Some(grid) = self.source.grid() else { return };
-        self.across = grid.shape().across(room, tokens);
+        self.whole = grid.shape().across(room, tokens);
         self.split_rows();
     }
 
-    /// Reads a grid's items in rows of as many cells as `across` says,
+    /// Reads a grid's items in rows of as many cells as `whole` says,
     /// unless they are.
     pub(super) fn split_rows(&mut self) {
         let (Some(grid), Some(snapshot)) = (self.source.grid(), &self.snapshot) else { return };
-        if let Some(split) = grid.split(snapshot, self.across.count) {
+        if let Some(split) = grid.split(snapshot, &self.whole) {
             self.read(split);
             self.describe_all_anew();
         }
@@ -1006,7 +1011,7 @@ impl ListWidget {
             }
             if let (true, Entry::Item(row)) = (self.sideways.on, entry) {
                 // A column is as tall as its cells, and no taller.
-                area.size.width = self.across.step * self.held_by(row) as f64;
+                area.size.width = self.whole.step * self.held_by(row) as f64;
             }
             let place = self.unmirrored(area);
             cx.place(child, place.origin, place.size);

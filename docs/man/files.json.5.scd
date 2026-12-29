@@ -122,7 +122,8 @@ no settings. Atlas keeps them in _~/.local/state/files/_.
 	Whether a file shows a small picture of what is in it, as a photo
 	does, in place of its kind's icon: *"always"*, *"never"*, or *"here"*,
 	on the drives of this computer and on none that is reached over a
-	network. *"here"* as built.
+	network. With *"here"* a photo on a phone or a camera shows the small
+	picture that is there with it. *"here"* as built.
 
 *units*
 	How many bytes a kilobyte is where a size is shown: *1000*, as the
@@ -204,7 +205,23 @@ is said there.
 
 Each list has 256 entries at the most.
 
-# DRIVES
+# DRIVES AND PHONES
+
+*drives.stick*
+	What the desktop does when a stick, a card or a disk is plugged in:
+	*"notice"* says so in a notification, *"open"* opens it in Atlas, and
+	*"nothing"* does neither. *"notice"* as built. Nothing on it is ever
+	run by itself, whatever is set. While the person is away from the
+	screen, or it is locked, nothing opens, and the notification waits.
+
+*drives.disc*
+	The same for a disc that is put in.
+
+*drives.phone*
+	The same for a phone, a camera or a music player, which has one
+	choice more: *"photos"* has Atlas ask which photos to bring in. A
+	music player has none and is told of as with *"notice"*. A phone that
+	has to be unlocked first is told of, but with *"nothing"*.
 
 *drives.everyone*
 	The numbers of the drives that everyone here may use, and not only

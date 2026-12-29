@@ -161,7 +161,8 @@ impl Search {
                 Search { within, ..Search::from(path) }
             }
             Where::Earlier(was) => Search::from(was.path()),
-            Where::Computer | Where::Trash | Where::Recent => {
+            Where::Photos(phone) => Search::from(phone),
+            Where::Computer | Where::Trash | Where::Recent | Where::Shared | Where::Network => {
                 Search { within: Within::Everywhere, ..Search::from(home) }
             }
         }
@@ -405,6 +406,13 @@ pub struct Progress {
     pub unread: u64,
     /// Whether the index does not have all names yet.
     pub half: bool,
+    /// How many folders could not be read, or not to their end.
+    pub unlisted: u64,
+    /// The path of the first of them.
+    pub first_unlisted: Option<String>,
+    /// How many files that may have the words in quotes were not read for
+    /// them.
+    pub unproved: u64,
 }
 
 impl Progress {
@@ -440,11 +448,17 @@ impl Progress {
     /// What `search` could not know of the files, if there is something.
     #[must_use]
     pub fn note(&self, search: &Search) -> Option<Text> {
-        if self.half {
-            return Some(t!("file-kit-search-half"));
-        }
-        (self.unread > 0 && search.inside)
-            .then(|| t!("file-kit-search-unread", count = self.unread))
+        let unread = (self.unread > 0 && search.inside)
+            .then(|| t!("file-kit-search-unread", count = self.unread));
+        let collected = if self.half { Some(t!("file-kit-search-half")) } else { unread };
+        let unlisted = self.first_unlisted.as_deref().map(|folder| {
+            let first = Text::data(&names::shown(folder));
+            t!("file-kit-search-unlisted", count = self.unlisted, first = first)
+        });
+        let unproved =
+            (self.unproved > 0).then(|| t!("file-kit-search-unproved", count = self.unproved));
+        let notes = [collected, unlisted, unproved].into_iter().flatten();
+        notes.reduce(|these, next| t!("file-kit-search-and-note", these = these, next = next))
     }
 
     /// Whether files were looked at by their names alone, which can be read
@@ -621,6 +635,22 @@ mod tests {
         assert_eq!(note, "1,200 files are not read yet and were looked at by name alone.");
         assert_eq!(unread.note(&Search { inside: false, ..search.clone() }), None);
         assert!(!done.may_read(&search));
+        let closed = Some("/volumes/STICK/old".to_owned());
+        let note = |progress: &Progress| progress.note(&search).map(|note| said(&note));
+        let one = Progress { unlisted: 1, first_unlisted: closed, ..done.clone() };
+        assert_eq!(note(&one).unwrap(), "/volumes/STICK/old could not be read.");
+        let more = Progress { unlisted: 3, unproved: 100, ..one.clone() };
+        assert_eq!(
+            note(&more).unwrap(),
+            "3 folders could not be read, the first of them /volumes/STICK/old. \
+             100 files were not read for the words in quotes."
+        );
+        let all = Progress { half: true, unproved: 1, ..done.clone() };
+        assert_eq!(
+            note(&all).unwrap(),
+            "The names of your files are still being collected, so this may not be all. \
+             1 file was not read for the words in quotes."
+        );
         let walked = Progress { walked: vec!["/volumes/STICK".into()], ..done };
         assert!(walked.may_read(&search));
         assert!(!walked.may_read(&Search { reads: true, ..search }));

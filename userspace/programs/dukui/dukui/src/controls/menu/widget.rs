@@ -35,7 +35,7 @@ use dukui_tokens::Token;
 use super::opener::asks_for_menu;
 use super::panel::{Entries, Panel, VERSIONS_PER_OPEN};
 use super::rolls::{STRIP, strips};
-use super::spec::{Ask, Check, Link, Mark, Spec};
+use super::spec::{Ask, Beside, Check, Link, Mark, Spec};
 use crate::CommandState;
 use crate::access::{self, Action, Role, State};
 use crate::access_keys::{self, AccessKey};
@@ -43,6 +43,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{Shown, Touch, from_start, in_the_middle, paint_icon, underline};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, Node};
 use crate::i18n::Translations;
+use crate::i18n::pieces::starts_with;
 use crate::keymap;
 use crate::render::Painter;
 use crate::widget::{
@@ -493,9 +494,9 @@ impl ItemKind {
         let prefix: String = if repeated { first.to_string() } else { wanted.to_string() };
         let count = slots.len();
         let from = if repeated { self.index + 1 } else { self.index };
-        (0..count).map(|by| (from + by) % count).find(|at| {
-            slots[*at].selectable && slots[*at].label.to_lowercase().starts_with(&prefix)
-        })
+        (0..count)
+            .map(|by| (from + by) % count)
+            .find(|at| slots[*at].selectable && starts_with(&slots[*at].label, &prefix))
     }
 }
 
@@ -579,7 +580,8 @@ impl ItemWidget {
             _ => Shown { available: true, reason: None },
         };
         self.keys = match &self.kind.spec {
-            Spec::Command { keys: Some(keys), .. } => keymap::Keys::read(keys),
+            Spec::Command { beside: Some(Beside::Keys(keys)), .. } => keymap::Keys::read(keys),
+            Spec::Command { beside: Some(Beside::Words(_)), .. } => None,
             Spec::Command { act, .. } => env.keymap.first(&*act.command).map(keymap::Keys::Pressed),
             Spec::Standard { standard, .. } => {
                 env.keymap.first(standard).map(keymap::Keys::Pressed)
@@ -699,8 +701,12 @@ impl AnyWidget for ItemWidget {
         let weight = if heading { Weight::Semibold } else { Weight::Regular };
         let label = cx.line(&self.kind.label, &TextStyle::body().weight(weight), Some(MOST));
         let mut width = INSET + MARK + label.size().width + INSET;
-        self.hint = self.keys.as_ref().map(|keys| {
-            let hint = cx.line(&keys.spelled(), &TextStyle::caption(), Some(MOST));
+        let beside = match &self.kind.spec {
+            Spec::Command { beside: Some(Beside::Words(words)), .. } => Some(cx.env().text(words)),
+            _ => self.keys.as_ref().map(keymap::Keys::spelled),
+        };
+        self.hint = beside.map(|beside| {
+            let hint = cx.line(&beside, &TextStyle::caption(), Some(MOST));
             width += GAP + hint.size().width;
             hint
         });
@@ -1002,6 +1008,9 @@ impl AnyWidget for ItemWidget {
         node.set_name(crate::Text::from(self.kind.label.clone()));
         if let Some(keys) = &self.keys {
             node.set_shortcut(keys.spoken());
+        }
+        if let Spec::Command { beside: Some(Beside::Words(words)), .. } = &self.kind.spec {
+            node.set_description(words.clone());
         }
         if matches!(
             self.kind.spec,

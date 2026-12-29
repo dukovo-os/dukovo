@@ -41,6 +41,8 @@ pub(crate) enum Source {
     /// A picture another part of DukUI reads, such as a file the person
     /// chose.
     Loaded(Rc<dyn Load>),
+    /// A picture that DukUI draws itself, at the size it is shown.
+    Drawn(Rc<dyn Draw>),
 }
 
 /// The loading seam: how DukUI reads a source that is neither held nor
@@ -49,11 +51,37 @@ pub(crate) trait Load: fmt::Debug {
     /// What the source names, which equal sources share.
     fn key(&self) -> &str;
 
+    /// What the person knows the picture as.
+    fn name(&self) -> String;
+
     /// Reads the picture's file, on a pool thread.
     fn reader(&self) -> Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send>;
 }
 
+/// Draws the picture on a pool thread, as near as its shape allows to the
+/// width and the height in pixels it is given.
+pub(crate) type Drawer = Box<dyn FnOnce(u16, u16) -> Image + Send>;
+
+/// The drawing seam: a picture made when it is looked at, such as a page
+/// before it is printed. It is asked for, kept and dropped as one that is
+/// read from a file.
+pub(crate) trait Draw: fmt::Debug {
+    /// What the source names, which equal sources share.
+    fn key(&self) -> &str;
+
+    /// The largest it is drawn, in pixels, which gives its shape.
+    fn size(&self) -> (u16, u16);
+
+    /// Draws the picture.
+    fn drawer(&self) -> Drawer;
+}
+
 impl ImageSource {
+    /// A picture that `picture` draws.
+    pub(crate) fn drawn(picture: impl Draw + 'static) -> ImageSource {
+        ImageSource(Source::Drawn(Rc::new(picture)))
+    }
+
     /// A picture the app holds, drawn at the size its element has.
     #[must_use]
     pub fn held(image: Image) -> ImageSource {
@@ -86,7 +114,7 @@ impl ImageSource {
     pub(crate) fn held_image(&self) -> Option<&Image> {
         match &self.0 {
             Source::Held(image) => Some(image),
-            Source::Asset(_) | Source::Loaded(_) => None,
+            Source::Asset(_) | Source::Loaded(_) | Source::Drawn(_) => None,
         }
     }
 }
@@ -110,6 +138,10 @@ impl Load for FilePicture {
         &self.key
     }
 
+    fn name(&self) -> String {
+        self.file.name()
+    }
+
     fn reader(&self) -> Box<dyn FnOnce() -> Result<Vec<u8>, Failure> + Send> {
         let file = self.file.clone();
         Box::new(move || {
@@ -129,6 +161,7 @@ impl PartialEq for ImageSource {
             (Source::Held(a), Source::Held(b)) => a.is_clone_of(b),
             (Source::Asset(a), Source::Asset(b)) => a == b,
             (Source::Loaded(a), Source::Loaded(b)) => a.key() == b.key(),
+            (Source::Drawn(a), Source::Drawn(b)) => a.key() == b.key(),
             _ => false,
         }
     }

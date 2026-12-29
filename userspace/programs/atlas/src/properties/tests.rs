@@ -41,7 +41,7 @@ fn ended(left: Vec<Left>) -> Answer {
         not_kept: Vec::new(),
         checked: Checked::No,
     };
-    Answer::Ended(Box::new(End { act: Some(1), ended, left, made: Vec::new() }))
+    Answer::Ended(Box::new(End { act: Some(1), ended, left, made: Vec::new(), went: Vec::new() }))
 }
 
 /// A household of alex, who looks, and Dana.
@@ -51,7 +51,7 @@ fn accounts(scratch: &Scratch) -> Accounts {
         "alex:x:1000:1000::/users/alex:/s\ndana:x:1001:1001:Dana:/users/dana:/s\n",
     );
     scratch.write("group", "alex:x:1000:\ndana:x:1001:\n");
-    Accounts { passwd: scratch.path("passwd"), group: scratch.path("group") }
+    Accounts { passwd: scratch.path("passwd").into(), group: scratch.path("group").into() }
 }
 
 /// The window about `of` over the files of `scratch`, asking docd at
@@ -185,6 +185,30 @@ fn a_folder_that_programs_look_for_is_asked_about_before_its_name_changes() {
 }
 
 #[test]
+fn a_shared_folder_is_asked_about_before_its_name_changes() {
+    let scratch = Scratch::new();
+    scratch.folder("lake");
+    let (from, to) = (scratch.path("lake"), scratch.path("sea"));
+    let share = format!("[[share]]\nname = \"Lake\"\nfolder = \"{from}\"\n");
+    scratch.write(".others/shares.toml", &share);
+    let docd = Played::new(&scratch, move |_| vec![ended(Vec::new())]);
+    let mut app = window(&scratch, Of::Files(vec![from]), &docd.socket);
+    for answer in ["Cancel", "Continue"] {
+        app.find(Role::TextField, "Name").perform(dukui::access::Action::Focus);
+        app.press("ctrl+a");
+        app.type_text("sea");
+        app.press("enter");
+        app.settle();
+        app.expect(Role::AlertDialog, "Stop sharing “Lake” on the network?");
+        assert!(docd.was_left_alone(), "it is asked first");
+        app.click(Role::Button, answer);
+        app.settle();
+    }
+    let Ask::Do(Work { act, items, .. }) = docd.asked() else { panic!("no work was asked") };
+    assert_eq!((act, items.items[0].to.clone()), (Act::Rename, Some(to)));
+}
+
+#[test]
 fn the_question_about_the_trash_of_a_drive_has_words_on_each_answer() {
     let scratch = Scratch::new();
     let stick = r#"{"drives":[{"name":"SANDISK","device":"sdb1","place":"/volumes/SANDISK",
@@ -215,7 +239,7 @@ fn who_may_use_it_is_said_and_changed_by_docd() {
         move |ask| match ask {
             Ask::Say(_) => vec![ended(Vec::new())],
             _ => {
-                let left = Left { path: path.clone(), to: None, why: Why::Denied };
+                let left = Left { path: path.clone(), to: None, entry: None, why: Why::Denied };
                 vec![Answer::Job(4), ended(vec![left])]
             }
         }
@@ -235,6 +259,37 @@ fn who_may_use_it_is_said_and_changed_by_docd() {
 }
 
 #[test]
+fn a_right_goes_to_the_file_under_the_name_that_it_is_being_given() {
+    let scratch = Scratch::new();
+    scratch.write("docs/a.txt", "a");
+    let (old, new) = (scratch.path("docs/a.txt"), scratch.path("docs/b.txt"));
+    let moved = (old.clone(), new.clone());
+    let (go, gone) = std::sync::mpsc::channel();
+    let docd = Played::new(&scratch, move |ask| {
+        if matches!(ask, Ask::Do(Work { act: Act::Rename, .. })) {
+            gone.recv().unwrap();
+            fs::rename(&moved.0, &moved.1).unwrap();
+        }
+        vec![ended(Vec::new())]
+    });
+    let mut app = window(&scratch, Of::Files(vec![old.clone()]), &docd.socket);
+    app.click(Role::TextField, "Name");
+    app.press("Ctrl+A");
+    app.type_text("b.txt");
+    // The field that is left gives the name, which takes until the next press
+    // came.
+    app.click(Role::Tab, "Who may use it");
+    app.click(Role::CheckBox, "May be run as a program");
+    go.send(()).unwrap();
+    app.settle();
+    let Ask::Do(Work { act, items, .. }) = docd.asked() else { panic!("no work was asked") };
+    assert_eq!((act, &items.items[0].path), (Act::Rename, &old));
+    let Ask::Do(Work { act, items, .. }) = docd.asked() else { panic!("no work was asked") };
+    assert_eq!(act, Act::Rights(Rights { run: Some(true), ..Rights::default() }));
+    assert_eq!(items.items[0].path, new);
+}
+
+#[test]
 fn what_docd_refuses_is_said_and_the_disk_keeps_showing() {
     let scratch = Scratch::new();
     scratch.write("docs/a.txt", "a");
@@ -243,7 +298,7 @@ fn what_docd_refuses_is_said_and_the_disk_keeps_showing() {
     let docd = Played::new(&scratch, {
         let path = path.clone();
         move |_| {
-            let left = Left { path: path.clone(), to: None, why: Why::ReadOnly };
+            let left = Left { path: path.clone(), to: None, entry: None, why: Why::ReadOnly };
             vec![ended(vec![left])]
         }
     });

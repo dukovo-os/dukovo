@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "accounts"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "argon2",
  "base64ct",
@@ -41,12 +41,13 @@ dependencies = [
 
 [[package]]
 name = "app-build"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "fluent-syntax",
  "manifest",
  "proc-macro2",
+ "sdk-index",
  "serde",
  "serde_json",
  "sha2",
@@ -79,7 +80,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "audio"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "md-5",
  "serde",
@@ -88,7 +89,7 @@ dependencies = [
 
 [[package]]
 name = "authenticode"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ring",
  "startup-image",
@@ -147,7 +148,7 @@ dependencies = [
 
 [[package]]
 name = "boot-manager"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "efiapi",
  "fatmap",
@@ -333,14 +334,14 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "desktop-keys"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "window-protocols",
 ]
 
 [[package]]
 name = "dev-pages"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde_json",
 ]
@@ -369,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "disk"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-btrfs",
@@ -380,11 +381,11 @@ dependencies = [
 
 [[package]]
 name = "display-pattern"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "dkv"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "blake2",
  "ed25519-compact",
@@ -408,7 +409,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dukui-tokens"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "toml",
 ]
@@ -421,7 +422,7 @@ checksum = "1454db4f2edb7f0e8fe0c5b375b0c978fc63244cc9f010d160e417eb10139aa8"
 
 [[package]]
 name = "efiapi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "r-efi",
  "radix-hw",
@@ -454,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "fatmap"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "fdeflate"
@@ -516,7 +517,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "read-fonts 0.47.0",
 ]
@@ -727,12 +728,23 @@ dependencies = [
 
 [[package]]
 name = "lab-writer"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "serde_json",
  "sha2",
  "sysapi",
+]
+
+[[package]]
+name = "launchers"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "manifest",
+ "serde_json",
+ "settings-file",
+ "sysapi",
+ "toml",
 ]
 
 [[package]]
@@ -755,7 +767,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "linux-bench"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -775,7 +787,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "manifest"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -968,21 +980,21 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radix-abi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ridlc",
 ]
 
 [[package]]
 name = "radix-audio"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-bitlocker"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes",
  "ccm",
@@ -992,7 +1004,7 @@ dependencies = [
 
 [[package]]
 name = "radix-block"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-mm",
@@ -1001,11 +1013,11 @@ dependencies = [
 
 [[package]]
 name = "radix-bootfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-btrfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -1015,15 +1027,15 @@ dependencies = [
 
 [[package]]
 name = "radix-cpuflaws"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-elf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-fat"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -1033,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "radix-fbcon"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hal",
  "radix-klog",
@@ -1042,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "radix-hal"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-pstate",
@@ -1052,7 +1064,7 @@ dependencies = [
 
 [[package]]
 name = "radix-hda"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-audio",
  "radix-hw",
@@ -1060,64 +1072,64 @@ dependencies = [
 
 [[package]]
 name = "radix-hw"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-kdb"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-klog"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-sync",
 ]
 
 [[package]]
 name = "radix-ksyms"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-look"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-microcode"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-mm"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-sync",
 ]
 
 [[package]]
 name = "radix-pstate"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-relocs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-sensors"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
 ]
 
 [[package]]
 name = "radix-sync"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-thunks"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-vfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-bootfs",
@@ -1127,7 +1139,7 @@ dependencies = [
 
 [[package]]
 name = "radix-vmware"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "rand_core"
@@ -1203,7 +1215,7 @@ dependencies = [
 
 [[package]]
 name = "ridlc"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "ring"
@@ -1322,7 +1334,7 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "screen-colors"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "scrypt"
@@ -1337,7 +1349,7 @@ dependencies = [
 
 [[package]]
 name = "sdk-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1429,7 +1441,7 @@ dependencies = [
 
 [[package]]
 name = "settings-file"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "desktop-keys",
  "jiff",
@@ -1507,7 +1519,7 @@ dependencies = [
 
 [[package]]
 name = "slots"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "smallvec"
@@ -1529,7 +1541,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "startup-image"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sha2",
 ]
@@ -1614,7 +1626,7 @@ dependencies = [
 
 [[package]]
 name = "sysapi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -1626,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "system-release"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "authenticode",
  "base64",
@@ -1755,7 +1767,7 @@ dependencies = [
 
 [[package]]
 name = "tuf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64",
  "ring",
@@ -1767,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "twin-drive"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -1878,7 +1890,7 @@ dependencies = [
 
 [[package]]
 name = "window-frame"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
@@ -1890,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "window-protocols"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sysapi",
  "wayland-backend",
@@ -1998,7 +2010,7 @@ checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
 
 [[package]]
 name = "wire-times"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -2006,7 +2018,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "app-build",
@@ -2019,6 +2031,7 @@ dependencies = [
  "dkv",
  "font-index",
  "image-webp",
+ "launchers",
  "manifest",
  "miniz_oxide 0.9.1",
  "png",

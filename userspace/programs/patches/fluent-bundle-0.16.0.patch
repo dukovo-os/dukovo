@@ -1,0 +1,62 @@
+SPDX-FileCopyrightText: the Project Fluent Authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+The plural form of a number with 20 fraction digits or more, asked for with
+`NUMBER` or written in the message, was looked up by a power of ten that
+does not fit in 64 bits. That ended a program built with overflow checks,
+and could give the wrong form in any other. It is looked up by the most
+zeros that fit, which the plural rules read the same way.
+
+A message has at most 100 placeables written, and the one that goes over
+stands there as its source. For a choice by a literal, `{ 1 -> ... }`, that
+source was held to be impossible, and the program ended. The literal is
+written.
+
+diff -ruN a/src/resolver/inline_expression.rs b/src/resolver/inline_expression.rs
+--- a/src/resolver/inline_expression.rs	2026-12-29 02:26:41.994683744 +0000
++++ b/src/resolver/inline_expression.rs	2026-12-29 03:10:46.332105259 +0000
+@@ -142,7 +142,9 @@
+             } => write!(w, "-{}", id.name),
+             Self::FunctionReference { id, .. } => write!(w, "{}()", id.name),
+             Self::VariableReference { id } => write!(w, "${}", id.name),
+-            _ => unreachable!(),
++            Self::StringLiteral { value } => write!(w, "\"{value}\""),
++            Self::NumberLiteral { value } => w.write_str(value),
++            Self::Placeable { expression } => expression.write_error(w),
+         }
+     }
+ }
+diff -ruN a/src/types/number.rs b/src/types/number.rs
+--- a/src/types/number.rs	2026-12-29 02:26:41.994803319 +0000
++++ b/src/types/number.rs	2026-12-29 02:44:00.409935645 +0000
+@@ -225,6 +225,20 @@
+     };
+ }
+ 
++/// `digits` with `zeros` zeros after them. Where that is more than fits, it is
++/// a number with as many zeros as fit, which is the same to the plural rules:
++/// they ask for a number's last digits, or whether it is a small one.
++fn with_zeros(digits: u64, zeros: usize) -> u64 {
++    if digits == 0 {
++        return 0;
++    }
++    u32::try_from(zeros)
++        .ok()
++        .and_then(|zeros| 10_u64.checked_pow(zeros))
++        .and_then(|times| digits.checked_mul(times))
++        .unwrap_or(10_u64.pow(19))
++}
++
+ impl From<&FluentNumber> for PluralOperands {
+     fn from(input: &FluentNumber) -> Self {
+         let mut operands: Self = input
+@@ -233,7 +247,7 @@
+             .expect("Failed to generate operands out of FluentNumber");
+         if let Some(mfd) = input.options.minimum_fraction_digits {
+             if mfd > operands.v {
+-                operands.f *= 10_u64.pow(mfd as u32 - operands.v as u32);
++                operands.f = with_zeros(operands.f, mfd - operands.v);
+                 operands.v = mfd;
+             }
+         }

@@ -16,6 +16,9 @@
 //! again for the connections that come after, as OpenSSH's sshd does,
 //! and keep what it had if the file has a mistake now. The connections
 //! open go on as they were.
+//!
+//! While it listens and serves SFTP, discoverd(8) offers it as
+//! `_sftp-ssh._tcp`.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -26,7 +29,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
 
+use accounts::rescue;
 use accounts::sshd_config::{self, Settings};
+use sysapi::discovery;
 use sysapi::signal::{self, Caught};
 
 use crate::hostkey;
@@ -250,6 +255,10 @@ pub fn run() -> ExitCode {
             .spawn(move || accept(&ipv6, &settings, &shared));
     }
     eprintln!("sshd: listening on port {PORT}");
+    // Offered for SFTP, which Rescue's SSH does not serve.
+    if !rescue::is_rescue() {
+        discovery::offer("_sftp-ssh._tcp", PORT);
+    }
     accept(&ipv4, &settings, &shared);
     ExitCode::SUCCESS
 }

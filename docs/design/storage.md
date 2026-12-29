@@ -742,8 +742,11 @@ disk missing while the others hold a copy of all of it (ADR 0153).
   64 new extent items, making chunks or committing for it, or fails the
   change whole with `NoSpace`; removing and cutting files need only the
   commit's half. Data takes its room when a page becomes dirty
-  (`Backing::reserve_pages`), so a full disk fails the `write`, never a
-  sync; `statfs` reports data's room less what dirty pages hold.
+  (`Backing::reserve_pages`), in block groups that are there, for which a
+  chunk is made if it must be (ADR 1343), so a full disk fails the
+  `write`, never a sync; `statfs` reports that room and what new chunks
+  could hold, less what dirty pages hold. Compressed chunks that find no
+  free range long enough are written as they are, in pieces.
 - Metadata keeps room for what was accepted (ADR 1262): an eighth of the
   bytes of dirty pages for their items, and the paths of one write-back
   beside those of the change that asks. Before a metadata chunk is made,

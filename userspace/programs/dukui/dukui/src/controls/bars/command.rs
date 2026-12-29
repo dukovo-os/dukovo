@@ -745,7 +745,7 @@ impl AnyWidget for BarWidget {
                 grab: true,
                 pointer: true,
             },
-            Mode::Dialog => SurfaceKind::Dialog { modal: true },
+            Mode::Dialog => SurfaceKind::Dialog { modal: true, step: 0 },
         };
         Some(Surface { content: self.content(version)?, version, kind })
     }

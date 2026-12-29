@@ -19,6 +19,8 @@ chore-count = { $count ->
 chore-finished = Finished { $title }
 chore-nothing-typed = Type the task first.
 chore-none = There are no tasks to do.
+chore-many = That is a lot for one day.
+chore-warning = Warning
 chore-hint = What needs doing?
 
 shelf-add = Add book

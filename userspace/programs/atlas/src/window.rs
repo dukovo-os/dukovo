@@ -11,7 +11,10 @@
 //! they see is put together by the files in `parts` and `views`.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use dukui::prelude::*;
 use dukui::subscription;
@@ -29,6 +32,7 @@ use crate::asking::Asker;
 use crate::choosing::{self, Chooser, OnChoosing};
 use crate::commands::{About, AtlasCommand, Notice, OnList, OnSheet, Said};
 use crate::common::{Common, CommonCommand};
+use crate::connecting::Connecting;
 use crate::halves::Halves;
 use crate::kept::{Kept, KeptCommand};
 use crate::listed::Listed;
@@ -37,7 +41,7 @@ use crate::opening::OnOpening;
 use crate::opening::install::Installing;
 use crate::opening::with::OpenWith;
 use crate::packing::Packing;
-use crate::pane::{Left, Pane, PaneId, With};
+use crate::pane::{Front, Left, Pane, PaneId, With};
 use crate::parts;
 use crate::pictured::Pictured;
 use crate::preview::{self, Peek};
@@ -45,8 +49,10 @@ use crate::programs;
 use crate::questions::Question;
 use crate::recent_row::OnLately;
 use crate::rename_many::{OnNames, RenameMany};
+use crate::saved;
+use crate::sharing::Sharing;
 use crate::sidebar::Sidebar;
-use crate::tabs::{Beside, Tabs};
+use crate::tabs::{Beside, TabId, Tabs};
 use crate::uninstalling::Uninstalling;
 use file_kit::work::Working;
 
@@ -75,10 +81,19 @@ pub enum Sheet {
     With(OpenWith),
     /// Whether the app in a file is to be installed.
     Install(Installing),
+    /// How a folder of another computer is connected to.
+    Connect(Connecting),
+    /// With whom a folder is shared.
+    Share(Sharing),
 }
 
 /// One window.
 pub struct Atlas {
+    /// Which window it is among those of this run.
+    pub(crate) number: u64,
+    /// The tab that was dragged to another place in this window's own row,
+    /// which the end of the drag leaves alone.
+    pub(crate) kept_tab: Option<TabId>,
     pub(crate) common: Shared<Common>,
     pub(crate) kept: Shared<Kept>,
     pub(crate) pictured: Shared<Pictured>,
@@ -96,11 +111,18 @@ pub struct Atlas {
     pub(crate) pictures: Vec<Wanted>,
     /// What is asked before anything else.
     pub(crate) question: Option<Question>,
+    /// What came to be asked while that is open, for when it is answered.
+    pub(crate) questions: VecDeque<Question>,
     /// The names that are being typed for files, a favorite or a drive.
     pub(crate) sheet: Option<Sheet>,
     /// The files of which the person is asked what becomes of them, in a
     /// menu where they were dropped.
     pub(crate) asking: Option<Asking>,
+    /// Whether a menu or a dialog is open in front of the window.
+    pub(crate) is_covered: bool,
+    /// Whether a chooser is open for a file or a folder that something is to
+    /// be done with.
+    pub(crate) asks_for_file: bool,
     /// What went wrong, until it is read.
     pub(crate) trouble: Option<Text>,
     /// The instant that dates are said beside: this day's.
@@ -114,6 +136,8 @@ pub struct Atlas {
     pub(crate) chooser: Option<Box<Chooser>>,
     /// What the window was opened to do, until that is begun.
     pub(crate) first: Option<(Does, About)>,
+    /// Its place among the few windows that AI clients may have opened.
+    pub(crate) _place: Option<Arc<()>>,
 }
 
 impl Atlas {
@@ -138,11 +162,23 @@ impl Atlas {
         halves: Halves,
         chooser: Option<Box<Chooser>>,
     ) -> Atlas {
+        Atlas::of_tabs(common, kept, Tabs::of(halves), chooser)
+    }
+
+    /// The same with the tabs `tabs`.
+    pub(crate) fn of_tabs(
+        common: Shared<Common>,
+        kept: Shared<Kept>,
+        tabs: Tabs<Halves>,
+        chooser: Option<Box<Chooser>>,
+    ) -> Atlas {
         let mut atlas = Atlas {
+            number: saved::number(),
+            kept_tab: None,
             common,
             kept,
             pictured: Shared::of_app(),
-            tabs: Tabs::of(halves),
+            tabs,
             sidebar: Sidebar::new(),
             lately: None,
             hidden: None,
@@ -150,8 +186,11 @@ impl Atlas {
             asker: Asker::default(),
             pictures: Vec::new(),
             question: None,
+            questions: VecDeque::new(),
             sheet: None,
             asking: None,
+            is_covered: false,
+            asks_for_file: false,
             trouble: None,
             now: dukui::system::now(),
             full_screen: false,
@@ -159,12 +198,17 @@ impl Atlas {
             shown_preview: None,
             chooser,
             first: None,
+            _place: None,
         };
         // The folder is read before the window is there, which shows it in
         // its first frame when it is quick.
         atlas.with_sidebar(Sidebar::wake);
         atlas.wake_panes();
         atlas.follow_lately();
+        let common = atlas.common.clone();
+        for pane in atlas.halves_mut().iter_mut() {
+            pane.lay_photos(&common.get());
+        }
         atlas
     }
 
@@ -172,6 +216,12 @@ impl Atlas {
     #[must_use]
     pub fn window(self) -> Window<Atlas> {
         Window::new(self).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
+    }
+
+    /// The same, which holds `place` for as long as it is open.
+    #[must_use]
+    pub(crate) fn holding(self, place: Arc<()>) -> Atlas {
+        Atlas { _place: Some(place), ..self }
     }
 
     /// Another window with a tab that holds `halves`.
@@ -246,8 +296,16 @@ impl Atlas {
         }
     }
 
-    /// The pane `id` goes to `to`, which is to be as `coming` says.
+    /// The pane `id` goes to `to`, which is to be as `coming` says: at once,
+    /// or when the place on another computer that it is on is connected.
     pub(crate) fn go(&mut self, id: PaneId, to: Where, coming: Left, cx: &mut Cx<Atlas>) {
+        if !self.connects_first(id, &to, &coming, cx) {
+            self.arrive(id, to, coming, cx);
+        }
+    }
+
+    /// The pane `id` is at `to` from now on, which is to be as `coming` says.
+    pub(crate) fn arrive(&mut self, id: PaneId, to: Where, coming: Left, cx: &mut Cx<Atlas>) {
         cx.send(&self.common, CommonCommand::Opened(to.clone()));
         self.on_pane(id, |pane, with| pane.go(to, coming, with, cx));
     }
@@ -258,13 +316,18 @@ impl Atlas {
         &self,
         common: &'a Common,
         pane: &'a Pane,
-        chosen: &'a [std::sync::Arc<Item>],
+        chosen: &'a [Arc<Item>],
         goals: &'a [Goal],
     ) -> Around<'a> {
         let kept = self.kept.get();
+        let phone = common.phone_at(pane);
         Around {
             chosen,
-            rows: pane.keys().len(),
+            // The page with photos has photos in place of files.
+            rows: pane
+                .photos
+                .as_ref()
+                .map_or_else(|| pane.keys().len(), |page| page.photos().keys().len()),
             pasting: Pasting::now(),
             undo: common.back().undo.as_ref(),
             redo: common.back().redo.as_ref(),
@@ -280,6 +343,11 @@ impl Atlas {
             goals,
             templates: common.templates(),
             drive: common.drive_chosen(pane),
+            phone,
+            phone_works: phone.is_some_and(|phone| common.is_worked_on(&phone.path)),
+            place: common.place_chosen(pane),
+            computer: common.computer_chosen(pane),
+            off: &common.household().shares.off,
             alone: self.tabs.count() == 1,
             ..Around::new(common.places(), pane.place(), pane.view())
         }
@@ -290,16 +358,18 @@ impl Atlas {
         for id in self.halves().iter().map(Pane::id).collect::<Vec<_>>() {
             self.on_pane(id, |pane, with| pane.follow(with, cx));
         }
+        self.follow_phones();
         self.follow_drives(cx);
     }
 
     fn said(&mut self, id: PaneId, said: Said, cx: &mut Cx<Atlas>) {
         // Whatever a person does in a pane is done in the one they use from
-        // then on.
-        if !matches!(said, Said::LookedUntil(_) | Said::Thrown(_)) {
+        // then on. What was read for it no person did.
+        if !matches!(said, Said::LookedUntil(_) | Said::Thrown(_) | Said::Moments(_)) {
             self.halves_mut().turn_to(id);
         }
         match said {
+            Said::Turned => {}
             Said::Sized(points) => self.sized(id, points, cx),
             Said::Go(to) => self.go(id, to, Left::default(), cx),
             Said::Walk(along, steps) => {
@@ -370,21 +440,24 @@ impl Atlas {
 
     fn obey(&mut self, command: AtlasCommand, cx: &mut Cx<Atlas>) {
         match command {
+            AtlasCommand::Key(does) if does.is_for_files() && self.is_in_sidebar() => {
+                self.act_in_sidebar(&does, cx);
+            }
             AtlasCommand::Key(does) => self.act(does, &About::Chosen, cx),
             AtlasCommand::Line(line, about) => self.act(line.does, &about, cx),
             AtlasCommand::Came(opened) => came(opened, cx),
             AtlasCommand::Show(asked) => self.show_asked(asked, cx),
             AtlasCommand::Pane(pane, said) => self.said(pane, said, cx),
+            AtlasCommand::Photos(pane, said) => self.on_photos(pane, said, cx),
             AtlasCommand::List(list, said) => self.on_list(list, said, cx),
             AtlasCommand::Lately(said) => self.on_lately(said, cx),
             AtlasCommand::Tab(tab, said) => self.on_tab(tab, said, cx),
             AtlasCommand::Work(number, step) => self.worked(number, step, cx),
             AtlasCommand::HasWindow(process, has) => {
-                if let Some(question) = self.question.as_mut().filter(|_| has) {
-                    question.can_show(process);
-                }
+                let questions = self.question.iter_mut().chain(&mut self.questions);
+                questions.filter(|_| has).for_each(|question| question.can_show(process));
             }
-            AtlasCommand::Ask(question) => self.question = Some(question),
+            AtlasCommand::Ask(question) => self.asks(question),
             AtlasCommand::TakeBack(act) => self.take_back(act, cx),
             AtlasCommand::AskNames { job, count, is_answered } => {
                 if !is_answered {
@@ -413,8 +486,24 @@ impl Atlas {
             }
             AtlasCommand::Opens(menu) => cx.show_menu(menu),
             AtlasCommand::Nothing => {}
-            AtlasCommand::SendTo(act, folder) => self.send_there(&act, folder, cx),
-            AtlasCommand::PointLink(path, to) => self.point_link(path, to, cx),
+            AtlasCommand::Covered(is_covered) => {
+                self.is_covered = is_covered;
+                let front = self.front();
+                if front != Front::Menu {
+                    self.halves_mut().iter_mut().for_each(|pane| pane.uncovered(front, cx));
+                }
+                cx.keep_view();
+            }
+            AtlasCommand::SendTo(act, held, folder) => {
+                self.asks_for_file = false;
+                if let Some(folder) = folder {
+                    self.send_to(&act, &held, &folder, cx);
+                }
+            }
+            AtlasCommand::PointLink(link, to) => {
+                self.asks_for_file = false;
+                self.point_link(link, to, cx);
+            }
             AtlasCommand::Sheet(said) => self.in_sheet(said, cx),
             AtlasCommand::Names(said) => self.in_names(said, cx),
             AtlasCommand::Packing(said) => self.in_packing(said, cx),
@@ -424,6 +513,9 @@ impl Atlas {
                 }
             }
             AtlasCommand::Uninstalling(said) => self.uninstalling(said, cx),
+            AtlasCommand::Network(said) => self.on_network(said, cx),
+            AtlasCommand::Connecting(said) => self.connecting(said, cx),
+            AtlasCommand::Sharing(said) => self.sharing(said, cx),
             AtlasCommand::Opening(said) => self.opened(said, cx),
             AtlasCommand::Previewed(said) => self.previewed(said, cx),
             AtlasCommand::Peek(said) => self.peek.hear(said),
@@ -435,9 +527,10 @@ impl Atlas {
                 let common = self.common.get();
                 self.trouble = done.err().map(|why| words::refused(&why, common.places()));
             }
-            AtlasCommand::OpenSettings(page) => self.trouble = programs::settings(page).err(),
+            AtlasCommand::OpenSettings(page) => self.open_settings_at(page),
             AtlasCommand::Choosing(said) => self.chooses(said, cx),
             AtlasCommand::Shared => self.follow(cx),
+            AtlasCommand::Disconnected(phone, done) => self.disconnected(phone, done, cx),
             AtlasCommand::Day(now) => {
                 self.now = now;
                 self.halves_mut().iter_mut().for_each(|pane| pane.new_day(now, cx));
@@ -472,6 +565,7 @@ impl Component for Atlas {
         self.follow_lately();
         self.show_pictures(cx);
         self.follow_chosen(cx);
+        self.lay_photos(cx);
         self.follow_choice(cx);
         self.note_known(cx);
     }
@@ -481,12 +575,19 @@ impl Component for Atlas {
         if self.first.is_some() {
             cx.run_next(AtlasCommand::Shared);
         }
+        for pane in self.halves().iter().filter(|pane| pane.photos.is_some()) {
+            self.read_ledger(pane.id(), cx);
+        }
     }
 
     fn command_state(&self, command: &AtlasCommand) -> CommandState {
         match (command, &self.sheet) {
             (AtlasCommand::Uninstalling(_), Some(Sheet::Uninstall(sheet))) => return sheet.state(),
             (AtlasCommand::Packing(said), Some(Sheet::Pack(sheet))) => return sheet.state(said),
+            (AtlasCommand::Connecting(said), Some(Sheet::Connect(sheet))) => {
+                return sheet.state(said);
+            }
+            (AtlasCommand::Sharing(said), Some(Sheet::Share(sheet))) => return sheet.state(said),
             (AtlasCommand::Opening(OnOpening::With(said)), Some(Sheet::With(sheet))) => {
                 return sheet.state(said);
             }
@@ -496,9 +597,15 @@ impl Component for Atlas {
             _ => {}
         }
         let refusal = match command {
+            // What cannot be done with the files is said of no row there.
+            AtlasCommand::Key(does) if does.is_for_files() && self.is_in_sidebar() => None,
             AtlasCommand::Key(does) => self.refusal(does),
             AtlasCommand::Line(line, _) => line.refusal.clone(),
             AtlasCommand::Choosing(OnChoosing::Accept(_)) => self.cannot_accept(),
+            AtlasCommand::Photos(pane, said) => {
+                let common = self.common.get();
+                self.photos(*pane).and_then(|page| page.refusal(said, &common))
+            }
             AtlasCommand::Sheet(OnSheet::Done) if !self.sheet_is_ready() => {
                 Some(t!("atlas-sheet-not-ready"))
             }
@@ -522,6 +629,7 @@ impl Component for Atlas {
             match &self.sheet {
                 Some(Sheet::Uninstall(sheet)) => sheet.looks(),
                 Some(Sheet::Install(sheet)) => sheet.looks(),
+                Some(Sheet::Connect(sheet)) => sheet.waits(),
                 _ => None,
             },
             self.chooser_waits(),
@@ -533,11 +641,21 @@ impl Component for Atlas {
             .as_ref()
             .and_then(Listed::rows)
             .map(|rows| rows.news(|news| AtlasCommand::Lately(OnLately::News(news))));
-        news.chain(self.sidebar.news()).chain(looks).chain(lately).fold(all, Subscriptions::add)
+        news.chain(self.sidebar.news())
+            .chain(looks)
+            .chain(lately)
+            .chain(self.photo_looks())
+            .chain(self.network_news())
+            .fold(all, Subscriptions::add)
     }
 }
 
 impl Atlas {
+    /// Opens the page `page` of the settings.
+    pub(crate) fn open_settings_at(&mut self, page: &str) {
+        self.trouble = programs::settings(page).err();
+    }
+
     /// What stands in front of the window: a question, or a sheet.
     pub(crate) fn dialog(&self) -> Option<Dialog<AtlasCommand>> {
         let common = self.common.get();
@@ -551,6 +669,8 @@ impl Atlas {
                 Sheet::Uninstall(sheet) => Some(sheet.dialog()),
                 Sheet::With(sheet) => Some(sheet.dialog()),
                 Sheet::Install(sheet) => sheet.dialog(&common),
+                Sheet::Connect(sheet) => sheet.dialog(),
+                Sheet::Share(sheet) => Some(sheet.dialog()),
             })
         })
     }

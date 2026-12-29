@@ -260,15 +260,15 @@ impl ListWidget {
         {
             return Handled::Yes;
         }
-        let entry = self.step_lands(self.entries.entry(target), step);
-        self.cursor = Some(entry);
+        let entry = self.entries.entry(target);
+        self.go_to_entry(entry);
+        let entry = self.step_lands(entry, step);
         self.bring_into_sight(entry);
         if let Entry::Item(row) = entry
             && !held.control
         {
             let index = self.item_at(row);
-            let gesture = if held.shift { Gesture::Extend(index) } else { Gesture::Only(index) };
-            self.select(cx, gesture);
+            self.lands_on(cx, index, held.shift);
         }
         cx.relayout();
         Handled::Yes
@@ -290,9 +290,35 @@ impl ListWidget {
 
     /// Sends the selection's change `gesture` asks for, if it changes it.
     pub(super) fn select(&mut self, cx: &mut EventCx<'_>, gesture: Gesture) {
-        let Some(snapshot) = &self.snapshot else { return };
-        if let Some(act) = self.source.select(snapshot, gesture) {
+        if let Some(act) = self.selected_by(gesture) {
             cx.send(act);
+        }
+    }
+
+    /// Sends what a key that put the keyboard on the item `index` does there,
+    /// where it `extends` the selection or not.
+    pub(super) fn lands_on(&self, cx: &mut EventCx<'_>, index: usize, extends: bool) {
+        let act =
+            if extends { self.selected_by(Gesture::Extend(index)) } else { self.comes_to(index) };
+        if let Some(act) = act {
+            cx.send(act);
+        }
+    }
+
+    /// What the keyboard does as it comes to the item `index` by an arrow or by
+    /// letters: it selects it alone, unless `.on_walk` has a command for it.
+    fn comes_to(&self, index: usize) -> Option<Act> {
+        let snapshot = self.snapshot.as_ref()?;
+        let walked = self.source.walk(snapshot, index);
+        walked.or_else(|| self.selected_by(Gesture::Only(index)))
+    }
+
+    fn selected_by(&self, gesture: Gesture) -> Option<Act> {
+        let snapshot = self.snapshot.as_ref()?;
+        if self.checks_alone() {
+            self.by_checks(snapshot, gesture)
+        } else {
+            self.source.select(snapshot, gesture)
         }
     }
 
@@ -352,7 +378,7 @@ impl ListWidget {
             },
             _ => return Handled::No,
         };
-        self.cursor = Some(Entry::Header(section));
+        self.go_to_entry(Entry::Header(section));
         if self.entries.folded(section) != fold {
             self.toggle_fold(cx, section);
         }
@@ -443,8 +469,15 @@ impl ListWidget {
         };
         match (action, target) {
             (Action::Focus, Some(entry)) if cx.via_child().is_some() => {
-                self.cursor = Some(entry);
+                match entry {
+                    Entry::Header(_) => self.go_to_entry(entry),
+                    Entry::Item(_) => self.cursor = Some(entry),
+                }
                 cx.relayout();
+                Handled::Yes
+            }
+            (Action::Default, Some(Entry::Item(row))) if self.checks_alone() => {
+                self.select(cx, Gesture::Toggle(self.item_at(row)));
                 Handled::Yes
             }
             (Action::Default, Some(Entry::Item(row))) => self.activate(cx, self.item_at(row)),
@@ -492,11 +525,11 @@ impl ListWidget {
     }
 
     /// Puts the keyboard on the item `index` the search found, and gives
-    /// the change that selects it alone, as an arrow would.
+    /// the change that an arrow would make: it selects it alone.
     pub(crate) fn found(&mut self, index: usize) -> Option<Act> {
         let entry = self.put_cursor(index)?;
         self.bring_into_sight(entry);
-        self.source.select(self.snapshot.as_ref()?, Gesture::Only(index))
+        self.comes_to(index)
     }
 }
 

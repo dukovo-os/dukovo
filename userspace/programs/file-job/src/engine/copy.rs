@@ -7,6 +7,7 @@
 //! once for many.
 
 use std::collections::VecDeque;
+use std::collections::hash_map::Entry;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -16,10 +17,11 @@ use file_work::plan::{Item, Moment, Seen, Step};
 use file_work::said::{NotKept, Report, Why};
 use file_work::{names, snapshots, split};
 
-use super::clashes::Over;
+use super::clashes::{InTheWay, Over};
+use super::handed::{Gets, as_new};
 use super::moves::How;
-use super::{At, DEPTH_MAX, Done, Halt, Job, Next, Place, goes_into_itself};
-use crate::files::{Ahead, Dress, Facts, Files, Held, Kind, Lists, NewRights};
+use super::{At, DEPTH_MAX, Done, Halt, Job, Next, Place};
+use crate::files::{Ahead, Dress, Facts, Files, Held, Kind, Lists, ListsFrom, NewRights};
 use crate::talk::Talk;
 use crate::why::{because, is_unsupported};
 
@@ -57,11 +59,13 @@ pub(super) struct To {
     /// Whether the folder it goes to is the job's own, so that the step
     /// which made that covers it.
     pub(super) covered: bool,
+    /// Whether a folder is made with nothing in it ([`Item::alone`]).
+    pub(super) alone: bool,
 }
 
 impl To {
     pub(super) fn new(name: impl Into<String>) -> To {
-        To { name: name.into(), free: false, over: Over::Nothing, covered: false }
+        To { name: name.into(), free: false, over: Over::Nothing, covered: false, alone: false }
     }
 }
 
@@ -86,6 +90,14 @@ enum Way {
     Shut,
 }
 
+/// The copy of a file with several names.
+pub(super) struct Twin {
+    /// Its path; empty until it has its name.
+    path: String,
+    /// The old file as it was copied.
+    seen: Seen,
+}
+
 /// A file on its way.
 struct Part<F: Files> {
     from: At<F>,
@@ -93,8 +105,11 @@ struct Part<F: Files> {
     facts: Facts,
     into: At<F>,
     to: To,
+    gets: Gets,
     /// Whether the two can share their data.
     shares: bool,
+    /// Whether each file is saved by itself where it goes.
+    saves: bool,
     /// The name it has there until it is whole.
     part: String,
     /// What it was as it was copied; none while it is not.
@@ -219,13 +234,25 @@ impl From<io::Error> for Fault {
 impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn copy_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
-        let Some((into, to)) = self.target(item)? else { return Ok(()) };
-        let beside_itself = item.free && item.to.as_ref() == Some(&item.path);
-        if goes_into_itself(item, &facts) && !beside_itself {
+        let Some((into, mut to)) = self.target(item)? else { return Ok(()) };
+        to.alone = item.alone;
+        // On a drive to which capitals are one, that name may be another.
+        let is_itself = !to.free && facts.kind == Kind::Folder && {
+            let there = self.files.facts(&into.folder, &to.name).ok().flatten();
+            there.is_some_and(|there| there.id() == facts.id())
+        };
+        if is_itself || self.is_into(&facts, &into) {
             self.leave(&item.path, item.to.as_deref(), Why::IntoItself);
             return Ok(());
         }
-        self.copy(&from, &name, facts, &into, to)
+        let before = self.open.left.len();
+        self.copy(&from, &name, facts, &into, to)?;
+        if item.alone {
+            // Trying again what was left out copies it with all that is in
+            // it, so a folder that was to be alone is not tried by itself.
+            self.open.left.iter_mut().skip(before).for_each(|left| left.to = None);
+        }
+        Ok(())
     }
 
     /// Copies `name` in `from`, with all in it, to `into`.
@@ -243,10 +270,16 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(&path, Some(&into.path_of(&to.name)), Why::Changed);
             return Ok(());
         }
+        let Some(mut gets) = self.gets(&path, from, into)? else { return Ok(()) };
+        if to.alone {
+            // It has who may see into it from what it is a copy of, not from
+            // the folder that it comes back into.
+            (gets.handed, gets.instead) = (None, into.handed().is_some());
+        }
         match facts.kind {
-            Kind::Folder => self.copy_folder(from, name, facts, into, to),
-            Kind::File => self.copy_file(from, name, facts, into, to),
-            Kind::Link => self.copy_link(from, name, &facts, into, to),
+            Kind::Folder => self.copy_folder(from, name, facts, (into, gets), to),
+            Kind::File => self.copy_file(from, name, facts, (into, gets), to),
+            Kind::Link => self.copy_link(from, name, &facts, (into, gets), to),
             Kind::Special => {
                 self.leave(&path, None, Why::Special);
                 Ok(())
@@ -259,7 +292,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         from: &At<F>,
         name: &str,
         facts: Facts,
-        into: &At<F>,
+        (into, gets): (&At<F>, Gets),
         mut to: To,
     ) -> Done<()> {
         let path = from.path_of(name);
@@ -277,7 +310,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // Looked into before anything is made for it.
         let Some((source, _)) = self.enter(from, name, Some(facts.id()))? else { return Ok(()) };
         let source = Arc::new(source);
-        let names = self.tried(&path, None, |files| files.names(&source.folder))?;
+        let names = if to.alone {
+            Some(Vec::new())
+        } else {
+            self.tried(&path, None, |files| files.names(&source.folder))?
+        };
         let Some(names) = names else { return Ok(()) };
         let made = match self.clear_way((from, name, &facts), into, &mut to)? {
             Way::Shut => return Ok(()),
@@ -298,7 +335,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.unnoted.insert(goal);
                 if to.free && self.chain.is_empty() && !self.undoing() {
                     let (path, to) = (path.clone(), into.path_of(&to.name));
-                    self.talk.say(Report::Named { path, to });
+                    self.talk.say(Report::Named { path, to, sum: None });
                 }
                 true
             }
@@ -315,24 +352,30 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // another item adds to one is covered by the step that made it.
         let own = made || self.is_own(&at.path, &path);
         let goal = self.hash(&at.path);
-        let covered = to.covered || self.given.contains_key(&goal);
+        let covered = to.covered || self.given.contains_key(&goal) && !self.is_said(&at.path);
         if !own && let Some(keeper) = self.closed(&at.path) {
             self.leave(&path, Some(&at.path), Why::Kept(keeper));
             return Ok(());
         }
         let unnoted = self.unnoted.remove(&goal);
+        let covered = covered || unnoted && !to.alone;
         if self.given.get(&goal) != Some(&self.hash(&path)) {
             self.joined.insert(goal);
         }
         // What a job as root makes belongs to whoever has the folder that
         // it goes to, however deep it is.
         let owner = if own { into.owner } else { at.owner };
-        let at = Arc::new(Place { owner, fresh: made, ..at });
+        let all = own.then(|| gets.clone());
+        let at = Arc::new(Place { owner, fresh: made, gets: all, ..at });
         if self.carrying {
             let how = if own { How::Made } else { How::There };
-            self.note_carried(&path, facts.seen, &to.name, how);
+            let has_others = gets.handed.is_some() || into.closes();
+            self.goals.entry(into.id.0).or_insert_with(|| Arc::clone(into));
+            self.note_carried(&path, facts.seen, &to.name, how, has_others);
         } else if unnoted && !to.covered {
-            self.note(Step::Made { path: at.path.clone(), seen: there.seen });
+            let (path, seen) = (at.path.clone(), there.seen);
+            // What is put into one that was made alone has steps of its own.
+            self.note(if to.alone { Step::New { path, seen } } else { Step::Made { path, seen } });
         }
         self.chain.push(at.id);
         let done = self.copy_all(&source, names, &at, covered);
@@ -341,13 +384,19 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if own {
             // That what is made in it goes to its group it has from the
             // folder it is in.
-            let mut dress = self.rules().dress(&facts, into, None);
+            let mut dress = self.rules().dress(&facts, into, &gets, None);
             dress.mode |= there.mode & 0o2000;
+            if to.alone {
+                // What comes into it is still to be written there.
+                dress.mode |= 0o700;
+            }
             self.batch.folders += 1;
             self.batch.ends.push_back(End::Dress(Made { from: source, at, dress }));
         }
         done?;
-        if self.batch.folders >= FOLDERS { self.flush() } else { Ok(()) }
+        // One made alone has its rights before what comes into it is copied,
+        // which what it hands down depends on.
+        if self.batch.folders >= FOLDERS || to.alone { self.flush() } else { Ok(()) }
     }
 
     fn copy_all(
@@ -367,12 +416,14 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Copies what is still to come of the folder `from`, the innermost one,
     /// to `at`.
     fn copy_names(&mut self, from: &At<F>, at: &At<F>, covered: bool) -> Done<()> {
+        let sayings = self.sayings;
         while let Some(name) = self.coming.last_mut().and_then(|coming| coming.names.pop()) {
             self.listen()?;
-            let path = from.path_of(&name);
-            let facts = self.tried(&path, None, |files| files.facts(&from.folder, &name))?;
+            self.say_in_time()?;
+            // A step that was said covers nothing that comes after it.
+            let covered = covered && self.sayings == sayings;
             // What went since the folder was read is nothing to copy.
-            let Some(Some(facts)) = facts else { continue };
+            let Some(facts) = self.listed(from, &name)? else { continue };
             let drive = self.drive(at);
             let new = drive.names.instead(&name).unwrap_or_else(|| name.clone());
             self.copy(from, &name, facts, at, To { covered, ..To::new(new) })?;
@@ -385,7 +436,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         from: &At<F>,
         name: &str,
         facts: &Facts,
-        into: &At<F>,
+        (into, gets): (&At<F>, Gets),
         mut to: To,
     ) -> Done<()> {
         let path = from.path_of(name);
@@ -401,7 +452,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         if self.take_name((from, name, facts), into, &mut to, &make)? != Taken::Yes {
             return Ok(());
         }
-        let dress = self.rules().dress(facts, into, None);
+        let dress = self.rules().dress(facts, into, &gets, None);
         match self.files.dress_link(&into.folder, &to.name, &dress) {
             Ok(not_kept) => self.not_kept(not_kept),
             Err(_) => self.not_kept(vec![NotKept::Times]),
@@ -415,7 +466,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         from: &At<F>,
         name: &str,
         facts: Facts,
-        into: &At<F>,
+        (into, gets): (&At<F>, Gets),
         mut to: To,
     ) -> Done<()> {
         let path = from.path_of(name);
@@ -436,10 +487,12 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.batch.fleeting = drive.is_fleeting();
         }
         let shares = drive.clones && drive.source == source.source;
+        let saves = drive.remote;
         let part = self.part_name(into, &to.name);
         let (from, into) = (Arc::clone(from), Arc::clone(into));
         let name = name.to_owned();
-        let part = Part { from, name, facts, into, to, shares, part, copied: None, checked: false };
+        let (copied, checked) = (None, false);
+        let part = Part { from, name, facts, into, to, gets, shares, saves, part, copied, checked };
         if facts.seen.size > SMALL && !shares {
             return self.copy_large(part);
         }
@@ -475,16 +528,19 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         into: &At<F>,
         to: &mut To,
     ) -> Done<bool> {
-        let Some(twin) = self.twins.get(&facts.id()).cloned() else {
+        if let Entry::Vacant(twin) = self.twins.entry(facts.id()) {
             // The copy is found by its name, so the next name waits for it.
-            self.twins.insert(facts.id(), String::new());
+            twin.insert(Twin { path: String::new(), seen: facts.seen });
             return Ok(false);
-        };
+        }
         self.flush()?;
-        let twin = if twin.is_empty() { self.twins.get(&facts.id()).cloned() } else { Some(twin) };
-        let Some((folder, first)) = twin.as_deref().and_then(file_work::split) else {
+        // One that somebody wrote to since is copied as it is by now.
+        let twin = self.twins.get(&facts.id());
+        let twin = twin.filter(|twin| twin.seen.same_content(&facts.seen));
+        let Some((folder, first)) = twin.and_then(|twin| split(&twin.path)) else {
             return Ok(false);
         };
+        let (folder, first) = (&*folder.to_owned(), &*first.to_owned());
         let Ok(at) = self.place(folder) else { return Ok(false) };
         let unsupported = std::cell::Cell::new(false);
         let link = |files: &F, folder: &F::Folder, new: &str| {
@@ -558,27 +614,33 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
             let itself = there.id() == facts.id() && from.id == into.id;
             if itself && !to.free {
-                self.stays(&path, facts, to, false);
+                self.stays(&path, facts, to, None);
                 return Ok(Way::Shut);
             }
             let folders = (facts.kind, there.kind) == (Kind::Folder, Kind::Folder);
             if !folders && self.is_ours(into, &to.name) {
                 (to.free, to.over) = (true, Over::Nothing);
             }
-            if (self.plan.going_on || self.again)
+            let is_known = self.plan.going_on || self.again;
+            // If both are one folder, what has the name may be the file
+            // itself, and is no reason for the old one to go.
+            if is_known
                 && !itself
                 && to.over == Over::Nothing
                 && self.holds_same((from, name, facts), (into, &to.name, &there))?
+                && !(self.carrying && self.may_be_one(from, into))
             {
-                self.stays(&path, facts, to, true);
+                self.stays(&path, facts, to, Some(into));
                 return Ok(Way::Shut);
             }
-            if self.plan.going_on
+            if is_known
+                && self.plan.going_on
                 && to.over == Over::Nothing
                 && let Some(twin) = self.numbered_twin((from, name, facts), into, &to.name)?
+                && !(self.carrying && self.may_be_one(from, into))
             {
                 to.name = twin;
-                self.stays(&path, facts, to, true);
+                self.stays(&path, facts, to, Some(into));
                 return Ok(Way::Shut);
             }
             if to.free {
@@ -586,7 +648,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 continue;
             }
             // Of what an undo was stopped in some is back already.
-            if folders && (!self.undoing() || self.plan.going_on) {
+            if folders && (to.alone || !self.undoing() || self.plan.going_on) {
                 return Ok(Way::Into);
             }
             if to.over != Over::Nothing {
@@ -644,15 +706,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         !self.undoing() && (self.given.contains_key(&path) || self.joined.contains(&path))
     }
 
-    /// Takes that a file is where it goes to already. `found` is whether
-    /// that is another file with the same in it, so that a move takes the
-    /// old one away.
-    fn stays(&mut self, path: &str, facts: &Facts, to: &To, found: bool) {
+    /// Takes that a file is where it goes to already. With `found`, that is
+    /// another file with the same in it, in this folder, so that a move takes
+    /// the old one away.
+    fn stays(&mut self, path: &str, facts: &Facts, to: &To, found: Option<&At<F>>) {
         self.open.stayed += 1;
         self.pace.done += 1;
         self.pace.bytes += if facts.kind == Kind::File { facts.seen.size } else { 0 };
-        if found && self.carrying {
-            self.note_carried(path, facts.seen, &to.name, How::There);
+        let Some(into) = found else { return };
+        self.came(path, facts.seen.size, into);
+        if self.carrying {
+            self.goals.entry(into.id.0).or_insert_with(|| Arc::clone(into));
+            self.note_carried(path, facts.seen, &to.name, How::There, false);
         }
     }
 
@@ -676,8 +741,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 Over::Nothing => None,
                 over => match self.put_away(into, &to.name, over)? {
                     Ok(put_away) => put_away,
-                    Err(why) => {
+                    Err(InTheWay::Stays(why)) => {
                         self.leave(&path, Some(&goal), why);
+                        return Ok(Taken::No);
+                    }
+                    Err(InTheWay::Another(there)) => {
+                        to.over = Over::Nothing;
+                        self.clash((from, name, facts), (into, to, &there));
                         return Ok(Taken::No);
                     }
                 },
@@ -721,16 +791,19 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Takes that the copy of the file `name` has its name and is whole.
     fn has_name(&mut self, (from, name, seen): (&At<F>, &str, Seen), into: &At<F>, to: &To) {
         let (old, path) = (from.path_of(name), into.path_of(&to.name));
+        self.came(&old, seen.size, into);
         let new = self.hash(&path);
         let first = self.given.insert(new, self.hash(&old)).is_none() | self.unnoted.remove(&new);
         if let Some(twin) = self.twins.get_mut(&(seen.dev, seen.ino))
-            && twin.is_empty()
+            && twin.path.is_empty()
         {
-            twin.clone_from(&path);
+            *twin = Twin { path: path.clone(), seen };
         }
         if self.carrying {
             self.waiting_bytes += seen.size;
-            self.note_carried(&old, seen, &to.name, How::Made);
+            self.goals.entry(into.id.0).or_insert_with(|| Arc::clone(into));
+            let has_others = self.known_gets(from, into).handed.is_some() || into.closes();
+            self.note_carried(&old, seen, &to.name, How::Made, has_others);
         } else if first && !to.covered {
             match self.seen_at(&path) {
                 Some(seen) => self.note(Step::Made { path, seen }),
@@ -938,7 +1011,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     fn rules(&self) -> CopyRules {
-        CopyRules { as_root: self.as_root(), as_of: self.plan.as_of }
+        CopyRules { as_root: self.as_root(), as_of: self.plan.as_of, umask: self.umask }
     }
 
     /// Takes that `bytes` more were written. On a drive that can be taken
@@ -1076,10 +1149,13 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let mut to = part.to.clone();
         let taken = self.take_name((&from, &part.name, &part.facts), &into, &mut to, &rename);
         if taken == Ok(Taken::Yes) {
-            self.not_kept(copied.not_kept);
             let checked = &mut self.open.checked;
             *if part.checked { &mut checked.0 } else { &mut checked.1 } += 1;
             self.has_name((&from, &part.name, copied.seen), &into, &to);
+            if copied.not_kept.contains(&NotKept::Rights) {
+                self.note_other_rights(&from.path_of(&part.name));
+            }
+            self.not_kept(copied.not_kept);
             return Ok(());
         }
         // Left out, or for the person to say: then it is copied again.
@@ -1094,6 +1170,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let from = Held::Folder(&made.from.folder);
             files.dress(Some(from), Held::Folder(&made.at.folder), &made.dress)
         })?;
+        if dressed.as_ref().is_none_or(|not_kept| not_kept.contains(&NotKept::Rights)) {
+            self.note_other_rights(&made.from.path);
+        }
         self.not_kept(dressed.unwrap_or_default());
         Ok(())
     }
@@ -1143,6 +1222,7 @@ pub(super) fn is_like(seen: &Seen, there: &Seen) -> bool {
 struct CopyRules {
     as_root: bool,
     as_of: Option<Moment>,
+    umask: u32,
 }
 
 impl CopyRules {
@@ -1150,25 +1230,47 @@ impl CopyRules {
     /// makes belongs to whoever has the folder, however deep it is, and
     /// nobody else may write to it: the old file's rights were for the
     /// place it was in, and a program may have set them before the
-    /// administrator said yes.
+    /// administrator said yes. What a shared folder hands down stands, though.
     ///
     /// One that takes the `place` of an earlier or later version of itself
     /// has the rights of that: what the person made private since is not to
     /// be open again.
-    fn dress<F: Files>(&self, facts: &Facts, into: &Place<F>, place: Option<&Facts>) -> Dress {
+    fn dress<F: Files>(
+        &self,
+        facts: &Facts,
+        into: &Place<F>,
+        gets: &Gets,
+        place: Option<&Facts>,
+    ) -> Dress {
         if let Some(there) = place {
             return Dress {
                 mode: there.mode & 0o777,
                 owner: self.as_root.then_some(there.owner),
-                lists: false,
+                lists: ListsFrom::Folder,
                 accessed: facts.accessed,
                 modified: facts.seen.modified,
             };
         }
+        let mode = if gets.as_new {
+            as_new(facts.kind) & !self.umask
+        } else if self.as_root {
+            facts.mode & 0o755
+        } else if facts.kind == Kind::Folder {
+            facts.mode & 0o2777
+        } else {
+            facts.mode & 0o777
+        };
+        let (mode, lists) = match &gets.handed {
+            Some(handed) => (handed.mode(mode), ListsFrom::Folder),
+            None if self.as_root || gets.as_new => (mode, ListsFrom::Folder),
+            None if gets.instead => (mode, ListsFrom::SourceAlone),
+            None => (mode, ListsFrom::Source),
+        };
+        let mode = if into.closes() { mode & !7 } else { mode };
         Dress {
-            mode: facts.mode & if self.as_root { 0o755 } else { 0o777 },
+            mode,
             owner: self.as_root.then_some(into.owner),
-            lists: !self.as_root,
+            lists,
             accessed: facts.accessed,
             modified: facts.seen.modified,
         }
@@ -1227,7 +1329,9 @@ fn copy_part<F: Files>(
 ) -> Result<Copied, Fault> {
     let from = files.open(&part.from.folder, &part.name)?;
     let facts = files.facts_of(Held::File(&from))?;
-    let late = rules.as_of.is_some_and(|yes| facts.seen.changed > yes);
+    // What was trusted is still the same when it is opened.
+    let late =
+        rules.as_of.is_some_and(|yes| facts.seen.changed > yes) && facts.seen != part.facts.seen;
     if facts.kind != Kind::File || facts.id() != part.facts.id() || late {
         return Err(Fault::Changed);
     }
@@ -1249,14 +1353,21 @@ fn copy_part<F: Files>(
             return Err(Fault::Changed);
         }
         let present = part.present(files)?;
-        let dress = rules.dress(&facts, &part.into, present.as_ref().map(|(there, _)| there));
+        let there = present.as_ref().map(|(there, _)| there);
+        let dress = rules.dress(&facts, &part.into, &part.gets, there);
         let mut not_kept = files.dress(Some(Held::File(&from)), Held::File(&to), &dress)?;
-        if let Some((_, lists)) = present.filter(|(_, lists)| *lists != Lists::default()) {
+        // A shared folder gave the new file lists that the one there may
+        // not have.
+        let differ = |lists: &Lists| *lists != Lists::default() || part.gets.handed.is_some();
+        if let Some((_, lists)) = present.filter(|(_, lists)| differ(lists)) {
             let id = files.facts_of(Held::File(&to))?.id();
             let rights = NewRights { mode: dress.mode, lists, ..NewRights::default() };
             if files.set_rights(into, &part.part, id, &rights).is_err() {
                 not_kept.push(NotKept::Rights);
             }
+        }
+        if part.saves {
+            files.save(&to)?;
         }
         Ok(not_kept)
     })();
@@ -1302,6 +1413,10 @@ fn copy_bytes<F: Files>(
         }
         at += read as u64;
         between(read as u64)?;
+    }
+    // Another computer can say a size that the file does not have any more.
+    if size > 0 && at != size {
+        return Err(Fault::Changed);
     }
     if has_holes {
         files.set_size(to, at)?;

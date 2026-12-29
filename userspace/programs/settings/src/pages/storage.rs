@@ -21,6 +21,7 @@ mod shown;
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::process::Child;
 
 use dukui::Attributes;
 use dukui::prelude::*;
@@ -39,7 +40,7 @@ use file_work::said::{Ended, How};
 use super::search::again;
 use super::{Group, Page};
 use crate::key::Key::Files;
-use crate::rows::{Row, choice, heading, own};
+use crate::rows::{Row, choice, heading, link, own};
 use crate::start::{self, Shows};
 use crate::store::Store;
 use kept::Kept;
@@ -75,6 +76,7 @@ fn rows() -> Vec<Row> {
         .words(t!("trash-days-words")),
         heading(t!("earlier")),
         own("copies", [], |store| copies::Copies::new(&store)).words(t!("earlier-words")),
+        link(None, t!("storage-versions"), "documents"),
     ]
 }
 
@@ -92,7 +94,7 @@ enum StorageCommand {
     /// Atlas shows what uses the space of the drive at this path.
     UsesSpace(String),
     /// It started, or why not.
-    Opened(Result<(), String>),
+    Opened(Result<Carried<Child>, String>),
     /// The drive with this name is to be taken out.
     Eject(String),
     /// It is, though its Trash still takes room on it.
@@ -323,7 +325,15 @@ impl Storage {
             Step::Ended(end) => {
                 let count = end.ended.of;
                 let first = String::new();
-                let doing = Doing { id: 0, act: Act::Empty, count, first, from: None, to: None };
+                let doing = Doing {
+                    id: 0,
+                    act: Act::Empty,
+                    count,
+                    first,
+                    from: None,
+                    to: None,
+                    client: None,
+                };
                 self.trouble = Some(words::ended(&doing, &end, &self.places()));
             }
             Step::Refused(failure) if failure.is_canceled() => {}
@@ -426,7 +436,7 @@ impl Component for Storage {
                 self.drives.ask_room();
             }
             StorageCommand::UsesSpace(path) => self.uses_space(path, cx),
-            StorageCommand::Opened(Ok(())) => {}
+            StorageCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
             StorageCommand::Opened(Err(why)) => {
                 self.trouble = Some(t!("atlas-not-opened", why = why));
             }

@@ -24,12 +24,14 @@ mod pictures;
 mod reference;
 mod samples;
 mod services;
+mod where_used;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dev_pages::Index;
+use sdk_index::Number;
 
 use self::contents::{Written, WrittenGroup};
 use self::layout::{Frame, Look, Sheet, Tree};
@@ -180,6 +182,15 @@ fn read(ctx: &Ctx, test: bool) -> Result<Release> {
         pages.push(written(ctx, page, "News", "", None)?);
     }
     for (at, tree) in contents.tree.iter().enumerate() {
+        if let Some((index, text)) = tree.listed()? {
+            let tab = tree.group.first().map_or("", |group| group.tab.as_str());
+            let mut page = Page::new(index.at.clone(), index.title.clone(), "Guide", tab);
+            page.look = Look::Index;
+            page.tree = Some(at);
+            page.text = text;
+            page.source = Some(format!("{}/contents.toml", contents::FOLDER));
+            pages.push(page);
+        }
         for group in &tree.group {
             for page in &group.page {
                 pages.push(in_a_tree(ctx, page, group, at)?);
@@ -198,6 +209,7 @@ fn read(ctx: &Ctx, test: bool) -> Result<Release> {
     let (sample_pages, sample_tree) = samples::read(ctx, trees.len())?;
     pages.extend(sample_pages);
     trees.push(sample_tree);
+    where_used::note(&mut pages, &items);
 
     let mut files = BTreeMap::new();
     for page in &pages {
@@ -336,8 +348,15 @@ pub fn snake(name: &str) -> String {
     out
 }
 
+/// The files with parts of a `bundle.toml` that the guides show. The reader
+/// of `bundle.toml` is tested with them.
+const BUNDLES: &str = "/app-build/src/bundle/";
+
 /// How a file is called in its own project: `src/main.rs`.
 fn title_of(path: &str) -> String {
+    if path.contains(BUNDLES) {
+        return "bundle.toml".to_string();
+    }
     ["/src/", "/i18n/", "/commands/", "/resources/"]
         .iter()
         .find_map(|folder| path.rfind(folder))
@@ -439,7 +458,9 @@ impl Release {
                     headings: &shown.headings,
                     source: page.source.as_deref(),
                     example: page.example.as_deref(),
-                    next: tree.filter(|_| page.crumbs.is_empty()).and_then(|t| next(t, &page.path)),
+                    beside: tree
+                        .filter(|_| page.crumbs.is_empty())
+                        .map_or((None, None), |tree| tree.beside(&page.path)),
                     markdown: true,
                 },
             );
@@ -526,7 +547,9 @@ impl Release {
         }
         let (file, anchor) = url.split_at(url.find('#').unwrap_or(url.len()));
         if let Some(name) = file.strip_prefix(ITEM) {
-            return Some(format!("{top}{}{end}{anchor}", self.items.get(name)?));
+            let (path, place) = page::split_place(self.items.get(name)?);
+            let place = if anchor.is_empty() { place } else { anchor };
+            return Some(format!("{top}{path}{end}{place}"));
         }
         if let Some(path) = file.strip_prefix(PAGE) {
             let known = self.pages.iter().any(|page| page.path == path);
@@ -541,13 +564,6 @@ impl Release {
             .exists()
             .then(|| format!("https://github.com/dukovo-os/dukovo/blob/main/{file}{anchor}"))
     }
-}
-
-/// The page after `path` in its tree.
-fn next<'a>(tree: &'a Tree, path: &str) -> Option<(&'a str, &'a str)> {
-    let mut order = tree.in_order().skip_while(|(_, at)| *at != path);
-    order.next()?;
-    order.next()
 }
 
 /// What the search knows of a page.
@@ -571,9 +587,9 @@ fn entry(page: &Page, shown: &Shown) -> dev_pages::Page {
     }
 }
 
-/// An SDK's number for comparing: 1.10 comes after 1.9.
-fn number(sdk: &str) -> Vec<u32> {
-    sdk.split('.').filter_map(|part| part.parse().ok()).collect()
+/// An SDK's number for comparing: 1.10 comes after 1.9 and after its betas.
+fn number(sdk: &str) -> Option<Number> {
+    sdk.parse().ok()
 }
 
 /// The other SDKs that `out` has pages of, the newest first.
@@ -594,9 +610,7 @@ fn numbered(out: &Path) -> Result<Vec<(String, PathBuf)>> {
     for entry in std::fs::read_dir(out).context(reading)? {
         let path = entry.context(reading)?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let is_number =
-            name.contains('.') && name.split('.').all(|part| part.parse::<u32>().is_ok());
-        if path.is_dir() && is_number {
+        if path.is_dir() && number(&name).is_some() {
             found.push((name, path));
         }
     }
@@ -661,6 +675,8 @@ mod tests {
         );
         assert_eq!(title_of("userspace/programs/dukui/dukui/examples/clock.rs"), "clock.rs");
         assert_eq!(title_of("userspace/programs/sdk/samples/notes/Cargo.toml"), "Cargo.toml");
+        let part_of_one = "userspace/programs/sdk/app-build/src/bundle/guide_app.toml";
+        assert_eq!(title_of(part_of_one), "bundle.toml");
     }
 
     #[test]
@@ -746,14 +762,15 @@ mod tests {
     fn orders_sdks_by_number_and_leaves_other_folders_alone() {
         assert!(number("1.10") > number("1.9"));
         let out = std::env::temp_dir().join(format!("xtask-developer-{}", std::process::id()));
-        for folder in ["1.0", "1.10", "1.9", "guides"] {
+        for folder in ["1.0", "1.10", "1.10-beta.2", "1.9", "guides"] {
             std::fs::create_dir_all(out.join(folder)).unwrap();
         }
-        assert_eq!(older_sdks(&out, "1.9").unwrap(), ["1.10", "1.0"]);
+        assert_eq!(older_sdks(&out, "1.9").unwrap(), ["1.10", "1.10-beta.2", "1.0"]);
         assert!(empty_but_numbers(&out).is_err());
         std::fs::write(out.join("versions.js"), "").unwrap();
         empty_but_numbers(&out).unwrap();
         assert!(!out.join("guides").exists() && out.join("1.0").exists());
+        assert!(out.join("1.10-beta.2").exists());
         std::fs::remove_dir_all(&out).unwrap();
     }
 }

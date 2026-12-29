@@ -72,6 +72,18 @@ class NotSupportedError(Exception):
     pass
 
 
+class ApduError(Exception):
+    """An answer of the YubiKey other than success, as yubikit raises it."""
+
+    def __init__(self, sw):
+        super().__init__(f"APDU error: SW=0x{sw:04x}")
+        self.sw = sw
+
+
+class CardReset(Exception):
+    """What pyscard raises for a connection whose card was reset."""
+
+
 class FakeYubiKey:
     """A YubiKey whose PIN is 123456, with three tries, and keys in no
     slot: it signs with any, and keeps which."""
@@ -100,7 +112,7 @@ class FakeYubiKey:
                 return b"\x30\x01" + message[:1]
 
             def get_slot_metadata(self, slot):
-                raise RuntimeError("APDU error: SW=0x6a82")
+                raise ApduError(0x6A88)
 
         class Device:
             def open_connection(self, kind):
@@ -291,6 +303,13 @@ class Card:
         self.managed = False
         self.signed = []
         self.tries = 3
+        self.resets = 0
+
+    def reset(self):
+        """Powers the card down and up, which ends every open session."""
+        self.pin_verified = False
+        self.managed = False
+        self.resets += 1
 
     def put(self, slot, key, generated, pin_policy="ONCE", touch_policy="ALWAYS"):
         self.slots[slot] = Slot(key, generated, pin_policy, touch_policy)
@@ -302,7 +321,15 @@ class Card:
 
 class Session:
     def __init__(self, card):
-        self.card = card
+        self.opened = card
+        self.resets = card.resets
+
+    @property
+    def card(self):
+        """The card, while the connection to it holds."""
+        if self.opened.resets != self.resets:
+            raise CardReset("Failed to transmit with protocol T1. Card was reset.")
+        return self.opened
 
     def verify_pin(self, pin):
         if pin != Card.PIN:
@@ -322,7 +349,7 @@ class Session:
     def get_slot_metadata(self, slot):
         held = self.card.slots.get(slot)
         if held is None:
-            raise RuntimeError("APDU error: SW=0x6a88")
+            raise ApduError(0x6A88)
         return types.SimpleNamespace(
             key_type="RSA2048" if isinstance(held.private_key, rsa.RSAPrivateKey) else "ECCP256",
             pin_policy=held.pin_policy, touch_policy=held.touch_policy,
@@ -392,12 +419,18 @@ class Cards:
         def protected(session):
             return types.SimpleNamespace(key=session.card.management_key)
 
+        def list_all_devices():
+            # ykman connects to each YubiKey to read its serial number, and
+            # pyscard powers the card down as it closes the connection.
+            for card in cards.values():
+                card.reset()
+            return [(Device(card), types.SimpleNamespace(serial=number))
+                    for number, card in cards.items()]
+
         return types.SimpleNamespace(
             x509=x509, hashes=hashes, serialization=serialization, padding=padding, rsa=rsa,
             ExtendedKeyUsageOID=ExtendedKeyUsageOID, NameOID=NameOID,
-            list_all_devices=lambda: [
-                (Device(card), types.SimpleNamespace(serial=number))
-                for number, card in cards.items()],
+            list_all_devices=list_all_devices,
             get_pivman_data=pivman, get_pivman_protected_data=protected,
             sign_certificate_builder=sign_certificate_builder,
             NotSupportedError=NotSupportedError, SmartCardConnection=object,
@@ -603,6 +636,15 @@ class SecureBootTests(unittest.TestCase):
         out, _ = self.run_helper(Cards(a, b), "secure-boot-ca", "--replace", "1001", "1002")
         ca = x509.load_pem_x509_certificate(out.encode())
         self.assertEqual(b.slots["93"].certificate, ca)
+
+    def test_a_slot_that_cannot_be_read_does_not_count_as_free(self):
+        a, b = Card(1001), Card(1002)
+        held = rsa.generate_private_key(65537, 2048)
+        a.put("93", held, False, "ALWAYS", "ALWAYS")
+        with mock.patch.object(Session, "get_slot_metadata", side_effect=ApduError(0x6F00)), \
+                self.assertRaises(ApduError):
+            self.run_helper(Cards(a, b), "secure-boot-ca", "1001", "1002")
+        self.assertEqual((a.slots["93"].private_key, b.slots), (held, {}))
 
     def test_the_ca_needs_two_different_yubikeys_both_plugged_in(self):
         a = Card(1001)

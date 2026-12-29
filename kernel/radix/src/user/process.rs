@@ -1647,7 +1647,7 @@ impl ProcessObject {
         // What waits for the first thread of the program the process has
         // just begun to run.
         let restores = restored.is_some();
-        let exec_filter = super::linux::prepare_start(process, &user.linux.seccomp, restores);
+        let exec_filter = super::linux::prepare_start(process, restores);
         if to != NO_SLOT {
             install(
                 SlotRef::new(process.cspace, to),
@@ -1679,6 +1679,7 @@ impl ProcessObject {
             {
                 user.linux.seccomp.inherit(&starter.linux.seccomp);
             }
+            super::linux::deny_in_user_map(process, &user.linux.seccomp);
             if let Some(filter) = &exec_filter {
                 filter.install(&user.linux.seccomp);
             }

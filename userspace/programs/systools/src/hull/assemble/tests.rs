@@ -25,9 +25,11 @@ pub(crate) struct Fake {
     next: u32,
     /// The call, by its first word, that fails.
     pub(crate) failing: Option<&'static str>,
-    /// The paths `open_program` finds, and those it refuses.
+    /// The paths `open_program` finds, those it refuses, and those that
+    /// `exec` finds the process may not run.
     programs: BTreeSet<String>,
     refused: BTreeSet<String>,
+    denied: BTreeSet<String>,
     /// The places a space has, which `places` says.
     links: Vec<Link>,
     /// How many `publish` calls succeed before the next one fails.
@@ -367,16 +369,27 @@ impl System for Fake {
         program: u32,
         block: &[u8],
         umask: Option<u32>,
-    ) -> Result<(), Failed> {
+    ) -> Result<(), NotRun> {
+        let failed = |why| NotRun { denied: false, why };
         if let Some(mask) = umask {
-            self.call(format!("umask {mask:03o}"))?;
+            self.call(format!("umask {mask:03o}")).map_err(failed)?;
         }
         // The block's strings, NUL-ended after a header of 16 bytes.
         let strings: Vec<String> = block[16..]
             .split(|&byte| byte == 0)
             .map(|part| String::from_utf8_lossy(part).into_owned())
             .collect();
+        // Its last is the program's path.
+        if strings
+            .iter()
+            .rev()
+            .find(|text| !text.is_empty())
+            .is_some_and(|p| self.denied.contains(p))
+        {
+            return Err(NotRun { denied: true, why: "permission denied".into() });
+        }
         self.call(format!("exec {child} {program} {}", strings.join(" ").trim_end()))
+            .map_err(failed)
     }
     fn stop(&mut self, domain: u32) {
         self.calls.push(format!("stop {domain}"));
@@ -1358,7 +1371,19 @@ fn a_search_in_path_goes_on_past_what_cannot_be_run_and_a_path_is_refused_as_it_
     };
     exec_in_view(&mut fake, 5, 6, &program).unwrap();
     assert!(fake.calls[fake.at("exec 6 ")].ends_with("/bin/sh"), "{:#?}", fake.calls);
+    // One that opens, but that the process may not run, is as little of a
+    // find; by its own path it is refused.
+    fake.programs.insert("/usr/bin/sh".into());
+    fake.denied.insert("/usr/bin/sh".into());
+    fake.refused.clear();
+    fake.calls.clear();
+    exec_in_view(&mut fake, 5, 6, &program).unwrap();
+    assert!(fake.calls[fake.at("exec 6 ")].ends_with("/bin/sh"), "{:#?}", fake.calls);
+    let by_path = Program { args: vec!["/usr/bin/sh".into()], ..program.clone() };
+    let refused = exec_in_view(&mut fake, 5, 6, &by_path).unwrap_err();
+    assert_eq!(refused, "exec: \"/usr/bin/sh\": permission denied");
     fake.programs.clear();
+    fake.refused.insert("/usr/bin/sh".into());
     assert_eq!(exec_in_view(&mut fake, 5, 6, &program).unwrap_err(), not_found("sh"));
     program.args = vec!["/usr/bin/sh".into()];
     let refused = exec_in_view(&mut fake, 5, 6, &program).unwrap_err();

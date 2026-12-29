@@ -5,6 +5,7 @@ use std::io::BufReader;
 use std::os::unix::net::UnixStream;
 use std::thread::JoinHandle;
 
+use file_work::apps;
 use file_work::ask::{Answer, Answered, Asked, Doing, Hello, Refusal, Row as Job, Say, Saying};
 use file_work::ask::{State, VERSION};
 use file_work::lines;
@@ -37,6 +38,20 @@ fn played(turns: Vec<Turn>) -> (Service, JoinHandle<()>) {
     (Service::over(ours).unwrap(), plays)
 }
 
+#[test]
+fn an_app_gives_back_all_that_it_was_handed() {
+    let ask =
+        |app: &str| Ask::Manage(apps::Manage::TakeBack { app: app.into(), files: Vec::new() });
+    let (mut docd, plays) = played(vec![
+        (ask("org.a"), vec![Answer::App(apps::Answer::Ok)]),
+        (ask("org.b"), vec![Answer::Refused(Refusal::TooMany)]),
+    ]);
+    docd.take_back_all("org.a").unwrap();
+    assert!(docd.take_back_all("org.b").is_err());
+    drop(docd);
+    plays.join().unwrap();
+}
+
 fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {
     let ended = Ended {
         how: How::Done,
@@ -48,16 +63,24 @@ fn end(done: u64, stayed: u64, left: Vec<Left>) -> Answer {
         not_kept: Vec::new(),
         checked: file_work::said::Checked::No,
     };
-    Answer::Ended(Box::new(End { act: None, ended, left, made: Vec::new() }))
+    Answer::Ended(Box::new(End { act: None, ended, left, made: Vec::new(), went: Vec::new() }))
 }
 
 fn throws(path: &str) -> Ask {
     let items = Items { items: vec![Item::new(path)], more: false };
-    Ask::Do(Work { act: Act::Trash, items, check: false })
+    Ask::Do(Work { act: Act::Trash, items, check: false, ledger: None, client: None })
 }
 
 fn row(id: u64, state: State) -> Answer {
-    let doing = Doing { id, act: Act::Trash, count: 1, first: "/a".into(), from: None, to: None };
+    let doing = Doing {
+        id,
+        act: Act::Trash,
+        count: 1,
+        first: "/a".into(),
+        from: None,
+        to: None,
+        client: None,
+    };
     Answer::Row(Box::new(Job {
         doing,
         back: false,
@@ -96,7 +119,7 @@ fn work_that_is_done_at_once_is_one_request() {
 
 #[test]
 fn what_was_left_out_is_an_error_and_its_row_goes_off_the_list() {
-    let left = Left { path: "/a".into(), to: None, why: Why::NoTrash };
+    let left = Left { path: "/a".into(), to: None, entry: None, why: Why::NoTrash };
     let (mut service, plays) = played(vec![
         (throws("/a"), vec![Answer::Job(7)]),
         (Ask::Jobs, vec![end(0, 0, vec![left])]),

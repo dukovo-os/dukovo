@@ -62,8 +62,9 @@ pub fn offered(at: &Where) -> &'static [Column] {
 #[must_use]
 pub fn label(column: Column, at: &Where) -> Text {
     match (column, at) {
-        // Its column is as narrow as the short names of folders.
+        // The folder of each file, which a short word says.
         (Column::Folder, Where::Recent) => t!("atlas-column-in"),
+        (Column::Owner, Where::Shared) => t!("atlas-column-shared-by"),
         _ => words::label(column),
     }
 }
@@ -82,10 +83,12 @@ pub fn width(column: Column, at: &Where, groups: Groups) -> Length {
         Column::Name => return Length::Fill,
         // The headings over the rows have the days.
         Column::Opened if groups == Groups::Day => 96.0,
-        Column::Folder if *at == Where::Recent => 128.0,
+        // What is left is shared with the name: a folder's name may be long.
+        Column::Folder if *at == Where::Recent => return Length::Fill,
         Column::Changed | Column::Made | Column::Deleted | Column::Opened => 136.0,
         Column::Kind | Column::From => 124.0,
         Column::Size | Column::Ending => 72.0,
+        Column::Owner if *at == Where::Shared => 136.0,
         Column::Owner => 88.0,
         Column::Rights | Column::Goes => 96.0,
         Column::Folder => 200.0,

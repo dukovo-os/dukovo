@@ -7,9 +7,10 @@
 use dukui::menu;
 use dukui::prelude::*;
 use file_kit::menus::{Around, Does, Line, Part};
-use file_kit::places::Where;
+use file_kit::places::{self, Where};
 
 use super::address::{choices, first_places};
+use crate::bring_in::{PhotosCommand, Size};
 use crate::commands::{About, AtlasCommand};
 use crate::menu::{entry, put};
 use crate::sidebar::favorite_words;
@@ -24,6 +25,9 @@ const PICTURES: [Does; 5] = [Does::Cut, Does::Copy, Does::Paste, Does::Rename, D
 pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<AtlasCommand> {
     let common = atlas.common.get();
     let pane = atlas.used();
+    if pane.photos.is_some() {
+        return photos(atlas, sidebar_is_away);
+    }
     let chosen = pane.chosen_items();
     let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
     let around = Around { openers: &openers, ..atlas.around(&common, pane, &chosen, &[]) };
@@ -32,9 +36,12 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
     let lines: Vec<_> = around.bar().iter().map(|part| entry(&in_words(part), &about)).collect();
     let has_files = matches!(pane.place(), Where::Folder(_) | Where::Search(_));
     let pictures = has_files.then_some(PICTURES);
+    // The shares on a computer's page can be copied from, and that is all.
+    let is_computers = pane.path().is_some_and(|path| places::computer_of(path).is_some());
     let pictures = pictures
         .into_iter()
         .flatten()
+        .filter(|does| !is_computers || *does == Does::Copy)
         .map(|does| entry(&Part::Line(around.line(does)), &about).icon_only());
     let pictures: Vec<_> = pictures.collect();
     // What is said of a search stands where the details would.
@@ -53,6 +60,21 @@ pub fn bar(atlas: &Atlas, sidebar_is_away: bool, side: Option<Does>) -> Element<
         .end(side)
         .end(help)
         .into_element()
+}
+
+/// The command bar of the page that brings in photos.
+fn photos(atlas: &Atlas, sidebar_is_away: bool) -> Element<AtlasCommand> {
+    let pane = atlas.used().id();
+    let now = atlas.kept.get().photos.size;
+    let does = |command| AtlasCommand::Photos(pane, command);
+    let places = sidebar_is_away.then(|| places(atlas).icon("sidebar-pane").icon_only());
+    let sizes = menu::submenu_of(t!("atlas-views"), |entries| {
+        for size in Size::ALL.into_iter().rev() {
+            entries.push(menu::radio_item(size == now, does(PhotosCommand::Sized(size))));
+        }
+    });
+    let choose = [true, false].map(|all| item(does(PhotosCommand::ChooseAll(all))));
+    command_bar![places, Vec::from(choose)].end(sizes.icon("view-grid").icon_only()).into_element()
 }
 
 /// `part` with no picture: the words come first in the bar, and pictures

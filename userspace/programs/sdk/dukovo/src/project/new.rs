@@ -15,12 +15,14 @@ use std::process::Command as Program;
 use app_build::{Context, Error, Result};
 use serde_json::json;
 
-use super::templates::{self, Words};
-use super::{EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, id_of, sdk_number};
+use super::templates::{self, SAMPLES, Words};
+use super::{
+    EDITOR, Extras, GITHUB, ID, KIND, Kind, SDK, check_name, free_command, id_of, sdk_number,
+};
 use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::packages;
-use crate::say::{Say, Tone};
+use crate::say::{self, Say, Tone};
 use crate::work;
 
 /// `dukovo new`.
@@ -31,10 +33,12 @@ pub const NEW: Command = Command {
     brief: "write a project that runs",
     help: "Writes a project in the folder NAME, which builds, runs and passes its test.\n\
            With no --kind it is an app with a window. --from begins with a sample:\n\
-           clock, counter, hello-http, notes, pictures, preferences, tasks or wordcount.",
+           clock, counter, hello-http, markdown, notes, pictures, preferences, tasks or\n\
+           wordcount. `dukovo new --list` says what each is.",
     flags: &[
         KIND,
         flag("from", Some("SAMPLE"), "begin with a copy of a sample"),
+        flag(LIST, None, "say what each kind and each sample is, and write nothing"),
         EDITOR,
         GITHUB,
         ID,
@@ -43,6 +47,9 @@ pub const NEW: Command = Command {
     words: &[],
     run: Some(run),
 };
+
+/// The option that lists what a project can begin as.
+const LIST: &str = "list";
 
 /// What a line of `new` asks for, checked.
 #[derive(Debug)]
@@ -70,6 +77,9 @@ fn asked(given: &Given, chosen: &str) -> Result<Asked> {
         (None, kind) => kind.unwrap_or_default(),
     };
     let id = id_of(&name, given.value(ID.name))?;
+    if kind.has_program() {
+        free_command(&id)?;
+    }
     let sdk = match given.value(SDK.name) {
         Some(number) => sdk_number(Some(number))?,
         None => chosen.to_string(),
@@ -93,6 +103,9 @@ fn files(asked: &Asked) -> Result<Vec<(String, String)>> {
 }
 
 fn run(env: &Env, given: &Given) -> Result<()> {
+    if given.has(LIST) {
+        return list(env.say, given);
+    }
     let asked = asked(given, &packages::chosen(env)?)?;
     let name = &asked.words.name;
     let folder = env.here.join(name);
@@ -109,6 +122,45 @@ fn run(env: &Env, given: &Given) -> Result<()> {
     }
     said(env.say, &asked, &folder, &files);
     Ok(())
+}
+
+/// Says what a project can begin as.
+fn list(say: Say, given: &Given) -> Result<()> {
+    if let Some(word) = given.operands.first() {
+        return Err(Error::new("--list writes no project")
+            .hint(format!("To write it: dukovo new {}", word.escape_debug())));
+    }
+    let kinds = Kind::ALL.map(|kind| (kind.name(), kind.what().to_string()));
+    let samples: Vec<_> = SAMPLES.iter().map(|sample| (sample.name, sample.what())).collect();
+    say.lines(&listed(&kinds, &samples, say.columns()));
+    for (list, entries) in [("kind", &kinds[..]), ("sample", &samples)] {
+        for (name, what) in entries {
+            say.object(&json!({ "kind": "begins-as", "option": list, "name": name, "text": what }));
+        }
+    }
+    Ok(())
+}
+
+/// The lines of [`list`], at most `columns` wide.
+fn listed(kinds: &[(&str, String)], samples: &[(&str, String)], columns: usize) -> String {
+    let longest = kinds.iter().chain(samples).map(|(name, _)| name.len()).max().unwrap_or(0);
+    let mut text = String::new();
+    for (title, entries) in [
+        ("Kinds of project, for dukovo new NAME --kind KIND", kinds),
+        ("Samples to begin with, for dukovo new NAME --from SAMPLE", samples),
+    ] {
+        text.push_str(&format!("{title}\n\n"));
+        for (name, what) in entries {
+            let lines = say::wrap(what, columns.saturating_sub(longest + 4).max(20));
+            for (at, line) in lines.iter().enumerate() {
+                let name = if at == 0 { name } else { "" };
+                text.push_str(&format!("  {name:longest$}  {line}\n"));
+            }
+        }
+        text.push('\n');
+    }
+    text.push_str("`dukovo docs` has a page on which to choose, What to build.");
+    text
 }
 
 /// Refuses a name whose folder holds something, or is a file.
@@ -338,6 +390,24 @@ mod tests {
     }
 
     #[test]
+    fn what_a_project_can_begin_as_is_listed_with_a_line_for_each() {
+        let entries = [("app", "A window.".to_string()), ("hello-http", "It answers.".to_string())];
+        let text = listed(&entries[..1], &entries[1..], 80);
+        assert!(text.contains("\n  app         A window.\n"), "{text}");
+        assert!(text.contains("\n  hello-http  It answers.\n"), "{text}");
+        let long = [("app", "A window with buttons and shortcuts of its own.".to_string())];
+        let narrow = listed(&long, &[], 40);
+        assert!(
+            narrow.contains("\n  app  A window with buttons and\n       shortcuts of its own.\n")
+        );
+        let env = crate::project::tests::env(&scratch("list"));
+        run(&env, &line("new --list")).unwrap();
+        let why = run(&env, &line("new notes --list")).unwrap_err();
+        assert!(why.message.contains("writes no project") && !env.here.join("notes").exists());
+        let _ = fs::remove_dir_all(&env.here);
+    }
+
+    #[test]
     fn the_sdk_is_the_chosen_one_unless_the_line_names_another() {
         assert_eq!(asked(&line("new notes"), "1.4").unwrap().words.sdk, "1.4");
         assert_eq!(asked(&line("new notes --sdk 1.2"), "1.4").unwrap().words.sdk, "1.2");
@@ -487,5 +557,14 @@ mod tests {
         let inside = in_repository(&folder);
         let _ = fs::remove_dir_all(&here);
         assert_eq!(inside, Some(true));
+    }
+
+    #[test]
+    fn a_name_that_is_one_of_the_systems_commands_writes_nothing() {
+        for text in ["new search", "new terminal --kind command"] {
+            let why = asked(&line(text), "1.1").unwrap_err();
+            assert!(why.message.contains("one of the system's"), "{text}: {why}");
+        }
+        asked(&line("new search --kind files"), "1.1").unwrap();
     }
 }

@@ -6,7 +6,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Favorite, Files, KEYS, Kept, Look, NewIn, OpenAt, When};
+use super::{Favorite, Files, KEYS, Kept, Look, NewIn, OpenAt, Plugged, When};
 use crate::laid::word;
 
 impl OpenAt {
@@ -60,6 +60,9 @@ impl Files {
             "search.built" => json!(search.built),
             "search.remember" => json!(search.remember),
             "search.kept" => search.kept.iter().map(Kept::entry).collect(),
+            "drives.stick" => word(&Plugged::DRIVE, &self.drives.stick),
+            "drives.phone" => word(&Plugged::PHONE, &self.drives.phone),
+            "drives.disc" => word(&Plugged::DRIVE, &self.drives.disc),
             "drives.everyone" => json!(self.drives.everyone),
             _ => return None,
         })
@@ -84,7 +87,8 @@ mod tests {
         "search": {"files": false, "inside": false, "battery": false, "add": ["/shared/b"],
             "skip": ["/home/dana/old"], "built": true, "remember": true,
             "kept": [{"name": "Tax", "looks_for": "tax", "in": "/shared/b", "hidden": true}]},
-        "drives": {"everyone": ["1A2B-3C4D"]}
+        "drives": {"stick": "nothing", "phone": "photos", "disc": "open",
+            "everyone": ["1A2B-3C4D"]}
     }"#;
 
     #[test]

@@ -1,17 +1,19 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Lists that docd(8) gives: what is in the Trash of each drive, the files
-//! that were opened lately, and what is in a folder that only an
-//! administrator may look into.
+//! Lists that a service gives: what is in the Trash of each drive, the
+//! files that were opened lately and what is in a folder that only an
+//! administrator may look into, by docd(8), and the folders that others
+//! share with the person, by authd(8).
 //!
-//! The first two gather files of many folders, and are watched like one: a
-//! watch on each folder that holds something of them. A folder of an
+//! All but the third gather files of many folders, and are watched like
+//! one: a watch on each folder that holds something of them. A folder of an
 //! administrator is asked for once, and again when the window asks again:
 //! each time the trusted prompt opens.
 
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
+use std::fs;
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -25,6 +27,7 @@ use file_work::apps::Recent;
 use file_work::ask::{Refusal, Trashed};
 use file_work::plan::Moment;
 use file_work::said::{Entry, Why};
+use file_work::shared::List;
 use futures_core::Stream;
 use sysapi::watch::Watch;
 
@@ -190,6 +193,24 @@ pub(super) fn recent(
     gathered(line, errand, first, None, changed, list)
 }
 
+/// Shows the folders that the file `shares` says are shared with the
+/// person.
+pub(super) fn shared(
+    line: &Line,
+    errand: &Arc<Errand>,
+    shares: &Path,
+    first: bool,
+) -> Result<Infallible, Over> {
+    let mut eye = Eye::new(line.language.clone());
+    let list = || {
+        // Before the first sign-in after an update there is no such file.
+        let shares = fs::read(shares).ok().and_then(|bytes| List::parse(&bytes).ok());
+        Ok(Ok(shared_with(&mut eye, &shares.unwrap_or_default())))
+    };
+    let folder = shares.parent().and_then(Path::to_str);
+    gathered(line, errand, first, folder, |_| false, list)
+}
+
 /// Shows the rows that `list` gives, and again each time that docd says that
 /// they `changed`, that something changed in one of their folders or in the
 /// folder `also`, or that the window asks.
@@ -280,6 +301,28 @@ fn used(eye: &mut Eye, files: Vec<Recent>) -> Vec<Item> {
     items
 }
 
+/// The rows of the folders that `shares` says are shared with the person. A
+/// folder that is gone, or on a drive that is, has none.
+fn shared_with(eye: &mut Eye, shares: &List) -> Vec<Item> {
+    let mut folders = Folders::default();
+    // The folders above may be closed to the person but for passing
+    // through, so they are named on the way and not opened.
+    let Some(top) = folders.at("/") else { return Vec::new() };
+    let rows = shares.with_me.iter().filter_map(|theirs| {
+        let (_, name) = file_work::split(&theirs.path)?;
+        let (key, name) = (Name::from(theirs.path.as_str()), Name::from(name));
+        match eye.facts(top, theirs.path.trim_start_matches('/')) {
+            Ok(Some((What::Folder, facts))) => {
+                Some(eye.item(key, name, What::Folder, false).with_facts(facts))
+            }
+            Ok(_) => None,
+            // It is there, and the person hears why it does not open.
+            Err(_) => Some(eye.item(key, name, What::Folder, false)),
+        }
+    });
+    rows.collect()
+}
+
 /// The rows of what docd says is in the Trash.
 fn in_trash(eye: &mut Eye, trashed: Vec<Trashed>) -> Vec<Item> {
     let mut folders = Folders::default();
@@ -311,7 +354,8 @@ fn in_trash(eye: &mut Eye, trashed: Vec<Trashed>) -> Vec<Item> {
 }
 
 /// The moment that `text`, `2026-12-23T17:04:09`, is by the clocks here.
-pub(crate) fn local_time(text: &str) -> Option<Moment> {
+#[must_use]
+pub fn local_time(text: &str) -> Option<Moment> {
     let (date, time) = text.split_once('T')?;
     let (date, time) = (date.parse::<Date>().ok()?, time.parse::<Time>().ok()?);
     Some(moment(date.at(time)))

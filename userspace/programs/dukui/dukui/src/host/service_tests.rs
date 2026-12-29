@@ -15,7 +15,8 @@ use dukui_actions_protocol::{
     Ask, Call, Client, End, FromApp, Go, Held, ToApp, VERSION, Wants, Window as Told,
 };
 use dukui_platform::{
-    Event, Headless, Key, KeyEvent, Modifiers, Named, Platform, WindowOptions, WindowState,
+    Event, Headless, Key, KeyEvent, Look, Modifiers, Named, Platform, Scheme, WindowOptions,
+    WindowState,
 };
 use serde_json::{Value, json};
 
@@ -30,6 +31,7 @@ use crate::actions::memos_app::{
 use crate::app::Folders;
 use crate::launch::Request;
 use crate::launch::single::{self, Joined};
+use crate::print::Kit;
 use crate::restore::{Restore, Restorer};
 use crate::runtime::Runtime;
 use crate::window::{Window, WindowId as PublicId};
@@ -127,7 +129,7 @@ fn heard(host: &mut AppHost<Headless>, far: &mut Far) -> Vec<FromApp> {
 pub(super) fn call(call: u64, action: &str, with: Value) -> ToApp {
     ToApp::Call(Call {
         call,
-        client: Client { number: 1, name: "Terminal's client".to_owned() },
+        client: Client { number: 1, name: "Terminal's client".to_owned(), app: None },
         action: action.to_owned(),
         arguments: arguments(with),
         window: None,
@@ -425,7 +427,7 @@ fn a_card_that_no_message_holds_is_answered_no() {
     // The words of a card are far shorter: this stands for whatever else a
     // connection does not take.
     let address = "a".repeat(5 << 20);
-    let client = Client { number: 1, name: "Terminal's client".to_owned() };
+    let client = Client { number: 1, name: "Terminal's client".to_owned(), app: None };
     let held = Held::Link { client, call: 1, address };
     host.say(FromApp::Ask(Ask { ask, follows: None, held }));
     host.turn().unwrap();
@@ -453,7 +455,8 @@ fn folder(test: &str) -> PathBuf {
 }
 
 fn join(folder: &Path, request: &Request) -> Joined {
-    single::join(folder, "org.dukovo.test", request, Duration::from_secs(10)).unwrap()
+    let service = single::Service::Brought;
+    single::join(folder, "org.dukovo.test", request, &service, Duration::from_secs(10)).unwrap()
 }
 
 /// Has launches reach `host` through a socket in `folder`.
@@ -640,6 +643,51 @@ fn an_app_started_for_a_client_tells_of_the_marks_on_the_windows_it_does_not_ope
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// How many boards each open page of `host` has, the one opened first at the
+/// start: a page that a client asked for has two.
+fn boards(host: &mut AppHost<Headless>) -> Vec<usize> {
+    let roots: Vec<_> = host.windows.iter().filter(|w| w.open).map(|w| w.root).collect();
+    let boards =
+        |page: &dyn std::any::Any| page.downcast_ref::<Page>().map(|page| page.boards.len());
+    let found = roots.into_iter().map(|root| host.app.runtime.with_component(root, boards));
+    found.flatten().flatten().collect()
+}
+
+#[test]
+fn a_window_that_a_model_opens_for_a_client_is_the_only_new_one() {
+    let mut host = quiet();
+    let (mut far, _) = connect(&mut host);
+    far.say(&call(1, "memo.show", json!({})));
+    assert!(heard(&mut host, &mut far).iter().any(|said| is_end_of(said, 1)));
+    settle(&mut host);
+    assert_eq!(boards(&mut host), [2], "the app's first window is for the person's launch");
+    // The next one is beside it.
+    far.say(&call(2, "memo.show", json!({})));
+    settle(&mut host);
+    assert_eq!(boards(&mut host), [2, 2]);
+    // The app is the person's by now, who goes on without the client.
+    far.hang_up();
+    settle(&mut host);
+    assert!(host.leaving.is_none());
+}
+
+#[test]
+fn a_window_for_a_client_leaves_none_of_the_last_run_s_behind() {
+    let folder = folder("beside");
+    let list = folder.join(".dukui").join("windows.toml");
+    std::fs::create_dir_all(list.parent().unwrap()).unwrap();
+    let saved = "[[windows]]\ncomponent = \"Page\"\nname = \"page\"\n[windows.saved]\nzoom = 3\n";
+    std::fs::write(&list, saved).unwrap();
+    let mut host = app_of(started_in(true, Folders::in_data(folder.clone())));
+    host.open_quietly(OwnWindows { restorers: vec![Restorer::of::<Page>()], ..own() });
+    let (mut far, _) = connect(&mut host);
+    far.say(&call(1, "memo.show", json!({})));
+    settle(&mut host);
+    assert_eq!(boards(&mut host), [1, 2]);
+    drop(host);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 #[test]
 fn an_app_started_for_a_client_that_never_came_ends_after_a_minute() {
     let mut host = quiet();
@@ -651,6 +699,19 @@ fn an_app_started_for_a_client_that_never_came_ends_after_a_minute() {
     pass(SECOND);
     host.turn().unwrap();
     assert!(host.leaving.is_some());
+}
+
+/// What a client has an app print or draw with no window open.
+#[test]
+fn an_app_with_no_window_yet_prints_as_its_windows_would() {
+    let mut host = quiet();
+    let look = Look { scheme: Scheme::Light, languages: vec!["de".to_owned()], ..Look::default() };
+    host.app.platform.push(Event::Look(look));
+    host.turn().unwrap();
+    let kit = Kit::current();
+    assert_eq!(kit.language().as_deref(), Some("de"));
+    assert_eq!(kit.look().scheme, Scheme::Light);
+    assert_eq!(host.open_count(), 0);
 }
 
 #[test]

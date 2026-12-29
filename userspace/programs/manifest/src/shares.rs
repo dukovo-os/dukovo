@@ -11,6 +11,7 @@
 //! [[share]]
 //! name = "Music"
 //! folder = "/users/chase/Music"
+//! inode = 4711
 //! comment = "Chase's music"
 //! read-only = true
 //! ```
@@ -20,6 +21,12 @@
 //! themselves: the owners, groups and modes of its files decide what they
 //! may read and change, as at Dukovo's own shell. `read-only` keeps
 //! everyone from changing anything there, whatever the files allow.
+//!
+//! `inode` is the number of the folder on its drive, which share(1) notes: a
+//! share is that very folder, and is served only while it is the one at the
+//! path. A share without a number is whatever folder is there.
+//!
+//! `smb = false` keeps it from smbd, for a folder that only `nfs` shares.
 //!
 //! `nfs` lists the networks whose machines may mount it over NFS, as
 //! `computer:/name`, from nfsd(8) (ADR 0343): addresses, or networks as
@@ -64,12 +71,19 @@ pub struct Share {
     pub name: String,
     /// The folder it shares, an absolute path.
     pub folder: String,
+    /// The number of that folder on its drive, as it was when it was shared;
+    /// none for a share that says none.
+    #[serde(default)]
+    pub inode: Option<u64>,
     /// What a PC's list of the shares says of it.
     #[serde(default)]
     pub comment: String,
     /// Whether nothing in it can be changed through it.
     #[serde(default, rename = "read-only")]
     pub read_only: bool,
+    /// Whether smbd(8) serves it, as it does unless the file says not.
+    #[serde(default = "served")]
+    pub smb: bool,
     /// The networks NFS's clients may mount it from: none keeps it from
     /// NFS (ADR 0343).
     #[serde(default)]
@@ -78,6 +92,11 @@ pub struct Share {
     /// `sys` alone when none are given (ADR 0399).
     #[serde(default, rename = "nfs-sec")]
     pub nfs_sec: Vec<String>,
+}
+
+/// What a share that says nothing of `smb` has.
+fn served() -> bool {
+    true
 }
 
 /// The names `nfs-sec` takes, as Linux's exports(5) names them.
@@ -149,6 +168,12 @@ impl Network {
 }
 
 impl Share {
+    /// Whether the folder with the number `inode` at its path is the one that
+    /// was shared, as far as the share says.
+    pub fn is_of(&self, inode: u64) -> bool {
+        self.inode.is_none_or(|shared| shared == inode)
+    }
+
     /// Whether a machine at `address` may mount it over NFS.
     pub fn nfs_allows(&self, address: IpAddr) -> bool {
         self.nfs.iter().filter_map(|n| Network::parse(n).ok()).any(|n| n.contains(address))
@@ -199,19 +224,26 @@ impl Shares {
     pub fn to_toml(&self) -> String {
         let mut text = String::from(
             "# The folders smbd(8) shares with Windows PCs and other computers on the\n\
-             # network (shares.toml(5), ADR 0228). share(1) changes this file: share add,\n\
-             # share remove, share list.\n\n",
+             # network (shares.toml(5), ADR 0228). share(1) changes this file: share set,\n\
+             # share add, share remove, share list.\n\n",
         );
         text.push_str(&format!("shares_version = {VERSION}\n"));
         for share in &self.shares {
             text.push_str("\n[[share]]\n");
             text.push_str(&format!("name = {}\n", quoted(&share.name)));
             text.push_str(&format!("folder = {}\n", quoted(&share.folder)));
+            // A number that TOML has none for is left out.
+            if let Some(inode) = share.inode.and_then(|inode| i64::try_from(inode).ok()) {
+                text.push_str(&format!("inode = {inode}\n"));
+            }
             if !share.comment.is_empty() {
                 text.push_str(&format!("comment = {}\n", quoted(&share.comment)));
             }
             if share.read_only {
                 text.push_str("read-only = true\n");
+            }
+            if !share.smb {
+                text.push_str("smb = false\n");
             }
             if !share.nfs.is_empty() {
                 let networks: Vec<String> = share.nfs.iter().map(|n| quoted(n)).collect();
@@ -329,8 +361,10 @@ mod tests {
         Share {
             name: "Music".into(),
             folder: "/users/chase/Music".into(),
+            inode: None,
             comment: "Chase's \"good\" music \\ all of it".into(),
             read_only: true,
+            smb: true,
             nfs: Vec::new(),
             nfs_sec: Vec::new(),
         }
@@ -343,8 +377,10 @@ mod tests {
         let other = Share {
             name: "Ünïcode files".into(),
             folder: "/shared/files".into(),
+            inode: Some(4711),
             comment: String::new(),
             read_only: false,
+            smb: false,
             nfs: vec!["192.168.1.0/24".into(), "fd00::1".into()],
             nfs_sec: vec!["krb5p".into(), "krb5i".into()],
         };
@@ -352,9 +388,25 @@ mod tests {
         let text = shares.to_toml();
         assert_eq!(from_toml(&text), Ok(shares.clone()));
         assert!(text.contains("read-only = true"));
+        assert_eq!(text.matches("inode = ").count(), 1);
+        assert!(text.contains("folder = \"/shared/files\"\ninode = 4711\n"));
+        assert_eq!(text.matches("smb = ").count(), 1, "only what is not as usual is written");
+        assert!(text.contains("smb = false"));
         assert!(text.contains("nfs = [\"192.168.1.0/24\", \"fd00::1\"]"));
         assert!(text.contains("nfs-sec = [\"krb5p\", \"krb5i\"]"));
         assert_eq!(from_toml(""), Ok(Shares::default()));
+    }
+
+    #[test]
+    fn a_share_is_the_folder_with_its_number() {
+        let noted = Share { inode: Some(4711), ..music() };
+        assert!(noted.is_of(4711) && !noted.is_of(4712));
+        // One that says no number is whatever folder is at its path.
+        assert!(music().is_of(4711) && music().is_of(4712));
+        // A number past TOML's largest is not written, and the file is read.
+        let mut shares = Shares::default();
+        shares.add(Share { inode: Some(u64::MAX), ..music() }).unwrap();
+        assert_eq!(from_toml(&shares.to_toml()).unwrap().shares, [music()]);
     }
 
     #[test]

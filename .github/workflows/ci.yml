@@ -108,6 +108,13 @@ jobs:
       - name: ./ob lint
         run: ./ob lint
 
+      # Each release's default settings are in the image of those after it
+      # (ADR 1362): a new tag's are missing until they are added.
+      - name: ./ob earlier-settings --check
+        run: |
+          git fetch --depth 1 origin 'refs/tags/v*:refs/tags/v*'
+          ./ob earlier-settings --check
+
   build:
     name: Build, docs and image
     needs: [scope, ports]
@@ -752,7 +759,7 @@ jobs:
 
   # A pull request runs the boot tests its changes reach (ADR 0421), on
   # as many machines as they need; main and the nightly run run them all
-  # on thirty-two. --shard gives each the same amount of work by the
+  # on thirty-six. --shard gives each the same amount of work by the
   # times in tools/xtask/src/test/times.txt.
   boot:
     name: Boot tests (${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }})
@@ -1398,7 +1405,7 @@ jobs:
       # A pull request's boot tests are those its changes reach, compared
       # with main's commit under the merge commit, and the number of
       # machines they need; ob lists each changed file and what it adds.
-      # Everything else runs all of them on thirty-two (MOST_PARTS in
+      # Everything else runs all of them on thirty-six (MOST_PARTS in
       # test/affected.rs, whose unit test reads the number here), and a
       # pull request of documentation alone runs none.
       - name: Choose the boot tests
@@ -1411,7 +1418,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             ./ob test boot --affected HEAD^1 --plan | tee -a "$GITHUB_OUTPUT"
           else
-            printf 'parts=32\nshards=[%s]\n' "$(seq -s, 1 32)" | tee -a "$GITHUB_OUTPUT"
+            printf 'parts=36\nshards=[%s]\n' "$(seq -s, 1 36)" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # A pull request runs the benchmarks when its changes reach what
@@ -1828,7 +1835,10 @@ jobs:
           - name: Windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    # Windows takes about an hour and a half: DukUI is built for each
+    # profile, for Dukovo and for the host, and once more with the Action's
+    # own SDK.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -1908,12 +1918,14 @@ jobs:
       - name: Take the developer key
         run: dukovo key use "$RUNNER_TEMP/sdk/developer.key"
 
+      # On macOS only the reproducible one is the other hosts' (ADR 1241).
       - name: The counter, packed
         run: |
           mkdir "$RUNNER_TEMP/apps" "$RUNNER_TEMP/dkv"
           cd "$RUNNER_TEMP/apps"
           dukovo new counter --from counter
           cd counter
+          dukovo pack --reproducible --out "$RUNNER_TEMP/dkv/reproducible.dkv"
           dukovo pack --out "$RUNNER_TEMP/dkv/counter.dkv"
 
       # Neither opens a window, which these computers may have no screen for.
@@ -1929,7 +1941,7 @@ jobs:
           cd "$RUNNER_TEMP/apps"
           dukovo new fresh-app
           dukovo new fresh-command --kind command
-          for sample in clock hello-http notes pictures preferences tasks wordcount; do
+          for sample in clock hello-http markdown notes pictures preferences tasks wordcount; do
             dukovo new "$sample" --from "$sample"
           done
           for app in *; do
@@ -1950,7 +1962,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: sdk-counter-${{ matrix.name }}
-          path: ${{ runner.temp }}/dkv/counter.dkv
+          path: ${{ runner.temp }}/dkv
           retention-days: 3
 
       # From here on this is the job of an app's repository, as `dukovo new
@@ -2025,9 +2037,11 @@ jobs:
 
       - name: Compare the counter of the three hosts
         run: |
-          sha256sum counters/*/counter.dkv
-          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-macOS/counter.dkv
-          cmp counters/sdk-counter-Linux/counter.dkv counters/sdk-counter-Windows/counter.dkv
+          sha256sum counters/*/*.dkv
+          cd counters
+          cmp sdk-counter-Linux/reproducible.dkv sdk-counter-macOS/reproducible.dkv
+          cmp sdk-counter-Linux/reproducible.dkv sdk-counter-Windows/reproducible.dkv
+          cmp sdk-counter-Linux/counter.dkv sdk-counter-Windows/counter.dkv
 
   # The one check main's ruleset requires: it passes when every job above
   # passed, or was skipped on purpose, so that a job can be added, renamed

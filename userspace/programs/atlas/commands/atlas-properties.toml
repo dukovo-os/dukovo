@@ -2,74 +2,92 @@ format = 1
 prefix = "atlas-properties"
 
 [commands.close]
+flags = ["not-scriptable"]
 description = "Closes the window."
 shortcut = ["escape"]
 
 [commands.show]
+flags = ["not-scriptable"]
 description = "Shows this page."
 args = [{ name = "value", type = "properties-page" }]
 value = "value"
 
 [commands.show-target]
+flags = ["not-scriptable"]
 description = "Shows in Atlas what the link leads to."
 
 [commands.level]
+flags = ["not-scriptable"]
 description = "What a line of the list may do."
 args = [{ name = "whom", type = "properties-whom", description = "Whom the line is about." }, { name = "value", type = "properties-level", description = "What it may." }]
 value = "value"
 
 [commands.run]
+flags = ["not-scriptable"]
 description = "Whether the file may be run as a program."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
 [commands.inside]
+flags = ["not-scriptable"]
 description = "Whether changes go to everything inside the folder too."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
 [commands.bit]
+flags = ["not-scriptable"]
 description = "One of the nine detailed rights."
 args = [{ name = "bit", type = "u64", description = "Which." }, { name = "value", type = "bool", description = "Whether it is given." }]
 value = "value"
 
 [commands.add-person]
+flags = ["not-scriptable"]
 description = "Asks who is to be added to the list."
 
 [commands.pick]
+flags = ["not-scriptable"]
 description = "This one of those that can be added."
 args = [{ name = "value", type = "properties-whom" }]
 value = "value"
 
 [commands.add]
+flags = ["not-scriptable"]
 description = "Adds the one that was picked."
 
 [commands.cancel]
+flags = ["not-scriptable"]
 description = "Closes the dialog in front."
 
 [commands.eject]
+flags = ["not-scriptable"]
 description = "Ejects the drive, after the questions there may be."
 
 [commands.everyone]
+flags = ["not-scriptable"]
 description = "Lets everyone here use the drive, or only the person."
 args = [{ name = "value", type = "bool" }]
 value = "value"
 
 [commands.put-version-back]
+flags = ["not-scriptable"]
 description = "Puts the version that is chosen in the place of the file."
 
 [commands.preview-version]
+flags = ["not-scriptable"]
 description = "Shows what is in the version that is chosen."
 
 [commands.copy-version]
+flags = ["not-scriptable"]
 description = "Asks for a folder to copy the version to that is chosen."
 
 [commands.take-back]
+flags = ["not-scriptable"]
 description = "Undoes the act with this number."
 args = [{ name = "value", type = "u64" }]
 value = "value"
 
 [commands.storage-settings]
+flags = ["not-scriptable"]
 description = "Opens the settings that say what is copied, and how often."
 
 [internal.read]
@@ -177,7 +195,7 @@ args = [{ name = "0", type = "string" }, { name = "1", type = "option", of = "st
 args = [{ name = "job", type = "u64" }, { name = "count", type = "u64" }, { name = "is-answered", type = "bool" }]
 
 [types.properties-level]
-variants = ["change", "look", "nothing", "mixed"]
+variants = ["change", "look", "pass", "nothing", "mixed"]
 
 [types.properties-page]
 variants = ["general", "rights", "earlier"]

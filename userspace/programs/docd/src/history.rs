@@ -8,8 +8,8 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use file_work::ask::{Back, Doing};
-use file_work::plan::{Seen, Step};
-use file_work::split;
+use file_work::plan::{Moment, Seen, Step};
+use file_work::{is_in, split};
 
 /// How many acts are kept.
 const ACTS_MAX: usize = 100;
@@ -143,6 +143,20 @@ impl History {
         at
     }
 
+    /// Takes that something was put back in these `places` until `now`. An undo
+    /// keeps a folder in which something was changed since it was made, and
+    /// this is no such change.
+    pub fn worked_in(&mut self, places: &BTreeSet<String>, now: Moment) {
+        for step in self.done.iter_mut().chain(&mut self.undone).flat_map(|act| &mut act.steps) {
+            if let Step::Made { path, seen } | Step::Back { path, seen, .. } = step
+                && seen.folder
+                && places.iter().any(|place| is_in(place, path))
+            {
+                seen.changed = seen.changed.max(now);
+            }
+        }
+    }
+
     /// Takes that each of these files, by its path and as it was known, is
     /// as the last says now.
     pub fn renew(&mut self, files: &[(String, Seen, Seen)]) {
@@ -177,7 +191,8 @@ mod tests {
 
     fn act(id: u64, steps: Vec<Step>) -> Done {
         let act = file_work::plan::Act::Copy;
-        let doing = Doing { id, act, count: 1, first: "/a".into(), from: None, to: None };
+        let doing =
+            Doing { id, act, count: 1, first: "/a".into(), from: None, to: None, client: None };
         Done::new(doing, false, steps)
     }
 

@@ -21,6 +21,7 @@ go-to-page = Go to page
 group-system = System
 group-personalize = Personalize
 group-devices = Devices
+group-network = Network
 group-apps = Apps
 group-search = Search
 group-date-and-time = Date and time
@@ -312,6 +313,7 @@ empty-and-eject = Empty it and eject
 eject-not = Leave it in
 trash-days = Delete for good after
 trash-days-words = recycle bin empty by itself automatically days
+storage-versions = Earlier versions of documents
 trash-days-some = { $days ->
     [one] { $days } day
    *[other] { $days } days
@@ -355,6 +357,76 @@ earlier-ask = How long are copies of earlier versions kept?
 earlier-ask-line = The latest day keeps one of each hour, the latest week one of each day, and the time before that one of each week. Copies that are older are deleted, for everyone on this computer.
 earlier-keep = For { $time }
 earlier-so-now = They are kept so long now
+
+## Drives and phones
+
+drives = Drives and phones
+drives-words = usb stick disk card reader camera phone photos disc dvd cd autoplay automount removable media eject everyone
+plugged = When I plug something in
+plugged-stick = Sticks and drives
+plugged-phone = Phones and cameras
+plugged-disc = Discs
+plugged-notice = Show the notice
+plugged-open = Open it in Atlas
+plugged-photos = Bring in its photos
+plugged-nothing = Do nothing
+plugged-or = Or open it in Atlas, bring in its photos, or do nothing.
+drives-never = Nothing on a drive or phone ever runs by itself. This cannot be turned off.
+drives-everyone = Drives for everyone here
+drives-yours = A drive you plug in is yours alone. An administrator can open one to all people of this computer.
+drives-all-change = Everyone can change it
+drives-take-back = Take back
+drives-add = Add a drive...
+drives-none-to-add = To add a drive, plug it in first.
+drives-number = Drive { $number }
+drives-away = Not plugged in
+drives-plug-in = Plug it in to take it back
+
+## Shared folders
+
+shared = Shared folders
+shared-words = network share smb samba nfs sftp ssh windows mac connect server nas map drive people family
+shared-here = Shared from this computer
+shared-nothing = Nothing is shared from this computer
+shared-reading = Looking at what is shared
+shared-look = { $who }, can look
+shared-can-change = { $who }, can change
+shared-network = Network
+shared-share = Share a folder...
+shared-share-title = Choose a folder to share
+shared-change = Change
+shared-end = End
+shared-asks = An administrator is asked
+shared-ended = { $folder } is no longer shared
+shared-not-ended = { $folder } is still shared: { $why }
+shared-places = Places on other computers
+shared-no-places = No place on another computer is kept
+shared-connect = Connect to one...
+shared-forget = Forget
+shared-place-guest = as a guest
+shared-place-kept = as { $name }, password kept
+shared-place-asks = as { $name }, asks each time
+shared-place-asks-who = asks each time
+shared-place-key = as { $name }, with your key
+shared-place-own-key = with your key
+shared-place-nobody = without a name
+shared-forget-line = Forgetting a place also forgets its password. Nothing on the other computer changes.
+shared-not-forgotten = The place on { $computer } was not forgotten: { $why }
+shared-no-atlas = Atlas did not open: { $why }
+shared-password = Set your sharing password...
+shared-password-line = On another computer, sign in with your name, { $name }, and your sharing password.
+shared-password-title = Your sharing password
+shared-password-ask = Other computers use it with your name, { $name }, to open what is shared here. Choose another one than you sign in with.
+shared-password-now = The password you sign in with
+shared-password-new = New sharing password
+shared-password-again = The same again
+shared-password-set = Set password
+shared-password-setting = It is being set
+shared-password-empty = Type all three first
+shared-password-not-same = This is not the same as the line above
+shared-password-is-set = Your sharing password is set
+shared-password-weak = Your sharing password is set. { $warning }
+shared-password-not-set = It was not set, and nothing says why
 
 ## Power and lock
 
@@ -464,6 +536,8 @@ dev-apps-none = None. `dukovo new` begins an app, and `dukovo run` in its folder
 dev-folder-gone = Its folder { $folder } is gone
 dev-data = { $size } of its own data
 dev-network = may use the network
+dev-show-folder = Show its folder
+dev-show-folder-named = Show its folder { $name }
 dev-remove = Remove...
 dev-remove-named = Remove... { $name }
 dev-remove-question = Remove { $name }?
@@ -756,6 +830,72 @@ defaults-take-back-so = Take back
 defaults-leave = Leave them
 defaults-silent = What opens files is not known: { $why }
 defaults-held-silent = Which files the apps can use is not known: { $why }
+
+## Documents
+
+documents = Documents
+documents-words = save autosave versions history backup draft paper letter a4 print
+documents-saving = Saving
+documents-save = Documents save
+documents-by-themselves = By themselves
+documents-when-asked = When I press Save
+documents-when-leaving = Also when I go to another window
+documents-saved-already = They save by themselves
+documents-versions = Earlier versions
+documents-keep = Keep them
+documents-keep-spoken = Keep earlier versions
+documents-keep-fewer = Fewer as they get older
+documents-keep-none = No new ones
+documents-room = Room, at the most
+documents-keeps-none = No new versions are kept
+documents-room-now = Now
+documents-room-none = None yet, and { $most } at the most for each app
+documents-room-taken = { $size }, and { $most } at the most for each app
+# What the screen reader calls the bar beside an app's name.
+documents-share = { $app }, of all earlier versions
+# The row of the versions that were found again on a drive without saying whose
+# they are, and the same in the lines below: "Clear the earlier versions of …".
+documents-unknown-app = Unknown app
+documents-of-unknown-app = an unknown app
+documents-clear = Clear
+documents-clear-of = Clear the earlier versions of { $app }
+documents-clear-ask = Clear the earlier versions of { $app }?
+documents-clear-note =
+    { $count ->
+        [one] One version, { $size }, goes for good. The documents stay as they are.
+       *[other] { $count } versions, { $size }, go for good. The documents stay as they are.
+    }
+documents-clear-leave = Leave them
+documents-never-saved = Never saved
+documents-none-unsaved = What you write and do not save is listed here until you save or delete it.
+# After what it begins with: "Markdown, today", "Paint, December 11".
+documents-draft =
+    { $when ->
+        [today] { $app }, today
+        [yesterday] { $app }, yesterday
+       *[before] { $app }, { $day }
+    }
+# With how much it holds: "Markdown, today, 46 words".
+documents-draft-holds =
+    { $when ->
+        [today] { $app }, today, { $holds }
+        [yesterday] { $app }, yesterday, { $holds }
+       *[before] { $app }, { $day }, { $holds }
+    }
+documents-open = Open
+documents-open-of = Open { $title }
+documents-delete = Delete
+documents-delete-of = Delete { $title }
+documents-delete-ask = Delete { $title }?
+documents-delete-note = It was never saved, so you cannot get it back. The app deletes it the next time you use it.
+documents-delete-leave = Keep it
+documents-no-app = The app is not on this computer any more
+documents-not-opened = The app did not start: { $why }
+documents-paper = Paper
+documents-paper-size = Size
+documents-paper-spoken = Paper size
+documents-letter = Letter
+documents-a4 = A4
 
 ## Startup apps
 

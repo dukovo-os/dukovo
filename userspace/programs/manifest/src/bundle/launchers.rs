@@ -19,7 +19,7 @@ use crate::unseen::{hides_characters, seen};
 pub const LAUNCHERS_MAX: usize = 16;
 
 /// The most tasks a launcher has: what fits in the menu beside it.
-pub const TASKS_MAX: usize = 8;
+pub const TASKS_MAX: usize = 12;
 
 /// The most keywords a launcher is found by.
 pub const KEYWORDS_MAX: usize = 16;

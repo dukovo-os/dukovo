@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What AI clients hear of Atlas beside its actions, which are in commands/
+# (actionsd(8), ADR 1268).
+description = "The person's own files, those in the folder For everyone and those on drives: finds, lists, opens, copies, moves, renames and packs them, and puts them in the Trash and back. A search gives the lines of files that have the words looked for; nothing else is told of what is in a file. It has nothing that is hidden or on another computer."
+kinds = ["files"]

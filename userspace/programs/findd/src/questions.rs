@@ -21,6 +21,7 @@ use crate::inside::{ForWalk, Reads};
 use crate::rules::{Enters, Rules};
 use crate::shelf::{Bits, Found, Insides, Shelf, Sought};
 use crate::store::{Id, Result, Store};
+use crate::take::is_behind_link;
 
 /// How many files are read again at the most to see whether words in quotes
 /// follow each other in them.
@@ -246,7 +247,8 @@ impl Asker<'_> {
     /// The number of the folder at `path`, if all in it is in the index.
     fn in_index(&self, path: &str) -> Result<Option<Id>> {
         let Some(index) = &self.index else { return Ok(None) };
-        if self.rules.enters(path) == Enters::Not {
+        // The index has nothing behind a link: it is walked through.
+        if self.rules.enters(path) == Enters::Not || is_behind_link(self.rules, path) {
             return Ok(None);
         }
         let folder = index.store.at(path)?.filter(|thing| thing.seen.class == Class::Folder);
@@ -289,9 +291,9 @@ impl Asker<'_> {
         (index.shelf)(&mut |shelf| found = shelf.find(sought, looked, &insides))?;
         let [by_name, by_inside] = found;
         let mut rows = Rows::new(index.store);
-        let Some(by_name) = self.without(&may_have, &wanted, by_name, most, &mut rows, say)? else {
-            return Ok(ControlFlow::Break(()));
-        };
+        let without =
+            self.without(&may_have, &wanted, by_name, most, &mut done.unproved, &mut rows, say)?;
+        let Some(by_name) = without else { return Ok(ControlFlow::Break(())) };
         done.found += by_name.count;
         if say_rows(rows.of(&by_name)?, say).is_break() {
             return Ok(ControlFlow::Break(()));
@@ -300,6 +302,9 @@ impl Asker<'_> {
         if by_inside.count > 0 && !proves {
             done.found += by_inside.count;
             return Ok(say_rows(rows.of(&by_inside)?, say));
+        }
+        if proves {
+            done.unproved += by_inside.count.saturating_sub(PROVED_MOST as u64);
         }
         let mut proved = 0;
         for one in by_inside.first.iter().take(PROVED_MOST) {
@@ -322,13 +327,16 @@ impl Asker<'_> {
     /// The `most` first files of `found` by their names, but those that have
     /// a phrase inside that must not be there. Only what has all words of
     /// one, as the files of `may_have` do, is read for it, and not more than
-    /// [`PROVED_MOST`] are. None once nobody waits any more.
+    /// [`PROVED_MOST`] are: those past that are kept, and counted in
+    /// `unproved`. None once nobody waits any more.
+    #[expect(clippy::too_many_arguments, reason = "each is what one step of `ask_index` has")]
     fn without(
         &self,
         may_have: &[Bits],
         wanted: &Wanted,
         found: Found,
         most: usize,
+        unproved: &mut u64,
         rows: &mut Rows<'_>,
         say: &mut Say<'_>,
     ) -> Result<Option<Found>> {
@@ -338,7 +346,12 @@ impl Asker<'_> {
             if kept.first.len() == most {
                 break;
             }
-            if read < PROVED_MOST && may_have.iter().any(|files| files.has(one.0)) {
+            if may_have.iter().any(|files| files.has(one.0)) {
+                if read == PROVED_MOST {
+                    *unproved += 1;
+                    kept.first.push(one);
+                    continue;
+                }
                 read += 1;
                 // An empty answer tells whether anybody still waits.
                 if say(Answer::Found(Vec::new())).is_break() {

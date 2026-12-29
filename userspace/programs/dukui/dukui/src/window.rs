@@ -376,7 +376,8 @@ impl<C: Component> Window<C> {
     ///
     /// The window server takes this from the person's own programs, and from
     /// no app in a sandbox. Without it, and once the other window is gone,
-    /// the window stands by itself.
+    /// the window stands by itself. One of a name that no window has is asked
+    /// to close, as with its close button.
     #[must_use]
     pub fn over(mut self, name: impl Into<String>) -> Window<C> {
         self.options.over = Some(name.into());
@@ -401,6 +402,12 @@ impl<C: Component> Window<C> {
     pub fn panel(mut self, panel: Panel) -> Window<C> {
         self.options.panel = Some(Box::new(panel));
         self
+    }
+
+    /// The window of `component` with `options`, whose tabbing is decided.
+    pub(crate) fn with_spec(component: C, options: WindowSpec) -> Window<C> {
+        let tabbing = Some(options.tabbing);
+        Window { component, options, tabbing }
     }
 
     /// The component and the options it opens with, its tabbing decided.
@@ -440,11 +447,12 @@ fn size_of(option: &str, width: f64, height: f64) -> (f64, f64) {
 /// Starts a window's root component in the app's runtime.
 pub(crate) type MakeRoot = Box<dyn FnOnce(&mut Runtime) -> InstanceId>;
 
-/// What a component asked of the app's windows, which the app host
+/// What a component or a model asked of the app's windows, which the app host
 /// carries out once the batch that asked has run.
 pub(crate) enum WindowCall {
     /// Opens the window `id`, whose root `make` starts. Its owner, for an
-    /// `.owned()` window, is the window of the component that asked.
+    /// `.owned()` window, is the window of the component that asked; a
+    /// model has none.
     Open { id: WindowId, make: MakeRoot, spec: WindowSpec, origin: Origin },
     /// Brings the open window `id` forward. In front only in a chain
     /// the person began, as a window that opens
@@ -454,6 +462,12 @@ pub(crate) enum WindowCall {
     TakeKeyboard { origin: Origin },
     /// Opens the command palette over the asking component's window.
     Palette,
+    /// Has the asking component's window found by this `.unique` key from
+    /// now on, as a document's is by its file.
+    Rekey(Option<UniqueKey>),
+    /// Undoes the last step of the asking component's window, as the
+    /// person's Undo does.
+    Undo,
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -480,6 +494,8 @@ impl fmt::Debug for WindowCall {
                 f.debug_struct("Focus").field("id", id).field("origin", origin).finish()
             }
             WindowCall::Palette => f.write_str("Palette"),
+            WindowCall::Rekey(key) => f.debug_tuple("Rekey").field(key).finish(),
+            WindowCall::Undo => f.write_str("Undo"),
             WindowCall::TakeKeyboard { origin } => {
                 f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }

@@ -35,6 +35,7 @@ use super::paths::{self, Place};
 use super::{Error, Result, copy_in, copy_out, fail, is, method, results};
 use crate::Arch;
 use crate::caps;
+use crate::fs::FileRef;
 use crate::sched::ThreadRef;
 use crate::user::files::{self as native, Buffers, Paths, SlotClaim, claim_slot, directory_call};
 use crate::user::memory::cap_rights;
@@ -474,7 +475,7 @@ fn open_descriptor(me: &ThreadRef, user: &UserRef, fd: u64, open: &Opening) -> R
     })
 }
 
-/// Opens `path`, from `dirfd`, as `openat` with the Linux flags
+/// Opens `path`, from `dirfd`, as `openat` to read with the Linux flags
 /// `linux_flags` does, into the lowest free descriptor, and returns its
 /// slot: how `execve` opens its program.
 pub fn open_path(
@@ -494,6 +495,28 @@ pub fn open_path(
         // A namespace's file is no program.
         |_, _| fail(EACCES),
         |place| into_free(user, 0, |slot| open_into(me, user, place, &open, 0, slot)),
+    )
+}
+
+/// The file at `path`, from `dirfd`, that the caller may not read, as a
+/// program of mode 4111 is, for `execve` to run (ADR 1346). It is in no
+/// descriptor, where another thread could use it before exec has checked
+/// that the caller may run it.
+pub fn find_unread(user: &UserRef, dirfd: u64, path: &[u8], follow: bool) -> Result<FileRef> {
+    following(
+        user,
+        dirfd,
+        path,
+        false,
+        // Neither a descriptor nor a namespace's file is found by a path
+        // that could be denied.
+        |_| fail(EACCES),
+        |_, _| fail(EACCES),
+        |place| {
+            on_directory(user, place.slot, |found| {
+                crate::user::files::program_given(found, &place.path, follow)
+            })
+        },
     )
 }
 

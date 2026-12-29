@@ -47,6 +47,7 @@ pub mod layer;
 pub mod measure;
 pub mod motion;
 pub mod painter;
+pub mod paper;
 pub mod picture;
 pub mod scene;
 pub mod stroke;

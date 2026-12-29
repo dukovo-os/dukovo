@@ -41,11 +41,12 @@ use std::time::{Duration, Instant};
 
 use dukui_platform::shell::Screen;
 use dukui_platform::{
-    Event, Headless, Look, Role as ShellRole, Size, WindowId, WindowOptions, WindowState,
+    Area, Event, Headless, Look, Role as ShellRole, Size, WindowId, WindowOptions, WindowState,
 };
 use dukui_render::scene::Scene;
 
 use crate::app::{Begin, Folders};
+use crate::document::Keep;
 use crate::feedback::{Feedback, Haptic, Sound};
 use crate::host::AppHost;
 use crate::i18n::Catalog;
@@ -67,6 +68,7 @@ use crate::{
     ids::Address,
 };
 
+use super::documents::TestVersions;
 use super::service::Stand;
 use super::{Direction, KeyboardLayout, SEED, TestFolder, fixed_clock};
 
@@ -166,7 +168,7 @@ pub struct TestApp {
     #[cfg(test)]
     pub(super) stands: bool,
     /// As what it goes on after it.
-    pub(super) goes_on: GoesOn,
+    pub(crate) goes_on: GoesOn,
     /// What the app is to start with, for a test that opens files with it.
     pub(super) asked: Option<Request>,
     /// The keys of the streams the test drives, until the app starts.
@@ -174,6 +176,8 @@ pub struct TestApp {
     pub(super) engine: Option<Engine>,
     /// The test's clock, which `cx.now()` reads.
     pub(super) clock: Rc<Cell<DateTime>>,
+    /// The earlier versions of its documents.
+    pub(super) versions: Arc<TestVersions>,
     /// The look the window is given: its scheme, text size and languages.
     pub(super) look: Look,
     /// The direction the test lays the window out in, over the one the
@@ -259,6 +263,7 @@ impl TestApp {
             streams: Vec::new(),
             engine: None,
             data: TestFolder::new(Rc::clone(&clock)),
+            versions: Arc::new(TestVersions::new(clock.get())),
             clock,
             look: Look { text_size: 100, ..Look::default() },
             direction: None,
@@ -358,6 +363,7 @@ impl TestApp {
     /// What still went on, when it does not end.
     fn try_settle_work(&mut self) -> Result<(), String> {
         self.start();
+        self.versions.set_now(self.clock.get());
         let deadline = Instant::now() + self.settle_most;
         self.engine_mut().host.runtime_mut().look_at_watched();
         let mut last_ran = (self.engine().host.batches(), Instant::now());
@@ -953,6 +959,9 @@ impl TestApp {
             size: Size { width, height },
             ..WindowOptions::default()
         };
+        if let Some(desk) = crate::context::desk() {
+            desk.keep_by(Some(Arc::clone(&self.versions) as Arc<dyn Keep>));
+        }
         runtime.use_test_permissions();
         runtime.look_by_hand();
         for key in self.streams.drain(..) {
@@ -1311,7 +1320,7 @@ impl Engine {
 
 /// Reads and finds in one of a test app's windows.
 pub struct TestWindow<'a> {
-    app: &'a mut TestApp,
+    pub(super) app: &'a mut TestApp,
 }
 
 impl TestWindow<'_> {
@@ -1339,6 +1348,20 @@ impl TestWindow<'_> {
         let engine = self.app.engine_mut();
         let window = engine.window();
         engine.host.platform_mut().push(Event::Close(window));
+        self.app.settle();
+    }
+
+    /// Presses its title in the title bar, below which the window of a
+    /// document shows the sheet with its name and folder. The window server
+    /// tells of it, so it does nothing in a window whose title opens nothing.
+    pub fn press_title(&mut self) {
+        let engine = self.app.engine_mut();
+        let window = engine.window();
+        let opens = engine.host.platform().hints(window).is_some_and(|hints| hints.opens);
+        if opens {
+            let at = Area { x: 34, y: -26, width: 90, height: 20 };
+            engine.host.platform_mut().push(Event::TitlePressed { window, at });
+        }
         self.app.settle();
     }
 

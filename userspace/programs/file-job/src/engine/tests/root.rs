@@ -5,15 +5,17 @@
 //! files as they were at that moment, and what is made belongs to whoever
 //! has the folder it is in.
 
+use file_work::plan::Moment;
 use file_work::split;
 
+use super::super::make::give_folder;
 use super::chance::{COUNT, Case, case, contents, folders_of, many};
 use super::*;
 use crate::files::{Files, Lists, reach};
 
 /// The plan with the yes given now, and the clock two seconds on: FAT keeps
 /// its times no finer.
-fn as_root(model: &Model, act: Act) -> Plan {
+pub(super) fn as_root(model: &Model, act: Act) -> Plan {
     let mut now = model.now();
     let yes = now.tick();
     now.tick();
@@ -55,7 +57,8 @@ fn what_is_made_belongs_to_whoever_has_the_folder() {
 #[test]
 fn nobody_else_writes_to_what_root_copied() {
     let mut computer = computer(1);
-    let lists = Lists { access: Some(b"access".to_vec()), inherited: Some(b"below".to_vec()) };
+    let list = Some(chance::shared_with(1001));
+    let lists = Lists { access: list.clone(), inherited: list };
     let text = file("anyone's to write");
     for (path, what) in [
         ("/users/dana/open.toml", text.clone()),
@@ -223,7 +226,7 @@ fn another_folder_in_the_place_of_the_goal_gets_nothing() {
     let item = Item { into: Some(into), ..Item::going("/users/dana/a", "/users/dana/in/a") };
     let plan = as_root(&model, Act::Copy);
     let came = run(&model, &plan, std::slice::from_ref(&item), Choice::LeaveOut);
-    assert_eq!(came.left, [Left { path: item.path, to: item.to, why: Why::Changed }]);
+    assert_eq!(came.left, [Left { path: item.path, to: item.to, why: Why::Changed, entry: None }]);
     assert!(model.now().look("/users/dana/in/a").is_none());
 }
 
@@ -260,4 +263,86 @@ fn nothing_that_came_after_the_yes_is_touched() {
             assert_eq!(lost.count(), 0, "{seed}: {:?}: {did:?}", plan.act);
         }
     });
+}
+
+/// What was left out, and why.
+fn left_of(came: &Came) -> Vec<(String, Why)> {
+    came.left.iter().map(|left| (left.path.clone(), left.why.clone())).collect()
+}
+
+/// A computer or camera whose clock is ahead of this one writes files that
+/// have a time after the yes.
+#[test]
+fn what_was_shown_is_taken_though_its_time_is_ahead() {
+    for act in [Act::Copy, Act::Move, Act::Trash, Act::Delete] {
+        // Of what is in a folder nothing was shown, so there the time has to
+        // be ahead of the clock as it is now.
+        for (top, has_all) in [(STICK, true), (DISK, false)] {
+            let mut computer = computer(1);
+            let at = |name: &str| format!("{top}/{name}");
+            computer.put(&at("one"), file("one"));
+            computer.put(&at("day"), folder());
+            computer.put(&at("day/two"), file("two"));
+            computer.set_modified(&at("day/two"), Moment(4_000_000_000, 0));
+            let model = Model::new(computer);
+            let shown = |name: &str| {
+                let seen = model.now().facts_of(&at(name)).map(|facts| facts.seen);
+                let goes = matches!(act, Act::Copy | Act::Move);
+                let to = goes.then(|| format!("{HOME}/{name}"));
+                Item { seen, to, ..Item::new(at(name)) }
+            };
+            let items = [shown("one"), shown("day")];
+            let plan = Plan { as_of: Some(Moment(1, 0)), ..plan(act.clone()) };
+            let came = run(&model, &plan, &items, Choice::LeaveOut);
+            // Only what is copied or deleted has its files looked at one by
+            // one.
+            let whole = has_all || act == Act::Trash;
+            let two = [(at("day/two"), Why::Changed)];
+            assert_eq!(left_of(&came), if whole { &[][..] } else { &two }, "{act:?} {top}");
+            assert_eq!(model.now().look(&at("one")).is_some(), act == Act::Copy, "{act:?} {top}");
+        }
+    }
+}
+
+#[test]
+fn what_was_not_shown_as_it_is_stays_whatever_its_time_says() {
+    for top in [STICK, DISK] {
+        let mut computer = computer(1);
+        let path = format!("{top}/one");
+        computer.put(&path, file("one"));
+        let model = Model::new(computer);
+        let seen = model.now().facts_of(&path).map(|facts| facts.seen);
+        let plan = Plan { as_of: Some(Moment(1, 0)), ..plan(Act::Delete) };
+        // There was nothing when the administrator was asked.
+        let came = run(&model, &plan, &[Item::new(&path)], Choice::LeaveOut);
+        assert_eq!(left_of(&came), [(path.clone(), Why::Changed)]);
+        let held = model.open(&reach(&model, top).unwrap(), "one").unwrap();
+        model.write(&held, 3, b" and more").unwrap();
+        let came = run(&model, &plan, &[Item { seen, ..Item::new(&path) }], Choice::LeaveOut);
+        assert_eq!(left_of(&came), [(path.clone(), Why::Changed)]);
+        assert!(model.now().look(&path).is_some());
+    }
+}
+
+/// Whoever has a folder can put something else in it in place of what root
+/// has just made there.
+#[test]
+fn only_an_empty_folder_is_given_away_as_a_new_one() {
+    let mut computer = computer(1);
+    for (path, owner) in [("/shared/made", (0, 0)), ("/shared/work", ERIN)] {
+        computer.put(path, folder());
+        computer.give(path, owner, 0o700);
+    }
+    computer.put("/shared/work/plan", file("text"));
+    let model = Model::new(computer);
+    let shared = reach(&model, SHARED).unwrap();
+    let give = |name| give_folder(&model, &shared, name, Some(0o755), Some((1000, 1000)));
+    let is = |path: &str| {
+        let facts = model.now().facts_of(path).unwrap();
+        (facts.owner, facts.mode & 0o777)
+    };
+    give("made").unwrap();
+    assert_eq!(is("/shared/made"), ((1000, 1000), 0o755));
+    assert!(give("work").is_err());
+    assert_eq!(is("/shared/work"), (ERIN, 0o700));
 }

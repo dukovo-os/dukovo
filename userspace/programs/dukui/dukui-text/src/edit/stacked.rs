@@ -18,16 +18,13 @@
 //! edit, start at `changed`, and at the property test that compares the
 //! kept layouts with fresh ones.
 
-use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
 use dukui_render::geometry::Size;
-use icu_properties::CodePointMapData;
-use icu_properties::props::BidiClass;
 
 use super::{Changes, Layouts, Source, Splice, signed};
-use crate::{Direction, Laid, Options, Shaper, TextStyle};
+use crate::{Laid, Options, Shaper, TextStyle};
 
 /// How many paragraphs keep their layouts: more than three screens of a
 /// tall window, so the paragraphs in view, those a screen above and below
@@ -283,7 +280,7 @@ impl Stacked {
         }
         let text = source.slice(range.clone());
         let (shown, _) = self.splice.shown(&text, range.clone());
-        let options = self.options_for(&shown);
+        let options = self.options.for_paragraph(&shown);
         let laid = self.shaper.layout(&shown, &self.style, &options, self.width, self.scale);
         self.laid_out += 1;
         let size = laid.size();
@@ -312,17 +309,6 @@ impl Stacked {
                 self.summed = self.summed.min(at);
                 (laid, index)
             }
-        }
-    }
-
-    /// The options a paragraph whose text is `text` is laid out in: its
-    /// direction is its first strong letter's.
-    fn options_for(&self, text: &str) -> Cow<'_, Options> {
-        match first_strong(text) {
-            Some(direction) if direction != self.options.direction => {
-                Cow::Owned(Options { direction, ..self.options.clone() })
-            }
-            _ => Cow::Borrowed(&self.options),
         }
     }
 
@@ -371,17 +357,6 @@ fn lines_in(height: f64, line: f64) -> usize {
     }
     // Saturates for a height past any text, which the caller clamps.
     (height / line).floor() as usize
-}
-
-/// The direction of the first strong letter of `text`, as Unicode's
-/// bidirectional algorithm finds a paragraph's (rules P2 and P3).
-fn first_strong(text: &str) -> Option<Direction> {
-    let classes = CodePointMapData::<BidiClass>::new();
-    text.chars().find_map(|c| match classes.get(c) {
-        BidiClass::LeftToRight => Some(Direction::LeftToRight),
-        BidiClass::RightToLeft | BidiClass::ArabicLetter => Some(Direction::RightToLeft),
-        _ => None,
-    })
 }
 
 /// The layouts of one text, as [`Stacked::over`] gives them.

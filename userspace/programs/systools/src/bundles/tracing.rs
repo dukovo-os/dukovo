@@ -204,7 +204,8 @@ impl Tracing {
         let (saying, said) = mpsc::channel();
         let went = Arc::new(AtomicU64::new(0));
         let (put_aside, waiting) = mpsc::channel();
-        let queue = Queue { to: put_aside, waiting: Arc::default(), lost: [0; 2] };
+        let queue =
+            Queue { to: put_aside, waiting: Arc::default(), lost: [0; 2], caller: Vec::new() };
         let taken = Arc::clone(&queue.waiting);
         let thread = |name: &str| std::thread::Builder::new().name(name.into());
         thread("trace-read").spawn(move || read(trace.into(), marks, over, queue))?;
@@ -270,7 +271,12 @@ enum Chunk {
     /// Whole marks of the app's.
     Marks(Vec<u8>),
     /// So many calls, and so many marks, were dropped here.
-    Dropped([u64; 2]),
+    Dropped {
+        counts: [u64; 2],
+        /// Where the last of these calls was made that says what the app has
+        /// mapped to run; empty if none does. No later call says it again.
+        caller: Vec<u8>,
+    },
 }
 
 impl Chunk {
@@ -278,7 +284,7 @@ impl Chunk {
     fn len(&self) -> usize {
         match self {
             Chunk::Calls(bytes) | Chunk::Marks(bytes) => bytes.len(),
-            Chunk::Dropped(_) => 0,
+            Chunk::Dropped { .. } => 0,
         }
     }
 }
@@ -288,8 +294,10 @@ struct Queue {
     to: Sender<Chunk>,
     /// How many bytes wait there.
     waiting: Arc<AtomicUsize>,
-    /// How many calls and marks were dropped and not said to be.
+    /// How many calls and marks were dropped and not said to be, and where
+    /// one of the calls was made ([`Chunk::Dropped`]).
     lost: [u64; 2],
+    caller: Vec<u8>,
 }
 
 impl Queue {
@@ -304,6 +312,12 @@ impl Queue {
             for (lost, count) in self.lost.iter_mut().zip(counts) {
                 *lost += count;
             }
+            if let Chunk::Calls(mut bytes) = chunk {
+                let callers = rtrace::split_records(&mut bytes).into_iter().map(|call| call.caller);
+                if let Some(caller) = callers.rev().find(|caller| stacks::says_mapped(caller)) {
+                    self.caller = caller;
+                }
+            }
             return;
         }
         self.says_lost();
@@ -315,7 +329,9 @@ impl Queue {
     /// Says what was dropped since it was said last.
     fn says_lost(&mut self) {
         if self.lost != [0; 2] {
-            let _ = self.to.send(Chunk::Dropped(std::mem::take(&mut self.lost)));
+            let (counts, caller) =
+                (std::mem::take(&mut self.lost), std::mem::take(&mut self.caller));
+            let _ = self.to.send(Chunk::Dropped { counts, caller });
         }
     }
 }
@@ -472,9 +488,13 @@ impl Teller {
                     while let Some((mark, length)) = marks::read(rest) {
                         self.mark(&mark);
                         rest = &rest[length..];
+                        if self.telling.len() >= PIECE {
+                            to(self.telling.take());
+                        }
                     }
                 }
-                Chunk::Dropped([calls, marks]) => {
+                Chunk::Dropped { counts: [calls, marks], caller } => {
+                    self.caller(&caller);
                     let time_ns = self.telling.at(sysapi::time::monotonic_ns());
                     self.lost(time_ns, Lost::Calls, calls);
                     self.lost(time_ns, Lost::Marks, marks);
@@ -550,12 +570,18 @@ impl Teller {
         self.telling.put(&Part::Thread { thread, process, name });
     }
 
+    /// What `caller`, the last part of a call's record, says besides.
+    fn caller(&mut self, caller: &[u8]) -> Option<stacks::Caller> {
+        let caller = self.stacks.caller(caller)?;
+        self.spent_ns = caller.spent_ns;
+        Some(caller)
+    }
+
     /// Tells a call, unless the app made it for its trace.
     fn call(&mut self, record: &Record) {
         // First of all, as every call can say something of the stack and of
         // what tracing takes, those that are not told included.
-        let caller = self.stacks.caller(&record.caller);
-        self.spent_ns = caller.as_ref().map_or(self.spent_ns, |caller| caller.spent_ns);
+        let caller = self.caller(&record.caller);
         let Some(seen) = self.slots.call(record, &mut self.telling) else { return };
         self.thread(record.thread, record.process, 0);
         if record.label == process::SET_THREAD_NAME && record.status == 0 {

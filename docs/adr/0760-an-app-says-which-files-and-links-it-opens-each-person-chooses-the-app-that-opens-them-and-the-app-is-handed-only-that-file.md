@@ -144,7 +144,9 @@ The system's own programs count as installed before any bundle. On the
 desktop, step 4 passes over a program that runs in a terminal, such as
 nano, so a .txt opens in nano only when the person chose it; at a console
 with no desktop, only such programs count. A choice of an app that is
-gone, or that no longer declares T, is passed over. The answer depends
+gone, or that no longer declares T, is passed over. An app that runs from
+its developer's folder (ADR 1244) counts in no step, and Open with has it
+last. The answer depends
 only on what is installed and what was chosen,
 so `open --explain` can say which step chose the app. A link takes the
 same steps by its scheme.

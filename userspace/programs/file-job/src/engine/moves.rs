@@ -5,18 +5,20 @@
 //! is copied, all of it is written out, and only then does the old one go,
 //! if nobody changed it since: `tla/FileMove.tla` is the model of that.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use file_work::plan::{Item, Seen, Step};
 use file_work::said::Why;
-use file_work::{places, split};
+use file_work::{is_in, places, split};
 
 use super::clashes::Over;
 use super::copy::{Taken, To};
-use super::{At, Done, Halt, Job, Place, goes_into_itself};
-use crate::files::{Facts, Files, Kind};
+use super::handed::rights_step;
+use super::{At, Done, Halt, Job, Next, Place};
+use crate::files::{Facts, Files, Kind, Lists};
 use crate::talk::Talk;
+use crate::why::why;
 
 /// How many items' old files wait to go, or bytes of them, before the drive
 /// is written out for all of them.
@@ -55,6 +57,9 @@ pub(super) struct Carried {
     /// is in.
     pub(super) name: Box<str>,
     how: How,
+    /// Whether the new one has rights of its own: its folder handed them
+    /// down, or those of the old one could not be given to it.
+    has_others: bool,
 }
 
 /// An item whose copy is there, but whose old file did not go yet.
@@ -69,7 +74,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     pub(super) fn move_item(&mut self, item: &Item) -> Done<()> {
         let Some((from, name, facts)) = self.source(item)? else { return Ok(()) };
         let Some((into, to)) = self.target(item)? else { return Ok(()) };
-        if goes_into_itself(item, &facts) && item.to.as_ref() != Some(&item.path) {
+        if self.is_into(&facts, &into) {
             self.leave(&item.path, item.to.as_deref(), Why::IntoItself);
             return Ok(());
         }
@@ -116,8 +121,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let rename = |files: &F, folder: &F::Folder, new: &str| {
             files.rename(&from.folder, name, folder, new)
         };
+        let Some(old) = self.hand_down((from, name, &facts), (into, &to))? else {
+            return Ok(());
+        };
         self.will_change(from);
-        match self.take_name((from, name, &facts), into, &mut to, &rename)? {
+        let taken = self.take_name((from, name, &facts), into, &mut to, &rename);
+        if taken != Ok(Taken::Yes) {
+            self.take_rights_back(&old);
+        }
+        match taken? {
             Taken::Yes => {
                 self.moved(path, facts.seen, into, &to.name);
                 self.count();
@@ -131,12 +143,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     /// Notes that what was at `from` is `name` in `into` now.
     fn moved(&mut self, from: String, seen: Seen, into: &At<F>, name: &str) {
         let to = into.path_of(name);
+        let seen = if self.known_drive(into).keeps_numbers() {
+            seen
+        } else {
+            self.seen_at(&to).unwrap_or(seen)
+        };
+        self.came(&from, seen.size, into);
         self.gone.insert(self.hash(&from));
         self.given.insert(self.hash(&to), self.hash(&from));
         self.touched.insert((seen.dev, seen.ino));
         if self.putting_back {
             self.out_of_trash(&from);
-            self.note(Step::Back { path: to, seen });
+            self.note(Step::Back { at: from, path: to, seen });
         } else {
             self.note(Step::Moved { from, to, seen });
         }
@@ -170,14 +188,15 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.move_to(&source, &name, facts, &target, To::new(name.as_str()))?;
         }
         self.count();
-        if !self.take_folder(from, name, facts.mode) {
+        if !self.take_folder(from, name, facts) {
             self.hollow.push(path);
         }
         Ok(())
     }
 
     /// Takes away the folder `name` if it is empty.
-    fn take_folder(&mut self, from: &At<F>, name: &str, mode: u32) -> bool {
+    fn take_folder(&mut self, from: &At<F>, name: &str, facts: &Facts) -> bool {
+        let Ok(rights) = from.rights_to_note(self.files, name, facts) else { return false };
         self.will_change(from);
         if self.files.remove_folder(&from.folder, name).is_err() {
             return false;
@@ -186,9 +205,10 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.gone.insert(self.hash(&path));
         if self.putting_back {
             self.out_of_trash(&path);
-        } else {
-            self.note(Step::Gone { path, folder: true, mode });
+            return true;
         }
+        rights.into_iter().for_each(|step| self.note(step));
+        self.note(Step::Gone { path, folder: true, mode: facts.mode });
         true
     }
 
@@ -199,8 +219,26 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             let Some((folder, name)) = split(&path) else { continue };
             let Ok(at) = self.place(folder) else { continue };
             let Ok(Some(facts)) = self.files.facts(&at.folder, name) else { continue };
-            self.take_folder(&at, name, facts.mode);
+            self.take_folder(&at, name, &facts);
         }
+        Ok(())
+    }
+
+    /// Has what was called `spare` only while others changed their names have
+    /// its old name `path` again if it did not get the one it was to have, or
+    /// the next free name after that.
+    pub(super) fn leave_spare(&mut self, spare: &str, path: &str) -> Done<()> {
+        let Some(facts) = self.facts_at(spare) else { return Ok(()) };
+        let (Some((folder, name)), Some((_, new))) = (split(spare), split(path)) else {
+            return Ok(());
+        };
+        let Some(at) = self.opened(folder, spare, Some(path))? else { return Ok(()) };
+        if self.facts_at(path).is_some() {
+            self.leave(path, None, Why::Taken);
+        }
+        let done = self.pace.done;
+        self.move_to(&at, name, facts, &at, To { free: true, ..To::new(new) })?;
+        self.pace.done = done;
         Ok(())
     }
 
@@ -230,12 +268,29 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(())
     }
 
-    pub(super) fn note_carried(&mut self, from: &str, seen: Seen, name: &str, how: How) {
-        self.carried.insert(self.hash(from), Carried { seen, name: name.into(), how });
+    pub(super) fn note_carried(
+        &mut self,
+        from: &str,
+        seen: Seen,
+        name: &str,
+        how: How,
+        has_others: bool,
+    ) {
+        let carried = Carried { seen, name: name.into(), how, has_others };
+        self.carried.insert(self.hash(from), carried);
     }
 
-    /// Finishes everything that waits: the batch, and then the old files of
-    /// what was moved to another drive, once that is written out.
+    /// Notes that the copy of the folder `from` did not get its rights, so
+    /// that an undo gives them to the one that it makes there.
+    pub(super) fn note_other_rights(&mut self, from: &str) {
+        if let Some(carried) = self.carried.get_mut(&self.hash(from)) {
+            carried.has_others = true;
+        }
+    }
+
+    /// Finishes everything that waits: the batch, what the ledger is to say
+    /// of it, and then the old files of what was moved to another drive, once
+    /// that is written out.
     pub(super) fn settle(&mut self) -> Done<()> {
         self.settle_copies()?;
         self.waiting_bytes = 0;
@@ -258,11 +313,33 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.take_old(later)
     }
 
-    fn take_old(&mut self, items: Vec<Away>) -> Done<()> {
-        match self.write_out_copies(&items) {
+    fn take_old(&mut self, mut items: Vec<Away>) -> Done<()> {
+        let left = self.open.left.len();
+        let entered = match self.write_out_copies(&items) {
+            Ok(true) => self.enter_due(),
+            Ok(false) => {
+                let why = self.unsaid(left);
+                // A drive says only once that it lost something, and what
+                // waits for an answer may be of that.
+                items.append(&mut self.later);
+                for item in &items {
+                    // One that has no copy has a row already.
+                    let Some(carried) = self.carried.get(&self.hash(&item.from)) else { continue };
+                    let to = file_work::join(&item.into, &carried.name);
+                    self.leave(&item.from, Some(&to), why.clone());
+                }
+                Ok(false)
+            }
+            halted => halted,
+        };
+        match entered {
             Ok(true) => {}
             Ok(false) => {
+                let copied = self.carried.len();
                 self.leave_these(&items);
+                // They were counted as they were copied.
+                let stay = copied - self.carried.len();
+                self.pace.done = self.pace.done.saturating_sub(stay as u64);
                 return Ok(());
             }
             Err(halt) => {
@@ -284,23 +361,25 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         Ok(())
     }
 
-    /// Has every drive that the `items` went to written out. False when one
-    /// cannot be, which is said among what was left out.
+    /// Has every drive that something of the `items` went to written out: a
+    /// folder can have another drive attached in it. False when one cannot be,
+    /// which is said among what was left out.
     fn write_out_copies(&mut self, items: &[Away]) -> Done<bool> {
-        let mut written = HashSet::new();
-        for (at, item) in items.iter().enumerate() {
-            if at > 0 && items[at - 1].into == item.into {
-                continue;
-            }
-            let Some(into) = self.opened(&item.into, &item.from, None)? else { return Ok(false) };
-            if !written.insert(into.id.0) {
-                continue;
-            }
-            let out = self.tried(&item.from, None, |files| files.write_out(&into.folder))?;
-            if out.is_none() {
+        let Some(first) = items.first() else { return Ok(true) };
+        for into in Vec::from_iter(self.goals.values().cloned()) {
+            if let Err(e) = self.files.write_out(&into.folder) {
+                // The next call would not know of the bytes that found no
+                // room, so there is no second try for them.
+                if why(&e) == Why::Full {
+                    self.leave(&first.from, None, Why::Full);
+                } else {
+                    self.failed(&first.from, None, &e)?;
+                }
                 return Ok(false);
             }
+            self.ledger.is_out(into.id.0);
         }
+        self.goals.clear();
         Ok(true)
     }
 
@@ -327,7 +406,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // What stays is noted all the same.
         let again = || (0..LOOKS).find_map(|_| self.place(folder).ok());
         let Some(at) = at.or_else(again) else { return Ok(()) };
-        if self.take(&at, name, &item.into, take)? != Went::Not {
+        if self.take(&at, name, &item.into, take, true)? != Went::Not {
             self.out_of_trash(&item.from);
         }
         Ok(())
@@ -335,11 +414,25 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     /// Takes away the old file or folder `name`, whose copy is in the folder
     /// `into`, and notes the steps. Without `take`, or once the job is to
-    /// stop, the old one stays and the copy is noted as made.
-    pub(super) fn take(&mut self, from: &At<F>, name: &str, into: &str, take: bool) -> Done<Went> {
+    /// stop, the old one stays and the copy is noted as made. `as_new` says
+    /// that an undo makes the folder `from`, if that goes too, as it is.
+    pub(super) fn take(
+        &mut self,
+        from: &At<F>,
+        name: &str,
+        into: &str,
+        take: bool,
+        as_new: bool,
+    ) -> Done<Went> {
         let path = from.path_of(name);
-        let Some(carried) = self.carried.remove(&self.hash(&path)) else { return Ok(Went::Not) };
         let take = take && !self.stopping;
+        let Some(carried) = self.carried.remove(&self.hash(&path)) else {
+            if take && !self.is_known_to_stay(&path) && self.facts_at(&path).is_some() {
+                // It came after the folder it is in was copied.
+                self.leave(&path, None, Why::Changed);
+            }
+            return Ok(Went::Not);
+        };
         let copy = file_work::join(into, &carried.name);
         // Nothing goes whose copy is not seen to be there.
         let there = if take { self.copy_at(into, &carried, &path)? } else { None };
@@ -347,11 +440,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // One that stays is noted all the same.
         let Some(there) = there.or_else(|| self.facts_at(&copy)) else { return Ok(Went::Not) };
         let seen = there.seen;
-        let facts = if take {
-            self.tried(&path, None, |files| files.facts(&from.folder, name))?.flatten()
+        // The new one may have other rights, and an undo copies that back.
+        // They are read before the last look: nothing comes between that and
+        // the end of the file.
+        let as_new = as_new && self.keeps_no_rights(seen);
+        let has_same =
+            carried.how == How::Made && !carried.has_others && !self.keeps_no_rights(seen);
+        let lists = if take && there.kind == Kind::File && !has_same && !self.putting_back {
+            self.tried(&path, None, |files| files.lists(&from.folder, name))?.map(Some)
         } else {
-            None
+            Some(None)
         };
+        let facts = if take && lists.is_some() { self.look_last(from, name, &path)? } else { None };
         let take = facts.is_some();
         let Some(facts) = facts.or_else(|| self.facts_at(&path)) else {
             // Its content is in the copy alone now.
@@ -362,21 +462,32 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         };
         let as_it_was = *carried.name == *name;
         if facts.kind == Kind::Folder {
-            let went = self.take_all((from, name, &facts), (&copy, seen), carried.how, take)?;
+            let copy = (copy.as_str(), seen);
+            let went = self.take_all((from, name, &facts), copy, &carried, take, as_new)?;
             return Ok(if went == Went::Whole && !as_it_was { Went::Renamed } else { went });
         }
         // Taking away another name of it changed its time.
+        let now = self.as_numbered(&carried.seen, &facts.seen);
         let is_it = if facts.links > 1 || self.touched.contains(&facts.id()) {
-            carried.seen.same_content(&facts.seen)
+            carried.seen.same_content(&now)
         } else {
-            carried.seen == facts.seen
+            carried.seen == now
         };
         let gone = take && is_it && self.take_file(from, name, &facts)?;
         if take && !is_it {
             self.leave(&path, None, Why::Changed);
         }
+        if gone
+            && let Some(lists) = lists.flatten()
+            && self.known_drive(from).keeps_rights()
+            && !(as_new && self.is_as_new(from, &facts, &lists))
+        {
+            self.note(rights_step(path.clone(), &facts, lists));
+        }
         match (gone, carried.how) {
-            (true, How::Made) if self.putting_back => self.note(Step::Back { path: copy, seen }),
+            (true, How::Made) if self.putting_back => {
+                self.note(Step::Back { at: path, path: copy, seen });
+            }
             (true, How::Made) => self.note(Step::Moved { from: path, to: copy, seen }),
             (true, How::There) if self.putting_back => {}
             (true, How::There) => self.note(Step::Found { from: path, to: copy, seen }),
@@ -392,6 +503,33 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         })
     }
 
+    /// See [`Job::last_look`]; none also when the file at `path` is left out.
+    fn look_last(&mut self, from: &At<F>, name: &str, path: &str) -> Done<Option<Facts>> {
+        loop {
+            match self.last_look(from, name) {
+                Ok(facts) => return Ok(facts),
+                Err(e) => {
+                    if self.failed(path, None, &e)? == Next::LeftOut {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether the person knows, or is asked yet, why the file at `path` was
+    /// not copied.
+    fn is_known_to_stay(&self, path: &str) -> bool {
+        let mut left = self.open.left.iter().chain(&self.settled.left);
+        let hash = self.hash(path);
+        self.stay_out.contains(&hash)
+            || self.gone.contains(&hash)
+            || self.clashes.iter().any(|met| met.is_from(path))
+            // Not each has a row.
+            || self.open.left_more + self.settled.left_more > 0
+            || left.any(|left| is_in(&left.path, path))
+    }
+
     /// The copy that was `carried` into the folder `into`; none when it is
     /// not there as it was made, and then the old file at `path` stays.
     fn copy_at(&mut self, into: &str, carried: &Carried, path: &str) -> Done<Option<Facts>> {
@@ -404,6 +542,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(path, Some(&at.path_of(&carried.name)), Why::Changed);
         }
         Ok(whole)
+    }
+
+    /// Whether the file seen there is on a drive that keeps no rights.
+    fn keeps_no_rights(&self, seen: Seen) -> bool {
+        self.drives.get(&seen.dev).is_some_and(|(_, drive)| !drive.keeps_rights())
     }
 
     fn take_file(&mut self, from: &At<F>, name: &str, facts: &Facts) -> Done<bool> {
@@ -423,10 +566,20 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         &mut self,
         (from, name, facts): (&At<F>, &str, &Facts),
         (copy, seen): (&str, Seen),
-        how: How,
+        &Carried { how, has_others, .. }: &Carried,
         take: bool,
+        as_new: bool,
     ) -> Done<Went> {
         let path = from.path_of(name);
+        // Only it says them, for whoever makes it again.
+        let looked = from.look(self.files);
+        let lists = looked.and_then(|()| self.files.lists(&from.folder, name));
+        let unread = lists.as_ref().err().map(why);
+        let lists = lists.ok();
+        let is_bare = self.keeps_no_rights(seen);
+        let as_new = as_new
+            && is_bare
+            && lists.as_ref().is_some_and(|lists| self.is_as_new(from, facts, lists));
         let first = self.steps.steps.len();
         let inner = if take { self.enter(from, name, Some(facts.id()))? } else { None };
         let inner = inner.map(|(inner, _)| Arc::new(inner));
@@ -451,7 +604,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         };
         let mut went = Went::Whole;
         for name in names {
-            went = went.max(self.take(&inner, &name, copy, take)?);
+            went = went.max(self.take(&inner, &name, copy, take, as_new)?);
         }
         if self.joined.contains(&self.hash(copy)) {
             // What is in the copy did not all come from here.
@@ -462,12 +615,30 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         }
         if went != Went::Not {
             self.will_change(from);
-            if self.files.remove_folder(&from.folder, name).is_ok() {
-                self.gone.insert(self.hash(&path));
-            } else {
-                went = Went::Not;
+            let stays = unread.or_else(|| {
+                let e = self.files.remove_folder(&from.folder, name).err()?;
+                // Something came into it since it was read.
+                let is_filled = e.raw_os_error() == Some(libc::ENOTEMPTY);
+                Some(if is_filled { Why::Changed } else { why(&e) })
+            });
+            match stays {
+                None => _ = self.gone.insert(self.hash(&path)),
+                Some(why) => {
+                    went = Went::Not;
+                    self.leave(&path, None, why);
+                }
             }
+        } else if take
+            && !self.stopping
+            && self.clashes.iter().any(|met| met.choice.is_none() && met.is_from(&path))
+        {
+            // It is empty once the person said what becomes of that.
+            self.hollow.push(path.clone());
         }
+        let keeps_rights = self.known_drive(from).keeps_rights();
+        let has_lists = lists.as_ref().is_some_and(|lists| *lists != Lists::default());
+        let rights = lists.map(|lists| rights_step(path.clone(), facts, lists));
+        let rights = rights.filter(|_| went != Went::Not && !self.putting_back && keeps_rights);
         if how == How::Made {
             let steps = if self.again {
                 // Some of it may have gone before the drive did.
@@ -481,10 +652,14 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.steps.split_off(first)
             };
             if went == Went::Whole {
-                // All of it is there as it was, so all of its steps are one.
+                // All of it is there as it was, so all of its steps are one,
+                // but for the rights it had, if it has others there.
+                let own = rights.filter(|_| (has_others || is_bare) && !as_new);
+                let rights = steps.into_iter().filter(is_of_rights);
+                rights.chain(own).for_each(|step| self.note(step));
                 let to = copy.to_owned();
                 self.note(if self.putting_back {
-                    Step::Back { path: to, seen }
+                    Step::Back { at: path, path: to, seen }
                 } else {
                     Step::Moved { from: path, to, seen }
                 });
@@ -495,6 +670,9 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             steps.into_iter().for_each(|step| self.note(step));
         }
         if went != Went::Not && !self.putting_back {
+            // One that is made there again has its mode from the step below.
+            let rights = rights.filter(|_| has_lists || from.handed().is_some());
+            rights.into_iter().for_each(|step| self.note(step));
             self.note(Step::Gone { path, folder: true, mode: facts.mode });
         }
         Ok(if went == Went::Whole { Went::Renamed } else { went })
@@ -540,8 +718,12 @@ fn is_opened<F: Files>(from: &Place<F>, into: &Place<F>) -> bool {
 fn is_as_it_was(step: &Step, path: &str, copy: &str) -> bool {
     match step {
         Step::Moved { from, to, .. } => from.strip_prefix(path) == to.strip_prefix(copy),
-        _ => false,
+        step => is_of_rights(step),
     }
+}
+
+fn is_of_rights(step: &Step) -> bool {
+    matches!(step, Step::Rights { .. })
 }
 
 /// `items`, each of which gets another name in its own folder, in an order

@@ -3,14 +3,15 @@
 
 //! The computer's own files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use acl::{ACCESS, DEFAULT};
 use file_inside::unpack::Unpacking;
@@ -23,13 +24,32 @@ use sysapi::dir::Dir;
 use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
-use crate::files::{Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, Marks, NewRights};
+use crate::files::{
+    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights, stores_in,
+};
 use crate::why::error;
 
 /// How much is read ahead at once.
 const READ_AHEAD: usize = 1 << 20;
 /// The largest file FAT holds: its sizes have 32 bits.
 const FAT_FILE_MAX: u64 = (1 << 32) - 1;
+
+/// For how long the list of a drive's top counts at the most while the time of
+/// its last change is the same: another drive may have its number since.
+const LISTED_FOR: Duration = Duration::from_secs(2);
+
+/// The folders of versions at the top of a drive ([`Files::stores`]).
+#[derive(Clone, Debug)]
+struct Listed {
+    names: Vec<String>,
+    /// When something of the top was changed last before that.
+    changed: Moment,
+    at: Instant,
+}
+
+/// Those of the drives that apps have files on, by the numbers of their tops:
+/// each way of an app to a file asks for them.
+static STORES: Mutex<BTreeMap<(u64, u64), Listed>> = Mutex::new(BTreeMap::new());
 
 /// The files of the computer this runs on.
 #[derive(Clone, Copy, Debug, Default)]
@@ -73,8 +93,13 @@ impl Files for System {
         path.into_string().map_err(|_| error(libc::EILSEQ))
     }
 
+    fn umask(&self) -> u32 {
+        // Its type is not this one on every target.
+        sysapi::process::current_umask() as u32
+    }
+
     fn drive(&self, path: &str) -> Drive {
-        let mut drive = drive_of(&sysapi::mounts::mounts().unwrap_or_default(), path, &block);
+        let mut drive = drive_of(&file_work::mounts::mounts(), path, &block);
         if drive.removable {
             drive.number = std::fs::read_to_string(file_work::drives::PATH)
                 .ok()
@@ -84,14 +109,14 @@ impl Files for System {
     }
 
     fn disks(&self, folders: &[String]) -> BTreeSet<String> {
-        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let mounts = file_work::mounts::mounts();
         let disk =
             |path: &String| Some(disk_of(&mount_of(&mounts, path)?.source, &block).to_owned());
         folders.iter().filter_map(disk).collect()
     }
 
     fn tops(&self) -> Vec<String> {
-        let mounts = sysapi::mounts::mounts().unwrap_or_default();
+        let mounts = file_work::mounts::mounts();
         let here = |mount: &Mount| {
             let is_disk = block(disk_of(&mount.source, &block), "size").is_some();
             let top = mount.path.to_str().filter(|_| is_disk && !mount.read_only)?;
@@ -99,6 +124,24 @@ impl Files for System {
         };
         let tops: BTreeSet<String> = mounts.iter().filter_map(here).collect();
         tops.into_iter().collect()
+    }
+
+    fn stores(&self, top: &Dir) -> io::Result<Vec<String>> {
+        let facts = self.facts_of(Held::Folder(top))?;
+        let is_so = |listed: &Listed| {
+            listed.changed == facts.seen.changed && listed.at.elapsed() < LISTED_FOR
+        };
+        let known = STORES.lock().unwrap_or_else(PoisonError::into_inner).get(&facts.id()).cloned();
+        if let Some(listed) = known.filter(is_so) {
+            return Ok(listed.names);
+        }
+        let at = Instant::now();
+        let names = stores_in(self, top)?;
+        let listed = Listed { names: names.clone(), changed: facts.seen.changed, at };
+        let mut stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+        stores.retain(|_, listed| listed.at.elapsed() < LISTED_FOR);
+        stores.insert(facts.id(), listed);
+        Ok(names)
     }
 
     fn room(&self, folder: &Dir) -> Option<u64> {
@@ -109,6 +152,10 @@ impl Files for System {
 
     fn write_out(&self, folder: &Dir) -> io::Result<()> {
         folder.sync_filesystem()
+    }
+
+    fn save(&self, file: &File) -> io::Result<()> {
+        file.sync_all()
     }
 
     fn make_folder(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<()> {
@@ -150,6 +197,20 @@ impl Files for System {
 
     fn create(&self, folder: &Dir, name: &str, mode: u32) -> io::Result<File> {
         folder.create_new(name, mode).map(File::from)
+    }
+
+    fn append(&self, folder: &Dir, name: &str, lines: &[u8]) -> io::Result<()> {
+        let mut file = File::from(folder.open_to_append(name, 0o600)?);
+        let size = file.metadata()?.len();
+        let mut last = *b"\n";
+        if size > 0 {
+            file.read_exact_at(&mut last, size - 1)?;
+        }
+        // At once, as another job may add to it too.
+        let lines = if last == *b"\n" { lines } else { &[b"\n", lines].concat() };
+        file.write_all(lines)?;
+        file.sync_all()?;
+        if size == 0 { folder.sync() } else { Ok(()) }
     }
 
     fn read(&self, file: &File, at: u64, to: &mut [u8]) -> io::Result<usize> {
@@ -209,12 +270,18 @@ impl Files for System {
             kept(fchown(to, Some(uid), Some(gid)), NotKept::Rights, &mut not_kept)?;
         }
         if let Some(from) = from.map(fd) {
+            if dress.lists == ListsFrom::SourceAlone {
+                for list in [ACCESS, DEFAULT] {
+                    kept(sysapi::fs::set_xattr_of(to, list, None), NotKept::Rights, &mut not_kept)?;
+                }
+            }
             let is_list = |name: &OsStr| name == ACCESS || name == DEFAULT;
             let is_note = |name: &OsStr| name.as_encoded_bytes().starts_with(b"user.");
-            let is_copied = |name: &OsStr| is_note(name) || dress.lists && is_list(name);
+            let lists = dress.lists != ListsFrom::Folder;
+            let is_copied = |name: &OsStr| is_note(name) || lists && is_list(name);
             let copied = sysapi::fs::copy_xattrs_or(from, to, is_copied, |name, e| {
                 let what = if is_list(name) { NotKept::Rights } else { NotKept::Notes };
-                kept(Err(e), what, &mut not_kept)
+                kept(as_too_large(e), what, &mut not_kept)
             });
             kept(copied, NotKept::Notes, &mut not_kept)?;
         }
@@ -232,6 +299,10 @@ impl Files for System {
         let (accessed, modified) = (time(dress.accessed), time(dress.modified));
         kept(folder.set_times_at(name, accessed, modified), NotKept::Times, &mut not_kept)?;
         Ok(not_kept)
+    }
+
+    fn inherited(&self, folder: &Dir) -> io::Result<Option<Vec<u8>>> {
+        if_any(sysapi::fs::xattr_of(folder, DEFAULT))
     }
 
     fn marks(&self, file: &File) -> io::Result<Marks> {
@@ -257,11 +328,7 @@ impl Files for System {
     }
 
     fn lists(&self, folder: &Dir, name: &str) -> io::Result<Lists> {
-        let list = |attribute| match folder.xattr_at(name, attribute) {
-            Ok(value) => Ok(Some(value)),
-            Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
-            Err(e) => Err(e),
-        };
+        let list = |attribute| if_any(folder.xattr_at(name, attribute));
         Ok(Lists { access: list(ACCESS)?, inherited: list(DEFAULT)? })
     }
 
@@ -305,21 +372,36 @@ impl Files for System {
                 }
             }
         }
-        match &held {
-            Some(held) => sysapi::fs::set_mode(held, *mode)?,
-            None => folder.set_mode_at(name, *mode)?,
+        let set_mode = || match &held {
+            Some(held) => sysapi::fs::set_mode(held, *mode),
+            None => folder.set_mode_at(name, *mode),
+        };
+        let set_list = |attribute, list: &Option<Vec<u8>>| match &held {
+            Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref()),
+            None => folder.set_xattr_at(name, attribute, list.as_deref()),
+        };
+        // The middle bits of a mode are what everyone in a list can have at
+        // most, and without one what the group has: nobody is to have more
+        // than either says, however short.
+        if lists.access.is_some() {
+            set_list(ACCESS, &lists.access)?;
+            set_mode()?;
+        } else {
+            set_mode()?;
+            set_list(ACCESS, &None)?;
         }
-        for (attribute, list) in [(ACCESS, &lists.access), (DEFAULT, &lists.inherited)] {
-            match &held {
-                Some(held) => sysapi::fs::set_xattr_of(held, attribute, list.as_deref())?,
-                None => folder.set_xattr_at(name, attribute, list.as_deref())?,
-            }
-        }
-        Ok(())
+        set_list(DEFAULT, &lists.inherited)
     }
 
     fn unpack(&self, file: &File, name: &str, how: Unpack) -> io::Result<Unpacking> {
         Unpacking::start(file, name, how)
+    }
+
+    fn now(&self) -> Moment {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        // A clock from before 1970 gives every file the first moment.
+        let now = now.unwrap_or_default();
+        Moment(i64::try_from(now.as_secs()).unwrap_or(i64::MAX), now.subsec_nanos())
     }
 
     fn wall_clock(&self) -> String {
@@ -351,6 +433,25 @@ fn fd(held: Held<'_, System>) -> BorrowedFd<'_> {
 
 fn errno(error: &io::Error) -> i32 {
     error.raw_os_error().unwrap_or(libc::EIO)
+}
+
+/// The value of an attribute, where the file has it and its drive keeps any.
+fn if_any(value: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The error of an attribute that a drive did not take: one that is too large
+/// for it is refused. ext4 and Btrfs say then that they are full, and what
+/// is written next says so if they are.
+fn as_too_large(e: io::Error) -> io::Result<()> {
+    match errno(&e) {
+        libc::ENOSPC | libc::E2BIG | libc::ERANGE => Err(error(libc::EOPNOTSUPP)),
+        _ => Err(e),
+    }
 }
 
 /// Takes a `done` that the drive or the person's rights do not allow as

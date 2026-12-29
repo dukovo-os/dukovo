@@ -7,10 +7,12 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use acl::{Acl, Entry, NO_ID, Tag};
 use file_work::plan::Moment;
 use file_work::{is_in, split};
 
 use super::*;
+use crate::files::{Kind, Lists};
 
 const SETTINGS: &str = "/system/settings";
 
@@ -118,7 +120,68 @@ pub(super) fn case(seed: u64) -> Case {
             computer.give(path, owner, *rng.of(&[0o755, 0o775, 0o777, 0o600, 0o1777]));
         }
     }
+    let shares = if system == SETTINGS { &[][..] } else { &[&*from, &*to][..] };
+    share(&mut computer, &mut Rng::new(seed ^ 0x5a7e), shares);
     Case { computer, plan, items, choice }
+}
+
+/// An access list for new files that names a person, who can change all.
+pub(super) fn shared_with(person: u32) -> Vec<u8> {
+    let mut list = Acl::from_mode(0o750);
+    list.set(Entry { tag: Tag::User, id: person, perm: 7 });
+    list.set(Entry { tag: Tag::Mask, id: NO_ID, perm: 7 });
+    list.to_value()
+}
+
+/// Gives what is in `folders` rights by chance, and has none of them, one or
+/// both be shared, with the same people or with others.
+fn share(computer: &mut Computer, rng: &mut Rng, folders: &[&str]) {
+    let lists = [None, Some(shared_with(1001)), Some(shared_with(1002))];
+    for folder in folders {
+        let list = rng.of(&lists).clone();
+        let below = computer.everything().into_iter().filter(|(path, _)| is_in(path, folder));
+        for (path, what) in below.collect::<Vec<_>>() {
+            // What was made in a shared folder is so too, unless it was
+            // closed later or came there from somewhere else.
+            let list = list.clone().filter(|_| path == *folder || !rng.one_in(4));
+            let is_folder = matches!(what, What::Folder(_));
+            if matches!(what, What::Link(_)) || path.starts_with(STICK) {
+                continue;
+            }
+            let mode = if is_folder {
+                *rng.of(&[0o755, 0o700, 0o2770])
+            } else {
+                *rng.of(&[0o644, 0o600, 0o755, 0o400, 0o664])
+            };
+            let owner = (1000, *rng.of(&[1000, 50]));
+            computer.give(&path, owner, mode);
+            let access = list.as_ref().map(|list| crate::model::set_mode(list, mode));
+            computer.give_lists(&path, Lists { access, inherited: list.filter(|_| is_folder) });
+        }
+    }
+}
+
+/// The mode and the lists of each path.
+type Rights = BTreeMap<String, (u32, Lists)>;
+
+/// Who may use each file and folder that is not in a Trash, on the drives
+/// that know that. Not which group each is in: that hangs on who makes a
+/// copy and where, and so does whether a folder passes it on.
+pub(super) fn rights(computer: &Computer) -> Rights {
+    let paths = computer.tree().into_keys().filter(|path| !path.starts_with(STICK));
+    let rights = paths.filter_map(|path| {
+        let facts = computer.facts_of(&path)?;
+        let lists = computer.lists_of(&path)?;
+        (facts.kind != Kind::Link).then_some((path, (facts.mode & !0o2000, lists)))
+    });
+    rights.collect()
+}
+
+/// The rights in `now` are those of `then`.
+fn check_rights(seed: u64, now: &Rights, then: &Rights, when: &str) {
+    for path in now.keys().chain(then.keys()) {
+        assert_eq!(now.get(path), then.get(path), "{seed}: {when}: the rights of {path}");
+    }
 }
 
 /// What root brought to the settings since they were as in `before` is not
@@ -194,6 +257,7 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
     let model = Model::new(case.computer);
     let all = model.now().everything();
     let tree = model.now().tree();
+    let had = rights(&model.now());
     let mut starter = Starter::new(&model, case.choice);
     starter.says = says;
     Job::new(&model, &mut starter, &case.plan).run(&case.items, Vec::new());
@@ -224,14 +288,18 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
         return calls;
     }
     let done = model.now().tree();
-    if gone && case.plan.as_of.is_some() {
-        // An administrator's yes is for the very file, and on a drive that
-        // came back each is another one.
+    let has = rights(&model.now());
+    let is_there = case.items[0].to.as_deref().is_some_and(|to| to.starts_with(NAS));
+    let is_remote = is_there || case.items[0].path.starts_with(NAS);
+    if (gone || is_remote) && case.plan.as_of.is_some() {
+        // An administrator's yes is for the very file. On a drive that came
+        // back each is another one, and on another computer once that has
+        // forgotten its number.
         undo(came.steps);
         check_kept(seed, &all, &model.now(), "undo");
         return calls;
     }
-    if case.items[0].to.as_deref().is_some_and(|to| to.starts_with(NAS)) {
+    if is_there {
         // What a job made where there is no Trash stays.
         let back = undo(came.steps);
         let stays = |why| back.left.iter().any(|left| left.why == why);
@@ -245,6 +313,10 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
     assert_eq!(back.left, [], "{seed}: undo leaves nothing");
     let undone = model.now().tree();
     check_same(seed, &undone, &tree, "undo");
+    let is_persons = case.plan.as_of.is_none();
+    if is_persons {
+        check_rights(seed, &rights(&model.now()), &had, "undo");
+    }
     let again = undo(back.steps);
     // Nor does what the undo made there, since the job had found its like,
     // and the folders it is in.
@@ -256,6 +328,9 @@ fn check(seed: u64, trouble: Option<(u64, Trouble)>, says: Option<(u64, Word)>) 
     }
     assert_eq!(again.left, [], "{seed}: redo leaves nothing");
     check_same(seed, &model.now().tree(), &done, "redo");
+    if is_persons {
+        check_rights(seed, &rights(&model.now()), &has, "redo");
+    }
     calls
 }
 
@@ -276,7 +351,7 @@ pub(super) fn many(seeds: u64, one: impl Fn(u64) + Sync) {
 }
 
 /// A call by chance in the job of `seed`.
-fn some_call(seed: u64) -> (u64, Rng) {
+pub(super) fn some_call(seed: u64) -> (u64, Rng) {
     let mut rng = Rng::new(seed.wrapping_add(77));
     let calls = check(seed, None, None);
     (1 + rng.next() % calls, rng)
@@ -323,11 +398,7 @@ fn a_job_that_was_cut_off_goes_on() {
         Job::new(&model, &mut starter, &plan).run(&items, Vec::new());
         let Some(cut) = model.cut.lock().unwrap().take() else { return };
         let lossy = may_lose(&starter.said, choice);
-        for (path, to) in starter.named {
-            for item in items.iter_mut().filter(|item| item.path == path) {
-                *item = Item::going(&*path, &*to);
-            }
-        }
+        starter.name(&mut items);
         let model = Model::new(cut);
         let goes_on = !rng.one_in(4);
         let plan = Plan { going_on: goes_on, clearing: !goes_on, ..plan };
@@ -456,6 +527,7 @@ fn an_undo_that_is_stopped_can_be_finished() {
         let Case { computer, plan, items, choice } = case(seed);
         let model = Model::new(computer);
         let tree = model.now().tree();
+        let all = model.now().everything();
         let came = run(&model, &plan, &items, choice);
         if may_lose(&came.said, choice)
             || items[0].to.as_ref().is_some_and(|to| to.starts_with(NAS))
@@ -479,9 +551,89 @@ fn an_undo_that_is_stopped_can_be_finished() {
         let undo_plan = Plan { going_on: true, ..undo_plan };
         Job::new(&model, &mut starter, &undo_plan).run(&[], stopped.rest);
         let back = Came::of(starter.said);
+        if items[0].path.starts_with(NAS) && !back.left.is_empty() {
+            // The same is there already, and only the job that ended could
+            // tell that this is a copy and not the file itself, which another
+            // way leads to.
+            // The folder that it is in stays with it.
+            let is_there = |left: &Left| matches!(left.why, Why::Taken | Why::Changed);
+            assert!(back.left.iter().all(is_there), "{seed}: {:?}", back.left);
+            assert!(back.left.iter().any(|left| left.why == Why::Taken), "{seed}");
+            return check_kept(seed, &all, &model.now(), "undone in two");
+        }
         assert_eq!((back.left, back.rest), (Vec::new(), Vec::new()), "{seed}");
         check_same(seed, &model.now().tree(), &tree, "undone in two");
     });
+}
+
+/// Runs `plan` from where `computer` is, one time in three as it goes and else
+/// with an error or a power cut at one of its calls. Gives what there is then,
+/// or was at the power cut, and what the job said.
+fn run_by_chance(
+    computer: &Computer,
+    plan: &Plan,
+    items: &[Item],
+    rng: &mut Rng,
+) -> (Computer, Came, Option<Trouble>) {
+    let mut computer = computer.clone();
+    (computer.trouble, computer.came) = (None, false);
+    let whole = Model::new(computer.clone());
+    run(&whole, plan, items, Choice::LeaveOut);
+    let calls = whole.now().calls - computer.calls;
+    let error = *rng.of(&[libc::EIO, libc::ENOSPC, libc::EACCES, libc::EROFS]);
+    let trouble = *rng.of(&[None, Some(Trouble::Fails(error)), Some(Trouble::Cut)]);
+    let at = computer.calls + 1 + rng.next() % calls.max(1);
+    computer.trouble = trouble.map(|trouble| (at, trouble));
+    let model = Model::new(computer);
+    let came = run(&model, plan, items, Choice::LeaveOut);
+    let cut = model.cut.lock().unwrap().take();
+    let then = cut.unwrap_or_else(|| model.now().clone());
+    (then, came, trouble)
+}
+
+/// What went to the Trash is there or where it was, what is put back is in
+/// one of the two, and only what is in the Trash goes when that is emptied:
+/// whatever fails, and whenever the power goes.
+#[test]
+fn the_trash_loses_no_file() {
+    let (threw, emptied) = (AtomicU64::new(0), AtomicU64::new(0));
+    many(COUNT, |seed| {
+        let mut rng = Rng::new(seed);
+        let Case { computer, items, .. } = case(seed);
+        let all = computer.everything();
+        let items: Vec<Item> = items.iter().map(|item| Item::new(&*item.path)).collect();
+        let (now, came, trouble) = run_by_chance(&computer, &plan(Act::Trash), &items, &mut rng);
+        check_kept(seed, &all, &now, "thrown away");
+        check_whole(seed, &all, &now, "thrown away");
+        // After a power cut, one that was said may not have got there.
+        let bins = came.steps.iter().filter_map(|step| match step {
+            Step::Trashed { at, .. } => Some(Item::new(&**at)),
+            _ => None,
+        });
+        let bins: Vec<Item> = bins.collect();
+        threw.fetch_add(u64::from(trouble.is_none() && !bins.is_empty()), Ordering::Relaxed);
+        let half = &bins[..bins.len().div_ceil(2)];
+        let (now, _, _) = run_by_chance(&now, &plan(Act::PutBack), half, &mut rng);
+        check_kept(seed, &all, &now, "put back");
+        check_whole(seed, &all, &now, "put back");
+        let tree = now.tree();
+        let (now, came, trouble) = run_by_chance(&now, &plan(Act::Empty), &[], &mut rng);
+        if matches!(trouble, Some(Trouble::Cut)) {
+            // What was put back last may be in the Trash again.
+            check_kept(seed, &tree, &now, "emptied");
+        } else {
+            check_same(seed, &now.tree(), &tree, "emptied");
+        }
+        if trouble.is_none() && came.left.is_empty() {
+            emptied.fetch_add(1, Ordering::Relaxed);
+            let stays = |path: &&String| path.contains("Trash") && path.contains("/files/");
+            let known = now.everything();
+            let stay: Vec<_> = known.keys().filter(stays).collect();
+            let is_part = |path: &&String| path.split('/').any(file_work::names::is_part);
+            assert!(stay.iter().all(is_part), "{seed}: {stay:?}");
+        }
+    });
+    assert!(threw.into_inner() > COUNT / 10 && emptied.into_inner() > COUNT / 10);
 }
 
 /// Deletes what [`case`] would copy.

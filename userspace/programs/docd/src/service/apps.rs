@@ -27,9 +27,11 @@ use file_work::apps::{
 use file_work::ask::{Answer, End, Refusal};
 use file_work::plan::{Act, Item, Seen};
 use file_work::said::{Group, Why};
-use file_work::{is_in, is_plain};
+use file_work::versions::{Draft, Drafted};
+use file_work::{is_in, is_plain, split};
 use manifest::unseen::seen;
 
+use super::moves::Moving;
 use super::{Does, Service};
 use crate::desk::{Conn, Open};
 use crate::documents::Common;
@@ -39,7 +41,7 @@ use crate::jobs::For;
 use crate::opening::Named;
 use crate::tasks::{Came, Source, Task};
 use crate::tickets::{File, Tickets};
-use crate::who::Who;
+use crate::who::{AppKey, Who};
 
 /// How long the desktop has to show a chooser that it was told to start.
 const STARTS_WITHIN: Duration = Duration::from_secs(10);
@@ -51,14 +53,14 @@ const CHOOSERS_MAX: usize = 8;
 /// The most characters of what a program calls a window or a kind of file.
 const WORDS_MAX: usize = 200;
 
-/// The longest name of a file or an ending, in bytes.
+/// The longest name of a file, an ending or an app, in bytes.
 const NAME_MAX: usize = 255;
 
 /// The longest name the window server gives a window.
 const WINDOW_MAX: usize = 128;
 
 /// A request: the connection and its number there.
-type Asker = (Conn, u32);
+pub(super) type Asker = (Conn, u32);
 
 /// A chooser that was asked for.
 #[derive(Debug)]
@@ -96,10 +98,14 @@ pub(super) struct Apps {
     /// The other windows that show the files used lately.
     followers: Vec<Asker>,
     pub(super) trashes: BTreeMap<Asker, Trashing>,
+    /// The files that are to be moved, once a thread saw that they can be.
+    pub(super) to_move: BTreeMap<Asker, Moving>,
+    /// Those that jobs move, by the jobs.
+    pub(super) moves: BTreeMap<u64, Moving>,
 }
 
 /// Why a request is not done.
-enum Not {
+pub(super) enum Not {
     /// It makes no sense.
     Sense(Refusal),
     /// What the program is told.
@@ -128,6 +134,8 @@ impl Apps {
             desktops: Vec::new(),
             followers: Vec::new(),
             trashes: BTreeMap::new(),
+            to_move: BTreeMap::new(),
+            moves: BTreeMap::new(),
         }
     }
 
@@ -138,7 +146,7 @@ impl Apps {
     }
 
     /// The file an app names, if it has it and is shown it.
-    fn found(&self, who: &Who, path: &str) -> Result<Found, Refused> {
+    pub(super) fn found(&self, who: &Who, path: &str) -> Result<Found, Refused> {
         let found = who.app().and_then(|app| self.common.hands.find(&app.key, path));
         let is_shown = |found: &Found| {
             found.beneath.is_empty() || !self.common.is_hidden(&found.entry, &found.place())
@@ -156,6 +164,34 @@ impl Apps {
         // A program of the person's gets at it with its own rights as well.
         let place = is_plain(path).then(|| path.to_owned()).ok_or(Refusal::Words)?;
         Ok(File { place, change: true, copy: false })
+    }
+
+    /// The folder that a chooser begins in for the one that a program names,
+    /// or for the file. None for a copy, which is in no folder of the
+    /// person's.
+    fn begins_in(&self, who: &Who, path: &str) -> Result<Option<String>, Not> {
+        if who.app().is_none() {
+            return Ok(Some(self.file(who, path)?.place));
+        }
+        let found = self.found(who, path)?;
+        let place = found.place();
+        Ok(match found.entry {
+            Entry { copy: true, .. } => None,
+            Entry { folder: true, .. } => Some(place),
+            _ => split(&place).map(|(folder, _)| folder.to_owned()),
+        })
+    }
+
+    /// The place of a document that a program names, to know of its earlier
+    /// versions. An app that may only read it does not learn what was in it
+    /// before.
+    fn document(&self, who: &Who, path: &str) -> Result<String, Not> {
+        let File { place, change, copy } = self.file(who, path)?;
+        match change {
+            true if !copy => Ok(place),
+            true => Err(Refused::NotAllowed.into()),
+            false => Err(Refused::NotYours.into()),
+        }
     }
 
     fn named(&self, who: &Who, files: Vec<String>) -> Result<Vec<Named>, Not> {
@@ -190,12 +226,12 @@ impl Service {
         }
     }
 
-    fn tell_app(&mut self, (conn, id): Asker, answer: apps::Answer) {
+    pub(super) fn tell_app(&mut self, (conn, id): Asker, answer: apps::Answer) {
         self.answer(conn, id, Answer::App(answer));
     }
 
     /// Has a thread do `task` for the request `asker`, which is over by it.
-    fn task(&mut self, asker: Asker, task: Task) -> Result<(), Not> {
+    pub(super) fn task(&mut self, asker: Asker, task: Task) -> Result<(), Not> {
         self.open(asker.0, asker.1, Open::Looks)?;
         self.does.push(Does::Task { conn: asker.0, id: asker.1, task });
         Ok(())
@@ -209,7 +245,20 @@ impl Service {
                 return Err(Refused::TooMany.into());
             }
             Ask::Open { files } => files.len(),
-            Ask::Choose(_) | Ask::Take { .. } | Ask::Held | Ask::Wish => 1,
+            Ask::Choose(_)
+            | Ask::Take { .. }
+            | Ask::Held
+            | Ask::Wish
+            | Ask::Keep { .. }
+            | Ask::Versions { .. }
+            | Ask::Version { .. }
+            | Ask::Move { .. }
+            | Ask::PutBack { .. }
+            | Ask::InTrash { .. }
+            | Ask::Watch { .. }
+            | Ask::Settings
+            // No draft is something to say as well.
+            | Ask::Drafts { .. } => 1,
         };
         if count > FILES_MAX {
             return Err(Refused::TooMany.into());
@@ -234,7 +283,10 @@ impl Service {
                     return Err(Refused::NoDesktop.into());
                 }
                 let files = self.apps.named(who, files)?;
-                self.task(asker, Task::Open { files, with: None, read_only: false, desktop: true })
+                self.task(
+                    asker,
+                    Task::Open { files, with: None, read_only: false, desktop: true, by: None },
+                )
             }
             Ask::Trash { files } => self.trash(asker, who, files),
             Ask::Held => {
@@ -263,6 +315,42 @@ impl Service {
                 Some(app) => self.task(asker, Task::Wish(app.run)),
                 None => Err(Refused::NotAllowed.into()),
             },
+            Ask::Keep { file, why, beside, app } => {
+                let app = whose(who, app)?.id;
+                let file = self.apps.document(who, &file)?;
+                self.task(asker, Task::Keep { file, app, why, beside })
+            }
+            Ask::Versions { file } => {
+                let file = self.apps.document(who, &file)?;
+                self.task(asker, Task::Versions(file))
+            }
+            Ask::Version { file, id } => {
+                let file = self.apps.document(who, &file)?;
+                self.task(asker, Task::Version { file, id })
+            }
+            Ask::Move { file, name, folder } => self.moves(asker, who, &file, name, folder),
+            Ask::PutBack { file } => self.puts_back(asker, who, &file),
+            Ask::InTrash { file } => {
+                let file = self.apps.document(who, &file)?;
+                self.task(asker, Task::InTrash(file))
+            }
+            Ask::Watch { file } => {
+                // A program outside a sandbox hears of its files itself.
+                who.app().ok_or(Refused::NotAllowed)?;
+                let place = self.apps.found(who, &file)?.place();
+                let (conn, id) = asker;
+                self.open(conn, id, Open::Watches)?;
+                self.does.push(Does::Watch { conn, id, file, place });
+                Ok(())
+            }
+            Ask::Drafts { drafts, app } => {
+                let key = whose(who, app)?;
+                let drafts = drafts.into_iter().map(shown).collect::<Option<Vec<Draft>>>();
+                let dropped = self.apps.common.drafts.set(&key, drafts.ok_or(Refusal::Words)?);
+                self.tell_app(asker, apps::Answer::Dropped(dropped));
+                Ok(())
+            }
+            Ask::Settings => self.task(asker, Task::Settings),
         }
     }
 
@@ -278,10 +366,10 @@ impl Service {
             }
         };
         match ask {
-            Manage::Open(apps::Open { files, with, read_only }) => {
+            Manage::Open(apps::Open { files, with, read_only, by }) => {
                 are_plain(&files)?;
                 let files = self.apps.named(&Who::Person(0), files)?;
-                self.task(asker, Task::Open { files, with, read_only, desktop: false })
+                self.task(asker, Task::Open { files, with, read_only, desktop: false, by })
             }
             Manage::Openers { file } => {
                 are_plain(std::slice::from_ref(&file))?;
@@ -294,8 +382,12 @@ impl Service {
             }
             Manage::TakeBack { app, files } => {
                 are_plain(&files)?;
-                self.apps.common.hands.take_back(&app, &files);
-                self.tell_app(asker, apps::Answer::Ok);
+                self.open(asker.0, asker.1, Open::Looks)?;
+                // They are out of its hands at once. The answer says that
+                // they stay so.
+                let hands = &self.apps.common.hands;
+                hands.take_back(&app, &files);
+                hands.tell_written(&app, asker);
                 Ok(())
             }
             Manage::Recent { since } => self.task(asker, Task::Recent(since)),
@@ -336,6 +428,22 @@ impl Service {
                 self.does.push(Does::Documents { conn, id, process, before });
                 Ok(())
             }
+            Manage::VersionsUse => self.task(asker, Task::VersionsUse),
+            Manage::ClearVersions { app } => self.task(asker, Task::ClearVersions(app)),
+            Manage::Drafts => {
+                let size = |one: &Drafted| {
+                    let Draft { id, title, detail, .. } = &one.draft;
+                    100 + one.app.len() + id.len() + title.len() + detail.len()
+                };
+                let answer = |group| Answer::App(apps::Answer::Drafts(group));
+                self.answer_rows(asker.0, asker.1, self.apps.common.drafts.all(), size, answer);
+                Ok(())
+            }
+            Manage::DropDraft { app, key, id } => {
+                self.apps.common.drafts.drop_one(&app, key.as_deref(), &id);
+                self.tell_app(asker, apps::Answer::Ok);
+                Ok(())
+            }
         }
     }
 
@@ -356,7 +464,13 @@ impl Service {
         let asker = (conn, id);
         let answer = match came {
             Came::Made(Ok(files)) => self.give_ticket(asker, files),
-            Came::Opens(Ok(opens)) => self.start_apps(opens),
+            Came::Opens(Ok(opens)) => {
+                let by = self.desks.get(&conn).and_then(|desk| desk.who.app());
+                let by = by.map(|app| app.key.id.clone());
+                self.start_apps(opens, by.as_ref())
+            }
+            Came::Moves(moves) => return self.may_move(asker, moves),
+            Came::TakenBack(Ok(())) => apps::Answer::Ok,
             Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
             Came::Trash { named, left } => {
                 // The work waits under the same number.
@@ -370,6 +484,7 @@ impl Service {
             }
             Came::Made(Err(why))
             | Came::Opens(Err(why))
+            | Came::TakenBack(Err(why))
             | Came::Checked { files: Err(why), .. } => apps::Answer::Refused(why),
         };
         self.tell_app(asker, answer);
@@ -445,18 +560,20 @@ impl Service {
         }
     }
 
-    /// Has the desktop start the apps, and says what was not opened.
-    fn start_apps(&mut self, opens: Opens) -> apps::Answer {
+    /// Has the desktop start the apps for the app `by`, if it is one that
+    /// asks, and says what was not opened.
+    fn start_apps(&mut self, opens: Opens, by: Option<&String>) -> apps::Answer {
         let Some(&desktop) = self.apps.desktops.last() else {
             return apps::Answer::Refused(Refused::NoDesktop);
         };
         for start in opens.starts {
-            self.tell_app(desktop, apps::Answer::Start(start));
+            self.tell_app(desktop, apps::Answer::Start { start, by: by.cloned() });
         }
         let left = opens.left.into_iter().map(|left| {
             let why = match left.why {
                 NotOpenedWhy::NoApp(_) => Refused::NoApp,
                 NotOpenedWhy::Acts(_) => Refused::NotAllowed,
+                NotOpenedWhy::Asks => Refused::NotYours,
                 NotOpenedWhy::Failed(why) => Refused::Failed(why),
             };
             (left.file, why)
@@ -507,8 +624,9 @@ impl Service {
             return Ok(());
         }
         let items = named.iter().map(|(place, _)| Item::new(place)).collect();
-        let order = self.items(Act::Trash, items);
+        let mut order = self.items(Act::Trash, items);
         let is_outside = self.desks.get(&asker.0).is_some_and(|desk| desk.who.app().is_none());
+        order.plan.through_none = !is_outside;
         self.apps.trashes.insert(asker, Trashing { named, left, is_outside });
         let work = self.work(asker, order, For::New);
         if work.is_err() {
@@ -536,6 +654,9 @@ impl Service {
             };
             return Some(Answer::App(answer));
         }
+        if self.waits_for_move(asker) && !matches!(answer, Answer::App(_)) {
+            return None;
+        }
         let is_app = self.desks.get(&asker.0).is_some_and(|desk| desk.who.program().is_none());
         // Nothing but these words, whatever goes wrong elsewhere.
         let is_told = matches!(
@@ -552,9 +673,11 @@ impl Service {
             return Err(Refused::TooMany.into());
         }
         let mut choose = sound(choose).ok_or(Refusal::Words)?;
-        if let Some(folder) = choose.folder.take() {
-            choose.folder = Some(self.apps.file(who, &folder)?.place);
-        } else if let Some(app) = who.app() {
+        choose.folder = match choose.folder.take() {
+            Some(folder) => self.apps.begins_in(who, &folder)?,
+            None => None,
+        };
+        if let Some(app) = who.app().filter(|_| choose.folder.is_none()) {
             choose.folder = self.apps.common.hands.chose_in(&app.key);
         }
         // An app can ask by more connections than one.
@@ -676,6 +799,8 @@ impl Service {
         self.apps.desktops.retain(|asker| !is(*asker));
         self.apps.followers.retain(|asker| !is(*asker));
         self.apps.trashes.retain(|asker, _| !is(*asker));
+        // What a thread found out for them is given back as it comes.
+        self.apps.to_move.retain(|asker, _| !is(*asker));
         let choosers = self.apps.choosers.iter();
         let over: Vec<u64> = choosers
             .filter(|(_, chooser)| is(chooser.asker) || chooser.window.is_some_and(&is))
@@ -723,12 +848,36 @@ impl Trashing {
     }
 }
 
+/// Which app asks: a program outside a sandbox says it itself.
+fn whose(who: &Who, app: Option<String>) -> Result<AppKey, Not> {
+    match who.app() {
+        Some(app) => Ok(app.key.clone()),
+        None => {
+            let id = app.filter(|id| is_name(id)).ok_or(Refused::Unknown)?;
+            Ok(AppKey { id, key: String::new() })
+        }
+    }
+}
+
+fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= NAME_MAX && !name.contains(['/', '\0'])
+}
+
+/// `words` of a program as they can be shown to a person. What no one sees
+/// could have a name read as another, or end otherwise.
+fn words(words: &str) -> String {
+    seen(words).chars().take(WORDS_MAX).collect()
+}
+
+/// `draft` as it can be shown to a person; none if nobody could name it.
+fn shown(draft: Draft) -> Option<Draft> {
+    let is_id = !draft.id.is_empty() && draft.id.len() <= NAME_MAX;
+    let Draft { id, title, detail, changed } = draft;
+    is_id.then(|| Draft { id, title: words(&title), detail: words(&detail), changed })
+}
+
 /// `choose` as it can be shown to a person; none if it makes no sense.
 fn sound(choose: Choose) -> Option<Choose> {
-    let is_name =
-        |name: &str| !name.is_empty() && name.len() <= NAME_MAX && !name.contains(['/', '\0']);
-    // What no one sees could have a name read as another, or end otherwise.
-    let words = |words: &str| seen(words).chars().take(WORDS_MAX).collect::<String>();
     let how = match choose.how {
         How::Save(name) if !name.is_empty() && !is_name(&name) => return None,
         How::Save(name) => How::Save(seen(&name)),

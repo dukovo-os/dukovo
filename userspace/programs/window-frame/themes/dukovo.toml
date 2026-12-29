@@ -110,6 +110,7 @@ outline = "#000000"
 edge = 1
 title = "#FFFFFF"
 title-shadow = "#000000"
+unsaved = "#FFC27A"
 shadow-rows = 6
 shadow = "#00000059"
 mark = "#FFFFFF"
@@ -127,6 +128,7 @@ outline = "#000000"
 edge = 1
 title = "#C9D6E6"
 title-shadow = "#000000"
+unsaved = "#D9A66B"
 shadow-rows = 4
 shadow = "#0000004D"
 mark = "#FFFFFF"
@@ -663,6 +665,7 @@ line = "#F3F6FA"
 outline = "#273A55"
 title = "#14181D"
 title-shadow = "#FFFFFFB3"
+unsaved = "#8A4B00"
 shadow = "#00000038"
 mark = "#1B2A3D"
 buttons = { stops = ["#F6F8FB", "#E7ECF4", "#D4DDEB", "#E2E8F2"], ring = "#FFFFFF" }
@@ -677,6 +680,7 @@ line = "#F5F7FA"
 outline = "#5F7391"
 title = "#4E5966"
 title-shadow = "#00000000"
+unsaved = "#8A5A1E"
 shadow = "#00000029"
 mark = "#5A6675"
 close-mark = "#5A6675"
@@ -964,6 +968,7 @@ line = "#000000"
 outline = "#FFD166"
 edge = 2
 title-shadow = "#00000000"
+unsaved = "#FFFFFF"
 shadow-rows = 0
 buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
 close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
@@ -979,6 +984,7 @@ line = "#000000"
 outline = "#FFFFFF"
 title = "#FFFFFF"
 title-shadow = "#00000000"
+unsaved = "#FFFFFF"
 shadow-rows = 0
 buttons = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }
 close = { stops = ["#000000", "#000000", "#000000", "#000000"], ring = "#000000" }

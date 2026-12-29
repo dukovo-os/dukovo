@@ -295,12 +295,30 @@ fn size(bytes: u64) -> String {
     if bytes == 0 { "nothing".to_string() } else { size_in_words(bytes) }
 }
 
+/// The folder Homebrew keeps rustup in without putting it on the path, if it
+/// is there.
+fn keg_of_rustup(computer: &dyn Computer) -> Option<&'static str> {
+    if computer.system() != System::MacOs {
+        return None;
+    }
+    ["/opt/homebrew/opt/rustup/bin", "/usr/local/opt/rustup/bin"]
+        .into_iter()
+        .find(|folder| computer.exists(&format!("{folder}/rustup")))
+}
+
 /// Rust: rustup, and the nightly `nightly` the SDK was built with, if the
 /// SDK is there to say which.
 #[must_use]
 pub fn rust(computer: &dyn Computer, nightly: Option<&str>) -> Row {
     let name = "Rust";
     let Some(said) = computer.run("rustup", &["--version"]) else {
+        if let Some(folder) = keg_of_rustup(computer) {
+            let line = format!(
+                "echo 'export PATH=\"{folder}:$PATH\"' >> ~/.zprofile, then open a new terminal"
+            );
+            let text = format!("rustup is in {folder}, which is not on PATH");
+            return row(State::Missing, name, text, Some(Fix::by_hand(line)));
+        }
         let fix = match Manager::of(computer) {
             // Fedora's package brings the program that installs rustup.
             Some(manager @ Manager::Dnf) => {
@@ -554,9 +572,12 @@ pub fn c_compiler(computer: &dyn Computer, has_c: bool) -> Row {
         }
         Err(old) => old,
     };
-    let fix = Manager::of(computer).map(|manager| match old {
-        Some(_) => manager.upgrade(manager.clang()),
-        None => manager.install(&[manager.clang()]),
+    let fix = Manager::of(computer).map(|manager| match (old, manager) {
+        // Neither an upgrade of Apple's Clang nor one of Debian's brings a
+        // newer major version: another package does.
+        (Some(_), Manager::Apt) => manager.install(&[&format!("clang-{}", cc::OLDEST)]),
+        (Some(_), Manager::Brew) | (None, _) => manager.install(&[manager.clang()]),
+        (Some(_), _) => manager.upgrade(manager.clang()),
     });
     let found = old.map(|old| format!("Clang {old}, and {} or later is needed", cc::OLDEST));
     if has_c {

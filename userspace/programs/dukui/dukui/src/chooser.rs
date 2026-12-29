@@ -80,12 +80,13 @@ pub struct FileRequest<A = OpenOne> {
     pub(crate) name: String,
     pub(crate) kinds: Vec<FileKind>,
     pub(crate) title: Option<Text>,
+    pub(crate) beside: Option<FileRef>,
     answer: PhantomData<fn() -> A>,
 }
 
 impl<A> FileRequest<A> {
     fn new(name: String) -> FileRequest<A> {
-        FileRequest { name, kinds: Vec::new(), title: None, answer: PhantomData }
+        FileRequest { name, kinds: Vec::new(), title: None, beside: None, answer: PhantomData }
     }
 
     /// Shows only files of `kinds`, which the person may narrow to one of
@@ -103,6 +104,14 @@ impl<A> FileRequest<A> {
         self.title = Some(title.into());
         self
     }
+
+    /// Begins in the folder that `file` is in, as when the person saves what
+    /// is in it under another name. Else it begins where they chose last.
+    #[must_use]
+    pub fn beside(mut self, file: &FileRef) -> Self {
+        self.beside = Some(file.clone());
+        self
+    }
 }
 
 /// The most kinds a request offers in its filter.
@@ -118,7 +127,8 @@ impl FileRequest<OpenOne> {
     /// Lets the person pick several files, which the answer then lists.
     #[must_use]
     pub fn multiple(self) -> FileRequest<OpenMany> {
-        FileRequest { name: self.name, kinds: self.kinds, title: self.title, answer: PhantomData }
+        let FileRequest { name, kinds, title, beside, .. } = self;
+        FileRequest { name, kinds, title, beside, answer: PhantomData }
     }
 }
 

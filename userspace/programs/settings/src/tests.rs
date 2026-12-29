@@ -6,7 +6,6 @@
 
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process;
@@ -30,7 +29,10 @@ use serde_json::{Value, json};
 use settings_file::before::Kept;
 
 mod defaults;
+mod documents;
+mod drives;
 mod search;
+mod shared;
 mod storage;
 
 use crate::app;
@@ -333,7 +335,7 @@ fn the_pages_as_the_drawings_have_them() {
     stage.app.check_accessibility();
     stage.app.resize(640, 480);
     stage.app.snapshot("super-menu-narrow");
-    stage.app.click(Role::ToggleButton, "Pages");
+    stage.app.click(Role::PopupButton, "Pages");
     stage.app.settle();
     stage.app.snapshot("tree-narrow");
     stage.go("Taskbar");
@@ -1311,8 +1313,7 @@ fn a_folder_and_a_picture_are_chosen_and_try_it_starts_the_command_there() {
     let mut stage = Stage::new();
     let at = stage.folder.path().join("scripts");
     fs::create_dir(&at).unwrap();
-    fs::write(at.join("mark.sh"), "#!/bin/sh\npwd > ran\n").unwrap();
-    fs::set_permissions(at.join("mark.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    program(&at.join("mark.sh"), "pwd > ran");
     fs::write(at.join("icon.svg"), "<svg/>").unwrap();
     stage.go("Added by you");
     stage.app.click(Role::Button, "Add a program...");
@@ -1521,6 +1522,17 @@ fn an_app_in_the_making_and_a_computer_are_removed_after_a_question() {
     stage.app.settle();
     let done = "remove org.example.notes.dev --purge|\ndevelop --remove-key RWS49Bd3xK7uQm11|\n";
     assert_eq!(asked(&stage), done);
+}
+
+#[test]
+fn the_folder_of_an_app_in_the_making_opens_in_atlas_while_it_is_there() {
+    let mut stage = a_developer("exit 0");
+    stage.app.expect_none(Role::Button, "Show its folder org.example.loan.dev");
+    stage.app.click(Role::Button, "Show its folder Notes");
+    stage.app.settle();
+    // The test's machine has no launcher of Atlas, which the page says.
+    stage.app.find_containing(Role::Status, "Atlas did not open the folder");
+    assert_eq!(asked(&stage), "");
 }
 
 #[test]

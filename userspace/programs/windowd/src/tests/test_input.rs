@@ -15,6 +15,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
+use display_pattern::pattern;
 use dukui_driver::{Driver, Error};
 use input::abi::{
     BTN_LEFT, BTN_RIGHT, KEY_A, KEY_B, KEY_D, KEY_F2, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL,
@@ -22,7 +23,7 @@ use input::abi::{
 };
 use window_protocols::client::{TreeSaid, WindowSaid, WindowsSaid};
 use window_protocols::test_input::Axis;
-use window_test::{Heard, PowerState, PowerTold};
+use window_test::{Client, Heard, PowerState, PowerTold};
 
 use super::desks::{SUPER_CTRL, chord};
 use super::{PATIENCE, PERSON, Program, World, middle};
@@ -600,6 +601,40 @@ fn a_tree_that_was_coming_is_none_once_its_window_goes_or_is_described_no_more()
     }
 }
 
+/// A menu has its items in the tree before it shows: a click on one would
+/// go to what is there still.
+#[test]
+fn a_tree_waits_for_the_popup_that_its_window_opens() {
+    let mut world = World::one_screen();
+    let program = world.describing(7);
+    let tester = start(&mut world);
+    world.ask(&program, |client| client.update(SAVE, None).unwrap());
+    windows_of(&mut world, &tester, 1);
+    assert!(tree_of(&mut world, &tester, 1).unwrap().is_some());
+
+    let ((placed, is_placed), (draw, drawn)) = (mpsc::channel(), mpsc::channel());
+    let opens = move |client: &mut Client| {
+        let waits = move || {
+            placed.send(()).unwrap();
+            drawn.recv().unwrap();
+        };
+        client.popup_drawn_after((100, 60), (20, 20), 21, false, waits).unwrap();
+    };
+    program.jobs.send(Box::new(opens)).unwrap();
+    wait_for(&mut world, &is_placed);
+    let answered = asks_tree(&tester, 1);
+    turn_until(&mut world, |world| world.desktop.trees_held() == 1);
+    for _ in 0..20 {
+        world.turn();
+    }
+    assert!(matches!(answered.try_recv(), Err(TryRecvError::Empty)));
+    draw.send(()).unwrap();
+    assert!(wait_for(&mut world, &answered).unwrap().is_some());
+    let (left, top) = middle((320, 200));
+    world.settle();
+    assert_eq!(world.colour(left + 20, top + 20), pattern::colour(21, 0, 0));
+}
+
 /// So a look for something in every window does not wait for one behind the
 /// others.
 #[test]
@@ -713,22 +748,30 @@ fn a_window_that_comes_after_the_test_is_asked_for_its_tree_once_described() {
 }
 
 #[test]
-fn a_big_tree_comes_in_parts_that_fit_a_message_and_is_joined_by_the_driver() {
+fn a_tree_that_is_more_than_a_socket_holds_comes_whole() {
     let mut world = World::one_screen();
     let program = world.describing(7);
     let tester = start(&mut world);
     world.settle();
-    // A name of multi-byte characters, so that a part ends at the end
-    // of one.
-    let name = "é".repeat(3000);
-    let update = format!(
-        r#"{{"root":1,"nodes":[{{"id":1,"role":"window","name":"{name}","at":[0,0,1,1]}}]}}"#
+    let name = "n".repeat(200);
+    let ids: Vec<u32> = (2..3002).collect();
+    let node = |id: &u32| format!(r#"{{"id":{id},"role":"label","name":"{name}"}}"#);
+    let window = format!(
+        r#"{{"id":1,"role":"window","name":"Notes","at":[0,0,320,200],"children":{ids:?}}}"#
     );
-    world.ask(&program, move |client| client.update(&update, None).unwrap());
+    // As many updates as it takes, since each file has at most 256 KiB.
+    let mut updates = vec![format!(r#"{{"root":1,"nodes":[{window}]}}"#)];
+    updates.extend(ids.chunks(1000).map(|ids| {
+        let nodes: Vec<String> = ids.iter().map(node).collect();
+        format!(r#"{{"nodes":[{}]}}"#, nodes.join(","))
+    }));
+    for update in updates {
+        world.ask(&program, move |client| client.update(&update, None).unwrap());
+    }
     world.settle();
     windows_of(&mut world, &tester, 1);
     let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
-    assert_eq!(nodes(&tree.json)[0]["name"], name.as_str());
+    assert_eq!(nodes(&tree.json).len(), 3001);
 }
 
 #[test]

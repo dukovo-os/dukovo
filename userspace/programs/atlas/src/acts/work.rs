@@ -15,13 +15,15 @@ use file_kit::order::Group;
 use file_kit::paste::{self, Paste};
 use file_kit::places::Where;
 use file_kit::work::{Asked, Step, Then, Told, UNDO_FOR, words};
-use file_work::ask::{Doing, End, Saying};
+use file_work::ask::{End, Saying};
 use file_work::plan::{Act, Item as Planned};
+use file_work::said::Why;
 use file_work::{join, split};
 
 use crate::commands::{AtlasCommand, MenuOf};
+use crate::common::CommonCommand;
 use crate::listed::ListId;
-use crate::pane::{Naming, Pane};
+use crate::pane::{Front, Naming, Pane};
 use crate::questions::Question;
 use crate::window::Atlas;
 use crate::work_window::{WorkWindow, clashes, locked};
@@ -42,6 +44,10 @@ impl Atlas {
 
     /// docd told something of the work with the number `number`.
     pub(crate) fn worked(&mut self, number: u64, step: Step, cx: &mut Cx<Atlas>) {
+        if matches!(step, Step::Job(_) | Step::Ended(_)) && self.working.takes_cut(number) {
+            paste::leave(cx);
+            cx.send(&self.common, CommonCommand::Cut(Vec::new()));
+        }
         match step {
             Step::Job(job) => {
                 self.working.began(number, job);
@@ -75,8 +81,9 @@ impl Atlas {
         }
         let Some(asked) = self.working.ended(number) else { return };
         working::unmark(&asked, &mut self.tabs.shown_mut().holds);
+        self.photos_came(&asked.place, cx);
         match step {
-            Step::Ended(end) => self.ended(asked, &end, cx),
+            Step::Ended(end) => self.ended(number, asked, &end, cx),
             // Somebody who closed the prompt needs no word of it.
             Step::Refused(failure) if failure.is_canceled() => {}
             Step::Refused(failure) => {
@@ -95,22 +102,38 @@ impl Atlas {
         cx.open_window(clashes::window(self.common.clone(), docd, job, count));
     }
 
-    fn ended(&mut self, asked: Asked, end: &End, cx: &mut Cx<Atlas>) {
+    /// What is open in front of the files.
+    pub(crate) fn front(&self) -> Front {
+        let asks = self.asks_for_file
+            || self.question.is_some()
+            || self.sheet.is_some()
+            || self.asking.is_some();
+        if asks {
+            Front::Asks
+        } else if self.is_covered {
+            Front::Menu
+        } else {
+            Front::Nothing
+        }
+    }
+
+    fn ended(&mut self, number: u64, asked: Asked, end: &End, cx: &mut Cx<Atlas>) {
         self.take_out(&asked, end, cx);
         // What was done may be in a folder that shows as it was.
         self.halves_mut().iter_mut().for_each(Pane::moments_are_old);
         // Files may be on their way into a folder that was made for them.
         let naming = match asked.then {
-            Then::Rest | Then::Return(_) => Naming::No,
+            Then::Rest => Naming::No,
             Then::Name => Naming::OrUndo(end.act),
             Then::Fill(_) => Naming::OrLeave,
         };
+        let front = self.front();
         let made: Vec<_> = end.made.iter().filter_map(|path| split(path)).collect();
         for pane in self.halves_mut().iter_mut() {
             let here = made.iter().filter(|(above, _)| Some(*above) == pane.path());
             let names: Vec<Name> = here.map(|(_, name)| Name::from(*name)).collect();
             if !names.is_empty() {
-                pane.expect(names, naming, cx);
+                pane.expect(names, number, naming, front, cx);
             }
         }
         if asked.needs_administrator(end) {
@@ -118,25 +141,50 @@ impl Atlas {
             cx.spawn_blocking(move || Question::administrator(asked, &end), AtlasCommand::Ask);
             return;
         }
+        if let Some(items) = self.left_of_the_trash(&asked, end) {
+            self.asks(Question::NoTrash(items));
+            return;
+        }
         if let Some(question) = Question::left_outside(end) {
-            self.question = Some(question);
+            self.asks(question);
             return;
         }
         match asked.then {
-            Then::Rest => self.offer_undo(&asked.doing, end, cx),
+            Then::Rest => self.offer_undo(&asked, end, cx),
             Then::Name => {}
-            Then::Return(copies) => self.copy_back(copies, cx),
-            Then::Fill(paths) => {
+            Then::Fill(these) => {
                 if let Some(folder) = end.made.first() {
-                    let into = |path: String| {
-                        let to = join(folder, split(&path)?.1);
-                        Some(Planned::going(path, to))
+                    let into = |item: Planned| {
+                        let to = join(folder, split(&item.path)?.1);
+                        Some(Planned { to: Some(to), ..item })
                     };
-                    let items = paths.into_iter().filter_map(into).collect();
+                    let items = these.into_iter().filter_map(into).collect();
                     self.ask(&Act::Move, items, cx);
                 }
             }
         }
+    }
+
+    /// What `asked` was to put into the Trash and `end` says has none where
+    /// it lies, each as its row shows it.
+    fn left_of_the_trash(&mut self, asked: &Asked, end: &End) -> Option<Vec<Planned>> {
+        if asked.doing.act != Act::Trash {
+            return None;
+        }
+        let folder = asked.place.path().unwrap_or("/");
+        let row_of = |path: &str| {
+            let (_, name) = split(path).filter(|(above, _)| *above == folder)?;
+            let panes = self.halves().iter().filter(|pane| pane.place() == &asked.place);
+            panes.filter_map(|pane| pane.get(name)).next().cloned()
+        };
+        let left = end.left.iter().filter(|left| left.why == Why::NoTrash);
+        let items: Vec<Planned> = left
+            .map(|left| match row_of(&left.path) {
+                Some(row) => row.planned(folder, None),
+                None => Planned::new(left.path.clone()),
+            })
+            .collect();
+        (!items.is_empty()).then_some(items)
     }
 
     /// Takes the rows out that went to the Trash or back out of it, all but
@@ -156,9 +204,8 @@ impl Atlas {
     }
 
     /// Says at the bottom what was done, with Undo where it can be undone.
-    fn offer_undo(&self, doing: &Doing, end: &End, cx: &mut Cx<Atlas>) {
-        let common = self.common.get();
-        let Some(said) = words::ended_here(doing, end, common.places()) else { return };
+    fn offer_undo(&self, asked: &Asked, end: &End, cx: &mut Cx<Atlas>) {
+        let Some(said) = asked.said(end, self.common.get().places()) else { return };
         let note = cx.show_note(said);
         if let Some(act) = end.act {
             note.stays(UNDO_FOR).command(AtlasCommand::TakeBack(act));
@@ -237,7 +284,7 @@ impl Atlas {
                 Some(Where::Folder(folder.path(path)))
             }
             (Where::Folder(path), _) => Some(Where::Folder(path.clone())),
-            (Where::Search(_) | Where::Recent, Place::On(key)) => {
+            (Where::Search(_) | Where::Recent | Where::Shared, Place::On(key)) => {
                 let folder = listed.get(key).filter(|item| item.is_folder())?;
                 Some(Where::Folder(folder.key.to_string()))
             }
@@ -246,8 +293,11 @@ impl Atlas {
                 Where::Computer
                 | Where::Administrator(_)
                 | Where::Recent
+                | Where::Shared
+                | Where::Network
                 | Where::Search(_)
-                | Where::Earlier(_),
+                | Where::Earlier(_)
+                | Where::Photos(_),
                 _,
             ) => None,
             (Where::Trash, _) => Some(Where::Trash),
@@ -262,8 +312,12 @@ impl Atlas {
         }
         match target {
             Where::Trash => {
-                let items = paste::paths_of(data).into_iter().map(Planned::new).collect();
-                self.ask(&Act::Trash, items, cx);
+                let items: Vec<_> = paste::paths_of(data).into_iter().map(Planned::new).collect();
+                if self.common.get().files().ask_trash && !items.is_empty() {
+                    self.asks(Question::Dropped(items));
+                } else {
+                    self.ask(&Act::Trash, items, cx);
+                }
             }
             Where::Folder(into) if data.asks() => {
                 let paste = Paste::dropped(into.clone(), data);
@@ -275,8 +329,11 @@ impl Atlas {
             Where::Administrator(_)
             | Where::Computer
             | Where::Recent
+            | Where::Shared
+            | Where::Network
             | Where::Search(_)
-            | Where::Earlier(_) => {}
+            | Where::Earlier(_)
+            | Where::Photos(_) => {}
         }
     }
 

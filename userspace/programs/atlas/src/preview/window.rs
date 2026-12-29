@@ -430,7 +430,9 @@ impl Preview {
 
     /// What a reader says of the file.
     fn said(&self) -> Text {
-        names::read_out(self.item(), self.now, self.common.get().units())
+        let common = self.common.get();
+        let is_served = common.household().serves(self.item().inode(), || self.path());
+        names::read_out(self.item(), is_served, self.now, common.units())
     }
 
     /// What stands on the ground where the file is no picture.
@@ -440,7 +442,7 @@ impl Preview {
         let text = parts::text_of::<Preview>(&self.peek, self.name(), front);
         let holds = || parts::holds::<Preview>(&self.peek, self.name(), self.now, units);
         if let Some(whole) = text.or_else(holds) {
-            return Some(whole.width(Length::Fill).height(Length::Fill));
+            return Some(whole);
         }
         Some(stack![self.card()?.center()].width(Length::Fill).height(Length::Fill))
     }

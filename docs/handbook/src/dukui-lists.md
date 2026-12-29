@@ -102,6 +102,9 @@ options are a list's. How its columns are made says which view it is:
   and scrolls sideways, as small icons in a list are. In a grid with
   sections, each section's columns are as tall as its items need, and the
   grid scrolls down.
+- `.section_columns(|section| ..)` gives a section columns of its own, as
+  large cards for some things above icons for the others. The arrows keep
+  their place across from one section to the next.
 
 The File views page of the gallery has one of each. Its small icons in a
 list, with the options all its views share:
@@ -117,7 +120,9 @@ that a person works with files in:
 
 - `.selecting(Selecting::new().by_frame().by_header())` selects with a
   frame drawn from where no item is, and all of a section by its header.
-  `Selecting` also has check boxes, and opening with one press.
+  `Selecting` also has check boxes, and opening with one press. With
+  `.by_check_boxes()` a press anywhere on an item puts it in or takes it
+  out, for things that are all taken but a few, as photos to copy are.
 - `.edit_row_with(row_edit(name_of, make))` renames in place. `.selects`
   says how much of the name typing replaces, `.check` what is wrong with
   it, and `.tab_goes_on()` has Tab go on to the next name.
@@ -129,7 +134,12 @@ that a person works with files in:
   `.spring_loaded` opens a folder that a drag rests on, which
   `.spring_back` closes again. A tab of `tabs` opens by itself under a
   drag that rests on it.
+- `.on_dropped_outside(make)` on the dragged data sends a command when it is let go off the
+  windows of the program and nothing took it.
 - `.empty_menu(menu)` is the menu of a press where no item is.
+- `.on_walk(make)` of a tree hears of the item that an arrow comes to, in
+  place of selecting it: Enter, Space and a press select. Use it where
+  selecting an item goes somewhere.
 - `.on_zoom(make)` gets the wheel's steps while Ctrl is held.
 - `.inset(room)` leaves room around the items, where a frame can begin.
 

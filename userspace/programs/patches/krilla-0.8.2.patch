@@ -1,0 +1,140 @@
+SPDX-FileCopyrightText: the krilla authors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+krilla takes the JPEG and GIF decoders with their features as they come.
+For JPEG that turns on the paths for one processor, which are the
+decoder's only unsafe code, and for GIF the palettes that only writing one
+needs. Cargo joins the features of all that use a crate, so every app
+that links DukUI would have both, where DukUI's own pictures go without.
+krilla only reads the head of a file with them, so it loses nothing.
+
+A gradient of several colors around a point is written as a small program.
+krilla builds its branches as growing lists inside an arena, which frees
+its own memory but never what a list in it holds, so an app would lose
+some with each such gradient that it saves. The lists stand outside the
+arena here, and only what they hold is copied into it.
+
+A font in colors may name a color that its palette does not have. krilla
+took it from the list all the same, and it took a fill for one within an
+outline that no outline bounds. Either ended the app. The glyph is drawn in one
+color here, or without that fill.
+
+A surface that is dropped while a panic unwinds asserts nothing, since a
+second panic ends the program: `dukui-pdf` catches the first.
+
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -91,7 +91,9 @@
+ 
+ [dependencies.gif]
+ version = "0.14.2"
++features = ["std"]
+ optional = true
++default-features = false
+ 
+ [dependencies.hayro-write]
+ version = "0.7.0"
+@@ -156,7 +158,9 @@
+ 
+ [dependencies.zune-jpeg]
+ version = "0.5.5"
++features = ["std"]
+ optional = true
++default-features = false
+ 
+ [dev-dependencies.parley]
+ version = "0.8.0"
+--- a/src/graphics/shading_function.rs
++++ b/src/graphics/shading_function.rs
+@@ -762,14 +762,14 @@
+         let stops_max = min + length * stops[1].offset.get();
+         // Write the if conditions to find the corresponding set of two stops.
+ 
+-        let if_stops = bump.alloc(vec![]);
++        let mut if_stops = vec![];
+         if use_opacities {
+             encode_two_stops(
+                 &[stops[0].opacity.get()],
+                 &[stops[1].opacity.get()],
+                 stops_min,
+                 stops_max,
+-                if_stops,
++                &mut if_stops,
+             )
+         } else {
+             encode_two_stops(
+@@ -785,11 +785,15 @@
+                     .collect::<Vec<_>>(),
+                 stops_min,
+                 stops_max,
+-                if_stops,
++                &mut if_stops,
+             )
+         };
+-        let else_stops = bump.alloc(vec![]);
+-        encode_stops_impl(&stops[1..], min, max, else_stops, bump, use_opacities);
++        let mut else_stops = vec![];
++        encode_stops_impl(&stops[1..], min, max, &mut else_stops, bump, use_opacities);
++        // The arena drops nothing, so a list in it would never give back its
++        // memory: only what the lists hold goes there.
++        let if_stops = bump.alloc_slice_copy(&if_stops);
++        let else_stops = bump.alloc_slice_copy(&else_stops);
+ 
+         code.extend([Dup, Real(stops_max), Le, IfElse(if_stops, else_stops)]);
+     }
+--- a/src/surface.rs
++++ b/src/surface.rs
+@@ -610,6 +610,12 @@
+ 
+ impl Drop for Surface<'_> {
+     fn drop(&mut self) {
++        // A panic leaves the surface half drawn, and one more of them while
++        // it unwinds would end the program.
++        if std::thread::panicking() {
++            return;
++        }
++
+         let root_builder = std::mem::replace(
+             &mut self.bd.root_builder,
+             ContentBuilder::new(Transform::identity(), false, self.sc),
+--- a/src/text/glyph/colr.rs
++++ b/src/text/glyph/colr.rs
+@@ -72,7 +72,10 @@
+                 backdrop,
+             } => interpret_composite(source, mode, backdrop, surface),
+             Instruction::Filled(fill, mut clips) => {
+-                let filled = clips.split_off(clips.len() - 1);
++                // Nothing bounds such a fill, and the glyph has no edge.
++                let Some(filled) = clips.pop() else {
++                    continue;
++                };
+ 
+                 let num_clips = clips.len();
+                 for path in clips {
+@@ -85,7 +88,7 @@
+                 surface.set_fill(Some(*fill));
+                 surface.set_stroke(None);
+ 
+-                surface.draw_path(&crate::geom::Path(filled[0].clone()));
++                surface.draw_path(&crate::geom::Path(filled));
+ 
+                 surface.set_fill(old_fill);
+                 surface.set_stroke(old_stroke);
+@@ -246,13 +249,14 @@
+         alpha: f32,
+     ) -> Option<(rgb::Color, NormalizedF32)> {
+         if palette_index != u16::MAX {
+-            let color = self
++            let color = *self
+                 .font
+                 .font_ref()
+                 .cpal()
+                 .ok()?
+                 .color_records_array()?
+-                .ok()?[palette_index as usize];
++                .ok()?
++                .get(palette_index as usize)?;
+ 
+             Some((
+                 rgb::Color::new(color.red, color.green, color.blue),

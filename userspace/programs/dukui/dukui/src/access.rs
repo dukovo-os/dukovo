@@ -52,7 +52,8 @@ pub enum Role {
     CheckMenuItem,
     /// One item of a menu's group of choices.
     RadioMenuItem,
-    /// The line between groups of a menu's items.
+    /// The line between two panes, which moves, or between groups of a
+    /// menu's items.
     Separator,
     /// A section, a form row, a button row, a page, a group read as one,
     /// several choices.
@@ -509,6 +510,13 @@ impl Node {
     #[must_use]
     pub fn actions(&self) -> &[Action] {
         &self.actions
+    }
+
+    /// Takes the actions back that it offers, for an element that is only to
+    /// be looked at.
+    pub(crate) fn offer_nothing(&mut self) {
+        self.actions.clear();
+        self.commands.clear();
     }
 
     /// Offers the command `id`, labeled `label`, as a named action, once:

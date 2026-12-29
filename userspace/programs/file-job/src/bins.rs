@@ -104,12 +104,13 @@ pub fn read_info<F: Files>(files: &F, info: &F::Folder, name: &str) -> io::Resul
 pub fn trashed<F: Files>(files: &F, bins: &[Bin<F>], mut each: impl FnMut(Trashed, Seen)) {
     for bin in bins {
         for name in files.names(&bin.files).unwrap_or_default() {
+            let info = bin.info_of(files, &name);
             // One that is not whole is on its way in, or was given up.
-            if file_work::names::is_part(&name) {
+            if file_work::names::is_part(&name) && info.is_none() {
                 continue;
             }
             let Ok(Some(facts)) = files.facts(&bin.files, &name) else { continue };
-            each(row(bin, &name, &facts, bin.info_of(files, &name)), facts.seen);
+            each(row(bin, &name, &facts, info), facts.seen);
         }
     }
 }

@@ -21,8 +21,11 @@ use std::sync::Arc;
 
 use crate::app::Folders;
 use crate::chain::Chain;
+use crate::command::AnyCommand;
+use crate::document::AnyDesk;
 use crate::element::Memos;
 use crate::ids::{Address, InstanceId, ModelId};
+use crate::log;
 use crate::model::AnyModel;
 use crate::stored::StoredStatus;
 use crate::window::{UniqueKey, WindowId};
@@ -35,6 +38,13 @@ struct Context {
     reads: Option<Reads>,
     /// The chain the app's code runs in now, with the command it runs.
     running: Option<Running>,
+    /// The documents that the command under way changed, each once, while
+    /// one is.
+    edits: Option<Vec<DocumentEdit>>,
+    /// The window whose component runs that command, if one does.
+    edits_from: Option<InstanceId>,
+    /// The window of its own that each open document has.
+    documents: HashMap<ModelId, InstanceId>,
     /// The memo table of the component whose view runs.
     memos: Option<Memos>,
     born: Vec<Weak<dyn AnyModel>>,
@@ -56,11 +66,28 @@ struct Context {
     /// Whether the app's taskbar button asks for attention.
     attention: bool,
     folders: Option<Folders>,
+    /// What the app has for its documents, if it has any.
+    desk: Option<Rc<dyn AnyDesk>>,
+    /// Whether the app is asked to close every window, for a sign-out, a
+    /// restart or Quit: nothing is asked of the person then that a window
+    /// can come back with.
+    ending: bool,
     /// How the last write of each stored model went.
     stored: HashMap<TypeId, StoredStatus>,
     /// Whether a view read one of them since the views were last built
     /// again for a change of them.
     stored_read: bool,
+}
+
+/// What the runtime is told of a document that the command under way
+/// changed.
+pub(crate) struct DocumentEdit {
+    pub(crate) model: ModelId,
+    /// The model's own command that hears of it.
+    pub(crate) tell: Box<dyn AnyCommand>,
+    /// The model's command that puts back what was there before, for an edit
+    /// by another window than the document's own.
+    pub(crate) before: Option<Box<dyn AnyCommand>>,
 }
 
 /// A chain at work, with the ID of the command whose work it is.
@@ -110,7 +137,10 @@ impl Reads {
 
     /// Adds that all of `model` was read.
     fn add_model(&mut self, model: ModelId) {
-        self.glances.retain(|glance| glance.model != model);
+        // A search reads the same models once for each of a million names.
+        if !self.glances.is_empty() {
+            self.glances.retain(|glance| glance.model != model);
+        }
         if !self.models.contains(&model) {
             self.models.push(model);
         }
@@ -292,6 +322,50 @@ pub(crate) fn running() -> Option<Running> {
     with(|context| context.running.clone()).flatten()
 }
 
+/// Notes the documents that are changed from now until [`stop_edits`], by a
+/// command of the window `from` or of a model.
+pub(crate) fn start_edits(from: Option<InstanceId>) {
+    with(|context| (context.edits, context.edits_from) = (Some(Vec::new()), from));
+}
+
+pub(crate) fn stop_edits() -> Vec<DocumentEdit> {
+    with(|context| context.edits.take()).flatten().unwrap_or_default()
+}
+
+/// The document `model` is about to change. The first time in a command
+/// `make` says what the runtime is told, by whether the window that changes
+/// it is its own.
+pub(crate) fn document_edited(model: ModelId, make: impl FnOnce(bool) -> DocumentEdit) {
+    let own = with(|context| {
+        let edits = context.edits.as_ref().ok_or(())?;
+        let first = !edits.iter().any(|edit| edit.model == model);
+        let own = context.documents.get(&model).copied();
+        Ok(first.then_some(own.is_some() && own == context.edits_from))
+    });
+    match own {
+        Some(Ok(Some(own))) => {
+            let edit = make(own);
+            with(|context| context.edits.as_mut().map(|edits| edits.push(edit)));
+        }
+        Some(Err(())) => log::bug(format_args!(
+            "a document is edited outside a component's or a model's `run`: it is not saved, and \
+             no view shows the change"
+        )),
+        // It was told of already, or no app runs, as in a unit test.
+        Some(Ok(None)) | None => {}
+    }
+}
+
+/// The document `model` is shown in the window whose root is `window`.
+pub(crate) fn document_opened(model: ModelId, window: InstanceId) {
+    with(|context| context.documents.insert(model, window));
+}
+
+/// The window of its own that the document `model` has, if it is one.
+pub(crate) fn document_window(model: ModelId) -> Option<InstanceId> {
+    with(|context| context.documents.get(&model).copied()).flatten()
+}
+
 pub(crate) fn set_memos(memos: Option<Memos>) -> Option<Memos> {
     with(|context| std::mem::replace(&mut context.memos, memos)).flatten()
 }
@@ -311,7 +385,10 @@ pub(crate) fn model_born(model: Weak<dyn AnyModel>) {
 }
 
 pub(crate) fn model_ended(model: ModelId) {
-    with(|context| context.ended_models.push(model));
+    with(|context| {
+        context.documents.remove(&model);
+        context.ended_models.push(model);
+    });
 }
 
 pub(crate) fn part_born(part: InstanceId) {
@@ -362,6 +439,27 @@ pub(crate) fn folders() -> Option<Folders> {
     with(|context| context.folders.clone()).flatten()
 }
 
+/// Sets what the app that runs on this thread has for its documents.
+pub(crate) fn set_desk(desk: Rc<dyn AnyDesk>) {
+    with(|context| context.desk = Some(desk));
+}
+
+/// What the app that runs on this thread has for its documents, if it has
+/// any.
+pub(crate) fn desk() -> Option<Rc<dyn AnyDesk>> {
+    with(|context| context.desk.clone()).flatten()
+}
+
+/// Says whether every window of the app is asked to close now.
+pub(crate) fn set_ending(ending: bool) {
+    with(|context| context.ending = ending);
+}
+
+/// Whether every window of the app is asked to close now.
+pub(crate) fn is_ending() -> bool {
+    with(|context| context.ending).unwrap_or(false)
+}
+
 /// Sets how the last write of the stored model of type `model` went.
 /// Returns whether a view that read it is to be built again.
 pub(crate) fn set_stored_status(model: TypeId, status: StoredStatus) -> bool {
@@ -399,6 +497,15 @@ pub(crate) fn unique_window(component: TypeId, key: &UniqueKey) -> Option<Window
             .map(|listed| listed.id)
     })
     .flatten()
+}
+
+/// Has the open window `id` found by the `.unique` key `unique` from now on.
+pub(crate) fn rekey_window(id: WindowId, unique: Option<UniqueKey>) {
+    with(|context| {
+        if let Some(listed) = context.windows.iter_mut().find(|listed| listed.id == id) {
+            listed.unique = unique;
+        }
+    });
 }
 
 /// Takes the window `id` off the list once it closed, or did not open.

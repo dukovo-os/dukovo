@@ -16,9 +16,12 @@ use window_protocols::consent::{Answer, How, Rule};
 use super::{Calls, WAITS};
 use crate::catalog::{App, Catalog};
 use crate::grants::Grants;
+use crate::links::bundled::Unreached;
 use crate::log::{By, Filter, Log, Record, What};
 use crate::now::Now;
-use crate::samples::{NOW, Scratch, action, app, mail, notes, program, typing};
+use crate::samples::{
+    NOW, Scratch, action, app, assistant, declared, mail, notes, plugin, program, remote, typing,
+};
 use crate::state::{
     Asker, Came, CardNumber, ClientNumber, Conn, Does, Link, Order, Running, State, Wants,
 };
@@ -268,7 +271,7 @@ impl World {
 
     fn app_is_not_there(&mut self, app: &App) {
         assert_eq!(self.reaches(), std::slice::from_ref(&app.key));
-        let why = Err("it does not run".into());
+        let why = Err(Unreached::Gone("it does not run".into()));
         self.calls.reached(&mut self.state, &app.key, why, self.now);
     }
 

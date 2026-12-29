@@ -128,6 +128,14 @@ impl Text {
         }
     }
 
+    /// The person's data itself, which nothing then copies, or else the text.
+    pub(crate) fn into_data(self) -> Result<String, Text> {
+        match self.0 {
+            Words::Data(words) => Ok(words),
+            words => Err(Text(words)),
+        }
+    }
+
     /// Whether the text is the person's data.
     pub(crate) fn is_data(&self) -> bool {
         matches!(self.0, Words::Data(_))

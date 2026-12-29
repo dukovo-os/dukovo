@@ -14,6 +14,7 @@ use std::process::Command;
 
 use dukui::{Text, t};
 use file_work::apps::Start;
+use file_work::network::Address;
 
 use crate::apps::{Installed, Starts};
 
@@ -26,6 +27,34 @@ pub fn terminal(folder: &str, program: &[&str]) -> Result<(), Text> {
     let mut terminal = Command::new("terminal");
     terminal.current_dir(folder).args(program);
     start(terminal, |why| t!("atlas-no-terminal", why = why))
+}
+
+/// Opens a terminal that signs in by SSH to the computer of `address`. It
+/// stays, so that why that failed can be read.
+pub fn sign_in(address: &Address) -> Result<(), Text> {
+    let command = ssh(address);
+    let command = ["--stay"].into_iter().chain(command.iter().map(String::as_str));
+    terminal("/", &command.collect::<Vec<_>>())
+}
+
+/// The command that signs in to the computer of `address`. It looks for the
+/// names that remote-files(8) looks for, and has its key under the same one,
+/// so that nobody compares a key twice.
+fn ssh(address: &Address) -> Vec<String> {
+    let mut command = vec!["ssh".to_owned()];
+    let mut option = |option: &str| command.extend(["-o".to_owned(), option.to_owned()]);
+    option(&format!("HostKeyAlias={}", address.known_name()));
+    if !address.host.contains(['.', ':']) {
+        option("CanonicalizeHostname=yes");
+        option("CanonicalDomains=local");
+    }
+    if let Some(port) = address.port {
+        option(&format!("Port={port}"));
+    }
+    let host = &address.host;
+    let whom = address.user.as_ref().map_or_else(|| host.clone(), |user| format!("{user}@{host}"));
+    command.extend(["--".to_owned(), whom]);
+    command
 }
 
 /// Lets the program at `path` be run by whoever may read it. One that came
@@ -99,9 +128,32 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use file_types::marks::Origin;
+    use file_work::network::Typed;
 
-    use super::allow;
+    use super::{allow, ssh};
     use crate::scratch::Scratch;
+
+    #[test]
+    fn a_terminal_signs_in_to_the_computer_that_was_met() {
+        let command = |typed: &str| match Typed::read(typed) {
+            Typed::Folder(address) => ssh(&address).join(" "),
+            other => panic!("{other:?}"),
+        };
+        let local = "-o CanonicalizeHostname=yes -o CanonicalDomains=local";
+        assert_eq!(
+            command("sftp://dana@nas/films"),
+            format!("ssh -o HostKeyAlias=nas {local} -- dana@nas")
+        );
+        assert_eq!(
+            command("sftp://nas:2222"),
+            format!("ssh -o HostKeyAlias=[nas]:2222 {local} -o Port=2222 -- nas")
+        );
+        assert_eq!(
+            command("sftp://dana@studio.example.com"),
+            "ssh -o HostKeyAlias=studio.example.com -- dana@studio.example.com"
+        );
+        assert_eq!(command("sftp://-v@[::1]"), "ssh -o HostKeyAlias=::1 -- -v@::1");
+    }
 
     #[test]
     fn who_may_read_a_program_may_run_it_then() {

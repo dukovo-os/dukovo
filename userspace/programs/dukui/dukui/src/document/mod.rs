@@ -27,16 +27,66 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ropey::{Rope, RopeSlice};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod chosen;
+mod commands;
+mod contract;
+mod desk;
+mod disk;
+#[cfg(test)]
+mod disk_tests;
+mod doc;
+mod drafts;
 mod edit;
 mod encoding;
 mod file;
+#[cfg(test)]
+mod golden;
+mod keeper;
+#[cfg(test)]
+mod kinds_tests;
+#[cfg(test)]
+mod loss_tests;
+mod messages;
+mod open;
+mod package;
+mod place;
+mod raw;
+mod recent;
+#[cfg(test)]
+mod recorded_tests;
+mod saving;
 mod source;
+mod start;
+mod streams;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_letter;
+mod title;
+mod versions;
+mod window;
+#[cfg(test)]
+mod window_tests;
 
+pub(crate) use chosen::{Chosen, paper};
+pub(crate) use commands::is_of_window;
+pub use contract::{Autosave, Document, DocumentError, Loaded};
+#[cfg(feature = "testing")]
+pub(crate) use desk::Seen;
+pub use desk::ToOpen;
+pub(crate) use desk::{AnyDesk, Desk, Stopped};
+pub use doc::{Doc, DocChange, DocEdit, DocRead, DocState, doc_changes};
 pub use edit::{Edit, EditError, EditKind};
 pub use encoding::{Encoding, LegacyEncoding, LineEnding};
 pub use file::{Decoded, Unencodable};
+#[cfg(feature = "testing")]
+pub(crate) use keeper::{Keep, MadeBy, Version, Versions};
+pub use package::{Package, PackageWriter};
+pub(crate) use recent::Recent;
+pub use recent::{RecentDocument, recent_documents};
+pub use start::{StartCommand, StartPage};
+pub use streams::{DocumentReader, DocumentWriter};
+pub(crate) use window::{DocumentWindow, Source};
 
 /// How many edits a document keeps for [`TextDocument::edits_since`].
 const KEPT_EDITS: usize = 1_000;

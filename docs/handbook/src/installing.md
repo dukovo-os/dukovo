@@ -245,7 +245,7 @@ list as it writes it, writes the settings and accounts, and puts the
 boot manager (and, for a BIOS, GRUB) on the disk. It ends with:
 
 ```text
-dukovo-install: Dukovo 1.0.0-alpha.1 is installed on nvme0n1. Remove the install stick, then restart.
+dukovo-install: Dukovo 1.0.0-alpha.2 is installed on nvme0n1. Remove the install stick, then restart.
 ```
 
 Remove the stick and restart: the computer starts the installed system,

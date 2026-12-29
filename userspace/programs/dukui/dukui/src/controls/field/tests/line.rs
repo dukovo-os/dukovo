@@ -9,10 +9,11 @@ use std::time::Duration;
 use super::{Account, Command, account, node, ran, said, showing};
 use crate::access::Role;
 use crate::clipboard::ClipboardData;
-use crate::controls::field::input::LAID_OUT;
+use crate::controls::field::input::{LAID_OUT, with_part};
 use crate::testing::TestApp;
 use crate::{Component, Cx, Element, IntoElement, text_field};
 use dukui_platform::ContentPurpose;
+use dukui_render::color::Color;
 
 fn name_is(app: &mut TestApp) -> String {
     app.find(Role::TextField, "Name").value()
@@ -588,4 +589,97 @@ fn every_letter_is_as_wide_as_another_in_a_field_for_a_command() {
     };
     assert_eq!(after("iiii"), after("mmmm"));
     assert!(after("iiiii") > after("iiii"));
+}
+
+#[test]
+fn each_text_has_steps_of_its_own_to_undo_and_redo() {
+    for (role, name) in [
+        (Role::TextField, "Name"),
+        (Role::TextField, "Bio"),
+        (Role::SearchField, "Search accounts"),
+    ] {
+        let mut app = showing(Account { keeps_no_steps: true, ..Account::default() });
+        app.click(role, name);
+        let text = |app: &mut TestApp| app.find(role, name).value();
+        // What the field says of what is in it comes before.
+        let last = |app: &mut TestApp| said(app).pop().unwrap_or_default();
+        app.type_text("ab");
+        app.press("Left");
+        app.type_text("c");
+        assert_eq!(text(&mut app), "acb", "{name}");
+        app.press("Ctrl+Z");
+        assert_eq!(text(&mut app), "ab", "{name}: the last run of typing");
+        app.press("Ctrl+Z");
+        assert_eq!(text(&mut app), "", "{name}");
+        said(&mut app);
+        app.press("Ctrl+Z");
+        assert_eq!(last(&mut app), "There is nothing to undo.", "{name}");
+        app.press("Ctrl+Y");
+        app.press("Ctrl+Shift+Z");
+        assert_eq!(text(&mut app), "acb", "{name}");
+        app.press("Ctrl+Y");
+        assert_eq!(last(&mut app), "There is nothing to redo.", "{name}");
+        app.press("Ctrl+Z");
+        app.type_text("d");
+        assert_eq!(text(&mut app), "adb", "{name}: at the caret that the step had");
+        app.press("Ctrl+Y");
+        assert_eq!(last(&mut app), "There is nothing to redo.", "{name}");
+    }
+}
+
+#[test]
+fn a_password_keeps_no_steps_and_says_so() {
+    let mut app = showing(Account { keeps_no_steps: true, ..Account::default() });
+    app.click(Role::PasswordField, "Password");
+    app.type_text("ab");
+    ran();
+    said(&mut app);
+    app.press("Ctrl+Z");
+    assert_eq!(said(&mut app), ["There is nothing to undo."]);
+    assert!(ran().is_empty());
+}
+
+#[test]
+fn undo_in_a_text_that_nobody_changed_is_the_windows() {
+    let mut app = account();
+    let text = |app: &mut TestApp, name: &str| app.find(Role::TextField, name).value();
+    app.run(Command::SetName("Ann".into()));
+    app.click(Role::TextField, "Bio");
+    app.press("Ctrl+Z");
+    assert_eq!(text(&mut app, "Name"), "", "a client did it, or a button");
+    app.press("Ctrl+Y");
+    assert_eq!(text(&mut app, "Name"), "Ann");
+}
+
+#[test]
+fn undo_in_a_text_that_was_typed_in_undoes_nothing_done_elsewhere() {
+    let mut app = showing(Account { keeps_no_steps: true, ..Account::default() });
+    app.run(Command::Submit);
+    for (role, name) in [(Role::TextField, "Bio"), (Role::PasswordField, "Password")] {
+        app.click(role, name);
+        app.type_text("ab");
+        ran();
+        app.press("Ctrl+Z");
+        app.press("Ctrl+Z");
+        assert!(!ran().contains(&Command::Cancel), "{name}");
+    }
+    app.click(Role::SearchField, "Search accounts");
+    app.press("Ctrl+Z");
+    assert_eq!(ran(), [Command::Cancel]);
+}
+
+#[test]
+fn what_is_selected_has_one_color_whatever_the_text_has_there() {
+    let [red, blue, black] = [(255, 0, 0), (0, 0, 255), (0, 0, 0)]
+        .map(|(red, green, blue)| Color::rgb8(red, green, blue));
+    let parts = || vec![(0..4, red), (6..10, blue)];
+    for (selected, all) in [
+        (3..3, parts()),
+        (1..3, vec![(0..1, red), (1..3, black), (3..4, red), (6..10, blue)]),
+        (4..6, vec![(0..4, red), (4..6, black), (6..10, blue)]),
+        (3..8, vec![(0..3, red), (3..8, black), (8..10, blue)]),
+        (0..12, vec![(0..12, black)]),
+    ] {
+        assert_eq!(with_part(parts(), selected, black), all);
+    }
 }

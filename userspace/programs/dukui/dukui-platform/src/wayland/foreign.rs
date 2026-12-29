@@ -49,16 +49,16 @@ impl Drop for Over {
 }
 
 impl Told {
-    /// Makes the window of `surface` and `toplevel`, which has not shown yet,
-    /// a modal dialog of the window that is named `name`. None where the
-    /// window server takes no window by its name from this program.
+    /// Makes the window `id`, of `surface` and `toplevel`, which has not
+    /// shown yet, a modal dialog of the window that is named `name`. None
+    /// where the window server takes no window by its name from this program.
     pub(super) fn lay_over(
         &self,
-        name: &str,
+        (id, name): (WindowId, &str),
         (surface, toplevel): (&wl_surface::WlSurface, &xdg_toplevel::XdgToplevel),
         handle: &QueueHandle<Told>,
     ) -> Option<Over> {
-        let window = self.importer.as_ref()?.import_toplevel(name.to_owned(), handle, ());
+        let window = self.importer.as_ref()?.import_toplevel(name.to_owned(), handle, id);
         window.set_parent_of(surface);
         let dialog = self.dialogs.as_ref().map(|all| {
             let dialog = all.get_xdg_dialog(toplevel, handle, ());
@@ -115,8 +115,21 @@ impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, WindowId> for Told {
     }
 }
 
+impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, WindowId> for Told {
+    fn event(
+        told: &mut Told,
+        _: &zxdg_imported_v2::ZxdgImportedV2,
+        event: zxdg_imported_v2::Event,
+        dialog: &WindowId,
+        _: &Connection,
+        _: &QueueHandle<Told>,
+    ) {
+        // The other window is not there, so the dialog is nobody's.
+        if let zxdg_imported_v2::Event::Destroyed = event {
+            told.events.push_back(Event::Close(*dialog));
+        }
+    }
+}
+
 delegate_noop!(Told: zxdg_exporter_v2::ZxdgExporterV2);
 delegate_noop!(Told: zxdg_importer_v2::ZxdgImporterV2);
-// A window whose program closed it is one that nobody chooses for any more:
-// what asked for the dialog says so.
-delegate_noop!(Told: ignore zxdg_imported_v2::ZxdgImportedV2);

@@ -19,17 +19,19 @@ use std::io::{self, BufRead, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
+use std::time::{Duration, Instant};
 
 use accounts::managed::Preset;
 use accounts::policy::{self, Common, Policy};
 use accounts::request::{Answer, Kind, Request};
 use accounts::{User, wipe};
+use file_work::places::SHARED;
 
 use crate::account_errors;
 use crate::args::{Arg, Args};
 use crate::authd;
-use crate::prompt;
 use crate::util::{self, Fail, fail, usage};
+use crate::{proc, prompt};
 
 mod ends;
 pub(crate) mod keys;
@@ -40,6 +42,10 @@ mod rules;
 mod second;
 pub(crate) mod session;
 mod steps_json;
+
+/// How long `user remove` waits for what ran for the account to end before
+/// it goes on to the account's home.
+const ENDS_WITHIN: Duration = Duration::from_secs(10);
 
 /// Asks authd `request`; its answer.
 pub fn ask(request: &Request) -> Result<Answer, Fail> {
@@ -237,8 +243,10 @@ pub fn user(args: &mut Args) -> Result<i32, Fail> {
                 user rules [--json] [name]\n       \
                 user rules [--preset strict | balanced | light] [--installs allowed | ask | never]\n                \
                            [--ai-actions allowed | ask | never] [--places screen,ssh,shares]\n                \
+                           [--connecting allowed | never] [--sharing allowed | never]\n                \
                            [--hours WINDOW]... [--no-hours] [--more MINUTES] name\n       \
                 user rules name ai-actions allowed | ask | never\n       \
+                user rules name connecting | sharing allowed | never\n       \
                 user picture name file\n       \
                 user picture name --remove\n       \
                 user ask time MINUTES\n       \
@@ -509,17 +517,39 @@ fn remove(args: &mut Args) -> Result<i32, Fail> {
             user.uid
         ),
         Home::Archive => {
+            wait_for_end(user.uid);
             let archive = archive_home(&user)?;
             delete_home(&user)?;
             format!("its home is archived in {archive}, for administrators only")
         }
         Home::Delete => {
+            wait_for_end(user.uid);
             delete_home(&user)?;
             format!("its home, {home_path}, is deleted")
         }
     };
     let _ = writeln!(io::stdout(), "{name} is removed: {said}.");
     Ok(0)
+}
+
+/// Waits until nothing runs for the user `uid` any more, for
+/// [`ENDS_WITHIN`] at most. authd has the kernel end the processes of an
+/// account it removes, and answers while they still end; one that does has
+/// files of the home open, which keeps a subvolume there, such as a layer of
+/// a container's image, from being deleted.
+fn wait_for_end(uid: u32) {
+    let start = Instant::now();
+    while start.elapsed() < ENDS_WITHIN
+        && proc::processes().is_ok_and(|all| all.iter().any(|process| runs_for(process, uid)))
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Whether `process` acts for the user `uid` and has not ended: what has
+/// holds nothing, and is only there for its parent to ask for.
+fn runs_for(process: &proc::Process, uid: u32) -> bool {
+    process.user == uid && process.state != "exited"
 }
 
 /// The folder of what the apps of the account `uid` kept (ADR 1099), from
@@ -532,8 +562,17 @@ fn app_data(users: &str, uid: u32) -> Option<String> {
     there.then_some(at)
 }
 
-/// Packs `user`'s home, and what their apps kept, into a new file in
-/// [`accounts::REMOVED`], with tar(1) and zstd; the file's path.
+/// The Trash of the account `uid` among the shared files (ADR 1234), in
+/// `shared`, if it is there.
+fn shared_trash(shared: &str, uid: u32) -> Option<String> {
+    let name = file_work::trash::on_drive(uid);
+    let there = std::fs::symlink_metadata(format!("{shared}/{name}")).is_ok_and(|st| st.is_dir());
+    there.then_some(name)
+}
+
+/// Packs `user`'s home, what their apps kept and their Trash among the
+/// shared files into a new file in [`accounts::REMOVED`], with tar(1) and
+/// zstd; the file's path.
 fn archive_home(user: &User) -> Result<String, Fail> {
     let removed = std::path::Path::new(accounts::REMOVED);
     std::fs::DirBuilder::new()
@@ -549,9 +588,11 @@ fn archive_home(user: &User) -> Result<String, Fail> {
         })
         .find(|path| !std::path::Path::new(path).exists())
         .unwrap_or_default();
+    let trash = shared_trash(SHARED, user.uid);
     let status = std::process::Command::new("/system/commands/tar")
         .args(["--zstd", "-cf", &path, "-C", accounts::USERS, &user.name])
         .args(app_data(accounts::USERS, user.uid))
+        .args(trash.iter().flat_map(|trash| ["-C", SHARED, trash]))
         .status()
         .map_err(|e| util::failed(&"/system/commands/tar", e))?;
     if !status.success() {
@@ -563,9 +604,12 @@ fn archive_home(user: &User) -> Result<String, Fail> {
     Ok(path)
 }
 
-/// Deletes `user`'s home, its own in /users, and what their apps kept.
+/// Deletes `user`'s home, its own in /users, what their apps kept and their
+/// Trash among the shared files.
 fn delete_home(user: &User) -> Result<(), Fail> {
-    for folder in [user.home.clone(), format!("{}/{}", accounts::APP_DATA, user.uid)] {
+    let app_data = format!("{}/{}", accounts::APP_DATA, user.uid);
+    let trash = format!("{SHARED}/{}", file_work::trash::on_drive(user.uid));
+    for folder in [user.home.clone(), app_data, trash] {
         match std::fs::remove_dir_all(&folder) {
             Err(err) if err.kind() != io::ErrorKind::NotFound => {
                 return Err(util::failed(&folder, err));
@@ -903,6 +947,18 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_has_ended_runs_for_no_one() {
+        let process = |user, state: &str| proc::Process {
+            user,
+            state: state.into(),
+            ..proc::Process::default()
+        };
+        assert!(runs_for(&process(1001, "running"), 1001));
+        assert!(!runs_for(&process(1001, "exited"), 1001));
+        assert!(!runs_for(&process(1002, "running"), 1001));
+    }
+
+    #[test]
     fn what_an_accounts_apps_kept_is_found_by_its_number_and_is_a_folder() {
         let users = std::env::temp_dir().join(format!("account-users-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&users);
@@ -912,5 +968,17 @@ mod tests {
         assert_eq!(of(1000).as_deref(), Some(".app-data/1000"));
         assert_eq!((of(1001), of(1002)), (None, None));
         std::fs::remove_dir_all(&users).unwrap();
+    }
+
+    #[test]
+    fn an_accounts_trash_among_the_shared_files_is_found_by_its_number_and_is_a_folder() {
+        let shared = std::env::temp_dir().join(format!("account-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&shared);
+        std::fs::create_dir_all(shared.join(".Trash-1000/files")).unwrap();
+        std::fs::write(shared.join(".Trash-1001"), "").unwrap();
+        let of = |uid| shared_trash(shared.to_str().unwrap(), uid);
+        assert_eq!(of(1000).as_deref(), Some(".Trash-1000"));
+        assert_eq!((of(1001), of(1002)), (None, None));
+        std::fs::remove_dir_all(&shared).unwrap();
     }
 }

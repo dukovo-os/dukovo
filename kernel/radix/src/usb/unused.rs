@@ -77,6 +77,7 @@ impl Attached {
             || !self.serials.is_empty()
             || self.ethernet.is_some()
             || self.audio.is_some()
+            || self.image.is_some()
     }
 }
 

@@ -22,6 +22,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use app_build::bundle::sdk_of_this_release;
+use app_build::system_commands;
 use app_build::{Context, Error, Result};
 use sdk_index::Number;
 use serde_json::json;
@@ -120,6 +121,16 @@ impl Kind {
             Error::new(format!("there is no kind of project `{word}`"))
                 .hint("A project is an app, a command, a service or files.")
         })
+    }
+
+    /// What a new one is, in a line.
+    const fn what(self) -> &'static str {
+        match self {
+            Kind::App => "A window with buttons, shortcuts, previews and a test. The default.",
+            Kind::Command => "A program for the terminal.",
+            Kind::Service => "A program that runs in the background, here one that answers HTTP.",
+            Kind::Files => "Fonts, pictures or other files for people and apps, with no program.",
+        }
     }
 
     /// Whether it has a program, and so a `Cargo.toml` and a toolchain.
@@ -280,6 +291,17 @@ pub fn id_of(name: &str, given: Option<&str>) -> Result<String> {
     manifest::bundle::check_id(&id)
         .map_err(|why| Error::new(why).hint("An ID is given with `--id org.example.notes`."))?;
     Ok(id)
+}
+
+/// Refuses the ID whose last part, which names the app's command, is one of
+/// the system's own commands: a Dukovo would not install the app.
+pub fn free_command(id: &str) -> Result<()> {
+    let last = id.rsplit('.').next().unwrap_or(id);
+    if system_commands::has(last) {
+        return Err(Error::new(format!("the command `{last}` is one of the system's own"))
+            .hint("Give the project another name, or another last part with `--id`."));
+    }
+    Ok(())
 }
 
 /// The SDK's number: what `--sdk` says, or that of this release of

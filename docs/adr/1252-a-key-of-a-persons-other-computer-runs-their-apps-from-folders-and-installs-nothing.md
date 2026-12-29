@@ -25,7 +25,9 @@ back.
 - **A person has a list of added keys**, beside the developer key of this
   computer. `bundle develop --add-key --from NAME` reads a public key from
   its standard input and keeps it with the name of the computer it came
-  from. `--keys` lists them, this computer's first, and `--remove-key KEY`
+  from. Without `--from` that is the comment of the key's file, where
+  `dukovo machine add` puts the name of the developer's computer. `--keys`
+  lists them, this computer's first, and `--remove-key KEY`
   removes one.
 - **An added key signs folders and nothing else.** An app of a folder it
   signed runs for the person who added it, for nobody else. An install or

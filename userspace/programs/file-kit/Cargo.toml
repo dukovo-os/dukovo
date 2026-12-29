@@ -13,7 +13,7 @@ publish.workspace = true
 [dependencies]
 accounts = { path = "../accounts" }
 acl = { path = "../acl" }
-dukui = { path = "../dukui/dukui" }
+dukui = { path = "../dukui/dukui", features = ["unstable-widget-api"] }
 # What an error of the system means to a person: the same whether a job or
 # a window met it.
 file-job = { path = "../file-job" }
@@ -30,6 +30,8 @@ icu_properties = { version = "2.4.0", default-features = false, features = ["com
 # Which apps open what.
 launchers = { path = "../launchers" }
 libc = "0.2.191"
+# Which folders are shared on the network.
+manifest = { path = "../manifest" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.140"
 settings-file = { path = "../settings-file" }
@@ -37,7 +39,7 @@ sysapi = { path = "../sysapi" }
 tokio = { version = "1.54.1", default-features = false, features = ["sync", "time"] }
 
 [dev-dependencies]
-dukui = { path = "../dukui/dukui", features = ["testing"] }
+dukui = { path = "../dukui/dukui", features = ["testing", "unstable-widget-api"] }
 finding = { path = "../finding", features = ["testing"] }
 
 [lints]

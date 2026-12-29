@@ -47,9 +47,12 @@ released often through 2025 and 2026. It runs on tokio, or smol.
   writes at an offset through a handle the filesystem holds, and cutting
   a file short, go out as SMB 2's own CREATE, READ, WRITE, SET_INFO,
   FLUSH and CLOSE on the tree's connection, which signs or encrypts them
-  as it does smb2's. Signing and encryption are what the server asks
-  for. A connection that drops is made again as the share is used. A
-  DFS namespace is refused for now.
+  as it does smb2's. Everything but a guest's session is signed, and
+  encrypted wherever the server can, by a patch of smb2's (ADR 0182),
+  as few servers ask for it. Below SMB 3.1.1 the server is asked over
+  the signed session what the two agreed on
+  (FSCTL_VALIDATE_NEGOTIATE_INFO). A connection that drops is made
+  again as the share is used. A DFS namespace is refused for now.
 - **Signing in**, in mount.cifs's words: `user=` (with `domain/` and
   `%password`), `password=`, `domain=`, `credentials=` (a file of
   `username=`, `password=` and `domain=` lines), or `guest`; else

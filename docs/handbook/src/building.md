@@ -42,7 +42,7 @@ When something is missing, `./ob doctor` prints the command that installs
 it for your distribution, for example on Ubuntu:
 
 ```text
-Checking the build host for Dukovo 1.0.0-alpha.1
+Checking the build host for Dukovo 1.0.0-alpha.2
 
   ok       rustup          rustup 1.28.2
   ok       Rust toolchain  nightly-2026-10-15
@@ -123,8 +123,8 @@ screen: you see the boot menu, then the kernel's log, which reports what it
 found and ends like this:
 
 ```text
-[    0.000000] Radix 1.0.0-alpha.1 (Dukovo Server 1.0.0-alpha.1)
-[    0.000000] Boot loader: Dukovo boot manager 1.0.0-alpha.1
+[    0.000000] Radix 1.0.0-alpha.2 (Dukovo Server 1.0.0-alpha.2)
+[    0.000000] Boot loader: Dukovo boot manager 1.0.0-alpha.2
 [    0.000000] Firmware: UEFI
 [    0.000000] Command line:
 [    0.000000] Memory: 1017 MiB usable in 7 regions; memory map:
@@ -288,7 +288,7 @@ for a release candidate, with `./ob test matrix --list`'s jobs
 ./ob image
 ```
 
-The result is `out/dukovo-1.0.0-alpha.1-x86_64.img`, the install stick, a hybrid
+The result is `out/dukovo-1.0.0-alpha.2-x86_64.img`, the install stick, a hybrid
 image that boots on UEFI and BIOS machines into the live system and
 carries the signed release the installer installs. `./ob image --iso`
 writes the live system as an `.iso` for virtual machines, and
@@ -350,6 +350,21 @@ The workflow `sdk-release.yml` makes all of a release in one run, for every
 system, and tries it by writing an app with it. It publishes nothing: a
 person signs the index of what it made and uploads it. `./ob sdk --action
 FOLDER` lays out the GitHub Action of that release.
+
+The index is good for a month. After that `dukovo` takes it for an old one
+that somebody holds back, and fetches no SDK on any computer or in any job.
+So whoever signs the releases signs it again every three weeks, and when a
+release is late:
+
+```sh
+gh release download index --repo dukovo-os/sdk --clobber \
+  --dir out/sdk/repository/index
+./ob sdk --index --renew --keys FOLDER --serial NUMBER
+```
+
+The command prints the line that uploads the index. The first line fetches
+the one that is out, which `./ob sdk --index` goes on from for a release
+too.
 
 ## Configuration
 

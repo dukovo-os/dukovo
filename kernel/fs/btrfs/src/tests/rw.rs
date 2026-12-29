@@ -834,7 +834,7 @@ fn files_past_the_first_dup_data_chunk_go_to_new_dup_ones() {
 
 /// Writes 1 MiB files to a filesystem, numbered from `first`, until a
 /// write says it is full; returns how many were written whole.
-fn fill_up(root: &NodeRef, model: &mut Model, first: usize) -> usize {
+pub(super) fn fill_up(root: &NodeRef, model: &mut Model, first: usize) -> usize {
     for n in first.. {
         let name = format!("full-{n}");
         let file = match root.create(&name, Kind::File, FILE) {

@@ -712,6 +712,11 @@ const SDK_PUBLISH_FILES: u8 = 81;
 /// ([`cases::sdk_trace::make_disk`]).
 const SDK_TRACE_FILES: u8 = 82;
 
+/// [`Disk::fat`] for the window server, the driver and the SDK's sample
+/// `markdown`, with the script of the `dukui-documents` test
+/// ([`cases::dukui_documents::make_disk`]).
+const DUKUI_DOCUMENTS_FILES: u8 = 84;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -2306,6 +2311,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
             disk.fat,
             DESKTOP_RESTART_FILES
                 | DESKTOP_YOURS_FILES
+                | DUKUI_DOCUMENTS_FILES
                 | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
@@ -2346,7 +2352,7 @@ const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
-    Preparation { needed: needs_dukui_programs, seconds: 240 },
+    Preparation { needed: needs_dukui_programs, seconds: 300 },
     Preparation { needed: needs_test_machine, seconds: 240 },
     Preparation { needed: needs_dukovo, seconds: 150 },
 ];
@@ -2413,12 +2419,12 @@ fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
 }
 
 /// `cases`, by their places, as they are shared out between `parts` shards:
-/// those that need one of [`PREPARATIONS`] all together, and every other one
+/// those that need one of [`PREPARATIONS`] together, and every other one
 /// alone. Shared out one by one, such tests would be split as soon as one of
 /// them ended sooner in a shard that makes the preparation once more than in
 /// the one that has it, by a time that is a few seconds longer. Where they
-/// take more than an even share of all the tests they are not kept together,
-/// as no other shard would then be as long as theirs.
+/// take more than an even share of all the tests they are in as few groups as
+/// keep each within one, and where no number of groups does, each is alone.
 fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     let share = seconds.iter().sum::<u32>() / parts as u32;
     let mut alone: Vec<usize> = (0..cases.len()).collect();
@@ -2426,14 +2432,31 @@ fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     for preparation in &PREPARATIONS {
         let (need, others): (Vec<usize>, Vec<usize>) =
             alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
-        let long = preparation.seconds + need.iter().map(|&i| seconds[i]).sum::<u32>();
-        if !need.is_empty() && long <= share {
-            shared_out.push(need);
+        let long: u32 = need.iter().map(|&i| seconds[i]).sum();
+        let fits = |&groups: &u32| long + groups * preparation.seconds <= groups * share;
+        if !need.is_empty()
+            && let Some(groups) = (1..=parts as u32).find(fits)
+        {
+            shared_out.extend(evenly(need, seconds, groups as usize));
             alone = others;
         }
     }
     shared_out.extend(alone.into_iter().map(|i| vec![i]));
     shared_out
+}
+
+/// `tests`, by their places, in `groups` that take about as long as each
+/// other: the longest first, each to the group with the least so far.
+fn evenly(mut tests: Vec<usize>, seconds: &[u32], groups: usize) -> Vec<Vec<usize>> {
+    tests.sort_by_key(|&i| std::cmp::Reverse(seconds[i]));
+    let mut shared_out = vec![(0u32, Vec::new()); groups];
+    for i in tests {
+        if let Some((long, group)) = shared_out.iter_mut().min_by_key(|(long, _)| *long) {
+            *long += seconds[i];
+            group.push(i);
+        }
+    }
+    shared_out.into_iter().map(|(_, group)| group).collect()
 }
 
 /// The boot tests, in the order they run. New ones of a phase built in
@@ -6499,6 +6522,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == DUKUI_DOCUMENTS_FILES {
+            cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == SDK_PUBLISH_FILES {
             cases::sdk_publish::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -8071,22 +8099,65 @@ impl Vm {
     /// Presses keys on the PS/2 keyboard through QMP's `send-key`: each
     /// of `combos` is QEMU key codes held together, joined by `-`, such as
     /// `alt-f2` or `shift-a`.
+    ///
+    /// Each waits until the machine has read the ones before
+    /// ([`Vm::keyboard_is_read`]).
     pub fn press(&mut self, combos: &[&str]) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         let mut qmp = Qmp::connect(&socket)?;
+        // What QEMU still takes for the combination before, which it holds
+        // for [`KEY_TAKES`] a key.
+        let mut rest = Duration::ZERO;
+        let mut reads = true;
         for combo in combos {
+            std::thread::sleep(rest);
+            reads = self.keyboard_is_read(&mut qmp, reads)?;
             let keys: Vec<String> = combo
                 .split('-')
                 .map(|key| format!(r#"{{"type":"qcode","data":"{key}"}}"#))
                 .collect();
             qmp.execute(&format!(
-                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":20}}}}"#,
-                keys.join(",")
+                r#"{{"execute":"send-key","arguments":{{"keys":[{}],"hold-time":{}}}}}"#,
+                keys.join(","),
+                KEY_TAKES.as_millis() / 2
             ))?;
             // The next key after this one's release, as a typist would.
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(KEY_TAKES);
+            rest = KEY_TAKES * (keys.len() as u32 - 1);
         }
         Ok(())
+    }
+
+    /// Waits until the PS/2 controller has no byte left that the machine has
+    /// not read: for up to [`READS_KEYS`] if `reads`, and else not at all.
+    /// Returns whether it has none.
+    ///
+    /// QEMU keeps 16 bytes for a machine that reads none, eight letters, and
+    /// drops the keys after them. A host that is short of memory can hold a
+    /// virtual CPU up for longer than those take to type. A keyboard on a
+    /// desk loses nothing there, as the machine it is plugged in to stops
+    /// for no host. A wait that is long is told, since a kernel that keeps
+    /// its interrupts masked looks the same.
+    fn keyboard_is_read(&self, qmp: &mut Qmp, reads: bool) -> Result<bool, String> {
+        const STATUS: &str =
+            r#"{"execute":"human-monitor-command","arguments":{"command-line":"i /b 0x64"}}"#;
+        let since = Instant::now();
+        let read = loop {
+            if !byte_waits(&qmp.execute_reply(STATUS)?) {
+                break true;
+            }
+            if !reads || since.elapsed() >= READS_KEYS {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        let waited = since.elapsed();
+        if waited >= KEYS_WAIT_LONG {
+            let log = self.stderr_log.file_name().unwrap_or_default().to_string_lossy();
+            let name = log.trim_start_matches("boot-").trim_end_matches(".qemu.log");
+            eprintln!("    HELD  {name:<15} it read no key for {} ms", waited.as_millis());
+        }
+        Ok(read)
     }
 
     /// Sends QEMU input events (QMP's InputEvent, as JSON) to the devices
@@ -8451,6 +8522,26 @@ fn returned_string(reply: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// How long QEMU takes for a key of a combination: half of it from its press
+/// to the next one's, and half after its release.
+const KEY_TAKES: Duration = Duration::from_millis(40);
+
+/// How long a key waits for the machine to read the ones before it. Later
+/// ones go to a machine that reads none.
+const READS_KEYS: Duration = Duration::from_secs(2);
+
+/// A wait of the keyboard that the run's output names.
+const KEYS_WAIT_LONG: Duration = Duration::from_millis(200);
+
+/// Whether a byte waits in the PS/2 controller, by `reply`, QEMU's to a read
+/// of its status port: `portb[0x0064] = 0x1c`. A machine without the
+/// controller reads 0xff.
+fn byte_waits(reply: &str) -> bool {
+    let status =
+        reply.split_once("= 0x").and_then(|(_, rest)| u8::from_str_radix(rest.get(..2)?, 16).ok());
+    status.is_some_and(|status| status != 0xff && status & 1 != 0)
 }
 
 /// The QEMU key codes (`send-key`'s qcodes) that type `c` on a US
@@ -14003,6 +14094,16 @@ mod tests {
     }
 
     #[test]
+    fn a_byte_waits_while_the_controller_says_so() {
+        let reply = |status: &str| format!("{{\"return\": \"portb[0x0064] = {status}\\r\\n\"}}\n");
+        assert!(byte_waits(&reply("0x1d")));
+        assert!(byte_waits(&reply("0x3d")), "a mouse's byte is one too");
+        assert!(!byte_waits(&reply("0x1c")));
+        assert!(!byte_waits(&reply("0xff")), "a machine without the controller");
+        assert!(!byte_waits("{\"return\": \"\"}\n"));
+    }
+
+    #[test]
     fn disk_sizes_read_as_the_kernel_logs_them() {
         assert_eq!(disk_size(1440), "1.4 MiB");
         assert_eq!(disk_size(32 * 1024), "32 MiB");
@@ -14222,16 +14323,29 @@ mod tests {
         }
     }
 
+    /// The fewest of [`affected::MOST_PARTS`] shards that hold the tests that
+    /// build DukUI's programs, each with its own build of them, when `cases`
+    /// take `seconds` and no shard has more than an even share of that.
+    fn fewest_shards(cases: &[&Case], seconds: &[u32]) -> usize {
+        let share = seconds.iter().sum::<u32>() / affected::MOST_PARTS as u32;
+        let building = cases.iter().zip(seconds).filter(|(case, _)| needs_dukui_programs(case));
+        let tests: u32 = building.map(|(_, long)| long).sum();
+        let text = cases.iter().copied().find(|case| case.name == "dukui-text").unwrap();
+        let build = cases_seconds(&[text]) - case_seconds(text);
+        tests.div_ceil(share - build) as usize
+    }
+
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard() {
+    fn tests_that_build_the_same_programs_share_as_few_shards_as_hold_them() {
         let cases: Vec<&Case> = all_cases().collect();
+        let seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let building = (1..=affected::MOST_PARTS)
             .filter(|&part| {
                 let shard = in_shard(cases.clone(), part, affected::MOST_PARTS);
                 shard.iter().any(|case| needs_dukui_programs(case))
             })
             .count();
-        assert_eq!(building, 1);
+        assert_eq!(building, fewest_shards(&cases, &seconds));
     }
 
     /// A test that packs the programs and is left out has its shard build
@@ -14252,7 +14366,7 @@ mod tests {
     }
 
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard_whatever_one_of_them_takes() {
+    fn tests_that_build_the_same_programs_stay_together_whatever_one_of_them_takes() {
         let cases: Vec<&Case> = all_cases().collect();
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
@@ -14263,7 +14377,12 @@ mod tests {
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);
             let building: std::collections::BTreeSet<usize> =
                 cases.iter().zip(shard_of).filter(builds).map(|(_, shard)| shard).collect();
-            assert_eq!(building.len(), 1, "at {measured} s they are in the shards {building:?}");
+            let fewest = fewest_shards(&cases, &seconds);
+            assert_eq!(
+                building.len(),
+                fewest,
+                "at {measured} s they are in the shards {building:?}"
+            );
         }
     }
 

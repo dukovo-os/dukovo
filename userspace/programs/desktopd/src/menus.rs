@@ -122,6 +122,7 @@ impl MenuName {
                 "on-desktop",
                 "start-at-sign-in",
                 "details",
+                "show-folder",
                 "uninstall",
                 "change",
                 "remove",
@@ -637,6 +638,14 @@ fn change_line(app: &App, rules: Rules) -> Option<Line> {
     page("change", t!("change"), &format!("{OWN_PAGE}/{file}"), rules)
 }
 
+/// The line that opens the folder that an app runs from in Atlas.
+fn folder_line(app: &App) -> Option<Line> {
+    let folder = &app.launcher.developed.as_ref()?.folder;
+    // One that a line cannot hold is not known here.
+    let action = (!folder.is_empty()).then(|| Opens::Folder(folder.into()).into())?;
+    Some(line("show-folder", t!("show-its-folder"), action))
+}
+
 /// The line that removes an app that runs from its developer's folder.
 fn remove_developed(app: &App, rules: Rules) -> Option<Line> {
     let action = Action::Uninstall(app.launcher.id.clone());
@@ -646,7 +655,7 @@ fn remove_developed(app: &App, rules: Rules) -> Option<Line> {
 /// The lines about an app: what is known of it, and the one that removes it.
 fn about(app: &App, rules: Rules) -> Vec<Line> {
     let lines = if app.is_developed() {
-        [None, remove_developed(app, rules)]
+        [folder_line(app), remove_developed(app, rules)]
     } else if app.own.is_some() {
         let id = app.launcher.id.clone();
         [change_line(app, rules), Some(line("remove", t!("remove"), Action::Remove(id)))]
@@ -951,6 +960,7 @@ fn developed_button(
     vec![
         open,
         tasks(app, rules),
+        folder_line(app).into_iter().collect(),
         pin.into_iter().chain(remove_developed(app, rules)).collect(),
         close.into_iter().collect(),
     ]
@@ -1152,6 +1162,7 @@ pub fn notification(
     let own = note.actions.iter().map(|action| {
         let icon = match action.does {
             Some(Does::OpenFolder(_) | Does::OpenBySize(_)) => Some("folder-open"),
+            Some(Does::BringInPhotos(_)) => Some("folder-pictures"),
             Some(Does::EmptyTrash) => Some(Opens::EmptyTrash.icon()),
             Some(Does::ShowWork) => Some(Opens::Work.icon()),
             Some(Does::Eject(_)) => Some("media-eject"),

@@ -478,7 +478,7 @@ its program ends, whatever is here.
 	the taskbar: *"recent"* (the files it had last, on its button alone),
 	*"open"*, *"new-window"*, *"run-as-administrator"*, *"tasks"* (all of
 	the app's own), *"pin-menu"*, *"pin-taskbar"*,
-	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"uninstall"*, *"change"*,
+	*"on-desktop"*, *"start-at-sign-in"*, *"details"*, *"show-folder"*, *"uninstall"*, *"change"*,
 	*"remove"* and *"close"*.
 
 	*"taskbar"*, the menu of an empty part of it: *"every-window"*,
@@ -495,9 +495,10 @@ its program ends, whatever is here.
 	too. Their row of pictures has *"cut"*, *"copy"*, *"rename"* and
 	*"trash"*.
 
-	*"file"* and *"folder"*: those four, *"extract-here"* and
-	*"extract-to"* (of an archive), *"open"*, *"open-with"* and
-	*"install"* (of a file), *"open-in-tab"*, *"open-in-window"*,
+	*"file"* and *"folder"*: those four, *"share"* (of a folder),
+	*"extract-here"* and *"extract-to"* (of an archive), *"open"*,
+	*"open-with"* and *"install"* (of a file), *"open-in-tab"*,
+	*"open-in-window"*,
 	*"open-beside"*, *"open-in-terminal"*, *"preview"*, *"wallpaper"*
 	(*Set as wallpaper*, of a picture), *"show-target"* and
 	*"point-elsewhere"* (of a link), *"paste-into"*, *"copy-path"*,

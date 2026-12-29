@@ -6,13 +6,15 @@
 //! never touched. Each step undone is a step that can be undone, so doing
 //! it all again is the same thing once more.
 
-use file_work::plan::{Item, Seen, Step};
+use std::sync::Arc;
+
+use file_work::plan::{Item, Moment, Seen, Step};
 use file_work::said::Why;
 use file_work::split;
 
 use super::copy::{Taken, To, is_like};
 use super::make::{give_file, give_folder, nothing};
-use super::{At, Done, Halt, Job, Next};
+use super::{At, DEPTH_MAX, Done, Halt, Job, Next};
 use crate::files::{Facts, Files, Kind, Lists, NewRights};
 use crate::talk::Talk;
 
@@ -29,6 +31,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         self.rest.extend(steps.into_iter().rev());
         self.rest.extend(self.full.take().unwrap_or_default());
         self.rest.reverse();
+        // Whoever goes on with them does not know what this undo gave
+        // another number.
+        let mut rest = std::mem::take(&mut self.rest);
+        for step in &mut rest {
+            if let Step::Rights { path, seen, .. } = step
+                && let Some(facts) = self.facts_at(path)
+                && self.is_put_back(path, &facts, seen)
+            {
+                *seen = facts.seen;
+            }
+        }
+        self.rest = rest;
         done
     }
 
@@ -56,6 +70,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
     }
 
     fn undo_some(&mut self, steps: &mut Vec<Step>, undone: &mut Vec<Step>) -> Done<()> {
+        let is_packing = is_packing(steps);
         while let Some(step) = steps.last() {
             self.listen()?;
             if !((self.again || self.plan.going_on) && self.is_undone(step)) {
@@ -64,6 +79,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.settle()?;
                 if self.open.left.len() as u64 + self.open.left_more > left {
                     self.rest.push(step.clone());
+                    self.is_only_copy |= is_packing;
                 }
             }
             self.putting_back = false;
@@ -105,7 +121,11 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
 
     fn undo_one(&mut self, step: &Step) -> Done<()> {
         match step {
-            Step::Made { path, seen } | Step::Back { path, seen } => self.take_back(path, seen),
+            Step::Made { path, .. } if self.is_only_copy => {
+                self.leave(path, None, Why::NotBack);
+                Ok(())
+            }
+            Step::Made { path, seen } | Step::Back { path, seen, .. } => self.take_back(path, seen),
             Step::New { path, seen } => self.take_new(path, seen),
             Step::Gone { path, folder, mode } => self.make_again(path, *folder, *mode),
             Step::Moved { from, to, seen } => {
@@ -136,19 +156,29 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.point(&at, &name, &facts, to)
             }
             Step::Rights { path, seen, owner, group, mode, access, inherited } => {
-                let Some((at, name, facts)) = self.still_there(path, None, seen)? else {
+                self.pace.at(path);
+                let Some((at, name, facts)) = self.source(&Item::new(path))? else {
                     return Ok(());
                 };
+                if !facts.seen.same_file(seen) && !self.is_put_back(path, &facts, seen) {
+                    self.leave(path, None, Why::Changed);
+                    return Ok(());
+                }
                 let lists = self.tried(path, None, |files| files.lists(&at.folder, &name))?;
                 let Some(lists) = lists else { return Ok(()) };
                 let old = Lists { access: access.clone(), inherited: inherited.clone() };
-                let differs = |old: u32, now: u32| (old != now).then_some(old);
-                let rights = NewRights {
-                    owner: differs(*owner, facts.owner.0),
-                    group: differs(*group, facts.owner.1),
-                    mode: *mode,
-                    lists: old,
-                };
+                // What was copied back belongs to whoever did that, who cannot
+                // give it away.
+                let gives = self.as_root() || facts.seen.same_file(seen);
+                let differs = |old: u32, now: u32| (gives && old != now).then_some(old);
+                let owner = differs(*owner, facts.owner.0);
+                let group = differs(*group, facts.owner.1);
+                // It is as it was already where its drive keeps no rights.
+                if (owner, group, *mode, &old) == (None, None, facts.mode, &lists) {
+                    self.count();
+                    return Ok(());
+                }
+                let rights = NewRights { owner, group, mode: *mode, lists: old };
                 self.set_rights(&at, &name, &facts, lists, &rights)
             }
         }
@@ -182,8 +212,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         // Anyone could make such a file on another drive, for a job as root
         // to take.
         let came_again = facts.seen.dev != seen.dev && facts.seen.ino == seen.ino;
-        let is_remote = self.drives.get(&facts.seen.dev).is_some_and(|(_, drive)| drive.remote);
-        if !self.as_root() && (came_again || is_remote) {
+        if !self.as_root() && (came_again || self.is_remote(facts.seen.dev)) {
             return true;
         }
         let mut at = Some(path);
@@ -196,13 +225,22 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         false
     }
 
+    /// Whether the file at `path` came back there by this undo. Its time may
+    /// be that of its like, which the job had found and left as it was.
+    fn is_put_back(&self, path: &str, facts: &Facts, seen: &Seen) -> bool {
+        let now = &facts.seen;
+        let is_like = now.folder == seen.folder && (seen.folder || now.size == seen.size);
+        let is_own = is_like && self.given.contains_key(&self.hash(path));
+        is_own || self.is_renewed(path, facts, seen)
+    }
+
     /// The folder that `to` is in, for the file at `of` to go back to.
     fn back_to(&mut self, of: &str, to: &str) -> Done<Option<(At<F>, To)>> {
         self.target(&Item::going(of, to))
     }
 
     /// Puts what a job made in the Trash. A file with something else in it
-    /// is the person's own by now.
+    /// is the person's own by now, and a folder that one is in stays for it.
     fn take_back(&mut self, path: &str, seen: &Seen) -> Done<()> {
         let Some((at, name, facts)) = self.still_there(path, None, seen)? else { return Ok(()) };
         let same = facts.seen.same_content(seen) || self.is_renewed(path, &facts, seen);
@@ -210,11 +248,56 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(path, None, Why::Changed);
             return Ok(());
         }
+        // A drive that notes only when a content was changed says here when
+        // the job ended, unless it was looked at again since.
+        if facts.kind == Kind::Folder
+            && seen.changed != seen.modified
+            && self.has_newer((&at, &name, &facts), seen.changed, 0)?
+        {
+            return Ok(());
+        }
         match self.throw_away(&at, &name, &facts)? {
             Ok(_) => self.count(),
             Err(why) => self.leave(path, None, why),
         }
         Ok(())
+    }
+
+    /// Whether a file in the folder `name` was changed or came there after
+    /// `ended`. That is said of the first one, or why it is not known.
+    fn has_newer(
+        &mut self,
+        (from, name, facts): (&At<F>, &str, &Facts),
+        ended: Moment,
+        depth: usize,
+    ) -> Done<bool> {
+        self.listen()?;
+        let path = from.path_of(name);
+        if depth > DEPTH_MAX {
+            self.leave(&path, None, Why::TooDeep);
+            return Ok(true);
+        }
+        let Some((inner, _)) = self.enter(from, name, Some(facts.id()))? else { return Ok(true) };
+        let inner = Arc::new(inner);
+        let names = self.tried(&path, None, |files| files.names(&inner.folder))?;
+        let Some(names) = names else { return Ok(true) };
+        for name in names {
+            let path = inner.path_of(&name);
+            let facts = self.tried(&path, None, |files| files.facts(&inner.folder, &name))?;
+            let Some(facts) = facts else { return Ok(true) };
+            // What is gone is not newer, and what is on another drive stays
+            // in any case.
+            let Some(facts) = facts.filter(|facts| facts.id().0 == from.id.0) else { continue };
+            if facts.kind == Kind::Folder {
+                if self.has_newer((&inner, &name, &facts), ended, depth + 1)? {
+                    return Ok(true);
+                }
+            } else if facts.seen.changed > ended {
+                self.leave(&path, None, Why::Changed);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Takes away an empty file or folder that a job made, if nothing is in
@@ -227,6 +310,14 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.leave(path, None, Why::Changed);
             return Ok(());
         }
+        // Of a file nothing is read after the last look: what somebody writes
+        // into it meanwhile is not to go.
+        let rights = if folder {
+            self.tried(path, None, |files| at.rights_to_note(files, &name, &facts))?
+        } else {
+            Some(None)
+        };
+        let Some(rights) = rights else { return Ok(()) };
         self.will_change(&at);
         loop {
             let gone = if folder {
@@ -247,6 +338,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             }
         }
         self.forget_thrown(path);
+        rights.into_iter().for_each(|step| self.note(step));
         self.note(Step::Gone { path: path.to_owned(), folder, mode: facts.mode & 0o7777 });
         self.count();
         Ok(())
@@ -276,5 +368,18 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
             self.count();
         }
         Ok(())
+    }
+}
+
+/// Whether these are the steps of a packing whose files went to the Trash.
+/// Of all others that make a file none does nothing but throw away after.
+fn is_packing(steps: &[Step]) -> bool {
+    match steps.split_first() {
+        Some((Step::Made { seen, .. }, others)) => {
+            !seen.folder
+                && !others.is_empty()
+                && !others.iter().any(|step| matches!(step, Step::Made { .. }))
+        }
+        _ => false,
     }
 }

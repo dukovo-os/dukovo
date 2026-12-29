@@ -25,6 +25,7 @@ use crate::scratch::Scratch;
 use file_work::testing::{PATIENCE, Played};
 
 mod archives;
+mod chosen;
 mod details;
 mod earlier;
 mod elsewhere;
@@ -37,6 +38,7 @@ mod previewing;
 mod recent;
 mod renaming;
 mod searching;
+mod tabs;
 
 /// A home with a few folders and files.
 fn home() -> Scratch {
@@ -56,7 +58,7 @@ fn atlas(home: &Scratch, at: &str) -> TestApp {
 }
 
 /// Atlas at `at`, for the person whom `common` is of.
-fn atlas_of(common: Common, at: Where) -> TestApp {
+pub(crate) fn atlas_of(common: Common, at: Where) -> TestApp {
     let app = App::new("org.dukovo.atlas.test")
         .model_with(move || common)
         .model_with(|| Pictured::new(Shared::of_app()))
@@ -81,7 +83,11 @@ fn in_preview(open: &Open) -> Answer {
 }
 
 /// Runs `app` until `is_there`, which takes its own time.
-fn wait_for(app: &mut TestApp, what: &str, mut is_there: impl FnMut(&mut TestApp) -> bool) {
+pub(crate) fn wait_for(
+    app: &mut TestApp,
+    what: &str,
+    mut is_there: impl FnMut(&mut TestApp) -> bool,
+) {
     let begun = Instant::now();
     while !is_there(app) {
         assert!(begun.elapsed() < PATIENCE, "{what}");
@@ -422,14 +428,29 @@ mod two_folders {
     }
 
     #[test]
+    fn the_arrow_behind_a_long_name_stays_whole() {
+        let home = home();
+        let name = "What we wrote to each other in the years before the war";
+        home.folder(name);
+        let mut app = atlas(&home, name);
+        let arrow = format!("Folders in {name}");
+        let whole = app.find(Role::PopupButton, &arrow).place().unwrap();
+        app.press("Ctrl+\\");
+        app.resize(700, 480);
+        app.settle();
+        let beside = app.find_nth(Role::PopupButton, &arrow, 0).place().unwrap();
+        assert_eq!(beside[2], whole[2]);
+    }
+
+    #[test]
     fn a_narrow_list_lets_the_kind_go_first_and_the_name_never() {
         let home = home();
         let mut app = atlas(&home, "documents/letters");
         app.expect(Role::Row, "anna.txt");
         for (width, shown) in [
-            // One of two folders side by side.
-            (480, &["Changed", "Size"][..]),
-            // The largest text on a small screen.
+            // A small screen.
+            (640, &["Changed", "Size"][..]),
+            // The same with the largest text.
             (360, &[]),
             (1280, &["Changed", "Kind", "Size"]),
         ] {
@@ -450,7 +471,7 @@ mod two_folders {
 mod dropping {
     use file_kit::work::Docd;
     use file_work::ask::{Ask, Work};
-    use file_work::plan::{Act, Item};
+    use file_work::plan::{Act, Item, Seen};
 
     use super::*;
     use file_work::testing::done;
@@ -498,7 +519,10 @@ mod dropping {
             };
             let path = |name: &str| home.path(&format!("{at}/{name}"));
             assert_eq!(act, Act::Move, "{view}");
-            let expected = [Item::going(path(name), path(&format!("{onto}/{name}")))];
+            // docd is told which file was taken up.
+            let seen = fs::metadata(path(name)).map(|file| Seen::from(&file)).ok();
+            let to = path(&format!("{onto}/{name}"));
+            let expected = [Item { seen, ..Item::going(path(name), to) }];
             assert_eq!(items.items, expected, "{view}");
         }
     }
@@ -530,7 +554,7 @@ mod dropping {
 mod by_the_keys {
     use dukui::clipboard::ClipboardData;
     use file_kit::work::Docd;
-    use file_work::ask::{Answer, Ask, Work};
+    use file_work::ask::{Answer, Ask, Refusal, Work};
     use file_work::plan::{Act, Item};
 
     use super::*;
@@ -665,6 +689,7 @@ mod by_the_keys {
         assert_eq!(goes("~/documents/letters"), "letters");
         assert_eq!(goes("~/documents/work/nothing"), "nothing");
         assert_eq!(goes("~/documents/letters"), "letters");
+        wait_for(&mut app, "the letters are not read", |app| app.has(Role::Row, "ben.txt"));
         app.type_text("ben");
         app.settle();
         assert!(app.find(Role::Row, "ben.txt").is_selected());
@@ -730,6 +755,43 @@ mod by_the_keys {
         app.set_clipboard(&ClipboardData::files([FileRef::at(home.path("music/song.flac"))]).cut());
         assert_eq!(pasted(&mut app), Some(Act::Move));
         assert_eq!(pasted(&mut app), None, "a file is moved once");
+    }
+
+    #[test]
+    fn what_was_cut_stays_on_the_clipboard_until_docd_takes_it() {
+        let home = home();
+        home.write("music/song.flac", "la");
+        let mut refused = 0;
+        let docd = Played::new(&home, move |ask| match ask {
+            Ask::Do(_) if refused < 2 => {
+                refused += 1;
+                vec![Answer::Refused(Refusal::TooMany)]
+            }
+            Ask::Do(_) => vec![done(Some(4), Vec::new())],
+            _ => Vec::new(),
+        });
+        let common = home.common().served_by(Docd::new(docd.socket.clone()));
+        let mut app = atlas_of(common, Where::Folder(home.path("documents")));
+        app.set_clipboard(&ClipboardData::files([FileRef::at(home.path("music/song.flac"))]).cut());
+        for _ in 0..3 {
+            let begun = Instant::now();
+            // A press does nothing until the last one has its answer.
+            let act = loop {
+                app.press("Ctrl+V");
+                app.settle();
+                match docd.asked_yet() {
+                    Some(Ask::Do(work)) => break work.act,
+                    Some(_) => {}
+                    None => thread::sleep(Duration::from_millis(10)),
+                }
+                assert!(begun.elapsed() < PATIENCE, "it is not asked again");
+            };
+            assert_eq!(act, Act::Move);
+        }
+        app.press("Ctrl+V");
+        app.settle();
+        let mut asked = iter::from_fn(|| docd.asked_yet());
+        assert!(!asked.any(|ask| matches!(ask, Ask::Do(_))), "a file is moved once");
     }
 
     #[test]

@@ -1,0 +1,16 @@
+format = 1
+prefix = "bag"
+
+[commands.add-socks]
+description = "Adds a pair of socks."
+
+[commands.pack]
+description = "Marks a thing as packed."
+args = [{ name = "thing", type = "string" }, { name = "packed", type = "bool" }]
+value = "packed"
+
+[internal.take-out]
+
+[internal.replaced]
+args = [{ name = "value", type = "native" }]
+value = "value"

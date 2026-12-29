@@ -41,6 +41,7 @@ use window_protocols::consent::{Answer, Rule};
 
 use crate::catalog::{App, Catalog};
 use crate::grants::{Against, Asked, Needs};
+use crate::links::bundled::Unreached;
 use crate::log::{self, Canceler, Record};
 use crate::marks::{Kept, Marks};
 use crate::now::Now;
@@ -569,7 +570,7 @@ impl Calls {
         &mut self,
         state: &mut State,
         app: &AppKey,
-        link: Result<Link, String>,
+        link: Result<Link, Unreached>,
         now: Now,
     ) {
         self.app_reached(state, app, link, now);

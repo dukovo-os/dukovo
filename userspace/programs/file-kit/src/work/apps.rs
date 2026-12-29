@@ -13,6 +13,7 @@ use file_work::apps::{
 };
 use file_work::plan::Seen;
 use file_work::said::Group;
+use file_work::versions::{Drafted, VersionsUse};
 
 use super::{Docd, Failure, Told};
 
@@ -20,8 +21,9 @@ use super::{Docd, Failure, Told};
 /// and what the menus of the desktop show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Starts {
-    /// An app, with files that are in its hands.
-    App(Start),
+    /// An app, with files that are in its hands, and the ID of the confined
+    /// app that asks for it, if one does.
+    App(Start, Option<String>),
     /// The chooser with this number.
     Chooser(u64),
     /// Nothing: the list of [`Docd::recent`] is another than before.
@@ -103,6 +105,51 @@ impl Docd {
         self.0.manage(Manage::TakeBack { app, files: paths }).await.and_then(|answer| done(&answer))
     }
 
+    /// The room that earlier versions of documents take, by the app.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn versions_use(&self) -> Result<VersionsUse, Failure> {
+        match self.0.manage(Manage::VersionsUse).await? {
+            Answer::VersionsUse(used) => Ok(used),
+            _ => Err(odd()),
+        }
+    }
+
+    /// Removes the earlier versions that the app with the ID `app` kept. The
+    /// documents themselves stay.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not.
+    pub async fn clear_versions(&self, app: String) -> Result<(), Failure> {
+        self.0.manage(Manage::ClearVersions { app }).await.and_then(|answer| done(&answer))
+    }
+
+    /// What was written in the apps and never saved.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not say.
+    pub async fn drafts(&self) -> Result<Vec<Drafted>, Failure> {
+        match self.0.manage(Manage::Drafts).await? {
+            Answer::Drafts(drafts) => Ok(drafts.rows),
+            _ => Err(odd()),
+        }
+    }
+
+    /// Has the app whose draft `drafted` is delete it.
+    ///
+    /// # Errors
+    ///
+    /// Why docd did not take it.
+    pub async fn drop_draft(&self, drafted: Drafted) -> Result<(), Failure> {
+        let Drafted { app, key, draft } = drafted;
+        let drop = Manage::DropDraft { app, key: Some(key), id: draft.id };
+        self.0.manage(drop).await.and_then(|answer| done(&answer))
+    }
+
     /// What goes along with the files at `paths` if they are chosen in the
     /// chooser with the number `chooser`.
     ///
@@ -172,11 +219,15 @@ impl Parts {
             (Some(Answer::Recent(before)), Answer::Recent(more)) => {
                 Answer::Recent(joined(before, more))
             }
+            (Some(Answer::Drafts(before)), Answer::Drafts(more)) => {
+                Answer::Drafts(joined(before, more))
+            }
             (_, answer) => answer,
         };
         let goes_on = match &whole {
             Answer::Held(group) => group.more,
             Answer::Recent(group) => group.more,
+            Answer::Drafts(group) => group.more,
             _ => false,
         };
         if goes_on {

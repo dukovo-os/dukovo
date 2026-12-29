@@ -5,26 +5,27 @@
 
 mod apps;
 mod chance;
+mod versions;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use file_work::allow::Refused;
-use file_work::archive::{Password, Trouble, Unpack};
+use file_work::archive::{Format, Pack, Password, Trouble, Unpack};
 use file_work::ask::{
-    Answer, Ask, Asked, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying, State,
-    VERSION, Work,
+    Answer, Ask, Asked, Client, Doing, End, Hello, Items, OPEN_MAX, Refusal, Row, Say, Saying,
+    State, VERSION, Went, Work,
 };
 use file_work::inside;
 use file_work::plan::{Act, Item, Moment, Person, Seen, Step, Word};
 use file_work::said::{Checked, Ended, Group, How, Left, Limits, Progress, Report, Why};
 
-use super::{Does, Heard, Now, Service};
+use super::{Before, Does, Heard, Now, Service};
 use crate::desk::Conn;
 use crate::jobs::Order;
 use crate::records::{Loaded, Note, Record};
-use crate::who::Who;
+use crate::who::{AppKey, Who};
 
 /// The service, with what it wants done taken note of.
 struct World {
@@ -35,6 +36,8 @@ struct World {
     /// What was to be done but for answers, since a test looked.
     does: Vec<Does>,
     records: BTreeMap<u64, (Record, Arc<Order>, Vec<Note>)>,
+    /// Whether no record can be written.
+    is_full: bool,
 }
 
 const ONE: Conn = Conn(1);
@@ -47,10 +50,11 @@ impl World {
 
     fn with(records: BTreeMap<u64, (Record, Arc<Order>, Vec<Note>)>) -> World {
         let person = Person { uid: 1000, home: "/users/dana".into() };
-        let known = records.iter().map(|(job, (record, ..))| (*job, record.clone())).collect();
-        let service = Service::new(person, known, apps::common(), 7, Now::default());
+        let cut_off = records.iter().map(|(job, (record, ..))| (*job, record.clone())).collect();
+        let before = Before { cut_off, last: records.keys().last().copied().unwrap_or(0) };
+        let service = Service::new(person, before, apps::common(), 7, Now::default());
         let (tick, answers, does) = (Duration::ZERO, BTreeMap::new(), Vec::new());
-        let mut world = World { service, tick, answers, does, records };
+        let mut world = World { service, tick, answers, does, records, is_full: false };
         for conn in [ONE, TWO] {
             world.hears(Heard::Connected { conn, who: Who::Person(10 + conn.0 as u32) });
             world.hears(Heard::Greeted { conn, hello: Hello { version: VERSION } });
@@ -68,13 +72,19 @@ impl World {
                     continue;
                 }
                 Does::Record { job, ref record, ref order } => {
-                    self.records.insert(job, ((**record).clone(), order.clone(), Vec::new()));
+                    if !self.is_full {
+                        self.records.insert(job, ((**record).clone(), order.clone(), Vec::new()));
+                    }
+                    self.hears(Heard::Recorded { job, written: !self.is_full });
                 }
-                Does::Note { job, ref note } => {
-                    self.records.get_mut(&job).expect("a record").2.push(note.clone());
-                }
+                // Of a job without a record nothing more is written.
+                Does::Note { job, ref note } => match self.records.get_mut(&job) {
+                    Some(record) => record.2.push(note.clone()),
+                    None => assert!(self.is_full, "a record"),
+                },
                 Does::Forget { job } => {
-                    self.records.remove(&job).expect("a record");
+                    let record = self.records.remove(&job);
+                    assert!(record.is_some() || self.is_full, "a record");
                 }
                 Does::Load { job } => {
                     let loaded = self.records.get(&job).map(|(_, order, notes)| {
@@ -115,7 +125,7 @@ impl World {
 
     fn does_work(&mut self, id: u32, act: Act, items: Vec<Item>) {
         let items = Items { items, more: false };
-        self.asks(ONE, id, Ask::Do(Work { act, items, check: false }));
+        self.asks(ONE, id, Ask::Do(Work { act, items, check: false, ledger: None, client: None }));
     }
 
     /// Copies `/a` to `/b`.
@@ -212,6 +222,76 @@ fn end(answers: &[Answer]) -> &End {
 }
 
 #[test]
+fn what_is_done_for_a_client_says_so_while_it_runs_and_in_undo() {
+    let mut world = World::new();
+    world.asks(TWO, 1, Ask::Jobs);
+    world.asks(TWO, 2, Ask::Back);
+    let items = Items { items: vec![Item::going("/a", "/b")], more: false };
+    let client = Some(helper(None));
+    let work = Work { act: Act::Copy, items, check: false, ledger: None, client };
+    world.asks(ONE, 1, Ask::Do(work));
+    world.on(1, "sda");
+    world.says(1, Report::Steps(vec![made("/b")]));
+    world.pass(Duration::from_secs(1));
+    let jobs = world.answers(TWO, 1);
+    let Some(Answer::Row(row)) = jobs.last() else { panic!("{jobs:?}") };
+    assert_eq!(row.doing.client.as_deref(), Some("Helper"));
+    world.says(1, Report::Ended(ended(0)));
+    world.hears(Heard::Over { job: 1 });
+    let back = world.answers(TWO, 2);
+    let Some(Answer::Back(back)) = back.last() else { panic!("{back:?}") };
+    assert_eq!(back.undo.as_ref().unwrap().client.as_deref(), Some("Helper"));
+}
+
+/// An AI client that is the app with this ID, or none.
+fn helper(app: Option<&str>) -> Client {
+    let app = app.map(|id| AppKey { id: id.into(), key: "k".into() });
+    Client { name: "Helper".into(), app }
+}
+
+#[test]
+fn a_client_is_told_from_where_to_where_each_of_its_items_went() {
+    let Step::Made { seen, .. } = made("/") else { panic!() };
+    let to = |from: &str, to: &str| Went { from: from.into(), to: to.into() };
+    let ends = |act: Act, items: &[&str], steps: Vec<Step>, client: bool| {
+        let mut world = World::new();
+        let to = (act != Act::Trash).then(|| "/x".to_owned());
+        let item = |path: &&str| Item { to: to.clone(), ..Item::new(*path) };
+        let items = Items { items: items.iter().map(item).collect(), more: false };
+        let client = client.then(|| helper(None));
+        world.asks(ONE, 1, Ask::Do(Work { act, items, check: false, ledger: None, client }));
+        world.on(1, "sda");
+        world.says(1, Report::Steps(steps));
+        world.says(1, Report::Ended(ended(0)));
+        let end = end(&world.answers(ONE, 1)).clone();
+        (end.went, end.made)
+    };
+    let moved = |from: &str, to: &str| Step::Moved { from: from.into(), to: to.into(), seen };
+    // One from another drive is there last, though it was the first.
+    let steps = vec![moved("/home/b", "/x/b"), moved("/stick/a", "/x/a 2")];
+    let items = ["/stick/a", "/home/b"];
+    let both = vec![to("/home/b", "/x/b"), to("/stick/a", "/x/a 2")];
+    assert_eq!(ends(Act::Move, &items, steps.clone(), true), (both, Vec::new()));
+    let paths = vec!["/x/b".to_owned(), "/x/a 2".to_owned()];
+    assert_eq!(ends(Act::Move, &items, steps, false), (Vec::new(), paths));
+    // The folder that was made for a file that is back is no item, and it is
+    // told apart.
+    let steps = vec![
+        Step::New { path: "/x".into(), seen },
+        Step::Back { at: "/home/.local/share/Trash/files/a 3".into(), path: "/x/a".into(), seen },
+    ];
+    let back = ends(Act::PutBack, &["/home/.local/share/Trash/files/a 3"], steps, true);
+    assert_eq!(
+        back,
+        (vec![to("/home/.local/share/Trash/files/a 3", "/x/a")], vec!["/x".to_owned()])
+    );
+    let at = |name: &str| format!("/home/.local/share/Trash/files/{name}");
+    let thrown = Step::Trashed { from: "/x/a".into(), at: at("a 3"), seen };
+    let thrown = ends(Act::Trash, &["/x/a"], vec![thrown], true);
+    assert_eq!(thrown, (vec![to("/x/a", &at("a 3"))], Vec::new()));
+}
+
+#[test]
 fn work_that_is_done_at_once_is_in_no_list() {
     let mut world = World::new();
     world.asks(TWO, 1, Ask::Jobs);
@@ -237,6 +317,7 @@ fn work_that_is_done_at_once_is_in_no_list() {
         first: "/a".into(),
         from: Some("/".into()),
         to: Some("/".into()),
+        client: None,
     };
     assert_eq!((&back.undo, &back.redo), (&Some(doing), &None));
     assert_eq!(world.does(), []);
@@ -274,10 +355,41 @@ fn work_that_takes_longer_shows_and_goes_when_it_is_done() {
 }
 
 #[test]
+fn a_ledger_is_in_the_home_and_what_is_tried_again_goes_into_it() {
+    let mut world = World::new();
+    let item = Item { entry: Some("x".into()), ..Item::going("/a/x", "/b/x") };
+    let items = Items { items: vec![item.clone()], more: false };
+    let work =
+        Work { act: Act::Move, items, check: true, ledger: Some("photos".into()), client: None };
+    world.asks(ONE, 1, Ask::Do(work));
+    let ledger = Some(file_work::ledger::path(&world.service.person.home, "photos"));
+    let does = world.does();
+    let [Does::Start { job: 1, order }] = &does[..] else { panic!("{does:?}") };
+    assert_eq!((&order.plan.ledger, &order.items), (&ledger, &vec![item.clone()]));
+    let (path, to, entry) = (item.path.clone(), item.to.clone(), item.entry.clone());
+    world.says(1, Report::Left(vec![Left { path, to, why: Why::Denied, entry }]));
+    world.says(1, Report::Ended(ended(1)));
+    for (id, administrator) in [(2, true), (3, false)] {
+        world.does();
+        world.asks(ONE, id, Ask::Say(Say { job: 1, say: Saying::Again { administrator } }));
+        match &world.does()[..] {
+            [Does::Allow { job, order, .. }] if administrator => {
+                assert_eq!(order.plan.ledger, None);
+                world.hears(Heard::Allowed { job: *job, allowed: Err(Refused::Canceled) });
+            }
+            [Does::Start { order, .. }] if !administrator => {
+                assert_eq!((&order.plan.ledger, &order.items), (&ledger, &vec![item.clone()]));
+            }
+            does => panic!("{does:?}"),
+        }
+    }
+}
+
+#[test]
 fn what_is_left_out_stays_until_it_was_seen() {
     let mut world = World::new();
     world.copies(1);
-    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied };
+    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied, entry: None };
     world.says(1, Report::Left(vec![left.clone()]));
     world.says(1, Report::Ended(ended(1)));
     let answers = world.answers(ONE, 1);
@@ -308,6 +420,23 @@ fn what_is_left_out_stays_until_it_was_seen() {
     world.hears(Heard::Allowed { job: 4, allowed: Err(Refused::Canceled) });
     world.undo(5, 3);
     assert!(matches!(&world.does()[..], [Does::Allow { job: 5, .. }]));
+}
+
+#[test]
+fn what_is_tried_again_already_is_not_tried_twice() {
+    let mut world = World::new();
+    world.copies(1);
+    let left = Left { path: "/a/x".into(), to: Some("/b/x".into()), why: Why::Denied, entry: None };
+    world.says(1, Report::Left(vec![left]));
+    world.says(1, Report::Ended(ended(1)));
+    // An administrator is asked, and the row stays until they answered.
+    let again = |administrator| Ask::Say(Say { job: 1, say: Saying::Again { administrator } });
+    world.does();
+    world.asks(ONE, 2, again(true));
+    assert!(matches!(&world.does()[..], [Does::Allow { job: 2, .. }]));
+    world.asks(TWO, 2, again(false));
+    assert_eq!(world.answers(TWO, 2), [Answer::Refused(Refusal::NoJob)]);
+    assert_eq!(world.does(), []);
 }
 
 #[test]
@@ -417,8 +546,10 @@ fn an_archive_that_was_left_out_is_tried_again_but_not_what_was_in_it() {
     let mut world = World::new();
     let act = || Act::Unpack(Unpack::default());
     world.does_work(1, act(), vec![Item { free: true, ..Item::going("/a.zip", "/b/a") }]);
-    let inner = Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside) };
-    let whole = Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied };
+    let inner =
+        Left { path: "/b/a/x".into(), to: None, why: Why::Archive(Trouble::Outside), entry: None };
+    let whole =
+        Left { path: "/a.zip".into(), to: Some("/b/a".into()), why: Why::Denied, entry: None };
     world.says(1, Report::Left(vec![inner, whole]));
     world.says(1, Report::Ended(ended(2)));
     world.does();
@@ -466,6 +597,28 @@ fn undos_go_one_after_the_other() {
     let does = world.does();
     let [Does::Start { job: 6, order }] = &does[..] else { panic!("{does:?}") };
     assert_eq!(order.steps[0].seen(), Some(&now));
+}
+
+#[test]
+fn what_a_redo_did_is_undone_by_the_number_that_its_end_gives() {
+    let mut world = World::new();
+    world.copies(1);
+    let does_one = |world: &mut World, id: u32, job: u64| {
+        world.says(job, Report::Steps(vec![made("/b")]));
+        world.says(job, Report::Ended(ended(0)));
+        // What was put back is looked at before the next goes on.
+        world.hears(Heard::Renewed(Vec::new()));
+        end(&world.answers(ONE, id)).act
+    };
+    assert_eq!(does_one(&mut world, 1, 1), Some(1));
+    world.undo(2, 1);
+    // What an undo did is done again, and not undone.
+    assert_eq!(does_one(&mut world, 2, 2), None);
+    world.asks(ONE, 3, Ask::Redo { act: 1 });
+    let act = does_one(&mut world, 3, 3).unwrap();
+    world.does();
+    world.undo(4, act);
+    assert_eq!(world.started(), [4]);
 }
 
 #[test]
@@ -543,6 +696,76 @@ fn a_job_that_was_cut_off_goes_on_or_is_left() {
         let Some(Does::Start { order, .. }) = does.last() else { panic!("{does:?}") };
         assert_eq!(order.steps.len(), if goes_on { 2 } else { 1 });
     }
+}
+
+#[test]
+fn how_far_a_job_is_is_written_down_only_when_it_went_on() {
+    let mut world = World::new();
+    world.copies(1);
+    world.on(1, "sda");
+    let far = |done| Report::Progress(Progress { done, of: 9, ..Progress::default() });
+    world.says(1, far(1));
+    world.pass(Duration::from_mins(1));
+    world.says_to(1, Saying::Pause);
+    world.pass(Duration::from_hours(9));
+    let notes = |world: &World| world.records[&1].2.len();
+    assert_eq!((notes(&world), world.records[&1].0.progress.done), (0, 1));
+    world.says_to(1, Saying::Go);
+    world.says(1, far(2));
+    world.pass(Duration::from_hours(9));
+    assert_eq!(notes(&world), 1);
+    assert!(matches!(&world.records[&1].2[0], Note::At(progress) if progress.done == 2));
+}
+
+#[test]
+fn a_job_whose_record_cannot_be_written_goes_on_by_what_docd_knows() {
+    for goes_on in [true, false] {
+        let mut world = World::new();
+        world.is_full = true;
+        let item = Item { free: true, ..Item::going("/a", "/b") };
+        world.does_work(1, Act::Copy, vec![item]);
+        world.on(1, "sda");
+        world.pass(Duration::from_secs(20));
+        world.says(1, Report::Named { path: "/a".into(), to: "/b 2".into(), sum: None });
+        world.says(1, Report::Steps(vec![made("/b 2")]));
+        world.hears(Heard::Over { job: 1 });
+        assert_eq!(world.state(1), Some(State::CutOff));
+        world.does();
+        world.says_to(1, if goes_on { Saying::Go } else { Saying::Seen });
+        let does = world.does();
+        let (job, order) = does
+            .iter()
+            .find_map(|does| match does {
+                Does::Start { job, order } => Some((*job, order)),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{does:?}"));
+        assert_eq!((order.plan.going_on, order.plan.clearing), (goes_on, !goes_on));
+        assert_eq!(order.items, [Item::going("/a", "/b 2")]);
+        world.says(job, Report::Ended(ended(0)));
+        world.does();
+        world.undo(9, 1);
+        assert_eq!(world.started().len(), 1, "what it did is known");
+    }
+}
+
+#[test]
+fn a_record_is_written_once_there_is_room_for_it() {
+    let mut world = World::new();
+    world.is_full = true;
+    world.copies(1);
+    world.on(1, "sda");
+    world.says(1, Report::Named { path: "/a".into(), to: "/b 2".into(), sum: None });
+    world.pass(Duration::from_secs(6));
+    world.says(1, Report::Steps(vec![made("/b 2")]));
+    world.is_full = false;
+    world.pass(Duration::from_mins(2));
+    let (_, order, notes) = &world.records[&1];
+    assert_eq!(order.items, [Item::going("/a", "/b")]);
+    assert!(
+        matches!(&notes[..], [Note::Named { .. }, Note::Did(steps)] if steps.len() == 1),
+        "{notes:?}"
+    );
 }
 
 #[test]
@@ -662,6 +885,43 @@ fn a_job_goes_on_when_its_window_closes() {
 }
 
 #[test]
+fn work_for_a_client_ends_with_the_program_that_asked_for_it() {
+    let asks = |id, world: &mut World| {
+        let items = Items { items: vec![Item::going("/a", format!("/b/{id}"))], more: false };
+        let client = Some(helper(None));
+        let work = Work { act: Act::Copy, items, check: false, ledger: None, client };
+        world.asks(ONE, id, Ask::Do(work));
+    };
+    let mut world = World::new();
+    asks(1, &mut world);
+    world.copies(2);
+    world.on(1, "sda");
+    world.does();
+    world.hears(Heard::Left { conn: ONE });
+    // Nobody could tell the client what became of it, which would ask again.
+    assert_eq!(world.does(), [Does::Tell { job: 1, word: Word::Stop }]);
+    world.says(1, Report::Ended(Ended { how: How::Stopped, ..ended(0) }));
+    world.pass(Duration::from_secs(1));
+    assert_eq!((world.state(1), world.state(2)), (None, Some(State::Running)));
+}
+
+#[test]
+fn work_for_a_client_that_was_cut_off_stays_when_the_program_leaves() {
+    let mut world = World::new();
+    let items = Items { items: vec![Item::going("/a", "/b")], more: false };
+    let client = Some(helper(None));
+    let work = Work { act: Act::Copy, items, check: false, ledger: None, client };
+    world.asks(ONE, 1, Ask::Do(work));
+    world.on(1, "sda");
+    world.says(1, Report::Steps(vec![made("/b")]));
+    world.hears(Heard::Over { job: 1 });
+    world.does();
+    world.hears(Heard::Left { conn: ONE });
+    assert_eq!((world.does(), world.state(1)), (vec![], Some(State::CutOff)));
+    assert_eq!(world.says_to(1, Saying::Seen), Answer::Ok);
+}
+
+#[test]
 fn whoever_makes_no_sense_is_refused() {
     let mut world = World::new();
     let words = Answer::Refused(Refusal::Words);
@@ -694,7 +954,13 @@ fn whoever_makes_no_sense_is_refused() {
 fn items_come_in_lines_of_their_own() {
     let mut world = World::new();
     let items = |path: &str, more| Items { items: vec![Item::new(path)], more };
-    let work = Work { act: Act::Trash, items: items("/a", true), check: false };
+    let work = Work {
+        act: Act::Trash,
+        items: items("/a", true),
+        check: false,
+        ledger: None,
+        client: None,
+    };
     world.asks(ONE, 1, Ask::Do(work.clone()));
     world.asks(ONE, 1, Ask::Items(items("/b", true)));
     assert_eq!(world.does(), []);

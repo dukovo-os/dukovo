@@ -241,7 +241,7 @@ fn a_nearer_sequence_wins_over_a_farther_single_chord_that_begins_it() {
 }
 
 /// The commands of `Finder`: a query typed in a field, and a star whose
-/// shortcut is a bare letter.
+/// shortcuts are a bare letter and one that no text control knows.
 #[derive(Clone, Debug, PartialEq)]
 enum Find {
     Query(String),
@@ -259,7 +259,7 @@ impl Commands for Find {
     fn attributes(&self) -> Attributes {
         match self {
             Find::Query(_) => Attributes::new(),
-            Find::Star => Attributes::new().shortcuts(&["s"]),
+            Find::Star => Attributes::new().shortcuts(&["s", "Ctrl+D"]).not_while_typing(),
         }
     }
 
@@ -304,6 +304,18 @@ impl Component for Finder {
             Find::Star => STARS.set(STARS.get() + 1),
         }
     }
+}
+
+#[test]
+fn a_command_that_is_not_for_typing_has_no_key_in_a_text_field_and_says_so() {
+    let mut app = TestApp::showing(Finder::default());
+    app.press("Ctrl+D");
+    assert_eq!(STARS.get(), 0);
+    let said = app.announcements();
+    assert!(said.iter().any(|said| said.text.contains("while you type")), "{said:?}");
+    app.press("Tab");
+    app.press("Ctrl+D");
+    assert_eq!(STARS.get(), 1);
 }
 
 #[test]

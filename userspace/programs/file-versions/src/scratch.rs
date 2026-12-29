@@ -54,7 +54,8 @@ impl Scratch {
     }
 }
 
-/// Copies the folder `from` to `to`, with the times of its files.
+/// Copies the folder `from` to `to`, with the rights of its folders and the
+/// times of its files.
 fn copy(from: &Path, to: &Path) {
     fs::create_dir(to).unwrap();
     for entry in fs::read_dir(from).unwrap().map(Result::unwrap) {
@@ -69,6 +70,8 @@ fn copy(from: &Path, to: &Path) {
             fs::File::options().write(true).open(&to).unwrap().set_modified(modified).unwrap();
         }
     }
+    // Once all is in it, as one may be closed to writing.
+    fs::set_permissions(to, fs::metadata(from).unwrap().permissions()).unwrap();
 }
 
 impl Drop for Scratch {

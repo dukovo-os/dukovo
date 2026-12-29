@@ -1,0 +1,26 @@
+format = 1
+prefix = "recipes"
+
+[commands.fetch]
+description = "Gets the newest recipes."
+uses = ["network.outbound"]
+shortcut = ["Ctrl+R"]
+
+[commands.book]
+description = "Gets the book of all recipes, to read without a network."
+uses = ["network.outbound"]
+
+[commands.stop]
+description = "Stops getting the book."
+
+[internal.came]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.reported]
+args = [{ name = "value", type = "report" }]
+value = "value"
+
+[internal.book-came]
+args = [{ name = "value", type = "result" }]
+value = "value"

@@ -214,6 +214,9 @@ struct Files<'a> {
     names_only: &'a [String],
     unread: u64,
     names_missing: bool,
+    folders_unread: u64,
+    first_folder_unread: Option<&'a str>,
+    unchecked_for_quotes: u64,
 }
 
 impl Found {
@@ -225,6 +228,9 @@ impl Found {
             names_only: &self.done.by_name,
             unread: self.done.unread,
             names_missing: self.done.half,
+            folders_unread: self.done.unlisted,
+            first_folder_unread: self.done.first_unlisted.as_deref(),
+            unchecked_for_quotes: self.done.unproved,
         }
     }
 
@@ -254,6 +260,23 @@ impl Found {
         let more = self.done.found.saturating_sub(self.rows.len() as u64);
         if more > 0 {
             notes.push(format!("{} more were found: more words find fewer", grouped(more.into())));
+        }
+        if let Some(first) = self.done.first_unlisted.as_deref().map(shown) {
+            notes.push(match self.done.unlisted {
+                1 => format!("{first} could not be read"),
+                count => format!(
+                    "{} folders could not be read, the first of them {first}",
+                    grouped(count.into())
+                ),
+            });
+        }
+        match self.done.unproved {
+            0 => {}
+            1 => notes.push("1 file was not read for the words in quotes".into()),
+            count => notes.push(format!(
+                "{} files were not read for the words in quotes",
+                grouped(count.into())
+            )),
         }
         if self.done.half {
             notes.push("the index does not have all names yet".into());
@@ -495,6 +518,7 @@ mod tests {
             by_name: vec!["/users/ana/site/src".into()],
             unread: 3,
             half: false,
+            ..Done::default()
         };
         let found = Found { rows: vec![row("/volumes/a/tax", Why::Same)], done };
         assert_eq!(
@@ -512,6 +536,19 @@ mod tests {
         assert_eq!(
             all[0],
             "/volumes/?[2Ja was looked through with the files' insides, as the index lacks them"
+        );
+        let closed = Some("/volumes/a/\x1b[2Jold".to_owned());
+        let done = Done { found: 0, unlisted: 1, first_unlisted: closed, ..Done::default() };
+        let one = Found { rows: Vec::new(), done: done.clone() };
+        assert_eq!(one.notes(&find("tax", Inside::No)), ["/volumes/a/?[2Jold could not be read"]);
+        let done = Done { unlisted: 2, unproved: 100, ..done };
+        let more = Found { rows: Vec::new(), done };
+        assert_eq!(
+            more.notes(&find("tax", Inside::Index)),
+            [
+                "2 folders could not be read, the first of them /volumes/a/?[2Jold",
+                "100 files were not read for the words in quotes",
+            ]
         );
         let near = Found {
             rows: vec![row("/a/tax", Why::Near)],
@@ -550,6 +587,7 @@ mod tests {
             by_name: vec!["/users/ana/site/src".into()],
             unread: 3,
             half: false,
+            ..Done::default()
         };
         let found = Found { rows: vec![row("/volumes/a/tax.txt", Why::Begins)], done };
         let line = json::line(&found.document()).unwrap();

@@ -163,7 +163,7 @@ pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
 /// What the environment of an app says that was started for a call of an AI
 /// client's which takes no window: DukUI opens none until the person asks
 /// for one.
-const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
+pub(crate) const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
 
 /// The most characters of an activation token that is passed on.
 const TOKEN_MOST: usize = 256;
@@ -1490,8 +1490,9 @@ fn start_chosen(
     // 0396), from a folder of the person's alone. Without it, the program
     // runs and finds authd unreachable.
     let keyring = format!("{tmp}.keyring-{}", std::process::id());
+    let owner = super::keyring::owner(&found.id, &found.list);
     let served = own_folder(&keyring, uid)
-        .and_then(|()| super::keyring::serve(keyring, &found.id, given.keyring_shared))
+        .and_then(|()| super::keyring::serve(keyring, &owner, given.keyring_shared))
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
     let mut env = environment(&user, &folders.own.path, &by.caller);

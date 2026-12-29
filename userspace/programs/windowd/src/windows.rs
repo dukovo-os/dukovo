@@ -48,6 +48,7 @@ pub mod zones;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use manifest::bundle::FromFolder;
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
 use smithay::desktop::{PopupManager, Space, Window, WindowSurfaceType};
@@ -77,7 +78,7 @@ use shape::Lead;
 use work::Reserved;
 use zones::{Divider, Fills, Outer, Side, Splits, Zone};
 
-use crate::clients::{self, Kind, Peer};
+use crate::clients::{self, Peer};
 use crate::look::Dress;
 use crate::picture::{On, Picture};
 use crate::plates::Plate;
@@ -288,6 +289,7 @@ struct Shown {
     icon: Option<Rc<AppIcon>>,
     active: bool,
     edited: bool,
+    opens: bool,
     kept: bool,
     lit: Lit,
     pressed: Option<Button>,
@@ -337,6 +339,8 @@ pub struct Framed {
     /// Where its frame shows the mark of that client, from the corner of
     /// the frame's box: a press there is windowd's.
     mark: Option<Rect>,
+    /// Where it shows a title that opens something, in the same way.
+    title_at: Option<Rect>,
     /// The ID of its app's launcher, whose icon its frame shows, and
     /// whether that was looked for.
     launcher: Option<String>,
@@ -496,16 +500,21 @@ impl Framed {
         self.mark
     }
 
-    /// Keeps where `mark`, in the pixels the frame is drawn for, is in
-    /// points: all the points it touches.
-    fn keep_mark(&mut self, mark: Option<Rect>) {
+    /// Where the frame shows a title that opens something, on the desktop.
+    pub fn title_at(&self) -> Option<Rectangle<i32, Logical>> {
+        let title = self.title_at?;
+        Some(Rectangle::new(self.at + Point::from((title.x, title.y)), (title.w, title.h).into()))
+    }
+
+    /// Where `part`, in the pixels the frame is drawn for, is in points:
+    /// all the points it touches.
+    fn in_points(&self, part: Option<Rect>) -> Option<Rect> {
         let zoom = self.zoom.number();
         let from = |pixels: i32| (f64::from(pixels) / zoom).floor() as i32;
         let to = |pixels: i32| (f64::from(pixels) / zoom).ceil() as i32;
-        self.mark = mark.map(|mark| {
-            let (x, y) = (from(mark.x), from(mark.y));
-            Rect::new(x, y, to(mark.right()) - x, to(mark.bottom()) - y)
-        });
+        let part = part?;
+        let (x, y) = (from(part.x), from(part.y));
+        Some(Rect::new(x, y, to(part.right()) - x, to(part.bottom()) - y))
     }
 
     /// Whether the window is off the screens.
@@ -752,9 +761,10 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
-        let (edited, kept) = {
+        let (edited, opens, kept) = {
             let bar = TitleBar::of(&self.window);
-            (bar.hints().edited, bar.above())
+            let hints = bar.hints();
+            (hints.edited, hints.opens, bar.above())
         };
         let icon = self.launcher.as_ref().and_then(|app| icons.show(app, theme.icon_side, false));
         let title = self.title_shown();
@@ -767,6 +777,7 @@ impl Framed {
             shown.acting == self.acting
                 && shown.icon == icon
                 && shown.edited == edited
+                && shown.opens == opens
                 && shown.kept == kept
                 && shown.lit == lit
                 && shown.pressed == pressed
@@ -783,6 +794,7 @@ impl Framed {
             elevated,
             developed,
             edited,
+            opens,
             kept,
             lit,
             pressed,
@@ -794,6 +806,7 @@ impl Framed {
             (true, _) => Anew::Bar,
         };
         let mark = window_frame::draw::mark_at(&theme, &*dress.letters, &layout, &look);
+        let title_at = window_frame::draw::title_at(&theme, &*dress.letters, &layout, &look);
         (self.zoom, self.drawn) = (zoom, layout);
         // What lay beneath the strips of a frame of glass lies there
         // until it is looked at again ([`Windows::glaze`]), unless the
@@ -813,6 +826,7 @@ impl Framed {
                 elevated,
                 developed,
                 edited: false,
+                opens: false,
                 kept: false,
                 lit: Lit::NONE,
                 pressed: None,
@@ -825,7 +839,7 @@ impl Framed {
                 });
             }
         }
-        self.keep_mark(mark);
+        (self.mark, self.title_at) = (self.in_points(mark), self.in_points(title_at));
         let acting = self.acting.clone();
         self.shown = Some(Shown {
             zoom,
@@ -835,6 +849,7 @@ impl Framed {
             icon,
             active,
             edited,
+            opens,
             kept,
             lit,
             pressed,
@@ -858,6 +873,7 @@ impl Framed {
             elevated: self.elevated,
             developed: self.developed,
             edited: shown.edited,
+            opens: shown.opens,
             kept: shown.kept,
             lit: shown.lit,
             pressed: shown.pressed,
@@ -881,6 +897,7 @@ impl Framed {
             elevated: self.elevated,
             developed: self.developed,
             edited: false,
+            opens: false,
             kept: false,
             lit: Lit::NONE,
             pressed: None,
@@ -1213,15 +1230,13 @@ impl Windows {
         self.by_use().into_iter().find(shows).map(|framed| framed.window.clone())
     }
 
-    /// Whether `window` is of an app that was started quietly and none of
-    /// whose windows the person has used: it opens behind.
-    pub fn opens_behind(&self, window: &Window) -> bool {
+    /// Whether the person has used a window of the program of `window`.
+    pub fn is_of_used(&self, window: &Window) -> bool {
         let client = |window: &Window| Resource::client(&*window.wl_surface()?);
         let Some(its) = client(window) else { return false };
-        let Kind::App(app) = &Peer::of(&its).who.kind else { return false };
         let used =
             |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
-        app.quiet && !self.framed.iter().any(used)
+        self.framed.iter().any(used)
     }
 
     /// `window`, and the windows it is a dialog of, the nearest first.
@@ -1935,10 +1950,11 @@ impl Windows {
             title,
             acting: None,
             mark: None,
+            title_at: None,
             launcher: None,
             named: false,
             elevated: elevated(&window),
-            developed: developed(&window),
+            developed: developed(&window).is_some(),
             restore: Restore::default(),
             fills: if shape == Shape::Full { screen.1 } else { work },
             zone: None,
@@ -2628,11 +2644,10 @@ pub fn elevated(window: &Window) -> bool {
     kind.is_some_and(|kind| kind.elevated())
 }
 
-/// Whether the program of `window` is of an app that runs from its
+/// What the app of the program of `window` is, if it runs from its
 /// developer's folder, as the ID says that its runner gave.
-fn developed(window: &Window) -> bool {
-    let kind = window.wl_surface().and_then(|surface| clients::kind_of(&surface));
-    kind.is_some_and(|kind| kind.developed())
+fn developed(window: &Window) -> Option<FromFolder> {
+    window.wl_surface().and_then(|surface| clients::kind_of(&surface))?.developed()
 }
 
 /// The title of `window`: the one its program gave it, or none. That of an
@@ -2645,7 +2660,10 @@ fn title_of(window: &Window) -> String {
         let title = role.and_then(|role| role.lock().ok()?.title.clone());
         title.unwrap_or_default()
     });
-    if developed(window) { titled(&title, TITLE_MOST) } else { title }
+    match developed(window) {
+        Some(what) => titled(&title, what.mark(), TITLE_MOST),
+        None => title,
+    }
 }
 
 #[cfg(test)]

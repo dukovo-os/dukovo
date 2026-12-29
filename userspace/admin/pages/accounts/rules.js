@@ -11,8 +11,8 @@ import {
   clearError, errorSlot, fill, h, showError, uniqueId,
 } from '../../dom.js';
 import {
-  AI_ACTIONS, emptyWindow, hoursArg, hoursProblem, INSTALLS, managerChoices, managersProblem, MORE_MAX, moreProblem,
-  PLACES, PRESET_DEFAULT, PRESETS, WINDOWS_MAX, windowsOf,
+  AI_ACTIONS, CONNECTING, emptyWindow, hoursArg, hoursProblem, INSTALLS, managerChoices, managersProblem, MORE_MAX, moreProblem,
+  PLACES, PRESET_DEFAULT, PRESETS, SHARING, WINDOWS_MAX, windowsOf,
 } from '../../lib/managed-model.js';
 import { checkChoices, radioChoices } from './choices.js';
 import { openForm } from './dialog.js';
@@ -56,6 +56,38 @@ function aiActionsOptions({ view, name }, rules) {
     command: call,
     submit: (confirm, errors) => change(view, call(), { confirm, errors, name }),
   };
+}
+
+/** The dialog that changes a rule that is allowed or never: `key` of the rules, chosen from `choices`. */
+function allowsOptions({ view, name }, rules, { key, choices, legend, title, lead }) {
+  const choice = radioChoices({ legend, choices, value: rules[key] });
+  const call = () => rulesCall({ name, [key]: choice.value() });
+  return {
+    title,
+    lead: [lead],
+    fields: [choice.element],
+    label: 'Save',
+    command: call,
+    submit: (confirm, errors) => change(view, call(), { confirm, errors, name }),
+  };
+}
+
+/** The dialog that changes whether the person connects to other computers. */
+function connectingOptions(ctx, rules) {
+  const { name } = ctx;
+  return allowsOptions(ctx, rules, {
+    key: 'connecting', choices: CONNECTING, legend: 'Other computers', title: `Other computers for ${name}`,
+    lead: `Whether ${name} may connect to other computers. A change counts from ${name}'s next sign-in.`,
+  });
+}
+
+/** The dialog that changes whether the person shares folders. */
+function sharingOptions(ctx, rules) {
+  const { name } = ctx;
+  return allowsOptions(ctx, rules, {
+    key: 'sharing', choices: SHARING, legend: 'Shared folders', title: `Shared folders of ${name}`,
+    lead: `Whether ${name} may share folders with other people of this computer.`,
+  });
 }
 
 /** The dialog that changes where the person signs in. */
@@ -196,7 +228,7 @@ function presetOptions({ view, name }, rules) {
   const choice = radioChoices({ legend: 'Rules to start from', choices: PRESETS, value: known ? rules.preset : PRESET_DEFAULT });
   return {
     title: `A preset for ${name}`,
-    lead: [`The rules of the preset take the place of what ${name} installs, whether AI clients act for them, where they sign in and their hours. More time that was given stays.`],
+    lead: [`The rules of the preset take the place of what ${name} installs, whether AI clients act for them, whether they connect to other computers and share folders, where they sign in and their hours. More time that was given stays.`],
     fields: [choice.element],
     label: 'Use the preset',
     command: () => rulesCall({ name, preset: choice.value() }),
@@ -205,7 +237,7 @@ function presetOptions({ view, name }, rules) {
 }
 
 /**
- * Opens the dialog of the rule `which` (`installs`, `ai-actions`, `places`,
+ * Opens the dialog of the rule `which` (`installs`, `ai-actions`, `connecting`, `sharing`, `places`,
  * `hours`, `more` or `preset`) for the account of `ctx`, whose rules are `rules`; the
  * account is read again when a change was made. `no-more` takes the more
  * time away, with no question.
@@ -219,7 +251,7 @@ export async function rulesDialog(ctx, which, rules) {
     return;
   }
   const options = {
-    installs: installsOptions, 'ai-actions': aiActionsOptions, places: placesOptions, hours: hoursOptions, more: moreOptions, preset: presetOptions,
+    installs: installsOptions, 'ai-actions': aiActionsOptions, connecting: connectingOptions, sharing: sharingOptions, places: placesOptions, hours: hoursOptions, more: moreOptions, preset: presetOptions,
   }[which](ctx, rules);
   const done = await openForm(view, { icon: 'accounts', ...options });
   if (done) reload();

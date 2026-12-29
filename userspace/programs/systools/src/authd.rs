@@ -425,10 +425,17 @@ struct Authd {
     ends: lifecycle::Ends,
     /// The screen sessions (ADR 1120).
     screens: screens::Screens,
+    /// Whether a person could sign in, which it tries as it starts (ADR
+    /// 1363).
+    sign_in_check: sign_in_check::Check,
     /// The guest's erasing and its eraser (ADR 1126).
     guest: guest::Guest,
     /// The file services of the people with sessions (ADR 1220).
     file_services: file_service::FileServices,
+    /// The folders that people share with each other.
+    shares: shared::Shares,
+    /// The folders that a program serves in each person's view.
+    served: served::ServedFolders,
     /// What is being done with drives (ADR 1223).
     drive_jobs: drives::Jobs,
     /// The work for the desktop under way (ADR 1209).
@@ -530,6 +537,7 @@ pub(crate) mod console;
 mod desktop;
 mod drives;
 mod ending;
+mod everyone;
 mod family;
 mod file_service;
 mod groups;
@@ -549,6 +557,9 @@ mod rescue_mode;
 mod run_notes;
 mod runs;
 mod screens;
+mod served;
+mod shared;
+mod sign_in_check;
 mod yes;
 
 /// Whether the first sign-in since authd started was noted.
@@ -1112,9 +1123,9 @@ impl Authd {
                 Request::ScreenApp { number, id, opens, launched } => {
                     (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)
                 }
-                Request::ScreenProgram { number, name, task, folder, administrator } => {
+                Request::ScreenProgram { number, name, task, folder, whom } => {
                     let launcher = (&**name, task.as_deref(), folder.as_deref());
-                    (self.screen_program(&files, *number, launcher, *administrator, peer), now)
+                    (self.screen_program(&files, *number, launcher, *whom, peer), now)
                 }
                 Request::ScreenRun { number, terminal, administrator, folder, words, .. } => {
                     let command = Command { folder: folder.clone(), words: words.clone() };
@@ -1825,7 +1836,7 @@ impl Authd {
         }
         // Open before the session's first program runs, which may need it.
         self.open_keyring_at_sign_in(files, user, password);
-        self.open_file_service(user);
+        self.open_for_session(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -1924,8 +1935,10 @@ impl Authd {
             }
             if self.screen_process_ended(process, ended)
                 || self.file_service_ended(process, ended, now)
+                || self.server_ended(process, ended, now)
                 || self.drive_job_ended(process, now)
                 || self.tune_ended(process, ended)
+                || self.sign_in_check_ended(process, ended, now)
             {
                 continue;
             }
@@ -2644,7 +2657,7 @@ impl Authd {
             );
             return refused(lifecycle::change_first_words(&user.name));
         }
-        self.open_file_service(user);
+        self.open_for_session(user);
         runs::tell_home(user.uid);
         let groups =
             accounts::other_groups(user, &files.groups, radix_abi::names::GROUPS_MAX as usize);
@@ -2876,13 +2889,13 @@ impl Authd {
             }
             None => (signin::nobody(), Vec::new()),
         };
-        let folders = nfs_folders();
-        match signin::start_nfs(names, &user, &groups, [&requests, &answers, &log], &folders) {
+        let shares = nfs_shares();
+        match signin::start_nfs(names, &user, &groups, [&requests, &answers, &log], &shares) {
             Ok(process) => {
                 audit!(
                     "started an NFS worker as {} for number {uid}, with {} shares: process {process}",
                     user.name,
-                    folders.len()
+                    shares.len()
                 );
                 (Answer::Done(user.name), now)
             }
@@ -3272,6 +3285,7 @@ impl Authd {
         // the keys it added for them (ADR 1252).
         guest::forget_grants(user.uid);
         guest::forget_notifications(user.uid);
+        self.forget_shared(&users, user.uid);
         console::removed(name);
         self.console.account_gone(name);
         // Its own /tmp goes with it (ADR 0255), and its apps', what it
@@ -3570,6 +3584,7 @@ impl Authd {
         }
         if managers.is_some() {
             self.times.look_again();
+            self.write_shared_for(&user);
         }
         // Someone who is no longer an administrator keeps nothing of the
         // admin set.
@@ -3596,16 +3611,11 @@ impl Authd {
     }
 }
 
-/// The shares NFS serves, those of shares.toml(5) that name networks:
-/// each one's key and folder.
-fn nfs_folders() -> Vec<(u64, String)> {
+/// The shares NFS serves, those of shares.toml(5) that name networks.
+fn nfs_shares() -> Vec<manifest::shares::Share> {
     let Ok(text) = fs::read_to_string(manifest::shares::PATH) else { return Vec::new() };
     let Ok(all) = manifest::shares::from_toml(&text) else { return Vec::new() };
-    all.shares
-        .into_iter()
-        .filter(|share| !share.nfs.is_empty())
-        .map(|share| (manifest::shares::nfs_key(&share.name), share.folder))
-        .collect()
+    all.shares.into_iter().filter(|share| !share.nfs.is_empty()).collect()
 }
 
 /// The terminal a share session's records name (ADR 0228), as Samba's
@@ -4482,6 +4492,8 @@ impl Authd {
             let ends_next = self.keep_ends(now);
             let guest_next = self.keep_guest(now);
             let files_next = self.keep_file_services(now);
+            let served_next = self.keep_served_folders(now);
+            let check_next = self.keep_sign_in_check(now);
             let listening = self.clients.len() < CLIENTS_MAX;
             let mut fds = vec![
                 PollFd::optional(listening.then(|| self.listener.as_fd()), libc::POLLIN),
@@ -4517,6 +4529,13 @@ impl Authd {
             for (_, listener) in waiting {
                 fds.push(PollFd::new(listener.as_fd(), libc::POLLIN));
             }
+            // Then the served folders that have no server.
+            let waiting = self.served.waiting();
+            let folders: Vec<_> = waiting.iter().map(|&(which, waits, _)| (which, waits)).collect();
+            fds.extend(waiting.into_iter().map(|(_, _, fd)| PollFd::new(fd, libc::POLLIN)));
+            // Then what tells of phones, and of who is at the screen.
+            let wakes = self.served.phones.wakes();
+            fds.extend(wakes.map(|fd| PollFd::optional(fd, libc::POLLIN)));
             // Then the pipes of the commands that start, which the loop looks
             // at as it comes round.
             for starting in self.clients.iter().filter_map(|c| c.starting.as_ref()) {
@@ -4544,6 +4563,8 @@ impl Authd {
                 .chain(ends_next)
                 .chain(guest_next)
                 .chain(files_next)
+                .chain(served_next)
+                .chain(check_next)
                 .chain(self.screens.held_until())
                 .chain(self.screens.ending_look())
                 .min();
@@ -4582,10 +4603,18 @@ impl Authd {
                     self.helper_said(i, now);
                 }
             }
-            for (&uid, &events) in services.iter().zip(rest) {
+            for (&uid, &events) in services.iter().zip(rest.by_ref()) {
                 if events != 0 {
                     self.start_file_service(uid, now);
                 }
+            }
+            for (&(which, waits), &events) in folders.iter().zip(rest.by_ref()) {
+                if events != 0 {
+                    self.served_folder_asked(which, waits, now);
+                }
+            }
+            if rest.take(2).any(|&events| events != 0) {
+                self.served.phones.look(now);
             }
             if revents.last().is_some_and(|&events| events != 0) {
                 self.take_pressed(now);
@@ -4765,6 +4794,9 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             Ok(None) => {}
             Err(why) => eprintln!("authd: sessiond's account {}: {why}", accounts::SESSION),
         }
+        if let Err(why) = everyone::make() {
+            eprintln!("authd: the folder for everyone: {why}");
+        }
     }
     // An account with no home gets one: one `ob image --user` made, as
     // every file in an image is root's, or one whose home went. Not in
@@ -4813,8 +4845,15 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         family: family::Family::default(),
         ends: lifecycle::Ends::default(),
         screens: screens::Screens::default(),
+        sign_in_check: if rescue::is_rescue() {
+            sign_in_check::Check::none()
+        } else {
+            sign_in_check::Check::new()
+        },
         guest: guest::Guest::default(),
         file_services: file_service::FileServices::default(),
+        shares: shared::Shares::default(),
+        served: served::ServedFolders::default(),
         drive_jobs: drives::Jobs::default(),
         desktop: desktop::Desktop::default(),
     };
@@ -4822,6 +4861,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     if !rescue::is_rescue() {
         authd.guest_at_start();
         authd.find_file_services();
+        authd.open_served_folders_of_earlier();
     }
     authd.run_loop().map_err(|e| util::failed(&"authd", e))?;
     let _ = fs::remove_file(accounts::SOCKET);

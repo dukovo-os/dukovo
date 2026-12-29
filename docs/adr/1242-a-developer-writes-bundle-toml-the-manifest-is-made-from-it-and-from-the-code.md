@@ -32,6 +32,16 @@ and it drifts from them.
   so a program for another computer is read too. What the code uses with no
   record, such as notifications or a listening socket, is read from the
   names of its functions.
+- **What an app offers AI clients needs no step of its own.** The
+  `commands/` folder stays in the source tree, so that a review sees what a
+  change does to the app's interface, and the tests that DukUI's macros
+  write make it. The macros also leave a hash of each declaration in the
+  program. `dukovo run` and `dukovo pack` compare those with the ones the
+  folder was last written from, and have the tests write it when they
+  differ: `run` beside the app, which does not wait for it, and `pack` and
+  `publish` before they make the bundle. In a job nothing is written, and a
+  folder that differs is refused, since what is packed there is what was
+  reviewed. A file whose commands the program does not have is an error.
 - **Code that uses what is not asked for is an error** that prints the
   lines to add. Nothing is added to a manifest behind the developer's
   back.

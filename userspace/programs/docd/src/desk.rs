@@ -6,9 +6,9 @@
 
 use std::collections::BTreeMap;
 
-use file_work::ask::{ITEMS_MAX, OPEN_MAX, Refusal, Work};
+use file_work::ask::{Client, ITEMS_MAX, OPEN_MAX, Refusal, Work};
 use file_work::plan::{Act, Item, can_lead};
-use file_work::{is_plain, split};
+use file_work::{is_plain, ledger, split, trash};
 
 use crate::who::Who;
 
@@ -47,6 +47,8 @@ pub enum Open {
     Choosing(u64),
     /// What is in a file is read.
     Inside,
+    /// It follows a file in its hands.
+    Watches,
 }
 
 /// One connection.
@@ -124,6 +126,7 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
     let is_act = match &work.act {
         Act::Undo | Act::Empty | Act::Look => false,
         Act::Point(to) => can_lead(to),
+        Act::Share(_) => items.iter().all(|item| work.act.rights(&item.path).is_some()),
         Act::Pack(pack) => {
             // All of them go into one archive, which takes nobody's name: a
             // job that goes on after a power cut knows by an item that is
@@ -134,10 +137,28 @@ pub fn check(work: &Work) -> Result<(), Refusal> {
         }
         _ => true,
     };
+    let has_ledger = work.ledger.is_some();
     let sound = is_act
+        && work.client.as_ref().is_none_or(is_client)
         && items.iter().all(|item| is_sound(&work.act, item))
+        && items.iter().filter_map(|item| item.entry.as_ref()).all(|entry| {
+            // One that nobody would write down is a mistake.
+            has_ledger && ledger::is_entry(entry)
+        })
+        && work
+            .ledger
+            .as_ref()
+            .is_none_or(|name| matches!(work.act, Act::Copy | Act::Move) && ledger::is_name(name))
         && (!items.is_empty() || work.items.more);
     if sound { Ok(()) } else { Err(Refusal::Words) }
+}
+
+/// Whether an AI client can go by its name, which stands in a line of a menu,
+/// and its app is one.
+fn is_client(Client { name, app }: &Client) -> bool {
+    let is_name =
+        !name.is_empty() && name.len() <= Client::NAME_MAX && !name.contains(char::is_control);
+    is_name && app.as_ref().is_none_or(|app| !app.id.is_empty())
 }
 
 fn is_sound(act: &Act, item: &Item) -> bool {
@@ -160,7 +181,7 @@ fn is_sound(act: &Act, item: &Item) -> bool {
         | Act::MakeFile
         | Act::Pack(_)
         | Act::Unpack(_) => to.is_some_and(is_file),
-        Act::PutBack => to.is_none_or(is_file),
+        Act::PutBack => trash::holds(&item.path) && to.is_none_or(is_file),
         _ => to.is_none(),
     }
 }
@@ -168,14 +189,53 @@ fn is_sound(act: &Act, item: &Item) -> bool {
 #[cfg(test)]
 mod tests {
     use file_work::archive::{Format, Pack, Unpack};
-    use file_work::ask::{ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
+    use file_work::ask::{Client, ITEMS_MAX, Items, OPEN_MAX, Refusal, Work};
+    use file_work::ledger;
     use file_work::plan::{Act, Item, Rights};
 
     use super::{Desk, Open, check};
-    use crate::who::Who;
+    use crate::who::{AppKey, Who};
 
     fn work(act: Act, items: &[Item]) -> Work {
-        Work { act, items: Items { items: items.to_vec(), more: false }, check: false }
+        let items = Items { items: items.to_vec(), more: false };
+        Work { act, items, check: false, ledger: None, client: None }
+    }
+
+    #[test]
+    fn only_a_copy_or_a_move_has_a_ledger_and_lines_for_it() {
+        let item = |entry: &str| Item { entry: Some(entry.into()), ..Item::going("/a/b", "/c/d") };
+        let work = |act: Act, name: Option<&str>, item: Item| {
+            let ledger = name.map(str::to_owned);
+            check(&Work { ledger, ..work(act, &[item]) })
+        };
+        let photos = Some("photos");
+        assert_eq!(work(Act::Copy, photos, item("one")), Ok(()));
+        assert_eq!(work(Act::Move, photos, Item::going("/a/b", "/c/d")), Ok(()));
+        for refused in [
+            work(Act::Link, photos, item("one")),
+            work(Act::Copy, None, item("one")),
+            work(Act::Copy, Some("../photos"), item("one")),
+            work(Act::Copy, Some(".profile"), item("one")),
+            work(Act::Copy, photos, item("one\ntwo")),
+            work(Act::Copy, photos, item(&"a".repeat(ledger::ENTRY_MAX + 1))),
+        ] {
+            assert_eq!(refused, Err(Refusal::Words));
+        }
+    }
+
+    #[test]
+    fn a_client_goes_by_a_name_that_stands_in_a_line() {
+        let work = |name: &str, id: Option<&str>| {
+            let work = work(Act::Copy, &[Item::going("/a/b", "/c/d")]);
+            let app = id.map(|id| AppKey { id: id.into(), key: String::new() });
+            check(&Work { client: Some(Client { name: name.into(), app }), ..work })
+        };
+        assert_eq!(work("Helper of Dana", None), Ok(()));
+        assert_eq!(work("Helper", Some("org.example.draw")), Ok(()));
+        assert_eq!(work("Helper", Some("")), Err(Refusal::Words));
+        for refused in ["", "one\ntwo", &"a".repeat(Client::NAME_MAX + 1)] {
+            assert_eq!(work(refused, None), Err(Refusal::Words));
+        }
     }
 
     fn pack(format: Format, locked: bool) -> Act {
@@ -185,17 +245,20 @@ mod tests {
     #[test]
     fn work_that_makes_no_sense_is_refused() {
         let (path, to) = (Item::new("/a/b"), Item::going("/a/b", "/c/d"));
+        let thrown = "/users/dana/.local/share/Trash/files/b";
         let free = Item { free: true, ..to.clone() };
         for (act, item) in [
             (Act::Copy, &to),
             (Act::Move, &to),
             (Act::Link, &to),
             (Act::Rename, &Item::going("/a/b", "/a/d")),
-            (Act::PutBack, &path),
-            (Act::PutBack, &to),
+            (Act::PutBack, &Item::new(thrown)),
+            (Act::PutBack, &Item::going(thrown, "/c/d")),
+            (Act::PutBack, &Item::new("/volumes/STICK/.Trash-1000/files/b/c")),
             (Act::Trash, &path),
             (Act::Delete, &path),
             (Act::Rights(Rights::default()), &path),
+            (Act::Share([("/a/b".into(), Rights::default())].into()), &path),
             (Act::Point("../e".into()), &path),
             (Act::MakeFolder, &Item::going("", "/a/new")),
             (Act::MakeFile, &Item::going("", "/a/new")),
@@ -208,11 +271,15 @@ mod tests {
         }
         for (act, item) in [
             (Act::Point(String::new()), &path),
+            (Act::Share([("/a".into(), Rights::default())].into()), &path),
             (Act::Point("/e".into()), &to),
             (Act::Undo, &path),
             (Act::Empty, &path),
             (Act::Look, &path),
             (Act::Copy, &path),
+            // What is in no Trash does not come out of one.
+            (Act::PutBack, &path),
+            (Act::PutBack, &to),
             (Act::Unpack(Unpack::default()), &path),
             (pack(Format::Zip, false), &path),
             (pack(Format::Zip, false), &to),

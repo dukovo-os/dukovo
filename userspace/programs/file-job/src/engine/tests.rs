@@ -18,6 +18,9 @@ use crate::talk::Talk;
 
 mod acts;
 mod chance;
+mod handed;
+mod ledger;
+mod old;
 mod pack;
 mod root;
 mod unpack;
@@ -68,13 +71,17 @@ struct Starter<'a> {
     said: Vec<Report>,
     /// How many reports there were at its last answer.
     answered: usize,
+    /// Whether no time passes for it, whatever the job does.
+    is_still: bool,
     /// What it says once this many calls were made.
     says: Option<(u64, Word)>,
     answer: Answer,
     /// The passwords it knows, the last one first.
     passwords: Vec<&'static str>,
     /// Where the job said that folders are copied to, before the power cut.
-    named: Vec<(String, String)>,
+    named: Vec<(String, String, Option<u64>)>,
+    /// The steps that it said before that.
+    noted: Vec<Step>,
 }
 
 impl<'a> Starter<'a> {
@@ -84,20 +91,36 @@ impl<'a> Starter<'a> {
             model,
             said: Vec::new(),
             answered: 0,
+            is_still: false,
             says: None,
             answer,
             passwords: Vec::new(),
             named: Vec::new(),
+            noted: Vec::new(),
+        }
+    }
+
+    /// Has the `items` go where the job said that they do, for the job that
+    /// goes on after the power cut.
+    fn name(&self, items: &mut [Item]) {
+        for (path, to, sum) in &self.named {
+            for item in items.iter_mut().filter(|item| item.path == *path) {
+                *item = Item { sum: *sum, ..Item::going(&**path, &**to) };
+            }
         }
     }
 }
 
 impl Talk for Starter<'_> {
     fn say(&mut self, report: Report) {
-        if let Report::Named { path, to } = &report
-            && self.model.cut.lock().unwrap().is_none()
-        {
-            self.named.push((path.clone(), to.clone()));
+        if self.model.cut.lock().unwrap().is_none() {
+            match &report {
+                Report::Named { path, to, sum } => {
+                    self.named.push((path.clone(), to.clone(), *sum));
+                }
+                Report::Steps(steps) => self.noted.extend(steps.iter().cloned()),
+                _ => {}
+            }
         }
         self.said.push(report);
     }
@@ -130,7 +153,8 @@ impl Talk for Starter<'_> {
     }
 
     fn elapsed(&self) -> Duration {
-        Duration::from_millis(self.model.now().calls)
+        let calls = if self.is_still { 0 } else { self.model.now().calls };
+        Duration::from_millis(calls)
     }
 }
 

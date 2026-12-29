@@ -246,9 +246,10 @@ Init: /system/commands/spark is process 1
   link stays one, as _resolv.conf_'s to *resolved*(8)'s file and
   _ssl/certs/ca-certificates.crt_'s to the root certificates
   (*dukovo-certificates*(7)) do. A file
-  already there is never replaced, so an update can add settings without
-  undoing edits. On Dukovo's root the first boot copies them all; with
+  already there is not replaced by this. On Dukovo's root the first boot copies them all; with
   _/system/settings_ in memory, every boot does.
+. At the first start of a new release from a slot, it brings the settings
+  up to date (*SETTINGS AFTER AN UPDATE* below).
 . It listens at _/system/live/spark/control_.
 . With no program on the command line, as on a normal boot, it starts
   the services that _/system/settings/spark/services_ enables, the lowest
@@ -337,7 +338,7 @@ admin.hardware = true
 
 Spark reads a service's file at boot and again each time it starts the
 service, and keeps a copy of each file that read in
-_/system/state/spark/good_. A file that does not read never takes a
+_/system/state/spark/last-good_. A file that does not read never takes a
 service down: Spark logs which line is wrong and why, once, and runs the
 last copy that read; a service whose file never read is not started. A
 file added since boot is read when *start* first names its service. An
@@ -1222,6 +1223,34 @@ Boot QEMU with a disk image of your own, formatted with *mkfs.fat*, and
 find it at _/volumes/vda_:
 
 	./ob run -- -drive file=disk.img,if=none,id=d0,format=raw -device virtio-blk-pci,drive=d0
+
+# SETTINGS AFTER AN UPDATE
+
+The first start of a release brings the settings that an older one left up
+to date with it, before any service starts (ADR 1362):
+
+- A default setting that nobody edited becomes this release's. It is one
+  that says what an earlier release shipped, which
+  _/system/settings/spark/shipped_ records, and
+  _/system/resources/earlier-settings_ for releases of before the record.
+- An edited service file (*service.toml*(5)) keeps each change, a right
+  taken away included, and says what this release says for the rest. So it
+  gets the rights that the release ships for the service, less those that
+  were taken away and with those that were added by hand, and no others.
+  One that names another program, account or container is left as it is.
+  Override files are kept the same way.
+- Any other edited setting stays as it is, and so does a link.
+
+Beside an edited file, _name_*.before* is what the file was, and
+_name_*.default* is what the release ships. The sign-in screens and an
+alert name each such file. The log has a line of how many files changed:
+
+```
+spark: brought the settings up to date with this release: 13 changed; edited ones to look at: 1
+```
+
+Each file is replaced whole, and a start that was cut short is made up for
+at the next.
 
 # FILES
 

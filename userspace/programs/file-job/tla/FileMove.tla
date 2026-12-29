@@ -47,6 +47,14 @@
 (* `ByNotes` FALSE an undo moves back whatever has a file's name, and TLC   *)
 (* finds one that was at the target before, moved away (configurations     *)
 (* `ob test tla` does not run).                                            *)
+(*                                                                         *)
+(* Not in it, and held by the program's own tests alone: a drive that      *)
+(* cannot be written out, after which every original of it has to stay; a  *)
+(* name that is taken and waits for the person's answer while others go    *)
+(* on, and what comes to that name meanwhile; a copy that takes several    *)
+(* steps, with the original changed between two of them; and a drive of    *)
+(* another computer, which gives files other numbers and leads to one      *)
+(* folder by two ways.                                                     *)
 (***************************************************************************)
 EXTENDS Naturals, FiniteSets, TLC
 

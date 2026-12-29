@@ -35,6 +35,7 @@ use crate::Env;
 use crate::cli::{Command, Given, Group, flag};
 use crate::key;
 use crate::machine::{self, Machine, Stream, Wanted};
+use crate::offers;
 use crate::outside::{LINE_MOST, Lines, each_line};
 use crate::pack::{self, For};
 use crate::packages::{self, Part};
@@ -136,6 +137,7 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     pictures::forget(&pictures)?;
     let mut tests = ready.cargo().host("test");
     tests.envs([pictures.variable()]);
+    let offers = offers::Tested::by(&mut tests, &ready)?;
     let keep = ready.cargo().folder();
     let explored = time.map(|_| explore::Explorers::new(&keep)).transpose()?;
     if let Some(explored) = &explored {
@@ -144,6 +146,7 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     let mut results = host_tests(tests, name, &given.rest, |results, line| {
         hear(env, results, line, "here");
     })?;
+    offers.end(env, &ready)?;
     if let (Some(time), Some(explored)) = (time, explored) {
         explore::go_on(env, &pictures, &keep, explored.all()?, time, &mut results)?;
     }
@@ -171,7 +174,7 @@ fn run_tests(env: &Env, given: &Given, name: Option<&str>) -> Result<Ran> {
     }
     pictures::say(env, &pictures)?;
     report::leave("test", || Ok(json!(for_report(&results, on_a_machine, &pictures)?)))?;
-    finish(env, given.value("junit"), &ready, &results, began.elapsed())?;
+    finish(env, given.value("junit"), name, &ready, &results, began.elapsed())?;
     let pictures = pictures.count().context(|| "counting the golden pictures".to_string())?;
     Ok(Ran { tests: results.count(Outcome::Passed), on_a_machine, pictures })
 }
@@ -225,7 +228,7 @@ pub fn on_this_computer(env: &Env, name: Option<&str>) -> Result<()> {
         env.say.news(Tone::Notice, "note", &text, &[]);
     }
     pictures::say(env, &pictures)?;
-    finish(env, None, &ready, &results, began.elapsed())
+    finish(env, None, name, &ready, &results, began.elapsed())
 }
 
 /// Says why a bundle of files cannot be tested.
@@ -469,6 +472,7 @@ fn tests_in_words(count: usize) -> String {
 fn finish(
     env: &Env,
     junit: Option<&str>,
+    name: Option<&str>,
     ready: &Ready,
     results: &Results,
     took: Duration,
@@ -478,7 +482,21 @@ fn finish(
         let xml = results::junit(&ready.package.name, &results.cases, ON_A_DUKOVO);
         crate::outside::replace(&path, xml.as_bytes())?;
     }
-    summary(env, results, took.as_secs_f64());
+    verdict(env, name, results, took.as_secs_f64())
+}
+
+/// Says what came of the tests whose names contain `name`, or of all. None at
+/// all is not said to have passed.
+fn verdict(env: &Env, name: Option<&str>, results: &Results, seconds: f64) -> Result<()> {
+    if results.cases.is_empty() {
+        if let Some(name) = name {
+            return Err(Error::new(format!("no test has `{}` in its name", printable(name, 100))));
+        }
+        let text = "No tests yet. A function in src/ marked #[test] is one.";
+        env.say.news(Tone::Notice, "note", text, &[("passed", json!(0))]);
+        return Ok(());
+    }
+    summary(env, results, seconds);
     match results.count(Outcome::Failed) {
         0 => Ok(()),
         failed => Err(Error::new(format!("{} failed", tests_in_words(failed)))),

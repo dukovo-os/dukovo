@@ -10,6 +10,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io;
 use std::path::Path;
+use std::time::SystemTime;
 
 use super::FileErrorKind;
 
@@ -28,21 +29,36 @@ pub(super) fn attribute(_path: &Path, _name: &str) -> io::Result<Option<Vec<u8>>
 }
 
 /// What of a file's permissions a new one in its place keeps: nothing.
-#[derive(Clone, Copy)]
 pub(super) struct Mode;
 
-pub(super) fn mode_of(_file: &Metadata) -> Mode {
-    Mode
+#[expect(clippy::unnecessary_wraps, reason = "Dukovo's can fail")]
+pub(super) fn mode_of(_path: &Path, _metadata: &Metadata) -> io::Result<Mode> {
+    Ok(Mode)
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "Dukovo's can fail")]
-pub(super) fn set_mode(_file: &File, _mode: Mode) -> io::Result<()> {
+pub(super) fn set_mode(_file: &File, _mode: &Mode) -> io::Result<()> {
     Ok(())
+}
+
+/// Has a file that was written keep the time of that as it is closed.
+/// Windows sets it once more then, as if the file had changed after what was
+/// said of it, unless the time was set by hand.
+pub(super) fn keep_time(written: &File) {
+    // Where it cannot be set, a person may be asked about a change that was
+    // the app's own, and nothing is lost.
+    let _ = written.set_modified(SystemTime::now());
+}
+
+/// Whether what the system says of `one` and `other` is of the same file, as
+/// far as the standard library tells on Windows, which has no number of it.
+pub(super) fn has_same_number(_one: &Metadata, _other: &Metadata) -> bool {
+    true
 }
 
 /// Makes the file `path`, which must not be there.
 pub(super) fn create_new(path: &Path, _private: bool) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).open(path)
+    OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
 /// Windows opens no folder as a file; a name that a power cut takes from a
