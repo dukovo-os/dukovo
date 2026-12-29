@@ -89,7 +89,9 @@ fn random_use_breaks_nothing() {
 fn a_golden_image_can_be_kept_in_several_looks() {
     // ANCHOR: Variants
     // For `app.snapshot_in("chores", LOOKS)`.
-    const LOOKS: Variants = Variants::SCHEMES.union(Variants::SIZE_CLASSES);
+    const LOOKS: Variants = Variants::DEFAULT
+        .union(Variants::SCHEMES.as_checksums())
+        .union(Variants::SIZE_CLASSES.as_checksums());
     // ANCHOR_END: Variants
     assert_eq!(LOOKS.count(), 6);
 }

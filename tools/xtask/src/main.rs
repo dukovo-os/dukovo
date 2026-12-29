@@ -35,6 +35,8 @@ mod elf;
 mod fixture;
 mod frames;
 mod golang;
+#[cfg(test)]
+mod golden_sizes;
 mod grub;
 mod grub_theme;
 mod identity;

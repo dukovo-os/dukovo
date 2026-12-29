@@ -31,6 +31,7 @@ use crate::launch::{self, Request};
 use crate::log;
 use crate::notification::Outbox;
 use crate::rng::Rng;
+use crate::stored::store::OWN;
 use crate::window_tree::env::Shared;
 use crate::{DateTime, Text};
 
@@ -82,6 +83,7 @@ pub(super) fn run(mut app: App) -> Result {
     let platform = Wayland::connect().map_err(|error| desktop_error(&id, &error))?;
     let mut host = app.host(platform, folders, catalog, bundle.clone())?;
     if past.records() {
+        crate::game::replay::write_in(data.join(OWN));
         host.shows_beside(Copies::of_this_program(&data, host.waker(), None));
     }
     past.opens(&mut host, windows, request.told()).map_err(|error| desktop_error(&id, &error))?;
@@ -209,6 +211,7 @@ fn run_developed(
     host.run_with(|host| {
         match Told::take() {
             Some(Told::End) => {
+                host.games_leave();
                 past.leave(host);
                 return false;
             }

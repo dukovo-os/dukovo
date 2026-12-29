@@ -25,9 +25,12 @@ use crate::layout::{
 };
 use crate::menu::Entry;
 use crate::render::Transform;
-use crate::style::{Border, Color, ControlSize, Elevation, Outline, Scheme};
+use crate::style::{Border, Color, ControlSize, Elevation, Ground, Outline, Scheme};
 use crate::widget::probe::{Tracer, probe, reading};
-use crate::widget::{Event, Focus, KeyEvent, KeySet, PointerPhase, pointer, wheel};
+use crate::widget::{
+    Event, Focus, KeyEvent, KeySet, PointerButton, PointerEvent, PointerKind, PointerPhase,
+    pointer, wheel,
+};
 use crate::{Attributes, Commands, Text, col, menu, menu_bar, row};
 
 type E = Element<()>;
@@ -219,6 +222,56 @@ fn a_border_is_drawn_inside_the_edge() {
     let focus = tokens.color_named("focus").unwrap();
     assert_eq!(pixel(&data, 40, 0, 10), [focus.red, focus.green, focus.blue, focus.alpha]);
     assert_eq!(pixel(&data, 40, 10, 10), token(tokens, Token::Accent));
+}
+
+#[test]
+fn a_pane_has_its_own_ground_to_its_edges() {
+    let tokens = Resolved::built_in();
+    let view = row![col![probe(20.0, 20.0)].padding(10.0).ground(Ground::Pane), probe(10.0, 10.0)];
+    let data = pixels(&mut shown(&view.spacing(5.0), 60.0, 40.0), 60, 40);
+    for (across, down) in [(0, 0), (5, 20), (39, 39)] {
+        assert_eq!(pixel(&data, 60, across, down), token(tokens, Token::Pane));
+    }
+    assert_eq!(pixel(&data, 60, 20, 20), token(tokens, Token::Accent), "its content is over it");
+    assert_eq!(pixel(&data, 60, 42, 20), token(tokens, Token::Background), "beside it");
+}
+
+#[test]
+fn an_upright_divider_is_as_high_as_the_row_it_stands_in() {
+    let tokens = Resolved::built_in();
+    let view = row![probe(20.0, 20.0), crate::divider().vertical(), probe(20.0, 40.0)];
+    let data = pixels(&mut shown(&view.spacing(0.0), 60.0, 40.0), 60, 40);
+    for down in [0, 20, 39] {
+        assert_eq!(pixel(&data, 60, 20, down), token(tokens, Token::Border));
+    }
+    assert_eq!(pixel(&data, 60, 21, 20), token(tokens, Token::Accent), "it is one pixel wide");
+}
+
+#[test]
+fn words_on_a_chosen_ground_have_the_color_that_reads_there() {
+    let tokens = Resolved::built_in();
+    let inked = || {
+        let words = crate::canvas(|painter, cx| {
+            painter.fill(&Rect::new(Point::new(0.0, 0.0), cx.size()), cx.ink(Token::Muted));
+        });
+        col![words.width(Length::Fixed(20.0)).height(Length::Fixed(20.0))].padding(10.0)
+    };
+    let data = pixels(&mut shown(&inked(), 40.0, 40.0), 40, 40);
+    assert_eq!(pixel(&data, 40, 20, 20), token(tokens, Token::Muted));
+    assert_eq!(pixel(&data, 40, 5, 20), token(tokens, Token::Background));
+
+    let data = pixels(&mut shown(&inked().ground(Ground::Chosen), 40.0, 40.0), 40, 40);
+    let border = tokens.color_named("item.selected.border").unwrap();
+    let border = [border.red, border.green, border.blue, border.alpha];
+    assert_eq!(pixel(&data, 40, 0, 20), border);
+    assert_ne!(pixel(&data, 40, 0, 0), border, "its corners are round");
+    let (ink, muted) = (pixel(&data, 40, 20, 20), token(tokens, Token::Muted));
+    assert!(ink[..3].iter().zip(&muted[..3]).all(|(ink, muted)| ink >= muted) && ink != muted);
+
+    // A pane on it is a ground of its own again.
+    let view = col![inked().ground(Ground::Pane)].ground(Ground::Chosen);
+    let data = pixels(&mut shown(&view, 40.0, 40.0), 40, 40);
+    assert_eq!(pixel(&data, 40, 20, 20), muted);
 }
 
 #[test]
@@ -526,6 +579,30 @@ fn a_reader_s_asks_reach_the_widget_and_the_commands_its_element_offers() {
     assert_eq!(target.seen.borrow().len(), seen, "the probe offers none of these");
     assert!(window.perform(&ask(Asks::Focus, None)).handled, "every node takes the focus");
     assert!(matches!(target.seen.borrow().last(), Some(Event::Action(Action::Focus))));
+}
+
+#[test]
+fn a_press_that_nothing_takes_sends_the_command_of_what_it_is_outside_of() {
+    let control =
+        Tracer { act: Some(Act::new(Rc::new(Save), Route::Own)), ..Tracer::new(40.0, 20.0) };
+    let ground = || Tracer { handles: false, ..Tracer::new(40.0, 20.0) }.element::<Save>();
+    let view: Element<Save> =
+        col![control.element::<Save>(), ground().on_press_outside(Save), ground()].spacing(0.0);
+    let mut window = WindowTree::new(Env::for_tests());
+    window.show(&view.node);
+    window.layout(Size::new(100.0, 100.0));
+    let mut sent_at = |at: (f64, f64), button| {
+        let at = Point::new(at.0, at.1);
+        let press =
+            PointerEvent::builder(PointerKind::Mouse, PointerPhase::Down, at, Duration::ZERO);
+        window.event(&Event::Pointer(press.of_button(button, &[button]))).sent
+    };
+    let beside = sent_at((5.0, 55.0), PointerButton::Primary);
+    assert_eq!(beside.len(), 1);
+    assert_eq!(beside[0].0, [1], "it is the element's own command");
+    assert!(sent_at((5.0, 30.0), PointerButton::Primary).is_empty(), "the press is on it");
+    assert_eq!(sent_at((5.0, 5.0), PointerButton::Primary).len(), 1, "the control's own alone");
+    assert!(sent_at((5.0, 55.0), PointerButton::Secondary).is_empty(), "it opens a menu");
 }
 
 #[test]

@@ -19,7 +19,9 @@
 //! and gives the focus back finds where it was the same way ([`NodeRef`]).
 //! Of itself the focus never leaves a surface for the window or another
 //! surface, and nothing gives it to what a modal dialog keeps the person
-//! from. When the focus lands somewhere wrong, compare the window's stops
+//! from. A cover, a plate over a scene that waits, does as much for the
+//! scene: what it lies over is no stop while it shows, and it takes the
+//! focus as it comes. When the focus lands somewhere wrong, compare the window's stops
 //! (`stops`) with the view: an unplaced node or one whose widget is
 //! disabled is no stop.
 
@@ -128,6 +130,9 @@ pub(crate) struct Held {
     /// Whether the ring shows: after the keyboard moved the focus or was
     /// typed with, until the pointer or a touch is used.
     pub(crate) ring: bool,
+    /// Whether the person's keys brought the focus where it is, rather than
+    /// the app, the window or a press.
+    led: bool,
     /// Whether the keyboard left the window and its surfaces for another
     /// program's, where a ring would promise that keys go to it.
     away: bool,
@@ -168,6 +173,19 @@ impl WindowTree {
         }
     }
 
+    /// Whether the person's keys brought the focus where it is, so that they
+    /// may want to know what is there.
+    pub(crate) fn is_led(&self) -> bool {
+        self.focus.led
+    }
+
+    /// Notes that a key of the person's brought the focus where it is, which
+    /// the ring shows.
+    pub(crate) fn note_led(&mut self) {
+        self.focus.led = true;
+        self.show_ring(true);
+    }
+
     /// Gives the focus to the widget at `path`, or takes it from every
     /// widget. Returns the move when the focus is somewhere else now.
     pub(crate) fn set_focus(&mut self, path: Option<Vec<usize>>) -> Option<Moved> {
@@ -176,13 +194,15 @@ impl WindowTree {
 
     /// Gives the focus as [`WindowTree::set_focus`] does, scrolling what
     /// takes it into sight only if `reveals`. A widget that a modal dialog
-    /// keeps the person from is not given it.
+    /// or a cover keeps the person from is not given it.
     fn give_focus(&mut self, path: Option<Vec<usize>>, reveals: bool) -> Option<Moved> {
-        if path == self.focus.path || path.as_deref().is_some_and(|path| self.is_behind(path)) {
+        let kept_from = |path: &[usize]| self.is_behind(path) || self.is_covered(path);
+        if path == self.focus.path || path.as_deref().is_some_and(kept_from) {
             return None;
         }
         self.repaint_focus();
         let from = self.focus.path.take();
+        self.focus.led = false;
         self.note_focus(path.clone());
         if let Some(path) = &path {
             self.remember(path);
@@ -198,6 +218,16 @@ impl WindowTree {
     /// Whether the widget at `path` is behind a modal dialog.
     fn is_behind(&self, path: &[usize]) -> bool {
         self.modal.is_some_and(|modal| path.first().is_none_or(|root| *root < modal))
+    }
+
+    /// Whether the widget at `path` is in what a cover lies over.
+    pub(crate) fn is_covered(&self, path: &[usize]) -> bool {
+        let mut node = self.root.as_ref();
+        path.iter().any(|&child| {
+            let covered = node.is_some_and(|node| child < covered_to(node));
+            node = node.and_then(|node| node.children.get(child));
+            covered
+        })
     }
 
     /// The widget at `path`, to be found again in later views.
@@ -260,7 +290,7 @@ impl WindowTree {
         let first = self.surfaces_from.unwrap_or(usize::MAX);
         let was = old.first().copied().unwrap_or(0);
         let within = |root: usize| if was >= first { root == was } else { root < first };
-        taking_place(self.root.as_ref()?, old, &within)
+        taking_place(self.root.as_ref()?, old, &self.focus.remembered, &within)
     }
 
     /// The window's regions that F6 goes round, in view order, each with
@@ -338,7 +368,9 @@ impl WindowTree {
                 items.get(next)?.clone()
             }
         };
-        self.set_focus(Some(target)).map(|moved| Moved { chooses, ..moved })
+        let moved = self.set_focus(Some(target));
+        self.note_led();
+        moved.map(|moved| Moved { chooses, ..moved })
     }
 
     /// The arrow `step` a key in the group around the focus stands for:
@@ -385,7 +417,7 @@ impl WindowTree {
         let node = node_at(self.root.as_ref()?, path)?;
         let mut marked = None;
         walk(node, &mut path.to_vec(), &mut |node, at| {
-            if marked.is_none() && node.modifiers.initial_focus {
+            if marked.is_none() && node.modifiers.initial_focus && !self.is_covered(at) {
                 let takes = focusable(node) != Focus::None;
                 marked = if takes { Some(at.to_vec()) } else { first_of(node, at, takes_asked) };
             }
@@ -429,12 +461,32 @@ impl WindowTree {
     /// new widget at the place of the one it was in, what that gives it to;
     /// in a group, the item now at its place or the one before; elsewhere the
     /// next stop among its siblings, else the one before, else the first
-    /// stop inside the nearest node around it that holds one. Returns the
-    /// move when the focus is somewhere else now.
+    /// stop inside the nearest node around it that holds one. A cover that
+    /// has come since takes the focus from wherever it is in the window.
+    /// Returns the move when the focus is somewhere else now.
     pub(crate) fn refocus(&mut self) -> Option<Moved> {
+        let entered = self.stop_of_new_cover();
         let moved = self.find_focus_again();
         self.focus.made_from = coming_serial();
-        moved
+        entered.and_then(|stop| self.set_focus(Some(stop))).or(moved)
+    }
+
+    /// Where the focus goes in a cover that was made since the focus was last
+    /// put or looked for: what is marked `.initial_focus()` in it, or its
+    /// first stop. None while a surface over the window has the focus.
+    fn stop_of_new_cover(&self) -> Option<Vec<usize>> {
+        let layer = self.focus.path.as_deref().and_then(|path| path.first());
+        if self.surfaces_from.zip(layer).is_some_and(|(surfaces, layer)| *layer >= surfaces) {
+            return None;
+        }
+        let mut cover = None;
+        walk(self.root.as_ref()?, &mut Vec::new(), &mut |node, at| {
+            if node.serial >= self.focus.made_from && covers(node) {
+                cover = Some(at.to_vec());
+            }
+        });
+        let cover = cover?;
+        self.marked_within(&cover).or_else(|| self.stop_within(&cover))
     }
 
     fn find_focus_again(&mut self) -> Option<Moved> {
@@ -711,11 +763,29 @@ fn gather(
         Focus::None if node.modifiers.still => return,
         Focus::None => {}
     }
-    for (index, child) in node.children.iter().enumerate() {
+    for (index, child) in node.children.iter().enumerate().skip(covered_to(node)) {
         path.push(index);
         gather(child, path, remembered, stops);
         path.pop();
     }
+}
+
+/// Whether `node` shows and is a cover.
+fn covers(node: &Retained) -> bool {
+    node.laid.placed && node.state.as_ref().is_some_and(|widget| widget.covers())
+}
+
+/// How many of the children of `node` its last cover lies over: those before
+/// it.
+pub(super) fn covered_to(node: &Retained) -> usize {
+    node.children.iter().rposition(covers).unwrap_or(0)
+}
+
+/// The children of `node` that show and that no cover lies over, each with
+/// its place among them all.
+pub(super) fn in_reach(node: &Retained) -> impl Iterator<Item = (usize, &Retained)> {
+    let children = node.children.iter().enumerate().skip(covered_to(node));
+    children.filter(|(_, child)| child.laid.placed)
 }
 
 /// Whether the widget of `node` says it is the chosen one of its group's
@@ -860,10 +930,12 @@ fn serials(node: &Retained, into: &mut HashSet<u64>) {
 }
 
 /// Where the focus goes when the node it was on at `old` has left the
-/// view, in the children of `root` that `within` takes.
+/// view, in the children of `root` that `within` takes: to a group, where
+/// Tab lands on it.
 fn taking_place(
     root: &Retained,
     old: &[usize],
+    remembered: &HashMap<u64, Vec<usize>>,
     within: &dyn Fn(usize) -> bool,
 ) -> Option<Vec<usize>> {
     if let Some(group) = group_above(root, old) {
@@ -890,11 +962,11 @@ fn taking_place(
             let mut path = parent.to_vec();
             path.push(at);
             let mut found = Vec::new();
-            item_paths(child, &mut path, &mut found);
+            gather(child, &mut path, remembered, &mut found);
             if at >= index { after.extend(found) } else { before.extend(found) }
         }
         if let Some(found) = after.into_iter().next().or_else(|| before.pop()) {
-            return Some(found);
+            return Some(found.landing);
         }
     }
     None

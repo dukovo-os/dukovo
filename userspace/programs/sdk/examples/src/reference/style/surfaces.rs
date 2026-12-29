@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Borders, shadows, outlines and sizes, by the card of a recipe.
+//! Borders, grounds, shadows, outlines and sizes, by the card of a recipe.
 
 use dukui::access::Role;
 use dukui::prelude::*;
-use dukui::style::{Border, ControlSize, Corner, Elevation};
+use dukui::style::{Border, ControlSize, Corner, Elevation, Ground};
 use dukui::testing::TestApp;
 
 use crate::shown;
@@ -46,7 +46,11 @@ impl Component for Recipe {
                 button(DishCommand::Cook).into_element().control_size(ControlSize::Large),
                 // ANCHOR_END: ControlSize
             ]
-            .align(Align::Center),
+            .align(Align::Center)
+            .padding(Space::Related)
+            // ANCHOR: Ground
+            .ground(Ground::Pane),
+            // ANCHOR_END: Ground
             // ANCHOR: Scheme
             // A part that stays dark in every scheme, as around a video.
             card(text(t!("dish-timer")).display()).into_element().scheme(Scheme::Dark),
@@ -70,6 +74,11 @@ fn border_picture() -> App {
 
 #[dukui::preview]
 fn elevation_picture() -> App {
+    border_picture()
+}
+
+#[dukui::preview]
+fn ground_picture() -> App {
     border_picture()
 }
 

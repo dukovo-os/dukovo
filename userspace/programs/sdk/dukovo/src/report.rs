@@ -107,7 +107,9 @@ pub struct FailedTest {
 pub struct Picture {
     /// Its name.
     pub name: String,
-    /// As it was, unless it is new.
+    /// None was before.
+    pub is_new: bool,
+    /// As it was, unless it is new or only its checksum is kept.
     pub before: Option<PathBuf>,
     /// As it is now.
     pub now: PathBuf,

@@ -69,7 +69,9 @@ _target/userspace/_).
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
 	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
-	the last two of which the kernel's patched crates need too), scdoc,
+	the last two of which the kernel's patched crates need too), the
+	libraries that Python's port builds a Python for the host with (zlib,
+	OpenSSL, libffi, bzip2 and liblzma, with their headers), scdoc,
 	mandoc and mdBook. For anything missing, print the exact install
 	command for Debian, Ubuntu, Fedora or Arch Linux. Also report whether KVM is usable (without it QEMU still works,
 	only slower), whether GDB is installed for *run --gdb*, and whether
@@ -782,8 +784,9 @@ _target/userspace/_).
 	file of a card that asks the person), *desktop-json* (the desktop's
 	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
-	*bundled*(8) lists them) and *own-launcher* (a person's own launcher,
-	as its file and as the command it starts).
+	*bundled*(8) lists them), *own-launcher* (a person's own launcher,
+	as its file and as the command it starts) and *rubble-wall* (a wall
+	of the game Rubble Rebound, as people send each other).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -3541,12 +3544,17 @@ _recipe.toml_
 	packing does not check for their libraries (ADR 0900); and
 	*runs_with*, _your-access_ (the default, as command-line tools run)
 	or _sandbox_, for commands that run in the bundle's sandbox with what
-	its permissions give, as the desktop's games do (ADR 0950); its
+	its permissions give; its
 	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
 	them; and *[bundle.actions]*, with the *description*, *kinds* and
 	*client* that _bundle.toml_ has (see *app*), for an app whose
 	_commands_ and _skills_ folders give the *actions* of its manifest
-	(ADR 1044).
+	(ADR 1044). A bundle made from an app's project in this repository
+	names the project's folder with *app* and says only its *id*, its
+	*name*, its command and what it *links*: the rest comes from the
+	project, as *dukovo pack* takes it (ADR 1320), and the project's
+	_Cargo.toml_ may name no path, no git address and no crate that only
+	this repository has.
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each

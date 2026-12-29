@@ -1,0 +1,27 @@
+name: Little Sail
+moves: sways 20
+dives: lowest 2
+
+star A 60 262 Prism
+star B 420 262 Prism
+star C 350 330 Seed
+star D 130 330 Seed
+star E 240 40 Prism
+star F 365 215 Seed
+star G 240 215 Prism
+star H 115 215 Seed
+star I 240 262 Kite
+line A I Dart Kite
+line I B Kite Dart
+line B C Kite
+line C D Dart Seed Dart
+line D A Kite
+line E F Kite Dart
+line F G Dart
+line G E Seed Kite
+line E H Dart Kite
+line H G Dart
+line G I
+wave bow left A A-I I I-B B
+wave bow right C C-D D B-C D-A
+later falls both E E-F F F-G G G-E E-H H H-G

@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::{WindowTree, mark_path};
 use crate::controls::{Offered, SuggestionsAsk, TokenLook};
 use crate::text::Text;
-use crate::widget::Dirty;
+use crate::widget::{AnyWidget, Dirty};
 
 impl WindowTree {
     /// The suggestions that wait for the window, each with the path of the
@@ -61,6 +61,19 @@ impl WindowTree {
     /// Tells each widget that was due by `now` that it is. Returns whether
     /// any changed what it shows.
     pub(crate) fn tick_widgets(&mut self, now: Duration) -> bool {
+        self.each_due(now, &|widget| widget.tick(now))
+    }
+
+    /// Ends what widgets show on their way to what the view says. Returns
+    /// whether any was on its way.
+    #[cfg(feature = "testing")]
+    pub(crate) fn settle_widgets(&mut self) -> bool {
+        self.each_due(Duration::MAX, &|widget| widget.settle())
+    }
+
+    /// Has `change` change each widget that is due by `now`. Returns whether
+    /// it changed any, as it says.
+    fn each_due(&mut self, now: Duration, change: &dyn Fn(&mut dyn AnyWidget) -> bool) -> bool {
         let mut ready = Vec::new();
         self.each_wanting(&mut |node, path| {
             if node.state.as_ref().and_then(|widget| widget.due()).is_some_and(|due| due <= now) {
@@ -75,7 +88,7 @@ impl WindowTree {
                 let Some(child) = node.children.get_mut(index) else { break };
                 node = child;
             }
-            if node.state.as_mut().is_some_and(|widget| widget.tick(now)) {
+            if node.state.as_mut().is_some_and(|widget| change(&mut **widget)) {
                 mark_path(root, &path, Dirty::ALL);
                 changed = true;
             }

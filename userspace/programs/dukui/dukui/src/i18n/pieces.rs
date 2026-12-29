@@ -19,6 +19,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dukui_actions_protocol::Piece;
 use fluent_bundle::{FluentArgs, FluentValue};
@@ -47,20 +48,20 @@ fn is_mark(c: char) -> bool {
 }
 
 thread_local! {
-    static CURRENT: RefCell<Option<(Rc<Translations>, Rc<Catalog>)>> = const { RefCell::new(None) };
+    static CURRENT: RefCell<Option<(Rc<Translations>, Arc<Catalog>)>> = const { RefCell::new(None) };
 }
 
 /// Takes the translations the windows of this thread's app read, and the
 /// app's messages they were made from.
-pub(crate) fn set_current(translations: Rc<Translations>, catalog: Rc<Catalog>) {
+pub(crate) fn set_current(translations: Rc<Translations>, catalog: Arc<Catalog>) {
     CURRENT.set(Some((translations, catalog)));
 }
 
 /// What [`set_current`] took last, or English with no message of an app's.
-pub(crate) fn current() -> (Rc<Translations>, Rc<Catalog>) {
+pub(crate) fn current() -> (Rc<Translations>, Arc<Catalog>) {
     CURRENT
         .with_borrow(Clone::clone)
-        .unwrap_or_else(|| (Rc::new(Translations::english()), Rc::new(Catalog::new())))
+        .unwrap_or_else(|| (Rc::new(Translations::english()), Arc::new(Catalog::new())))
 }
 
 /// The raw value of a variable, which a select chooses on.

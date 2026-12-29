@@ -105,7 +105,7 @@ impl Identity {
 
 /// What a call saw of a file without reading it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Seen {
+pub(crate) struct Seen {
     identity: Identity,
     is_folder: bool,
     size: u64,
@@ -114,7 +114,7 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(metadata: &Metadata) -> Seen {
+    pub(crate) fn of(metadata: &Metadata) -> Seen {
         Seen {
             identity: Identity::of(metadata),
             is_folder: metadata.is_dir(),

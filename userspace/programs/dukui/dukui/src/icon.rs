@@ -44,7 +44,7 @@ use crate::window_tree::env::{Direction, Env};
 pub(crate) fn side(size: ControlSize) -> f64 {
     match size {
         ControlSize::Small | ControlSize::Regular => 16.0,
-        ControlSize::Large => 24.0,
+        ControlSize::Large | ControlSize::Scene => 24.0,
     }
 }
 

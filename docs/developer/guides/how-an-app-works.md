@@ -88,6 +88,29 @@ which:
   [AI clients](../../handbook/src/dukui-ai-clients.md). `dukovo` writes it from your
   code, and you commit it, so that a change of it is seen in a review.
 
+## In a terminal too
+
+An app with windows can work in a terminal as well, as a game that plays in text
+over SSH does. Say so in `bundle.toml`:
+
+```toml
+{{#include ../../../userspace/programs/sdk/app-build/src/bundle/guide_app.toml:terminal}}
+```
+
+The app's name, the last part of its ID, is then a way to use it from a
+terminal: the words after it reach `main`, and its input and output are the
+terminal's. `display` becomes optional, so the app also installs and runs where
+there is no desktop. `main` chooses:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/terminal.rs:start}}
+```
+
+[`can_show_windows`](reference:can_show_windows) opens nothing and does not
+wait. `dukovo run --text` runs the app at your own terminal, and `dukovo check`
+starts it with no display and `--help`, which it has to answer without a window
+and without waiting.
+
 ## Next
 
 - [Components and models](../../handbook/src/dukui-components.md), when a second window

@@ -28,7 +28,8 @@
 //! popup's placement and grab), `present` (its
 //! buffers and commits, on the render thread's own event queue once the
 //! render thread takes them), `access` (its tree for the screen reader),
-//! `seat` (the keyboard), `pointer`, `clipboard`, `primary` (the
+//! `seat` (the keyboard), `pointer`, `pointer_lock` (the pointer held for a
+//! game), `clipboard`, `primary` (the
 //! primary selection beside it), `text_input` (the input method) and `desk`
 //! (the desktop's panels, screens and windows, for desktopd alone). When
 //! a window shows nothing or the wrong thing, look at the protocol
@@ -43,6 +44,7 @@ mod every_key;
 mod find_window;
 mod foreign;
 mod pointer;
+mod pointer_lock;
 mod popup;
 mod present;
 mod primary;
@@ -175,6 +177,7 @@ struct Told {
     drags: drag::Drags,
     text_input: text_input::TextInput,
     every_key: every_key::EveryKey,
+    pointer_lock: pointer_lock::PointerLock,
     /// The number and version of the globals of Dukovo's own that a
     /// window asks for its object of.
     frame_clocks: Option<Global>,
@@ -701,6 +704,7 @@ impl Platform for Wayland {
         }
         told.text_input.forget(window);
         told.every_key.forget(window);
+        told.pointer_lock.forget(window);
         told.close_window(window);
         // The window server has read that the window is gone once it answers
         // this, and has said who has the keyboard then.
@@ -813,6 +817,17 @@ impl Platform for Wayland {
 
     fn hold_keys(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
         self.ask(|link| link.told.hold_keys(window, holds, &link.queue.handle()))
+    }
+
+    fn holds_pointers(&self) -> bool {
+        self.link.as_ref().is_some_and(|link| link.told.pointer_lock.is_offered())
+    }
+
+    fn hold_pointer(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.ask(|link| {
+            let display = link.connection.display();
+            link.told.hold_pointer(window, holds, &display, &link.queue.handle())
+        })
     }
 
     fn set_limits(&mut self, window: WindowId, limits: Limits) -> Result<(), PlatformError> {
@@ -1015,6 +1030,7 @@ impl Told {
             self.pointer.object = Some(pointer);
         } else if !has && let Some(pointer) = self.pointer.object.take() {
             self.pointer.over = None;
+            self.lose_hold();
             if let Some(times) = self.pointer.times.take() {
                 times.destroy();
             }
@@ -1079,6 +1095,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
             // Version 2 only moves where the cursor rectangle applies.
             "zwp_keyboard_shortcuts_inhibit_manager_v1" => {
                 told.every_key.manager = Some(registry.bind(name, 1, handle, ()));
+            }
+            "zwp_pointer_constraints_v1" => {
+                told.pointer_lock.constraints = Some(registry.bind(name, 1, handle, ()));
+            }
+            "zwp_relative_pointer_manager_v1" => {
+                told.pointer_lock.motions = Some(registry.bind(name, 1, handle, ()));
             }
             "zwp_text_input_manager_v3" => {
                 told.text_input.manager = Some(registry.bind(name, 1, handle, ()));

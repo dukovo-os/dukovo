@@ -22,7 +22,7 @@ use crate::widget::{Constraints, LayoutCx, Length};
 
 /// How far a sum of lengths may pass the room before it counts as too
 /// much: the rounding of floating-point sums.
-const SLACK: f64 = 1e-6;
+pub(super) const SLACK: f64 = 1e-6;
 
 /// The axis a line runs along.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +122,7 @@ struct Item {
     /// the room's and says nothing of the line's.
     fills_across: bool,
     priority: i32,
+    reflows: bool,
     /// Its length along the line, its cross length, and the length it
     /// wanted along the line, which may pass what it has.
     main: f64,
@@ -153,6 +154,7 @@ impl Item {
             stretch: align == Align::Stretch || fills_across,
             fills_across,
             priority: modifiers.shrink_priority,
+            reflows: modifiers.reflows,
             main: 0.0,
             cross: 0.0,
             need: 0.0,
@@ -267,7 +269,9 @@ impl Sizing {
     }
 
     /// Asks the children that may shorten for less room, lowest priority
-    /// first, until the line fits.
+    /// first, until the line fits. Of one priority those that wrap into
+    /// rows are asked first: one gives up more than its part as a rule, and
+    /// that room stays with the others.
     fn shorten(&mut self, cx: &mut LayoutCx<'_>, mut deficit: f64) {
         for level in priorities(&self.items) {
             let at_level: Vec<usize> = (0..self.items.len())
@@ -283,8 +287,16 @@ impl Sizing {
             if total <= 0.0 {
                 continue;
             }
+            let (rows, others): (Vec<usize>, Vec<usize>) =
+                at_level.into_iter().partition(|&i| self.items[i].reflows);
             let cut = deficit.min(total);
-            for &index in &at_level {
+            let mut theirs = 0.0;
+            for index in rows {
+                theirs += self.items[index].need;
+                deficit -= self.shorten_one(cx, index, cut * self.items[index].need / total);
+            }
+            let (cut, total) = (deficit.min(total - theirs).max(0.0), total - theirs);
+            for index in others {
                 deficit -= self.shorten_one(cx, index, cut * self.items[index].need / total);
             }
             if deficit <= SLACK {

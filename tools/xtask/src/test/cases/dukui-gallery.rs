@@ -32,11 +32,13 @@ title() { case $1 in
   choices) echo Choices ;;
   sliders) echo Sliders and progress ;;
   display) echo Display ;;
+  numbers) echo Numbers and plates ;;
   lists) echo Lists ;;
   files) echo File views ;;
   containers) echo Containers ;;
   bars) echo Bars and overlays ;;
   drawing) echo Drawing ;;
+  games) echo Games ;;
   *) return 1 ;;
 esac; }
 echo 'dukui-gallery: start' >$L
@@ -62,7 +64,7 @@ echo "dukui-gallery: closed $?" >$L
 
 const DISKS: &[Disk] = &[
     Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
-    Disk { fat: DUKUI_GALLERY_FILES, ..dukui_files_disk(64 * 1024, LABEL) },
+    Disk { fat: DUKUI_GALLERY_FILES, ..dukui_files_disk(96 * 1024, LABEL) },
 ];
 
 /// The test.
@@ -89,7 +91,7 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// The page names the gallery has, in the sidebar's order.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 14] = [
     "welcome",
     "buttons",
     "text",
@@ -97,11 +99,13 @@ const PAGES: [&str; 12] = [
     "choices",
     "sliders",
     "display",
+    "numbers",
     "lists",
     "files",
     "containers",
     "bars",
     "drawing",
+    "games",
 ];
 
 fn dukui_gallery(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -150,6 +154,9 @@ mod tests {
         for (role, kind) in [("click item ", "    Item,\n"), ("find heading ", "    Heading,\n")] {
             assert!(SCRIPT.contains(&format!("retried {role}")) && roles.contains(kind), "{role}");
         }
+        let named = WORDS.lines().filter_map(|line| line.strip_prefix("page-name-"));
+        let named = named.filter_map(|line| line.split(' ').next());
+        assert_eq!(named.collect::<Vec<_>>(), PAGES, "the pages of the gallery");
         for page in PAGES {
             let title = SCRIPT.split(&format!("  {page}) echo ")).nth(1).expect("a title");
             let title = title.split(" ;;").next().expect("the title ends");

@@ -1,0 +1,21 @@
+name: Crown
+moves: dips 30
+dives: stars 3
+
+star A 80 272 Seed
+star B 92 128 Prism
+star C 177 208 Seed
+star D 240 96 Prism
+star E 303 208 Seed
+star F 388 128 Prism
+star G 400 272 Seed
+line A B Kite Dart
+line B C Dart Kite
+line C D Kite Dart
+line D E Dart Kite
+line E F Kite Dart
+line F G Dart Kite
+line G A Seed Seed
+wave snake left A A-B B B-C C C-D
+wave snake right G G-F F F-E E E-D
+wave falls both D G-A

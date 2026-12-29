@@ -1,6 +1,0 @@
-format = 1
-prefix = "write-window"
-uses = ["write-prefs"]
-
-[commands.another]
-description = "Opens another window of the same settings."

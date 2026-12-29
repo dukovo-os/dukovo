@@ -38,6 +38,6 @@ pub(super) fn allowed() -> Option<usize> {
 
 /// The CPU time the calling thread has used, where the system tells it.
 #[expect(clippy::unnecessary_wraps, reason = "macOS and Windows are not asked")]
-pub(super) fn thread_cpu() -> Option<Duration> {
+pub(crate) fn thread_cpu() -> Option<Duration> {
     Some(Duration::from_nanos(sysapi::time::thread_cpu_ns()))
 }

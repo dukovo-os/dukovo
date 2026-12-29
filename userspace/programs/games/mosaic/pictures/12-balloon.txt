@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Balloon
+sky 0 #5890c8 70 #b8d0d8
+oval #d8dce0 52 24 18 7
+disc #d8dce0 50 20 8
+oval #d8dce0 146 58 18 7
+disc #d8dce0 150 53 8
+disc #68985c 60 118 34
+disc #508050 140 120 40
+disc #c84850 96 34 30
+poly #c84850 70 48 88 70 104 70 122 48
+oval #d8a838 96 36 19 32
+oval #3c78a8 96 36 8 33
+line #483830 1 88 68 89 78
+line #483830 1 104 68 103 78
+rect #a06c40 86 77 20 13
+rect #784c30 86 77 20 3
