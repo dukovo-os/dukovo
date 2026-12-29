@@ -5,6 +5,8 @@
 //! tmpfs, the page cache against a model disk, synthetic files and the
 //! boot archive.
 
+mod mapped;
+
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::string::String;

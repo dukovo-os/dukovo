@@ -55,7 +55,7 @@ use core::fmt;
 
 pub use radix_hw::{PAGE_SIZE, Page};
 
-pub use self::wanted::Wanted;
+pub use self::wanted::{Reach, Wanted};
 
 use crate::mem::KArc;
 

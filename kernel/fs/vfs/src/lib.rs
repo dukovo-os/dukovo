@@ -65,8 +65,8 @@ use core::any::Any;
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-pub use radix_block::Wanted;
 pub use radix_block::mem::{self, KArc, KVec, NoMemory};
+pub use radix_block::{Reach, Wanted};
 
 /// The longest name in a directory, in bytes of UTF-8.
 pub const NAME_MAX: usize = 255;
@@ -675,6 +675,11 @@ pub trait Out {
     fn put_frames(&mut self, _at: usize, _phys: u64, _len: usize) -> Option<Result<()>> {
         None
     }
+    /// Copies as [`Out::put_frames`] does, without waiting for a page, as
+    /// [`Out::put_now`] does.
+    fn put_frames_now(&mut self, _at: usize, _phys: u64, _len: usize) -> Option<Result<bool>> {
+        None
+    }
     /// Lends its memory to a device to write into, if it can, as
     /// [`radix_block::BlockDevice::read_frames`] takes it: as much of the
     /// `len` bytes from `at` as [`radix_block::MAX_FRAMES`] parts of pages
@@ -720,6 +725,11 @@ pub trait In {
     /// [`Out::put_frames`] does the other way: `None` has the caller call
     /// [`In::get`] into a buffer and write the RAM from it.
     fn get_frames(&self, _at: usize, _phys: u64, _len: usize) -> Option<Result<()>> {
+        None
+    }
+    /// Copies as [`In::get_frames`] does, without waiting for a page, as
+    /// [`Out::put_now`] does.
+    fn get_frames_now(&self, _at: usize, _phys: u64, _len: usize) -> Option<Result<bool>> {
         None
     }
     /// Lends its memory to a device to read from, as [`Out::lend`] does.
@@ -1163,6 +1173,12 @@ pub trait Node: Send + Sync + Any {
     /// pipe's end, a socket's, a terminal's side. `None` for every other
     /// node, which the caller looks at in its own way.
     fn poll_events(&self) -> Option<u16> {
+        None
+    }
+
+    /// What a shared mapping of it needs, if it is a file whose data is in
+    /// a page cache ([`cache::MapFile`]).
+    fn map_file(&self) -> Option<&dyn cache::MapFile> {
         None
     }
 
