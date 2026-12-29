@@ -57,6 +57,12 @@ const INTERPRETATION: u16 = 262;
 const GROUP_3: u16 = 3;
 const JPEG: u16 = 7;
 
+/// The room to decode a file in that is held in memory: for each of
+/// [`Limits::PIXELS`] the 6 bytes of 16-bit RGB in one strip, or its RGBA
+/// beside a strip or tile of 128 MiB. The limit on the pixels alone does not
+/// hold here, as a page may say that each has 65,535 samples.
+pub(super) const ROOM: usize = 384 << 20;
+
 /// Whether `bytes` begins as a TIFF or BigTIFF file does.
 pub(super) fn is_one(bytes: &[u8]) -> bool {
     matches!(bytes.get(..4), Some(b"II*\0" | b"MM\0*" | b"II+\0" | b"MM\0+"))
@@ -849,6 +855,17 @@ mod tests {
         assert_eq!(Image::decode(&planar).unwrap_err(), ImageError::Unknown);
         assert_eq!(probe(&page((65_535, 65_535), &[8], 1, &[], &[0])), Err(ImageError::TooLarge));
         assert_eq!(probe(b"II*\0\xff\xff\xff\x7f"), Err(ImageError::Damaged));
+    }
+
+    /// Some gigabytes of samples that a small file says it has, in one strip
+    /// and in two.
+    #[test]
+    fn a_page_of_very_many_samples_a_pixel_is_too_large() {
+        let one = page((16_400, 16), &vec![1; 32_769], 1, &[], &[]);
+        assert_eq!(Image::decode(&one).unwrap_err(), ImageError::TooLarge);
+        let rows = [(278, 3, shorts(&[8]))];
+        let two = of_pieces(&entries((1024, 16), 65_535, 1, &rows), (273, 279), &[&[], &[]]);
+        assert_eq!(Image::decode(&two).unwrap_err(), ImageError::TooLarge);
     }
 
     /// The entries of a page of 8-bit samples, without where its pieces are.

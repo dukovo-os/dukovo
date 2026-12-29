@@ -184,15 +184,30 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ];
     // A TIFF page of 2 by 1 pixels of gray, turned a quarter clockwise, and
     // a BMP, an ICO and a QOI file.
-    let mut tiff = b"II*\0\x0a\0\0\0\x07\x09\x08\0".to_vec();
-    for (tag, value) in
-        [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)]
-    {
-        let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
-        tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
-    }
-    tiff.extend([0; 4]);
-    seeds.push(("tiff", tiff));
+    let page = |entries: &[(u16, u16)]| {
+        let mut tiff = b"II*\0\x0a\0\0\0\x07\x09".to_vec();
+        tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+        for &(tag, value) in entries {
+            let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
+            tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
+        }
+        tiff.extend([0; 4]);
+        tiff
+    };
+    let gray = [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)];
+    seeds.push(("tiff", page(&gray)));
+    // A page whose pixels say they have 32,769 samples each: 1 GiB in all.
+    let samples = [
+        (256, 16_400),
+        (257, 16),
+        (258, 1),
+        (262, 1),
+        (273, 8),
+        (277, 32_769),
+        (278, 16),
+        (279, 2),
+    ];
+    seeds.push(("tiff-samples", page(&samples)));
     // An info header for 2 by `height` pixels of 24 bits.
     let dib = |height: u8| {
         let mut dib = vec![40, 0, 0, 0, 2, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
