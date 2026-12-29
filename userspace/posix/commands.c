@@ -28,6 +28,8 @@ static const char *const ELSEWHERE[][2] = {
 		{"brightness", "the laptop lab tests': it asks sessiond for the panel's brightness, which a machine with no backlight has none of"},
 		{"desktop-reader", "the desktop-reader boot test's: the desktop's screen reader, which the window server starts with its connection"},
 		{"text-editor", "the text-editor boot test's: the Text editor, which needs a window server to show its window"},
+		{"help", "the help boot test's: the window with the answers, the handbook and the man pages, which needs a window server"},
+		{"monitor", "the system-monitor boot test's: System monitor, which needs a window server to show its window"},
 		{"terminal", "the desktop-terminal boot test's: the desktop's terminal, which needs a window server to show its window"},
 		{"screen-check", "the hardware-screens boot test's: the pictures of hardware check screens, which the check shows in a desktop and a person answers"},
 		{"volumed", "the volumes boot test's service: it mounts a stick plugged in after boot"},

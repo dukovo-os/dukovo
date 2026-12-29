@@ -80,7 +80,7 @@ pub const CASE: Case = Case {
     reboot: false,
     image: TestImage::Plain,
     cpu_model: None,
-    qemu: &[],
+    qemu: &["-netdev", "user,id=n0", "-device", "virtio-net-pci,netdev=n0"],
     script: box_programs,
     disks: DISKS,
     second: None,
