@@ -32,7 +32,8 @@
 //!
 //! Every page a space maps is charged to its domain once, shared or not,
 //! so a fork charges the child's domain for all the parent's pages up
-//! front, and a domain's limit bounds what its programs can touch.
+//! front, and a domain's limit bounds what its programs can touch. So are
+//! the page tables that map them, as they are made (ADR 1422).
 //!
 //! Entries for pages under `PROT_NONE` keep their page without access
 //! (the architecture's held entries), so `mprotect` can take access away
@@ -124,6 +125,11 @@ pub(super) const AROUND: u64 = 16;
 /// How many pages a chunk of a [`SharedPages`] or a
 /// [`ProgramPages`](super::program::ProgramPages) holds the frames of.
 pub(super) const CHUNK: u64 = 512;
+
+/// The most page tables a space has that its domain is not charged for
+/// ([`SpaceObject::charge`]): those that one page needs, one at each level
+/// below the top.
+const OWED_TABLES: u64 = 3;
 
 /// A chunk's number, and the frames of its pages (0 for one not made).
 pub(super) type Chunk = (u64, Vec<u64, Kmalloc>);
@@ -742,14 +748,61 @@ enum Pins {
 }
 
 impl SpaceObject {
-    /// Charges `pages` more pages of anonymous memory to its domain.
+    /// Charges `pages` more pages of anonymous memory to its domain, and
+    /// the page tables made since the last charge (ADR 1422), with the
+    /// regions locked. Where the domain has no room for them, the page
+    /// tables that map nothing go first.
+    ///
+    /// A fault charges before it maps, and so leaves its own page tables
+    /// ([`OWED_TABLES`] at most) to the next charge; whatever can make more
+    /// at once charges for them before it is done.
     pub(super) fn charge(&self, pages: u64) -> Result<()> {
+        if self.try_charge(pages) || self.free_tables() && self.try_charge(pages) {
+            Ok(())
+        } else {
+            Err(error(Kernel::NoMemory))
+        }
+    }
+
+    /// [`charge`](Self::charge), but only if its domain has the room as it
+    /// is; whether it has.
+    pub(super) fn try_charge(&self, pages: u64) -> bool {
+        let tables = Arch::page_tables(&self.arch);
+        let held = self.charged_tables.load(Ordering::Relaxed);
+        // Tables that went since pay for some of it.
+        let due = tables + pages;
         if let Some(domain) = &self.domain {
-            let server = self.server.load(Ordering::Relaxed);
-            domain.charge_for(pages, server).map_err(|_| error(Kernel::NoMemory))?;
+            if due > held {
+                let server = self.server.load(Ordering::Relaxed);
+                if domain.charge_for(due - held, server).is_err() {
+                    return false;
+                }
+            } else if held > due {
+                domain.uncharge(held - due);
+            }
+        }
+        if tables != held {
+            self.charged_tables.store(tables, Ordering::Relaxed);
         }
         self.anon_pages.fetch_add(pages, Ordering::Relaxed);
-        Ok(())
+        true
+    }
+
+    /// Frees the page tables that map nothing, and gives back the charge
+    /// for those that were charged, with the regions locked; whether there
+    /// were any.
+    pub(super) fn free_tables(&self) -> bool {
+        let before = Arch::page_tables(&self.arch);
+        Arch::free_page_tables(&self.arch);
+        let left = Arch::page_tables(&self.arch);
+        let held = self.charged_tables.load(Ordering::Relaxed);
+        if left < held {
+            self.charged_tables.store(left, Ordering::Relaxed);
+            if let Some(domain) = &self.domain {
+                domain.uncharge(held - left);
+            }
+        }
+        left < before
     }
 
     /// Gives back the charge for `pages` pages it no longer maps.
@@ -1209,12 +1262,8 @@ impl SpaceObject {
             self.unmap_file(start, end);
             drop(old);
         } else {
-            Arch::move_pages(&self.arch, start, to, pages).map_err(|failed| {
-                error(match failed {
-                    MapPageError::NoMemory => Kernel::NoMemory,
-                    MapPageError::AlreadyMapped => Kernel::AlreadyMapped,
-                })
-            })?;
+            self.prepare_move(start, to, pages)?;
+            Arch::move_pages(&self.arch, start, to, pages);
         }
         let mut region = regions.remove(index);
         if keep_old {
@@ -1226,6 +1275,33 @@ impl SpaceObject {
         region.pages = new_pages;
         insert(regions, region);
         Ok(to)
+    }
+
+    /// Makes the page tables for a move of the `pages` pages from `start`
+    /// to `to`, and charges for them.
+    fn prepare_move(&self, start: u64, to: u64, pages: u64) -> Result<()> {
+        let prepare = || {
+            Arch::prepare_move(&self.arch, start, to, pages).map_err(|failed| {
+                error(match failed {
+                    MapPageError::NoMemory => Kernel::NoMemory,
+                    MapPageError::AlreadyMapped => Kernel::AlreadyMapped,
+                })
+            })
+        };
+        let mut ready = prepare();
+        if ready.is_ok() && !self.try_charge(0) {
+            // With every other table that maps nothing go those made just
+            // now.
+            self.free_tables();
+            ready = prepare();
+            if ready.is_ok() && !self.try_charge(0) {
+                ready = Err(error(Kernel::NoMemory));
+            }
+        }
+        if ready.is_err() {
+            self.free_tables();
+        }
+        ready
     }
 
     /// Maps page `page` of shared `region` with `access`: the mapping's
@@ -1342,6 +1418,11 @@ impl SpaceObject {
         let fault = loop {
             let fault = {
                 let regions = self.regions.lock();
+                debug_assert!(
+                    Arch::page_tables(&self.arch)
+                        <= self.charged_tables.load(Ordering::Relaxed) + OWED_TABLES,
+                    "more page tables than the next charge pays for"
+                );
                 self.resolve_page(&regions, page, write, execute, tries == 0)
             };
             match fault {
@@ -1534,7 +1615,7 @@ impl SpaceObject {
         if found == 0 {
             return;
         }
-        let charged = self.charge(u64::from(found.count_ones())).is_ok();
+        let charged = self.try_charge(u64::from(found.count_ones()));
         let mapped =
             if charged { Arch::fill_pages(&self.arch, start, frames, found, access) } else { 0 };
         let left = found & !mapped;
@@ -1841,8 +1922,9 @@ impl SpaceObject {
     /// Gives `child`, a new space no thread runs in, what this one maps:
     /// its anonymous memory shared (private pages read-only in both until
     /// written), its frames mapped as they are, its files mapped shared
-    /// with no entry yet; rings are left out. The
-    /// child's domain is charged for every page of anonymous memory.
+    /// with no entry yet; rings are left out. The child's domain is
+    /// charged for every page of anonymous memory, and for the child's
+    /// page tables.
     pub fn fork_into(&self, child: &SpaceRef) -> Result<()> {
         let mut frames = alloc::vec::Vec::new_in(super::kmalloc());
         {
@@ -1858,10 +1940,6 @@ impl SpaceObject {
             let mut copied = child.regions.lock_nested(1);
             copied.try_reserve(regions.len()).map_err(|_| error(Kernel::NoMemory))?;
             frames.try_reserve(regions.len()).map_err(|_| error(Kernel::NoMemory))?;
-            // With the regions locked no page of this space is made or let
-            // go of, so these are the pages the child gets.
-            let total = self.anon_pages.load(Ordering::Relaxed);
-            child.charge(total)?;
             // The child maps what this space does, shared memory included.
             child.may_share.store(self.may_share.load(Ordering::Relaxed), Ordering::Release);
             child.vdso.store(self.vdso.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -1891,6 +1969,10 @@ impl SpaceObject {
                     offset: region.offset,
                 });
             }
+            // With the regions locked no page of this space is made or let
+            // go of, so these are the pages the child gets.
+            let total = self.anon_pages.load(Ordering::Relaxed);
+            child.charge(total)?;
             // One walk over all of them, which finds each entry's region as
             // it goes (both are in address order): a walk for each region
             // went down the tables from the top again for every one.
@@ -1961,6 +2043,7 @@ impl SpaceObject {
                 }
             }
             child.uncharge(total.saturating_sub(given));
+            child.charge(0)?;
         }
         // Each frame unmaps itself from the child too when it goes. One
         // that went meanwhile did not see the child: it is unmapped here.

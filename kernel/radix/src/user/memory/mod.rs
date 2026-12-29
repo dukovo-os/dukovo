@@ -281,13 +281,17 @@ fn insert(regions: &mut Vec<Region, Kmalloc>, region: Region) {
 pub struct SpaceObject {
     arch: <Arch as UserMode>::Space,
     regions: Mutex<Vec<Region, Kmalloc>>,
-    /// The domain its anonymous memory is charged to: its process's.
+    /// The domain its anonymous memory and its page tables are charged
+    /// to: its process's.
     domain: Option<DomainRef>,
     /// Whether its process is that domain's server, and so charged as
     /// [`Domain::charge_for`](crate::domains::Domain::charge_for) says.
     server: AtomicBool,
     /// How many pages of anonymous memory it maps, each charged once.
     anon_pages: AtomicU64,
+    /// How many of its page tables are charged ([`SpaceObject::charge`]):
+    /// changed with the regions locked.
+    charged_tables: AtomicU64,
     /// How many entries point at files' pages, which the files' caches
     /// count down too as they take pages away: made with its first window
     /// of a file ([`FileMap`]).
@@ -539,6 +543,7 @@ impl SpaceObject {
             domain,
             server: AtomicBool::new(false),
             anon_pages: AtomicU64::new(0),
+            charged_tables: AtomicU64::new(0),
             file_entries: Once::new(),
             faults: AtomicU64::new(0),
             file_faults: AtomicU64::new(0),
@@ -581,6 +586,11 @@ impl SpaceObject {
     /// How many pages of anonymous memory it maps.
     pub fn anon_pages(&self) -> u64 {
         self.anon_pages.load(Ordering::Relaxed)
+    }
+
+    /// How many pages its page tables take.
+    pub fn page_tables(&self) -> u64 {
+        Arch::page_tables(&self.arch)
     }
 
     /// How many pages it maps in all, and how many of them are in memory:
@@ -930,6 +940,11 @@ impl SpaceObject {
                 }
             }
         }
+        if let Err(full) = self.charge(0) {
+            self.unmap_range(start, end);
+            self.free_tables();
+            return Err(full);
+        }
         insert(regions, Region { start, pages, backing: backing.piece(), offset });
         Ok(())
     }
@@ -983,9 +998,14 @@ impl SpaceObject {
     fn cut(&self, regions: &mut Vec<Region, Kmalloc>, start: u64, end: u64) -> Result<()> {
         Self::split_at(regions, start)?;
         Self::split_at(regions, end)?;
-        // Nor does a large page of a frame's lie across either end.
+        // A large page of a frame's that lies across either end becomes a
+        // page table first, once those made before are charged: a program
+        // whose domain is full gets one more, and not one with each try.
         for at in [start, end] {
-            Arch::split_pages(&self.arch, at).map_err(|_| error(Kernel::NoMemory))?;
+            if Arch::is_large_across(&self.arch, at) {
+                self.charge(0)?;
+                Arch::split_pages(&self.arch, at).map_err(|_| error(Kernel::NoMemory))?;
+            }
         }
         // After the splits, the regions the range meets lie wholly inside.
         let first = first_after(regions, start);
@@ -1039,7 +1059,7 @@ impl SpaceObject {
             if let (Some(first), Some(last)) = (regions.first(), regions.last()) {
                 self.release_all(first.start, last.end());
             }
-            Arch::free_page_tables(&self.arch);
+            self.free_tables();
             core::mem::replace(&mut *regions, Vec::new_in(kmalloc()))
         };
         // What the regions held goes with the lock let go: the pages of
@@ -1196,6 +1216,9 @@ impl Drop for SpaceObject {
         let regions = core::mem::replace(self.regions.get_mut(), Vec::new_in(kmalloc()));
         for region in &regions {
             self.clear_region(region);
+        }
+        if let Some(domain) = &self.domain {
+            domain.uncharge(*self.charged_tables.get_mut());
         }
     }
 }

@@ -330,6 +330,11 @@ impl RegionEntries<'_> {
         wait: bool,
         room: Option<&mut Room<'_>>,
     ) -> Mapped {
+        // The cache's pages are charged to no one; the page tables made for
+        // them are, by the fault that comes next.
+        if self.space.charge(0).is_err() {
+            return Mapped::Failed(Error::NoMemory);
+        }
         let run = page & !(AROUND * PAGE_SIZE - 1);
         let start = run.max(self.region.start);
         let end = (run + AROUND * PAGE_SIZE).min(self.region.end());

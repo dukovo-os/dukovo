@@ -101,7 +101,8 @@ Every page a space maps is charged to its domain once, so a fork charges
 the child's domain for everything up front and a domain's limit bounds
 what its programs can touch; a shared mapping's pages are also charged
 to the domain of the space that made it, while it lasts, so that a page
-no space maps at the moment still counts.
+no space maps at the moment still counts. The page tables that map them
+are charged as well (ADR 1422).
 
 `exec` and `mmap` of a file map the file's pages as the process's own
 copy, filled when touched (ADR 0060). A file that cannot change, as the

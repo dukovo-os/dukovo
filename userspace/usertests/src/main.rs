@@ -70,6 +70,7 @@ mod role {
     pub const MAPPED: u64 = 24;
     pub const MAPPED_STORE: u64 = 25;
     pub const MAPPED_SYNC: u64 = 26;
+    pub const TABLES: u64 = 27;
 }
 
 /// The flag in the argument that asks for timings.
@@ -132,6 +133,7 @@ fn main(start: &Startup) -> u64 {
         role::MAPPED => mapped::run(),
         role::MAPPED_STORE => mapped::store(argument),
         role::MAPPED_SYNC => mapped::write_back(),
+        role::TABLES => mapped::tables(argument),
         other => {
             println!("no role {other}");
             1

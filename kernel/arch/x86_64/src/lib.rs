@@ -1012,6 +1012,10 @@ impl UserMode for Arch {
         space.space().map_uncached(virt, phys)
     }
 
+    fn is_large_across(space: &Self::Space, at: u64) -> bool {
+        space.space().is_large_across(at)
+    }
+
     fn split_pages(space: &Self::Space, at: u64) -> Result<(), MapPageError> {
         space.space().split(at)
     }
@@ -1198,8 +1202,21 @@ impl UserMode for Arch {
         from.space().copy_into(to.space(), start, end, &mut decide)
     }
 
-    fn move_pages(space: &Self::Space, from: u64, to: u64, pages: u64) -> Result<(), MapPageError> {
-        space.space().move_entries(from, to, pages.saturating_mul(memory::PAGE))
+    fn prepare_move(
+        space: &Self::Space,
+        from: u64,
+        to: u64,
+        pages: u64,
+    ) -> Result<(), MapPageError> {
+        space.space().make_tables(from, to, pages.saturating_mul(memory::PAGE))
+    }
+
+    fn move_pages(space: &Self::Space, from: u64, to: u64, pages: u64) {
+        space.space().move_entries(from, to, pages.saturating_mul(memory::PAGE));
+    }
+
+    fn page_tables(space: &Self::Space) -> u64 {
+        space.space().tables()
     }
 
     fn free_page_tables(space: &Self::Space) {

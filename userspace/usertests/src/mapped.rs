@@ -7,7 +7,8 @@
 //! [`run`] is alone with its files and takes their mappings apart in each
 //! way there is. [`store`] and [`write_back`] run on two CPUs: one stores
 //! to every page of a file once, round after round, while the other has the
-//! file written back and maps and cuts files beside it.
+//! file written back and maps and cuts files beside it. [`tables`] maps
+//! more than its domain's memory limit has page tables for (ADR 1422).
 
 use libradix::SYS;
 use libradix::abi::address_space::{self, MapFlags, PAGE_SIZE, RemapFlags};
@@ -396,4 +397,108 @@ pub fn write_back() -> u64 {
 /// [`faults`] with `file` as the file that is written.
 fn faults_in(file: u32, address: u64) {
     fails!(raw_call(file, file::WRITE, &[0, address, 1]), BadAddress, "a page that was cut off");
+}
+
+/// Fills its domain, whose memory limit is `argument.rounds` pages, with
+/// page tables, in each way there is to ask for more of them than there is
+/// room for.
+pub fn tables(argument: Argument) -> u64 {
+    let retyped = || {
+        let made = memory::retype(&SYS, MEMORY, ObjectKind::Frame, 9, FRAME, 1);
+        ok!(made, "retype a large frame").is_some()
+    };
+    if !open(b"sparse", RW, FILE) || !open(b"other", RW, OTHER) || !retyped() {
+        return checks::failures();
+    }
+    set_size(FILE, SPARSE * LARGE_PAGES * PAGE_SIZE);
+    // The page tables of the first mapping make room for the second's.
+    let [first, second] = [0, 2 * SPARSE].map(|at| {
+        let filled = fill(page(at * LARGE_PAGES));
+        unmap(page(at * LARGE_PAGES), SPARSE * LARGE_PAGES);
+        filled
+    });
+    check!(
+        first > 16 && first < argument.rounds && first.abs_diff(second) < 8,
+        "{first} page tables, then {second}, fit in {} pages",
+        argument.rounds
+    );
+    cuts_with_no_room();
+    moves_with_no_room();
+    checks::failures()
+}
+
+/// How many large pages' worth of a file [`fill`] maps.
+const SPARSE: u64 = 2048;
+
+/// Maps a file that has only holes at `start` and reads a page in each
+/// 2 MiB of it, each of which takes a page table, until the domain has no
+/// room for another; how many it had room for.
+fn fill(start: u64) -> u64 {
+    if !map(start, SPARSE * LARGE_PAGES, READ, FILE, 0) {
+        return 0;
+    }
+    let touch = |n: u64| {
+        let from = start + n * LARGE_PAGES * PAGE_SIZE;
+        raw_call(OTHER, file::WRITE, &[0, from, 1]).is_ok()
+    };
+    let filled = (0..SPARSE).take_while(|&n| touch(n)).count() as u64;
+    // The kernel refuses it again, and the program goes on.
+    check!(!touch(filled), "a page table was made past the memory limit");
+    filled
+}
+
+/// A large page that a range cuts through becomes a page table: a program
+/// whose domain is full gets no more of them however often it asks, and
+/// each cut once there is room.
+fn cuts_with_no_room() {
+    const CUTS: u64 = 20;
+    let large = |n: u64| page(n * LARGE_PAGES);
+    for n in 0..2 * CUTS {
+        let mapped = syscalls::map(&SYS, SLOT_SPACE, FRAME, large(n), RW, 0, LARGE_PAGES);
+        ok!(mapped, "map a large frame");
+    }
+    fill(page(2 * SPARSE * LARGE_PAGES));
+    // From the middle of a large page to the middle of the next.
+    let cut = |n: u64| syscalls::unmap(&SYS, SLOT_SPACE, large(2 * n) + 256 * PAGE_SIZE, 512);
+    let made = (0..CUTS).filter(|&n| cut(n).is_ok()).count();
+    check!(made <= 1, "{made} cuts had room in a full domain");
+    unmap(page(2 * SPARSE * LARGE_PAGES), SPARSE * LARGE_PAGES);
+    for n in made as u64..CUTS {
+        ok!(cut(n), "cut through two large pages");
+        check!(load(large(2 * n + 2) - 1) == 0, "a cut took too much");
+    }
+    for n in 0..CUTS {
+        unmap(large(2 * n), 256);
+        unmap(large(2 * n + 1) + 256 * PAGE_SIZE, 256);
+    }
+}
+
+/// A move takes page tables of its own where the pages go, twice as many
+/// if each table's pages end up in two.
+fn moves_with_no_room() {
+    const MOVED: u64 = 16;
+    let (from, to) = (page(0), page(4 * SPARSE * LARGE_PAGES + 1));
+    let size = 2 * MOVED * LARGE_PAGES * PAGE_SIZE;
+    let flags = MapFlags::FIXED;
+    if ok!(address_space::map_anonymous(&SYS, SLOT_SPACE, from, size, RW, flags), "map memory")
+        .is_none()
+    {
+        return;
+    }
+    // The last two pages of every other 2 MiB.
+    let pages = || (0..MOVED).flat_map(|n| [2 * n * LARGE_PAGES + 510, 2 * n * LARGE_PAGES + 511]);
+    for n in pages() {
+        put(from + n * PAGE_SIZE, 1 + (n % 200) as u8);
+    }
+    let kept = |at: u64| pages().all(|n| load(at + n * PAGE_SIZE) == 1 + (n % 200) as u8);
+    let how = RemapFlags::MAY_MOVE.union(RemapFlags::FIXED);
+    let remap = || address_space::remap(&SYS, SLOT_SPACE, from, size, size, how, to);
+    fill(page(2 * SPARSE * LARGE_PAGES));
+    fails!(remap(), NoMemory, "a move with no room for its page tables");
+    check!(kept(from), "a move that failed took pages");
+    unmap(page(2 * SPARSE * LARGE_PAGES), SPARSE * LARGE_PAGES);
+    if ok!(remap(), "move memory").is_some() {
+        check!(kept(to), "a move lost pages");
+        unmap(to, 2 * MOVED * LARGE_PAGES);
+    }
 }

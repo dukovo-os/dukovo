@@ -923,7 +923,6 @@ machine asks for them.
 | A lazy IOMMU mode | ADR 0164 |
 | Memory hot-plug | memory design note |
 | Swap files; zram or zswap; read-ahead on swap-in; reading the dirty bit so clean pages are not written | ADR 0152, memory design note |
-| Lower page tables charged to the process's resource domain | processes design note |
 | Kernel objects (threads, page tables) retyped from a process's own memory | capabilities design note |
 | radix-rt's heap giving memory back | processes design note |
 | The boot archive mapped from its module's pages rather than copied | ADR 0049 |

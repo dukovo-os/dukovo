@@ -11,8 +11,9 @@
 //!   read-only page, code on the stack, a privileged instruction, a jump
 //!   into the kernel's half, an undefined instruction, a breakpoint and a
 //!   division by zero), each of which must end that program and nothing
-//!   else; and programs map files shared, store to them, write them back
-//!   and cut them.
+//!   else; programs map files shared, store to them, write them back and
+//!   cut them; and one whose page tables fill its domain's memory limit
+//!   gets no more of them.
 //! - `ipc`: user-mode programs ping-pong over an endpoint (on one CPU and
 //!   across two), pass capabilities in messages, signal notifications,
 //!   talk through a shared-memory channel, and ping-pong over two rings.
@@ -35,7 +36,9 @@
 use radix_cap::{KINDS, Rights};
 use radix_klog::{error, info, warn};
 
+use crate::domains::{self, OomClass, Settings};
 use crate::sched;
+use crate::schedtest::wait_for;
 use crate::user::launch::{self, Group, Spec};
 use crate::user::{EXIT_FAULT, EXIT_STOPPED};
 use crate::{caps, user};
@@ -69,6 +72,7 @@ mod role {
     pub const MAPPED: u32 = 24;
     pub const MAPPED_STORE: u32 = 25;
     pub const MAPPED_SYNC: u32 = 26;
+    pub const TABLES: u32 = 27;
 }
 
 /// The faults the fault program makes, by its argument.
@@ -282,11 +286,49 @@ fn mapped(outcome: &mut Outcome) {
     }) {
         outcome.check("mapped by two", &group, 0);
     }
+    tables(outcome, &tree);
     drop(tree);
     if let Err(err) = crate::fs::remove_scratch_tree(MAPPED_TREE) {
         outcome.fail(format_args!("the mapped files' tree could not be taken away: {err}"));
     }
 }
+
+/// A program that maps far more of a file in `tree` than the page tables
+/// for it may take, in a domain with a memory limit (ADR 1422).
+fn tables(outcome: &mut Outcome, tree: &radix_vfs::mount::Location) {
+    let settings = Settings { limit_pages: Some(TABLES_LIMIT), ..Settings::new(OomClass::App) };
+    let Ok(domain) = domains::create("tables", &domains::root(), settings, None) else {
+        return outcome.fail(format_args!("no domain for the page tables"));
+    };
+    let start_one = || -> Result<Group, ()> {
+        let mut group = Group::within(domain.clone()).map_err(|_| ())?;
+        let directory = group.directory(tree.clone()).map_err(|_| ())?;
+        // A memory object of 4 MiB, for a frame mapped with a large page.
+        let memory = group.memory(10).map_err(|_| ())?;
+        let extra = [(directory, ALL, 0), (memory, ALL, 0)];
+        let (role, argument) = (role::TABLES, TABLES_LIMIT);
+        start(&mut group, Spec { name: "tables", role, argument, cpu: 0, extra: &extra })?;
+        Ok(group)
+    };
+    match start_one() {
+        Ok(group) => outcome.check("tables", &group, 0),
+        Err(()) => outcome.fail(format_args!("tables: could not start the program")),
+    }
+    // The program's thread gives its kernel stack back once it is reaped.
+    let empty = wait_for(|| domain.usage_pages() == 0);
+    if domain.refused() == 0 || !empty {
+        outcome.fail(format_args!(
+            "tables: {} charges were refused and {} pages stay charged",
+            domain.refused(),
+            domain.usage_pages()
+        ));
+    }
+    domains::remove(&domain);
+}
+
+/// The memory limit of the domain of the program that fills it with page
+/// tables, in pages: room for the program itself, and as many again.
+const TABLES_LIMIT: u64 = 256;
 
 /// The tmpfs that the programs with mapped files get, in a directory of
 /// this name in the root, and the rounds that two of them store for.
