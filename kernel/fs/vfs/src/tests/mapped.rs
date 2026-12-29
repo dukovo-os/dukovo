@@ -457,7 +457,7 @@ fn a_fault_that_would_wait_asks_to_be_made_again() {
     // With `wait` it reads the page itself.
     assert_eq!(ask(1, true), Mapped::Done { dirtied: false });
     assert_eq!(ask(2, false), Mapped::Past);
-    assert_eq!(mapped.fetch(2), Ok(()));
+    assert_eq!(mapped.fetch(2), Ok(false));
     assert_eq!(file.cache.pages(), 2);
     // The cache is in use, as while the disk takes its pages.
     file.cache.forget(&file.disk);

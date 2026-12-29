@@ -11,7 +11,8 @@
 //!   read-only page, code on the stack, a privileged instruction, a jump
 //!   into the kernel's half, an undefined instruction, a breakpoint and a
 //!   division by zero), each of which must end that program and nothing
-//!   else.
+//!   else; and programs map files shared, store to them, write them back
+//!   and cut them.
 //! - `ipc`: user-mode programs ping-pong over an endpoint (on one CPU and
 //!   across two), pass capabilities in messages, signal notifications,
 //!   talk through a shared-memory channel, and ping-pong over two rings.
@@ -65,6 +66,9 @@ mod role {
     pub const FUZZ: u32 = 21;
     pub const FUZZ_JANITOR: u32 = 22;
     pub const FILE_BENCH: u32 = 23;
+    pub const MAPPED: u32 = 24;
+    pub const MAPPED_STORE: u32 = 25;
+    pub const MAPPED_SYNC: u32 = 26;
 }
 
 /// The faults the fault program makes, by its argument.
@@ -237,12 +241,58 @@ pub fn user() {
             outcome.check(fault, &group, EXIT_FAULT);
         }
     }
+    mapped(&mut outcome);
     outcome.nothing_left(before.as_ref());
     outcome.end(format_args!(
-        "the probe passed every check and {} kinds of fault each ended only their program",
+        "the probe passed every check, {} kinds of fault each ended only their program, and \
+         programs and files saw the same bytes",
         FAULTS.len()
     ));
 }
+
+/// The programs that map files shared (ADR 1420), with a tmpfs of their
+/// own: one alone, then two, on two CPUs where there are.
+fn mapped(outcome: &mut Outcome) {
+    let tree = match crate::fs::scratch_tree(MAPPED_TREE, MAPPED_TREE_BYTES) {
+        Ok(tree) => tree,
+        Err(err) => return outcome.fail(format_args!("no tree for the mapped files: {err}")),
+    };
+    if let Some(group) = group(outcome, "mapped", |group| {
+        let directory = group.directory(tree.clone()).map_err(|_| ())?;
+        // A memory object of 4 MiB, for a frame mapped with a large page.
+        let memory = group.memory(10).map_err(|_| ())?;
+        let extra = [(directory, ALL, 0), (memory, ALL, 0)];
+        start(
+            group,
+            Spec { name: "mapped", role: role::MAPPED, argument: 0, cpu: 0, extra: &extra },
+        )
+    }) {
+        outcome.check("mapped", &group, 0);
+    }
+    if let Some(group) = group(outcome, "mapped by two", |group| {
+        let directory = group.directory(tree.clone()).map_err(|_| ())?;
+        let extra = [(directory, ALL, 0)];
+        let (one, other) = cpus(true).unwrap_or((0, 0));
+        for (name, role, cpu) in
+            [("store", role::MAPPED_STORE, one), ("write-back", role::MAPPED_SYNC, other)]
+        {
+            start(group, Spec { name, role, argument: MAPPED_ROUNDS, cpu, extra: &extra })?;
+        }
+        Ok(())
+    }) {
+        outcome.check("mapped by two", &group, 0);
+    }
+    drop(tree);
+    if let Err(err) = crate::fs::remove_scratch_tree(MAPPED_TREE) {
+        outcome.fail(format_args!("the mapped files' tree could not be taken away: {err}"));
+    }
+}
+
+/// The tmpfs that the programs with mapped files get, in a directory of
+/// this name in the root, and the rounds that two of them store for.
+const MAPPED_TREE: &str = "mapped";
+const MAPPED_TREE_BYTES: u64 = 16 << 20;
+const MAPPED_ROUNDS: u64 = 50;
 
 /// Two programs sharing an endpoint and two notifications.
 fn pair(

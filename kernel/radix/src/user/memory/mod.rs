@@ -46,6 +46,10 @@
 //! moves the pages of its spaces' private anonymous memory to them
 //! (ADR 0942, [`migrate`]).
 //!
+//! A shared mapping of a file shows the pages of the file's cache
+//! (ADR 1420, `file`): they are not the space's, and the cache changes
+//! their entries itself.
+//!
 //! A checkpoint (ADR 0955, [`checkpoint`]) reads a frozen space's regions
 //! and writes its pages to a file, and a restore makes a new space from
 //! them. While a space notes the pages written ([`track_writes`]), each
@@ -57,11 +61,13 @@
 //!
 //! Lock order: the capability store, then a frame's zeroing step, then its
 //! list of address spaces, then an address space's regions, then a shared
-//! mapping's pages or a file's kept pages (then the architecture's
-//! page-table lock, then the frame allocator's).
+//! mapping's pages, a file's kept pages or a file's cache and its list of
+//! windows (then the architecture's page-table lock, then the frame
+//! allocator's).
 
 mod anon;
 pub mod checkpoint;
+mod file;
 pub mod futex;
 pub mod migrate;
 mod program;
@@ -78,12 +84,14 @@ use radix_cap::CapError;
 use radix_hal::{MAX_CPUS, MapPageError, PageEdit, Smp, UserAccess, UserMode};
 use radix_ipc::range::user_pages;
 use radix_mm::{FRAMES, Flags, HEAP, Kmalloc, Owner};
-use radix_sync::Mutex;
+use radix_sync::{Mutex, Once};
 
+use anon::AROUND;
 pub use anon::{
     Anon, Fault, FileSource, Lack, Placement, Remap, Room, RoomRef, SharedPages, SharedRef,
     unshare_page,
 };
+pub use file::{FileMap, SharedFile, SharedFileRef};
 pub use program::{ProgramPages, ProgramRef};
 
 use super::device::DevicePages;
@@ -110,8 +118,9 @@ fn kmalloc() -> Kmalloc {
 /// clock page.
 const VDSO_BELOW: u64 = 2;
 
-/// What a region maps.
-#[derive(Clone)]
+/// What a region maps. It is not `Clone`: what a second region needs of a
+/// file's view depends on where that region is ([`Backing::piece`],
+/// [`Backing::at`]).
 pub enum Backing {
     /// Pages of a frame.
     Frame(FrameRef),
@@ -119,6 +128,8 @@ pub enum Backing {
     Ring(RingRef),
     /// Anonymous memory, made page by page as it is touched (Phase 8).
     Anon(Anon),
+    /// A file's pages in memory, mapped shared (ADR 1420).
+    File(FileMap),
     /// A card's registers, memory it reaches, or its network link, which
     /// its driver program maps (ADR 0198): never shared with a child, and
     /// taken away when the card's capability goes.
@@ -126,15 +137,36 @@ pub enum Backing {
 }
 
 impl Backing {
+    /// The same, for a piece of its region where the region is.
+    fn piece(&self) -> Backing {
+        match self {
+            Backing::Frame(frame) => Backing::Frame(frame.clone()),
+            Backing::Ring(ring) => Backing::Ring(ring.clone()),
+            Backing::Anon(anon) => Backing::Anon(anon.clone()),
+            Backing::File(map) => Backing::File(map.piece()),
+            Backing::Device(pages) => Backing::Device(pages.clone()),
+        }
+    }
+
+    /// The same, for a region at another place, `start` in `space`, of
+    /// `pages` pages from page `offset` of what it maps.
+    fn at(&self, space: &SpaceObject, start: u64, offset: u64, pages: u64) -> Result<Backing> {
+        match self {
+            Backing::File(map) => map.another(space, start, offset, pages).map(Backing::File),
+            _ => Ok(self.piece()),
+        }
+    }
+
     /// The physical address of page `page` of what it maps: a frame's or a
     /// ring's, which are mapped whole. Anonymous memory has none of its
-    /// own (`map` never takes it).
+    /// own, and a file's cache gives its own out (`map` never takes
+    /// either).
     fn phys(&self, page: u64) -> Option<u64> {
         match self {
             Backing::Frame(frame) => Some(frame.phys + page * PAGE_SIZE),
             Backing::Ring(ring) => Some(ring.phys(page as usize)),
             Backing::Device(pages) => Some(pages.phys(page)),
-            Backing::Anon(_) => None,
+            Backing::Anon(_) | Backing::File(_) => None,
         }
     }
 
@@ -256,6 +288,10 @@ pub struct SpaceObject {
     server: AtomicBool,
     /// How many pages of anonymous memory it maps, each charged once.
     anon_pages: AtomicU64,
+    /// How many entries point at files' pages, which the files' caches
+    /// count down too as they take pages away: made with its first window
+    /// of a file ([`FileMap`]).
+    file_entries: Once<Arc<AtomicU64, Kmalloc>>,
     /// Page faults resolved in it, and how many of those read a file
     /// (minor and major faults, `/processes`).
     faults: AtomicU64,
@@ -503,6 +539,7 @@ impl SpaceObject {
             domain,
             server: AtomicBool::new(false),
             anon_pages: AtomicU64::new(0),
+            file_entries: Once::new(),
             faults: AtomicU64::new(0),
             file_faults: AtomicU64::new(0),
             anon_top: anon::random_top(),
@@ -547,15 +584,17 @@ impl SpaceObject {
     }
 
     /// How many pages it maps in all, and how many of them are in memory:
-    /// its anonymous pages made so far, and every page of the frames and
-    /// rings it maps (`/processes`'s virtual and resident memory).
+    /// its anonymous pages made so far, the files' pages in its page
+    /// tables, and every page of the frames and rings it maps
+    /// (`/processes`'s virtual and resident memory).
     pub fn sizes(&self) -> (u64, u64) {
         let regions = self.regions.lock();
         let mut mapped = 0;
         let mut resident = self.anon_pages().saturating_sub(self.swapped.load(Ordering::Relaxed));
+        resident += self.file_pages();
         for region in regions.iter() {
             mapped += region.pages;
-            if !matches!(region.backing, Backing::Anon(_)) {
+            if !matches!(region.backing, Backing::Anon(_) | Backing::File(_)) {
                 resident += region.pages;
             }
         }
@@ -723,8 +762,9 @@ impl SpaceObject {
     ///
     /// busy, and nothing changes, while what is executable could still be
     /// written: a page that is writable too; shared memory or a memory
-    /// file that is not sealed against writes, which another mapping, a
-    /// descriptor or another process may write; a frame that is not the
+    /// file that is not sealed against writes, or a file mapped shared,
+    /// which another mapping, a descriptor or another process may write; a
+    /// frame that is not the
     /// kernel's own; or a page that a device still fills
     /// ([`lend`](Self::lend)), whose access may have changed since.
     pub fn deny_new_code(&self) -> Result<()> {
@@ -744,6 +784,7 @@ impl SpaceObject {
                     };
                     (anon.access, sealed)
                 }
+                Backing::File(map) => (map.access, false),
                 backing => {
                     let kernels = matches!(backing, Backing::Frame(frame) if frame.kept);
                     (Arch::query_page(&self.arch, region.start).map(|(_, access)| access), kernels)
@@ -780,11 +821,25 @@ impl SpaceObject {
         let stack = self.stack.load(Ordering::Relaxed);
         let regions = self.regions.lock();
         for region in regions.iter() {
-            let (access, shared, file) = match &region.backing {
-                Backing::Anon(anon) => (anon.access, anon.shared.is_some(), anon.file.as_ref()),
+            // Where its first page is in the file it maps, that file's
+            // number, and its path.
+            let (access, shared, (base, node, name)) = match &region.backing {
+                Backing::Anon(anon) => {
+                    let file = anon.file.as_ref().map_or((0, 0, None), |file| {
+                        (file.base, file.node.stat().id, file.name.as_deref())
+                    });
+                    (anon.access, anon.shared.is_some(), file)
+                }
+                Backing::File(map) => {
+                    let file = map.file();
+                    (map.access, true, (0, file.number, file.name.as_deref()))
+                }
                 // A frame, a ring or a card's pages are mapped whole, with
                 // the access the page tables give.
-                _ => (Arch::query_page(&self.arch, region.start).map(|(_, a)| a), true, None),
+                _ => {
+                    let access = Arch::query_page(&self.arch, region.start).map(|(_, a)| a);
+                    (access, true, (0, 0, None))
+                }
             };
             let place = if vdso != 0 && region.start == vdso {
                 Place::Vdso
@@ -795,18 +850,14 @@ impl SpaceObject {
             } else {
                 Place::Other
             };
-            let offset = match file {
-                Some(file) => file.base.saturating_add(region.offset.saturating_mul(PAGE_SIZE)),
-                None => region.offset.saturating_mul(PAGE_SIZE),
-            };
             each(&Mapping {
                 start: region.start,
                 end: region.end(),
                 access,
                 shared,
-                offset,
-                node: file.map_or(0, |file| file.node.stat().id),
-                name: file.and_then(|file| file.name.as_deref()),
+                offset: base.saturating_add(region.offset.saturating_mul(PAGE_SIZE)),
+                node,
+                name,
                 place,
             });
         }
@@ -879,7 +930,7 @@ impl SpaceObject {
                 }
             }
         }
-        insert(regions, Region { start, pages, backing: backing.clone(), offset });
+        insert(regions, Region { start, pages, backing: backing.piece(), offset });
         Ok(())
     }
 
@@ -915,7 +966,7 @@ impl SpaceObject {
         let tail = Region {
             start: at,
             pages: region.pages - before,
-            backing: region.backing.clone(),
+            backing: region.backing.piece(),
             offset: region.offset + before,
         };
         region.pages = before;
@@ -947,14 +998,15 @@ impl SpaceObject {
         Ok(())
     }
 
-    /// Takes away a region's pages: a frame's or ring's are unmapped,
-    /// anonymous memory's given back.
+    /// Takes away a region's pages: a frame's, a ring's or a file's are
+    /// unmapped, anonymous memory's given back.
     fn clear_region(&self, region: &Region) {
         match region.backing {
             Backing::Anon(_) => {
                 self.release_range(region.start, region.end());
                 region.trim_kept();
             }
+            Backing::File(_) => self.unmap_file(region.start, region.end()),
             Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => {
                 self.unmap_range(region.start, region.end());
             }
@@ -1050,13 +1102,18 @@ impl SpaceObject {
     pub fn each_running_file(&self, each: &mut RunningFile<'_>) {
         let regions = self.regions.lock();
         for region in regions.iter() {
-            let Backing::Anon(anon) = &region.backing else { continue };
-            let Some(file) = &anon.file else { continue };
-            if anon.access != Some(UserAccess::ReadExecute) {
+            let (access, base, name) = match &region.backing {
+                Backing::Anon(Anon { access, file: Some(file), .. }) => {
+                    (*access, file.base, file.name.as_deref())
+                }
+                Backing::File(map) => (map.access, 0, map.file().name.as_deref()),
+                _ => continue,
+            };
+            if access != Some(UserAccess::ReadExecute) {
                 continue;
             }
-            let offset = file.base.saturating_add(region.offset.saturating_mul(PAGE_SIZE));
-            each(region.start, region.end(), offset, file.name.as_deref());
+            let offset = base.saturating_add(region.offset.saturating_mul(PAGE_SIZE));
+            each(region.start, region.end(), offset, name);
         }
     }
 
@@ -1120,6 +1177,10 @@ impl SpaceObject {
                 (Arc::as_ptr(frame) as usize, futex::Held::Frame(frame.clone()))
             }
             Backing::Ring(ring) => (Arc::as_ptr(ring) as usize, futex::Held::Ring(ring.clone())),
+            Backing::File(map) => match map.futex_owner() {
+                Some(cache) => (cache, futex::Held::File(map.file().clone())),
+                None => return self.own_futex_key(address),
+            },
             // A card's memory is the driver's alone: no other space maps it.
             Backing::Device(_) => return self.own_futex_key(address),
         };

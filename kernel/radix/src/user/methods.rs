@@ -24,8 +24,8 @@ use radix_klog::info;
 use radix_mm::{Flags, HEAP};
 
 use super::memory::{
-    Anon, FileSource, Placement, ProgramPages, Remap, SharedPages, SpaceObject, SpaceRef,
-    cap_rights, checkpoint, frame_made, futex,
+    Anon, FileSource, Placement, ProgramPages, Remap, SharedFile, SharedPages, SpaceObject,
+    SpaceRef, cap_rights, checkpoint, frame_made, futex,
 };
 use super::objects::{self, Found, Object};
 use super::posix::signal;
@@ -567,11 +567,6 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
                 let results = address_space::MapFileResults { address };
                 return answer(label, address_space::MapFileResults::WORDS, results.encode());
             }
-            if shared && writes {
-                // The page cache's pages cannot be mapped yet: writing
-                // through a mapping would not reach the file.
-                return Err(radix_abi::errors::File::NoDevice.status(3));
-            }
             let stat = file.at.node.stat();
             match stat.kind {
                 radix_vfs::Kind::File => {}
@@ -579,6 +574,27 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
                     return Err(radix_abi::errors::File::IsDirectory.status(0));
                 }
                 _ => return Err(Kernel::InvalidArgument.status(4)),
+            }
+            if shared {
+                // The mapping shows the pages of the file's cache
+                // (ADR 1420), and may be made writable if the file is open
+                // for writing.
+                let may_write = file_cap.rights().contains(Rights::WRITE);
+                if writes && !may_write {
+                    return Err(error(Kernel::MissingRights));
+                }
+                if let Some(shown) = SharedFile::of(&file, may_write)? {
+                    let first = a.offset / address_space::PAGE_SIZE;
+                    let pages = pages_of(a.size)?;
+                    let address = space.map_shared_file(shown, first, pages, access, placement)?;
+                    let results = address_space::MapFileResults { address };
+                    return answer(label, address_space::MapFileResults::WORDS, results.encode());
+                }
+                if writes {
+                    // Its filesystem keeps its data elsewhere (FUSE's, in a
+                    // program): a store would not reach the file.
+                    return Err(radix_abi::errors::File::NoDevice.status(3));
+                }
             }
             // The mapping keeps the file's path, for crash records of a
             // mapping that runs (ADR 0530) and for `/processes/<n>/maps`;
@@ -594,8 +610,8 @@ fn address_space_method(user: &UserRef, slot: u32, label: u32, args: &[u64; 8]) 
                 // written, as a program's are (ADR 0563).
                 kept: ProgramPages::of(&file.at.node),
             };
-            // A read-only shared mapping is a private one that stays
-            // read-only, as the file it maps cannot be written through it.
+            // A read-only shared mapping of a file without such a cache is
+            // a private one that stays read-only.
             let anon = Anon { access, file: Some(source), read_only: shared, ..Anon::default() };
             let address = space.map_anonymous(pages_of(a.size)?, anon, placement)?;
             let results = address_space::MapFileResults { address };

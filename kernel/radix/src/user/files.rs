@@ -261,6 +261,19 @@ impl Out for UserOut {
         Some(Ok(()))
     }
 
+    fn put_frames_now(
+        &mut self,
+        at: usize,
+        phys: u64,
+        len: usize,
+    ) -> Option<radix_vfs::Result<bool>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len) {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        let address = self.address + at as u64;
+        Some(Ok(super::copy_now(|| Arch::copy_frames_to_user(address, phys, len))))
+    }
+
     fn lend(
         &mut self,
         at: usize,
@@ -315,6 +328,14 @@ impl In for UserIn {
             return Some(Err(radix_vfs::Error::BadAddress));
         }
         Some(Ok(()))
+    }
+
+    fn get_frames_now(&self, at: usize, phys: u64, len: usize) -> Option<radix_vfs::Result<bool>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len) {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        let address = self.address + at as u64;
+        Some(Ok(super::copy_now(|| Arch::copy_user_to_frames(phys, address, len))))
     }
 
     fn lend(
@@ -483,6 +504,13 @@ impl In for Cut<'_> {
             return Err(radix_vfs::Error::BadAddress);
         }
         self.data.get_now(at, out)
+    }
+
+    fn get_frames_now(&self, at: usize, phys: u64, len: usize) -> Option<radix_vfs::Result<bool>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len) {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        self.data.get_frames_now(at, phys, len)
     }
 
     fn fault_in(&self, at: usize, len: usize) -> radix_vfs::Result<()> {

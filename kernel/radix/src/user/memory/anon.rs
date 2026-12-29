@@ -119,7 +119,7 @@ pub struct Anon {
 /// How many pages a fault maps at most, of those around its own that are
 /// there already: an aligned run of 64 KiB, as Linux's
 /// `fault_around_bytes` (ADR 0799).
-const AROUND: u64 = 16;
+pub(super) const AROUND: u64 = 16;
 
 /// How many pages a chunk of a [`SharedPages`] or a
 /// [`ProgramPages`](super::program::ProgramPages) holds the frames of.
@@ -667,6 +667,10 @@ pub enum Fault {
     /// of them, so that the swap thread can swap this space's pages out
     /// too, and tries again. `resolve` never returns it.
     Short,
+    /// The page is a file's, mapped shared, and it takes a wait with the
+    /// regions let go of ([`SpaceObject::resolve_file`]). `resolve` never
+    /// returns it.
+    Later,
 }
 
 /// The access a page of a private region gets while `sharers` spaces map
@@ -737,19 +741,6 @@ enum Pins {
     Refused,
 }
 
-/// As [`unshare`], for a page a space let go of that may be anonymous
-/// memory or not (a frame's, a ring's, which their objects keep): whether
-/// it was.
-fn unshare_if_anon(phys: u64) -> bool {
-    let Some(info) = FRAMES.info(phys).filter(|info| info.owner() == Owner::Anon) else {
-        return false;
-    };
-    if info.unshare() == 0 {
-        let _ = FRAMES.free(phys, 0, Owner::Anon);
-    }
-    true
-}
-
 impl SpaceObject {
     /// Charges `pages` more pages of anonymous memory to its domain.
     pub(super) fn charge(&self, pages: u64) -> Result<()> {
@@ -816,10 +807,20 @@ impl SpaceObject {
     /// it maps. Pages of anonymous memory are given back and uncharged.
     pub(super) fn release_all(&self, start: u64, end: u64) {
         let mut released = self.release_swapped(start, end);
+        let mut files = 0;
         Arch::edit_pages(&self.arch, start, end, &mut |_, _, _| PageEdit::Clear, &mut |phys| {
-            released += u64::from(unshare_if_anon(phys));
+            match FRAMES.info(phys).map(radix_mm::PageInfo::owner) {
+                Some(Owner::Anon) => {
+                    unshare(phys);
+                    released += 1;
+                }
+                Some(Owner::PageCache) => files += 1,
+                // A frame's or a ring's, which their objects keep.
+                _ => {}
+            }
         });
         self.uncharge(released);
+        self.uncount_file_entries(files);
     }
 
     /// The highest free range of `pages` pages below `top`, if one fits.
@@ -853,9 +854,6 @@ impl SpaceObject {
         placement: Placement,
         offset: u64,
     ) -> Result<u64> {
-        if pages == 0 {
-            return Err(Kernel::InvalidArgument.status(1));
-        }
         let mut regions = self.regions.lock();
         self.check_new_code(anon.access)?;
         // Read with the regions locked, so that a seal that forbids writing
@@ -871,72 +869,87 @@ impl SpaceObject {
             }
             anon.read_only = true;
         }
-        let range = |start: u64| radix_ipc::range::user_pages(start, pages).map(|end| (start, end));
-        let (start, end) = match placement {
-            Placement::Fixed(at) | Placement::FixedNoReplace(at) => {
-                let (start, end) = range(at).ok_or(Kernel::InvalidArgument.status(0))?;
-                if overlaps(&regions, start, end) {
-                    if matches!(placement, Placement::FixedNoReplace(_)) {
-                        return Err(error(Kernel::AlreadyMapped));
-                    }
-                    self.cut(&mut regions, start, end)?;
-                }
-                (start, end)
-            }
-            Placement::Hint(hint) => {
-                let hinted = (hint != 0 && hint.is_multiple_of(PAGE_SIZE))
-                    .then(|| range(hint))
-                    .flatten()
-                    .filter(|&(start, end)| !overlaps(&regions, start, end));
-                match hinted {
-                    Some(range) => range,
-                    None => {
-                        let start = Self::free_range(&regions, pages, self.anon_top)
-                            .or_else(|| Self::free_range(&regions, pages, ANONYMOUS_TOP))
-                            .ok_or(error(Kernel::NoMemory))?;
-                        (start, start + pages * PAGE_SIZE)
-                    }
-                }
-            }
-        };
+        let start = self.place(&mut regions, pages, placement)?;
         reserve_region(&mut regions)?;
         let shared = anon.shared.is_some();
-        let region = Region {
-            start,
-            pages: (end - start) / PAGE_SIZE,
-            backing: Backing::Anon(anon),
-            offset,
-        };
-        insert(&mut regions, region);
+        insert(&mut regions, Region { start, pages, backing: Backing::Anon(anon), offset });
         if shared {
             self.may_share.store(true, Ordering::Release);
         }
         Ok(start)
     }
 
-    /// Gives the anonymous memory from `start`, `pages` pages, `access`.
-    /// Every page must be anonymous memory.
+    /// Where a new mapping of `pages` pages, one at least, goes among
+    /// `regions`, as `placement` says; what a fixed place holds is
+    /// unmapped.
+    pub(super) fn place(
+        &self,
+        regions: &mut Vec<Region, Kmalloc>,
+        pages: u64,
+        placement: Placement,
+    ) -> Result<u64> {
+        if pages == 0 {
+            return Err(Kernel::InvalidArgument.status(1));
+        }
+        match placement {
+            Placement::Fixed(at) | Placement::FixedNoReplace(at) => {
+                let end = radix_ipc::range::user_pages(at, pages)
+                    .ok_or(Kernel::InvalidArgument.status(0))?;
+                if overlaps(regions, at, end) {
+                    if matches!(placement, Placement::FixedNoReplace(_)) {
+                        return Err(error(Kernel::AlreadyMapped));
+                    }
+                    self.cut(regions, at, end)?;
+                }
+                Ok(at)
+            }
+            Placement::Hint(hint) => {
+                let hinted = (hint != 0 && hint.is_multiple_of(PAGE_SIZE))
+                    .then(|| radix_ipc::range::user_pages(hint, pages))
+                    .flatten()
+                    .is_some_and(|end| !overlaps(regions, hint, end));
+                if hinted {
+                    return Ok(hint);
+                }
+                Self::free_range(regions, pages, self.anon_top)
+                    .or_else(|| Self::free_range(regions, pages, ANONYMOUS_TOP))
+                    .ok_or(error(Kernel::NoMemory))
+            }
+        }
+    }
+
+    /// Gives the memory from `start`, `pages` pages, `access`. Every page
+    /// must be anonymous memory or a file's, mapped shared.
     pub fn protect(&self, start: u64, pages: u64, access: Option<UserAccess>) -> Result<()> {
         let end =
             radix_ipc::range::user_pages(start, pages).ok_or(Kernel::InvalidArgument.status(0))?;
         let mut regions = self.regions.lock();
         self.check_new_code(access)?;
-        // All of it anonymous, with no gap.
+        // All of it such memory, with no gap.
         let mut covered = start;
         let mut read_only = false;
         let mut sealed = false;
         let mut private = true;
         for region in &regions[first_after(&regions, start)..] {
-            let Backing::Anon(anon) = &region.backing else { break };
             if covered >= end || region.start > covered {
                 break;
             }
-            read_only |= anon.read_only;
-            private &= anon.shared.is_none() && anon.file.is_none() && anon.segment.is_none();
-            // A mapping that is writable already stays so, whatever the
-            // seals the file got after it was made.
-            sealed |= !anon.access.is_some_and(UserAccess::writes)
-                && anon.shared.as_ref().is_some_and(|shared| shared.deny_writing());
+            match &region.backing {
+                Backing::Anon(anon) => {
+                    read_only |= anon.read_only;
+                    private &=
+                        anon.shared.is_none() && anon.file.is_none() && anon.segment.is_none();
+                    // A mapping that is writable already stays so, whatever
+                    // the seals the file got after it was made.
+                    sealed |= !anon.access.is_some_and(UserAccess::writes)
+                        && anon.shared.as_ref().is_some_and(|shared| shared.deny_writing());
+                }
+                Backing::File(map) => {
+                    read_only |= !map.may_write();
+                    private = false;
+                }
+                Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => break,
+            }
             covered = region.end();
         }
         if covered < end {
@@ -961,13 +974,22 @@ impl SpaceObject {
         Self::split_at(&mut regions, end)?;
         let first = first_after(&regions, start);
         for region in regions[first..].iter_mut().take_while(|r| r.start < end) {
-            let Backing::Anon(anon) = &mut region.backing else { continue };
+            let (from, to) = (region.start, region.end());
+            let anon = match &mut region.backing {
+                Backing::Anon(anon) => anon,
+                Backing::File(map) => {
+                    map.access = access;
+                    self.protect_file(from, to, access);
+                    continue;
+                }
+                Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => continue,
+            };
             anon.access = access;
             let shared = anon.shared.is_some();
             Arch::edit_pages(
                 &self.arch,
-                region.start,
-                region.end(),
+                from,
+                to,
                 &mut |_, phys, _| {
                     let sharers = FRAMES.info(phys).map_or(1, radix_mm::PageInfo::share_count);
                     PageEdit::Set(
@@ -996,7 +1018,8 @@ impl SpaceObject {
     /// Lets go of the pages of anonymous memory from `start`, `pages`
     /// pages, and keeps its regions, as radix-address-space(2)'s `forget`
     /// does: a page touched again is made again by
-    /// [`resolve`](Self::resolve). The regions of frames, rings and devices are passed
+    /// [`resolve`](Self::resolve), or mapped again if it is a file's. The
+    /// regions of frames, rings and devices are passed
     /// over; a page that no region maps fails the whole with not_mapped.
     pub fn forget(&self, start: u64, pages: u64) -> Result<()> {
         let end =
@@ -1015,8 +1038,11 @@ impl SpaceObject {
             return Err(error(Kernel::NotMapped));
         }
         for region in meets() {
-            if let Backing::Anon(_) = region.backing {
-                self.release_range(region.start.max(start), region.end().min(end));
+            let (from, to) = (region.start.max(start), region.end().min(end));
+            match &region.backing {
+                Backing::Anon(_) => self.release_range(from, to),
+                Backing::File(_) => self.unmap_file(from, to),
+                Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => {}
             }
         }
         Ok(())
@@ -1025,9 +1051,10 @@ impl SpaceObject {
     /// Changes the mapping of the `pages` pages from `start` to `new_pages`
     /// pages, as Linux's `mremap` does (ADR 0629), and returns where it is
     /// now. Shrinking unmaps the tail, and needs only a region at `start`.
-    /// Otherwise the pages must lie in one region of anonymous memory
-    /// (not_mapped if they do not); a frame's, a ring's or a card's cannot
-    /// grow or move (wrong_kind). Growing extends the region
+    /// Otherwise the pages must lie in one region of anonymous memory or of
+    /// a file mapped shared (not_mapped if they do not); a frame's, a
+    /// ring's or a card's cannot grow or move (wrong_kind). Growing extends
+    /// the region
     /// where the pages after it are free, or moves it, as `how` allows
     /// (no_memory if it may not, or finds no room). A move takes the pages
     /// as they are, their frames, swap slots and access, by moving their
@@ -1066,13 +1093,16 @@ impl SpaceObject {
         if end > region.end() {
             return Err(error(Kernel::NotMapped));
         }
-        let Backing::Anon(anon) = &region.backing else {
-            return Err(error(Kernel::WrongKind));
+        let (access, private) = match &region.backing {
+            Backing::Anon(anon) => (anon.access, anon.shared.is_none() && anon.segment.is_none()),
+            Backing::File(map) => (map.access, false),
+            Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => {
+                return Err(error(Kernel::WrongKind));
+            }
         };
         if pages == 0 || new_pages > pages || how.keep_old {
-            self.check_new_code(anon.access)?;
+            self.check_new_code(access)?;
         }
-        let private = anon.shared.is_none() && anon.segment.is_none();
         // A private mapping has no pages to map twice, and the old place
         // of a shared one would not be empty.
         if pages == 0 && private || how.keep_old && !private {
@@ -1092,12 +1122,8 @@ impl SpaceObject {
         };
         if pages == 0 {
             // Taken before the fixed place is cleared, which may hold it.
-            let twice = Region {
-                start: 0,
-                pages: new_pages,
-                backing: region.backing.clone(),
-                offset: region.offset + (start - region.start) / PAGE_SIZE,
-            };
+            let backing = region.backing.piece();
+            let offset = region.offset + (start - region.start) / PAGE_SIZE;
             let to = match fixed {
                 Some((to, to_end)) => {
                     self.cut(&mut regions, to, to_end)?;
@@ -1106,7 +1132,8 @@ impl SpaceObject {
                 None => self.room_for(&regions, new_pages, how)?,
             };
             reserve_region(&mut regions)?;
-            insert(&mut regions, Region { start: to, ..twice });
+            let backing = backing.at(self, to, offset, new_pages)?;
+            insert(&mut regions, Region { start: to, pages: new_pages, backing, offset });
             return Ok(to);
         }
         if let Some((to, to_end)) = fixed {
@@ -1124,7 +1151,11 @@ impl SpaceObject {
             && let Some(grown) = radix_ipc::range::user_pages(start, new_pages)
             && !overlaps(&regions, end, grown)
         {
-            regions[index].pages += new_pages - pages;
+            let region = &mut regions[index];
+            region.pages += new_pages - pages;
+            if let Backing::File(map) = &region.backing {
+                map.grow(region.offset + region.pages);
+            }
             return Ok(start);
         }
         if !how.may_move {
@@ -1148,9 +1179,9 @@ impl SpaceObject {
     }
 
     /// Moves the `pages` pages from `start`, which lie in one region of
-    /// anonymous memory, to `to`, where nothing is mapped, as a region of
-    /// `new_pages` pages, for [`remap`](Self::remap); with `keep_old`
-    /// their old place stays mapped, empty.
+    /// anonymous memory or of a file, to `to`, where nothing is mapped, as
+    /// a region of `new_pages` pages, for [`remap`](Self::remap); with
+    /// `keep_old` their old place stays mapped, empty.
     fn move_region(
         &self,
         regions: &mut Vec<Region, Kmalloc>,
@@ -1166,17 +1197,29 @@ impl SpaceObject {
         // The moved region takes the room its old one leaves; the old
         // place kept empty takes one more.
         reserve_region(regions)?;
-        Arch::move_pages(&self.arch, start, to, pages).map_err(|failed| {
-            error(match failed {
-                MapPageError::NoMemory => Kernel::NoMemory,
-                MapPageError::AlreadyMapped => Kernel::AlreadyMapped,
-            })
-        })?;
         // After the splits, the pages are a region of their own.
-        let mut region = regions.remove(first_after(regions, start));
+        let index = first_after(regions, start);
+        if matches!(regions[index].backing, Backing::File(_)) {
+            // A file's window is of one place, and entries that moved from
+            // it could be missed by a write-back that has passed the new
+            // one: the pages are mapped there as they are touched.
+            let Region { backing, offset, .. } = &regions[index];
+            let backing = backing.at(self, to, *offset, new_pages)?;
+            let old = core::mem::replace(&mut regions[index].backing, backing);
+            self.unmap_file(start, end);
+            drop(old);
+        } else {
+            Arch::move_pages(&self.arch, start, to, pages).map_err(|failed| {
+                error(match failed {
+                    MapPageError::NoMemory => Kernel::NoMemory,
+                    MapPageError::AlreadyMapped => Kernel::AlreadyMapped,
+                })
+            })?;
+        }
+        let mut region = regions.remove(index);
         if keep_old {
             let old =
-                Region { start, pages, backing: region.backing.clone(), offset: region.offset };
+                Region { start, pages, backing: region.backing.piece(), offset: region.offset };
             insert(regions, old);
         }
         region.start = to;
@@ -1286,7 +1329,8 @@ impl SpaceObject {
     /// Resolves a fault at `address` of this space, by a write or an
     /// instruction fetch or neither: makes the page if its region is
     /// anonymous memory that allows the access, or copies it if it is
-    /// shared with another space and written to.
+    /// shared with another space and written to; or maps the page of the
+    /// file that its region shows.
     pub fn resolve(&self, address: u64, write: bool, execute: bool) -> Fault {
         let page = address & !(PAGE_SIZE - 1);
         // With a swap area on, a fault that finds memory short does not
@@ -1307,6 +1351,7 @@ impl SpaceObject {
                         tries = 0;
                     }
                 }
+                Fault::Later => break self.resolve_file(page, write, execute),
                 fault => break fault,
             }
         };
@@ -1326,7 +1371,7 @@ impl SpaceObject {
 
     /// [`resolve`](Self::resolve), at page `page`, with the space's
     /// regions locked and given: [`Fault::Short`] if memory ran short and
-    /// not `wait`.
+    /// not `wait`, and [`Fault::Later`] for a file's page that is not ready.
     #[inline]
     fn resolve_page(
         &self,
@@ -1340,17 +1385,21 @@ impl SpaceObject {
         else {
             return Fault::Refused;
         };
-        let Backing::Anon(anon) = &region.backing else {
+        let anon = match &region.backing {
+            Backing::Anon(anon) => anon,
+            Backing::File(_) => return self.map_cached(regions, page, write, execute),
             // A frame's or ring's page is mapped from the start, so it
             // faults for want of access, or while a large page of it was
             // split (`cut`, which holds the lock taken above): then it is
             // mapped again by now, and the access is tried again.
-            return match Arch::query_page(&self.arch, page) {
-                Some((_, now)) if (!write || now.writes()) && (!execute || now.executes()) => {
-                    Fault::Resolved
-                }
-                _ => Fault::Refused,
-            };
+            Backing::Frame(_) | Backing::Ring(_) | Backing::Device(_) => {
+                return match Arch::query_page(&self.arch, page) {
+                    Some((_, now)) if (!write || now.writes()) && (!execute || now.executes()) => {
+                        Fault::Resolved
+                    }
+                    _ => Fault::Refused,
+                };
+            }
         };
         let Some(access) = anon.access else { return Fault::Refused };
         if (write && !access.writes()) || (execute && !access.executes()) {
@@ -1644,10 +1693,10 @@ impl SpaceObject {
     /// Copies `bytes` to this space at `address`, as a store of a thread
     /// running in it would, for another program as [`read_other`] reads:
     /// a page shared since a fork is copied first, as the store would
-    /// copy it. `false` if any byte is not writable memory of this space,
-    /// or is in a file's page that other spaces share (a shared mapping
-    /// of a file), whose writes the page cache must see through the page
-    /// tables.
+    /// copy it, and a page of a file mapped shared is made ready to be
+    /// written, as the store would have it made: the cache knows of the
+    /// change while the entry is writable. `false` if any byte is not
+    /// writable memory of this space.
     ///
     /// [`read_other`]: SpaceObject::read_other
     pub fn write_other(&self, address: u64, bytes: &[u8]) -> bool {
@@ -1677,18 +1726,16 @@ impl SpaceObject {
             let n = ((PAGE_SIZE - at % PAGE_SIZE) as usize).min(len - done);
             let mut copied = None;
             // A page made by the fault may be swapped out again before
-            // the next walk finds it, under pressure: a few tries.
+            // the next walk finds it, under pressure, or a file's written
+            // back, which takes write access away: a few tries.
             for _ in 0..3 {
                 // A walk of one page, under the page tables' lock: the
                 // frame cannot be unmapped, swapped out or freed until it
                 // returns.
                 Arch::frames(&self.arch, at, at + n as u64, write, &mut |phys| {
-                    let usable = match FRAMES.info(phys) {
-                        // Memory the frame allocator does not keep (a
-                        // card's registers) is no program's to lend.
-                        None => false,
-                        Some(info) => !write || info.owner() != Owner::PageCache,
-                    };
+                    // Memory the frame allocator does not keep (a card's
+                    // registers) is no program's to lend.
+                    let usable = FRAMES.info(phys).is_some();
                     if usable {
                         each(phys + at % PAGE_SIZE, done, n);
                     }
@@ -1731,7 +1778,7 @@ impl SpaceObject {
                 Fault::Resolved => self.count_fault(),
                 Fault::Io | Fault::Poisoned => return Err(radix_abi::errors::File::Io.status(0)),
                 Fault::NoMemory | Fault::Short => return Err(error(Kernel::NoMemory)),
-                Fault::Refused => return Err(error(Kernel::BadAddress)),
+                Fault::Refused | Fault::Later => return Err(error(Kernel::BadAddress)),
             }
         }
         let (phys, access) =
@@ -1793,7 +1840,8 @@ impl SpaceObject {
 
     /// Gives `child`, a new space no thread runs in, what this one maps:
     /// its anonymous memory shared (private pages read-only in both until
-    /// written), its frames mapped as they are; rings are left out. The
+    /// written), its frames mapped as they are, its files mapped shared
+    /// with no entry yet; rings are left out. The
     /// child's domain is charged for every page of anonymous memory.
     pub fn fork_into(&self, child: &SpaceRef) -> Result<()> {
         let mut frames = alloc::vec::Vec::new_in(super::kmalloc());
@@ -1827,7 +1875,7 @@ impl SpaceObject {
             child.tracking.store(self.tracking.load(Ordering::Relaxed), Ordering::Relaxed);
             for region in regions.iter() {
                 match &region.backing {
-                    Backing::Anon(_) => {}
+                    Backing::Anon(_) | Backing::File(_) => {}
                     // Room was reserved above.
                     Backing::Frame(frame) => {
                         let _ = frames.push_within_capacity(frame.clone());
@@ -1839,7 +1887,7 @@ impl SpaceObject {
                 let _ = copied.push_within_capacity(Region {
                     start: region.start,
                     pages: region.pages,
-                    backing: region.backing.clone(),
+                    backing: region.backing.at(child, region.start, region.offset, region.pages)?,
                     offset: region.offset,
                 });
             }
@@ -1862,9 +1910,12 @@ impl SpaceObject {
                     let anon = match region.map(|region| &region.backing) {
                         Some(Backing::Anon(anon)) => anon,
                         Some(Backing::Frame(_)) => return (PageEdit::Keep, Some(access)),
-                        // Rings and cards are left out, as is whatever maps
-                        // between the regions.
-                        Some(Backing::Ring(_) | Backing::Device(_)) | None => {
+                        // A file's pages are mapped as the child touches
+                        // them: a write-back that passed the child's window
+                        // already would miss entries copied after. Rings and
+                        // cards are left out, as is whatever maps between
+                        // the regions.
+                        Some(Backing::File(_) | Backing::Ring(_) | Backing::Device(_)) | None => {
                             return (PageEdit::Keep, None);
                         }
                     };

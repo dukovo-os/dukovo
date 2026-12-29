@@ -277,7 +277,7 @@ pub trait UserMode: crate::Threads {
     /// A program's address space: page tables for the user half. A handle
     /// that can be shared; the tables are freed when the last handle goes.
     /// The frames its pages map belong to whoever mapped them.
-    type Space: Send + Sync;
+    type Space: Clone + Send + Sync;
 
     /// A program thread's registers, as it came into the kernel: what a
     /// forked thread starts with.
@@ -396,8 +396,8 @@ pub trait UserMode: crate::Threads {
     /// CPU can reach it. Both run with the space's page tables locked,
     /// and must not sleep. A large page ([`UserMode::map_pages`]) goes to
     /// `decide` once, as its first page, and what it says goes for all of
-    /// it, which is never held without access; the range must not cut
-    /// through one.
+    /// it, which is never held without access; `decide` must keep one that
+    /// the range cuts through.
     fn edit_pages(
         space: &Self::Space,
         start: u64,

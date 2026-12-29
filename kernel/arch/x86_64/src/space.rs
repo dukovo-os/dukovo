@@ -673,7 +673,8 @@ impl AddressSpace {
     /// map pages into another space. A large page goes to `decide` once,
     /// as its first page, and what it says goes for the whole of it (which
     /// is never held without access); `released` gets each of its frames.
-    /// The range must not cut through one ([`AddressSpace::split`]).
+    /// It must keep one that the range cuts through
+    /// ([`AddressSpace::split`]).
     pub fn edit(
         &self,
         start: u64,
@@ -1275,17 +1276,20 @@ where
     }
 
     /// Does what `decide` says with the large page whose entry, `entry`,
-    /// is at `slot` and maps from `base`; the range covers it whole.
+    /// is at `slot` and maps from `base`: to keep it as it is, unless the
+    /// range covers it whole. A walk over a file's window meets one where
+    /// the window's addresses became a frame's.
     fn large(&mut self, space: &AddressSpace, slot: &AtomicU64, entry: u64, base: u64) {
+        let frame = entry & LARGE_ADDRESS;
+        let held = || panic!("the large page at {base:#x} would be held without access");
+        let (edit, copy) = (self.decide)(base, frame, Some(paging::access_of(entry)));
         assert!(
-            self.start <= base && base + LARGE_PAGE <= self.end,
+            self.start <= base && base + LARGE_PAGE <= self.end
+                || edit == Edit::Keep && copy.is_none(),
             "a walk from {:#x} to {:#x} cuts through the large page at {base:#x}",
             self.start,
             self.end
         );
-        let frame = entry & LARGE_ADDRESS;
-        let held = || panic!("the large page at {base:#x} would be held without access");
-        let (edit, copy) = (self.decide)(base, frame, Some(paging::access_of(entry)));
         if let (Some(to), Some(access)) = (self.to, copy) {
             let access = access.unwrap_or_else(held);
             // As for a page table's entries: the target's lock is held,

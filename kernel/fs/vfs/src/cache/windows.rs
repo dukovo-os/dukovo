@@ -237,10 +237,11 @@ impl<'n> MapFile<'n> {
         Ok(Room { node: self.node, held: held? })
     }
 
-    /// Reads page `index` into memory if it is not there, with those after
-    /// it if the file is read in order. A page past the end is none.
-    pub fn fetch(&self, index: u64) -> Result<()> {
-        let mut fetched = Ok(());
+    /// Waits for whoever uses the cache, and reads page `index` into
+    /// memory if it is not there, with those after it if the file is read
+    /// in order; returns whether it read it. A page past the end is none.
+    pub fn fetch(&self, index: u64) -> Result<bool> {
+        let mut fetched = Ok(false);
         self.node.backing(&mut |backing| fetched = self.cache.fetch(index, backing));
         fetched
     }
@@ -264,13 +265,14 @@ impl FileCache {
     }
 
     /// [`MapFile`]'s `fetch`.
-    fn fetch(&self, index: u64, backing: &dyn Backing) -> Result<()> {
+    fn fetch(&self, index: u64, backing: &dyn Backing) -> Result<bool> {
         let mut state = self.state.lock();
-        if index < state.size.div_ceil(PAGE) {
-            let mut most = READ_RUN;
-            load_run(&mut state, index, index, &mut most, backing)?;
+        if index >= state.size.div_ceil(PAGE) || state.pages.get(index).is_some() {
+            return Ok(false);
         }
-        Ok(())
+        let mut most = READ_RUN;
+        load_run(&mut state, index, index, &mut most, backing)?;
+        Ok(true)
     }
 
     /// [`MapFile`]'s `map`.
@@ -341,8 +343,9 @@ impl State {
                 found |= 1 << i;
             }
         }
-        let mapped = to.read(first, &frames, found);
-        for (i, index) in (first..end).take(AROUND).enumerate() {
+        let around = usize::try_from(end.saturating_sub(first)).unwrap_or(AROUND).min(AROUND);
+        let mapped = to.read(first, &frames[..around], found);
+        for (i, index) in (first..end).take(around).enumerate() {
             if mapped & (1 << i) != 0
                 && let Some(slot) = self.pages.get_mut(index)
             {

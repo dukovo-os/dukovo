@@ -1650,8 +1650,9 @@ pub fn set_dirtied(tell: fn(u64)) {
     let _ = DIRTIED.set(tell);
 }
 
-/// Tells of `pages` a write left dirty ([`set_dirtied`]).
-pub(crate) fn dirtied(pages: u64) {
+/// Tells of `pages` that a write, or a store to a mapped file, left dirty
+/// ([`set_dirtied`]).
+pub fn dirtied(pages: u64) {
     if pages > 0
         && let Some(tell) = DIRTIED.get()
     {
