@@ -67,7 +67,7 @@ impl Starts {
                     [vec![BUNDLE.to_owned()], run].concat()
                 } else {
                     let own = launchers::system_launcher(Path::new(launchers::DIR), &with.app)?;
-                    [vec![own.program], own.arguments].concat()
+                    own.command(None).ok_or_else(|| format!("{} is not started", with.app))?
                 }
             }
         };

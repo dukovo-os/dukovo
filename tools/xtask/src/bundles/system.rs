@@ -91,9 +91,11 @@ fn manifest(ctx: &Ctx, launcher: &System, id: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
 
     use super::*;
+    use crate::userspace::STD_ARCHIVE;
 
     /// A tree with the launcher of a program that is the app
     /// `org.example.notes`, and what it says beside its source.
@@ -152,7 +154,7 @@ mod tests {
     }
 
     /// What this tree's own program with the launcher `name` offers clients,
-    /// each action with what it can do.
+    /// each action with its class, which says when the person is asked.
     fn offered(name: &str) -> Vec<String> {
         let ctx = tree_of_this();
         let (launchers, _) = launchers::system(&ctx.root.join(LAUNCHERS));
@@ -162,7 +164,7 @@ mod tests {
         let actions = read.actions.unwrap();
         assert!(!actions.sends_out, "nothing of it leaves the computer");
         let offered = actions.list.iter().filter(|action| action.scriptable);
-        offered.map(|action| format!("{} {:?}", action.id, action.risk)).collect()
+        offered.map(|action| format!("{} {:?}", action.id, action.class())).collect()
     }
 
     /// What a client can do as the person must be a choice that somebody
@@ -171,22 +173,22 @@ mod tests {
     #[test]
     fn atlas_offers_these_actions_and_no_others() {
         let all = [
-            "files.at Sensitive",
-            "files.compress Change",
-            "files.copy Change",
-            "files.details Sensitive",
-            "files.drives Sensitive",
-            "files.list Sensitive",
-            "files.move Change",
-            "files.new-folder Change",
-            "files.open Change",
-            "files.places Read",
-            "files.put-back Change",
-            "files.rename Change",
-            "files.search Sensitive",
-            "files.show View",
-            "files.trash Change",
-            "files.trashed Sensitive",
+            "files.at Reads",
+            "files.compress Changes",
+            "files.copy Changes",
+            "files.details Reads",
+            "files.drives Reads",
+            "files.list Reads",
+            "files.move Changes",
+            "files.new-folder Changes",
+            "files.open Changes",
+            "files.places Looks",
+            "files.put-back Changes",
+            "files.rename Changes",
+            "files.search Reads",
+            "files.show Looks",
+            "files.trash Changes",
+            "files.trashed Reads",
         ];
         let mut offered = offered("atlas");
         offered.sort_unstable();
@@ -196,17 +198,17 @@ mod tests {
     #[test]
     fn the_text_editor_offers_these_actions_and_no_others() {
         let all = [
-            "text.create Change",
-            "text.documents Sensitive",
-            "text.find-words Sensitive",
-            "text.go-to-line View",
-            "text.insert Change",
-            "text.kinds Read",
-            "text.mistakes Sensitive",
-            "text.read Sensitive",
-            "text.replace Change",
-            "text.save-file Change",
-            "text.tidy-up Change",
+            "text.create Changes",
+            "text.documents Reads",
+            "text.find-words Reads",
+            "text.go-to-line Looks",
+            "text.insert Changes",
+            "text.kinds Looks",
+            "text.mistakes Reads",
+            "text.read Reads",
+            "text.replace Changes",
+            "text.save-file AlwaysAsked",
+            "text.tidy-up Changes",
         ];
         let mut offered = offered("text");
         offered.sort_unstable();
@@ -216,27 +218,99 @@ mod tests {
     #[test]
     fn system_monitor_offers_these_actions_and_no_others() {
         let all = [
-            "monitor.go-on Change",
-            "monitor.pause Change",
-            "monitor.programs Sensitive",
-            "monitor.summary Read",
+            "monitor.go-on Changes",
+            "monitor.pause Changes",
+            "monitor.programs Reads",
+            "monitor.summary Looks",
         ];
         let mut offered = offered("monitor");
         offered.sort_unstable();
         assert_eq!(offered, all);
     }
 
+    /// Five, whatever the pages have. What a client may do with each setting
+    /// is in the program's own list (`settings/src/ai/classes.txt`).
+    #[test]
+    fn settings_offers_these_actions_and_no_others() {
+        let all = [
+            "settings.find Looks",
+            "settings.get Looks",
+            "settings.set Changes",
+            "settings.show Changes",
+            "settings.undo Changes",
+        ];
+        let mut offered = offered("settings");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    /// A client's model reads the list of its tools at every step, so what
+    /// Settings adds to it stays under 900 tokens: of each action its name,
+    /// what it does, what it takes and what it gives. A token of such a text
+    /// is three bytes or more.
+    #[test]
+    fn settings_costs_a_client_less_than_900_tokens() {
+        let ctx = tree_of_this();
+        let (launchers, _) = launchers::system(&ctx.root.join(LAUNCHERS));
+        let launcher = launchers.iter().find(|its| its.launcher.id == "settings").unwrap();
+        let text = manifest(&ctx, launcher, launcher.app.as_ref().unwrap()).unwrap();
+        let root: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let of = |action: &serde_json::Value| {
+            let heard = ["id", "description", "input_schema", "output_schema"];
+            heard.iter().map(|part| action[part].to_string().len()).sum::<usize>()
+        };
+        let bytes: usize = root["actions"]["list"].as_array().unwrap().iter().map(of).sum();
+        assert!(bytes / 3 < 900, "{bytes} bytes");
+    }
+
     #[test]
     fn help_offers_these_actions_and_no_others() {
         let all = [
-            "help.do-it Change",
-            "help.find-pages Read",
-            "help.open-page View",
-            "help.page-text Read",
-            "help.search View",
-            "help.show View",
+            "help.do-it Changes",
+            "help.find-pages Looks",
+            "help.open-page Looks",
+            "help.page-text Looks",
+            "help.search Looks",
+            "help.show Looks",
         ];
         let mut offered = offered("help");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    #[test]
+    fn the_desktop_offers_these_actions_and_no_others() {
+        let all = [
+            "desktop.answer-notification AlwaysAsked",
+            "desktop.apps Reads",
+            "desktop.arrange-windows Changes",
+            "desktop.clear-notifications AlwaysAsked",
+            "desktop.close-window AlwaysAsked",
+            "desktop.desktops Reads",
+            "desktop.layouts Reads",
+            "desktop.lock Changes",
+            "desktop.minimize-window Changes",
+            "desktop.move-window Changes",
+            "desktop.name-desktop Changes",
+            "desktop.new-desktop Changes",
+            "desktop.notifications Reads",
+            "desktop.open-app Changes",
+            "desktop.press-notification-button AlwaysAsked",
+            "desktop.quick-settings Looks",
+            "desktop.restart AlwaysAsked",
+            "desktop.set-brightness Changes",
+            "desktop.set-dark Changes",
+            "desktop.set-do-not-disturb AlwaysAsked",
+            "desktop.set-power-mode Changes",
+            "desktop.set-volume Changes",
+            "desktop.show-window Changes",
+            "desktop.shut-down AlwaysAsked",
+            "desktop.sign-out AlwaysAsked",
+            "desktop.switch-desktop Changes",
+            "desktop.window-titles Reads",
+            "desktop.windows Reads",
+        ];
+        let mut offered = offered("desktop");
         offered.sort_unstable();
         assert_eq!(offered, all);
     }
@@ -251,6 +325,53 @@ mod tests {
         for launcher in used {
             assert!(!offered(&launcher.launcher.id).is_empty(), "{}", launcher.launcher.id);
         }
+    }
+
+    /// The programs of the image that open a window and offer clients
+    /// nothing, each with the reason.
+    const CLOSED: &str = "userspace/actions/closed.toml";
+
+    /// A crate that puts a window or a part of one on the screen: DukUI's
+    /// host, or the frame a program draws around what it paints itself.
+    const WINDOWS: [&str; 2] = ["dukui", "window-frame"];
+
+    /// A program that a client cannot use is one that somebody decided on: a
+    /// person who asks for something in it is told why it cannot be done,
+    /// and no window of the system is forgotten.
+    #[test]
+    fn every_system_program_has_a_list() {
+        let ctx = tree_of_this();
+        let (launchers, _) = launchers::system(&ctx.root.join(LAUNCHERS));
+        let text = fs::read_to_string(ctx.root.join(CLOSED)).unwrap();
+        let closed: BTreeMap<String, String> = toml::from_str(&text).unwrap();
+        for (program, why) in &closed {
+            assert!(why.ends_with('.'), "the reason of `{program}` is a sentence: {why:?}");
+        }
+        let mut left: BTreeSet<&str> = closed.keys().map(String::as_str).collect();
+        let programs = STD_ARCHIVE.iter().filter(|(at, _)| at.starts_with("system/commands/"));
+        for (at, package) in programs {
+            let folder = match *package {
+                "dukovo-install" => "installer",
+                "text-editor" => "text/app",
+                name => name,
+            };
+            let cargo = ctx.root.join(PROGRAMS).join(folder).join("Cargo.toml");
+            let cargo: toml::Table = toml::from_str(&fs::read_to_string(cargo).unwrap()).unwrap();
+            let has = |name: &&str| cargo["dependencies"].get(name).is_some();
+            if !WINDOWS.iter().any(has) {
+                continue;
+            }
+            let offers = launchers
+                .iter()
+                .any(|launcher| launcher.app.is_some() && launcher.program == format!("/{at}"));
+            let said = left.remove(package);
+            assert!(offers || said, "`{package}` has neither a list nor a line in {CLOSED}");
+            assert!(
+                !(offers && said),
+                "`{package}` offers something, and {CLOSED} says it does not"
+            );
+        }
+        assert!(left.is_empty(), "{CLOSED} names what is no program with a window: {left:?}");
     }
 
     #[test]

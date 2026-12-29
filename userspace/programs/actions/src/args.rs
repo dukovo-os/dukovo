@@ -22,6 +22,7 @@ usage: actions [--json]
        actions remove CLIENT [APP]
        actions log [--since DAY] [--app ID] [--client NAME] [--json] [--wait]
        actions remote [on|off]
+       actions stop [on|off]
        actions data NUMBER
 
 With no command, list what AI clients may do, and what was refused for
@@ -33,6 +34,7 @@ good.
   log               show what clients did
   remote            say or set whether clients from outside the desktop
                     are let in
+  stop              stop every client, or let them go on with off
   data NUMBER       ask for a run that reaches an app's data (for bundle)
 
       --as-plugin NAME  run for a plug-in of the app that starts it
@@ -115,6 +117,16 @@ impl Words {
     }
 }
 
+/// What `rest`, the operands of `command`, turn a thing to; none only asks.
+fn on_or_off(command: &str, rest: &[String]) -> Result<Option<bool>, String> {
+    match Words::of(rest, &[], &[])?.operands.as_slice() {
+        [] => Ok(None),
+        [word] if word == "on" => Ok(Some(true)),
+        [word] if word == "off" => Ok(Some(false)),
+        _ => Err(format!("{command} takes on or off")),
+    }
+}
+
 /// Reads the arguments after the command's name.
 pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> {
     let words = arguments
@@ -140,14 +152,12 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> 
             Ok(person(Request::Remove { client, app }, false))
         }
         "log" => log(rest),
-        "remote" => {
-            let on = match Words::of(rest, &[], &[])?.operands.as_slice() {
-                [] => None,
-                [word] if word == "on" => Some(true),
-                [word] if word == "off" => Some(false),
-                _ => return Err("remote takes on or off".into()),
-            };
-            Ok(person(Request::Remote { on }, false))
+        "remote" => Ok(person(Request::Remote { on: on_or_off("remote", rest)? }, false)),
+        // Whoever types this in a hurry wants it done, not to be told how it
+        // is.
+        "stop" => {
+            let on = on_or_off("stop", rest)?.unwrap_or(true);
+            Ok(person(Request::Stop { on: Some(on) }, false))
         }
         "data" => match rest {
             [run] => match actions::number(run) {
@@ -309,6 +319,9 @@ mod tests {
         assert_eq!(of(&["remote"]), person(Request::Remote { on: None }));
         assert_eq!(of(&["remote", "on"]), person(Request::Remote { on: Some(true) }));
         assert_eq!(of(&["remote", "off"]), person(Request::Remote { on: Some(false) }));
+        assert_eq!(of(&["stop"]), person(Request::Stop { on: Some(true) }));
+        assert_eq!(of(&["stop", "on"]), person(Request::Stop { on: Some(true) }));
+        assert_eq!(of(&["stop", "off"]), person(Request::Stop { on: Some(false) }));
         let log = Request::Log { since: None, app: Some("a".into()), client: Some("b".into()) };
         assert_eq!(
             of(&["log", "--app=a", "--client", "b", "--json"]),
@@ -334,6 +347,7 @@ mod tests {
             &["remove", "a", "b", "c"],
             &["remove", "--all"],
             &["remote", "maybe"],
+            &["stop", "now"],
             &["log", "today"],
             &["log", "--since"],
             &["log", "--json=yes"],

@@ -94,6 +94,22 @@ pub(crate) enum Told {
     Else,
 }
 
+/// `why`, as bundled says it after the name of a command, as a sentence that
+/// stands alone in a window. What begins with a path or an ID keeps its
+/// letters.
+pub(crate) fn sentence(why: &str) -> String {
+    let (first, rest) = why.split_once(' ').unwrap_or((why, ""));
+    let is_word = !rest.is_empty() && first.bytes().all(|byte| byte.is_ascii_lowercase());
+    let mut said = why.to_owned();
+    if is_word && let Some(letter) = said.get_mut(..1) {
+        letter.make_ascii_uppercase();
+    }
+    if said.ends_with(char::is_alphanumeric) {
+        said.push('.');
+    }
+    said
+}
+
 /// The next thing that bundled says in `input`.
 pub(crate) fn next(input: &mut impl BufRead) -> Result<Told, Text> {
     let mut line = Vec::new();
@@ -104,8 +120,8 @@ pub(crate) fn next(input: &mut impl BufRead) -> Result<Told, Text> {
     Ok(match word {
         "ok" => Told::Done,
         "error" => {
-            let why = rest.chars().filter(|c| !c.is_control()).take(WHY_MOST);
-            Told::Refused(why.collect::<String>().into())
+            let why: String = rest.chars().filter(|c| !c.is_control()).take(WHY_MOST).collect();
+            Told::Refused(sentence(&why).into())
         }
         "question" => Told::Asks,
         "document" | "sheet" => {
@@ -300,7 +316,7 @@ mod tests {
         });
         served("error a.b is not installed\n", |socket| {
             let why = remove(socket, "a.b", Data::Keep).unwrap_err();
-            assert_eq!(english(&why), "a.b is not installed");
+            assert_eq!(english(&why), "a.b is not installed.");
         });
         served("", |socket| assert!(remove(socket, "a.b", Data::Keep).is_err()));
         let known = r#"{"bytes": 1000, "data_size": {"bytes": 5},
@@ -321,6 +337,19 @@ mod tests {
             );
         });
         assert_eq!(request, "info\ta.b\tjson\n");
+    }
+
+    #[test]
+    fn why_bundled_refuses_stands_in_a_window_as_a_sentence() {
+        for (said, reads) in [
+            ("it is not signed", "It is not signed."),
+            ("bin/hello: changed since it was signed", "bin/hello: changed since it was signed."),
+            ("Its key is another.", "Its key is another."),
+            ("eof", "eof."),
+            ("", ""),
+        ] {
+            assert_eq!(sentence(said), reads);
+        }
     }
 
     #[test]

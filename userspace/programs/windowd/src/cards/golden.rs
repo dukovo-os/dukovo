@@ -90,11 +90,16 @@ pub fn is_as_its_picture(picture: &str, size: (i32, i32), pixels: &[u8]) {
 
 /// Fails unless each of `sheets` is drawn as the picture of its name.
 pub fn are_as_their_pictures(sheets: &[(&str, Sheet)]) {
-    let dress = dress(Scheme::Dark);
+    are_as_their_pictures_in(&dress(Scheme::Dark), sheets);
+}
+
+/// Fails unless each of `sheets` is drawn in the look `dress` as the picture
+/// of its name.
+pub fn are_as_their_pictures_in(dress: &Dress, sheets: &[(&str, Sheet)]) {
     let wrong: Vec<String> = sheets
         .iter()
         .filter_map(|(picture, sheet)| {
-            let (size, pixels) = pictured(&dress, sheet, GROUND);
+            let (size, pixels) = pictured(dress, sheet, GROUND);
             wrong_with(picture, size, &pixels)
         })
         .collect();

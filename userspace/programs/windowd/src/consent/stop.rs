@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+//! Stop: the person ends everything that AI clients do for them, at once and
+//! until they say otherwise (ADR 1271).
+//!
+//! Super+Shift+Escape and the list of what the clients do lead to
+//! [`Shell::stop_clients`]. It asks nobody: windowd takes back what may be
+//! done, answers every card with a no, and then tells actionsd, which ends
+//! the calls. [`ACTING_FOR_THE_PERSON`] is the one list of what ends so.
+//!
+//! actionsd keeps on the disk whether the clients are stopped, so it lasts
+//! over a restart of either program. What the person did here is newer than
+//! what actionsd read there: each time has a number, and what actionsd says
+//! counts only once it has heard of the last one. A Stop while no actionsd
+//! runs has one started, so that it is written down.
+
+use smithay::reexports::wayland_server::backend::protocol::Argument;
+use window_protocols::consent::{Answer, object};
+
+use super::{Consents, STOPPED};
+use crate::shell::Shell;
+
+/// All that goes on in windowd for an AI client, each by what ends it. What a
+/// client can have go on without a call that waits for it joins the list.
+const ACTING_FOR_THE_PERSON: [fn(&mut Shell); 2] = [Shell::take_back_acts, Shell::refuse_cards];
+
+/// Whether the clients are stopped, and what the person did about it.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stopped {
+    now: bool,
+    /// How many times they stopped them or let them go on, since windowd
+    /// runs.
+    times: u32,
+    /// Whether an actionsd was told of the last one.
+    told: bool,
+}
+
+impl Consents {
+    /// Whether the person stopped every client.
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.now
+    }
+
+    /// Whether actionsd is to be started to write down what the person did.
+    pub fn is_to_hear_of_stop(&self) -> bool {
+        self.stopped.times > 0 && !self.stopped.told
+    }
+
+    fn say_stopped(&mut self) {
+        let Stopped { now, times, .. } = self.stopped;
+        self.tell(object::STOPPED, [Argument::Uint(times), Argument::Uint(now.into())]);
+        self.stopped.told = self.object.is_some();
+    }
+
+    /// Tells an actionsd that has just come what the person did, if they did
+    /// anything.
+    pub(super) fn say_stopped_anew(&mut self) {
+        if self.stopped.times > 0 {
+            self.say_stopped();
+        }
+    }
+}
+
+impl Shell {
+    /// Ends all that AI clients do, and takes nothing more from them until
+    /// [`Shell::let_clients_go_on`]. It is safe to do twice.
+    pub fn stop_clients(&mut self) {
+        self.consents.stopped.now = true;
+        self.consents.stopped.times += 1;
+        self.end_for_clients();
+        self.consents.say_stopped();
+        self.reader.did(STOPPED);
+        self.changed.windows = true;
+    }
+
+    /// The person lets the clients go on.
+    pub fn let_clients_go_on(&mut self) {
+        if self.consents.is_stopped() {
+            self.consents.stopped.now = false;
+            self.consents.stopped.times += 1;
+            self.consents.say_stopped();
+            self.changed.windows = true;
+        }
+    }
+
+    /// actionsd says whether the clients are `stopped`, having `heard` the
+    /// person that many times.
+    pub(super) fn heard_stopped(&mut self, heard: u32, stopped: bool) {
+        if heard != self.consents.stopped.times || stopped == self.consents.is_stopped() {
+            return;
+        }
+        self.consents.stopped.now = stopped;
+        if stopped {
+            self.end_for_clients();
+        }
+        self.changed.windows = true;
+    }
+
+    /// Ends what is on [`ACTING_FOR_THE_PERSON`].
+    fn end_for_clients(&mut self) {
+        for ends in ACTING_FOR_THE_PERSON {
+            ends(self);
+        }
+    }
+
+    /// Nothing that the person said yes to is done any more, and no card
+    /// shows before others as it follows a yes.
+    fn take_back_acts(&mut self) {
+        self.consents.for_clients.empty();
+        self.consents.allowed = None;
+    }
+
+    /// Answers every card of a client's with a no, and takes it away.
+    fn refuse_cards(&mut self) {
+        let asked = std::mem::take(&mut self.consents.asked);
+        for asked in &asked {
+            self.consents.say_answered(&asked.object, Answer::Refused, 0);
+        }
+        self.withdraw(asked);
+    }
+}

@@ -40,6 +40,9 @@ pub enum Told {
     Away,
     /// The person said no for good.
     NotAllowed,
+    /// The system does not allow what the desktop was asked to do. The
+    /// client learns no more: the reason names what it may not know of.
+    TheSystemDoesNot,
     /// The client or its owner is paused, for this long yet, after refused
     /// cards.
     Paused(Duration),
@@ -74,6 +77,8 @@ pub enum Told {
     Stopped(Option<String>),
     /// The person took the app back from the client.
     TakenBack,
+    /// The person stopped every client.
+    StoppedByThePerson,
 }
 
 impl Told {
@@ -105,6 +110,7 @@ impl fmt::Display for Told {
             Told::NotAnswered => "The person did not answer.",
             Told::Away => "The person is away.",
             Told::NotAllowed => "The person does not allow this.",
+            Told::TheSystemDoesNot => "The system does not allow this.",
             Told::Paused(left) => {
                 let minutes = left.as_secs().div_ceil(60).max(1);
                 let unit = if minutes == 1 { "minute" } else { "minutes" };
@@ -125,6 +131,9 @@ impl fmt::Display for Told {
             Told::AppStopped => "The app stopped.",
             Told::Stopped(None) => "The app stopped this work.",
             Told::TakenBack => "Access was taken back.",
+            Told::StoppedByThePerson => {
+                "The person stopped every AI client. Do nothing more until they say that you may."
+            }
         })
     }
 }

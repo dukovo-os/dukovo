@@ -125,6 +125,9 @@ pub enum Part {
     /// chooses nothing for the person. They are the last of the parts, and
     /// the yes waits for those above them to be read, and for the pick.
     Tiles(Vec<Tile>),
+    /// Windows laid out on a screen: each place, the name of what goes
+    /// there and what there is to say of it.
+    Laid(Vec<(consent::Place, String, Words)>),
     /// A box to tick.
     Tick(&'static str),
     /// Each value whole, behind Details.
@@ -220,6 +223,8 @@ struct Lent<'a> {
     rows: Vec<Row<'a>>,
     tiles: Vec<consent::Tile<'a>>,
     lines: Vec<(&'a str, &'a str)>,
+    places: Vec<(consent::Place, &'a str)>,
+    says: Vec<Vec<Span<'a>>>,
 }
 
 impl Sheet {
@@ -326,6 +331,11 @@ fn lend(part: &Part) -> Lent<'_> {
             });
             Lent { tiles: tiles.collect(), ..Lent::default() }
         }
+        Part::Laid(places) => Lent {
+            places: places.iter().map(|(place, name, _)| (*place, name.as_str())).collect(),
+            says: places.iter().map(|(_, _, words)| words.spans()).collect(),
+            ..Lent::default()
+        },
         Part::Details(lines) => {
             let lines = lines.iter().map(|(label, value)| (label.as_str(), value.as_str()));
             Lent { lines: lines.collect(), ..Lent::default() }
@@ -348,6 +358,7 @@ fn as_part<'a>(part: &'a Part, lent: &'a Lent<'a>, made: Made) -> consent::Part<
         Part::Address { before, host, after } => consent::Part::Address { before, host, after },
         Part::Pick(_) => consent::Part::Pick { rows: &lent.rows, picked: made.picked },
         Part::Tiles(_) => consent::Part::Tiles { tiles: &lent.tiles, picked: made.picked },
+        Part::Laid(_) => consent::Part::Laid { places: &lent.places, lines: &lent.says },
         Part::Tick(words) => consent::Part::Tick { words, on: made.ticked },
         Part::Details(_) => consent::Part::Details { open: made.open, lines: &lent.lines },
     }

@@ -32,6 +32,7 @@ mod dukui_tabs;
 mod eyedropper;
 mod feedback;
 mod find_window;
+mod for_client;
 mod foreign;
 mod full;
 mod given;

@@ -873,3 +873,50 @@ fn a_tree_counts_its_pictures_so_that_one_with_none_is_not_walked() {
     assert_eq!(count(&mut app), 0);
     assert_eq!(app.window_pictures(), [], "the one it had is gone");
 }
+
+/// The window server hands the desktop the connection that actionsd calls it
+/// over, and the app's host speaks on it as it does on one it listened for.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_connection_that_the_window_server_hands_the_desktop_is_greeted() {
+    use std::io::Read as _;
+
+    use dukui_actions_protocol::FromApp;
+    use dukui_actions_protocol::frame::Frames;
+
+    use crate::shell::Handed;
+
+    let mut app = desktop();
+    let (near, mut far) = UnixStream::pair().unwrap();
+    app.tell_shell(ShellEvent::Calls(Handed::new(near.into())));
+    // Read on a thread, so that a connection that says nothing fails the
+    // test and does not hang it.
+    let (heard, hears) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut frames, mut bytes) = (Frames::<FromApp>::default(), [0; 4096]);
+        while let Ok(read @ 1..) = far.read(&mut bytes) {
+            frames.take(&bytes[..read]);
+            if let Ok(Some(message)) = frames.message() {
+                let _ = heard.send(message);
+                return;
+            }
+        }
+    });
+    let said = hears.recv_timeout(std::time::Duration::from_secs(20)).expect("a hello");
+    assert!(matches!(said, FromApp::Hello { .. }), "{said:?}");
+}
+
+/// A test's stand-in gives a command with acts the serial that the window
+/// server would, and shows the acts with the card.
+#[test]
+fn a_tests_card_holds_the_acts_and_the_yes_gives_a_serial() {
+    use crate::actions::memos_app::{Memos, on_screen};
+
+    let mut app = TestApp::new(on_screen());
+    let call = app.mcp_call("memo.rename", serde_json::json!({ "memo": 1, "title": "Front" }));
+    let card = app.card().expect("a card");
+    assert_eq!(card.acts, [crate::DesktopAct::Show { window: 1 }]);
+    app.answer_card(crate::testing::Answer::Allow);
+    assert!(call.result().is_ok(), "{:?}", call.result());
+    assert_eq!(Memos::title(1).as_deref(), Some("Front 1"));
+}

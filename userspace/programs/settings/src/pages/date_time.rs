@@ -29,6 +29,7 @@ use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region, is_tag
 use super::lock::{self, Lock};
 use super::power::{heading, labeled};
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::computer::{self, Computer, Outcome};
 use crate::key::Key::{self, Desktop, Windows};
 use crate::look::{Face, Ground, Press, press};
@@ -84,14 +85,40 @@ fn rows() -> Vec<Row> {
             .words(t!("hours-24"))
             .words(t!("dates"))
             .words(t!("week-starts"))
-            .words(t!("reading-words")),
+            .words(t!("reading-words"))
+            .ai(Ai::Read)
+            .reads()
+            .lets(HOURS, t!("hours"), hours_can(), Ai::Change)
+            .lets(DATE, t!("dates"), dates_can(), Ai::Change)
+            .lets(FIRST_DAY, t!("week-starts"), first_day_can(), Ai::Change),
         ticks([
             (Desktop("taskbar.date"), t!("clock-date")),
             (Desktop("taskbar.seconds"), t!("clock-seconds")),
         ])
-        .label(t!("on-the-taskbar")),
+        .label(t!("on-the-taskbar"))
+        .ai(Ai::Change),
         note(t!("follow-country")).beside(),
     ]
+}
+
+/// What the hours of the day can be written as.
+fn hours_can() -> Can {
+    Can::One { of: vec![("12", t!("hours-12")), ("24", t!("hours-24"))], unset: None }
+}
+
+/// The orders that a date can be written in, each as today reads in it.
+fn dates_can() -> Can {
+    let today = dukui::system::today();
+    Can::One {
+        of: DateOrder::WORDS.map(|(word, _)| (word, dated(word, today))).into(),
+        unset: None,
+    }
+}
+
+/// The days that a week can begin on, as the box of the page has them.
+fn first_day_can() -> Can {
+    let of = ["monday", "saturday", "sunday"].map(|day| (day, weekday(day))).into();
+    Can::One { of, unset: None }
 }
 
 /// A zone of the database.

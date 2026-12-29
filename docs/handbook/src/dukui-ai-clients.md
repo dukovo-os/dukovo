@@ -69,6 +69,23 @@ as the lines before and after a change show the passages it replaces,
 `on.instead_of("passages")` leaves that line out. The yes is held to the
 argument all the same.
 
+The marks of a command say how strictly the person is asked: a `view` runs
+once they let the client use the app, a change is asked about until they
+relax it, and one that is `destructive`, `confirm` or `always_ask` is asked
+about each time. Where that depends on the values, say it in `acts_on` too:
+
+```rust,ignore
+fn acts_on(&self, command: &SoundCommand, on: &mut ActsOn) {
+    if let SoundCommand::SetVolume { percent: ..10 } = command {
+        on.stricter(Stricter::AlwaysAsked);
+    }
+}
+```
+
+The command then waits for a card although the person relaxed it. This only
+adds to what the marks say. For a query, `reads` does the same with the
+arguments as the client gave them.
+
 ## Queries and prompts
 
 Queries answer a client's questions, and prompts offer it a task to start
@@ -118,6 +135,11 @@ is stricter than the one it called has a card of its own.
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/groceries.rs:marks}}
 ```
+
+An app that keeps notes of who changed what has the client's name from
+`cx.origin()`. Two clients can have one name, and a client can have another
+one after an update, so note `cx.client_key()` beside it, which is the same
+for one client for good and no other's.
 
 ## Testing
 

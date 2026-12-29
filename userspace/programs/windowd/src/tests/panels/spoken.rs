@@ -124,16 +124,16 @@ fn the_mark_of_what_the_reader_reads_is_at_its_place_of_a_panel() {
     let reader = world.reader();
     world.ask(&reader, |client| client.read_desktop().unwrap());
     world.settle();
-    let line = |world: &mut World| world.colour(99, 735);
-    assert_eq!(line(&mut world), pattern::colour(2, 99, 15));
+    let line = |world: &mut World| world.colour(97, 735);
+    assert_eq!(line(&mut world), pattern::colour(2, 97, 15));
     world.ask(&reader, |client| {
         client.reader().unwrap().mark(1, Some([100, 10, 60, 20])).unwrap();
         client.caught_up().unwrap();
     });
     world.settle();
-    // The line around it is just outside it.
+    // The line is around it, with two pixels of the panel between.
     assert_eq!(line(&mut world), [0xff, 0xd1, 0x66]);
-    assert_eq!(world.colour(100, 735), pattern::colour(2, 100, 15));
+    assert_eq!(world.colour(98, 735), pattern::colour(2, 98, 15));
 }
 
 #[test]

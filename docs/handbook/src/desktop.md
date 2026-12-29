@@ -272,6 +272,7 @@ These keys belong to the desktop, and no program in it reads them:
 | Super+N | With the taskbar, opens the center with the notifications and puts it away. So does a tap of four fingers on the touchpad. |
 | Super+Shift+N | Closes the notifications that the desktop shows itself ([Notifications](#notifications)). |
 | Super+A | Puts the keyboard on the card that asks you something, and back on the window ([Cards that ask you](#cards-that-ask-you)). With no card, puts it on the small picture that was just taken ([Pictures of the screen](#pictures-of-the-screen)), or lists what AI clients do now ([AI clients](#ai-clients)). |
+| Super+Shift+Esc | Stops all that AI clients do for you, wherever you are, until you let them go on ([AI clients](#ai-clients)). |
 | Shift five times | Turns sticky keys on and off ([Text size and keys](text-size-and-keys.md#in-the-desktop)). |
 | Alt+Left Shift+Num Lock | Turns mouse keys on and off: the number pad moves the pointer. |
 | Print, Super+Shift+S | Holds the screens still for you to mark what to take a picture of ([Pictures of the screen](#pictures-of-the-screen)). |
@@ -1101,6 +1102,20 @@ seconds after. Press either mark, or Super+A while no card asks, to see
 what each client is doing. The list scrolls with the arrow keys, the wheel
 or a drag, and its last line opens the log of what they did. What they
 may do is yours to say ([What AI clients may do](ai-clients.md)).
+
+To end it all at once, press Super+Shift+Esc, or **Stop all AI clients** in that
+list. What was asked is a no, and nothing is done for a client any more. The
+corner says **AI clients are stopped** until you press it and choose **Let AI
+clients go on**, also after you signed out or started the computer again.
+
+A client can ask to have windows shown, moved, laid side by side or closed, a
+desktop made, or an app opened. The card says which windows and names their
+apps, and has a small picture of how they will lie. A window that is private or
+an administrator's is never touched.
+
+A client can also ask to put a text on the clipboard. When you paste such a text
+in the terminal, it first says **Copied by an AI client** and which one, since
+what is pasted there can run. Paste again to use it, or press Esc.
 
 ## The screen reader and braille
 

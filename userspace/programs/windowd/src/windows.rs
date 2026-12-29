@@ -322,6 +322,8 @@ fn named(acting: Option<&(String, usize)>) -> Option<Who<'_>> {
 pub struct Framed {
     /// The program's window.
     pub window: Window,
+    /// Its number, by which an AI client names it ([`Windows::for_client`]).
+    number: u64,
     /// Where the corner of the frame's box is on the desktop.
     at: Point<i32, Logical>,
     /// Where the parts of the frame are.
@@ -429,6 +431,16 @@ pub struct Framed {
 }
 
 impl Framed {
+    /// Its number, which no other window of the session has.
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// Whether its program was asked to draw it over the whole screen.
+    pub fn is_full(&self) -> bool {
+        self.full
+    }
+
     /// Where the corner of the frame's box is on the desktop.
     pub fn at(&self) -> Point<i32, Logical> {
         self.at
@@ -1019,6 +1031,8 @@ pub struct Windows {
     keyboard: Option<Rectangle<i32, Logical>>,
     /// How many windows have shown, for the step of the next.
     shown: i32,
+    /// The number of the last one, or 0 for none ([`Windows::next_number`]).
+    numbered: u64,
     /// Counts the times a window was given the keyboard.
     uses: u64,
     /// Each screen's desktops, and where the zones of each meet.
@@ -2003,8 +2017,10 @@ impl Windows {
             Some((name, desk)) if name == screen.0 => desk,
             _ => self.desk_for(known, &screen.0),
         };
+        let number = self.next_number();
         self.framed.push(Framed {
             window: window.clone(),
+            number,
             at,
             layout,
             minimized: known

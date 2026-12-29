@@ -45,10 +45,23 @@ any program with any environment and descriptors, and draw any window.
   second. A press and its release are one act, and an act leads to one question. So a program
   that something else started cannot bring up a prompt by itself.
 
-- **An AI client's call is asked about twice**: on the card that no answer relaxes, and on the
-  trusted prompt, which names the client. For a person who elevates without a password the
-  second would not show, so such a call is refused. So is one of which a program tells that authd
-  did not start, since whatever did may have it say so and would open prompts by it.
+- **An AI client's call is asked about once**, on the trusted prompt, which names the client.
+  Two questions about one change teach people to press through the first. An app's command says
+  the plan that is all it changes (`ActsOn::administrator`), and DukUI has the prompt asked
+  before the command runs: after a no it never does, after a yes the plan is done, and the
+  command can have no other done. So none can say that the prompt asks and then change something
+  that was asked about nowhere.
+
+- **That the prompt asks in the card's place is a word that counts from the sealed image alone**,
+  and only for an action that uses an administrator's rights. actionsd shows its card to any
+  other app that says it. It also shows one for what the prompt cannot say: that the client read
+  something, which item it named, or that an update let the app do more. A no at the prompt, or
+  a prompt that the client takes back, counts against the client as a card does, so three pause
+  it, and while the prompt shows the client has no card before the person.
+
+- **Where no prompt would show, nothing is done for a client.** For a person who elevates
+  without a password its call is refused. So is one of which a program tells that authd did not
+  start, since whatever did may have it say so and would open prompts by it.
 
 - **One yes can stand for a page.** Five changes on a page are not five passwords. The question
   names the page and all that its list in the sealed image lets it change. The yes gives a lease,

@@ -94,6 +94,10 @@ program never learns the password.
   press, and within a second of it. A timer and a web page have nobody asked.
 - Name `uses::SYSTEM_ELEVATE` in the command's `uses`. When an AI client calls the command,
   the person is asked about the call each time, and Dukovo's question names the client.
+- A command that an AI client may call says its plan in `acts_on` too, with
+  `on.administrator(plan)`. Then the person has one question, Dukovo's own, in place of a card
+  and that. It comes before the command runs, which finds the plan done:
+  `cx.as_administrator` answers `Ok(())` for the same plan and `NotAllowed` for another.
 - `NotAdministered` says why nothing changed, and `why.reason()` is the sentence for the
   person.
 

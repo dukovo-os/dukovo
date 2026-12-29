@@ -160,8 +160,11 @@ vault-unlock = Unlock { $disk }
 vault-lock = Lock
 vault-close = Close the disk
 
-# The samples of the documentation of Secret, as_administrator and unlock_page.
+# The samples of the documentation of Secret, as_administrator, unlock_page,
+# last_press and ActsOn::administrator.
 disk-passphrase = Passphrase
 clock-berlin = Use the time of Berlin
+clock-use = Use the time of a place
 clock-unlock = Change these settings…
 clock-lock = Lock
+page-do = Have the service do it

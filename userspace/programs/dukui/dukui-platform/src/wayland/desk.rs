@@ -468,6 +468,7 @@ impl Told {
             ShellRequest::NameDesktop(screen, desktop, name) => {
                 windows.name_desktop(&output(screen)?, *desktop, name)
             }
+            ShellRequest::Act(serial) => shell.act(*serial),
             ShellRequest::Launch { token, launcher, task, folder, how } => {
                 let task = task.as_deref().unwrap_or_default();
                 let folder = folder.as_deref().and_then(Path::to_str).unwrap_or_default();
@@ -540,6 +541,12 @@ impl Told {
                 ShellTold::Copy(copy) => ShellEvent::Copy(copy),
                 ShellTold::Pasted(outcome) => ShellEvent::Pasted(outcome),
                 ShellTold::Caret(caret) => ShellEvent::Caret(caret),
+                ShellTold::Acted { serial, outcome } => ShellEvent::Acted { serial, outcome },
+                ShellTold::Calls(connection) => {
+                    // Another connection comes when actionsd starts anew.
+                    let Some(connection) = connection.take() else { continue };
+                    ShellEvent::Calls(Handed::new(connection))
+                }
             };
             self.events.push_back(Event::Shell(event));
         }

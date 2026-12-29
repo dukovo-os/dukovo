@@ -64,7 +64,7 @@ impl Actionsd {
     }
 
     /// Whether the desktop ended its connection.
-    fn is_ended(&self, world: &mut World) -> bool {
+    pub(super) fn is_ended(&self, world: &mut World) -> bool {
         world.ask(&self.program, |client| client.caught_up().is_err())
     }
 
@@ -93,6 +93,7 @@ fn named(name: &str) -> App {
 /// What a change of `app`'s asks, which may be relaxed.
 pub(super) fn change(app: &str) -> Asks {
     Asks::Change(Change {
+        acts: Vec::new(),
         app: named(app),
         does: vec![Piece::Words("Do it.".to_owned())],
         lines: Vec::new(),

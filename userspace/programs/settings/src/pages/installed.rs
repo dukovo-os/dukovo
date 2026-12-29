@@ -39,6 +39,7 @@ use manifest::bundle::settings::{SettingsPage, SettingsRow};
 use notifications::{Change, Group as Sender, Settings as Noticed};
 
 use super::{Group, PAGES, Page, notifications as notices, shortcuts, startup};
+use crate::ai::Ai;
 use crate::followed::Followed;
 use crate::rows::{Leaves, Row, own_that_leaves};
 use crate::store::{Store, StoreCommand};
@@ -61,7 +62,7 @@ pub(super) const PAGE: Page = Page {
 };
 
 fn rows() -> Vec<Row> {
-    vec![own_that_leaves(ID, [], Installed::new).words(t!("installed-apps"))]
+    vec![own_that_leaves(ID, [], Installed::new).words(t!("installed-apps")).ai(Ai::Read)]
 }
 
 /// How long after bundled or notifyd told no more it is asked again, while an

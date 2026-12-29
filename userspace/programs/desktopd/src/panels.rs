@@ -20,6 +20,7 @@ mod dialog;
 mod edit;
 mod lay;
 mod leave;
+pub(crate) use leave::ask_from_client;
 mod lines;
 mod lists;
 mod notice;
@@ -46,6 +47,7 @@ use file_work::apps::With;
 use crate::desk::{Desk, DeskCommand, WorkCommand};
 use crate::desktop_files::{DesktopFiles, DesktopFilesCommand};
 use crate::files::ATLAS;
+use crate::for_clients::ForClients;
 use crate::icons::Side;
 use crate::look::{self, Face, plate};
 use crate::notes::Notes;
@@ -77,6 +79,7 @@ pub fn desktop(desk: Desk) -> App {
         .model(quick)
         .model(files)
         .model(notes)
+        .model_with(ForClients::of_app)
         .shell(|screen| taskbar::on(screen.id))
         .shell(|screen| desktop::on(screen.id))
 }

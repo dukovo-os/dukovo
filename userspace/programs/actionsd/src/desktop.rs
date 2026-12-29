@@ -11,6 +11,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 
+use consent::{Act, DESKTOP, write_loosened};
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
@@ -54,6 +55,9 @@ pub struct Desktop {
     consent: Consent,
     /// The cards that are out.
     cards: BTreeMap<CardNumber, ConsentCard>,
+    /// The connection to the desktop's own app that came last, until it is
+    /// taken.
+    handed: Option<UnixStream>,
     /// Whether some of what was sent waits for the connection to take more.
     waits: bool,
 }
@@ -74,7 +78,14 @@ impl Desktop {
         queue.roundtrip(&mut offered).map_err(unanswered)?;
         let global = offered.consent.ok_or("the desktop has no cards to ask the person on")?;
         let consent = Consent::bind(&connection.backend(), &registry.id(), global)?;
-        Ok(Desktop { connection, queue, consent, cards: BTreeMap::new(), waits: false })
+        Ok(Desktop {
+            connection,
+            queue,
+            consent,
+            cards: BTreeMap::new(),
+            handed: None,
+            waits: false,
+        })
     }
 
     /// The connection, to be polled.
@@ -110,6 +121,7 @@ impl Desktop {
             Does::ClientGone { client } => consent.client_gone(*client),
             Does::Acts { client, process, surface } => consent.acts(*client, *process, *surface),
             Does::Done { client, process, surface } => consent.done(*client, *process, *surface),
+            Does::Stopped { heard, stopped } => consent.is_stopped(*heard, *stopped),
             Does::Left { serial, left: Some(left) } => {
                 let ago = u32::try_from(left.ago).unwrap_or(u32::MAX);
                 consent.who_asked(*serial, &left.name, &left.command, ago)
@@ -146,6 +158,22 @@ impl Desktop {
         Ok(())
     }
 
+    /// Asks for a serial for `acts`, which need no card, for `client`.
+    ///
+    /// # Errors
+    ///
+    /// Why it cannot be asked for: nothing will answer.
+    pub fn loosened(&mut self, request: u32, client: u32, acts: &[Act]) -> io::Result<()> {
+        let bytes = write_loosened(acts).map_err(io::Error::other)?;
+        self.consent.loosened(request, client, &bytes)
+    }
+
+    /// The connection to the desktop's own app, if a new one came since this
+    /// was last asked: the last of them, for the ones before are over.
+    pub fn handed(&mut self) -> Option<UnixStream> {
+        self.handed.take()
+    }
+
     /// Writes what the connection takes now.
     ///
     /// # Errors
@@ -177,14 +205,26 @@ impl Desktop {
         self.queue
             .dispatch_pending(&mut Offered::default())
             .map_err(|error| Gone::Protocol(format!("the desktop: {error}")))?;
-        let of_session = self.consent.told_in_places().into_iter();
-        let mut heard: Vec<(u64, Heard)> =
-            of_session.map(|(place, said)| (place, told(said))).collect();
+        let mut heard: Vec<(u64, Heard)> = Vec::new();
+        for (place, said) in self.consent.told_in_places() {
+            match said {
+                ConsentTold::AppConnection { app, connection } => {
+                    // The window server has no other app to hand over.
+                    if app == DESKTOP
+                        && let Some(connection) = connection.take()
+                    {
+                        self.handed = Some(connection.into());
+                    }
+                }
+                said => heard.extend(told(said).map(|told| (place, told))),
+            }
+        }
         self.cards.retain(|card, shown| {
             let mut waits = true;
             for (place, told) in shown.told_in_places() {
                 let told = match told {
                     CardTold::Shown => Heard::Shown(*card),
+                    CardTold::MayAct(serial) => Heard::MayAct { card: *card, serial },
                     CardTold::Answered { answer, choice } => {
                         waits = false;
                         Heard::Answered { card: *card, answer, choice }
@@ -209,11 +249,12 @@ fn over(error: &WaylandError) -> Gone {
 }
 
 /// What the desktop said of the session, as the broker hears it.
-fn told(told: ConsentTold) -> Heard {
-    match told {
+fn told(told: ConsentTold) -> Option<Heard> {
+    Some(match told {
         ConsentTold::Session(session) => Heard::Session(session),
         ConsentTold::Terminal(process) => Heard::Terminal(process),
         ConsentTold::Locked(locked) => Heard::Locked(locked),
+        ConsentTold::Stopped { number, stopped } => Heard::Stopped { number, stopped },
         ConsentTold::Started { serial, process: 0, why } => {
             Heard::Started { serial, started: Err(why) }
         }
@@ -224,7 +265,12 @@ fn told(told: ConsentTold) -> Heard {
         ConsentTold::Rule { serial, rule } => Heard::Ruled { serial, rule },
         ConsentTold::WhoAsks { serial, app } => Heard::WhoAsks { serial, app },
         ConsentTold::AppWants(process) => Heard::AppWants { process },
-    }
+        ConsentTold::MayActLoosened { request, serial } => {
+            Heard::MayActLoosened { request, serial }
+        }
+        // Its descriptor is taken as it comes.
+        ConsentTold::AppConnection { .. } => return None,
+    })
 }
 
 /// What a card that cannot be shown is answered with: as one that did not

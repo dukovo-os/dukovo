@@ -18,6 +18,7 @@ use std::sync::Arc;
 use dukui::{Text, t};
 use serde_json::Value;
 
+use crate::ai::Setting;
 use crate::key::{Files, Key};
 use crate::rows::Row;
 
@@ -259,6 +260,18 @@ impl Page {
         let before = PAGES.iter().take_while(|page| page.id != self.id);
         let theirs: Vec<Key> = before.flat_map(Page::keys).collect();
         self.keys().into_iter().filter(|key| !theirs.contains(key)).collect()
+    }
+
+    /// The settings of its rows, each with the heading over it.
+    #[must_use]
+    pub fn settings(&self) -> Vec<Setting> {
+        let (mut heading, mut all) = (None, Vec::new());
+        for row in (self.rows)() {
+            heading = row.heading().cloned().or(heading);
+            let its = row.settings(self.id).into_iter();
+            all.extend(its.map(|its| Setting { heading: heading.clone(), ..its }));
+        }
+        all
     }
 
     /// The keys that its rows change.

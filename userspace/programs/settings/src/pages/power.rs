@@ -25,6 +25,7 @@ use supplies::mode::{Mode, Now};
 use sysapi::deadline::Deadline;
 
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::computer::{self, Computer, Outcome, has_battery};
 use crate::key::Key::{self, Windows};
 use crate::look::{Face, press, title};
@@ -127,7 +128,10 @@ fn rows() -> Vec<Row> {
             .words(t!("lock-on-sleep"))
             .words(t!("power-mode"))
             .words(t!("what-uses-power"))
-            .words(t!("power-search")),
+            .words(t!("power-search"))
+            .ai(Ai::Read)
+            .lets(LOCK_AFTER, t!("lock-screen"), Can::ByHand, Ai::Never)
+            .lets(LOCK_ON_LID, t!("lock-on-sleep"), Can::ByHand, Ai::Never),
     ]
 }
 

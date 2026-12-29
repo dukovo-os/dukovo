@@ -39,6 +39,7 @@ use file_work::said::{Ended, How};
 
 use super::search::again;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::key::Key::Files;
 use crate::rows::{Row, choice, heading, link, own};
 use crate::start::Shows;
@@ -65,7 +66,8 @@ fn rows() -> Vec<Row> {
             .words(t!("uses-space"))
             .words(t!("storage-keeps"))
             .words(t!("trash-empty-now"))
-            .words(t!("keeps-words")),
+            .words(t!("keeps-words"))
+            .ai(Ai::Read),
         heading(places::trash()),
         choice(
             Files("trash.days"),
@@ -73,9 +75,12 @@ fn rows() -> Vec<Row> {
             [("7", days(7)), ("30", days(30)), ("90", days(90)), ("never", t!("never"))],
         )
         .by_hand(by_hand)
-        .words(t!("trash-days-words")),
+        .words(t!("trash-days-words"))
+        .ai(Ai::Change),
         heading(t!("earlier")),
-        own("copies", [], |store| copies::Copies::new(&store)).words(t!("earlier-words")),
+        own("copies", [], |store| copies::Copies::new(&store))
+            .words(t!("earlier-words"))
+            .ai(Ai::Read),
         link(None, t!("storage-versions"), "documents"),
     ]
 }

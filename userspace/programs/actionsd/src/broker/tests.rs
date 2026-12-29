@@ -15,6 +15,7 @@ use crate::state::WhoLeft;
 use crate::told::Told;
 
 mod data;
+mod stopped;
 
 const ME: u32 = 1000;
 const SCREEN: u64 = 40;
@@ -101,7 +102,10 @@ impl World {
     /// The service of a desktop with one terminal, just started.
     fn starting(name: &str) -> World {
         let folder = Scratch::new(&format!("broker-{name}"));
-        World::on(folder)
+        let mut world = World::on(folder);
+        let told = [Does::Stopped { heard: 0, stopped: false }];
+        assert_eq!(world.broker.does(), told, "the window server hears first how it is");
+        world
     }
 
     fn on(folder: Scratch) -> World {
@@ -113,6 +117,8 @@ impl World {
             shell: NUKESH,
             terminal: Shown { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
+            in_conversation: Vec::new(),
+            run: [7; 16],
         };
         let store = Store::new(folder.dir());
         let open = Box::new(crate::catalog::read_file);

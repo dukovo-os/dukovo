@@ -1054,7 +1054,7 @@ fn the_desktop_s_own_reader_reads_a_window_through_the_window_server() {
     assert_eq!(focus, [Speech::Say("OK, button".to_owned())]);
     assert_eq!(shown, Some(vec!["OK, button".to_owned()]));
     world.settle();
-    assert_eq!(world.colour(left + 39, top + 40), MARK);
+    assert_eq!(world.colour(left + 37, top + 40), MARK);
     // The reader reads each update: after more than may wait unread,
     // the program is asked for its tree still.
     for _ in 0..2 * UNREAD_MOST {

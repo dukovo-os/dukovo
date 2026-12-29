@@ -38,8 +38,10 @@ use serde_json::Value;
 use settings_file::desktop::Edge;
 use settings_file::windows::{self, Takes};
 
+use crate::ai::{Ai, Can, Setting};
 use crate::key::{Key, word_of};
 use crate::look::{Face, Sample, press, title};
+use crate::search::Finds;
 use crate::store::{Changes, FILTER, FILTERS_ON, Store, StoreCommand, hundredths, rounded};
 use crate::window::{Frame, WindowCommand};
 
@@ -74,6 +76,21 @@ pub struct Row {
     /// What a screen reader calls a box or a list whose words another on
     /// the page has too.
     spoken: Option<Text>,
+    /// What an AI client may do with it, which each row with a key says.
+    ai: Option<Ai>,
+    /// Whether an AI client that wants to know what it is is asked about.
+    reads: bool,
+    /// The settings of an element of the page's own that can be set without
+    /// it.
+    lets: Vec<Lets>,
+}
+
+/// A setting that an element of a page's own changes.
+struct Lets {
+    key: Key,
+    title: Text,
+    can: Can,
+    ai: Ai,
 }
 
 /// Why a row is dimmed, by the settings as they are.
@@ -134,14 +151,41 @@ struct Slide {
 }
 
 /// How a slider's number reads.
-#[derive(Clone, Copy, PartialEq)]
-enum Shows {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shows {
+    /// As it is.
     Number,
+    /// In percent.
     Percent,
     /// Milliseconds, as seconds.
     Seconds,
     /// So many times a second.
     ASecond,
+}
+
+impl Shows {
+    /// What the slider says of `number`.
+    #[must_use]
+    pub fn words(self, number: u32) -> Text {
+        match self {
+            Shows::Percent => t!("percent", value = f64::from(number) / 100.0),
+            Shows::Seconds => t!("seconds", value = f64::from(number) / 1000.0),
+            Shows::ASecond => t!("times-a-second", value = number),
+            Shows::Number => t!("number", value = number),
+        }
+    }
+
+    /// What the number in the file counts, behind it, for whoever writes it
+    /// there.
+    #[must_use]
+    pub fn unit(self) -> &'static str {
+        match self {
+            Shows::Number => "",
+            Shows::Percent => " percent",
+            Shows::Seconds => " milliseconds",
+            Shows::ASecond => " a second",
+        }
+    }
 }
 
 /// The values of a slider: the least and the most, and how far apart they
@@ -177,6 +221,9 @@ fn row(kind: Kind) -> Row {
         unsaid: false,
         beside: false,
         spoken: None,
+        ai: None,
+        reads: false,
+        lets: Vec::new(),
     }
 }
 
@@ -491,6 +538,30 @@ impl Row {
         Row { there: Some(there), ..self }
     }
 
+    /// What an AI client may do with the settings of the row:
+    /// think of who loses by it. A row with a key that does not say it is
+    /// [`Ai::Never`], and a test names it.
+    #[must_use]
+    pub fn ai(self, ai: Ai) -> Row {
+        Row { ai: Some(ai), ..self }
+    }
+
+    /// What the settings of the row are says something of the person, as
+    /// which aids they use does: a client is asked about before it hears it.
+    #[must_use]
+    pub fn reads(self) -> Row {
+        Row { reads: true, ..self }
+    }
+
+    /// An element of the page's own changes `key`, called `title`, which can
+    /// be what `can` says also without the element, and with which an AI
+    /// client may do `ai`.
+    #[must_use]
+    pub fn lets(mut self, key: Key, title: Text, can: Can, ai: Ai) -> Row {
+        self.lets.push(Lets { key, title, can, ai });
+        self
+    }
+
     /// Whether it shows.
     pub(crate) fn is_there(&self, store: &Store) -> bool {
         self.there.is_none_or(|there| there(store))
@@ -591,6 +662,72 @@ impl Row {
         };
         let shown = self.label.iter().chain(&self.spoken).cloned();
         shown.chain(its).chain(self.words.iter().cloned()).collect()
+    }
+
+    /// Whether it says what an AI client may do with it, or has nothing that
+    /// one could do.
+    #[cfg(test)]
+    pub(crate) fn has_class(&self) -> bool {
+        self.ai.is_some() || self.name().is_none()
+    }
+
+    /// Its settings, on the page `page`.
+    pub(crate) fn settings(&self, page: &'static str) -> Vec<Setting> {
+        let Some(row) = self.name() else { return Vec::new() };
+        let ai = self.ai.unwrap_or(Ai::Never);
+        let its = |key: Option<Key>, title: Text, can: Can, ai: Ai| Setting {
+            page,
+            name: key.map_or_else(|| format!("{page}/{row}"), |key| key.name().to_owned()),
+            row,
+            key,
+            called: title.clone(),
+            title,
+            heading: None,
+            words: self.label.iter().chain(&self.spoken).chain(&self.words).cloned().collect(),
+            can,
+            ai,
+            reads: self.reads,
+            there: self.there,
+            finds: Finds::default(),
+        };
+        let of_key = |key: Key, title: &Text, can| its(Some(key), title.clone(), can, ai);
+        let called = || self.title().unwrap_or_else(|| Text::verbatim(""));
+        match &self.kind {
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } => Vec::new(),
+            Kind::Flags { flags, .. } => {
+                flags.iter().map(|(key, words)| of_key(*key, words, Can::OnOff(None))).collect()
+            }
+            Kind::Words(flags) => {
+                let one = |(key, words, on, off): &(Key, Text, &'static str, &'static str)| {
+                    of_key(*key, words, Can::OnOff(Some([on, off])))
+                };
+                flags.iter().map(one).collect()
+            }
+            Kind::Choice { key, of, unset, .. } => {
+                let can = Can::One { of: of.clone(), unset: unset.map(|counts| counts()) };
+                vec![of_key(*key, &called(), can)]
+            }
+            Kind::Faces { key, of, built } => {
+                let of = of.iter().map(|(word, words, _)| (*word, words.clone())).collect();
+                vec![of_key(*key, &called(), Can::One { of, unset: *built })]
+            }
+            Kind::Slider(slide) => {
+                let can = match &slide.takes {
+                    Some(Span::Whole(range, _)) => Can::Whole(range.clone(), slide.shows),
+                    Some(Span::Number(range, _)) => Can::Number(range.clone()),
+                    None => Can::ByHand,
+                };
+                vec![of_key(slide.key, &slide.label, can)]
+            }
+            Kind::Own(_) => {
+                let lets = self
+                    .lets
+                    .iter()
+                    .map(|lets| its(Some(lets.key), lets.title.clone(), lets.can.clone(), lets.ai));
+                let own = its(None, called(), Can::ByHand, ai);
+                [own].into_iter().chain(lets).collect()
+            }
+        }
     }
 
     /// Whether the row can be drawn: a slider needs to know its values.
@@ -933,13 +1070,7 @@ impl Slide {
             .mark(turned(built))
             .said(move |value| {
                 let value = turned(value);
-                let words = match shows {
-                    Shows::Percent => t!("percent", value = f64::from(value) / 100.0),
-                    Shows::Seconds => t!("seconds", value = f64::from(value) / 1000.0),
-                    Shows::ASecond => t!("times-a-second", value = value),
-                    Shows::Number => t!("number", value = value),
-                };
-                said(words, value == built)
+                said(shows.words(value), value == built)
             });
         // A plain number that is what its field holds takes the slider's own.
         if shows == Shows::Number && !backwards {

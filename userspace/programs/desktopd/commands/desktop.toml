@@ -1,0 +1,207 @@
+format = 1
+prefix = "desktop"
+owner = "model"
+
+[commands.open-app]
+flags = ["local", "long"]
+description = "Opens an app: an installed one or one of the system's."
+args = [{ name = "app", type = "string", description = "Its ID, as `apps` gives it." }]
+returns = "string"
+
+[commands.show-window]
+flags = ["local", "long"]
+description = "Shows a window, in front of the others."
+args = [{ name = "window", type = "u64", description = "Its number." }]
+returns = "string"
+
+[commands.minimize-window]
+flags = ["local", "long"]
+description = "Minimizes a window."
+args = [{ name = "window", type = "u64", description = "Its number." }]
+returns = "string"
+
+[commands.move-window]
+flags = ["local", "long"]
+description = "Moves a window to a desktop."
+args = [{ name = "window", type = "u64", description = "Its number." }, { name = "desktop", type = "u32", description = "The number of the desktop." }, { name = "screen", type = "option", of = "string", description = "The desktop's screen; the one in use if none." }]
+returns = "string"
+
+[commands.arrange-windows]
+flags = ["local", "long"]
+description = "Lays windows side by side."
+args = [{ name = "layout", type = "client-layout", description = "The places." }, { name = "windows", type = "list", of = "u64", description = "The window of each place in turn." }, { name = "screen", type = "option", of = "string", description = "The screen; the one in use if none." }]
+returns = "string"
+
+[commands.new-desktop]
+flags = ["local", "long"]
+description = "Adds a desktop."
+args = [{ name = "screen", type = "option", of = "string", description = "The screen; the one in use if none." }]
+returns = "string"
+
+[commands.switch-desktop]
+flags = ["local", "long"]
+description = "Goes to a desktop."
+args = [{ name = "desktop", type = "u32", description = "Its number." }, { name = "screen", type = "option", of = "string", description = "Its screen; the one in use if none." }]
+returns = "string"
+
+[commands.name-desktop]
+flags = ["local", "long"]
+description = "Gives a desktop a name."
+args = [{ name = "desktop", type = "u32", description = "Its number." }, { name = "name", type = "string", description = "The name; empty for none." }, { name = "screen", type = "option", of = "string", description = "Its screen; the one in use if none." }]
+returns = "string"
+
+[commands.lock]
+flags = ["local", "long"]
+description = "Locks the screen."
+returns = "string"
+
+[commands.close-window]
+flags = ["always-ask", "local", "long"]
+description = "Closes a window, as its close button does."
+args = [{ name = "window", type = "u64", description = "Its number." }]
+returns = "string"
+
+[commands.restart]
+flags = ["always-ask", "local", "long"]
+description = "Restarts the computer."
+returns = "string"
+
+[commands.shut-down]
+flags = ["always-ask", "local", "long"]
+description = "Shuts the computer down."
+returns = "string"
+
+[commands.sign-out]
+flags = ["always-ask", "local", "long"]
+description = "Signs the person out."
+returns = "string"
+
+[commands.set-volume]
+flags = ["local"]
+description = "Sets the volume."
+args = [{ name = "percent", type = "u8", description = "0 to 100." }]
+returns = "string"
+
+[commands.set-brightness]
+flags = ["local"]
+description = "Sets the screen's brightness."
+args = [{ name = "percent", type = "u8", description = "10 to 100." }]
+returns = "string"
+
+[commands.set-power-mode]
+flags = ["local"]
+description = "Sets the power mode."
+args = [{ name = "mode", type = "client-mode", description = "The mode." }]
+returns = "string"
+
+[commands.set-dark]
+flags = ["local"]
+description = "Turns the dark theme on or off."
+args = [{ name = "on", type = "bool", description = "On." }]
+returns = "string"
+
+[commands.set-do-not-disturb]
+flags = ["always-ask", "local"]
+description = "Turns do not disturb on or off."
+args = [{ name = "on", type = "bool", description = "On." }]
+returns = "string"
+
+[commands.answer-notification]
+flags = ["always-ask"]
+description = "Replies to a notification that takes a reply."
+args = [{ name = "id", type = "u64", description = "The notification's number." }, { name = "text", type = "string", description = "The reply." }]
+returns = "string"
+card-leaves-out = ["id"]
+
+[commands.press-notification-button]
+flags = ["always-ask"]
+description = "Presses a button of a notification."
+args = [{ name = "id", type = "u64", description = "The notification's number." }, { name = "button", type = "string", description = "The button's ID." }]
+returns = "string"
+card-leaves-out = ["id", "button"]
+
+[commands.clear-notifications]
+flags = ["always-ask", "local"]
+description = "Removes notifications for good."
+args = [{ name = "ids", type = "list", of = "u64", description = "Their numbers." }]
+returns = "string"
+card-leaves-out = ["ids"]
+
+[internal.told]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.acted]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.answered]
+args = [{ name = "value", type = "result" }]
+value = "value"
+
+[queries.windows]
+flags = ["sensitive", "local"]
+description = "The open windows, without their titles: app, desktop, place, whether minimized, and which one is in front."
+returns = { type = "list", of = "client-window" }
+
+[queries.window-titles]
+flags = ["sensitive", "local"]
+description = "The titles of the open windows."
+returns = { type = "list", of = "client-title" }
+
+[queries.apps]
+flags = ["sensitive", "local"]
+description = "The apps that can be opened."
+returns = { type = "list", of = "client-app" }
+
+[queries.quick-settings]
+flags = ["local"]
+description = "How the quick settings stand, how many desktops there are, and which layouts there are for windows."
+returns = "client-quick"
+
+[queries.layouts]
+flags = ["sensitive", "local"]
+description = "The layouts that suit each screen."
+returns = { type = "list", of = "client-screen-layouts" }
+
+[queries.desktops]
+flags = ["sensitive", "local"]
+description = "The desktops of each screen, with the names the person gave them."
+returns = { type = "list", of = "client-desktop" }
+
+[queries.notifications]
+flags = ["sensitive", "local"]
+description = "The notifications that are kept, but for those with codes and those of passwords and permissions."
+returns = "client-notes"
+
+[types.client-app]
+fields = [{ name = "id", type = "string" }, { name = "name", type = "quoted" }]
+
+[types.client-button]
+fields = [{ name = "id", type = "string" }, { name = "label", type = "quoted" }]
+
+[types.client-desktop]
+fields = [{ name = "screen", type = "string" }, { name = "desktop", type = "u32" }, { name = "place", type = "u32" }, { name = "name", type = "quoted" }, { name = "shown", type = "bool" }]
+
+[types.client-layout]
+variants = ["halves", "two-thirds", "columns", "quarters", "stacked", "middle"]
+
+[types.client-mode]
+variants = ["saver", "balanced", "full"]
+
+[types.client-note]
+fields = [{ name = "id", type = "u64" }, { name = "from", type = "quoted" }, { name = "title", type = "quoted" }, { name = "text", type = "quoted" }, { name = "buttons", type = "list", of = "client-button" }, { name = "can-reply", type = "bool" }]
+
+[types.client-notes]
+fields = [{ name = "notifications", type = "list", of = "client-note" }, { name = "left-out", type = "u32" }]
+
+[types.client-quick]
+fields = [{ name = "volume", type = "option", of = "u8" }, { name = "muted", type = "bool" }, { name = "brightness", type = "option", of = "u8" }, { name = "power-mode", type = "option", of = "string" }, { name = "dark", type = "bool" }, { name = "do-not-disturb", type = "bool" }, { name = "desktops", type = "u32" }, { name = "layouts", type = "list", of = "string" }]
+
+[types.client-screen-layouts]
+fields = [{ name = "screen", type = "string" }, { name = "layouts", type = "list", of = "string" }]
+
+[types.client-title]
+fields = [{ name = "window", type = "u64" }, { name = "title", type = "quoted" }]
+
+[types.client-window]
+fields = [{ name = "window", type = "u64" }, { name = "app", type = "quoted" }, { name = "screen", type = "string" }, { name = "desktop", type = "u32" }, { name = "place", type = "list", of = "i64" }, { name = "minimized", type = "bool" }, { name = "in-front", type = "bool" }]

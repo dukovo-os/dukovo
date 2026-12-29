@@ -12,7 +12,9 @@
 
 use std::collections::BTreeSet;
 
-use consent::{Asks, Card, Change, Client, Line, NAME_MOST, Note, Offer, PARTS_MOST, Piece, Read};
+use consent::{
+    Act, Asks, Card, Change, Client, Line, NAME_MOST, Note, Offer, PARTS_MOST, Piece, Read,
+};
 use dukui_actions_protocol::Shown;
 use manifest::bundle::actions::Risk;
 use window_protocols::consent::{Answer, TEXT_MOST};
@@ -192,6 +194,7 @@ pub(super) fn change(app: &App, id: &str, shown_words: Shown, notes: Vec<Note>) 
     let risk = app.action(id).map_or(Risk::Destructive, |action| app.risk(action));
     Change {
         app: shown(app),
+        acts: shown_words.acts,
         does: shown_words.says,
         lines: shown_words.lines,
         notes,
@@ -249,6 +252,11 @@ impl Calls {
     ) {
         // The person may have decided something since the app was asked.
         match self.before(state, number, Judges::Call, now) {
+            Before::Card(Needs::Call(asked))
+                if self.asks_by_prompt(state, number, shown, &asked) =>
+            {
+                self.ask_by_prompt(state, number, call, shown, 0, now);
+            }
             Before::Card(Needs::Call(asked)) => {
                 self.show_call(state, number, Some(call), shown, asked, 0, now);
             }
@@ -269,9 +277,7 @@ impl Calls {
     ) {
         let round = yes.round + 1;
         // An app that asks again did not run it.
-        if let Some(open) = self.open.get_mut(&number) {
-            open.untold = None;
-        }
+        self.did_not_run(number, call);
         if round > ROUNDS_MOST {
             return self.tell(state, number, Told::Changed, now);
         }
@@ -313,6 +319,8 @@ impl Calls {
     ) {
         let through = self.through(&state.catalog, number);
         let Some(open) = self.open.get_mut(&number) else { return };
+        // The yes to an earlier card is worth nothing to this one.
+        open.may_act = None;
         open.touched = open.app.as_ref().map_or_default(|app| named(&state.catalog, app, shown));
         let made = call_card(state, open, shown, &asked, now).and_then(|asks| {
             let asks = match asks {
@@ -351,6 +359,9 @@ impl Calls {
             question: String::new(),
             items: Vec::new(),
             acts_on: None,
+            stricter: None,
+            acts: Vec::new(),
+            by_prompt: false,
         };
         self.show_call(state, number, None, &shown, asked, 0, now);
     }
@@ -466,7 +477,9 @@ fn call_card(
         notes.push(Note::Offers { app: name(&app.name), added });
     }
     let words = shown_words.clone();
-    Ok(if asked.reads || matches!(open.kind, Kind::Prompt { .. }) {
+    // Only the card of a change has acts, also when what comes of them is read.
+    let reads = asked.reads && words.acts.is_empty();
+    Ok(if reads || matches!(open.kind, Kind::Prompt { .. }) {
         Asks::Read(Read {
             app: shown(app),
             reads: words.says,
@@ -477,6 +490,7 @@ fn call_card(
         })
     } else {
         let change = change(app, &action.id.0, words, notes);
-        Asks::Change(Change { relaxes: asked.relaxes, ..change })
+        let relaxes = asked.relaxes && change.acts.iter().all(Act::may_be_loosened);
+        Asks::Change(Change { relaxes, ..change })
     })
 }

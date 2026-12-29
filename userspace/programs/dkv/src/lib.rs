@@ -39,3 +39,31 @@ pub const EXTENSION: &str = "dkv";
 
 /// The extension of a packed bundle's label ([`label`]).
 pub const LABEL_EXTENSION: &str = "label";
+
+/// A size as people read it: bytes, KB, MB or GB, by thousands.
+pub fn size(bytes: u64) -> String {
+    const UNITS: [&str; 3] = ["KB", "MB", "GB"];
+    if bytes < 1000 {
+        return format!("{bytes} bytes");
+    }
+    let mut value = bytes as f64 / 1000.0;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_said_by_thousands() {
+        assert_eq!(size(999), "999 bytes");
+        assert_eq!(size(1000), "1.0 KB");
+        assert_eq!(size(2_500_000), "2.5 MB");
+        assert_eq!(size(7_000_000_000_000), "7000.0 GB");
+    }
+}

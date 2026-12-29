@@ -144,6 +144,7 @@ pub static MANAGER: Interface = Interface {
         about("paste", &[Object(AllowNull::No), Uint], None, &[&WL_DATA_SOURCE]),
         message("open_for", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No)]),
         about("get_shots", &[NewId], Some(&SHOTS), &[]),
+        message("act", &[Uint]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -154,6 +155,8 @@ pub static MANAGER: Interface = Interface {
         message("pasted", &[Uint]),
         message("caret", &[Int, Int, Uint, Uint]),
         message("opens_for", &[Uint, Uint, Str(AllowNull::No)]),
+        message("acted", &[Uint, Uint]),
+        message("calls", &[Fd]),
     ],
     c_ptr: None,
 };
@@ -255,6 +258,7 @@ pub static WINDOW: Interface = Interface {
         message("progress", &[Uint, Uint]),
         message("badge", &[Uint]),
         message("closed", &[]),
+        message("number", &[Uint, Uint]),
     ],
     c_ptr: None,
 };
@@ -369,6 +373,8 @@ pub mod manager {
     pub const OPEN_FOR: u16 = 15;
     /// The request `get_shots`: id.
     pub const GET_SHOTS: u16 = 16;
+    /// The request `act`: the serial.
+    pub const ACT: u16 = 17;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -385,6 +391,10 @@ pub mod manager {
     pub const CARET: u16 = 6;
     /// The event `opens_for`: token, pressed, activation.
     pub const OPENS_FOR: u16 = 7;
+    /// The event `acted`: the serial, the outcome.
+    pub const ACTED: u16 = 8;
+    /// The event `calls`: the connection.
+    pub const CALLS: u16 = 9;
     /// The error `role`.
     pub const ROLE: u32 = 0;
     /// The error `already`.
@@ -529,6 +539,8 @@ pub mod window {
     pub const BADGE: u16 = 7;
     /// The event `closed`.
     pub const CLOSED: u16 = 8;
+    /// The event `number`: the window's number (high, low).
+    pub const NUMBER: u16 = 9;
 }
 
 /// The numbers of the requests, the events and the choices of the pictures of the screen.
@@ -935,6 +947,35 @@ impl Pasted {
     }
 }
 
+/// What came of the acts that the desktop named by their serial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Acted {
+    /// All of them were done.
+    Done = 0,
+    /// The system does not allow them, or no longer: none was done.
+    Refused = 1,
+    /// The window server did its part, and the rest is the desktop's own: it
+    /// keeps the name of a desktop, and asks sessiond(8), as its power menu
+    /// does, to lock the screen, sign the person out or turn the machine off.
+    Yours = 2,
+    /// An app did not open. What came before it was done.
+    NotOpened = 3,
+}
+
+impl Acted {
+    /// What `number` stands for. A number of a later version is a refusal.
+    #[must_use]
+    pub const fn of(number: u32) -> Acted {
+        match number {
+            0 => Acted::Done,
+            2 => Acted::Yours,
+            3 => Acted::NotOpened,
+            _ => Acted::Refused,
+        }
+    }
+}
+
 /// The places that the windows of a screen are laid into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u32)]
@@ -1156,6 +1197,10 @@ mod tests {
             ("shot.part", Shot::Part as u32),
             ("shot.window", Shot::Window as u32),
             ("shot.screen", Shot::Screen as u32),
+            ("outcome.done", Acted::Done as u32),
+            ("outcome.refused", Acted::Refused as u32),
+            ("outcome.yours", Acted::Yours as u32),
+            ("outcome.not_opened", Acted::NotOpened as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
@@ -1281,6 +1326,9 @@ mod tests {
         assert_eq!(MANAGER.events[usize::from(manager::PASTED)].name, "pasted");
         assert_eq!(MANAGER.events[usize::from(manager::CARET)].name, "caret");
         assert_eq!(MANAGER.events[usize::from(manager::OPENS_FOR)].name, "opens_for");
+        assert_eq!(MANAGER.requests[usize::from(manager::ACT)].name, "act");
+        assert_eq!(MANAGER.events[usize::from(manager::ACTED)].name, "acted");
+        assert_eq!(MANAGER.events[usize::from(manager::CALLS)].name, "calls");
         assert_eq!(SURFACE.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_SIZE)].name, "set_size");
         assert_eq!(SURFACE.requests[usize::from(surface::SET_ANCHOR)].name, "set_anchor");
@@ -1341,6 +1389,7 @@ mod tests {
         assert_eq!(WINDOW.events[usize::from(window::PROGRESS)].name, "progress");
         assert_eq!(WINDOW.events[usize::from(window::BADGE)].name, "badge");
         assert_eq!(WINDOW.events[usize::from(window::CLOSED)].name, "closed");
+        assert_eq!(WINDOW.events[usize::from(window::NUMBER)].name, "number");
         assert_eq!(AREA.requests[usize::from(DESTROY)].name, "destroy");
         assert_eq!(AREA.requests[usize::from(area::GET_NOTIFICATIONS)].name, "get_notifications");
         assert_eq!(AREA.requests[usize::from(area::SET_MARK)].name, "set_mark");
@@ -1403,6 +1452,10 @@ mod tests {
             assert_eq!(Pasted::of(number).map(|pasted| pasted as u32), Some(number));
         }
         assert_eq!((CopyState::of(4), Pasted::of(4)), (None, None));
+        for number in 0..4 {
+            assert_eq!(Acted::of(number) as u32, number);
+        }
+        assert_eq!(Acted::of(4), Acted::Refused);
         for number in 0..3 {
             assert_eq!(When::of(number).map(|when| when as u32), Some(number));
         }

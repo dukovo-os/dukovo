@@ -29,7 +29,7 @@ pub(super) mod tests;
 use std::cell::LazyCell;
 use std::rc::Rc;
 
-use dukui_actions_protocol::{Digest, Item, Line, Piece, Shown};
+use dukui_actions_protocol::{Digest, Item, Line, Piece, Shown, Stricter};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
@@ -43,7 +43,7 @@ use crate::ids::{Address, ModelId};
 use crate::runtime::Runtime;
 use crate::text::{Arg, Parts};
 use crate::time::{Date, DateTime, Time};
-use crate::{FileRef, Text};
+use crate::{AdministratorPlan, DesktopAct, FileRef, Text};
 
 /// The most bytes of one value on a card, as windowd's cards take.
 const VALUE_MOST: usize = consent::VALUE_MOST;
@@ -85,6 +85,12 @@ pub struct ActsOn {
     parts: usize,
     /// The arguments that have no line of their own.
     instead_of: Vec<&'static str>,
+    /// How much stricter than its marks say this one is to be asked about.
+    stricter: Option<Stricter>,
+    /// What the desktop is to do.
+    acts: Vec<DesktopAct>,
+    /// What an administrator is asked to allow in the card's place.
+    plan: Option<AdministratorPlan>,
     /// Of each part whole, whether or not its line fits the card.
     hash: Sha256,
 }
@@ -97,6 +103,9 @@ impl ActsOn {
             lines: Vec::new(),
             parts: 0,
             instead_of: Vec::new(),
+            stricter: None,
+            acts: Vec::new(),
+            plan: None,
             hash: Sha256::new(),
         }
     }
@@ -140,6 +149,98 @@ impl ActsOn {
     /// the same.
     pub fn instead_of(&mut self, argument: &'static str) {
         self.instead_of.push(argument);
+    }
+
+    /// Has the person asked about this command as strictly as `stricter`
+    /// says at the least, because of the values it is given, as a volume so
+    /// low that nobody hears the screen reader. What the command's marks
+    /// say stays the least there is: this can only add to it, and the
+    /// strictest that was said counts.
+    pub fn stricter(&mut self, stricter: Stricter) {
+        self.stricter = self.stricter.max(Some(stricter));
+    }
+
+    /// Has the window server do `act` for the command, after those said
+    /// before: the card says it in the window server's own words, and the
+    /// command runs with a serial for all of them
+    /// ([`Cx::may_act`](crate::Cx::may_act)). The desktop's own app alone
+    /// has acts. The service ends the connection of any other that says one.
+    pub fn act(&mut self, act: DesktopAct) {
+        self.acts.push(act);
+    }
+
+    /// Has the system's trusted prompt ask an administrator to let `plan` be
+    /// done, in the place of the card that an AI client's call would have: two
+    /// questions about one change teach people to press through the first. The
+    /// plan is all that the command changes.
+    ///
+    /// For a client's call the prompt is asked before the command runs, and
+    /// after a no the command never does. After a yes the plan is done
+    /// already, and [`Cx::as_administrator`](crate::Cx::as_administrator) of
+    /// this plan answers so at once, so the command is written once for a
+    /// client and for the person's press. Any other plan is refused in it.
+    ///
+    /// The command names
+    /// [`uses::SYSTEM_ELEVATE`](crate::command::uses::SYSTEM_ELEVATE) in its
+    /// `uses`, or it is refused to clients. Only the programs of the system's
+    /// image have work of an administrator's done: a client of any other app
+    /// has a card first, and then hears that the app cannot change this.
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # use dukui::command::uses;
+    /// # use dukui::{ActsOn, AdministratorPlan, NotAdministered};
+    /// # struct Clock;
+    /// #[derive(Commands)]
+    /// enum ClockCommand {
+    ///     /// Has the computer use the time of `zone`.
+    ///     #[command(uses(uses::SYSTEM_ELEVATE))]
+    ///     Use { zone: String },
+    ///     #[command(internal)]
+    ///     Came(Result<(), NotAdministered>),
+    /// }
+    ///
+    /// fn plan(zone: &str) -> AdministratorPlan {
+    ///     AdministratorPlan::setting("time.zone", zone)
+    /// }
+    ///
+    /// impl Component for Clock {
+    ///     type Command = ClockCommand;
+    /// #   fn view(&self) -> Element<ClockCommand> { Element::empty() }
+    ///
+    ///     fn acts_on(&self, command: &ClockCommand, on: &mut ActsOn) {
+    ///         if let ClockCommand::Use { zone } = command {
+    ///             on.administrator(plan(zone));
+    ///         }
+    ///     }
+    ///
+    ///     fn run(&mut self, command: ClockCommand, cx: &mut Cx<Self>) {
+    ///         if let ClockCommand::Use { zone } = command {
+    ///             cx.as_administrator(plan(&zone), ClockCommand::Came);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn administrator(&mut self, plan: AdministratorPlan) {
+        self.plan = Some(plan);
+    }
+
+    /// Whether the command needs a serial or an administrator's yes, or is to
+    /// be asked about more strictly than its marks say, so that the service is
+    /// told before it runs.
+    pub(crate) fn is_told_first(&self) -> bool {
+        self.stricter.is_some() || !self.acts.is_empty() || self.plan.is_some()
+    }
+
+    /// What an administrator is asked to allow in the card's place.
+    pub(crate) fn plan(&self) -> Option<&AdministratorPlan> {
+        self.plan.as_ref()
+    }
+
+    /// How strictly the person is to be asked, when that is more than the
+    /// marks say.
+    pub(crate) fn how_strict(&self) -> Option<Stricter> {
+        self.stricter
     }
 
     fn add(&mut self, label: &Text, value: &str, besides: &[u8]) {
@@ -684,6 +785,12 @@ impl<'r> Reader<'r> {
                 said.add(argument.said);
             }
         }
+        let stricter = acts.as_ref().and_then(ActsOn::how_strict);
+        let to_do = acts.as_ref().map_or_default(|acts| acts.acts.clone());
+        let plan = acts.as_ref().and_then(|acts| acts.plan.clone());
+        if let Some(plan) = &plan {
+            unsaid.add(&format!("{plan:?}"));
+        }
         let acted = acts.filter(|acts| acts.parts > 0).map(|acts| {
             said.singles.extend(acts.lines);
             acts.hash.finalize()
@@ -708,7 +815,16 @@ impl<'r> Reader<'r> {
             }
             Digest::of(hash)
         });
-        Ok(Shown { says, lines, question, items: self.items, acts_on })
+        Ok(Shown {
+            says,
+            lines,
+            question,
+            items: self.items,
+            acts_on,
+            stricter,
+            acts: to_do,
+            by_prompt: plan.is_some(),
+        })
     }
 }
 

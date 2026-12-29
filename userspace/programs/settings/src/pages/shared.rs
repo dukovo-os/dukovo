@@ -41,6 +41,7 @@ use file_work::shared::Off;
 
 use super::wallpaper::path_of;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::computer::{self, Outcome};
 use crate::rows::own;
 use crate::store::Store;
@@ -52,7 +53,7 @@ pub(super) const PAGE: Page = Page {
     title: || t!("shared"),
     words: || t!("shared-words"),
     rows: || {
-        let page = own("shared", [], Shares::new);
+        let page = own("shared", [], Shares::new).ai(Ai::Read);
         vec![page.words(t!("shared-here")).words(t!("shared-places")).words(t!("shared-password"))]
     },
     ..Page::PLAIN

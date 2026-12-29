@@ -50,6 +50,12 @@ const UNTITLED: &str = "Window";
 /// by its tree what it is called, before it is said to be [`UNTITLED`].
 const NAMES_ITSELF_WITHIN: Duration = Duration::from_millis(500);
 
+/// How long after the window server said what was done, as that a picture was
+/// taken, a window that gets the keyboard waits its turn to be named. It often
+/// gets it by the same act, and naming it at once would cut off the line that
+/// says so.
+const TOLD_IS_HEARD: Duration = Duration::from_secs(2);
+
 /// The most bytes of pieces of one update a window keeps while the
 /// update's last piece is yet to come: what a program may send in all.
 pub(crate) const PENDING_MOST: usize = UPDATE_MOST as usize * PIECES_MOST as usize;
@@ -184,6 +190,9 @@ pub struct Desk {
     arrived: bool,
     /// Until when that window may still say by its tree what it is called.
     names_itself_by: Option<Instant>,
+    /// Until when what the window server said was done is not cut off by the
+    /// name of a window.
+    told_until: Option<Instant>,
     /// Whether the person wants a mark around what is read.
     pub(crate) marks: bool,
     /// What the braille display and the mark were last given.
@@ -203,6 +212,7 @@ impl Default for Desk {
             reading: Reading::default(),
             arrived: false,
             names_itself_by: None,
+            told_until: None,
             marks: true,
             shown: None,
             marked: None,
@@ -395,10 +405,13 @@ impl Desk {
                 self.reading.written(&wrote, named, &sheet, now, out);
             }
         }
-        for Say { text, now } in say {
-            if now {
+        for Say { text, now: at_once } in say {
+            if at_once {
                 out.now(&text);
             } else {
+                if window == OWN {
+                    self.told_until = Some(now + TOLD_IS_HEARD);
+                }
                 out.say(&text);
             }
         }
@@ -474,6 +487,16 @@ impl Desk {
         }
     }
 
+    /// Says `name`, of what got the keyboard, in place of what waits to be
+    /// said, or after it if the window server just said what was done.
+    fn arrives(&self, name: &str, now: Instant, out: &mut impl Out) {
+        if self.told_until.is_some_and(|until| now < until) {
+            out.say(name);
+        } else {
+            out.now(name);
+        }
+    }
+
     /// When [`Desk::settle`] is next to be called though nothing came.
     pub fn due(&self) -> Option<Instant> {
         [self.reading.settle_at(), self.names_itself_by].into_iter().flatten().min()
@@ -494,11 +517,11 @@ impl Desk {
                 // A thing of the window server's own says what it is;
                 // with none, no window has the keyboard.
                 if has.node.is_none() {
-                    out.now(DESKTOP);
+                    self.arrives(DESKTOP, now, out);
                 }
                 self.say_place(true, out);
             } else {
-                out.now(&self.window_name(has.window));
+                self.arrives(&self.window_name(has.window), now, out);
                 self.say_place(false, out);
             }
         }

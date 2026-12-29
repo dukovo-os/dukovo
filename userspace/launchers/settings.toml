@@ -12,3 +12,5 @@ pages = ["display", "notifications", "clipboard", "power", "storage", "developer
 keywords = ["preferences", "options", "control", "personalize"]
 # Its pages change settings of the whole computer, and services.
 administrator = ["settings", "services"]
+# What AI clients know it by (actionsd(8)).
+app = "org.dukovo.settings"

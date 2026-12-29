@@ -12,10 +12,10 @@
 #[cfg(test)]
 mod tests;
 
-use dukui_actions_protocol::{Arguments, Message, NAMES_MOST, Shown};
+use dukui_actions_protocol::{Arguments, Message, NAMES_MOST, Shown, Stricter};
 use serde_json::{Map, Value};
 
-use super::words::{Node, Reader, Source, Words};
+use super::words::{ActsOn, Node, Reader, Source, Words};
 use crate::Text;
 use crate::folder::{ArgSchema, QuerySchema, Shape, TypeRef, Types};
 use crate::i18n::pieces::{Raw, Var};
@@ -111,7 +111,8 @@ impl Runtime {
     }
 
     /// What the card of a client's read of the query `id` of `owner` is to
-    /// say: the `.card` of the query's message, its arguments read as names.
+    /// say: the `.card` of the query's message, its arguments read as names,
+    /// and what [`Component::reads`](crate::Component::reads) adds.
     ///
     /// # Errors
     ///
@@ -128,6 +129,8 @@ impl Runtime {
         let words = Words::current();
         let mut source = Source { id: message, english: None };
         let nodes = nodes_of(&found.schema.args, &found.types, arguments);
+        let mut acts = ActsOn::new();
+        self.reads_of(owner, id, arguments, &mut acts);
         let mut reader = Reader::new(self, owner);
         let read = reader.arguments(&source, &nodes);
         // Without its message a card names the query alone.
@@ -135,7 +138,20 @@ impl Runtime {
         if words.pieces(&source.id, None, Some("card"), &vars).is_none() {
             id.clone_into(&mut source.id);
         }
-        reader.card(&source, None, read, None, false).map_err(|why| why.in_english())
+        reader.card(&source, None, read, Some(acts), false).map_err(|why| why.in_english())
+    }
+
+    /// How much stricter than its marks say the person is asked about the
+    /// query `id` of `owner` with these arguments.
+    pub(crate) fn query_strictness(
+        &mut self,
+        owner: Address,
+        id: &str,
+        arguments: &Arguments,
+    ) -> Option<Stricter> {
+        let mut acts = ActsOn::new();
+        self.reads_of(owner, id, arguments, &mut acts);
+        acts.how_strict()
     }
 
     /// What `argument` of the query or the prompt `action` may be for

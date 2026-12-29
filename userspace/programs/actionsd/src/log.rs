@@ -202,6 +202,11 @@ pub enum What {
         /// What, in words.
         what: String,
     },
+    /// Every client was stopped, or let go on.
+    Stopped {
+        /// Whether they are stopped.
+        on: bool,
+    },
     /// Something was lost: a file of the store that does not read, or
     /// records there was no room for.
     Lost {
@@ -278,6 +283,8 @@ pub enum Canceler {
     App,
     /// The person, who took the app back from the client.
     Person,
+    /// The person, who stopped every client.
+    Stop,
     /// A program, which took it back without the person typing it. The
     /// record of that says which.
     Program,
@@ -298,6 +305,7 @@ pub enum Answered {
     Unanswered,
     Waited,
     Away,
+    NotAllowed,
 }
 
 impl From<Answer> for Answered {
@@ -313,6 +321,7 @@ impl From<Answer> for Answered {
             Answer::Unanswered => Answered::Unanswered,
             Answer::Waited => Answered::Waited,
             Answer::Away => Answered::Away,
+            Answer::NotAllowed => Answered::NotAllowed,
         }
     }
 }
@@ -793,6 +802,7 @@ fn shorten(record: &mut Record) {
         | What::Card { asked: text, .. }
         | What::TakenBack { what: text }
         | What::Lost { what: text } => short(text),
+        What::Stopped { .. } => {}
         What::Chain { first, action, what } => {
             short(first);
             action.iter_mut().for_each(short);

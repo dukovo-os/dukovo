@@ -12,6 +12,8 @@
 use std::any::Any;
 use std::collections::HashMap;
 
+use dukui_actions_protocol::{Arguments, Stricter};
+
 use super::{Runtime, reach};
 use crate::Text;
 use crate::actions::ActsOn;
@@ -263,6 +265,45 @@ impl Runtime {
             Address::Model(model) => {
                 if let Some(model) = self.model(model) {
                     model.acts_on(command, on);
+                }
+            }
+        }
+    }
+
+    /// What `to` says that `command`, which it would run, acts on.
+    pub(crate) fn acted_on(&mut self, to: Address, command: &dyn AnyCommand) -> ActsOn {
+        let mut acts = ActsOn::new();
+        self.acts_on_of(to, command, &mut acts);
+        acts
+    }
+
+    /// How much stricter than its marks say the person is asked about
+    /// `command`, which `to` would run.
+    pub(crate) fn strictness_of(
+        &mut self,
+        to: Address,
+        command: &dyn AnyCommand,
+    ) -> Option<Stricter> {
+        self.acted_on(to, command).how_strict()
+    }
+
+    /// What `to` adds to the card of a client's query `query`.
+    pub(crate) fn reads_of(
+        &mut self,
+        to: Address,
+        query: &str,
+        arguments: &Arguments,
+        on: &mut ActsOn,
+    ) {
+        match to {
+            Address::Instance(instance) => {
+                reach(&mut self.roots, &self.instances, instance, |component| {
+                    component.reads(query, arguments, on);
+                });
+            }
+            Address::Model(model) => {
+                if let Some(model) = self.model(model) {
+                    model.reads(query, arguments, on);
                 }
             }
         }

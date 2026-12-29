@@ -74,8 +74,10 @@ impl<T: Component> Cx<T> {
     /// that a timer or `start` sent hears [`NotAdministered::NotNow`]. A web
     /// page has nobody asked. For an AI client, the command names
     /// [`uses::SYSTEM_ELEVATE`](crate::command::uses::SYSTEM_ELEVATE) in its
-    /// `uses`, so the client's call is asked about each time, and then the
-    /// question names the client.
+    /// `uses`, so the client's call is asked about each time, and the question
+    /// names the client. It is the only question when the command says its
+    /// plan first ([`ActsOn::administrator`](crate::ActsOn::administrator)):
+    /// without that a card comes before it.
     ///
     /// A task that is canceled takes the question away. Work that was
     /// allowed goes on without the app, and a window that opens later finds
@@ -319,6 +321,9 @@ impl CxCore {
         plan: AdministratorPlan,
         make: impl FnOnce(Result<(), NotAdministered>) -> C + 'static,
     ) -> Spawning<'_, C> {
+        if let Some(answer) = self.administered(&plan) {
+            return self.spawn(TaskRecord::future(move |_| async { answer }, make, false));
+        }
         match self.by_whom() {
             Ok(by) => {
                 self.asks(move |waits| Asks::Plan { plan, by, waits }, NotAdministered::Gone, make)
@@ -328,6 +333,21 @@ impl CxCore {
                 self.spawn(TaskRecord::future(move |_| async { answer }, make, false))
             }
         }
+    }
+
+    /// The answer for `plan` in a chain whose client's call the trusted prompt
+    /// asked about before the command ran: that plan is done, and nobody said
+    /// yes to another.
+    fn administered(&self, plan: &AdministratorPlan) -> Option<Result<(), NotAdministered>> {
+        let done = self.chain.call()?.administered.as_ref()?;
+        if done == plan {
+            return Some(Ok(()));
+        }
+        log::bug(format_args!(
+            "{} asks for a plan that is not the one its `acts_on` said",
+            self.what()
+        ));
+        Some(Err(NotAdministered::NotAllowed))
     }
 
     /// [`Cx::unlock_page`].

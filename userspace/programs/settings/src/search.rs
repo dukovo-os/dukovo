@@ -24,6 +24,7 @@ use launchers::adds::Adds;
 use manifest::bundle::settings::SettingsRow;
 use serde_json::json;
 
+use crate::ai::{Can, Setting};
 use crate::pages::{Group, PAGES, Page, installed};
 use crate::rows::Row;
 use crate::store::Store;
@@ -81,6 +82,47 @@ fn near(asked: &[&str], name: &Text, words: &[Text]) -> Option<Near> {
         return Some(Near::Sentence);
     }
     has(&joined(words.iter().cloned())).then_some(Near::Words)
+}
+
+/// What a search by a client reads of a setting, in small letters. It is put
+/// together once with the settings, since they are some hundreds of sentences,
+/// and small letters as English has them do for it: what is read is English in
+/// every language of the person's.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Finds {
+    name: String,
+    /// Its name, its page, its heading, what it can be and what else finds it.
+    all: String,
+}
+
+impl Finds {
+    pub(crate) fn of(its: &Setting) -> Finds {
+        let page = Page::named(its.page).map(|page| (page.title)());
+        let can: Vec<Text> = match &its.can {
+            Can::One { of, .. } => of.iter().map(|(_, words)| words.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let words = [its.title.clone()].into_iter().chain(page).chain(its.heading.clone());
+        let all = joined(words.chain(can).chain(its.words.iter().cloned()));
+        Finds { name: read(&its.title).to_lowercase(), all: all.to_lowercase() }
+    }
+}
+
+/// Those of `all` that have the most of the words `asked` in their names, their
+/// pages and what else finds them, the nearest first. An AI client asks in
+/// words of its own, so what has most of them is found where nothing has all.
+pub(crate) fn nearest<'a>(
+    asked: &[&str],
+    all: impl Iterator<Item = &'a Setting>,
+) -> Vec<&'a Setting> {
+    let asked: Vec<String> = asked.iter().map(|word| word.to_lowercase()).collect();
+    let count = |text: &str| asked.iter().filter(|word| text.contains(&**word)).count();
+    let in_all = |its: &'a Setting| Some((count(&its.finds.all), its)).filter(|(has, _)| *has > 0);
+    let mut found: Vec<(usize, &Setting)> = all.filter_map(in_all).collect();
+    let most = found.iter().map(|(has, _)| *has).max().unwrap_or(0);
+    found.retain(|(has, _)| *has == most);
+    found.sort_by_key(|(_, its)| std::cmp::Reverse(count(&its.finds.name)));
+    found.into_iter().map(|(_, its)| its).collect()
 }
 
 /// What `asked` finds, the nearest first.

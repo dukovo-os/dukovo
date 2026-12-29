@@ -245,6 +245,7 @@ mod tests {
             pages: Vec::new(),
             links: None,
             app: None,
+            starts: true,
             administrator: Vec::new(),
         };
         let mut launchers = Launchers::default();

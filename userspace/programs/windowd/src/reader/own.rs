@@ -25,7 +25,7 @@ use window_frame::panel::Mark;
 use crate::banners::Banners;
 use crate::capture::sign::{Sign, stops_what};
 use crate::cards::{Id, Reads, Sheet, What};
-use crate::consent::{Consents, HEADING, Status};
+use crate::consent::{Consents, HEADING, STOPPED, Status};
 use crate::manager::{Showing, window_of};
 use crate::offers::Offers;
 use crate::panel::Row;
@@ -201,7 +201,11 @@ impl Own {
         self.acting = clients.map(|client| (client.number, client.name.to_owned())).collect();
         let Some(status) = status else { return self };
         let names: Vec<&str> = self.acting.iter().map(|(_, name)| name.as_str()).collect();
-        let name = format!("{HEADING}: {}", names.join(", "));
+        let name = if consents.is_stopped() {
+            STOPPED.to_owned()
+        } else {
+            format!("{HEADING}: {}", names.join(", "))
+        };
         self.on_desktop(Node {
             at: at(status.area()),
             hint: keys.unwrap_or_default().to_owned(),

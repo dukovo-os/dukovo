@@ -904,6 +904,7 @@ and the apps' (*GLOBAL SHORTCUTS*) too. Not among them are:
 - the secure key, Ctrl+Alt+Delete;
 - Ctrl+Alt+F1 to Ctrl+Alt+F12, which switch the console;
 - Super+Esc, which gives the desktop its keys back;
+- Super+Shift+Esc, which stops all AI clients (*AI CLIENTS*);
 - Ctrl+Alt+Shift+R, which puts the screens back (*windowd.json*(5));
 - the screen reader's keys, while it is on (*reader*(1));
 - any key while the session is locked, or while a card or something else
@@ -1208,13 +1209,56 @@ its window has no bar, and a client that acts in it is named on the bar of
 that window.
 
 A press on any of these marks, or Super+A while no card shows, opens the
-list of the clients and what each does now, and puts it away again. A press
+list of the clients and what each does now, which can stop them all, and puts
+it away again. A press
 on a title bar's mark reaches no program. The list opens at its first row,
 and the arrow keys, Page Up, Page Down, Home, End, the wheel and a drag
 scroll it. *Open the actions log* shows what clients did: windowd asks
 *sessiond*(8), which has *authd*(8) start *terminal*(1) as the person,
 as for Ctrl+Alt+T, with *actions log --wait* in the shell's place
 (*actions*(1)). The row is there while actionsd runs.
+
+*What the desktop does for a client* (ADR 1271) is on the card in windowd's
+words: which windows, by their title and their app, which desktops, and for
+windows that are arranged a small picture. What it says stays as it is while
+the card shows, though a program gives its window another title. The acts are to
+show, minimize, move, arrange or close windows, to make, name or go to a
+desktop, to open an app, to put a text on the clipboard, to lock the screen, to
+sign out, to restart and to shut down, at most 20 on one card; the last four,
+and no other, stand alone on theirs. A yes gives actionsd a serial of windowd's own, which it hands to
+desktopd with the call and with which desktopd has windowd do just that: once,
+within 10 seconds, and not after the screen was locked, the client ended or the
+person stopped the clients. At most 32 of them stand at once. An act that need
+not be asked about gets such a serial too; to close a window, to sign out, to
+restart and to shut down are always asked about.
+
+No client has anything done with a window that is private or an
+administrator's, with a dialog, such as a chooser of files, or with a window
+that has a private one. windowd looks before the card shows, while it shows,
+as it is answered and right before the act. A card for a window that closes
+goes, and the client is told that the system does not allow it. The log says
+*an AI client's act was not done*, and why, once a minute at the most. An act
+that was not asked about just now leaves the keyboard where the person pressed
+something within the last 2 seconds, and opens an app behind the others.
+
+A text that a client puts on the clipboard is offered as text and as
+_application/x-dukovo-ai-client_, which holds the client's name, so that a
+program can say whose it is before it pastes it. No program can offer that kind
+itself: windowd leaves it out of what it tells the others. The history of copies
+does not have such a text.
+
+*Stop.* Super+Shift+Esc, and *Stop all AI clients* in the list, end what
+windowd does for clients: each card is answered with a no, what was said yes to
+is not done any more, and actionsd is told, which ends the calls. The key is
+taken before any program has it, on a locked screen too, and cannot be changed.
+Until the person chooses *Let AI clients go on* in the list, no card shows for a
+client, and a mark on the first screen says *AI clients are stopped*. actionsd
+keeps that on the disk; windowd starts one to write it down if none runs. A
+program that drives the desktop cannot choose that row.
+
+windowd gives actionsd and desktopd an end each of a connection between them,
+over which a client's calls reach the desktop, and another whenever either is
+started again.
 
 # THE DESKTOP'S SHELL
 

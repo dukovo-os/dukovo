@@ -144,6 +144,9 @@ pub enum Aid {
     /// The keyboard is to go to the card that asks the person, or back to
     /// the window it came from (ADR 1048).
     Card,
+    /// All that AI clients do is to end (ADR 1271), whatever else shows and
+    /// also while the screen is locked.
+    StopClients,
 }
 
 /// Whether pressing the key of Linux code `code` is the secure key
@@ -258,6 +261,7 @@ fn does(id: &str) -> Option<Does> {
         "super_menu" => Does::Super,
         "notices_close" => Does::Aid(Aid::CloseNotices),
         "card" => Does::Aid(Aid::Card),
+        "stop_clients" => Does::Aid(Aid::StopClients),
         "terminal" => Does::Chord(Chord::Terminal),
         "lock" => Does::Chord(Chord::Lock),
         "sleep" => Does::Chord(Chord::Sleep),

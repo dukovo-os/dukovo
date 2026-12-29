@@ -17,6 +17,7 @@ use dukui::subscription::every;
 
 use super::shortcuts::cap::{Shows, cap};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::computer::{self, Outcome};
 use crate::key::Key::Windows;
 use crate::look::Ground;
@@ -64,17 +65,23 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         heading(t!("typing")),
-        own("layout", [], Layout::new).label(t!("layout-label")).words(t!("layout-words")),
+        own("layout", [], Layout::new)
+            .label(t!("layout-label"))
+            .words(t!("layout-words"))
+            .ai(Ai::Read)
+            .reads(),
         slider(Windows("keyboard.repeat_delay_ms"), t!("repeat-delay"))
             .seconds()
-            .ends(t!("short"), t!("long")),
+            .ends(t!("short"), t!("long"))
+            .ai(Ai::Change),
         slider(Windows("keyboard.repeat_rate"), t!("repeat-rate"))
             .a_second()
-            .ends(t!("slow"), t!("fast")),
-        own("try", [], Try::new).label(t!("try-it")),
+            .ends(t!("slow"), t!("fast"))
+            .ai(Ai::Change),
+        own("try", [], Try::new).label(t!("try-it")).ai(Ai::Read),
         heading(t!("keys-worth-knowing")),
         note(t!("super-key-note")),
-        own("keys", [], Keys::new).words(t!("keys-worth-knowing")),
+        own("keys", [], Keys::new).words(t!("keys-worth-knowing")).ai(Ai::Read),
         link(None, t!("every-key"), "shortcuts").only_with(|_| Page::named("shortcuts").is_some()),
         heading(t!("hard-to-press")).only_with(|_| Page::named("accessibility").is_some()),
         link(Some(t!("hard-to-press-note")), t!("group-accessibility"), "accessibility")

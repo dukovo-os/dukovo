@@ -215,6 +215,8 @@ pub(crate) struct TaskShared {
     work: WorkOf,
     inbox: Arc<Inbox>,
     canceled: AtomicBool,
+    /// Whether the person stopped the client it works for.
+    held: AtomicBool,
     /// What its future or stream does: [`AT_WORK`], [`WOKEN`] or [`IDLE`].
     activity: AtomicU8,
     /// Whether what it waits for is told by the system whenever it comes, as
@@ -279,6 +281,7 @@ impl TaskShared {
             work,
             inbox,
             canceled: AtomicBool::new(false),
+            held: AtomicBool::new(false),
             activity: AtomicU8::new(AT_WORK),
             listens: AtomicBool::new(false),
             waker: Mutex::new(None),
@@ -291,6 +294,16 @@ impl TaskShared {
 
     pub(crate) fn is_canceled(&self) -> bool {
         self.canceled.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.load(Ordering::Acquire)
+    }
+
+    /// The person stopped the client it works for. It is canceled right
+    /// after, and whoever sees that finds this said.
+    pub(crate) fn hold(&self) {
+        self.held.store(true, Ordering::Release);
     }
 
     /// Whether it waits for something that has not come.

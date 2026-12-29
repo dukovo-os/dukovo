@@ -11,11 +11,13 @@
 //! [`broker`](crate::broker) tells them what came back.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use consent::Act;
 use dukui_actions_protocol::{Arguments, Document, Message, Target, ToApp, Window};
 use manifest::bundle::actions::ActionId;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use window_protocols::consent::How;
 
 use crate::carried::Carried;
@@ -140,10 +142,26 @@ pub enum Does {
         /// The card.
         shows: Box<consent::Card>,
     },
+    /// Ask the window server for a serial for acts that need no card.
+    Loosened {
+        /// The number its answer brings back.
+        request: u32,
+        /// The client they are for.
+        client: ClientNumber,
+        /// The acts.
+        acts: Vec<Act>,
+    },
     /// Take a card back.
     Withdraw {
         /// The card.
         card: CardNumber,
+    },
+    /// Say whether every client is stopped.
+    Stopped {
+        /// The number of the window server's last word about it, 0 for none.
+        heard: u32,
+        /// Whether they are.
+        stopped: bool,
     },
     /// Say which client had an app ask for an administrator's rights.
     Left {
@@ -228,6 +246,10 @@ pub struct Client {
 pub struct Clients {
     all: BTreeMap<ClientNumber, Client>,
     last: ClientNumber,
+    /// What no other run of the service has. The keys of clients that end
+    /// with their process have it in them, for the number of a process
+    /// comes again once the computer starts anew.
+    pub run: [u8; 16],
 }
 
 /// What the parts share.
@@ -248,6 +270,11 @@ pub struct State {
     pub clients: Clients,
     /// Whether the session is locked.
     pub locked: bool,
+    /// Whether the person stopped every client.
+    pub stopped: bool,
+    /// The queries of the system's apps for which "Don't ask again" holds in
+    /// one conversation alone, each by the app's ID and its own.
+    pub in_conversation: BTreeSet<(String, String)>,
     /// What is to be done outside.
     pub does: Vec<Does>,
     /// What others are to be told of.
@@ -399,6 +426,8 @@ impl State {
             log,
             clients: Clients::default(),
             locked: false,
+            stopped: false,
+            in_conversation: BTreeSet::new(),
             does: Vec::new(),
             happened: Vec::new(),
             last_card: 0,
@@ -449,6 +478,17 @@ impl Clients {
     /// The number of the client that is `identity`.
     pub fn of(&self, identity: &Identity) -> Option<ClientNumber> {
         self.all.iter().find(|(_, client)| client.named.identity == *identity).map(|(at, _)| *at)
+    }
+
+    /// What an app has to tell the client that is `identity` from every other
+    /// for good, as in its notes of who changed what.
+    pub fn key(&self, identity: &Identity) -> String {
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(identity).unwrap_or_default());
+        if !identity.lasts() {
+            hash.update(self.run);
+        }
+        dkv::sums::hex(&hash.finalize())
     }
 
     /// The client `number`.

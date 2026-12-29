@@ -780,8 +780,12 @@ fn own_copy(places: &Dir, archive: &File) -> Result<File, String> {
     if sysapi::fs::clone_data(&to, archive).is_err() {
         // What comes out of it needs as much room again. And a file can say
         // that it is longer than any drive.
-        let room = places.statvfs().map_err(failed)?;
-        if facts.len() > room.f_bavail * room.f_frsize / 2 {
+        let has_room = || {
+            let room = places.statvfs().map_err(failed)?;
+            Ok::<bool, String>(facts.len() <= room.f_bavail * room.f_frsize / 2)
+        };
+        // Btrfs gives the room of what was removed back as it next writes.
+        if !has_room()? && (places.sync_filesystem().is_err() || !has_room()?) {
             return Err("there is not enough room to install it".into());
         }
         let mut from = archive.try_clone().map_err(failed)?;

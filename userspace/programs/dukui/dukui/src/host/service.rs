@@ -28,6 +28,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_actions_protocol::{Answer, Ask, End, FromApp, VERSION, Window};
+use dukui_platform::shell::OpenFile;
 use dukui_platform::{Claim, Platform};
 
 use super::windows::{nanos, or_logged};
@@ -181,6 +182,15 @@ impl<P: Platform> AppHost<P> {
                 "the service for AI clients came and cannot be answered: {error}"
             )),
         }
+    }
+
+    /// The window server handed the desktop the connection that the service
+    /// calls it over (ADR 1271): again when either of the two starts anew.
+    pub(super) fn meet_handed(&mut self, connection: OpenFile) {
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
+        self.meet(UnixStream::from(connection));
+        #[cfg(not(any(target_os = "linux", target_os = "radix")))]
+        drop(connection);
     }
 
     /// Speaks with the service over `link` from now on, in place of one

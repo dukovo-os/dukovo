@@ -677,3 +677,84 @@ line-shown = shown
 line-hidden = hidden
 put-back = Put back
 done = Done
+
+## What AI clients ask of the desktop
+
+desktop-open-app = Open an app
+    .card = Open { $app }
+desktop-show-window = Show a window
+desktop-minimize-window = Minimize a window
+desktop-move-window = Move a window
+desktop-arrange-windows = Arrange windows
+desktop-new-desktop = Add a desktop
+desktop-switch-desktop = Go to a desktop
+desktop-name-desktop = Name a desktop
+desktop-lock = Lock the screen
+desktop-close-window = Close a window
+desktop-restart = Restart
+desktop-shut-down = Shut down
+desktop-sign-out = Sign out
+desktop-set-volume = Set the volume
+    .card = Set the volume to { $percent } percent
+desktop-set-brightness = Set the brightness
+    .card = Set the brightness to { $percent } percent
+desktop-set-power-mode = Set the power mode
+    .card = Set the power mode to { $mode }
+desktop-set-dark = Dark theme
+    .card = { $on ->
+        [true] Turn the dark theme on
+       *[false] Turn the dark theme off
+    }
+desktop-set-do-not-disturb = Do not disturb
+    .card = { $on ->
+        [true] Turn do not disturb on
+       *[false] Turn do not disturb off
+    }
+desktop-answer-notification = Reply to a notification
+    .card = Reply to a notification with: { $text }
+desktop-press-notification-button = Press a button of a notification
+    .card = Press a button of a notification
+desktop-clear-notifications = Remove notifications
+    .card = Remove these notifications for good
+desktop-query-windows = The open windows
+    .card = See which windows are open
+desktop-query-window-titles = The windows' titles
+    .card = Read the titles of the open windows
+desktop-query-apps = The apps
+    .card = See which apps are installed
+desktop-query-quick-settings = The quick settings
+    .card = See how the quick settings stand
+desktop-query-layouts = The layouts for windows
+    .card = See the layouts for windows
+desktop-query-desktops = The desktops
+    .card = Read the names of the desktops
+desktop-query-notifications = The notifications
+    .card = Read your notifications
+
+client-layout-halves = Halves
+client-layout-two-thirds = Two thirds
+client-layout-columns = Columns
+client-layout-quarters = Quarters
+client-layout-stacked = Stacked
+client-layout-middle = Middle
+client-mode-saver = Saver
+client-mode-balanced = Balanced
+client-mode-full = Full
+for-clients-private = A private window
+for-clients-locked = The screen is locked.
+for-clients-refused = The system does not allow this.
+for-clients-not-opened = It did not open.
+for-clients-percent = The volume is from 0 to 100 percent.
+for-clients-brightness = The brightness is from { $least } to 100 percent.
+for-clients-no-note = There is no such notification.
+for-clients-asks-person = The person is asked once more before it happens.
+for-clients-card-to = Goes to
+for-clients-card-note = Notification
+for-clients-card-note-text = Its text
+for-clients-card-button = Button
+for-clients-card-notes = Removed
+for-clients-left-out-label = Left out
+for-clients-left-out = { $count ->
+        [one] One notification with a code or of a kind that is not for this
+       *[other] { $count } notifications with codes or of kinds that are not for this
+    }

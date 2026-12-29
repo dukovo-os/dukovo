@@ -30,6 +30,7 @@ use settings_file::desktop::{Item, PINS_MOST};
 
 use super::desktop::{ITEMS, icon_back, icon_of, put_icon};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
@@ -84,7 +85,7 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         note(t!("own-programs-note")),
-        own("own-programs", [], List::new).words(t!("own-programs-words")),
+        own("own-programs", [], List::new).words(t!("own-programs-words")).ai(Ai::Never),
     ]
 }
 

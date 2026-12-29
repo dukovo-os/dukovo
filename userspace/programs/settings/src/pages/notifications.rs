@@ -39,6 +39,7 @@ use super::installed::languages;
 use super::power::{heading, labeled};
 use super::startup::icon;
 use super::{Elsewhere, Group, Page, PutBack, Undoes};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::followed::{self, Followed};
 use crate::key::Files;
@@ -83,7 +84,8 @@ fn rows() -> Vec<Row> {
             .words(t!("tile-quiet-spoken"))
             .words(t!("night-light"))
             .words(t!("dark-theme"))
-            .words(t!("accessibility")),
+            .words(t!("accessibility"))
+            .ai(Ai::Read),
     ]
 }
 

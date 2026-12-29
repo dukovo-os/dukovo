@@ -17,6 +17,11 @@
 //! the window shows once. Only the first reading, before there is anything
 //! to draw, is on the thread that draws.
 //!
+//! Each change is noted with who made it (`settings_file::lately`), and
+//! [`crate::changed`] lists the notes. A change that shows in the files and
+//! that nobody noted after a moment is noted as nobody's: it is not guessed
+//! who made it.
+//!
 //! A page has nothing to do with any of this: a row sends
 //! [`StoreCommand::Set`], and a page's own element [`StoreCommand::Edit`].
 
@@ -27,7 +32,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
@@ -36,13 +41,14 @@ use launchers::own::{self, Own};
 use launchers::{DEVELOPING, Launcher};
 use serde_json::{Value, json};
 use settings_file::desktop::{AreaIcon, Desktop, Whose};
+use settings_file::lately::{self, Lately, Who};
 use settings_file::windows::Windows;
 use settings_file::{Change, Watched, read};
 use sysapi::deadline::Deadline;
 use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
-use crate::change::{Does, Edit, Write};
+use crate::change::{self, Does, Edit, Write};
 use crate::computer::Computer;
 use crate::key::{File, Files, Held, Key};
 use crate::machine::Machine;
@@ -171,6 +177,21 @@ pub enum StoreCommand {
     /// The files were read, as they were when this many changes and
     /// readings had been.
     Read(u64, Box<OnDisk>),
+    /// What nobody noted of the files is to be noted, as whoever changed them
+    /// had time to do it.
+    Find,
+    /// It was, or there was nothing, and these are the notes.
+    Noted(Lately),
+    /// Puts back the changes with these numbers for the person.
+    PutBack(Vec<u64>),
+    /// They were put back, or some were not, or why none was.
+    WentBack(Result<lately::PutBack, String>),
+    /// The files were written for an AI client, and are to be read.
+    Reread,
+    /// An AI client leads the person to this row of this page.
+    Lead(&'static str, &'static str),
+    /// The window is there.
+    Arrived,
 }
 
 impl Commands for StoreCommand {
@@ -196,6 +217,13 @@ impl Commands for StoreCommand {
             StoreCommand::Paced => "store.paced",
             StoreCommand::Wrote(..) => "store.wrote",
             StoreCommand::Read(..) => "store.read",
+            StoreCommand::Find => "store.find",
+            StoreCommand::Noted(_) => "store.noted",
+            StoreCommand::PutBack(_) => "store.put-back",
+            StoreCommand::WentBack(_) => "store.went-back",
+            StoreCommand::Reread => "store.reread",
+            StoreCommand::Lead(..) => "store.lead",
+            StoreCommand::Arrived => "store.arrived",
         }
     }
 
@@ -209,6 +237,7 @@ impl Commands for StoreCommand {
                 Some(changes.label.clone())
             }
             StoreCommand::Undo => Some(t!("undo")),
+            StoreCommand::PutBack(_) => Some(t!("lately-put-back")),
             StoreCommand::Dismiss => Some(t!("dismiss")),
             _ => None,
         }
@@ -289,6 +318,8 @@ pub struct OnDisk {
     /// The launchers of the system's folder.
     system_apps: Vec<Launcher>,
     times: Vec<(String, u64)>,
+    /// What was changed lately, and by whom.
+    lately: Lately,
 }
 
 impl OnDisk {
@@ -301,9 +332,12 @@ impl OnDisk {
         let times = settings_file::read_within(&files.times, TIMES_MOST).ok().flatten();
         let times: Option<std::collections::BTreeMap<String, u64>> =
             times.and_then(|text| serde_json::from_str(&text).ok());
+        let personal = File::ALL.map(|file| text(files.personal(file)));
         OnDisk {
             system: File::ALL.map(|file| text(files.system(file))),
-            personal: File::ALL.map(|file| text(files.personal(file))),
+            personal,
+            // After the files, since whoever writes one notes it then.
+            lately: Lately::read(&files.home).unwrap_or_default(),
             // What is wrong in a launcher's file the desktop logs.
             own: own::read(&files.launchers.0).0,
             system_apps: {
@@ -379,7 +413,26 @@ pub struct Store {
     /// The icons that the notification area has here, as the machine was
     /// when the window opened.
     area_icons: Vec<AreaIcon>,
+    /// What was changed lately, and by whom.
+    lately: Lately,
+    /// What the files held before a change that no note told of yet, and
+    /// until when whoever made it has time to note it.
+    unnoted: Option<Unnoted>,
+    /// The page and the row that a client leads the person to, until the
+    /// window is there.
+    led: Option<(&'static str, &'static str)>,
 }
+
+/// What the person's files held, in the order of [`File::ALL`], before a
+/// change that nobody noted.
+struct Unnoted {
+    until: DateTime,
+    before: [Option<String>; File::ALL.len()],
+}
+
+/// How long whoever changed a file has to note it. A program does so right
+/// after it wrote the file, also on a slow disk.
+const NOTED_WITHIN: Duration = Duration::from_secs(3);
 
 fn locked(doing: &Doing) -> MutexGuard<'_, Option<Write>> {
     doing.lock().unwrap_or_else(PoisonError::into_inner)
@@ -393,7 +446,8 @@ impl Store {
         // Watched first, so that a change before they are read is heard.
         let paths =
             File::ALL.into_iter().flat_map(|file| [files.system(file), files.personal(file)]);
-        let mut watched = Watched::new(paths.chain([files.times.as_path()]), []);
+        let lately = Lately::file(&files.home);
+        let mut watched = Watched::new(paths.chain([files.times.as_path(), &lately]), []);
         watched.watch_folder(&files.launchers.0);
         let mut store = Store {
             built: Arc::default(),
@@ -424,6 +478,9 @@ impl Store {
             looked: None,
             machine: Machine::of(&files.computer.inputs).with_backlight(&files.computer.backlight),
             area_icons: files.computer.area_icons(),
+            lately: Lately::default(),
+            unnoted: None,
+            led: None,
             files,
         };
         store.take(OnDisk::of(&store.files));
@@ -452,6 +509,31 @@ impl Store {
     #[must_use]
     pub fn computer(&self) -> &Computer {
         &self.files.computer
+    }
+
+    /// What was changed lately, and by whom ([`crate::changed`] has it in
+    /// words).
+    #[must_use]
+    pub fn lately(&self) -> &Lately {
+        &self.lately
+    }
+
+    /// What the person's file `file` has for the key `path`.
+    pub(crate) fn has(&self, file: &str, path: &[String]) -> Option<Value> {
+        let of = File::ALL.into_iter().find(|of| of.name() == file)?;
+        let root: Value = serde_json::from_str(self.texts[of as usize].as_deref()?).ok()?;
+        path.iter().try_fold(&root, |at, name| at.get(name)).cloned()
+    }
+
+    /// The page and the row that a client leads the person to, if the window
+    /// is not there yet.
+    pub(crate) fn led(&self) -> Option<(&'static str, &'static str)> {
+        self.led
+    }
+
+    /// The settings of the system's files alone.
+    pub(crate) fn as_built(&self) -> Arc<Held> {
+        Arc::clone(&self.built)
     }
 
     /// What `key` is.
@@ -536,6 +618,7 @@ impl Store {
         }
         self.built = Arc::new(built);
         self.texts = read.personal;
+        self.lately = read.lately;
         self.lay();
         self.own = read.own;
         self.system_apps = read.system_apps;
@@ -750,7 +833,7 @@ impl Store {
         self.lay();
         self.stamp += 1;
         let (path, built) = (self.files.personal(file).to_owned(), Arc::clone(&self.built));
-        Some(Write { file, path, does, built })
+        Some(Write { file, path, home: self.files.home.clone(), does, built })
     }
 
     /// Has `write` be written after those before it.
@@ -887,7 +970,13 @@ impl Store {
         cx.spawn_blocking(work, move |(done, read)| StoreCommand::Wrote(file, done, read));
     }
 
-    fn wrote(&mut self, file: File, done: Result<Option<Change>, String>, read: OnDisk) {
+    fn wrote(
+        &mut self,
+        file: File,
+        done: Result<Option<Change>, String>,
+        read: OnDisk,
+        now: DateTime,
+    ) {
         self.writing = false;
         match done {
             Ok(Some(change)) => self.watched.wrote(self.files.personal(file), &change),
@@ -899,6 +988,7 @@ impl Store {
             }
         }
         if self.is_at_rest() {
+            self.see_unnoted(&read.lately, &read.personal, now);
             self.take(read);
         }
         self.see_reset_written();
@@ -930,10 +1020,65 @@ impl Store {
         cx.spawn_blocking(work, move |read| StoreCommand::Read(stamp, read));
     }
 
-    /// Takes what a thread read when the count stood at `stamp`.
-    fn read(&mut self, stamp: u64, read: OnDisk) {
+    /// Has what `read` shows and no note tells of be noted, unless whoever
+    /// did it does so soon.
+    fn see_unnoted(
+        &mut self,
+        lately: &Lately,
+        personal: &[Option<String>; File::ALL.len()],
+        now: DateTime,
+    ) {
+        let differs = |(file, text): (File, &Option<String>)| {
+            let is = personal[file as usize].as_deref();
+            !lately.unnoted(file.name(), text.as_deref(), is).is_empty()
+        };
+        if self.unnoted.is_none() && File::ALL.into_iter().zip(&self.texts).any(differs) {
+            self.unnoted =
+                Some(Unnoted { until: now.plus(NOTED_WITHIN), before: self.texts.clone() });
+        }
+    }
+
+    /// Has a thread note what nobody did, if the time for that has come.
+    fn find(&mut self, cx: &mut ModelCx<Store>) {
+        let Some(unnoted) = self.unnoted.take_if(|unnoted| unnoted.until <= cx.now()) else {
+            return;
+        };
+        let files = self.files.clone();
+        let work = move || {
+            for (file, before) in File::ALL.into_iter().zip(&unnoted.before) {
+                let path = files.personal(file);
+                let Ok(after) = read(path) else { continue };
+                // When it was changed the file itself says.
+                let at = std::fs::metadata(path).and_then(|file| file.modified()).ok();
+                let at = at.and_then(|at| at.duration_since(SystemTime::UNIX_EPOCH).ok());
+                let at = at.map_or_else(change::now, |at| at.as_secs());
+                let (before, after) = (before.as_deref(), after.as_deref());
+                if let Err(why) = lately::note_found(&files.home, file.name(), at, before, after) {
+                    eprintln!("settings: a change was not noted: {why}");
+                }
+            }
+            Lately::read(&files.home).unwrap_or_default()
+        };
+        cx.spawn_blocking(work, StoreCommand::Noted);
+    }
+
+    /// Says what was not put back.
+    fn went_back(&mut self, done: Result<lately::PutBack, String>) {
+        match done {
+            Ok(done) if done.stayed.is_empty() => {}
+            Ok(done) => {
+                let count = done.stayed.len() as u32;
+                self.trouble = Some(t!("lately-stayed", count = count));
+            }
+            Err(why) => self.trouble = Some(t!("lately-not-back", why = Text::data(&why))),
+        }
+    }
+
+    /// Takes what a thread read when the count stood at `stamp`, at `now`.
+    fn read(&mut self, stamp: u64, read: OnDisk, now: DateTime) {
         self.reading = false;
         if stamp == self.stamp && self.is_at_rest() {
+            self.see_unnoted(&read.lately, &read.personal, now);
             self.take(read);
         } else {
             self.stale = true;
@@ -1017,6 +1162,9 @@ impl Model for Store {
         subscriptions![
             // Also behind another window: the number is written there too.
             turn.map(|turn| subscription::at(turn, |_| StoreCommand::Paced).in_background()),
+            self.unnoted
+                .as_ref()
+                .map(|its| subscription::at(its.until, |_| StoreCommand::Find).in_background()),
         ]
     }
 
@@ -1079,6 +1227,9 @@ impl Model for Store {
             StoreCommand::Dismiss => self.trouble = None,
             StoreCommand::Begin => {
                 self.list_bundles(cx);
+                // What somebody changed while Settings was not there.
+                let (lately, texts) = (self.lately.clone(), self.texts.clone());
+                self.see_unnoted(&lately, &texts, cx.now());
                 if self.follows
                     && let Err(why) = self.follow(cx.sender())
                 {
@@ -1087,8 +1238,22 @@ impl Model for Store {
             }
             StoreCommand::Look => self.look(),
             StoreCommand::Paced => self.turn_came(cx.now()),
-            StoreCommand::Wrote(file, done, read) => self.wrote(file, done, *read),
-            StoreCommand::Read(stamp, read) => self.read(stamp, *read),
+            StoreCommand::Wrote(file, done, read) => self.wrote(file, done, *read, cx.now()),
+            StoreCommand::Read(stamp, read) => self.read(stamp, *read, cx.now()),
+            StoreCommand::Find => self.find(cx),
+            StoreCommand::Noted(lately) => self.lately = lately,
+            StoreCommand::PutBack(numbers) => {
+                let home = self.files.home.clone();
+                let work = move || lately::put_back(&home, &numbers, &Who::Person, change::now());
+                cx.spawn_blocking(work, StoreCommand::WentBack);
+            }
+            StoreCommand::WentBack(done) => {
+                self.went_back(done);
+                self.stale = true;
+            }
+            StoreCommand::Reread => self.stale = true,
+            StoreCommand::Lead(page, row) => self.led = Some((page, row)),
+            StoreCommand::Arrived => self.led = None,
         }
         self.go_on(cx);
         self.read_if_stale(cx);
@@ -1111,4 +1276,4 @@ impl Drop for Store {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

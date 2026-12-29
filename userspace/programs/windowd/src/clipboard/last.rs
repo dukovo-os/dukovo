@@ -6,9 +6,10 @@
 //! ends and has the person's history of copies, so what it is never to have
 //! is held back here, and not left to it.
 //!
-//! Two kinds of copies are hidden from it, down to what they could be read
-//! as: an elevated program's, and one that its program marked as a secret,
-//! as password managers do ([`SECRET_HINT`]).
+//! Three kinds of copies are hidden from it, down to what they could be read
+//! as: an elevated program's, one that its program marked as a secret, as
+//! password managers do ([`SECRET_HINT`]), and a text that an AI client put
+//! there, which would lose the mark that says so.
 //!
 //! What desktopd itself holds for the person is no news to it, and is not
 //! told. A picture of the screen, which windowd copies itself, is told as
@@ -78,7 +79,8 @@ pub enum Last {
 impl Copied {
     /// Whether desktopd is told no more of it than that it is there.
     fn hidden(&self) -> bool {
-        self.by.elevated() || self.source.secret()
+        let of_client = matches!(self.source, Source::OfClient { .. });
+        self.by.elevated() || self.source.secret() || of_client
     }
 }
 

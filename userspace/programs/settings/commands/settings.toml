@@ -1,0 +1,54 @@
+format = 1
+prefix = "settings"
+owner = "model"
+
+[commands.set]
+flags = ["local"]
+description = "Changes settings, all of them or none."
+args = [{ name = "settings", type = "list", of = "new-value", description = "1 to 20 settings." }]
+returns = "client-change"
+card-leaves-out = ["settings"]
+
+[commands.show]
+flags = ["local"]
+description = "Opens the page of a setting for the person to change it."
+args = [{ name = "setting", type = "string", description = "Its name." }]
+card-leaves-out = ["setting"]
+
+[commands.undo]
+flags = ["local"]
+description = "Takes back what you changed, unless somebody changed it since."
+args = [{ name = "changes", type = "list", of = "u64", description = "The numbers that settings.set gave." }]
+returns = "client-change"
+card-leaves-out = ["changes"]
+
+[internal.wrote]
+args = [{ name = "value", type = "result", of = { type = "list", of = "u64" } }]
+value = "value"
+
+[queries.find]
+flags = ["local"]
+description = "Finds settings by words, such as \"text size\": what each can be, what you may do with it, and mostly what it is now."
+args = [{ name = "words", type = "string" }]
+returns = { type = "list", of = "client-setting" }
+
+[queries.get]
+flags = ["local"]
+description = "What settings are now."
+args = [{ name = "settings", type = "list", of = "string" }]
+returns = { type = "list", of = "client-value" }
+
+[types.client-change]
+fields = [{ name = "changes", type = "list", of = "u64" }]
+
+[types.client-may]
+variants = ["change", "change-after-asking", "show-only", "nothing"]
+
+[types.client-setting]
+fields = [{ name = "setting", type = "string" }, { name = "title", type = "string" }, { name = "page", type = "string" }, { name = "takes", type = "string" }, { name = "may", type = "client-may" }, { name = "now", type = "option", of = "string" }]
+
+[types.client-value]
+fields = [{ name = "setting", type = "string" }, { name = "now", type = "option", of = "string" }]
+
+[types.new-value]
+fields = [{ name = "setting", type = "string" }, { name = "value", type = "string" }]

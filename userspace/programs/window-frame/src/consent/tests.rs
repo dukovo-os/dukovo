@@ -32,6 +32,12 @@ const ROWS: &[Row<'static>] = &[
     Row { icon: None, name: "None of these", says: "" },
 ];
 
+/// Two windows side by side.
+const HALVES: &[(Place, &str)] = &[
+    (Place { left: 0, top: 0, right: WHOLE / 2, bottom: WHOLE }, "Groceries"),
+    (Place { left: WHOLE / 2, top: 0, right: WHOLE, bottom: WHOLE }, "Letter"),
+];
+
 /// A card with a part of every kind.
 const EVERY: &[Part<'static>] = &[
     Part::Who {
@@ -48,6 +54,7 @@ const EVERY: &[Part<'static>] = &[
     Part::Flag { warns: true, words: &[words("Renamed 2 days ago.")] },
     Part::Address { before: "https://", host: "example.com", after: "/session?token=8f2c41d09e" },
     Part::Pick { rows: ROWS, picked: 0 },
+    Part::Laid { places: HALVES, lines: &[] },
     Part::Tick { words: "Don't ask again for this action from this client", on: true },
     Part::Details { open: true, lines: &[("Command line", "node agent.js --watch")] },
 ];
@@ -595,6 +602,36 @@ fn shaping_fonts() -> Fonts {
     let fonts = Fonts::load(std::slice::from_ref(&folder), &named);
     fs::remove_dir_all(&folder).unwrap();
     fonts.unwrap()
+}
+
+#[test]
+fn windows_that_are_laid_out_lie_apart_on_their_screen_with_the_lines_beside_or_below() {
+    let theme = Theme::basic();
+    let letters = Fixed::new();
+    let set = Set { theme: &theme, letters: &letters };
+    let lines = [vec![words("Left: "), name("Groceries")], vec![words("Right: "), name("Letter")]];
+    let part = Part::Laid { places: HALVES, lines: &lines };
+    for (width, beside) in [(set.em(3000), true), (set.em(2000), false), (set.em(900), false)] {
+        let column = Column::of(set, width, &[part]);
+        let boxes: Vec<Rect> = column
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Box { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        let [screen, left, right] = boxes[..] else { panic!("{boxes:?}") };
+        assert!(screen.right() <= width && left.right() < right.x, "{boxes:?}");
+        assert_eq!([left, right].map(|window| window.shared(&screen)), [left, right]);
+        let line = column.items.iter().find_map(|item| match item {
+            Item::Text { at, text, .. } if text.starts_with("Left") => Some(*at),
+            _ => None,
+        });
+        let (x, y) = line.unwrap();
+        assert_eq!((x > screen.right(), y >= screen.bottom()), (beside, !beside), "{width}");
+        assert!(column.height() >= screen.bottom());
+    }
 }
 
 #[test]

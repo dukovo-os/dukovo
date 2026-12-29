@@ -647,7 +647,15 @@ mod long_work {
     /// A docd whose job is at the third of four files until it is told to
     /// stop, which `stopped` counts.
     fn never_done(stopped: &Arc<AtomicU64>) -> impl FnMut(&Ask) -> Vec<Answer> + Send + 'static {
-        let stopped = Arc::clone(stopped);
+        until_told(Saying::Stop, stopped)
+    }
+
+    /// The same until it is told `what`, which `told` counts.
+    fn until_told(
+        what: Saying,
+        told: &Arc<AtomicU64>,
+    ) -> impl FnMut(&Ask) -> Vec<Answer> + Send + 'static {
+        let told = Arc::clone(told);
         move |ask| match ask {
             Ask::Do(_) => vec![Answer::Job(1)],
             Ask::Jobs => {
@@ -678,8 +686,8 @@ mod long_work {
                 };
                 vec![Answer::Jobs(Group { rows: vec![row], more: false })]
             }
-            Ask::Say(Say { say: Saying::Stop, .. }) => {
-                stopped.fetch_add(1, Ordering::Relaxed);
+            Ask::Say(Say { say, .. }) if *say == what => {
+                told.fetch_add(1, Ordering::Relaxed);
                 vec![Answer::Ok]
             }
             _ => vec![Answer::Ok],
@@ -716,6 +724,28 @@ mod long_work {
         assert!(told.iter().all(|text| !text.contains("secret")), "{told:?}");
         call.cancel();
         until(&mut app, "docd to hear of it", |_| stopped.load(Ordering::Relaxed) == 1);
+    }
+
+    #[test]
+    fn it_is_paused_and_not_ended_when_the_person_stops_every_client() {
+        let home = home();
+        let (paused, ended) = (Arc::<AtomicU64>::default(), Arc::<AtomicU64>::default());
+        let mut docd = until_told(Saying::Pause, &paused);
+        let count = Arc::clone(&ended);
+        let (mut app, _docd) = with_docd(&home, move |ask: &Ask| {
+            if matches!(ask, Ask::Say(Say { say: Saying::Stop, .. })) {
+                count.fetch_add(1, Ordering::Relaxed);
+            }
+            docd(ask)
+        });
+        let [plan, music] = ["documents/plan.txt", "music"].map(|path| number(&mut app, path));
+        let call = app.mcp_call("files.copy", json!({ "files": [plan], "folder": music }));
+        app.answer_card(Says::Allow);
+        until(&mut app, "how far it is", |_| !call.progress().is_empty());
+        call.stop_client();
+        until(&mut app, "docd to hear of it", |_| paused.load(Ordering::Relaxed) == 1);
+        assert_eq!(ended.load(Ordering::Relaxed), 0);
+        assert!(app.windows() == 2, "its row is there for the person to say what becomes of it");
     }
 
     #[test]

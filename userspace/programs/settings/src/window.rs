@@ -108,26 +108,26 @@ impl Commands for WindowCommand {
     fn id(&self) -> &'static str {
         match self {
             WindowCommand::Store(command) => command.id(),
-            WindowCommand::Go(_) => "settings.go",
-            WindowCommand::Find(..) => "settings.find",
-            WindowCommand::FindIts(_) => "settings.find-its",
-            WindowCommand::Back => "settings.back",
-            WindowCommand::Forward => "settings.forward",
-            WindowCommand::Search => "settings.search",
-            WindowCommand::Asked(_) => "settings.asked",
-            WindowCommand::First => "settings.first",
-            WindowCommand::Tree(_) => "settings.tree",
-            WindowCommand::PutBack => "settings.put-back",
-            WindowCommand::PinsToo(_) => "settings.pins-too",
-            WindowCommand::AppsToo(_) => "settings.apps-too",
-            WindowCommand::Elsewhere(_) => "settings.elsewhere",
-            WindowCommand::Undone(_) => "settings.undone",
-            WindowCommand::PutBackSo => "settings.put-back-so",
-            WindowCommand::Keep => "settings.keep",
-            WindowCommand::Unlit => "settings.unlit",
-            WindowCommand::Changed => "settings.changed",
-            WindowCommand::Opened(..) => "settings.opened",
-            WindowCommand::NoPage(_) => "settings.no-page",
+            WindowCommand::Go(_) => "window.go",
+            WindowCommand::Find(..) => "window.find",
+            WindowCommand::FindIts(_) => "window.find-its",
+            WindowCommand::Back => "window.back",
+            WindowCommand::Forward => "window.forward",
+            WindowCommand::Search => "window.search",
+            WindowCommand::Asked(_) => "window.asked",
+            WindowCommand::First => "window.first",
+            WindowCommand::Tree(_) => "window.tree",
+            WindowCommand::PutBack => "window.put-back",
+            WindowCommand::PinsToo(_) => "window.pins-too",
+            WindowCommand::AppsToo(_) => "window.apps-too",
+            WindowCommand::Elsewhere(_) => "window.elsewhere",
+            WindowCommand::Undone(_) => "window.undone",
+            WindowCommand::PutBackSo => "window.put-back-so",
+            WindowCommand::Keep => "window.keep",
+            WindowCommand::Unlit => "window.unlit",
+            WindowCommand::Changed => "window.changed",
+            WindowCommand::Opened(..) => "window.opened",
+            WindowCommand::NoPage(_) => "window.no-page",
         }
     }
 
@@ -378,7 +378,7 @@ impl Frame {
             said: 0,
             owns,
         };
-        Window::new(frame).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
+        Window::new(frame).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1).unique(())
     }
 
     /// The elements that the pages draw themselves.
@@ -446,6 +446,15 @@ impl Frame {
         self.its = to;
         self.came(from);
         self.say_page(cx);
+    }
+
+    /// Goes to the row that a client leads the person to, if one does.
+    fn be_led(&mut self, cx: &mut Cx<Frame>) {
+        let led = self.store.get().led();
+        if let Some((page, row)) = led {
+            self.find(page, Some(row), cx);
+            cx.send(&self.store, StoreCommand::Arrived);
+        }
     }
 
     /// Goes to what of an app's `its` names: the app, a page of its settings,
@@ -732,6 +741,11 @@ impl Component for Frame {
         }
     }
 
+    fn start(&self, cx: &mut Cx<Frame>) {
+        // A window that a client's call opened is to be somewhere.
+        cx.run_next(WindowCommand::Changed);
+    }
+
     fn subscriptions(&self) -> Subscriptions<WindowCommand> {
         subscriptions![
             self.lit.map(|(_, until)| subscription::at(until, |_| WindowCommand::Unlit)),
@@ -820,6 +834,7 @@ impl Component for Frame {
                     cx.announce(t!("put-back"));
                 }
                 self.follow(cx);
+                self.be_led(cx);
             }
             WindowCommand::NoPage(name) => {
                 self.go(Spot::of(FIRST), cx);

@@ -232,6 +232,8 @@ pub fn record(record: &log::Record) -> Reply {
             (plain(action.as_ref().unwrap_or(first)), chained(what))
         }
         What::TakenBack { what } => (String::new(), format!("took back: {}", plain(what))),
+        What::Stopped { on: true } => (String::new(), "stopped every client".into()),
+        What::Stopped { on: false } => (String::new(), "let clients go on".into()),
         What::Lost { what } => (String::new(), format!("lost {}", plain(what))),
     };
     Reply::Record(Record {
@@ -254,6 +256,7 @@ fn ended(end: &End, said: Said) -> String {
                 Canceler::Client => "the client",
                 Canceler::App => "the app",
                 Canceler::Person => "you",
+                Canceler::Stop => "you, who stopped every client",
                 Canceler::Program => "a program, which took the app back",
             };
             let why = why.as_ref().map_or_default(|why| format!(": {}", plain(why)));
@@ -288,6 +291,7 @@ fn answered(answer: Answered) -> &'static str {
         Answered::Closed => "closed",
         Answered::Unanswered | Answered::Waited => "not answered",
         Answered::Away => "you were away",
+        Answered::NotAllowed => "the system does not allow it",
     }
 }
 

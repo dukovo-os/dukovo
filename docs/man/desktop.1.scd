@@ -1271,7 +1271,7 @@ These keys are the desktop's own and reach no program. They are as built:
 *keys.changed* in *windowd.json*(5) gives one another key or none, and
 *keys.own* gives keys to apps. The page *Shortcuts* of *settings*(1)
 writes both. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
-*Ctrl+Alt+F12*, *Super+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
+*Ctrl+Alt+F12*, *Super+Esc*, *Super+Shift+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
 keys stay as they are,
 and *Super* alone can only be turned off. A letter is the key that types it
 in the keyboard's layout, or in the layout *us* where the layout has no such
@@ -1477,6 +1477,11 @@ The touchpad key, *Super+Ctrl+F24*
 	the screen that was just taken, and back (*windowd*(1), *PICTURES OF THE
 	SCREEN*). With neither, lists what AI clients do now, as a press on the
 	mark that names one does (*windowd*(1), *AI CLIENTS*).
+
+*Super+Shift+Esc*
+	Stops all that AI clients do for you, and has them do nothing more
+	until you let them go on (*windowd*(1), *AI CLIENTS*). It works in
+	every program and on a locked screen, and cannot be changed.
 
 *Shift* five times
 	Turns sticky keys on, or off if they are on (*STICKY AND SLOW

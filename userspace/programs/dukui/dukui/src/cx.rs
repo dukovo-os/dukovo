@@ -17,6 +17,7 @@ use std::fmt;
 use std::future::Future;
 use std::hash::Hash;
 use std::marker::PhantomData;
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -665,6 +666,25 @@ macro_rules! shared_calls {
             #[must_use]
             pub fn origin(&self) -> &Origin {
                 self.core.chain.origin()
+            }
+
+            /// What tells the AI client whose call this command belongs to
+            /// from every other for good, for notes of who changed what: the
+            /// name in [`origin`](Self::origin) may be another client's too.
+            /// None for what no client's call set going.
+            #[must_use]
+            pub fn client_key(&self) -> Option<&str> {
+                self.core.chain.call().map(|call| call.client.key.as_str())
+            }
+
+            /// The serial under which the window server does what the
+            /// command said the desktop is to do
+            /// ([`ActsOn::act`](crate::ActsOn::act)), once. The desktop's own
+            /// app has one for a client's call that it said acts for, and
+            /// nothing else has any.
+            #[must_use]
+            pub fn may_act(&self) -> Option<NonZeroU32> {
+                self.core.chain.call().and_then(|call| call.may_act)
             }
 
             /// Runs `future` on DukUI's async runtime, after the frame

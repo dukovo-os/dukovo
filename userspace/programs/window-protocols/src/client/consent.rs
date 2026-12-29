@@ -7,6 +7,7 @@
 //! `dukovo_app_actions_v1`, which asks for actionsd, is here too.
 
 use std::io;
+use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -15,7 +16,7 @@ use sysapi::memory::MemoryFile;
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
-use super::{Global, NotSent, bind, bind_with, halves, long, request, string, text};
+use super::{Connection, Global, NotSent, bind, bind_with, halves, long, request, string, text};
 use crate::consent::{
     APP_ACTIONS, Answer, CONSENT, FILE_MOST, How, Rule, TEXT_MOST, app_actions, card, object::*,
 };
@@ -63,6 +64,29 @@ pub enum Told {
     },
     /// The program of this process asks for actionsd to connect to it.
     AppWants(u64),
+    /// The answer to [`Consent::loosened`].
+    MayActLoosened {
+        /// The number of the request.
+        request: u32,
+        /// The serial that the desktop's app is given with the call, or none
+        /// when the system does not allow what was asked.
+        serial: Option<NonZeroU32>,
+    },
+    /// The person stopped every AI client, or lets them go on.
+    Stopped {
+        /// The number of this news, for [`Consent::is_stopped`].
+        number: u32,
+        /// Whether they are stopped.
+        stopped: bool,
+    },
+    /// The desktop's own app is there, at the other end of this connection.
+    /// The one given before is over.
+    AppConnection {
+        /// The app's ID.
+        app: String,
+        /// The connection, on which the app answers as every app does.
+        connection: Connection,
+    },
 }
 
 /// What the window server told of one card.
@@ -77,6 +101,9 @@ pub enum CardTold {
         /// The place of the app picked, or 0 for a card with no list.
         choice: u32,
     },
+    /// The person said yes to what the desktop is to do: the serial that its
+    /// app is given with the yes. It comes right before the answer.
+    MayAct(NonZeroU32),
 }
 
 /// What an object heard since it was last asked, each with its place among
@@ -142,6 +169,16 @@ impl ObjectData for Hears<Told> {
             (APP_WANTS, &[Argument::Uint(high), Argument::Uint(low)]) => {
                 Some(Told::AppWants(long(high, low)))
             }
+            (MAY_ACT_LOOSENED, &[Argument::Uint(request), Argument::Uint(serial)]) => {
+                Some(Told::MayActLoosened { request, serial: NonZeroU32::new(serial) })
+            }
+            (STOPPED, &[Argument::Uint(number), Argument::Uint(stopped)]) => {
+                Some(Told::Stopped { number, stopped: stopped != 0 })
+            }
+            (APP_CONNECTION, [Argument::Str(Some(app)), Argument::Fd(connection)]) => {
+                let connection = Connection::of(connection);
+                Some(Told::AppConnection { app: string(app), connection })
+            }
             _ => None,
         };
         self.push(told);
@@ -161,6 +198,9 @@ impl ObjectData for Hears<CardTold> {
             (card::SHOWN, []) => Some(CardTold::Shown),
             (card::ANSWERED, &[Argument::Uint(answer), Argument::Uint(choice)]) => {
                 Some(CardTold::Answered { answer: Answer::of(answer), choice })
+            }
+            (card::MAY_ACT, &[Argument::Uint(serial)]) => {
+                NonZeroU32::new(serial).map(CardTold::MayAct)
             }
             _ => None,
         };
@@ -365,6 +405,39 @@ impl Consent {
         self.send(WHO_ASKED, args)
     }
 
+    /// Asks to have the desktop do for the client `client` what the person
+    /// need not be asked about: `bytes` are the acts as
+    /// `consent::write_loosened` writes them. [`Told::MayActLoosened`] with
+    /// `number` answers.
+    ///
+    /// # Errors
+    ///
+    /// As [`Consent::card`].
+    pub fn loosened(&self, number: u32, client: u32, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() > FILE_MOST {
+            return Err(io::Error::other(NotSent::TooLong));
+        }
+        let file = sealed(bytes)?;
+        let args = [
+            Argument::Uint(number),
+            Argument::Uint(client),
+            Argument::Fd(file.as_raw_fd()),
+            // No file is over FILE_MOST bytes, which fits in 32 bits.
+            Argument::Uint(bytes.len() as u32),
+        ];
+        self.send(LOOSENED, args).map_err(io::Error::other)
+    }
+
+    /// Says whether the AI clients are stopped, as it is kept on the disk.
+    /// `heard` is the number of the last [`Told::Stopped`], or 0 for none.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn is_stopped(&self, heard: u32, stopped: bool) -> Result<(), NotSent> {
+        self.send(IS_STOPPED, [Argument::Uint(heard), Argument::Uint(stopped.into())])
+    }
+
     /// What the window server told since this was last asked, in the
     /// order it was told.
     pub fn told(&self) -> Vec<Told> {
@@ -458,7 +531,7 @@ impl Drop for AppActions {
 mod tests {
     use std::ffi::CString;
     use std::fs::File;
-    use std::io::Write;
+    use std::io::{Read, Write};
     use std::os::unix::fs::FileExt;
     use std::os::unix::net::UnixStream;
 
@@ -473,7 +546,7 @@ mod tests {
     }
 
     /// Why a card was not sent, when it was not for want of memory.
-    fn why(refused: io::Result<Card>) -> Option<NotSent> {
+    fn why<T>(refused: io::Result<T>) -> Option<NotSent> {
         refused.err()?.get_ref()?.downcast_ref().copied()
     }
 
@@ -506,6 +579,9 @@ mod tests {
             event(RULE, uints(&[9, 42])),
             event(WHO_ASKS, asks),
             event(APP_WANTS, uints(&[1, 3])),
+            event(MAY_ACT_LOOSENED, uints(&[11, 12])),
+            event(MAY_ACT_LOOSENED, uints(&[13, 0])),
+            event(STOPPED, uints(&[1, 1])),
             // A message of another shape is no event of this object.
             event(RULE, uints(&[9])),
         ];
@@ -513,7 +589,7 @@ mod tests {
             assert!(hears.clone().event(&backend, event).is_none());
         }
         let (places, told): (Vec<u64>, Vec<Told>) = hears.take().into_iter().unzip();
-        assert_eq!(places, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(places, (0..11).collect::<Vec<_>>());
         assert_eq!(
             told,
             [
@@ -525,19 +601,47 @@ mod tests {
                 Told::Rule { serial: 9, rule: Rule::Never },
                 Told::WhoAsks { serial: 10, app: "org.example.notes".into() },
                 Told::AppWants((1 << 32) + 3),
+                Told::MayActLoosened { request: 11, serial: NonZeroU32::new(12) },
+                Told::MayActLoosened { request: 13, serial: None },
+                Told::Stopped { number: 1, stopped: true },
             ]
         );
+    }
+
+    #[test]
+    fn the_connection_of_the_desktops_app_is_taken_once() {
+        let (backend, _theirs) = connected();
+        let hears = Arc::new(Hears::<Told>::new(Arc::default()));
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        let app = Argument::Str(Some(Box::new(CString::new("org.dukovo.desktop").unwrap())));
+        hears.clone().event(&backend, event(APP_CONNECTION, vec![app, Argument::Fd(ours.into())]));
+        let [(0, Told::AppConnection { app, connection })] = &hears.take()[..] else {
+            panic!("no connection was told of")
+        };
+        assert_eq!(app, "org.dukovo.desktop");
+        let taken = connection.take().unwrap();
+        assert!(connection.take().is_none());
+        theirs.write_all(b"hello").unwrap();
+        let mut said = [0; 5];
+        UnixStream::from(taken).read_exact(&mut said).unwrap();
+        assert_eq!(&said, b"hello");
     }
 
     #[test]
     fn a_card_hears_that_it_shows_and_what_was_answered() {
         let (backend, _theirs) = connected();
         let hears = Arc::new(Hears::<CardTold>::new(Arc::default()));
-        for event in [event(card::SHOWN, Vec::new()), event(card::ANSWERED, uints(&[2, 3]))] {
+        let events = [
+            event(card::SHOWN, Vec::new()),
+            event(card::MAY_ACT, uints(&[9])),
+            event(card::ANSWERED, uints(&[2, 3])),
+        ];
+        for event in events {
             assert!(hears.clone().event(&backend, event).is_none());
         }
+        let may_act = CardTold::MayAct(NonZeroU32::new(9).unwrap());
         let answered = CardTold::Answered { answer: Answer::Relaxed, choice: 3 };
-        assert_eq!(hears.take(), [(0, CardTold::Shown), (1, answered)]);
+        assert_eq!(hears.take(), [(0, CardTold::Shown), (1, may_act), (2, answered)]);
         assert_eq!(hears.take(), []);
     }
 
@@ -584,12 +688,14 @@ mod tests {
         assert_eq!(consent.start(1, &long, How::Quiet), Err(NotSent::TooLong));
         let file = vec![0; FILE_MOST + 1];
         assert_eq!(why(consent.card(1, false, &file)), Some(NotSent::TooLong));
+        assert_eq!(why(consent.loosened(1, 2, &file)), Some(NotSent::TooLong));
     }
 
     #[test]
     fn every_request_goes_as_far_as_the_object_which_is_gone() {
         let (consent, _theirs) = gone();
         assert_eq!(why(consent.card(1, true, b"a card")), Some(NotSent::Gone));
+        assert_eq!(why(consent.loosened(1, 2, b"acts")), Some(NotSent::Gone));
         let sent = [
             consent.client(1, "Assistant", "reading"),
             consent.client_gone(1),
@@ -599,6 +705,7 @@ mod tests {
             consent.typed(5, 6, 7),
             consent.ask_rule(8, "Assistant"),
             consent.who_asked(9, "Assistant", "New note", 60),
+            consent.is_stopped(0, true),
         ];
         assert!(sent.iter().all(|sent| *sent == Err(NotSent::Gone)), "{sent:?}");
     }

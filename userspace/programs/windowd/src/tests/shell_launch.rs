@@ -47,6 +47,7 @@ fn system() -> Vec<System> {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     let logs = System {
@@ -57,6 +58,7 @@ fn system() -> Vec<System> {
         pages: vec!["this-week".to_owned()],
         links: None,
         app: Some("org.dukovo.logs".to_owned()),
+        starts: true,
         administrator: Vec::new(),
     };
     vec![terminal, logs]

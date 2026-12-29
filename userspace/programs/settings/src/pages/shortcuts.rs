@@ -28,6 +28,7 @@ use self::cap::{Shows, cap};
 use self::given::{APPS, CHANGED, Given, OWN, Opens, What};
 use self::press::{Pressed, pressed};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::key::Key;
 use crate::look::{Face, Ground, press as link, title};
 use crate::rows::{Row, own};
@@ -118,7 +119,7 @@ pub(super) fn is_fixed(store: &Store) -> bool {
 
 fn rows() -> Vec<Row> {
     let does = desktop_keys::TABLE.iter().map(given::does);
-    let row = own("shortcuts", [CHANGED, OWN, APPS], List::new).words(t!("shortcuts"));
+    let row = own("shortcuts", [CHANGED, OWN, APPS], List::new).ai(Ai::Read).words(t!("shortcuts"));
     vec![does.fold(row, Row::words)]
 }
 

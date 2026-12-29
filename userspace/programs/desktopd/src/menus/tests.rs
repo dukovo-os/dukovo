@@ -40,6 +40,7 @@ fn apps() -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     let tasks = (0..9).map(|n| Task { id: format!("t{n}"), name: format!("Task {n}") }).collect();
@@ -658,6 +659,7 @@ fn systems(ids: &[&str]) -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     let systems: Vec<System> = ids.iter().map(|id| system(id)).collect();
@@ -870,6 +872,7 @@ fn a_system_programs_administrator_task_asks_for_one_and_replaces_the_line() {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     let apps = Apps::join(&[], &[system], &[], &Language::new("en"));
@@ -915,6 +918,7 @@ fn atlas_has_its_own_list_and_never_runs_as_the_administrator() {
         pages: vec![],
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
         task_arguments: BTreeMap::new(),
     };

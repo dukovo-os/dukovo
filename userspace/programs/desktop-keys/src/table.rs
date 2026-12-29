@@ -139,6 +139,7 @@ pub const TABLE: &[Row] = &[
     sent("center", &["Super+N"], shell::Key::Center),
     panels("notices_close", &["Super+Shift+N"]),
     panels("card", &["Super+A"]),
+    Row { change: Change::Never, ..panels("stop_clients", &["Super+Shift+Escape"]) },
     panels("terminal", &["Ctrl+Alt+T"]),
     panels("lock", &["Super+L"]),
     panels("sleep", &["Sleep"]),

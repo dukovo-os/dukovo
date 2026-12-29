@@ -27,6 +27,7 @@ fn apps() -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     Apps::join(

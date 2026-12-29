@@ -429,9 +429,18 @@ impl Client {
     /// When the text did not come within `patience`, is not UTF-8, or
     /// the window server is gone.
     pub fn paste(&mut self, patience: Duration) -> Outcome<Option<String>> {
+        self.paste_as(KINDS[0], patience)
+    }
+
+    /// As [`Client::paste`], of the kind `kind`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::paste`].
+    pub fn paste_as(&mut self, kind: &str, patience: Duration) -> Outcome<Option<String>> {
         let Some(offer) = self.told.clipboard.offers.held.clone() else { return Ok(None) };
         let (ours, theirs) = sysapi::fd::pipe().map_err(|err| err.to_string())?;
-        offer.receive(KINDS[0].to_owned(), theirs.as_fd());
+        offer.receive(kind.to_owned(), theirs.as_fd());
         drop(theirs);
         self.read(ours, patience).map(Some)
     }

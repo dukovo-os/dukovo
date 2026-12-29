@@ -223,7 +223,7 @@ impl signed::Target for OwnFolder<'_> {
         fill(&mut |bytes| file.write_all(bytes).map_err(|why| format!("{path}: {why}")))
     }
 
-    fn free(&self) -> Option<u64> {
+    fn free(&self, _wanted: u64) -> Option<u64> {
         None
     }
 }

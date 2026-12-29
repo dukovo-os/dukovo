@@ -8,6 +8,8 @@ use std::any::{Any, TypeId};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
+use dukui_actions_protocol::Arguments;
+
 use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::cx::{Cx, CxCore};
@@ -106,6 +108,17 @@ pub trait Component: Sized + 'static {
     /// ```
     fn acts_on(&self, command: &Self::Command, on: &mut ActsOn) {
         let _ = (command, on);
+    }
+
+    /// What the card of an AI client's query is to say besides its
+    /// arguments, as [`Component::acts_on`] does for a command: a line for
+    /// each part it adds. A query whose arguments reach something more
+    /// private than the rest says so with [`ActsOn::stricter`], and the
+    /// person is asked before it is answered. `query` is the query's ID as a
+    /// client calls it, and `arguments` are what it was given, which nothing
+    /// has read yet. Nothing unless this says otherwise.
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        let _ = (query, arguments, on);
     }
 
     /// Inputs that last as long as the state says. None unless this says
@@ -285,6 +298,7 @@ pub(crate) trait AnyComponent: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn describe(&self, command: &dyn AnyCommand) -> Option<Text>;
     fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn);
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn);
     fn offering(&self) -> Offering;
     fn as_any(&self) -> &dyn Any;
     fn subscriptions(&self) -> Vec<ErasedSubscription>;
@@ -350,6 +364,10 @@ impl<T: Component> AnyComponent for T {
         if let Some(command) = command.as_any().downcast_ref() {
             Component::acts_on(self, command, on);
         }
+    }
+
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        Component::reads(self, query, arguments, on);
     }
 
     fn offering(&self) -> Offering {

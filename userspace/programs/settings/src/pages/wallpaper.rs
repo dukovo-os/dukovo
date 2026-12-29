@@ -23,6 +23,7 @@ use settings_file::desktop::{DESKTOPS_MOST, Picture, ScreenWallpaper, desktop_wo
 
 use super::power::labeled;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::host::{self, Screen};
 use crate::key::Key::{self, Desktop};
@@ -57,7 +58,11 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         heading(t!("picture")),
-        own("pictures", [PICTURE], Pictures::new).words(t!("picture")).words(t!("picture-words")),
+        own("pictures", [PICTURE], Pictures::new)
+            .words(t!("picture"))
+            .words(t!("picture-words"))
+            .ai(Ai::Read)
+            .reads(),
         choice(
             Desktop("wallpaper.fit"),
             t!("fit"),
@@ -68,14 +73,21 @@ fn rows() -> Vec<Row> {
                 ("center", t!("fit-center")),
                 ("tile", t!("fit-tile")),
             ],
-        ),
-        ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))]).dimmed(one_sided),
-        own("screens", [SPAN, SCREENS], Screens::new).words(t!("screens-words")).words(t!("span")),
+        )
+        .ai(Ai::Change),
+        ticks([(Desktop("wallpaper.match_theme"), t!("match-theme"))])
+            .dimmed(one_sided)
+            .ai(Ai::Change),
+        own("screens", [SPAN, SCREENS], Screens::new)
+            .words(t!("screens-words"))
+            .words(t!("span"))
+            .ai(Ai::Read),
         heading(t!("slide-show")),
         own("slides", [MINUTES, FOLDER], SlideShow::new)
             .words(t!("slide-show"))
             .words(t!("slide-words"))
-            .words(t!("slide-every")),
+            .words(t!("slide-every"))
+            .ai(Ai::Read),
     ]
 }
 

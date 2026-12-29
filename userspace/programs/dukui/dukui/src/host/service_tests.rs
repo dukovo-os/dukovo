@@ -127,7 +127,7 @@ fn heard(host: &mut AppHost<Headless>, far: &mut Far) -> Vec<FromApp> {
 pub(super) fn call(call: u64, action: &str, with: Value) -> ToApp {
     ToApp::Call(Call {
         call,
-        client: Client { number: 1, name: "Terminal's client".to_owned() },
+        client: Client { number: 1, name: "Terminal's client".to_owned(), key: "7f".into() },
         action: action.to_owned(),
         arguments: arguments(with),
         window: None,
@@ -425,7 +425,7 @@ fn a_card_that_no_message_holds_is_answered_no() {
     // The words of a card are far shorter: this stands for whatever else a
     // connection does not take.
     let address = "a".repeat(5 << 20);
-    let client = Client { number: 1, name: "Terminal's client".to_owned() };
+    let client = Client { number: 1, name: "Terminal's client".to_owned(), key: "7f".into() };
     let held = Held::Link { client, call: 1, address };
     host.say(FromApp::Ask(Ask { ask, follows: None, held }));
     host.turn().unwrap();

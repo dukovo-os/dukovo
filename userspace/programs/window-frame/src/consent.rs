@@ -29,6 +29,8 @@ use crate::canvas::{Canvas, Colour, Rect, all_round};
 use crate::draw::{shield, tick};
 use crate::letters::{Face, Letters, middle, words};
 use crate::panel::{cast, with_shadow};
+pub use crate::picker::Part as Place;
+use crate::picker::WHOLE;
 use crate::theme::Theme;
 pub use parts::DETAILS;
 pub(crate) use parts::Set;
@@ -185,6 +187,14 @@ pub enum Part<'a> {
         tiles: &'a [Tile<'a>],
         /// The one picked: none, if there are no more than that.
         picked: usize,
+    },
+    /// Windows laid out on a screen: a small picture of it, and beside it a
+    /// line for each place, or below it where a line has no room.
+    Laid {
+        /// Each place, with the name of what goes there.
+        places: &'a [(Place, &'a str)],
+        /// What there is to say of each.
+        lines: &'a [Vec<Span<'a>>],
     },
     /// A box to tick.
     Tick {

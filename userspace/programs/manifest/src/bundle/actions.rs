@@ -472,6 +472,26 @@ impl Risk {
     }
 }
 
+/// What a client's call of an action costs the person: which card there is,
+/// and whether they may choose not to see it again (actionsd(8)). It is
+/// found from the marks that an action has ([`Action::class`]), and no
+/// manifest writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Class {
+    /// It shows, or tells nothing of the person: no card once the app is
+    /// granted.
+    Looks,
+    /// It reads what is the person's own: a card each time, which they may
+    /// choose not to see again.
+    Reads,
+    /// It changes something: the same.
+    Changes,
+    /// A card each time, whatever the person would choose.
+    AlwaysAsked,
+    /// No client learns that it exists.
+    NeverOffered,
+}
+
 /// A manifest's `actions`: what a bundle offers AI clients, and which of
 /// its programs are clients themselves.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -679,6 +699,30 @@ impl Action {
         let carries_out = self.sends_what_it_takes(actions, &actions.id_types())
             || self.opens_a_link_from_a_view();
         if self.local && below && carries_out { Risk::Change } else { self.risk }
+    }
+
+    /// The class of its calls, as the app says it.
+    #[must_use]
+    pub fn class(&self) -> Class {
+        self.class_at(self.risk)
+    }
+
+    /// The class of a call that can do `risk`, for a reader that counts it
+    /// as more than the manifest says.
+    #[must_use]
+    pub fn class_at(&self, risk: Risk) -> Class {
+        if !self.scriptable {
+            return Class::NeverOffered;
+        }
+        if self.always_ask || self.uses_any(&ALWAYS_ASKED) {
+            return Class::AlwaysAsked;
+        }
+        match risk {
+            Risk::Read | Risk::View => Class::Looks,
+            Risk::Sensitive => Class::Reads,
+            Risk::Change => Class::Changes,
+            Risk::Confirm | Risk::Destructive => Class::AlwaysAsked,
+        }
     }
 
     /// Whether its answer has texts that somebody else wrote ([`QUOTED`]),

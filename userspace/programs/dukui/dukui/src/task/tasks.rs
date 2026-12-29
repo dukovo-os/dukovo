@@ -736,6 +736,16 @@ impl Tasks {
             || self.landing.values().any(|landing| Arc::ptr_eq(&landing.chain, chain))
     }
 
+    /// The person stopped the client whose call `chain` is of, which its
+    /// running tasks see in [`Progress::is_held`](super::Progress::is_held).
+    pub(crate) fn hold(&self, chain: &Arc<Chain>) {
+        for live in self.live.values().filter(|live| Arc::ptr_eq(&live.chain, chain)) {
+            if let State::Running { task, .. } = &live.state {
+                task.hold();
+            }
+        }
+    }
+
     /// The client gave up the call of `chain`: its tasks end, and their
     /// owners hear it, but `.latest` ones, whose writes keep what the call
     /// changed already.

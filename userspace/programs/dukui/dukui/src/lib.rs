@@ -230,6 +230,10 @@ pub use command::{
     Attributes, CommandState, Commands, ModelCommands, NewId, NoCommands, SetsValue, Uses,
 };
 pub use component::{Component, Declare};
+pub use consent::Act as DesktopAct;
+/// The desktop that a [`DesktopAct`] names, and the places it lays windows
+/// into.
+pub use consent::{Desktop as DesktopPlace, Layout as DesktopLayout};
 pub use controls::menu;
 pub use controls::{
     Avatar, AvatarStack, Badge, BadgeTone, Bar, Button, Calendar, Canvas, CanvasCx, CanvasGesture,
@@ -275,6 +279,7 @@ pub use document::{
     DocumentWriter, Edit, EditKind, Loaded, Package, PackageWriter, RecentDocument, StartCommand,
     StartPage, SystemFile, TextDocument, ToOpen, doc_changes, doc_states, recent_documents,
 };
+pub use dukui_actions_protocol::{Arguments, Stricter};
 pub use dukui_macros::{
     CommandArg, Commands, QueryValue, Reason, Settings, Stored, allow, library, preview, prompts,
     queries, t, test,

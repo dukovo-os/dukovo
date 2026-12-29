@@ -8,18 +8,22 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use super::{AdministratorQuestion, TestApp};
+use serde::Deserializer;
+
+use super::{AdministratorQuestion, TestApp, json};
 use crate::access::Role;
 use crate::command::uses;
 use crate::element::{Element, IntoElement};
 use crate::{
-    AdministratorPlan, AdministratorsWork, Attributes, Carried, Commands, Component, Cx,
+    ActsOn, AdministratorPlan, AdministratorsWork, Attributes, Carried, Commands, Component, Cx,
     NotAdministered, Origin, Reason, ServiceAct, Text, UnlockedPage, Url, button, col, text,
 };
 
 #[derive(Default)]
 struct Page {
     said: String,
+    /// How many commands that say their plan ran.
+    ran: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -30,6 +34,12 @@ enum Set {
     Quietly,
     /// The same, in a chain of the app's own.
     Later,
+    /// Restarts it for a client on the yes to the trusted prompt alone.
+    Whole,
+    /// The same, and then has another plan done than the one it said.
+    Otherwise,
+    /// Says a plan, and does not say in its `uses` that it asks.
+    Unsaid,
     Came(Result<(), NotAdministered>),
     Found(Result<Vec<AdministratorsWork>, NotAdministered>),
     Stop,
@@ -44,6 +54,9 @@ impl Commands for Set {
             Set::Restart => "set.restart",
             Set::Quietly => "set.quietly",
             Set::Later => "set.later",
+            Set::Whole => "set.whole",
+            Set::Otherwise => "set.otherwise",
+            Set::Unsaid => "set.unsaid",
             Set::Came(_) => "set.came",
             Set::Found(_) => "set.found",
             Set::Stop => "set.stop",
@@ -54,9 +67,15 @@ impl Commands for Set {
 
     fn attributes(&self) -> Attributes {
         match self {
-            Set::Restart => Attributes::new().uses(&[uses::SYSTEM_ELEVATE]),
+            Set::Restart | Set::Whole | Set::Otherwise => {
+                Attributes::new().uses(&[uses::SYSTEM_ELEVATE]).long()
+            }
             _ => Attributes::new(),
         }
+    }
+
+    fn read_args<'de, D: Deserializer<'de>>(id: &str, _: D) -> Option<Result<Set, D::Error>> {
+        [Set::Whole, Set::Otherwise, Set::Unsaid].into_iter().find(|set| set.id() == id).map(Ok)
     }
 
     fn message(&self) -> Option<Text> {
@@ -64,6 +83,9 @@ impl Commands for Set {
             Set::Restart => "Restart",
             Set::Quietly => "Quietly",
             Set::Later => "Later",
+            Set::Whole => "Whole",
+            Set::Otherwise => "Otherwise",
+            Set::Unsaid => "Unsaid",
             Set::Stop => "Stop",
             Set::StopAndRead => "Stop and Read",
             Set::Came(_) | Set::Found(_) | Set::Read(()) => return None,
@@ -85,13 +107,27 @@ impl Component for Page {
     fn view(&self) -> Element<Set> {
         let buttons = [Set::Restart, Set::Later, Set::Stop, Set::StopAndRead].map(button);
         let [restart, later, stop, reads] = buttons;
-        col![text(self.said.clone()), restart, later, stop, reads].into_element()
+        let ran = text(format!("{} ran", self.ran));
+        col![text(self.said.clone()), ran, restart, later, stop, reads].into_element()
+    }
+
+    fn acts_on(&self, command: &Set, on: &mut ActsOn) {
+        if matches!(command, Set::Whole | Set::Otherwise | Set::Unsaid) {
+            on.administrator(plan());
+        }
     }
 
     fn run(&mut self, command: Set, cx: &mut Cx<Page>) {
+        if matches!(command, Set::Whole | Set::Otherwise | Set::Unsaid) {
+            self.ran += 1;
+        }
         match command {
-            Set::Restart | Set::Quietly => {
+            Set::Restart | Set::Quietly | Set::Whole | Set::Unsaid => {
                 cx.as_administrator(plan(), Set::Came).latest("set");
+            }
+            Set::Otherwise => {
+                let other = AdministratorPlan::service("sshd", ServiceAct::Stop);
+                cx.as_administrator(other, Set::Came).latest("set");
             }
             Set::Later => cx.run_apart(Set::Quietly),
             Set::Came(Ok(())) => self.said = "Done".into(),
@@ -150,6 +186,72 @@ fn the_question_about_a_clients_call_names_the_client() {
     assert_eq!(app.administrator_question(), asked(Some("Terminal")));
     app.answer_plan(Err(NotAdministered::Canceled));
     app.expect(Role::Label, "Nothing was changed.");
+}
+
+#[test]
+fn a_client_whose_command_says_its_plan_leads_to_the_trusted_prompt_alone() {
+    let mut app = TestApp::showing(Page::default());
+    let call = app.mcp_call("set.whole", json!({}));
+    assert_eq!(app.administrator_question(), asked(Some("Test")));
+    app.expect(Role::Label, "0 ran");
+    assert!(!call.is_done());
+    app.answer_plan(Ok(()));
+    app.expect(Role::Label, "Done");
+    assert_eq!(app.administrator_question(), None, "it is asked once");
+    assert!(call.result().is_ok(), "{}", call.result().text());
+    assert_eq!(app.cards(), []);
+}
+
+#[test]
+fn after_a_no_at_the_trusted_prompt_the_command_does_not_run() {
+    for (answer, heard) in [
+        (NotAdministered::Canceled, "The person declined."),
+        (NotAdministered::NotNow, "The system could not ask you just now. Try again."),
+        (NotAdministered::NotAdministrator, "Only an administrator can change this."),
+        (NotAdministered::Failed("no sshd".into()), "This was not changed: no sshd"),
+    ] {
+        let mut app = TestApp::showing(Page::default());
+        let call = app.mcp_call("set.whole", json!({}));
+        app.answer_plan(Err(answer));
+        app.expect(Role::Label, "0 ran");
+        assert_eq!(call.result().text(), heard);
+    }
+}
+
+#[test]
+fn the_trusted_prompt_goes_with_the_call_of_a_client_that_gives_it_up() {
+    let mut app = TestApp::showing(Page::default());
+    let call = app.mcp_call("set.whole", json!({}));
+    assert_eq!(app.administrator_question(), asked(Some("Test")));
+    call.cancel();
+    app.settle();
+    assert_eq!(app.administrator_question(), None);
+    app.expect(Role::Label, "0 ran");
+}
+
+#[test]
+#[should_panic(expected = "a plan that is not the one its `acts_on` said")]
+fn a_command_that_has_another_plan_done_than_it_said_is_a_fault_of_the_apps() {
+    let mut app = TestApp::showing(Page::default());
+    app.mcp_call("set.otherwise", json!({}));
+    app.answer_plan(Ok(()));
+}
+
+#[test]
+#[should_panic(expected = "its `uses` do not name system.elevate")]
+fn a_command_that_says_a_plan_and_not_that_it_asks_is_a_fault_of_the_apps() {
+    let mut app = TestApp::showing(Page::default());
+    app.mcp_call("set.unsaid", json!({}));
+}
+
+#[test]
+fn a_person_who_presses_for_a_command_that_says_its_plan_is_asked_as_ever() {
+    let mut app = TestApp::showing(Page::default());
+    app.send_as(Set::Whole, Origin::Person);
+    app.settle();
+    assert_eq!(app.administrator_question(), asked(None));
+    app.answer_plan(Ok(()));
+    app.expect(Role::Label, "Done");
 }
 
 #[test]

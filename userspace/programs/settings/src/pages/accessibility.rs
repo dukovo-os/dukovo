@@ -16,6 +16,7 @@ use settings_file::windows;
 
 use super::colors::in_contrast;
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::change::Edit;
 use crate::computer::Outcome;
 use crate::host::{self, Voice};
@@ -68,7 +69,9 @@ fn seeing() -> Vec<Row> {
                 ("largest", t!("size-largest")),
             ],
         )
-        .across(),
+        .across()
+        .ai(Ai::Change)
+        .reads(),
         word_ticks([
             (Windows("look.theme"), t!("theme-high-contrast"), "high-contrast", "dark"),
             (Windows("look.transparency"), t!("less-transparency"), "reduced", "full"),
@@ -76,7 +79,9 @@ fn seeing() -> Vec<Row> {
             (Windows("look.time"), t!("more-time"), "longer", "usual"),
             (Windows("look.cursor"), t!("logical-cursor"), "logical", "visual"),
         ])
-        .dimmed_some(&[Windows("look.transparency")], in_contrast),
+        .dimmed_some(&[Windows("look.transparency")], in_contrast)
+        .ai(Ai::Change)
+        .reads(),
         choice(
             Windows("colors.filter"),
             t!("color-filter"),
@@ -89,7 +94,9 @@ fn seeing() -> Vec<Row> {
                 ("inverted", t!("filter-inverted")),
                 ("inverted-grayscale", t!("filter-inverted-grayscale")),
             ],
-        ),
+        )
+        .ai(Ai::Change)
+        .reads(),
         slider(Windows("colors.strength"), t!("filter-strength"))
             .ends(t!("faint"), t!("strong"))
             .dimmed(|store| {
@@ -98,25 +105,36 @@ fn seeing() -> Vec<Row> {
                     return Some(t!("no-filter"));
                 }
                 (filter == "inverted").then(|| t!("no-strength"))
-            }),
-        ticks([(Windows("magnifier.on"), t!("magnify"))]).label(t!("magnifier")),
+            })
+            .ai(Ai::Change)
+            .reads(),
+        ticks([(Windows("magnifier.on"), t!("magnify"))])
+            .label(t!("magnifier"))
+            .ai(Ai::Change)
+            .reads(),
         own("magnifier", [FOLLOW], Magnifier::new)
             .words(t!("magnifier"))
             .words(t!("follow-focus"))
-            .words(t!("follow-caret")),
-        slider(Windows("magnifier.percent"), t!("magnify-percent")),
+            .words(t!("follow-caret"))
+            .ai(Ai::Read)
+            .reads(),
+        slider(Windows("magnifier.percent"), t!("magnify-percent")).ai(Ai::Change).reads(),
         choice(
             Windows("magnifier.shape"),
             t!("magnify-shape"),
             [("screen", t!("shape-screen")), ("lens", t!("shape-lens"))],
         )
-        .across(),
+        .across()
+        .ai(Ai::Change)
+        .reads(),
         choice(
             Windows("magnifier.pointer"),
             t!("magnify-pointer"),
             [("edge", t!("pointer-edge")), ("centered", t!("pointer-centered"))],
         )
-        .across(),
+        .across()
+        .ai(Ai::Change)
+        .reads(),
     ]
 }
 
@@ -126,7 +144,10 @@ fn reading() -> Vec<Row> {
         own("reader", [MARK], Reader::new)
             .words(t!("reader-on"))
             .words(t!("reader-mark"))
-            .words(t!("reader-words")),
+            .words(t!("reader-words"))
+            .ai(Ai::Read)
+            .reads()
+            .lets(MARK, t!("reader-mark"), Can::OnOff(None), Ai::Change),
     ]
 }
 
@@ -136,20 +157,28 @@ fn keys() -> Vec<Row> {
         ticks([
             (Windows("keyboard.sticky_keys"), t!("sticky-keys")),
             (Windows("keyboard.slow_keys"), t!("slow-keys")),
-        ]),
+        ])
+        .ai(Ai::Ask)
+        .reads(),
         slider(Windows("keyboard.slow_keys_delay_ms"), t!("slow-keys-wait"))
             .seconds()
             .ends(t!("short"), t!("long"))
-            .dimmed(|store| off(store, "keyboard.slow_keys", t!("slow-keys-off"))),
-        ticks([(Windows("keyboard.mouse_keys"), t!("mouse-keys"))]),
-        own("mouse-keys", [], MouseKeys::new).words(t!("mouse-keys")),
+            .dimmed(|store| off(store, "keyboard.slow_keys", t!("slow-keys-off")))
+            .ai(Ai::Ask)
+            .reads(),
+        ticks([(Windows("keyboard.mouse_keys"), t!("mouse-keys"))]).ai(Ai::Ask).reads(),
+        own("mouse-keys", [], MouseKeys::new).words(t!("mouse-keys")).ai(Ai::Read),
         slider(Windows("keyboard.mouse_keys_speed"), t!("mouse-keys-speed"))
             .ends(t!("slow"), t!("fast"))
-            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off"))),
+            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off")))
+            .ai(Ai::Change)
+            .reads(),
         slider(Windows("keyboard.mouse_keys_ramp_ms"), t!("mouse-keys-ramp"))
             .seconds()
             .ends(t!("short"), t!("long"))
-            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off"))),
+            .dimmed(|store| off(store, "keyboard.mouse_keys", t!("mouse-keys-off")))
+            .ai(Ai::Change)
+            .reads(),
     ]
 }
 

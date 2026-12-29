@@ -30,6 +30,7 @@ fn apps_in(language: &str, names: &[&str]) -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     let bundles: Vec<Launcher> =
@@ -499,6 +500,7 @@ fn systems() -> Apps {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
         administrator: Vec::new(),
     };
     Apps::join(&[], &["atlas", "settings", "help"].map(system), &[], &Language::new("en"))

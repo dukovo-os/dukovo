@@ -97,7 +97,7 @@ fn a_change_runs_only_after_a_yes_to_the_words_the_app_gave() {
     assert_eq!(world.app_hears(link), [], "nothing before the yes");
     world.answer(card, Answer::Allowed);
     let said_yes_to = words("Pin Plans").digest();
-    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to }]);
+    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to, may_act: None }]);
     world.app_ends(link, call, End::Done { undo: Some("Pin".into()) });
     assert_eq!(world.came_for(asker), [Came::Done { undo: Some("Pin".into()) }]);
     world.is_at_rest();
@@ -156,7 +156,7 @@ fn words_that_changed_after_the_yes_are_asked_about_in_place_of_the_first() {
     assert_eq!(world.app_hears(link), []);
     world.answer(card, Answer::Allowed);
     let said_yes_to = words("Pin Groceries").digest();
-    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to }]);
+    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to, may_act: None }]);
     world.app_ends(link, call, done());
     assert_eq!(world.came_for(asker), [Came::Done { undo: None }]);
 }
@@ -215,7 +215,7 @@ fn words_that_changed_wait_for_the_card_that_went_out_since() {
     world.app_says(link, FromApp::Ready { call, shown: words("Pin Groceries") });
     world.person(Answer::Allowed);
     let said_yes_to = words("Pin Groceries").digest();
-    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to }]);
+    assert_eq!(world.app_hears(link), [ToApp::Run { call, said_yes_to, may_act: None }]);
     world.app_ends(link, call, done());
     assert_eq!(world.came_for(first), [Came::Done { undo: None }]);
 }

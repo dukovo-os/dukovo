@@ -250,6 +250,9 @@ pub enum DeskCommand {
     },
     /// Show a window.
     Show(u64),
+    /// Call the desktop with this number of a screen by this name, or by
+    /// its number alone for none.
+    NameDesktop(ScreenId, u32, String),
     /// Do what a line of a menu asks. What opens a panel is the panels' own
     /// to do.
     Do(Action),
@@ -360,6 +363,7 @@ impl Commands for DeskCommand {
             DeskCommand::Drop { .. } => "desk.drop",
             DeskCommand::Open { .. } => "desk.open",
             DeskCommand::Show(_) => "desk.show",
+            DeskCommand::NameDesktop(..) => "desk.name-desktop",
             DeskCommand::Do(_) => "desk.do",
             DeskCommand::OpenByItself(_) => "desk.open-by-itself",
             DeskCommand::Enlarge(_) => "desk.enlarge",
@@ -791,6 +795,19 @@ impl Desk {
         self.look.scheme == Scheme::Dark
     }
 
+    /// The screens.
+    #[must_use]
+    pub fn screens(&self) -> &[shell::Screen] {
+        &self.screens
+    }
+
+    /// The name that the person gave the desktop with the number `number` of
+    /// `screen`; empty for none.
+    #[must_use]
+    pub fn given_name(&self, screen: ScreenId, number: u32) -> &str {
+        self.names.name(screen, number)
+    }
+
     /// The settings.
     #[must_use]
     pub fn settings(&self) -> &Desktop {
@@ -1180,7 +1197,11 @@ impl Desk {
             | ShellEvent::ShotBar(_)
             | ShellEvent::ShotTaken(_)
             | ShellEvent::ShotSaved(..)
-            | ShellEvent::ShotPutAway(_) => {}
+            | ShellEvent::ShotPutAway(_)
+            // The commands for AI clients hear what became of their acts
+            // themselves, and DukUI takes the connection.
+            | ShellEvent::Acted { .. }
+            | ShellEvent::Calls(_) => {}
             ShellEvent::OpensFor { token, pressed, activation } => {
                 self.opens_for(token, pressed, activation, cx);
             }
@@ -1916,6 +1937,11 @@ impl Model for Desk {
                 self.start_app(&app, task, folder, how, &typed, cx);
             }
             DeskCommand::Show(window) => cx.ask_shell(ShellRequest::Activate(window)),
+            DeskCommand::NameDesktop(screen, number, name) => {
+                self.names.rename(screen, number, &name);
+                self.name_desktops(cx);
+                self.view_windows(cx);
+            }
             DeskCommand::Do(action) => self.act(action, cx),
             DeskCommand::OpenByItself(opens) => self.open_by_itself(opens, cx),
             DeskCommand::Enlarge(id) => {

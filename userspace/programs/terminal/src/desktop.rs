@@ -34,7 +34,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use window_protocols::client::{Global, Taskbar, TypedEnter};
-use window_protocols::drag::FILES_KIND;
+use window_protocols::drag::{CLIENT_KIND, FILES_KIND};
 
 /// The number the terminal knows a window by.
 pub type Number = u32;
@@ -328,6 +328,23 @@ impl Desktop {
         offer.receive(kind.to_owned(), to.as_fd());
         drop(to);
         true
+    }
+
+    /// Which text the clipboard holds, if an AI client put it there: the
+    /// window server alone says so ([`CLIENT_KIND`]).
+    pub fn of_client(&self) -> Option<ObjectId> {
+        let offer = self.told.clipboard.as_ref()?;
+        let marked = self.told.kinds_of(offer).iter().any(|kind| kind == CLIENT_KIND);
+        marked.then(|| offer.id())
+    }
+
+    /// Asks for the name of the client that put the clipboard's text there,
+    /// written to `to` as [`Desktop::paste`] says.
+    pub fn whose(&self, to: OwnedFd) {
+        if let Some(offer) = &self.told.clipboard {
+            offer.receive(CLIENT_KIND.to_owned(), to.as_fd());
+        }
+        drop(to);
     }
 
     /// Asks for the text of what was dropped last, written to `to` as

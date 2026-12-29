@@ -197,6 +197,10 @@ impl Runtime {
                     return Err("Nothing waits for it.".to_owned());
                 };
                 let shown = self.shown(item.to, &*item.command).map_err(|why| why.in_english())?;
+                if !shown.acts.is_empty() {
+                    // The yes to this card brings no serial back.
+                    return Err("Only the call itself has the desktop do something.".to_owned());
+                }
                 let ClientCall { client, call, .. } = call.clone();
                 Ok(Held::Command { client, call, action: (*action).to_owned(), shown })
             }

@@ -17,6 +17,7 @@
 //! writes before it has a name is not read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::time::Duration;
 
@@ -39,11 +40,13 @@ use crate::now::Now;
 use crate::serve::{Desk, Showed, View, Wish};
 use crate::state::{Asker, CardNumber, ClientNumber, Conn, Does, Happened, Link, State, Wants};
 use crate::store::Store;
+use crate::told::Told;
 use crate::typed::TypedLines;
 use crate::who::{AppKey, Named};
 
 mod data;
 mod person;
+mod stop;
 #[cfg(test)]
 mod tests;
 
@@ -182,6 +185,13 @@ pub enum Heard {
     Terminal(u64),
     /// The session was locked, or unlocked.
     Locked(bool),
+    /// The person stopped every client at the desktop, or lets them go on.
+    Stopped {
+        /// The number of this word of the window server's.
+        number: u32,
+        /// Whether they are stopped.
+        stopped: bool,
+    },
     /// An app was started, or why not.
     Started {
         /// The number of [`Does::Start`].
@@ -203,8 +213,30 @@ pub enum Heard {
         /// What.
         rule: Rule,
     },
+    /// The window server hands over the connection to the desktop's own app,
+    /// in the place of any before.
+    DesktopCame {
+        /// The connection.
+        link: Link,
+    },
+    /// The answer to [`Does::Loosened`].
+    MayActLoosened {
+        /// Its number.
+        request: u32,
+        /// The serial for the acts, or none if the system does not allow
+        /// them.
+        serial: Option<NonZeroU32>,
+    },
     /// A card shows now.
     Shown(CardNumber),
+    /// The yes to a card that has acts, which comes next, is worth this
+    /// serial.
+    MayAct {
+        /// The card.
+        card: CardNumber,
+        /// The serial.
+        serial: NonZeroU32,
+    },
     /// A card was answered.
     Answered {
         /// The card.
@@ -250,6 +282,11 @@ pub struct Here {
     /// The commands of the system's apps that an administrator can set
     /// too, each by its app's ID and its own.
     pub managed: Vec<(String, String)>,
+    /// The queries of the system's apps for which "Don't ask again" holds in
+    /// one conversation alone, named the same way.
+    pub in_conversation: Vec<(String, String)>,
+    /// Random bytes, which no other run of the service has.
+    pub run: [u8; 16],
 }
 
 /// A connection.
@@ -319,6 +356,7 @@ pub struct Broker {
     store: Store,
     /// Whether the last save of the grants failed, which is said once.
     unsaved: bool,
+    stop: stop::Stop,
     /// When the marks are to be written, if they changed.
     saves_marks: Option<Duration>,
     tidies: Duration,
@@ -344,10 +382,14 @@ impl Broker {
         let (marks, lost_marks) = crate::marks::Marks::open(&store);
         calls.knows_marks(marks);
         let mut state = State::new(grants, log::Log::open(&store)?);
-        for what in lost_grants.into_iter().chain(lost_marks) {
+        state.clients.run = here.run;
+        state.in_conversation = std::mem::take(&mut here.in_conversation).into_iter().collect();
+        let (stopped, lost_stopped) = stop::open(&store);
+        state.stopped = stopped;
+        for what in lost_grants.into_iter().chain(lost_marks).chain(lost_stopped) {
             note(&mut state, By::Service, None, What::Lost { what }, now);
         }
-        Ok(Broker {
+        let mut broker = Broker {
             here,
             state,
             calls,
@@ -362,10 +404,13 @@ impl Broker {
             installed: false,
             store,
             unsaved: false,
+            stop: stop::Stop::default(),
             saves_marks: None,
             tidies: now.tick,
             open,
-        })
+        };
+        broker.says_whether_stopped();
+        Ok(broker)
     }
 
     /// The apps, which the program reads files of.
@@ -433,10 +478,16 @@ impl Broker {
                     calls.locked(state, now);
                 }
             }
+            Heard::Stopped { number, stopped } => self.stopped_at_desktop(number, stopped, now),
             Heard::Started { serial, started } => calls.started(state, serial, started, now),
             Heard::WasTyped { serial, typed } => self.was_typed(serial, typed, now),
             Heard::Ruled { serial, rule } => calls.rule(state, serial, rule, now),
+            Heard::DesktopCame { link } => calls.desktop_came(state, link, now),
+            Heard::MayActLoosened { request, serial } => {
+                calls.may_act_loosened(state, request, serial, now);
+            }
             Heard::Shown(card) => calls.shown(state, card, now),
+            Heard::MayAct { card, serial } => calls.may_act(card, serial),
             Heard::Answered { card, answer, choice } => {
                 if !self.remotes_answered(card, answer, now)
                     && !self.data_answered(card, answer, now)
@@ -655,6 +706,13 @@ impl Broker {
     fn said(&mut self, conn: Conn, line: &[u8], now: Now) {
         let Some(connected) = self.conns.get_mut(&conn) else { return };
         match &mut connected.stage {
+            // Its desk does not hear it either, so nothing is answered by
+            // what the service itself knows.
+            Stage::Serves(..) if self.state.stopped => {
+                if let Some(line) = refusal(line, &Told::StoppedByThePerson.to_string()) {
+                    self.state.does.push(Does::Write { conn, line });
+                }
+            }
             Stage::Serves(client, desk) => {
                 let client = *client;
                 let view = View {
@@ -753,6 +811,7 @@ impl Broker {
             }
         }
         self.save_grants();
+        self.keeps_stopped();
         if self.saves_marks.is_none() && self.calls.marks().is_unsaved() {
             self.saves_marks = Some(now.tick + MARKS_SAVED_AFTER);
         }

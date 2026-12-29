@@ -51,6 +51,7 @@ use smithay::utils::Rectangle;
 use tabs::TabHold;
 
 use crate::capture::sign::stops_what;
+use crate::consent::ForAll;
 use crate::drives::HeldBy;
 use crate::hints::Hints;
 use crate::keys::Ask;
@@ -181,12 +182,13 @@ enum Hold {
     /// ([`crate::sign_out`]).
     SignOut { panel: Panel, choices: Vec<Option<Choice>> },
     /// The list of what AI clients do now and what apps capture shows
-    /// ([`crate::consent`]), over the mark at `mark` if that shows: the row
-    /// `log` opens the log, each of `stops` stops what the app of that ID
-    /// captures, and `drag` scrolls it while the button is down on it.
+    /// ([`crate::consent`]), over the mark at `mark` if that shows: each of
+    /// `does` does that for all clients, each of `stops` stops what the app
+    /// of that ID captures, and `drag` scrolls it while the button is down on
+    /// it.
     Clients {
         panel: Panel,
-        log: Option<usize>,
+        does: Vec<(usize, ForAll)>,
         stops: Vec<(usize, String)>,
         mark: Option<Rectangle<i32, Logical>>,
         drag: Option<Drag>,
@@ -792,11 +794,11 @@ impl Manager {
         self.stuck_answered(shell);
         // The list of AI clients follows what they do.
         if let Hold::Clients { panel, mark, drag, .. } = &self.hold {
-            let (rows, log, stops) = goes_on(shell);
+            let (rows, does, stops) = goes_on(shell);
             if !panel.is_of(&rows) {
                 let (mark, at, drag) = (*mark, panel.area().loc.to_f64(), *drag);
                 let (first, chosen) = (panel.first(), panel.chosen().is_some());
-                self.show_clients(shell, (rows, log, stops), mark, at);
+                self.show_clients(shell, (rows, does, stops), mark, at);
                 self.put_back(shell, first, chosen, drag);
             }
         }
@@ -827,7 +829,7 @@ impl Manager {
     fn show_clients(
         &mut self,
         shell: &mut Shell,
-        (rows, log, stops): GoesOn,
+        (rows, does, stops): GoesOn,
         mark: Option<Rectangle<i32, Logical>>,
         at: Point<f64, Logical>,
     ) {
@@ -843,10 +845,10 @@ impl Manager {
         // It opens at its first row, with the log's row chosen if that
         // shows.
         let mut panel = panel;
-        if let Some(log) = log {
+        if let Some(log) = log_of(&does) {
             panel.choose_shown(dress, log);
         }
-        self.hold = Hold::Clients { panel, log, stops, mark, drag: None };
+        self.hold = Hold::Clients { panel, does, stops, mark, drag: None };
         shell.changed.windows = true;
     }
 
@@ -855,11 +857,11 @@ impl Manager {
     /// and `drag` going on.
     fn put_back(&mut self, shell: &Shell, first: usize, chosen: bool, held: Option<Drag>) {
         let dress = shell.windows.dress();
-        let Hold::Clients { panel, log, drag, .. } = &mut self.hold else { return };
+        let Hold::Clients { panel, does, drag, .. } = &mut self.hold else { return };
         *drag = held;
         let by = isize::try_from(first).unwrap_or(isize::MAX);
         panel.scroll_rows(dress, by - isize::try_from(panel.first()).unwrap_or(0));
-        match log.filter(|_| chosen) {
+        match log_of(does).filter(|_| chosen) {
             Some(log) => panel.choose_shown(dress, log),
             None => {
                 panel.choose(dress, None);
@@ -1738,9 +1740,16 @@ impl Manager {
                     self.cancel_sheet(shell, Some(choice));
                 }
             }
-            Hold::Clients { log, stops, .. } => {
-                if log == Some(row) {
-                    shell.sessions.open_log();
+            Hold::Clients { does, stops, .. } => {
+                if let Some((_, does)) = does.iter().find(|(at, _)| *at == row) {
+                    match does {
+                        ForAll::Log => shell.sessions.open_log(),
+                        ForAll::Stop => shell.stop_clients(),
+                        // A program that drives the desktop may be the one
+                        // that was stopped.
+                        ForAll::GoOn if shell.clipboard.inputs.driven => {}
+                        ForAll::GoOn => shell.let_clients_go_on(),
+                    }
                 } else if let Some((_, app)) = stops.iter().find(|(at, _)| *at == row) {
                     shell.captures.stop(app);
                 }
@@ -1751,15 +1760,20 @@ impl Manager {
     }
 }
 
-/// The rows of the list of what goes on, which of them opens the log, and
-/// which stop what the app of that ID captures.
-type GoesOn = (Vec<Row>, Option<usize>, Vec<(usize, String)>);
+/// The rows of the list of what goes on, what some of them do for all AI
+/// clients, and which stop what the app of that ID captures.
+type GoesOn = (Vec<Row>, Vec<(usize, ForAll)>, Vec<(usize, String)>);
+
+/// The row of `does` that opens the log.
+fn log_of(does: &[(usize, ForAll)]) -> Option<usize> {
+    does.iter().find(|(_, does)| *does == ForAll::Log).map(|(row, _)| *row)
+}
 
 /// What AI clients do now, and below that a row for each app that captures,
 /// which stops it: so a person without a mouse reaches what the button on the
 /// sign does ([`crate::capture::sign`]).
 fn goes_on(shell: &Shell) -> GoesOn {
-    let (mut rows, log) = shell.consents.listed();
+    let (mut rows, does) = shell.consents.listed();
     let mut stops: Vec<(usize, String)> = Vec::new();
     for (process, bundle, _) in shell.captures.streams() {
         if stops.iter().any(|(_, app)| app == bundle) {
@@ -1773,7 +1787,7 @@ fn goes_on(shell: &Shell) -> GoesOn {
         stops.push((rows.len(), bundle.to_owned()));
         rows.push(Row::Line { words, key: "", mark: Mark::None, off: false });
     }
-    (rows, log, stops)
+    (rows, does, stops)
 }
 
 /// The hold of `window` by its title bar, with the button `code` held

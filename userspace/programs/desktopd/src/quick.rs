@@ -1077,7 +1077,7 @@ fn shown(words: &str) -> String {
     words.chars().filter(|c| !c.is_control()).take(WORDS_MOST).collect()
 }
 
-fn answer(socket: &Path, line: &str, what: Text) -> Result<String, Text> {
+pub(crate) fn answer(socket: &Path, line: &str, what: Text) -> Result<String, Text> {
     match Answer::decode(&session::line(socket, line, what.clone())?) {
         Answer::Done(words) => Ok(shown(&words)),
         Answer::Refused(why) => {

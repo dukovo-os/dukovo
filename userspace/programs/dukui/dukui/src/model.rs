@@ -10,6 +10,8 @@ use std::fmt;
 use std::ops::Deref;
 use std::rc::Rc;
 
+use dukui_actions_protocol::Arguments;
+
 use crate::actions::ActsOn;
 use crate::command::{AnyCommand, downcast};
 use crate::component::Declare;
@@ -57,6 +59,13 @@ pub trait Model: Sized + 'static {
     /// unless this says otherwise.
     fn acts_on(&self, command: &Self::Command, on: &mut ActsOn) {
         let _ = (command, on);
+    }
+
+    /// What the card of an AI client's query is to say besides its
+    /// arguments, as [`Component::reads`](crate::Component::reads) says.
+    /// Nothing unless this says otherwise.
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        let _ = (query, arguments, on);
     }
 
     /// Inputs that last as long as the state says. None unless this says
@@ -268,6 +277,7 @@ pub(crate) trait AnyModel: 'static {
     fn command_state(&self, command: &dyn AnyCommand) -> CommandState;
     fn describe(&self, command: &dyn AnyCommand) -> Option<Text>;
     fn acts_on(&self, command: &dyn AnyCommand, on: &mut ActsOn);
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn);
     fn offering(&self) -> Offering;
     /// Calls `look` with the model itself.
     fn look(&self, look: &mut dyn FnMut(&dyn Any));
@@ -349,6 +359,10 @@ impl<T: Model> AnyModel for ModelCell<T> {
         if let Some(command) = command.as_any().downcast_ref() {
             self.state().acts_on(command, on);
         }
+    }
+
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        self.state().reads(query, arguments, on);
     }
 
     fn offering(&self) -> Offering {

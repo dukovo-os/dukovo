@@ -19,13 +19,13 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
-use super::{Global, NotSent, bind_with, request, string, text};
+use super::{Connection, Global, NotSent, bind_with, long, request, string, text};
 pub use crate::shell::held::{
     Capturing, Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Sees, Session,
     ShotChoice, ShotChoices, ShotTaken, Target, Window,
 };
 use crate::shell::{
-    Backdrop, Belongs, CAPTURING_MOST, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST,
+    Acted, Backdrop, Belongs, CAPTURING_MOST, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST,
     ID_MOST, Key, Keyboard, LEFT_OUT_MOST, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST,
     PICTURES_MOST, PRESS_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot,
     TITLE_MOST, WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, shots, surface,
@@ -113,6 +113,16 @@ pub enum Told {
         /// The activation token for the program that is started.
         activation: String,
     },
+    /// What came of a [`Shell::act`].
+    Acted {
+        /// The serial of the request.
+        serial: u32,
+        /// What came of it.
+        outcome: Acted,
+    },
+    /// The AI clients' calls to the desktop come over this connection, and no
+    /// more over the one given before.
+    Calls(Connection),
 }
 
 impl Hears for Told {
@@ -148,6 +158,12 @@ impl Hears for Told {
             ) => {
                 let state = CopyState::of(*state)?;
                 Some(Told::Copy(Copy { state, number: *number, app: string(app), kinds: *kinds }))
+            }
+            (manager::ACTED, &[Argument::Uint(serial), Argument::Uint(outcome)]) => {
+                Some(Told::Acted { serial, outcome: Acted::of(outcome) })
+            }
+            (manager::CALLS, [Argument::Fd(connection)]) => {
+                Some(Told::Calls(Connection::of(connection)))
             }
             (manager::PASTED, &[Argument::Uint(outcome)]) => Pasted::of(outcome).map(Told::Pasted),
             (
@@ -458,6 +474,17 @@ impl Shell {
     /// When the connection is gone.
     pub fn take_picture(&self, of: Shot, serial: u32) -> Result<(), NotSent> {
         self.send(manager::TAKE_PICTURE, [Argument::Uint(of as u32), Argument::Uint(serial)])
+    }
+
+    /// Has the window server do what the person said yes to for an AI client
+    /// under `serial`, which came with the client's call. [`Told::Acted`]
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn act(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::ACT, [Argument::Uint(serial)])
     }
 
     /// Has the copy `number` written into `pipe` as the one `kind`, a bit
@@ -1220,6 +1247,9 @@ impl Window {
                 self.progress = (Progress::of(kind).unwrap_or_default(), done.min(WHOLE));
             }
             (window::BADGE, &[Argument::Uint(count)]) => self.badge = count,
+            (window::NUMBER, &[Argument::Uint(high), Argument::Uint(low)]) => {
+                self.number = long(high, low);
+            }
             _ => {}
         }
     }
@@ -1728,6 +1758,24 @@ mod tests {
     }
 
     #[test]
+    fn what_came_of_a_clients_acts_is_told_and_a_later_outcome_is_a_refusal() {
+        let (backend, _theirs) = connected();
+        let heard = Arc::new(Heard::<Told>::default());
+        for args in [[7, 0], [8, 3], [9, 77]] {
+            heard.clone().event(&backend, event(manager::ACTED, uints(&args)));
+        }
+        let acted = |serial, outcome| Told::Acted { serial, outcome };
+        assert_eq!(
+            heard.take(),
+            [acted(7, Acted::Done), acted(8, Acted::NotOpened), acted(9, Acted::Refused)]
+        );
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        heard.clone().event(&backend, event(manager::CALLS, vec![Argument::Fd(ours.into())]));
+        let [Told::Calls(calls)] = &heard.take()[..] else { panic!("no connection") };
+        assert!(calls.take().is_some() && calls.take().is_none());
+    }
+
+    #[test]
     fn a_key_the_desktop_does_not_know_is_passed_over() {
         let key = |kind: u32, phase: u32, number: i32| {
             let args = vec![
@@ -1798,6 +1846,8 @@ mod tests {
         one.hear(window::GROUP, &uints(&[4]));
         one.hear(window::PROGRESS, &uints(&[Progress::Normal as u32, 420]));
         one.hear(window::BADGE, &uints(&[12]));
+        one.hear(window::NUMBER, &uints(&[1, 2]));
+        assert_eq!(one.number, (1 << 32) + 2);
         assert_eq!((one.group, one.progress, one.badge), (4, (Progress::Normal, 420), 12));
         one.hear(window::PROGRESS, &uints(&[99, 7000]));
         assert_eq!(one.progress, (Progress::None, WHOLE));

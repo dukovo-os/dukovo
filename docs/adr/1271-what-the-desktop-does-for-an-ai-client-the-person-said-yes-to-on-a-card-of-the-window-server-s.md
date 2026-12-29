@@ -1,0 +1,99 @@
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+
+# 1271. What the desktop does for an AI client the person said yes to on a card of the window server's
+
+- Status: Accepted
+- Date: 2026-12-29
+
+## Context
+
+A person wants to say "put these three side by side" to their AI client. The
+windows are the window server's, the taskbar and the names of the desktops are
+desktopd's (ADR 1201), and the client's calls and the person's rules are
+actionsd's (ADR 1048). A client's text can come from a web page, so each of the
+three could be led to ask for what the person did not want, and desktopd has no
+event of the person's to show for it: it would need either a way around the
+serials of ADR 1202 or a serial that somebody made up.
+
+## Decision
+
+- **An act is data, and the card says it.** A card for the desktop's own app
+  (`org.dukovo.desktop`) carries a list of `consent::Act`, at most 20: show,
+  minimize, close or move a window, arrange windows, make, name or go to a
+  desktop, open an app, lock, sign out, restart, shut down. The window server
+  writes the sentence from the act, with the window's title as it has it, the
+  app from the system's records, and the desktop's name. An arrangement has a
+  small picture. What actionsd wrote beside it is not shown for it.
+- **The yes makes a serial of the window server's own.** It comes from the
+  counter that numbers the input events, so it is never one of those, and it
+  goes to actionsd with the answer, to the desktop's app with the call, and back
+  with one request, `act`. The window server does what stands under it: all or
+  nothing, once, within ten seconds. No other request takes it.
+- **desktopd names a serial and nothing else.** Eleven of the acts have no
+  request that takes a serial, and a request that named its act again would have
+  to be compared with it. What cannot be said cannot be wrong.
+- **One function decides what no client may touch** (`Shell::allows`): before
+  the card, while it shows, as it is answered and right before the act. A window
+  that is private or elevated, or has such a dialog, a dialog itself, such as a
+  chooser of files, a screen that is locked. Cards and panels are no windows and
+  have no number.
+- **"Don't ask again" is kept by actionsd and checked here.** The same acts come
+  as a request, `loosened`. To close a window, to sign out, to restart, to shut
+  down and to give a picture of the screen are always asked for, whatever
+  actionsd says. An act that nobody was asked about just now does not take the
+  keyboard from a person who types, and opens an app behind the others.
+- **Stop is a key that nothing takes away**, Super+Shift+Escape, and a row of
+  the corner's list. It empties the table, answers each card with a no and tells
+  actionsd, and holds until the person lets the clients go on. The person's word
+  has a number, so that what an actionsd read on the disk before does not undo
+  it.
+- **A text that a client puts on the clipboard says so.** It is a copy of the
+  window server's own with one kind of data more, `application/x-dukovo-ai-client`,
+  which holds the client's name. A program that offers that kind is not heard
+  with it. What is pasted into a terminal can run, so *Terminal* says whose the
+  text is and pastes it when the person pastes again.
+  The history of copies never has such a text: desktopd would offer it again
+  as its own, without the mark.
+- **The window server makes the connection between actionsd and desktopd** and
+  hands each an end. It started both, so there is no name to claim and nobody to
+  check.
+- **actionsd takes acts over that connection alone.** Another app that names one
+  loses its connection, also one that somebody signed with the desktop's ID. The
+  acts are part of what the yes is held to, so the same act for another window
+  has another card. actionsd neither reaches nor starts the desktop, and its
+  launcher says so (`starts = false`): while the connection is away, a client
+  hears that the desktop cannot be used now.
+- **An act that needs a card has one, whatever the action's class is.** The
+  desktop says what a call would do before it runs. If one of the acts is always
+  asked for, so is the call, also where the person relaxed the action.
+- **A relaxed answer is no blank one.** It holds for thirty changes of a client in
+  a minute, and then a card asks again (ADR 1046). For what a list in the image
+  names, such as the notifications, it holds for one conversation.
+- **Who changed what is noted where it was changed.** Settings and the desktop
+  note each change of a settings file, with the client's key beside its name,
+  since two clients can have one name. Put back and a client's own undo go by
+  the notes: a key goes back only while it has the value that the change left,
+  and not past what somebody else chose between.
+
+- **What is no act stays the desktop's.** The quick settings and the
+  notifications touch no window: actionsd's card alone stands before them.
+  `for_clients::QUICK` names how strictly each quick setting is asked about.
+  Which notifications no client sees is one function
+  (`for_clients::notes::may_tell`), over the sender and the words.
+
+## Consequences
+
+- An app that the person takes for the desktop's gets nothing: acts are refused
+  for any other app as the card is read.
+- Sessiond is asked by desktopd, as from its power menu, once the window server
+  answers `yours`: the window server has no way to it for this, and the name of
+  a desktop is desktopd's to keep.
+- desktopd can minimize, move and arrange windows without a serial, as it has
+  since ADR 1202. A client cannot reach that: its calls come as acts.
+- A window has a second number, `number`, that is given once and never again
+  while the machine runs. The ID that desktopd has is that of a connection.
+- To choose a picture of the screen for a client has its act and its words, and
+  is refused.

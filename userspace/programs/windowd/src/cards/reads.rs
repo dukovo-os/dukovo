@@ -87,6 +87,10 @@ impl Read {
             }
             Part::Line { label, value } => format!("{label}: {value}"),
             Part::Address { before, host, after } => format!("{before}{host}{after}"),
+            Part::Laid(places) => {
+                let said: Vec<_> = places.iter().map(|(.., words)| words.plain()).collect();
+                said.join(". ")
+            }
             Part::Pick(_) | Part::Tiles(_) | Part::Tick(_) | Part::Details(_) => return None,
         }))
     }

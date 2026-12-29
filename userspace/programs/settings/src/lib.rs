@@ -9,6 +9,9 @@
 //!   list of rows, each bound to a key.
 //! - [`rows`] are the rows: a switch, boxes to tick, a choice, a slider,
 //!   or an element of the page's own.
+//! - [`ai`] is what an AI client may do with each of them.
+//! - [`clients`] are the commands with which one finds, changes and shows
+//!   them, and [`changed`] is what was changed lately, and by whom.
 //! - [`store`] has the settings, shows a change at once and writes it, and
 //!   follows the files.
 //! - [`key`] names the settings and the files they are in.
@@ -20,8 +23,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod ai;
 mod arrange;
 pub mod change;
+pub mod changed;
+pub mod clients;
 pub mod computer;
 mod followed;
 pub mod host;
@@ -40,6 +46,7 @@ pub mod window;
 use dukui::App;
 use dukui::prelude::{Opened, Shared};
 
+use clients::Clients;
 use key::Files;
 use last::Last;
 use pages::{PAGES, Page};
@@ -56,6 +63,7 @@ pub fn app(files: Files, follows: bool) -> App {
     App::new(ID)
         .stored::<Last>()
         .model_with(move || Store::new(files, follows))
+        .model_with(|| Clients::new(Shared::of_app()))
         .window(|| Frame::window(Shared::of_app(), Shared::of_app()))
         .single_window()
         .on_open(|opened| {

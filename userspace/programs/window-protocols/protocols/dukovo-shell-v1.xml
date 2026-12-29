@@ -35,6 +35,13 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     serial that is good opens its window behind the others, and a request
     to raise or close a window without one is passed over.
 
+    What an AI client has the desktop do has no input event. The person
+    said yes to it on a card that the window server drew, or before, and
+    the window server knows what it is by a serial that is no event's: the
+    desktop names that serial with the request act and nothing else, and
+    the window server does what was said yes to. Every other request with
+    such a serial is as one with none.
+
     The desktop and the window server ship in one image and neither
     speaks with an older one of the other, so a version of this protocol
     may change in any way from the last. All lengths are in logical
@@ -150,6 +157,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <entry name="window" value="1" summary="the window worked in"/>
       <entry name="screen" value="2"
              summary="the screen the pointer is on"/>
+    </enum>
+
+    <enum name="outcome">
+      <description summary="what came of the acts of a serial"/>
+      <entry name="done" value="0" summary="all of them were done"/>
+      <entry name="refused" value="1"
+             summary="the system does not allow them, or no longer: none was done"/>
+      <entry name="yours" value="2"
+             summary="the window server did its part and the rest is the desktop's: it names the desktop, or asks sessiond as its power menu does"/>
+      <entry name="not_opened" value="3"
+             summary="an app did not open; what came before it was done"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -382,6 +400,18 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="id" type="new_id" interface="dukovo_shell_shots_v1"/>
     </request>
 
+    <request name="act">
+      <description summary="do what an AI client may have the desktop do">
+        Has the window server do the acts that the person said yes to under
+        this serial, which came with the client's call over the connection
+        that `calls` gave: all of them, or none when one cannot be done
+        any more. A serial is good once, for ten seconds from the yes.
+        `acted` with the same serial answers, once an app that is opened
+        runs or could not be started.
+      </description>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -459,6 +489,23 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="token" type="uint"/>
       <arg name="pressed" type="uint"/>
       <arg name="activation" type="string"/>
+    </event>
+
+    <event name="acted">
+      <description summary="the answer to act"/>
+      <arg name="serial" type="uint"/>
+      <arg name="outcome" type="uint" enum="outcome"/>
+    </event>
+
+    <event name="calls">
+      <description summary="the AI clients' calls to the desktop">
+        One end of a pair of sockets whose other end the service for the AI
+        clients has, actionsd(8): on it the desktop answers as every app
+        does. Sent once the global is bound and that service runs, and
+        again when the service was started anew: the connection given
+        before is over then.
+      </description>
+      <arg name="connection" type="fd"/>
     </event>
   </interface>
 
@@ -1120,6 +1167,17 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="the window is gone">
         The desktop destroys the object.
       </description>
+    </event>
+  
+    <event name="number">
+      <description summary="the window's number">
+        By which an AI client names it (the crate consent): no other window
+        of the session has the number, before or after it. Sent once, before
+        everything else that is said of the window. A number of 64 bits is
+        two arguments, its high half first.
+      </description>
+      <arg name="high" type="uint"/>
+      <arg name="low" type="uint"/>
     </event>
   </interface>
 

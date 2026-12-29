@@ -76,6 +76,50 @@ built. "Put back." shows,
 and a screen reader says it, once the change is written, and *Undo* is
 there until you leave the page or change something else.
 
+Each change is noted for 30 days with the time, who made it, and what the
+setting was and is, in _~/.local/state/settings-file/changed.json_. A
+change that another program made without noting it is noted as nobody's:
+settings does not guess who made it. It finds one while it runs, and as it
+starts one of a setting that has a note.
+
+# AI CLIENTS
+
+An AI client that you let use Settings (*actionsd*(8)) has five actions:
+
+*settings.find*
+	Finds settings by words: what each can be, what the client may do with
+	it, and what it is.
+
+*settings.get*
+	What settings are. You are asked before a client hears which aids for
+	seeing, reading and typing you use, and how you write the time and the
+	date.
+
+*settings.set*
+	Changes up to 20 settings, all or none. One card lists each with what it
+	is and what it becomes. If somebody changed one of them while the card
+	was open, nothing is changed.
+
+*settings.show*
+	Opens the page of a setting, for you to change it.
+
+*settings.undo*
+	Takes back what this client changed, unless somebody changed it since.
+
+Each setting has a class. How things look, move and are arranged a client
+may change once you let it, without a card if you chose that. You are asked
+each time about what could leave you unable to go on, and about what
+loses something: an aid that goes off or gets weaker, the keys of the
+keyboard that do something else, a touchpad that goes off, files kept
+for a shorter time, and more kept of what you copy and look for. Pages that
+have lists and pictures of their own, such as the screens and the
+shortcuts, a client can only show you.
+
+The startup apps, the programs you added, the page For developers and when
+the screen locks are not there for a client: it hears that there is no such
+setting, as of a name that never was one. A setting that a manager
+fixed cannot be changed.
+
 # SEARCH
 
 The box at the top right finds a row by its label and by other words for
@@ -414,6 +458,9 @@ _~/.config/desktop.json_, _~/.config/windowd.json_, _~/.config/files.json_
 _/system/settings/desktop.json_, _/system/settings/windowd.json_, _/system/settings/files.json_
 	The system's, which yours are laid over, with the keys that are fixed.
 
+_~/.local/state/settings-file/changed.json_
+	What was changed in these files in the last 30 days, and by whom.
+
 _/system/resources/settings/leases/_
 	What each page may change of the whole computer once it is unlocked
 	(*authd*(8)).
@@ -428,7 +475,7 @@ wrong.
 
 # SEE ALSO
 
-*brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *notifyd*(8), *power*(8),
+*actionsd*(8), *brightness*(1), *desktop*(1), *elevate*(8), *hardware*(8), *notifyd*(8), *power*(8),
 *reader*(1),
 *session*(1), *desktop.json*(5), *files.json*(5),
 *windowd.json*(5)

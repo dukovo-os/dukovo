@@ -78,6 +78,31 @@ and to remove an app of the person's own. An app that is everyone's is
 removed by running *bundle remove* through *elevate*(8), which keeps each
 person's settings and data.
 
+# AI CLIENTS
+
+desktopd is the app *org.dukovo.desktop*, _The desktop_, for AI clients
+(actionsd(8), ADR 1271). The window server makes the connection over which
+actionsd calls it, so it is started by nothing and listed nowhere.
+
+A client can see which windows, desktops and apps there are, read window
+titles and notifications, open apps, arrange windows and desktops, lock the
+screen, set some quick settings, and reply to or remove notifications. Each
+is asked about on a card as the person allows it. To close a window, sign
+out, restart, shut down, turn do not disturb on or off and anything with a
+notification is asked about each time.
+
+What a client does to a window, a desktop or an app, the window server does,
+and only after the person said yes to it: desktopd asks it for nothing else
+on a client's behalf. While the screen is locked, a client gets nothing done.
+
+Private windows and those of an administrator show to a client as _A private
+window_. No client sees a notification of the programs that keep passwords and
+permissions, one that names a manager, or one with a code of four to eight
+digits; the card says how many were left out. A client cannot open a launcher
+that the person wrote, and cannot make the screen darker than 10 percent. A
+volume under 10 percent while the screen reader speaks is asked about each
+time.
+
 # THE RUN BOX
 
 *Super+R*, *Run...* in the menu of the Super button and _run_ typed in the

@@ -53,6 +53,13 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         on: Option<bool>,
     },
+    /// Says whether every client is stopped, or stops them or lets them go
+    /// on. Any program may stop them, and only the person lets them go on.
+    Stop {
+        /// Whether to stop them; none only asks.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+    },
 }
 
 /// One line of the answer.
@@ -67,6 +74,11 @@ pub enum Reply {
     Record(Record),
     /// Whether clients from outside the desktop are let in.
     Remote {
+        /// Whether they are.
+        on: bool,
+    },
+    /// Whether every client is stopped.
+    Stopped {
         /// Whether they are.
         on: bool,
     },

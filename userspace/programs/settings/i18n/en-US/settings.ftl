@@ -15,6 +15,9 @@ no-page = There is no page that way
 search = Search settings
 search-none = Nothing is called that.
 found-row = { $row } ({ $page })
+# A setting with the page and the heading it is under, where the page has two
+# of that name: "Speed (Mouse and touchpad, Pointer)".
+found-under = { $row } ({ $page }, { $heading })
 pages = Pages
 go-to-page = Go to page
 
@@ -45,6 +48,62 @@ fixed = Set by this computer's administrator
 as-built = { $value }, as built
 type-number = Type a number
 number = { $value }
+# What a switch is, on a card and in Changed lately: "Animations: on to off".
+setting-on = on
+setting-off = off
+# What a setting is that nobody has set.
+setting-unset = as built
+
+## What an AI client asks for, on the card and in the answers it gets. A
+## person reads the card, and a client's model the rest.
+
+settings-set = Change settings
+    .card = { $settings-count ->
+        [one] Change a setting
+       *[other] Change { $settings-count } settings
+    }
+    .arg-settings = Settings
+settings-show = Show a setting
+    .card = Show a setting on its page
+    .arg-setting = Setting
+settings-undo = Take back changes to settings
+    .card = Take back changes to settings
+    .arg-changes = Changes
+settings-query-find = Search the settings
+    .card = the settings that { $words } finds
+settings-query-get = Read settings
+    .card = what these settings are
+    .arg-settings = Settings
+
+# A line of the card after the setting's name: "Text size: 100% to 125%".
+client-from-to = { $from } to { $to }
+client-none = There is no such setting.
+client-fixed = This cannot be changed here.
+client-how-many = Give from 1 to { $most } settings in one call.
+client-twice = { $setting } is there twice.
+client-by-hand = Only the person sets { $title }. Show it to them with settings.show.
+client-takes = { $setting } takes one of these: { $takes }.
+client-is-so = That is what it is.
+client-since = Somebody changed one of these since the person was asked. Nothing was changed.
+client-failed = Nothing was changed: { $why }
+client-no-change = There is no such change of yours that can be taken back.
+client-changed-since = Somebody changed that since, so it stays.
+client-no-words = Say what to look for, such as "text size".
+
+## Changed lately
+
+# Who changed something. The name of an AI client or an app stands for itself.
+lately-person = You
+lately-administrator = An administrator
+lately-unknown = Not known
+lately-put-back = Put back
+# Of a change whose values are too long or of a kind that only its page shows.
+lately-something = changed
+lately-stayed = { $count ->
+    [one] One setting was changed since and stays as it is.
+   *[other] { $count } settings were changed since and stay as they are.
+}
+lately-not-back = It was not put back: { $why }
 percent = { NUMBER($value, style: "percent") }
 
 not-saved = This change was not saved. { $why }
@@ -1176,6 +1235,7 @@ does-area = To the notification area
 does-center = The notifications
 does-notices-close = Close the notifications that show
 does-card = To the question that waits, and back
+does-stop-clients = Stop all AI clients
 does-terminal = Terminal
 does-lock = Lock the screen
 does-sleep = Sleep

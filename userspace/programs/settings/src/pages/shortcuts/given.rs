@@ -628,6 +628,7 @@ pub(super) fn does(row: &Row) -> Text {
         "center" => t!("does-center"),
         "notices_close" => t!("does-notices-close"),
         "card" => t!("does-card"),
+        "stop_clients" => t!("does-stop-clients"),
         "terminal" => t!("does-terminal"),
         "lock" => t!("does-lock"),
         "sleep" => t!("does-sleep"),

@@ -18,6 +18,10 @@
 //! The process tells whose the windows are that open ([`super::started`]).
 //! What a person's input led to opens in front, and what came without one
 //! opens behind ([`crate::activation`]).
+//!
+//! An app that an AI client may have opened ([`crate::desktop::for_client`])
+//! goes the same way. desktopd hears what came of the client's acts once all
+//! of their apps are open.
 
 use std::ffi::CString;
 use std::os::fd::OwnedFd;
@@ -27,7 +31,7 @@ use launchers::run::Command;
 use smithay::reexports::wayland_server::backend::Handle;
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use sysapi::time::monotonic_ns;
-use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, PRESS_MOST, manager, session};
+use window_protocols::shell::{Acted, FOLDER_MOST, How, ID_MOST, PRESS_MOST, manager, session};
 
 use super::serials::{STARTS_MOST, Use};
 use super::started::{First, TERMINAL};
@@ -71,6 +75,8 @@ struct Waiting {
     token: u32,
     /// The number desktopd gave it, until that desktopd is gone.
     asked: Option<u32>,
+    /// The serial of the AI client's acts it is one of, if it is.
+    for_client: Option<u32>,
     /// The number sessiond answers with, once it is asked.
     serial: Option<u32>,
     /// The launcher its windows belong to, or empty for none.
@@ -85,6 +91,19 @@ pub struct Launches {
     /// What the session has not taken yet. Each waits as well.
     queue: Vec<Start>,
     waiting: Vec<Waiting>,
+    /// The acts of AI clients that wait for apps to open.
+    opening: Vec<Opening>,
+}
+
+/// Acts of an AI client that opened apps.
+#[derive(Clone, Copy, Debug)]
+struct Opening {
+    /// Their serial.
+    serial: u32,
+    /// How many of the apps have not opened yet.
+    left: usize,
+    /// What came of the acts, once the apps are open.
+    outcome: Acted,
 }
 
 /// What desktopd asked for with `launch`.
@@ -129,6 +148,7 @@ impl Launches {
         self.waiting.push(Waiting {
             token: self.last,
             asked: Some(asked),
+            for_client: None,
             serial: None,
             launcher: launcher.to_owned(),
             first,
@@ -164,8 +184,9 @@ impl Launches {
     /// answered to nobody.
     pub(super) fn let_go(&mut self) {
         for waiting in &mut self.waiting {
-            waiting.asked = None;
+            (waiting.asked, waiting.for_client) = (None, None);
         }
+        self.opening.clear();
     }
 
     /// The start `token`, which is answered.
@@ -201,27 +222,97 @@ impl Desktopd {
         if let Some(asked) = waiting.asked {
             self.tell(manager::LAUNCHED, [Argument::Uint(asked)]);
         }
+        if let Some(serial) = waiting.for_client {
+            self.opened_for_client(serial, true);
+        }
+    }
+
+    /// Whether an AI client may have the app of `launcher` opened: one that
+    /// menus list, and not a launcher that the person wrote, which holds any
+    /// command and which a client that writes files can make.
+    pub fn opens_for_client(&self, launcher: &str) -> bool {
+        launchers::check_id(launcher).is_ok()
+            && launchers::own::file_of(launcher).is_none()
+            && self.owners.launchers.get(launcher).is_some_and(|known| known.listed)
+    }
+
+    /// Has the apps of `launchers` started for the AI client's acts under
+    /// `serial`, in front only where the person was asked just now. Once all
+    /// are, desktopd is told that `outcome` came of the acts, or that an app
+    /// did not open.
+    pub fn open_for_client(
+        &mut self,
+        serial: u32,
+        launchers: Vec<String>,
+        by_person: bool,
+        outcome: Acted,
+    ) {
+        if launchers.is_empty() {
+            return self.say_acted(serial, outcome);
+        }
+        let now_ns = monotonic_ns();
+        self.answer_late(now_ns);
+        if self.launches.waiting.len() + launchers.len() > STARTS_MOST {
+            return self.say_acted(serial, Acted::NotOpened);
+        }
+        self.launches.opening.push(Opening { serial, left: launchers.len(), outcome });
+        for launcher in launchers {
+            let terminal = self.owners.launchers.get(&launcher).is_some_and(|known| known.terminal);
+            let first = First { by_person, at_ns: now_ns };
+            let token = self.launches.wait(0, &launcher, first);
+            if let Some(waiting) = self.launches.waiting.last_mut() {
+                (waiting.asked, waiting.for_client) = (None, Some(serial));
+            }
+            let (task, folder, command, how) = (None, None, None, How::Person);
+            let start = Start { token, launcher, task, folder, how, terminal, by_person, command };
+            self.launches.queue.push(start);
+        }
+    }
+
+    /// One of the apps that the acts under `serial` open runs, or `did` not
+    /// start.
+    fn opened_for_client(&mut self, serial: u32, did: bool) {
+        let opening = &mut self.launches.opening;
+        let Some(at) = opening.iter().position(|opening| opening.serial == serial) else { return };
+        opening[at].left -= 1;
+        if !did {
+            opening[at].outcome = Acted::NotOpened;
+        }
+        if opening[at].left == 0 {
+            let Opening { outcome, .. } = opening.swap_remove(at);
+            self.say_acted(serial, outcome);
+        }
+    }
+
+    /// Tells desktopd what came of the acts it named by `serial`.
+    pub fn say_acted(&self, serial: u32, outcome: Acted) {
+        self.tell(manager::ACTED, [Argument::Uint(serial), Argument::Uint(outcome as u32)]);
     }
 
     /// The start `token` was not done, and `why`, in words for the person.
     pub fn not_launched(&mut self, token: u32, why: &str) {
-        let waiting = self.launches.answered(token);
-        if let Some(asked) = waiting.and_then(|waiting| waiting.asked) {
+        let Some(waiting) = self.launches.answered(token) else { return };
+        self.did_not_launch(&waiting, why);
+    }
+
+    fn did_not_launch(&mut self, waiting: &Waiting, why: &str) {
+        if let Some(asked) = waiting.asked {
             self.say_not_launched(asked, why);
+        }
+        if let Some(serial) = waiting.for_client {
+            self.opened_for_client(serial, false);
         }
     }
 
     /// Has those that waited too long at `now_ns` wait no more.
     fn answer_late(&mut self, now_ns: u64) {
         for late in self.launches.expired(now_ns) {
-            if let Some(token) = late.asked {
-                self.say_not_launched(token, "The app did not start in time.");
-            }
+            self.did_not_launch(&late, "The app did not start in time.");
         }
     }
 
     /// Why nothing starts for desktopd now, if nothing does.
-    fn may_start(&self) -> Result<(), &'static str> {
+    pub fn may_start(&self) -> Result<(), &'static str> {
         if self.session & session::LOCKED != 0 {
             return Err("The screen is locked.");
         }
@@ -431,6 +522,7 @@ mod tests {
             launches.waiting.push(Waiting {
                 token,
                 asked: Some(token),
+                for_client: None,
                 serial: None,
                 launcher: launcher.clone(),
                 first,

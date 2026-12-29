@@ -22,8 +22,10 @@
 //! ([`FromApp::Ready`]) and waits for [`ToApp::Run`], which brings back
 //! the digest of the words the person said yes to. The app makes the words
 //! again from its state as it is then, and runs the command only if they
-//! are the same, else it says [`FromApp::Ready`] with the new ones. A call
-//! ends with one [`FromApp::Ended`]. That is so after [`ToApp::Cancel`]
+//! are the same, else it says [`FromApp::Ready`] with the new ones. Where the
+//! trusted prompt asks in the card's place, the leave to run comes with no
+//! yes: the app has the prompt asked first, and a no there is
+//! [`End::Declined`]. A call ends with one [`FromApp::Ended`]. That is so after [`ToApp::Cancel`]
 //! too, whose client hears nothing of it: until the app says what a
 //! canceled call touched, each of its items may hold what the client wrote,
 //! and the person is asked about them all.
@@ -45,11 +47,13 @@ mod shown;
 #[cfg(test)]
 mod tests;
 
+use std::num::NonZeroU32;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 pub use consent::{Line, Piece, Wants};
-pub use shown::{Digest, Item, Shown};
+pub use shown::{Digest, Item, Shown, Stricter};
 
 /// The version of the protocol this crate speaks. An app built with a
 /// later DukUI than the system's actionsd knows speaks the lower of the
@@ -88,6 +92,10 @@ pub struct Client {
     pub number: u32,
     /// What it is called, such as "Terminal's client".
     pub name: String,
+    /// What tells it from every other client for good, also once actionsd
+    /// or the computer started again, when a number and a name may be
+    /// another's. It says nothing else of the client.
+    pub key: String,
 }
 
 /// What actionsd tells an app.
@@ -101,17 +109,30 @@ pub enum ToApp {
     },
     /// A client's call.
     Call(Call),
-    /// The person said yes to the card with these words: run the call.
+    /// The person said yes to the card with these words: run the call. Or the
+    /// trusted prompt is to ask in the card's place ([`Shown::by_prompt`]): run
+    /// it on the yes given there.
     Run {
         /// The call.
         call: CallNumber,
         /// The digest of the words on the card.
         said_yes_to: Digest,
+        /// The serial under which the window server does the acts that were
+        /// on it, for the desktop's own app.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        may_act: Option<NonZeroU32>,
     },
     /// The call is over for its client, who gave it up, or whose card was
     /// not answered with a yes: what it started stops. For one that ran,
     /// the app still says [`FromApp::Ended`] with what it touched.
     Cancel {
+        /// The call.
+        call: CallNumber,
+    },
+    /// The person stopped every AI client. The call is over for its client as
+    /// after [`ToApp::Cancel`], but work that can hold still does so where it
+    /// is, until the person says what becomes of it, and only the rest ends.
+    Hold {
         /// The call.
         call: CallNumber,
     },
@@ -184,7 +205,9 @@ pub struct Call {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Go {
-    /// Run it: no card is needed.
+    /// Run it: no card is needed. An app that finds these arguments
+    /// stricter than its manifest says does not: it answers with
+    /// [`FromApp::Ready`], whose words say so ([`Shown::stricter`]).
     Run,
     /// Say the words for a card, and wait.
     Ask,
@@ -256,7 +279,8 @@ pub enum FromApp {
         surface: u32,
     },
     /// What the card of a call is to say, after [`Go::Ask`], and again
-    /// when the words changed since.
+    /// when the words changed since; and after [`Go::Run`] for a call that
+    /// is to be asked about more strictly than its action.
     Ready {
         /// The call.
         call: CallNumber,
@@ -382,6 +406,9 @@ pub enum End {
         /// The value.
         value: Value,
     },
+    /// The person said no at the system's trusted prompt, or did not answer
+    /// it, and nothing ran.
+    Declined,
     /// `command_state` refused, and nothing ran.
     Refused {
         /// Why, in English.

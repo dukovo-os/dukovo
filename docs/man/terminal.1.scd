@@ -171,6 +171,12 @@ line ends are left out of a paste: a text copied from a page cannot
 press a key you did not. A paste of more than a megabyte is not
 pasted.
 
+A text that an AI client put on the clipboard (*windowd*(1), *AI CLIENTS*)
+is not pasted at once: the window says that it was copied by an AI client, and
+by which. Paste again, by any key or button, to use it; half a second after the
+words showed is the soonest, and a key that is held does not count. Esc puts the
+words away, and so does any other key, which does what it does.
+
 When you press Enter in a tab, terminal tells the window server, with
 that key press and the tab's terminal, so that the command typed there
 can be known as yours (*windowd*(1), *THE PERSON'S TYPING*). A paste, a

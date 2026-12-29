@@ -22,8 +22,13 @@ use window_protocols::consent::Answer;
 
 use crate::cards::{Button, Choice, Part, Sheet, Words};
 
+mod acts;
+#[cfg(test)]
+mod of_acts;
 #[cfg(test)]
 mod tests;
+
+pub use acts::Said;
 
 /// How many letters of a program's text show in its place at the most.
 const SHOWN_MOST: usize = 160;
@@ -42,11 +47,11 @@ pub struct Worded {
     pub means: Vec<Answer>,
 }
 
-/// The card `card` in words. If it `follows` one the person said yes to,
-/// it says that the request changed.
-pub fn worded(card: &Card, follows: bool) -> Worded {
+/// The card `card` in words, where `said` is what its acts are for. If it
+/// `follows` one the person said yes to, it says that the request changed.
+pub fn worded(card: &Card, said: &[Said], follows: bool) -> Worded {
     let mut writes = Writes::default();
-    let mut says = says(&mut writes, &card.client, &card.asks);
+    let mut says = says(&mut writes, &card.client, &card.asks, said);
     if follows {
         let words = "What was asked for changed since your answer. This is what it is now.";
         says.parts.insert(0, warns(Words::new().say(words)));
@@ -289,7 +294,7 @@ impl Writes {
 }
 
 /// What the card says that asks `asks` for `client`.
-fn says(writes: &mut Writes, client: &Client, asks: &Asks) -> Says {
+fn says(writes: &mut Writes, client: &Client, asks: &Asks, said: &[Said]) -> Says {
     // On its first card and where an app's own data is asked for, a client
     // is told of before anything it chose. On the others its short name
     // does, but for one the person may not know of.
@@ -306,6 +311,7 @@ fn says(writes: &mut Writes, client: &Client, asks: &Asks) -> Says {
         Asks::Use { rule } => to_use(client, asker.say(wants), *rule),
         Asks::Grant { query, apps } => grant(writes, called(client, false), query, apps),
         Asks::NoMatch { query, kept } => no_match(writes, asker, query, kept),
+        Asks::Change(asks) if !said.is_empty() => desktop(writes, &asker, asks, said),
         Asks::Change(asks) => change(writes, &asker, asks),
         Asks::Read(asks) => read(writes, &asker, asks),
         Asks::Link { address } => link(asker, address),
@@ -439,6 +445,24 @@ fn no_match(writes: &mut Writes, asker: Words, query: &str, kept: &[String]) -> 
     }
     let parts = vec![Part::Sentence(asked.say(" again."))];
     Says::new(Icon::Blocked, parts, vec![close()])
+}
+
+/// The client `asker` would have the desktop do what `said` says. The words
+/// are the card's own, and nothing of what the desktop's app says shows.
+fn desktop(writes: &mut Writes, asker: &Words, asks: &Change, said: &[Said]) -> Says {
+    let mut parts = writes.acts(asker, said);
+    writes.below(&mut parts, asker, &[], &asks.notes);
+    let about = "The desktop";
+    if !asks.managed.is_empty() {
+        parts.push(text("Someone else set this, so there is nothing to answer."));
+        let says = Says::new(Icon::Lock, parts, vec![close()]);
+        return Says { about, locked: true, ..says };
+    }
+    if asks.relaxes {
+        parts.push(Part::Tick(acts::tick(said)));
+    }
+    let icon = if acts::ends(said) { Icon::Warning } else { Icon::Client };
+    Says { about, ..Says::new(icon, parts, allows("Don't allow")) }
 }
 
 /// The client `asker` would have an app do something.

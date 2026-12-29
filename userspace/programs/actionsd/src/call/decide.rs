@@ -49,7 +49,7 @@ fn with_request<R>(
     now: Now,
     asks: impl FnOnce(&mut Grants, &Request<'_>) -> R,
 ) -> Option<R> {
-    let State { catalog, grants, carried, log, .. } = state;
+    let State { catalog, grants, carried, log, in_conversation, .. } = state;
     let who = &*open.who;
     let own = match &who.identity {
         Identity::App(key) => catalog.app(key),
@@ -61,8 +61,16 @@ fn with_request<R>(
         return Some(asks(grants, &Request { who, own, asks: access }));
     }
     let (app, action) = open.action(catalog)?;
-    let mut keeps = Keeps::Once;
+    let named = (app.key.id.clone(), action.id.0.clone());
+    let holds_briefly = in_conversation.contains(&named);
+    let mut keeps = if holds_briefly {
+        Keeps::InConversation { conversation: open.asker.map(|asker| asker.conn) }
+    } else {
+        Keeps::Once
+    };
     let plain;
+    let strict = open.as_strict(action);
+    let action = strict.as_ref().unwrap_or(action);
     let (action, carries) = match &open.kind {
         _ if judges == Judges::App => {
             plain = only_reads(action);
@@ -79,7 +87,9 @@ fn with_request<R>(
         // What a chain hands on is not said, and may be anything.
         Kind::Work(_) => (action, Carries { data: true, notes: Vec::new() }),
         kind => {
-            if let Kind::Watch { address, .. } = kind {
+            if let Kind::Watch { address, .. } = kind
+                && !holds_briefly
+            {
                 keeps = Keeps::AsItChanges { resource: address };
             }
             let arguments = open.arguments()?;
@@ -141,7 +151,11 @@ impl Open {
     /// it runs, or ended, and the app has not said what it touched.
     pub(super) fn is_untold(&self, catalog: &Catalog) -> bool {
         // An update may have taken the action away while it ran.
-        let may = || self.action(catalog).is_none_or(|(app, action)| changes_items(app, action));
+        let may = || {
+            self.action(catalog).is_none_or(|(app, action)| {
+                changes_items(app, self.as_strict(action).as_ref().unwrap_or(action))
+            })
+        };
         self.untold.is_some() && may()
     }
 }

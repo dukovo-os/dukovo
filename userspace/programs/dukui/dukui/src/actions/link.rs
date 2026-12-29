@@ -438,7 +438,7 @@ mod tests {
     fn an_app_that_takes_nothing_has_the_service_wait_and_loses_nothing() {
         let (link, mut service, mut events) = connected();
         service.set_nonblocking(true).unwrap();
-        let client = Client { number: 1, name: "Terminal's client".into() };
+        let client = Client { number: 1, name: "Terminal's client".into(), key: "7f".into() };
         let query = Watched {
             number: client.number,
             query: "x".repeat(1 << 20),

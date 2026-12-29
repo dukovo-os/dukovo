@@ -2694,7 +2694,12 @@ impl Runtime {
         // so its marks are met before the command runs.
         item.chain.note_target(item.to);
         let attributes = item.command.attributes();
-        let terms = Terms::of(&*item.command);
+        let mut terms = Terms::of(&*item.command);
+        // What the values say counts where somebody else's chain is held to
+        // what the person allowed.
+        if item.chain.is_outside() {
+            terms = terms.raised(self.strictness_of(item.to, &*item.command));
+        }
         item.chain.note_reached(id, &terms);
         let refusal = item.chain.refusal(&terms);
         if let Some(refusal) = refusal

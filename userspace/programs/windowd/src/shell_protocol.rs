@@ -209,7 +209,7 @@ impl Desktopd {
     }
 
     /// Tells desktopd the event `opcode` of its manager, if it is there.
-    fn tell(&self, opcode: u16, args: impl IntoIterator<Item = Arg>) {
+    pub fn tell(&self, opcode: u16, args: impl IntoIterator<Item = Arg>) {
         if let Some(object) = &self.object {
             send(&self.display, object, opcode, args);
         }
@@ -420,6 +420,7 @@ impl GlobalHandler<Shell> for Offer {
             Fault(manager::ALREADY, c"the manager is bound already").post(handle, object);
         } else {
             shell.desktopd.bound(object, client);
+            shell.join_the_desktop();
         }
         self
     }
@@ -461,6 +462,10 @@ impl ObjectData<Shell> for Offer {
             }
             (manager::GET_AREA, Some(Argument::NewId(object))) => {
                 area::get(shell, object).map(Some)
+            }
+            (manager::ACT, Some(Argument::Uint(serial))) => {
+                shell.act_for_client(serial);
+                Ok(None)
             }
             (manager::GET_SHOTS, Some(Argument::NewId(object))) => {
                 shots::get(shell, object).map(Some)

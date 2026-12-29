@@ -29,10 +29,12 @@ use alacritty_terminal::term::TermMode;
 use sysapi::poll::{self, PollFd};
 use sysapi::signal::{self, Caught};
 use sysapi::{fd, process};
+use xkbcommon::xkb::keysyms as sym;
 
-use crate::clipboard::Clipboard;
+use crate::clipboard::{Came, Clipboard};
 use crate::desktop::{Desktop, Heard, Number, Pointing};
 use crate::keys::{self, Action};
+use crate::notice::{Notice, Paste};
 use crate::seat::{Keyboard, Pressed};
 use crate::select;
 use crate::shell::{self, Launch};
@@ -323,8 +325,12 @@ impl Terminal {
             self.reap();
         }
         for pasted in self.clipboard.ready(&ready[tabs_end..]) {
-            if let Some(window) = self.window(pasted.window) {
-                window.pasted(pasted.tab, &pasted.text);
+            let Some(window) = self.window(pasted.window) else { continue };
+            match pasted.came {
+                Came::Text(text) => window.pasted(pasted.tab, &text),
+                Came::Client { name, of } => {
+                    window.tells(pasted.tab, Notice::new(of, &name, Instant::now()));
+                }
             }
         }
         Ok(())
@@ -522,7 +528,12 @@ impl Terminal {
     /// event, which a repeat has none of.
     fn key(&mut self, pressed: &Pressed, serial: Option<u32>) {
         let Some(at) = self.keys.and_then(|keys| self.place(keys)) else { return };
+        // A key that is held is no second word to what the first was told.
+        let only_held = serial.is_none() && self.held_back();
         let window = &mut self.windows[at];
+        if pressed.sym == sym::KEY_Escape && window.puts_away() {
+            return;
+        }
         let tab = window.front_tab();
         let mode = tab.mode();
         let state = keys::Tab {
@@ -538,6 +549,7 @@ impl Terminal {
             mods: pressed.mods,
         };
         match keys::pressed(&press, state) {
+            keys::Pressed::Does(Action::Paste) if only_held => {}
             keys::Pressed::Does(action) => self.does(at, action),
             // Nothing runs in it any more: the key is what it waits for.
             keys::Pressed::Types(bytes) if !bytes.is_empty() && window.front_tab().is_over() => {
@@ -655,13 +667,31 @@ impl Terminal {
         }
     }
 
+    /// Whether an AI client put the clipboard's text there, which is pasted
+    /// once the person was told so.
+    fn held_back(&self) -> bool {
+        self.desktop.as_ref().is_some_and(|desktop| desktop.of_client().is_some())
+    }
+
     /// Asks for the clipboard's text for the tab in front of the window
-    /// at the place `at`.
+    /// at the place `at`; for one that an AI client put there, first for
+    /// that client's name, and for the text as the person pastes again.
     fn paste(&mut self, at: usize) {
         let Some(desktop) = &self.desktop else { return };
         let window = &mut self.windows[at];
         let (number, tab) = (window.number(), window.front_tab().child());
-        if let Err(error) = self.clipboard.paste(desktop, number, tab) {
+        let asked = match desktop.of_client() {
+            Some(of) => match window.pastes_of_client(&of, Instant::now()) {
+                Paste::First => self.clipboard.ask_whose(desktop, (number, tab), of),
+                Paste::TooSoon => return,
+                Paste::Meant => self.clipboard.paste(desktop, number, tab),
+            },
+            None => {
+                window.puts_away();
+                self.clipboard.paste(desktop, number, tab)
+            }
+        };
+        if let Err(error) = asked {
             eprintln!("terminal: a paste: {error}");
         }
     }

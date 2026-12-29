@@ -333,12 +333,15 @@ fn asker_in(
 ///
 /// # Errors
 ///
-/// When the launcher has no such task.
+/// When the launcher has no such task, or nobody starts it by its name.
 fn command_of(
     launcher: &System,
     task: Option<&str>,
     administrator: bool,
 ) -> Result<Vec<String>, String> {
+    if !launcher.starts {
+        return Err(format!("{} runs with the session and is not started", launcher.launcher.id));
+    }
     let none = || {
         let task = accounts::shown(task.unwrap_or_default());
         format!("{} has no task {task}", launcher.launcher.id)

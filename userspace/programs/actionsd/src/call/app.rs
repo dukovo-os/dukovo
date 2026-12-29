@@ -18,6 +18,7 @@ use manifest::bundle::actions::ActionOwner;
 use window_protocols::consent::{How, TEXT_MOST};
 
 use super::acting::Doing;
+use super::desktop::is_desktop;
 use super::note::Untold;
 use super::{About, Behind, Calls, Due, Kind, Nature, Number, REACHED_WITHIN, Stage};
 use crate::links::bundled::Unreached;
@@ -167,6 +168,16 @@ impl Peer {
         }
     }
 
+    /// One whose connection `link` came by itself, and which is to say hello.
+    pub(super) fn greets(link: Link) -> Peer {
+        Peer { way: Way::Greets, link: Some(link), ..Peer::new() }
+    }
+
+    /// Its connection.
+    pub(super) fn link(&self) -> Option<Link> {
+        self.link
+    }
+
     /// Whether it can be told `bytes` more of arguments now. One that took
     /// all it was told can, however many they are.
     pub(super) fn has_room(&self, bytes: usize) -> bool {
@@ -233,6 +244,8 @@ impl Calls {
         match self.apps.get(app).map(|peer| peer.way) {
             Some(Way::Rests) => return self.tell(state, number, Told::NotNow, now),
             Some(_) => {}
+            // Its connection comes by itself, once the desktop has started.
+            None if is_desktop(app) => return self.tell(state, number, Told::NotNow, now),
             None => {
                 self.apps.insert(app.clone(), Peer::new());
                 state.does.push(Does::Reach { app: app.clone() });
@@ -391,7 +404,7 @@ impl Calls {
     }
 
     /// Has `app` be late at `due`.
-    fn app_due(&mut self, app: &AppKey, due: Option<Duration>) {
+    pub(super) fn app_due(&mut self, app: &AppKey, due: Option<Duration>) {
         let Some(peer) = self.apps.get_mut(app) else { return };
         if let Some(before) = std::mem::replace(&mut peer.due, due) {
             self.due.remove(&(before, Due::App(app.clone())));
@@ -566,7 +579,11 @@ impl Calls {
                 let end = end.clone();
                 self.end(state, number, None, end, now);
             }
-            Stage::Words { .. } | Stage::Card { .. } | Stage::Runs { .. } | Stage::Stands(_) => {
+            Stage::Words { .. }
+            | Stage::Card { .. }
+            | Stage::Runs { .. }
+            | Stage::Prompt { .. }
+            | Stage::Stands(_) => {
                 self.tell(state, number, Told::AppStopped, now);
             }
         }
@@ -588,6 +605,17 @@ impl Calls {
             if let Some(oldest) = peer.began.keys().find(is_over).copied() {
                 peer.began.remove(&oldest);
             }
+        }
+    }
+
+    /// The app has the call `call` still, and did not run it.
+    pub(super) fn did_not_run(&mut self, number: Number, call: CallNumber) {
+        let Some(open) = self.open.get_mut(&number) else { return };
+        (open.began, open.untold) = (None, None);
+        if let Some(app) = &open.app
+            && let Some(peer) = self.apps.get_mut(app)
+        {
+            peer.began.remove(&call);
         }
     }
 

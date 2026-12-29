@@ -13,19 +13,21 @@
 //! for, and answers no by itself to work of a call it does not know, to
 //! marks it was not told of, and to words that go on changing. It has no
 //! log, no managers and no pauses after refusals, holds no other call back
-//! while a card shows, takes an app's word that a command is `local`, and
-//! knows nothing of the app's manifest, so a query or a `view` command whose
+//! while a card shows, takes an app's word that a command is `local`, or that
+//! the trusted prompt asks in the card's place, as the service does of the
+//! programs of the system's image, and knows nothing of the app's manifest, so a query or a `view` command whose
 //! argument could carry text out asks nothing here. When a call never ends
 //! in a test, look for a card that is still open ([`TestApp::card`]).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::num::NonZeroU32;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use dukui_actions_protocol::{
     Answer as Said, Arguments, Ask, By, Call, CallNumber, Client, Digest, End, FromApp, Go, Held,
-    Mark, Shown, ToApp, Wants,
+    Mark, Shown, Stricter, ToApp, Wants,
 };
 use serde_json::{Map, Value, json};
 
@@ -36,6 +38,8 @@ use crate::command::{Attributes, uses};
 use crate::host::WindowHost;
 use crate::inspector::read::as_read;
 use crate::runtime::takers::Took;
+#[cfg(feature = "shell")]
+use crate::shell::Acted;
 use crate::task::Report;
 
 /// The name of the client that [`TestApp::mcp_call`] calls as.
@@ -102,6 +106,9 @@ pub struct ShownCard {
     pub command: String,
     /// Whether the person could choose not to be asked again.
     pub relaxable: bool,
+    /// What the window server is to do for the command, as the desktop's own
+    /// app says it ([`ActsOn::act`](crate::ActsOn::act)).
+    pub acts: Vec<crate::DesktopAct>,
 }
 
 /// Holds what a client's call was answered with.
@@ -163,6 +170,8 @@ struct Called {
     returns: bool,
     /// How many times the person allowed words that changed since.
     changes: u32,
+    /// The app said that the window server is to do something for it.
+    acts: bool,
     progress: Vec<Report>,
     result: Option<CallResult>,
 }
@@ -213,6 +222,17 @@ impl TestCall {
             && let Some(wire) = self.wire.upgrade()
         {
             wire.borrow_mut().say(&ToApp::Cancel { call: call.number });
+        }
+    }
+
+    /// Has the person stop every client while the call goes on, which the
+    /// app's work sees in [`Progress::is_held`](crate::Progress::is_held).
+    pub fn stop_client(&self) {
+        let call = self.call.borrow();
+        if call.result.is_none()
+            && let Some(wire) = self.wire.upgrade()
+        {
+            wire.borrow_mut().say(&ToApp::Hold { call: call.number });
         }
     }
 }
@@ -273,6 +293,12 @@ pub(super) struct Stand {
     /// The clients' answers that the person relaxed, by client and command.
     relaxed: BTreeSet<(String, String)>,
     last: CallNumber,
+    /// The last serial given for a command's acts.
+    serial: u32,
+    /// What the window server answers to the acts of a serial given from now
+    /// on.
+    #[cfg(feature = "shell")]
+    acts_come_to: Option<Acted>,
     /// Something was said to the app since it last turned.
     pub(super) said: bool,
 }
@@ -496,6 +522,7 @@ impl TestApp {
             relaxable,
             returns,
             changes: 0,
+            acts: false,
             progress: Vec::new(),
             result: None,
         }));
@@ -512,7 +539,7 @@ impl TestApp {
             }
             self.stand.say(&ToApp::Call(Call {
                 call: number,
-                client: Client { number: CLIENT_NUMBER, name: CLIENT.to_owned() },
+                client: Client { number: CLIENT_NUMBER, name: CLIENT.to_owned(), key: "7f".into() },
                 action: id.to_owned(),
                 arguments,
                 window: None,
@@ -542,6 +569,13 @@ impl TestApp {
         self.stand.cards.iter().map(|card| card.shown.clone()).collect()
     }
 
+    /// Has the window server answer `outcome` to the acts of each yes from
+    /// now on, in place of [`Acted::Done`].
+    #[cfg(feature = "shell")]
+    pub fn acts_come_to(&mut self, outcome: Acted) {
+        self.stand.acts_come_to = Some(outcome);
+    }
+
     /// Answers the card that [`TestApp::card`] gives.
     ///
     /// # Panics
@@ -559,11 +593,13 @@ impl TestApp {
         match (&card.about, answer) {
             (About::Call(call, digest), Answer::Allow) => {
                 let (call, said_yes_to) = (*call, digest.clone());
-                let run = ToApp::Run { call, said_yes_to };
-                if let Some(call) = self.stand.call(call) {
-                    call.borrow_mut().changes += 1;
-                }
-                self.stand.say(&run);
+                let may_act = self.stand.call(call).is_some_and(|call| {
+                    let mut call = call.borrow_mut();
+                    call.changes += 1;
+                    call.acts
+                });
+                let may_act = self.serial_for(may_act);
+                self.stand.say(&ToApp::Run { call, said_yes_to, may_act });
             }
             (About::Call(call, _), Answer::Deny) => {
                 let call = *call;
@@ -681,18 +717,36 @@ impl TestApp {
     fn ready(&mut self, number: CallNumber, shown: &Shown) {
         let Some(call) = self.stand.call(number) else { return };
         let (action, reads, relaxable, changes) = {
-            let call = call.borrow();
+            let mut call = call.borrow_mut();
+            call.acts = !shown.acts.is_empty();
             (call.action.clone(), call.reads, call.relaxable, call.changes)
         };
+        // Nobody chooses not to be asked again about a call whose values need
+        // a question each time, and an earlier choice does not cover it.
+        let relaxable = relaxable && shown.stricter != Some(Stricter::AlwaysAsked);
         let digest = shown.digest();
         // Words that changed take the place of those the person had.
         self.stand.close(|about| matches!(about, About::Call(call, _) if *call == number));
-        if relaxable && self.stand.is_relaxed(CLIENT, &action) {
-            return self.stand.say(&ToApp::Run { call: number, said_yes_to: digest });
+        // What is always asked of an act is asked, whatever was relaxed.
+        let may_loosen = shown.acts.iter().all(crate::DesktopAct::may_be_loosened);
+        let strict = shown.stricter >= Some(Stricter::AlwaysAsked);
+        if relaxable && may_loosen && !strict && self.stand.is_relaxed(CLIENT, &action) {
+            let may_act = self.serial_for(!shown.acts.is_empty());
+            return self.stand.say(&ToApp::Run { call: number, said_yes_to: digest, may_act });
         }
         if changes > CHANGES_MOST {
             self.stand.say(&ToApp::Cancel { call: number });
             return self.stand.end(number, CallResult::error(CHANGED));
+        }
+        if shown.by_prompt {
+            // The person is asked by `TestApp::administrator_question`.
+            let call = self.stand.call(number).expect("it is open");
+            call.borrow_mut().changes += 1;
+            return self.stand.say(&ToApp::Run {
+                call: number,
+                said_yes_to: digest,
+                may_act: None,
+            });
         }
         let app = self.engine_mut().host.app_name();
         let line = if reads {
@@ -700,8 +754,30 @@ impl TestApp {
         } else {
             format!("{CLIENT} wants {app} to:")
         };
-        let card = ShownCard { text: words(shown), client: Some(line), command: action, relaxable };
+        let card = ShownCard {
+            text: words(shown),
+            client: Some(line),
+            command: action,
+            relaxable: relaxable && may_loosen,
+            acts: shown.acts.clone(),
+        };
         self.stand.show(card, About::Call(number, digest));
+    }
+
+    /// The serial a command that has acts runs with, which the headless
+    /// window server is told to take once.
+    fn serial_for(&mut self, has_acts: bool) -> Option<NonZeroU32> {
+        if !has_acts {
+            return None;
+        }
+        self.stand.serial += 1;
+        let serial = NonZeroU32::new(self.stand.serial)?;
+        #[cfg(feature = "shell")]
+        {
+            let outcome = self.stand.acts_come_to.unwrap_or(Acted::Done);
+            self.engine_mut().host.platform_mut().let_act(serial.get(), outcome);
+        }
+        Some(serial)
     }
 
     /// The app holds work that only the person's yes lets go on.
@@ -736,6 +812,7 @@ impl TestApp {
                     client: Some(line),
                     command: action,
                     relaxable: false,
+                    acts: Vec::new(),
                 };
                 (card, digest)
             }
@@ -745,6 +822,7 @@ impl TestApp {
                     client: Some(format!("{} wants to open this address:", client.name)),
                     command: self.stand.began.get(&call).cloned().unwrap_or_default(),
                     relaxable: false,
+                    acts: Vec::new(),
                 };
                 (card, Digest::of_link(&address))
             }
@@ -799,7 +877,8 @@ impl TestApp {
             }
             text
         };
-        let card = ShownCard { text: as_read(&text), client: None, command, relaxable };
+        let card =
+            ShownCard { text: as_read(&text), client: None, command, relaxable, acts: Vec::new() };
         (card, digest)
     }
 
@@ -863,6 +942,7 @@ fn result_of(end: End, returns: bool) -> CallResult {
             return CallResult::error(as_read(&why));
         }
         End::Stopped { why: None } => "The app stopped this work.",
+        End::Declined => DECLINED,
         End::Managed { .. } => "Someone else set this.",
         End::Ambiguous { targets } if !targets.is_empty() => "Several parts could take it.",
         End::Ambiguous { .. } | End::NoTarget => "No open window can take this command.",

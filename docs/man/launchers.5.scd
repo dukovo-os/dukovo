@@ -101,6 +101,13 @@ file of the system's. No text may hold a control character.
 	Only in a system file: *false* for one the menus do not list, which
 	only what names it starts.
 
+*starts* = _true_ | _false_
+	Only in a system file, and *false* only with *listed* = _false_: for a
+	program that runs with the session by itself, which nobody starts by
+	its name. That is the desktop, _org.dukovo.desktop_ to AI clients.
+	*bundled*(8) reaches it for nobody: *windowd*(1) hands the connection to
+	*actionsd*(8).
+
 *opens* = [{ *types*, *role*, *related*, *schemes* }, ...]
 	Only in a system file: which files and links it opens, as
 	*entries.opens* in a manifest says it (*manifest.json*(5)). A program

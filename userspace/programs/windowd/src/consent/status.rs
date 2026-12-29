@@ -9,7 +9,9 @@
 //! It is in front of every window and every banner, a full-screen
 //! window's too, so that no program hides it: only a card is in front of
 //! it. A press on it, or Super+A while no card shows, opens the list of
-//! what each client does now, which leads to the log of what they did.
+//! what each client does now, which leads to the log of what they did and stops
+//! them all. While they are stopped the mark says so on the first screen, and
+//! its list lets them go on.
 
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::Rect;
@@ -29,6 +31,16 @@ pub const HEADING: &str = "AI clients acting for you now";
 
 /// What the list says with no client.
 const NOBODY: &str = "No AI client is acting for you now";
+
+/// What the mark and the list say while the person has the clients stopped.
+pub const STOPPED: &str = "AI clients are stopped";
+
+/// The row that stops them, and the one that lets them go on.
+const STOP: &str = "Stop all AI clients";
+const GO_ON: &str = "Let AI clients go on";
+
+/// The keys that do what [`STOP`] does, which nobody can change.
+const STOP_KEYS: &str = "Super+Shift+Esc";
 
 /// The row that opens the log.
 const LOG: &str = "Open the actions log";
@@ -116,17 +128,33 @@ impl Consents {
     }
 }
 
+/// What choosing a row of the list does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForAll {
+    /// It opens the log.
+    Log,
+    /// It stops every client.
+    Stop,
+    /// It lets them go on.
+    GoOn,
+}
+
 impl Consents {
-    /// Whom the mark names, and how many more act: None while nobody does.
+    /// Whom the mark names, and how many more act, or that the person stopped
+    /// them all: None while nobody acts.
     pub fn status(&self) -> Option<(String, usize)> {
+        if self.is_stopped() {
+            return Some((STOPPED.to_owned(), 0));
+        }
         let mut clients = self.acting.clients();
         let first = clients.next()?.name;
         Some((first.to_owned(), clients.count()))
     }
 
-    /// The rows of the list of what the clients do now, and which of them
-    /// opens the log: none while there is no actionsd to show it.
-    pub fn listed(&self) -> (Vec<Row>, Option<usize>) {
+    /// The rows of the list of what the clients do now, and what choosing
+    /// some of them does. No row opens the log while there is no actionsd to
+    /// show it.
+    pub fn listed(&self) -> (Vec<Row>, Vec<(usize, ForAll)>) {
         let mut rows: Vec<Row> = self
             .acting
             .clients()
@@ -135,18 +163,33 @@ impl Consents {
                 Row::Client { name, doing }
             })
             .collect();
-        if rows.is_empty() {
+        let mut chooses = Vec::new();
+        if self.is_stopped() {
+            // A client whose call is ending does nothing more.
+            rows = vec![Row::Says(STOPPED.to_owned())];
+            chooses.push((GO_ON, "", ForAll::GoOn));
+        } else if rows.is_empty() {
             rows.push(Row::Says(NOBODY.to_owned()));
         } else {
             rows.insert(0, Row::Says(HEADING.to_owned()));
             rows.insert(1, Row::Gap);
+            chooses.push((STOP, STOP_KEYS, ForAll::Stop));
         }
-        let log = self.object.is_some().then(|| {
+        if self.object.is_some() {
+            chooses.push((LOG, "", ForAll::Log));
+        }
+        if !chooses.is_empty() {
             rows.push(Row::Gap);
-            let words = LOG.to_owned();
-            rows.push(Row::Line { words, key: "", mark: Mark::None, off: false });
-            rows.len() - 1
+        }
+        let first = rows.len();
+        let does = chooses.iter().enumerate().map(|(at, (.., does))| (first + at, *does)).collect();
+        let lines = chooses.into_iter().map(|(words, key, _)| Row::Line {
+            words: words.to_owned(),
+            key,
+            mark: Mark::None,
+            off: false,
         });
-        (rows, log)
+        rows.extend(lines);
+        (rows, does)
     }
 }

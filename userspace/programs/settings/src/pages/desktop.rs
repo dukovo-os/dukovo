@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use settings_file::desktop::{At, ICON_SIZES, ICONS_MOST, Item, Sort, items_over};
 
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop, Windows};
 use crate::rows::{Row, TARGET, choice, heading, link, note, own, slider, ticks};
@@ -49,40 +50,52 @@ fn hidden(store: &Store) -> Option<Text> {
 fn rows() -> Vec<Row> {
     vec![
         heading(t!("desktop-icons")),
-        ticks([(SHOW, t!("icons-show"))]),
+        ticks([(SHOW, t!("icons-show"))]).ai(Ai::Change),
         ticks([
             (Desktop("icons.files"), t!("icons-files")),
             (Desktop("icons.drives"), t!("icons-drives")),
         ])
         .label(t!("show"))
         .words(t!("icons-files-words"))
-        .dimmed(hidden),
+        .dimmed(hidden)
+        .ai(Ai::Change),
         own("desktop-shown", PLACES.into_iter().chain([ITEMS]), Boxes::new)
             .words(t!("desktop-apps-words"))
-            .beside(),
+            .beside()
+            .ai(Ai::Read)
+            .lets(PLACES[0], places::computer(), Can::OnOff(None), Ai::Change)
+            .lets(PLACES[1], Place::Home.words(), Can::OnOff(None), Ai::Change)
+            .lets(PLACES[2], places::trash(), Can::OnOff(None), Ai::Change),
         slider(Desktop("icons.size"), t!("bar-size"))
             .whole(ICON_SIZES, 1)
             .ends(t!("small"), t!("large"))
-            .dimmed_as_above(hidden),
-        own("desktop-order", [SORT], Order::new).label(t!("icon-order")).words(t!("icon-order")),
+            .dimmed_as_above(hidden)
+            .ai(Ai::Change),
+        own("desktop-order", [SORT], Order::new)
+            .label(t!("icon-order"))
+            .words(t!("icon-order"))
+            .ai(Ai::Read),
         ticks([
             (Desktop("icons.grid"), t!("icons-grid")),
             (ARRANGE, t!("icons-arrange")),
             (Desktop("icons.one_press"), t!("icons-one-press")),
         ])
-        .dimmed_as_above(hidden),
+        .dimmed_as_above(hidden)
+        .ai(Ai::Change),
         choice(
             Desktop("icons.screens"),
             t!("icons-on"),
             [("main", t!("screens-main")), ("all", t!("screens-all"))],
         )
-        .dimmed_as_above(hidden),
+        .dimmed_as_above(hidden)
+        .ai(Ai::Change),
         note(t!("icons-drag")).beside(),
         heading(t!("desktops-heading")),
         ticks([
             (Windows("windows.desktops_together"), t!("desktops-together")),
             (Windows("windows.keep_desktops"), t!("desktops-keep")),
-        ]),
+        ])
+        .ai(Ai::Change),
         choice(
             Windows("windows.corner"),
             t!("corner"),
@@ -92,11 +105,13 @@ fn rows() -> Vec<Row> {
                 ("overview", t!("corner-overview")),
                 ("desktop", t!("corner-desktop")),
             ],
-        ),
+        )
+        .ai(Ai::Change),
         heading(t!("showing-desktop")),
-        ticks([(STRIP, t!("strip-shows"))]),
+        ticks([(STRIP, t!("strip-shows"))]).ai(Ai::Change),
         ticks([(Desktop("taskbar.look_through"), t!("strip-look"))])
-            .dimmed(|store| (!store.is_on(STRIP)).then(|| t!("strip-off"))),
+            .dimmed(|store| (!store.is_on(STRIP)).then(|| t!("strip-off")))
+            .ai(Ai::Change),
         link(None, t!("change-the-wallpaper"), "wallpaper").beside(),
     ]
 }

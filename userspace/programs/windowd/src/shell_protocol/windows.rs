@@ -51,7 +51,8 @@ use window_protocols::title_bar;
 
 use super::belongs::Belongs;
 use super::serials::Use;
-use super::{Fault, cleaned, screen_of, send, text_of};
+use super::{Desktopd, Fault, cleaned, screen_of, send, text_of};
+use crate::consent::halves;
 use crate::manager::{Asked, close};
 use crate::shell::Shell;
 use crate::starts::MINUTE_NS;
@@ -210,7 +211,7 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
 
 /// Whether `framed` is a window desktopd is told of: one that is no dialog
 /// and that its program calls no utility window.
-fn is_listed(framed: &Framed) -> bool {
+pub fn is_listed(framed: &Framed) -> bool {
     let utility = || TitleBar::of(&framed.window).hints().kind == title_bar::Kind::Utility;
     framed.dialog_of().is_none() && !utility()
 }
@@ -376,6 +377,10 @@ impl Told {
         // desktopd is gone, which is found before anything more is said.
         let Ok(object) = made else { return false };
         send(&shell.desktopd.display, list, windows::WINDOW, [Argument::NewId(object.clone())]);
+        if let Some(framed) = shell.windows.framed(window) {
+            let [high, low] = halves(framed.number());
+            send(&shell.desktopd.display, &object, window::NUMBER, [high, low]);
+        }
         let shown = Shown {
             window: window.clone(),
             object: Some(object),
@@ -504,6 +509,18 @@ pub fn get(shell: &mut Shell, object: ObjectId) -> Result<Arc<dyn ObjectData<She
     Ok(Arc::new(OfAll))
 }
 
+impl Desktopd {
+    /// Something desktopd asked for is not done: `why` is in the log, once a
+    /// minute at the most.
+    pub fn pass_over(&mut self, why: &str) {
+        let (now, said) = (monotonic_ns(), &mut self.passed_over);
+        if said.is_none_or(|at| now.saturating_sub(at) >= MINUTE_NS) {
+            *said = Some(now);
+            crate::log::say(why);
+        }
+    }
+}
+
 impl Shell {
     /// Whether a person did what led desktopd to ask, with `serial`, to
     /// have `what` done. That it is passed over for want of one is said in
@@ -512,11 +529,8 @@ impl Shell {
         if self.person_asked(serial, spent_on) {
             return true;
         }
-        let (now, said) = (monotonic_ns(), &mut self.desktopd.passed_over);
-        if said.is_none_or(|at| now.saturating_sub(at) >= MINUTE_NS) {
-            *said = Some(now);
-            crate::log::say(&format!("the desktop asked to {what} without the person's input"));
-        }
+        let why = format!("the desktop asked to {what} without the person's input");
+        self.desktopd.pass_over(&why);
         false
     }
 

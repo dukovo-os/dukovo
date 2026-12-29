@@ -20,6 +20,7 @@ mod desktopd;
 #[cfg(feature = "test-input")]
 mod driven;
 mod driving;
+pub mod for_client;
 mod panels;
 mod picking;
 mod picturing;
@@ -728,6 +729,18 @@ where
         (&mut self.shell.permissions, &self.shell.clipboard.inputs)
     }
 
+    /// Whether the person stopped every AI client.
+    #[cfg(test)]
+    pub fn clients_are_stopped(&self) -> bool {
+        self.shell.consents.is_stopped()
+    }
+
+    /// The names of the screens.
+    #[cfg(test)]
+    pub fn screen_names(&self) -> Vec<String> {
+        self.shell.windows.screens().iter().map(|(name, _)| name.clone()).collect()
+    }
+
     /// What apps capture.
     #[cfg(test)]
     pub fn captures(&mut self) -> &mut Captures {
@@ -1148,6 +1161,7 @@ where
             Aid::CloseNotices => self.close_notices(now_ns),
             Aid::Touchpads => self.pads_turned = true,
             Aid::ScreensBack => self.rescue_screens(now_ns),
+            Aid::StopClients => self.shell.stop_clients(),
             Aid::Card => {
                 let dress = self.shell.windows.dress().clone();
                 if self.shell.cards.take_keyboard(&dress) {
@@ -2165,7 +2179,7 @@ where
     /// Whether an app asked, and waits at `now_ns`, for the service that
     /// answers AI clients, which does not run.
     pub fn wants_actionsd(&self, now_ns: u64) -> bool {
-        self.shell.consents.is_wanted(now_ns)
+        self.shell.consents.is_wanted(now_ns) || self.shell.consents.is_to_hear_of_stop()
     }
 
     /// sessiond asks, as its question `serial`, which AI client had the app
@@ -2601,25 +2615,25 @@ where
         self.shell.shortcuts.set_session(locked, front);
         self.shell.permissions.set_session(locked, front);
         self.shell.cards.set_away(locked || !front || self.picturing.marks());
+        self.shell.settle_client_cards();
         let mut told = self.shell.cards.take_told();
         // An answer can have the next card asked for, which shows before
         // the others that wait.
         loop {
             told.retain(|(id, told)| !self.picker_told(*id, *told));
-            let Shell {
-                windows, cards, shortcuts, permissions, consents, sessions, changed, ..
-            } = &mut self.shell;
-            // Asked for a new card alone, as this runs at every turn.
-            let on = || windows.on_at(pointer);
             for (id, told) in told {
+                let Shell { cards, shortcuts, permissions, .. } = &mut self.shell;
                 if trial.as_ref().is_some_and(|trial| *trial == id) {
                     tried = Some((id, told));
                 } else if !shortcuts.told(now_ns, &dress, cards, id, told)
                     && !permissions.told(now_ns, id, told)
                 {
-                    consents.told(sessions, now_ns, id, told);
+                    self.shell.client_told(now_ns, id, told);
                 }
             }
+            let Shell { windows, cards, shortcuts, permissions, changed, .. } = &mut self.shell;
+            // Asked for a new card alone, as this runs at every turn.
+            let on = || windows.on_at(pointer);
             shortcuts.settle(now_ns, &dress, cards);
             permissions.settle(now_ns, &dress, cards);
             changed.windows |= cards.settle(now_ns, &dress, on, self.banners.areas());
@@ -2684,8 +2698,18 @@ where
     /// Has windowd's own marks say who acts, each in the corner of a screen
     /// or in that of the part of it the magnifier shows.
     fn settle_status(&mut self) {
+        let stopped = self.shell.consents.is_stopped() && !self.locked;
         let who = self.shell.consents.status().filter(|_| !self.locked);
-        let screens = if who.is_some() { self.unmarked() } else { Vec::new() };
+        let screens = match &who {
+            // desktopd's mark names who acts, and nobody does. What it draws
+            // in the corner stays in sight.
+            _ if stopped => {
+                let screens = self.shell.windows.screens();
+                screens.first().map(|first| self.shell.windows.work_of(first)).into_iter().collect()
+            }
+            Some(_) => self.unmarked(),
+            None => Vec::new(),
+        };
         let Shell { windows, changed, .. } = &mut self.shell;
         let who = who.unwrap_or_default();
         // The banners' corner is the banners'.

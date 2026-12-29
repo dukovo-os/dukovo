@@ -21,7 +21,7 @@ use dukui::{DateTime, Text};
 use serde_json::Value;
 use sysapi::deadline::Deadline;
 
-use crate::bundled::{Told, as_administrator, away, next, unread};
+use crate::bundled::{Told, as_administrator, away, next, sentence, unread};
 
 /// How long bundled may take to unpack and check an app, or to put it in its
 /// place.
@@ -154,7 +154,7 @@ impl Offer {
             adds: Adds::read(&facts["adds"]),
             installed: words(&facts["installed"]),
             everyone_alone: facts["services_need_everyone"] == true,
-            refusal: words(&facts["refusal"]).map(Text::from),
+            refusal: words(&facts["refusal"]).map(|why| sentence(&why).into()),
         })
     }
 }
@@ -327,7 +327,7 @@ mod tests {
             let why: Vec<_> = shown.may.iter().map(|may| may.why.as_deref()).collect();
             assert_eq!(why, [Some("To look for other players"), None]);
             let done = question.unwrap().agree().map_err(|why| english(&why));
-            assert_eq!(done, if installs { Ok(()) } else { Err("the disk is full".into()) });
+            assert_eq!(done, if installs { Ok(()) } else { Err("The disk is full.".into()) });
             assert_eq!(heard.join().unwrap(), [REQUEST, "yes\n"]);
             std::fs::remove_file(socket).unwrap();
         }
@@ -374,7 +374,7 @@ mod tests {
     fn an_app_that_cannot_be_installed_says_why() {
         let error = "error its signature is wrong\n";
         let (socket, _heard) = bundled("damaged", error.into(), "");
-        assert_eq!(english(&asked(&socket).unwrap_err()), "its signature is wrong");
+        assert_eq!(english(&asked(&socket).unwrap_err()), "Its signature is wrong.");
         std::fs::remove_file(socket).unwrap();
         // What is known of it is shown with the reason.
         let facts = FACTS.replace(r#""refusal": null"#, r#""refusal": "A newer one is there""#);

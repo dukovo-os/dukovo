@@ -84,12 +84,46 @@ input answers (*CARDS*). There are four kinds:
 - whether a change, or a read of the person's content, may run;
 - whether a command may reach what an app keeps (*APPS' DATA*).
 
-What shows or reads nothing of the person's content needs no card once the
-app is granted. A change and a sensitive query are asked about, and the
-person may choose not to be asked again for that action from that client.
-What is destructive, what the app itself asks about, and what uses the
-camera, the microphone, location, screen capture or elevation is asked
-about each time. A call that carries data from the client into an app that
+Each action is in one of five classes, which follow from what the app says
+of it (*dukui-commands*(5)):
+
+_Looks_
+	Shows something, or reads nothing of the person's content. It needs
+	no card once the app is granted.
+
+_Reads_
+	A query marked *sensitive*. It is asked about, and the person may
+	choose not to be asked again for that action from that client.
+
+_Changes_
+	Any other command. It is asked about, and may be relaxed as a read
+	may.
+
+_Always asked_
+	What is *destructive*, what the app itself asks about, and what uses
+	the camera, the microphone, location, screen capture or elevation. It
+	is asked about each time.
+
+_Never offered_
+	What is *not_scriptable*, *private* or the app's own. No client hears
+	of it.
+
+An app may say of one call that its values put it in a stricter class, as a
+sound so low that nobody hears the screen reader by it is. It says so with
+the words for the card, before anything runs, and what the person relaxed
+for the action's own class does not cover it. No app can say that a call is
+in a looser class than its marks put it in.
+
+A change that an administrator makes has one question. A program of the
+sealed image whose action uses _system.elevate_ may say of a call that the
+system's trusted prompt (*authd*(8)) asks about it, with the plan that is all
+it changes. The prompt then shows in the card's place and names the client. A
+no there counts as one at a card, as does a prompt that the client takes back.
+The card comes first where it has more to say than the prompt: what the client
+read, an item it named, or what an update let the app do. From any other app
+the word counts for nothing.
+
+A call that carries data from the client into an app that
 can send data out is asked about again once the client read from any app,
 and the card names the apps it read. An ID that the app handed out carries
 none, unless a client changed its item. While a command of the client's, or
@@ -127,6 +161,18 @@ that the program that answers is the system's own, and that the person
 started it on their desktop or the session did for a call. One that something
 else started, such as a command in a terminal, takes no calls, and the client
 is told that the person has to close it.
+
+The desktop is an app to clients as well, _org.dukovo.desktop_ (ADR 1271).
+It runs with the session, so nobody starts it: *windowd*(1) hands its
+connection over, and again when the desktop starts anew. Until then a client
+hears that it cannot be used now. The desktop says which acts a call is, such
+as showing a window, by the very window, and windowd does them itself. It
+does so under a serial that it gives with the person's yes to a card with
+these acts, or without a card for an act that may do without one, such as
+showing a window or moving it, where the person need not be asked. What ends
+something, as closing a window or signing out, has a card each time, whatever
+the desktop says of it. actionsd hands the serial to the desktop with the
+call, and ends the connection of any other app that says it acts.
 
 An app that holds work which came from a client, and has no connection, asks
 *windowd*(1) for the service. actionsd asks *bundled*(8) which app the
@@ -198,6 +244,13 @@ call, after which it is asked for again. Every other client's grants end
 with its process. What the person typing chose not to be asked again also
 ends when the session locks, or after 12 hours.
 
+What is relaxed holds for thirty changes in a minute, in all apps together.
+One more is asked about again, so that a client that runs in a circle, or is
+led to change everything, meets the person; a yes lets it make thirty more.
+A few queries read what others wrote and what is new each time, such as the
+notifications. *Don't ask again* holds for these until the client's
+connection ends, and is not stored.
+
 An update that changes what an action is asks again for what was relaxed
 for it, and one that adds a way to send data out asks again for the app.
 After one that adds other actions, the next card names them. A client whose
@@ -229,6 +282,22 @@ hour, and a card for an app's data counts as one; this does not bind what
 the person types.
 A client may call each app 50 times a second, and 100 times at once after
 a rest; one that keeps on past that for 10 seconds is paused for a minute.
+
+# STOP
+
+The person stops every client at once, at the desktop or with *actions
+stop*. Before anything else is done, actionsd keeps that on the disk. Then
+every call ends, every card that waits closes as a refusal that counts
+against nobody, and each app hears of the calls it still runs that they are
+to hold still: Atlas has *docd*(8) pause what it does for a client, and the
+row of that work asks whether it goes on. What cannot hold still ends.
+
+Until the person lets clients go on, every request of every client is
+refused in words that say so, and so is each card that an app asks for and
+each run that would reach an app's data. That holds after actionsd or the
+desktop starts anew. What the person allowed before holds again
+afterwards. Any program may stop the clients; only the person, at the
+desktop or typing *actions stop off*, lets them go on.
 
 # LIMITS
 
@@ -306,11 +375,19 @@ _/system/state/actionsd/_*uid*/_marks.json_
 	that outlasts its process. A file that does not read is kept as
 	_marks.json.unread_.
 
+_/system/state/actionsd/_*uid*/_stopped.json_
+	Whether every client is stopped. One that does not read counts as a
+	stop, and is kept as _stopped.json.unread_.
+
 _/system/resources/actions/managed_
 	The commands of the system's apps that an administrator can also set,
 	one a line: the app's ID, a space and the command's ID. actionsd reads
 	it as it starts, and tells a client at once that someone else set such
 	a command, where it needs no card.
+
+_/system/resources/actions/in-conversation_
+	The queries of the system's apps that are relaxed for one connection
+	alone, in the same form.
 
 # ENVIRONMENT
 

@@ -7,7 +7,7 @@
 //! scrolled.
 
 use super::flow::{self, Piece};
-use super::{Icon, Kind, Part, Row, Span, Spot, Tile};
+use super::{Icon, Kind, Part, Place, Row, Span, Spot, Tile, WHOLE};
 use crate::canvas::{Colour, Rect};
 use crate::letters::{Face, Letters, fitted};
 use crate::theme::Theme;
@@ -253,6 +253,7 @@ impl<'s> Column<'s> {
             Part::Address { before, host, after } => self.address(before, host, after),
             Part::Pick { rows, picked } => self.pick(rows, picked),
             Part::Tiles { tiles, picked } => self.tiles(tiles, picked),
+            Part::Laid { places, lines } => self.laid(places, lines),
             Part::Tick { words, on } => self.tick(words, on),
             Part::Details { open, lines } => self.details(open, lines),
         }
@@ -515,6 +516,52 @@ impl<'s> Column<'s> {
             }
         }
         self.spots.push((Spot::Row(place), rect));
+    }
+
+    /// A screen as wide as a third of a card, the places on it with the
+    /// names of what goes there, and a line for each.
+    fn laid(&mut self, places: &[(Place, &str)], lines: &[Vec<Span<'_>>]) {
+        let set = self.set;
+        let colors = set.theme.consent;
+        let (wide, gap) = (set.em(1300).min(self.width), set.em(100));
+        let screen = Rect::new(0, self.y, wide, wide * 10 / 16);
+        let (radius, width) = (3 * set.theme.hairline, set.frame(1));
+        let fill = [colors.sunken; 2];
+        self.items.push(Item::Box { rect: screen, radius, width, line: colors.control, fill });
+        let apart = set.em(20);
+        let inside = screen.grown(-(width + apart / 2));
+        // A window is the color of what is picked, as on a screen of its own.
+        let words = if colors.contrast { colors.on_accent } else { colors.text };
+        for (place, name) in places {
+            let across = |share: i32| inside.x + inside.w * share / WHOLE;
+            let down = |share: i32| inside.y + inside.h * share / WHOLE;
+            let (x, y) = (across(place.left), down(place.top));
+            let rect = Rect::new(x, y, across(place.right) - x, down(place.bottom) - y);
+            let rect = rect.grown(-(apart / 2));
+            let (radius, width) = (2 * set.theme.hairline, set.frame(1));
+            let (line, fill) = (colors.picked_border, colors.picked);
+            self.items.push(Item::Box { rect, radius, width, line, fill });
+            let face = set.small();
+            let room = rect.w - 2 * (width + set.em(20));
+            if let Some(name) = fitted(set.letters, face, room, name) {
+                let text = name.into_owned();
+                let x = rect.x + (rect.w - set.letters.width(face, &text)) / 2;
+                let y = rect.y + (rect.h - set.letters.rows(face)) / 2;
+                self.items.push(Item::Text { at: (x, y), text, face, color: words });
+            }
+        }
+        let beside = wide + gap;
+        let (x, room) = if self.width - beside >= set.em(1200) {
+            (beside, self.width - beside)
+        } else {
+            self.y = screen.bottom() + set.em(50);
+            (0, self.width)
+        };
+        for (at, line) in lines.iter().enumerate() {
+            self.y += if at > 0 { set.em(30) } else { 0 };
+            self.text(x, room, &pieces(set, line, set.body(), colors.text));
+        }
+        self.y = self.y.max(screen.bottom());
     }
 
     /// The box to tick and what it says.

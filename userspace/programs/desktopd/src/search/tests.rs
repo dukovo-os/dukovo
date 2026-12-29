@@ -108,6 +108,7 @@ fn index(apps: &[Launcher]) -> Index {
             pages: Vec::new(),
             links: None,
             app: None,
+            starts: true,
             administrator: Vec::new(),
         })
         .collect();

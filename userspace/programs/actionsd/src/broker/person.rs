@@ -52,7 +52,17 @@ impl Broker {
                     Err(why) => self.fails(conn, &why),
                 }
             }
+            // Stopping only makes less possible, so any program may.
+            Request::Stop { on } if types || on == Some(true) => {
+                let by = if types {
+                    By::Person
+                } else {
+                    By::Client { name: named.name.clone(), owner: named.owner.clone() }
+                };
+                self.stop_managed(conn, on, &by, now);
+            }
             _ if !types => self.fails(conn, TYPE_IT),
+            Request::Stop { .. } => self.fails(conn, TYPE_IT),
             Request::List => {
                 let list = manage::list(&self.state.grants, &self.state.catalog);
                 self.replies(conn, &list);
@@ -103,7 +113,7 @@ impl Broker {
     }
 
     /// Writes the last of the replies, and ends the connection.
-    fn replies(&mut self, conn: Conn, replies: &[Reply]) {
+    pub(super) fn replies(&mut self, conn: Conn, replies: &[Reply]) {
         for reply in replies {
             self.state.does.push(Does::Write { conn, line: manage::line(reply) });
         }

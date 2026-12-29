@@ -194,6 +194,9 @@ pub struct Lies {
 pub struct Window {
     /// Its number, which no other window has while the list lasts.
     pub id: u64,
+    /// The number the window server knows it by, by which an AI client names
+    /// it: no other window of the session has it, before or after.
+    pub number: u64,
     /// The app it belongs to: a launcher's ID, or none for a program with
     /// no launcher.
     pub launcher: Option<String>,

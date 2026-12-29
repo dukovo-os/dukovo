@@ -54,6 +54,10 @@ pub fn ask(
                 let state = if on { "on" } else { "off" };
                 writeln!(out, "Clients from outside the desktop: {state}")
             }
+            Reply::Stopped { on: true } => {
+                writeln!(out, "Every AI client is stopped. actions stop off lets them go on.")
+            }
+            Reply::Stopped { on: false } => writeln!(out, "AI clients may go on."),
             Reply::Done { said } => writeln!(out, "{}", printable(&said)),
         };
         if !wrote(written)? {

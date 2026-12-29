@@ -34,6 +34,7 @@ use crate::links::bundled::Waits;
 use crate::log::{Answered, By, Canceler, End, InApp, What};
 use crate::now::Now;
 use crate::state::{CardNumber, Conn, Does};
+use crate::told::Told;
 use crate::who::{AppKey, Identity, Named};
 
 /// How many of these cards are out at once. The window server takes 64, of
@@ -132,6 +133,9 @@ impl Broker {
         let Some(connected) = self.conns.get(&conn) else { return };
         if !named.local {
             return self.fails(conn, NO_CARD);
+        }
+        if self.state.stopped {
+            return self.fails(conn, &Told::StoppedByThePerson.to_string());
         }
         let [bundle, client, ..] = &connected.lineage.processes[..] else { return };
         let (client, bundle, fresh) = (client.number, bundle.number, bundle.programs == 1);
@@ -328,6 +332,17 @@ impl Broker {
     pub(super) fn data_left(&mut self, asking: &Asking, now: Now) {
         self.withdraws_data(asking, now);
         self.next_data(now);
+    }
+
+    /// The person stopped every client: each hears `why`, but one that was
+    /// allowed, which is bundled's to go on with.
+    pub(super) fn stops_data(&mut self, why: &str, now: Now) {
+        for conn in self.asking_that(|one| !matches!(one.at, At::Allowed)) {
+            if let Some(asking) = self.takes_asking(conn) {
+                self.withdraws_data(&asking, now);
+                self.fails(conn, why);
+            }
+        }
     }
 
     fn withdraws_data(&mut self, asking: &Asking, now: Now) {

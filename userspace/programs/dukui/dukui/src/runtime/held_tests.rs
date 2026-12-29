@@ -865,7 +865,7 @@ fn a_held_change_joins_no_other_client_s_call() {
         });
         test.runtime.set_hidden(test.root, true);
         for (key, (number, call)) in calls.into_iter().enumerate() {
-            let client = Client { number, name: "Terminal".to_owned() };
+            let client = Client { number, name: "Terminal".to_owned(), key: "7f".into() };
             let call = test.runtime.client_call(client, call);
             let write = DraftCommand::Write(1, String::new());
             test.write_in(key as u64, Arc::new(Chain::called(call, &write)));

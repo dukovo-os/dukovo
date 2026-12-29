@@ -152,6 +152,16 @@ impl Progress {
     pub fn is_canceled(&self) -> bool {
         self.task.is_canceled()
     }
+
+    /// Whether the task was canceled because the person stopped every AI
+    /// client, this one's among them. Work that another program goes on
+    /// with, such as copying files, is then paused and not ended, so that
+    /// the person says whether it goes on. Any other ends as it does for
+    /// [`Progress::is_canceled`], which is true too.
+    #[must_use]
+    pub fn is_held(&self) -> bool {
+        self.task.is_held()
+    }
 }
 
 impl fmt::Debug for Progress {

@@ -24,6 +24,7 @@ use launchers::DEVELOPING;
 
 use super::power::{heading, labeled};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::computer::{self, Outcome};
 use crate::look::Ground;
 use crate::rows::{Row, own};
@@ -68,7 +69,8 @@ fn rows() -> Vec<Row> {
     vec![
         own("developers", [], |store| Developers::of(&store.get()))
             .words(t!("dev-allowed-here"))
-            .words(t!("dev-key")),
+            .words(t!("dev-key"))
+            .ai(Ai::Never),
     ]
 }
 

@@ -13,6 +13,7 @@ use serde_json::json;
 
 use super::wallpaper::path_of;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Windows};
 use crate::rows::{Row, choice, link, note, own, switch};
@@ -39,12 +40,17 @@ fn rows() -> Vec<Row> {
         own("picture-folder", [FOLDER], Saved::new)
             .label(t!("shot-folder"))
             .words(t!("shot-folder"))
-            .words(t!("shot-folder-words")),
-        choice(Windows("picture_as_last"), t!("shot-begins"), begins).across(),
-        switch(Windows("picture_stays"), t!("shot-stays")).label(t!("shot-area")),
+            .words(t!("shot-folder-words"))
+            .ai(Ai::Read),
+        choice(Windows("picture_as_last"), t!("shot-begins"), begins).across().ai(Ai::Change),
+        switch(Windows("picture_stays"), t!("shot-stays")).label(t!("shot-area")).ai(Ai::Change),
         note(t!("shot-stays-note")).beside(),
-        switch(Windows("picture_shadow"), t!("shot-shadow")).label(t!("shot-window")),
-        switch(Windows("picture_pointer"), t!("shot-pointer")).label(t!("shot-pointer-label")),
+        switch(Windows("picture_shadow"), t!("shot-shadow"))
+            .label(t!("shot-window"))
+            .ai(Ai::Change),
+        switch(Windows("picture_pointer"), t!("shot-pointer"))
+            .label(t!("shot-pointer-label"))
+            .ai(Ai::Change),
         link(Some(t!("shot-keys")), t!("shortcuts"), "shortcuts"),
     ]
 }

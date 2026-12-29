@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 use settings_file::screens::{Area, ModeSet, Turn, kept};
 
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::arrange::{self, Placed, SCALES, Side};
 use crate::change::Edit;
 use crate::host::{self, Screen};
@@ -125,18 +126,25 @@ fn rows() -> Vec<Row> {
         own("screens", [SCREENS, LAYOUTS, MAIN], Screens::new)
             .words(t!("your-screens"))
             .words(t!("screens-page-words"))
-            .words(t!("numbers-words")),
+            .words(t!("numbers-words"))
+            .ai(Ai::Read),
         heading(t!("comfort")),
-        own("brightness", [], Brightness::new).label(t!("brightness")).only_with(has_backlight),
+        own("brightness", [], Brightness::new)
+            .label(t!("brightness"))
+            .only_with(has_backlight)
+            .ai(Ai::Read),
         own("night-light", [NIGHT, FROM, TO], Night::new)
             .label(t!("night-light"))
             .words(t!("night-words"))
             .words(t!("warmer-from"))
             .words(t!("warmer-start"))
-            .words(t!("warmer-end")),
+            .words(t!("warmer-end"))
+            .ai(Ai::Read)
+            .lets(NIGHT, t!("night-light"), Can::OnOff(None), Ai::Change),
         slider(Windows("tint.warmth"), t!("warmth"))
             .ends(t!("cool"), t!("warm"))
-            .dimmed(night_is_off),
+            .dimmed(night_is_off)
+            .ai(Ai::Change),
     ]
 }
 

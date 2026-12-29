@@ -124,6 +124,33 @@ impl From<NotSent> for String {
     }
 }
 
+/// A connection that came with an event. Whoever hears of it first takes it.
+#[derive(Clone, Debug)]
+pub struct Connection(Arc<Mutex<Option<OwnedFd>>>);
+
+impl Connection {
+    /// The connection `given`, which goes with its event: one of its own
+    /// stays, unless this program has as many descriptors as it may.
+    fn of(given: &OwnedFd) -> Connection {
+        Connection(Arc::new(Mutex::new(given.try_clone().ok())))
+    }
+
+    /// The connection, if nobody took it.
+    #[must_use]
+    pub fn take(&self) -> Option<OwnedFd> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
+impl PartialEq for Connection {
+    /// Two are the same when they came with one event.
+    fn eq(&self, other: &Connection) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for Connection {}
+
 /// What the window server said of a window's title bar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BarSaid {

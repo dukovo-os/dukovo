@@ -44,6 +44,11 @@
 //! that are not for it ([`kinds`], ADR 1227): files go between programs by
 //! a ticket of docd's, not by the paths an app in its sandbox names.
 //!
+//! A text that an AI client put there, as the person let it (ADR 1271), is
+//! windowd's own copy too, with a mark that names the client: what is pasted
+//! into a terminal runs. No program can give that mark or take it away, and
+//! desktopd, which would copy the text again without it, never has it.
+//!
 //! A program that is not elevated pastes and copies only as the
 //! person's own input to its window asks it to ([`input`]): a paste is
 //! served within [`input::PASTE_WINDOW`] of a key or button press the program
@@ -77,6 +82,7 @@ use smithay::reexports::wayland_server::{
 };
 use smithay::wayland::compositor;
 use sysapi::time::monotonic_ns;
+use window_protocols::drag::CLIENT_KIND;
 
 use self::drag::Drag;
 use self::drag::hands::{self, Hands};
@@ -184,6 +190,9 @@ pub enum Source {
     /// windowd itself, with words: the code of a color of the screen that a
     /// picture is marked on.
     Words(Arc<Vec<u8>>),
+    /// windowd itself, with the text `words` that the person let the AI client
+    /// `client` put there.
+    OfClient { words: Arc<Vec<u8>>, client: Arc<Vec<u8>> },
 }
 
 impl Source {
@@ -192,7 +201,7 @@ impl Source {
         match self {
             Source::Device(source) => source.data(),
             Source::Watcher(source) => source.data(),
-            Source::Picture(_) | Source::Words(_) => None,
+            Source::Picture(_) | Source::Words(_) | Source::OfClient { .. } => None,
         }
     }
 
@@ -201,7 +210,7 @@ impl Source {
         match self {
             Source::Device(source) => kinds::told_to(source, reader),
             Source::Watcher(source) => kinds::told_to(source, reader),
-            Source::Picture(_) | Source::Words(_) => self.kinds(),
+            Source::Picture(_) | Source::Words(_) | Source::OfClient { .. } => self.kinds(),
         }
     }
 
@@ -210,6 +219,9 @@ impl Source {
         match self {
             Source::Picture(_) => vec![own::KIND.to_owned()],
             Source::Words(_) => own::WORDS.map(str::to_owned).to_vec(),
+            Source::OfClient { .. } => {
+                own::WORDS.into_iter().chain([CLIENT_KIND]).map(str::to_owned).collect()
+            }
             _ => self.said().map_or_else(Vec::new, Said::kinds),
         }
     }
@@ -225,7 +237,9 @@ impl Source {
         let client = match self {
             Source::Device(source) => source.client(),
             Source::Watcher(source) => source.client(),
-            Source::Picture(_) | Source::Words(_) => return Some(Kind::Own),
+            Source::Picture(_) | Source::Words(_) | Source::OfClient { .. } => {
+                return Some(Kind::Own);
+            }
         };
         client.map(|client| Peer::of(&client).who.kind.clone())
     }
@@ -237,6 +251,8 @@ impl Source {
             Source::Device(source) => source.send(kind, pipe.as_fd()),
             Source::Watcher(source) => source.send(kind, pipe.as_fd()),
             Source::Picture(bytes) | Source::Words(bytes) => own::write(bytes, pipe),
+            Source::OfClient { client, .. } if kind == CLIENT_KIND => own::write(client, pipe),
+            Source::OfClient { words, .. } => own::write(words, pipe),
         }
     }
 
@@ -245,7 +261,7 @@ impl Source {
         match self {
             Source::Device(source) => source.cancelled(),
             Source::Watcher(source) => source.cancelled(),
-            Source::Picture(_) | Source::Words(_) => {}
+            Source::Picture(_) | Source::Words(_) | Source::OfClient { .. } => {}
         }
     }
 }
@@ -420,6 +436,15 @@ impl Clipboard {
     /// copy, until something else is copied.
     pub fn copy_words(&mut self, words: &str) {
         self.copy(Some(Source::Words(Arc::new(words.as_bytes().to_vec()))), String::new());
+    }
+
+    /// The clipboard holds `words` from now on, which the person let the AI
+    /// client called `client` put there, until something else is copied. It
+    /// says so of itself ([`CLIENT_KIND`]).
+    pub fn copy_of_client(&mut self, words: &str, client: &str) {
+        let bytes = |text: &str| Arc::new(text.as_bytes().to_vec());
+        let source = Source::OfClient { words: bytes(words), client: bytes(client) };
+        self.copy(Some(source), String::new());
     }
 
     /// What `source` was is gone, with its program or before it.

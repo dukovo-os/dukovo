@@ -9,7 +9,9 @@
 //! it whether the command can run. If the person is to be asked, it says
 //! what their card is to say and waits for the yes. The words are then
 //! made again in the batch that would run the command, and only the same
-//! ones run it. A call that would change what the person looks at waits
+//! ones run it. Where all that a command changes is a plan of an
+//! administrator's, the trusted prompt asks in the card's place: the leave to
+//! run has the prompt asked, and the command runs once the plan is done. A call that would change what the person looks at waits
 //! while they use that window. Once its command ran, the call is open for
 //! as long as the work it stands for: a `returns` command's reply, a
 //! `long` one's tasks, a card for something it set going, and last the
@@ -32,25 +34,26 @@ mod watch;
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
+use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use dukui_actions_protocol::{
-    Arguments, AskNumber, CALLS_MOST, Call, CallNumber, Digest, End, FromApp, Go, Item, ToApp,
-    Touched,
+    Arguments, AskNumber, CALLS_MOST, Call, CallNumber, Digest, End, FromApp, Go, Item, Stricter,
+    ToApp, Touched,
 };
 use serde_json::Value;
 
 use super::Answer;
-use crate::chain::{Chain, Refusal};
-use crate::command::{AnyCommand, Returns};
+use crate::chain::{Chain, ClientCall, Refusal};
+use crate::command::{AnyCommand, Returns, uses};
 use crate::context;
 use crate::element::Node;
 use crate::ids::{Address, InstanceId};
 use crate::runtime::called::{Fell, First, Work};
 use crate::runtime::takers::Took;
 use crate::runtime::{Runtime, out_of_range};
-use crate::{Text, log};
+use crate::{AdministratorPlan, NotAdministered, Reason, Text, log};
 use find::{Found, Sought, find};
 use watch::Watches;
 
@@ -147,6 +150,8 @@ pub(crate) struct Calls {
 struct Open {
     call: Call,
     stage: Stage,
+    /// The serial that the last leave to run it came with.
+    may_act: Option<NonZeroU32>,
     /// Whether the call was looked at since what it waits for may have
     /// come.
     looked: bool,
@@ -174,6 +179,11 @@ enum Stage {
     ReadAllowed(Address, Digest),
     /// Its command ran, and goes on.
     Runs(Box<Running>),
+    /// The trusted prompt's question about its plan, which the command runs
+    /// after.
+    Prompts(Asked, Box<Prompting>),
+    /// To run, as an administrator allowed this plan and it is done.
+    Administered(Asked, AdministratorPlan),
     /// The answer of its query.
     Answers(Answering),
     /// It is over, and a frame is on its way that shows it.
@@ -212,6 +222,13 @@ struct Running {
     tells: bool,
     /// The client gave it up.
     canceled: bool,
+}
+
+/// A plan that the trusted prompt asks about.
+struct Prompting {
+    chain: Arc<Chain>,
+    plan: AdministratorPlan,
+    came: Rc<RefCell<Option<Result<(), NotAdministered>>>>,
 }
 
 /// A query that is answered later.
@@ -276,7 +293,10 @@ impl Open {
                     .flatten()
                     .min()
             }
-            Stage::Asked(_) | Stage::ReadAsked(_) => None,
+            Stage::Asked(_)
+            | Stage::ReadAsked(_)
+            | Stage::Prompts(..)
+            | Stage::Administered(..) => None,
             Stage::Runs(running) => running
                 .told
                 .filter(|_| running.tells)
@@ -286,9 +306,18 @@ impl Open {
         }
     }
 
+    /// It as the chain of its command has it.
+    fn called(&self, runtime: &Runtime) -> ClientCall {
+        let called = runtime.client_call(self.call.client.clone(), self.call.call);
+        ClientCall { may_act: self.may_act, ..called }
+    }
+
     /// Whether it goes on in a batch, and not by what was looked at after.
     fn goes_in_batch(&self) -> bool {
-        matches!(self.stage, Stage::Comes | Stage::Allowed(..) | Stage::ReadAllowed(..))
+        matches!(
+            self.stage,
+            Stage::Comes | Stage::Allowed(..) | Stage::ReadAllowed(..) | Stage::Administered(..)
+        )
     }
 }
 
@@ -299,8 +328,9 @@ impl Calls {
             // The connection took it (`link.rs`).
             ToApp::Hello { .. } => {}
             ToApp::Call(call) => self.take(call),
-            ToApp::Run { call, said_yes_to } => {
+            ToApp::Run { call, said_yes_to, may_act } => {
                 let Some(open) = self.open_mut(call) else { return };
+                open.may_act = may_act;
                 // Any other was not asked about, or runs.
                 open.stage = match &open.stage {
                     Stage::Asked(asked) => Stage::Allowed(asked.clone(), said_yes_to),
@@ -310,6 +340,10 @@ impl Calls {
                 open.looked = false;
             }
             ToApp::Cancel { call } => self.cancel(runtime, call),
+            ToApp::Hold { call } => {
+                self.hold(runtime, call);
+                self.cancel(runtime, call);
+            }
             ToApp::Answered { ask, answer } => runtime.card_answered(ask, answer),
             ToApp::EndMarks { marks } => runtime.end_marks(&marks),
             ToApp::Watch { queries } => self.watches.replace(runtime, queries),
@@ -337,6 +371,7 @@ impl Calls {
         self.open.push(Open {
             call,
             stage: Stage::Comes,
+            may_act: None,
             looked: false,
             placed: false,
             for_app: Wait::default(),
@@ -361,6 +396,14 @@ impl Calls {
         });
     }
 
+    /// The person stopped whoever made `call`: what it started is told to
+    /// hold still where it can, before it hears that nobody waits for it.
+    fn hold(&mut self, runtime: &Runtime, call: CallNumber) {
+        if let Some(Open { stage: Stage::Runs(running), .. }) = self.open_mut(call) {
+            runtime.hold_call(&running.chain);
+        }
+    }
+
     /// The client gave up `call`: what has not run does not, and what it
     /// started stops.
     fn cancel(&mut self, runtime: &mut Runtime, call: CallNumber) {
@@ -377,9 +420,12 @@ impl Calls {
             // It says in a moment how it ended.
             Stage::Shows(_) => return,
             Stage::Answers(answering) => runtime.give_up_call(&answering.chain),
+            // The question goes from the screen with its task.
+            Stage::Prompts(_, prompting) => runtime.give_up_call(&prompting.chain),
             Stage::Comes
             | Stage::Asked(_)
             | Stage::Allowed(..)
+            | Stage::Administered(..)
             | Stage::ReadAsked(_)
             | Stage::ReadAllowed(..) => {}
         }
@@ -397,9 +443,11 @@ impl Calls {
                     runtime.end_call(&running.chain);
                 }
                 Stage::Answers(answering) => runtime.give_up_call(&answering.chain),
+                Stage::Prompts(_, prompting) => runtime.give_up_call(&prompting.chain),
                 Stage::Comes
                 | Stage::Asked(_)
                 | Stage::Allowed(..)
+                | Stage::Administered(..)
                 | Stage::ReadAsked(_)
                 | Stage::ReadAllowed(..)
                 | Stage::Shows(_) => {}
@@ -522,6 +570,10 @@ impl Calls {
         open.for_app = Wait::default();
         let (asked, yes) = match &open.stage {
             Stage::Allowed(asked, yes) => (asked.clone(), Some(yes.clone())),
+            Stage::Administered(asked, plan) => {
+                let (asked, plan) = (asked.clone(), plan.clone());
+                return Calls::administered(runtime, open, asked, plan);
+            }
             Stage::ReadAllowed(to, yes) => {
                 let (to, yes) = (*to, yes.clone());
                 return self.read(runtime, open, to, Some(&yes), now);
@@ -592,9 +644,12 @@ impl Calls {
         yes: Option<&Digest>,
         now: u64,
     ) -> Result<Stage, Halt> {
-        if open.call.go == Go::Ask {
-            Calls::ready(runtime, open, to, now)?;
-            let Call { call, action, arguments, .. } = &open.call;
+        Calls::ready(runtime, open, to, now)?;
+        let Call { call, action, arguments, .. } = &open.call;
+        // The arguments may reach what the person is asked about, in a query
+        // that the service let go by its marks.
+        let stricter = runtime.query_strictness(to, action, arguments);
+        if open.call.go == Go::Ask || yes.is_some() || stricter.is_some() {
             let shown = runtime
                 .query_card(to, action, arguments)
                 .map_err(|why| Halt::ends(End::Refused { why }))?;
@@ -647,8 +702,7 @@ impl Calls {
         yes: Option<&Digest>,
         now: u64,
     ) -> Result<Stage, Halt> {
-        let Asked { to, command, history } = &asked;
-        let (to, command) = (*to, &**command);
+        let (to, command) = (asked.to, &*asked.command);
         Calls::ready(runtime, open, to, now)?;
         if !command.in_range() {
             return Err(refused(&out_of_range()));
@@ -668,7 +722,19 @@ impl Calls {
             }));
         }
         let call = open.call.call;
-        if open.call.go == Go::Ask {
+        // The values may say that the person is asked about a command that
+        // the service let go by its marks, and the desktop's own app has a
+        // serial for what it does.
+        let acted_on = runtime.acted_on(to, command);
+        if acted_on.plan().is_some() && !command.attributes().uses.contains(&uses::SYSTEM_ELEVATE) {
+            log::bug(format_args!(
+                "{} says a plan of an administrator's, and its `uses` do not name {}",
+                command.id(),
+                uses::SYSTEM_ELEVATE
+            ));
+            return Err(refused(&NotAdministered::NotAllowed.reason()));
+        }
+        if open.call.go == Go::Ask || yes.is_some() || acted_on.is_told_first() {
             // The person's own use of the window comes first, and only then
             // are the words made that the yes is held against.
             if yes.is_some() && person_first(runtime, desk, open, to, now) {
@@ -682,14 +748,53 @@ impl Calls {
         } else if person_first(runtime, desk, open, to, now) {
             return Err(Halt::Waits);
         }
+        let strict = acted_on.how_strict();
+        if let Some(plan) = acted_on.plan() {
+            let (called, plan) = (open.called(runtime), plan.clone());
+            let chain = Arc::new(Chain::called(called, command).raised(strict));
+            let came = Rc::new(RefCell::new(None));
+            let slot = Rc::clone(&came);
+            runtime.asks_before(to, &chain, plan.clone(), move |answer| {
+                *slot.borrow_mut() = Some(answer);
+            });
+            return Ok(Stage::Prompts(asked, Box::new(Prompting { chain, plan, came })));
+        }
+        let called = open.called(runtime);
+        Ok(Calls::begin(runtime, asked, called, strict))
+    }
+
+    /// Runs the command of `open` once `plan` is done, which was all that it
+    /// changes. One whose target is gone has nothing left to do.
+    fn administered(
+        runtime: &mut Runtime,
+        open: &Open,
+        asked: Asked,
+        plan: AdministratorPlan,
+    ) -> Result<Stage, Halt> {
+        if runtime.state_at(asked.to, &*asked.command).is_none() {
+            return Err(Halt::ends(End::Done { undo: None }));
+        }
+        let strict = runtime.acted_on(asked.to, &*asked.command).how_strict();
+        let called = ClientCall { administered: Some(plan), ..open.called(runtime) };
+        Ok(Calls::begin(runtime, asked, called, strict))
+    }
+
+    /// Runs the command of `asked` for the client's call `called`, which is as
+    /// strict as its marks and `strict` say.
+    fn begin(
+        runtime: &mut Runtime,
+        asked: Asked,
+        called: ClientCall,
+        strict: Option<Stricter>,
+    ) -> Stage {
+        let Asked { to, command, history } = asked;
         let attributes = command.attributes();
-        let before = runtime.items_of(to, command);
-        let client = open.call.client.clone();
-        let chain = Arc::new(Chain::called(runtime.client_call(client, call), command));
-        runtime.run_call(to, command.clone_command(), &chain, *history);
-        Ok(Stage::Runs(Box::new(Running {
+        let before = runtime.items_of(to, &*command);
+        let chain = Arc::new(Chain::called(called, &*command).raised(strict));
+        runtime.run_call(to, command.clone_command(), &chain, history);
+        Stage::Runs(Box::new(Running {
             to,
-            command: asked.command,
+            command,
             chain,
             before,
             long: attributes.long,
@@ -698,7 +803,7 @@ impl Calls {
             told: None,
             tells: false,
             canceled: false,
-        })))
+        }))
     }
 
     /// Answers a question of the service's.
@@ -742,6 +847,18 @@ impl Calls {
                     open.stage = Stage::Shows(Showed { end, touched, frames, until });
                     self.open.push(open);
                 }
+                Stage::Prompts(asked, prompting) => {
+                    let came = prompting.came.borrow_mut().take();
+                    match came {
+                        None => self.open.push(open),
+                        Some(Ok(())) => {
+                            open.stage = Stage::Administered(asked.clone(), prompting.plan.clone());
+                            open.looked = false;
+                            self.open.push(open);
+                        }
+                        Some(Err(not)) => self.ended(call, not_administered(&not), Vec::new()),
+                    }
+                }
                 Stage::Answers(answering) => match answer_of(runtime, answering, now) {
                     Some(end) => self.ended(call, end, Vec::new()),
                     None => self.open.push(open),
@@ -763,6 +880,7 @@ impl Calls {
                 Stage::Comes
                 | Stage::Asked(_)
                 | Stage::Allowed(..)
+                | Stage::Administered(..)
                 | Stage::ReadAsked(_)
                 | Stage::ReadAllowed(..) => self.open.push(open),
             }
@@ -829,6 +947,21 @@ impl Calls {
 /// The end of a call that is refused for `why`.
 fn refused(why: &Text) -> Halt {
     Halt::ends(End::Refused { why: why.in_english() })
+}
+
+/// The end of a call whose plan was not done.
+fn not_administered(not: &NotAdministered) -> End {
+    let why = not.reason().in_english();
+    match not {
+        NotAdministered::Canceled => End::Declined,
+        NotAdministered::NotNow
+        | NotAdministered::PersonOnly
+        | NotAdministered::NotAdministrator
+        | NotAdministered::NotAllowed => End::Refused { why },
+        NotAdministered::Gone | NotAdministered::Failed(_) | NotAdministered::Partly(_) => {
+            End::Failed { why }
+        }
+    }
 }
 
 /// The end of a query with `answer`.

@@ -388,7 +388,8 @@ impl Runtime {
 
     /// The call `call` of `client`, which came over the connection there is.
     pub(crate) fn client_call(&self, client: Client, call: CallNumber) -> ClientCall {
-        ClientCall { client, call, connection: self.asking.connection }
+        let connection = self.asking.connection;
+        ClientCall { client, call, connection, may_act: None, administered: None }
     }
 
     /// Whether work of the client's call that began `chain` waits for a

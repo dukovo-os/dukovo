@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use consent::Note;
 use dukui_actions_protocol::Digest;
-use manifest::bundle::actions::{ALWAYS_ASKED, Action, ActionKind, ActionOwner, Risk, SENDING};
+use manifest::bundle::actions::{Action, ActionKind, ActionOwner, Class, Risk, SENDING};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use window_protocols::consent::{Answer, Rule};
@@ -35,6 +35,7 @@ use window_protocols::consent::{Answer, Rule};
 use crate::carried::Carries;
 use crate::catalog::{App, From};
 use crate::now::Now;
+use crate::state::Conn;
 use crate::store::{Store, Version};
 use crate::told::Told;
 use crate::who::{AppKey, Identity, Named};
@@ -124,6 +125,13 @@ pub enum Asks<'a> {
 pub enum Keeps<'a> {
     /// Once, as every call does.
     Once,
+    /// Once, and what the person chooses not to be asked again holds in this
+    /// conversation of the client's alone.
+    InConversation {
+        /// The connection the client has it over, unless that ended, and then
+        /// nothing can be relaxed.
+        conversation: Option<Conn>,
+    },
     /// Again each time it changes, for a subscription to the resource of
     /// this address.
     AsItChanges {
@@ -198,6 +206,9 @@ pub struct Asked {
     pub added: Vec<String>,
     /// What the action was when the card was made.
     terms: Digest,
+    /// Whether it asks about one change more than go in a minute on what the
+    /// person relaxed.
+    pub often: bool,
     /// Which read was the client's last when the card was made: its other
     /// calls go on while the person reads the card, which names no source
     /// that came later.
@@ -273,7 +284,11 @@ impl Asks<'_> {
         match (self, told) {
             (
                 Asks::Access { .. },
-                Told::NotAllowed | Told::NotAnswered | Told::Away | Told::TakenBack,
+                Told::NotAllowed
+                | Told::TheSystemDoesNot
+                | Told::NotAnswered
+                | Told::Away
+                | Told::TakenBack,
             ) => Told::Declined,
             (_, told) => told,
         }
@@ -340,7 +355,7 @@ impl Grants {
         }
         let clients = self.clients.iter().filter_map(|(client, access)| match client {
             Identity::App(app) => {
-                Some(StoredClient { client: app.clone(), access: access.clone() })
+                Some(StoredClient { client: app.clone(), access: access.lasting() })
             }
             _ => None,
         });
@@ -560,6 +575,8 @@ impl Grants {
             // The person did not see these, so they refused nothing.
             Answer::Waited => return Some(Told::NotAnswered),
             Answer::Away => return Some(Told::Away),
+            // The system refused, and no card showed.
+            Answer::NotAllowed => return Some(Told::TheSystemDoesNot),
             Answer::Refused | Answer::Closed => Told::Declined,
             Answer::Unanswered => Told::NotAnswered,
             Answer::Never | Answer::AskManager => Told::NotAllowed,
@@ -619,6 +636,9 @@ impl Grants {
         let access = access.filter(|access| access.uses_apps.is_some()).ok_or(Told::TakenBack)?;
         self.unsaved |= who.identity.lasts();
         let last_read = access.last_read;
+        if matches!(needs, Needs::Call(asked) if asked.often) {
+            access.changes_are_meant();
+        }
         match (needs, &request.asks) {
             (Needs::Grant { apps }, asks) => {
                 let offered = usize::try_from(choice).ok().and_then(|at| apps.get(at));
@@ -643,6 +663,7 @@ impl Grants {
                     granted.relax(Relaxed {
                         action: action.id.0.clone(),
                         resource: keeps.resource(),
+                        conversation: keeps.conversation(),
                         terms: asked.terms.clone(),
                         at: now.wall,
                         tick: now.tick,
@@ -855,6 +876,12 @@ impl Grants {
         }
     }
 
+    /// The conversation `conversation` ended, and with it what holds in it
+    /// alone. The client may have others.
+    pub fn conversation_ended(&mut self, conversation: Conn) {
+        self.clients.values_mut().for_each(|access| access.conversation_ended(conversation));
+    }
+
     /// The process `process` ended, and with it each client that is it.
     pub fn ended(&mut self, process: u64) {
         self.clients.retain(|client, _| client.ends_with() != Some(process));
@@ -894,8 +921,15 @@ impl Grants {
 impl Keeps<'_> {
     fn resource(self) -> Option<String> {
         match self {
-            Keeps::Once => None,
+            Keeps::Once | Keeps::InConversation { .. } => None,
             Keeps::AsItChanges { resource } => Some(resource.to_owned()),
+        }
+    }
+
+    fn conversation(self) -> Option<Conn> {
+        match self {
+            Keeps::InConversation { conversation } => conversation,
+            Keeps::Once | Keeps::AsItChanges { .. } => None,
         }
     }
 }
@@ -922,27 +956,31 @@ fn goes(
 ) -> Result<(), Asked> {
     let sends_out = app.actions.sends_out;
     let has_read = !access.reads.is_empty();
-    let relaxes = !always_asks(app, action);
-    let asks = match risk(app, action) {
+    let class = action.class_at(risk(app, action));
+    let is_over = keeps == Keeps::InConversation { conversation: None };
+    let relaxes = class != Class::AlwaysAsked && !is_over;
+    let asks = match class {
         // What reads or shows needs no card, unless the ID it names is one
         // the client made up or changed, in an app that could send it on.
-        Risk::Read | Risk::View => {
+        Class::Looks => {
             let vouched = action.local && app.from != From::Other;
-            !relaxes || sends_out && carries.data && has_read && !vouched
+            sends_out && carries.data && has_read && !vouched
         }
-        Risk::Sensitive | Risk::Change | Risk::Confirm | Risk::Destructive => true,
+        Class::Reads | Class::Changes | Class::AlwaysAsked | Class::NeverOffered => true,
     };
     if !asks {
         return Ok(());
     }
     let terms = terms(app, action);
     let mut may_carry = carries.data;
+    let mut often = false;
     if relaxes {
-        let resource = keeps.resource();
+        let (resource, conversation) = (keeps.resource(), keeps.conversation());
         let relaxed = access.app(&app.key).and_then(|granted| {
             granted.relaxed.iter().find(|relaxed| {
                 relaxed.action == action.id.0
                     && relaxed.resource == resource
+                    && relaxed.conversation == conversation
                     && relaxed.terms == terms
             })
         });
@@ -957,7 +995,11 @@ fn goes(
             }
         };
         if goes {
-            return Ok(());
+            // Nobody looks at each change of a client that was let go on.
+            often = class == Class::Changes && !access.changes_on(now.tick);
+            if !often {
+                return Ok(());
+            }
         }
     }
     let mut notes = carries.notes.clone();
@@ -967,7 +1009,7 @@ fn goes(
     let last_read = access.last_read;
     let added = access.app(&app.key).map_or_default(|granted| granted.added(app));
     let reads = action.kind == ActionKind::Query;
-    Err(Asked { reads, relaxes, notes, added, terms, last_read })
+    Err(Asked { reads, relaxes, notes, added, terms, often, last_read })
 }
 
 /// What a client's call of `action` can do. A document's query reads what
@@ -979,14 +1021,6 @@ fn risk(app: &App, action: &Action) -> Risk {
     } else {
         risk
     }
-}
-
-/// Whether each call of `action` is asked about, on a card that cannot be
-/// relaxed.
-fn always_asks(app: &App, action: &Action) -> bool {
-    action.always_ask
-        || matches!(risk(app, action), Risk::Confirm | Risk::Destructive)
-        || action.uses.iter().any(|used| ALWAYS_ASKED.contains(&used.0.as_str()))
 }
 
 /// What `action` is, as far as the person's answer is about it: an update

@@ -22,7 +22,7 @@ pub use window_protocols::shell::held::{
     Window as ShellWindow,
 };
 pub use window_protocols::shell::{
-    BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
+    Acted, BLUR_WHOLE, Backdrop, CopyState, EVERY_DESKTOP, FOLDER_MOST, How, Key as ShellKeyKind,
     Keyboard as PanelKeyboard, LENGTH_MOST, Layer, Layout as WindowLayout, MOVE_MOST_MS,
     PICTURES_MOST, Pasted, Phase as ShellKeyPhase, Progress, SHOT_BAR, SHOT_DELAYS, SHOT_TAKEN,
     SceneKind, ScreenId, Shot, WHOLE, copied, edge, state,
@@ -148,6 +148,17 @@ pub enum ShellEvent {
         /// The activation token for the program that is started.
         activation: String,
     },
+    /// What became of a [`ShellRequest::Act`].
+    Acted {
+        /// The serial that it named.
+        serial: u32,
+        /// What came of the acts.
+        outcome: Acted,
+    },
+    /// The connection that actionsd(8) calls the desktop's own commands
+    /// over, for AI clients: when the app starts, and again when actionsd
+    /// does.
+    Calls(Handed),
     /// What became of a [`ShellRequest::Launch`] or a [`ShellRequest::Run`].
     Launched {
         /// The request's token.
@@ -309,6 +320,10 @@ pub enum ShellRequest {
     LeaveScene(ScreenId, u32),
     /// Has the windows of a scene in their places at once.
     EndScene(ScreenId),
+    /// Has the window server do what the person let an AI client have done:
+    /// the acts that go by this serial of its own, which came with the call
+    /// and is good once. [`ShellEvent::Acted`] answers.
+    Act(u32),
     /// Starts an app.
     Launch {
         /// What [`ShellEvent::Launched`] names it by.

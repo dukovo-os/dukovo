@@ -30,10 +30,15 @@ use crate::who::{AppKey, Named};
 mod acting;
 mod apps;
 mod asking;
+mod desktop;
 mod doubt;
 mod held;
 mod logged;
+mod presses;
+mod prompt;
 mod running;
+mod stopped;
+mod strict;
 mod watching;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -441,6 +446,9 @@ fn words(text: &str) -> Shown {
         question: String::new(),
         items: Vec::new(),
         acts_on: None,
+        stricter: None,
+        acts: Vec::new(),
+        by_prompt: false,
     }
 }
 

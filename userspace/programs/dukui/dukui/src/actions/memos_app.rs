@@ -21,8 +21,8 @@ use crate::rng::Rng;
 use crate::runtime::Runtime;
 use crate::window::Window;
 use crate::{
-    ActsOn, App, CommandArg, CommandState, Commands, Component, Cx, Declare, Later, Model, ModelCx,
-    Names, Part, Shared, Text, Url, col, list, queries, text,
+    ActsOn, App, CommandArg, CommandState, Commands, Component, Cx, Declare, DesktopAct, Later,
+    Model, ModelCx, Names, Part, Shared, Stricter, Text, Url, col, list, queries, text,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, CommandArg)]
@@ -150,9 +150,35 @@ impl Model for Memos {
         }
     }
 
+    /// A memo that is to be a diary is always asked about, and one that is to
+    /// be in front has the desktop show a window.
+    fn acts_on(&self, command: &MemoCommand, on: &mut ActsOn) {
+        if let MemoCommand::Rename { title, memo } = command
+            && title == "Front"
+        {
+            on.act(DesktopAct::Show { window: memo.0.into() });
+        }
+        if let MemoCommand::Rename { title, .. } = command
+            && title == "Diary"
+        {
+            on.stricter(Stricter::AlwaysAsked);
+            on.stricter(Stricter::Reads);
+        }
+    }
+
+    /// The first memo is a private one.
+    fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
+        if query == "memo.titles" && arguments.get("from").is_some_and(|from| from == 1) {
+            on.stricter(Stricter::Reads);
+        }
+    }
+
     fn run(&mut self, command: MemoCommand, cx: &mut ModelCx<Memos>) {
         match command {
             MemoCommand::Rename { memo, title } => {
+                // The serial it had for the desktop stands behind the title.
+                let title =
+                    cx.may_act().map_or(title.clone(), |serial| format!("{title} {serial}"));
                 let before = self.titles.insert(memo, title).unwrap_or_default();
                 cx.touched(memo);
                 cx.undo(MemoCommand::Rename { memo, title: before });

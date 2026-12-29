@@ -26,6 +26,7 @@ use file_work::versions::{Drafted, VersionsUse};
 use settings_file::documents::PERCENT as ROOMS;
 
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::key::Key::{self, Documents};
 use crate::rows::{Row, choice, heading, own, slider, ticks};
 use crate::store::Store;
@@ -55,23 +56,28 @@ fn rows() -> Vec<Row> {
     let percent = |of: &u32| t!("percent", value = f64::from(*of) / 100.0);
     vec![
         heading(t!("documents-saving")),
-        choice(HOW, t!("documents-save"), [by_itself, when_asked]).across(),
-        ticks([(WHEN_LEAVING, t!("documents-when-leaving"))]).dimmed_as_above(saves_by_itself),
+        choice(HOW, t!("documents-save"), [by_itself, when_asked]).across().ai(Ai::Change),
+        ticks([(WHEN_LEAVING, t!("documents-when-leaving"))])
+            .dimmed_as_above(saves_by_itself)
+            .ai(Ai::Change),
         heading(t!("documents-versions")),
         choice(
             KEEP,
             t!("documents-keep"),
             [("true", t!("documents-keep-fewer")), ("false", t!("documents-keep-none"))],
         )
-        .spoken(t!("documents-keep-spoken")),
+        .spoken(t!("documents-keep-spoken"))
+        .ai(Ai::Change),
         slider(PERCENT, t!("documents-room"))
             .whole(ROOMS, 1)
             .percent()
             .ends(percent(ROOMS.start()), percent(ROOMS.end()))
-            .dimmed_as_above(keeps_none),
+            .dimmed_as_above(keeps_none)
+            .ai(Ai::Change),
         own("documents-kept", [], Kept::new)
             .words(t!("documents-room-now"))
-            .words(t!("documents-never-saved")),
+            .words(t!("documents-never-saved"))
+            .ai(Ai::Read),
         heading(t!("documents-paper")),
         choice(
             PAPER,
@@ -81,7 +87,8 @@ fn rows() -> Vec<Row> {
         .across()
         .spoken(t!("documents-paper-spoken"))
         .words(t!("documents-paper-spoken"))
-        .unset(paper_of_the_country),
+        .unset(paper_of_the_country)
+        .ai(Ai::Change),
     ]
 }
 

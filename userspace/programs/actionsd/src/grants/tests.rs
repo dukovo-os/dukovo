@@ -6,6 +6,8 @@
 
 use serde_json::json;
 
+use manifest::bundle::actions::ALWAYS_ASKED;
+
 use super::*;
 use crate::samples::{
     NOW, Scratch, action, app, assistant, declared, key, mail, notes, plugin, program, remote,
@@ -20,12 +22,13 @@ static NOTHING: Carries = Carries { data: false, notes: Vec::new() };
 static DATA: Carries = Carries { data: true, notes: Vec::new() };
 
 /// Every answer that is no yes, with what a call hears.
-const NOES: [(Answer, Told); 7] = [
+const NOES: [(Answer, Told); 8] = [
     (Answer::Refused, Told::Declined),
     (Answer::Closed, Told::Declined),
     (Answer::Unanswered, Told::NotAnswered),
     (Answer::Waited, Told::NotAnswered),
     (Answer::Away, Told::Away),
+    (Answer::NotAllowed, Told::TheSystemDoesNot),
     (Answer::Never, Told::NotAllowed),
     (Answer::AskManager, Told::NotAllowed),
 ];
@@ -882,6 +885,83 @@ fn five_calls_a_minute_that_carry_nothing_go_once_the_client_has_read() {
     }
     desk.wait(MINUTE);
     assert!(desk.goes(&who, to_mail));
+}
+
+#[test]
+fn thirty_changes_a_minute_go_on_what_was_relaxed_and_the_next_asks_whether_it_is_meant() {
+    let (mut desk, notes, mail, who) = (Desk::new(), notes(), mail(), program(1));
+    desk.lets(&who, &[&notes, &mail]);
+    let (title, subject) = (call(&notes, "note.set-pinned"), call(&mail, "draft.set-subject"));
+    desk.relaxes(&who, title);
+    desk.relaxes(&who, subject);
+    // Two apps do not make sixty of them.
+    for _ in 0..15 {
+        assert!(desk.goes(&who, title) && desk.goes(&who, subject));
+    }
+    assert!(desk.asked(&who, title).often && desk.asked(&who, subject).often);
+    assert_eq!(desk.answer(&who, title, Answer::Refused), Err(Told::Declined));
+    assert!(desk.asked(&who, title).often, "a no lets nothing on");
+    let other = program(2);
+    desk.lets(&other, &[&notes]);
+    desk.relaxes(&other, title);
+    assert!(desk.goes(&other, title), "each client has its own");
+
+    assert_eq!(desk.answer(&who, title, Answer::Allowed), Ok(Then::Run));
+    for _ in 0..30 {
+        assert!(desk.goes(&who, title), "they are meant");
+    }
+    assert!(desk.asked(&who, title).often);
+    desk.wait(MINUTE);
+    assert!(desk.goes(&who, title));
+}
+
+#[test]
+fn what_only_reads_or_shows_is_counted_as_no_change() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), program(1));
+    desk.lets(&who, &[&notes]);
+    desk.relaxes(&who, call(&notes, "note.text"));
+    desk.relaxes(&who, call(&notes, "note.set-pinned"));
+    for _ in 0..100 {
+        assert!(desk.goes(&who, call(&notes, "note.text")));
+        assert!(desk.goes(&who, call(&notes, "note.show")));
+    }
+    assert!(desk.goes(&who, call(&notes, "note.set-pinned")));
+}
+
+#[test]
+fn an_answer_relaxed_for_a_conversation_holds_in_no_other_and_is_not_stored() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), declared());
+    desk.lets(&who, &[&notes]);
+    let in_it = |conversation| Keeps::InConversation { conversation };
+    let said = |conversation: u64| match call(&notes, "note.text") {
+        Asks::Call { app, action, carries, .. } => {
+            Asks::Call { app, action, carries, keeps: in_it(Some(Conn(conversation))) }
+        }
+        other => other,
+    };
+    desk.relaxes(&who, said(4));
+    assert!(desk.goes(&who, said(4)));
+    desk.asked(&who, said(5));
+    desk.asked(&who, call(&notes, "note.text"));
+    desk.relaxes(&who, said(5));
+    desk.grants.conversation_ended(Conn(4));
+    desk.asked(&who, said(4));
+    assert!(desk.goes(&who, said(5)), "it ends no other");
+
+    let scratch = Scratch::new("grants-conversation");
+    let store = Store::new(scratch.dir());
+    desk.grants.save(&store).unwrap();
+    let mut desk = Desk::with(Grants::open(&store).0);
+    desk.asked(&who, said(5));
+}
+
+#[test]
+fn a_conversation_that_is_over_can_be_relaxed_for_nothing() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), program(1));
+    desk.lets(&who, &[&notes]);
+    let Asks::Call { app, action, carries, .. } = call(&notes, "note.text") else { panic!() };
+    let keeps = Keeps::InConversation { conversation: None };
+    assert!(!desk.asked(&who, Asks::Call { app, action, carries, keeps }).relaxes);
 }
 
 #[test]

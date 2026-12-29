@@ -291,6 +291,7 @@ impl Service {
             for told in shown.told() {
                 match told {
                     CardTold::Shown => write("its card shows"),
+                    CardTold::MayAct(serial) => write(&format!("it may act with {serial}")),
                     CardTold::Answered { answer, .. } => answered = Some(answer),
                 }
             }

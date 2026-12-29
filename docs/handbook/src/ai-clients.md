@@ -24,6 +24,12 @@ desktop at the screen. A program that signed in from outside, over SSH for
 example, is refused until you run `actions remote on` at your desk and say
 yes on the card.
 
+## Stop everything
+
+`actions stop` ends every call of every client at once and closes the cards
+that wait. Copies and moves that a client started pause, and nothing is
+taken of any client, also after a restart, until you type `actions stop off`.
+
 ## What you are asked
 
 Nothing is on until you turn it on. The first time a client asks for
@@ -67,6 +73,43 @@ Some things stay with you:
 No file is replaced: where a name is taken, the new one gets a number behind it.
 What a client did can be undone in Atlas with Ctrl+Z, as your own work can. The
 line in the menu says whose work it was.
+
+## Your desktop
+
+A client that you let use _The desktop_ can see which windows and apps there
+are, open apps, move and arrange windows, go to another desktop, lock the
+screen, change the volume, brightness, power mode, dark theme and do not
+disturb, and tell you what notifications came. Window titles, desktop names
+and notifications are read only after you say yes, each on a card of its own
+kind. Closing a window, signing out, restarting and shutting down are asked
+about every time, and you still see what is not saved.
+
+No client is shown a private window's title, or a notification with a code to
+sign in or pay with, or one about passwords, permissions or your managers. The
+card says how many notifications were left out.
+
+## Your settings
+
+A client that you let use Settings can find a setting, change it, and show it to
+you on its page. Ask it for "bigger text and a light theme", and one card lists
+both, each with what it is and what it becomes. If you choose *Don't ask again*,
+later changes of how things look come without a card.
+
+You are asked each time, whatever you chose, before a client:
+
+- turns off or weakens an aid that you use, such as larger text, high contrast
+  or the magnifier. You may need it to read the next question
+- changes what the keys of your keyboard do, or turns the touchpad off
+- has files or earlier versions kept for a shorter time
+- has more kept of what you copy and search for
+
+A client asks before it reads which aids you use. It cannot find or change
+which apps start when you sign in, the programs you added, when your screen
+locks, or what the page For developers has. For those it hears that there is no
+such setting.
+
+A client can take back what it changed itself, unless you or somebody else
+changed the setting since.
 
 ## Seeing and taking back
 

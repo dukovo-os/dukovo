@@ -10,7 +10,8 @@ use std::cell::Cell;
 
 use smithay::desktop::Window;
 
-use super::{Framed, Windows, most_of};
+use super::{Framed, Windows, elevated, most_of};
+use crate::shell_protocol::windows::is_listed;
 
 /// Whether a window is on all desktops of its screen, kept with the
 /// window.
@@ -61,6 +62,28 @@ impl Windows {
     /// Every window a program has drawn, in the order they opened.
     pub fn opened(&self) -> &[Framed] {
         &self.framed
+    }
+
+    /// The number of the next window. The first goes by the milliseconds that
+    /// the system has run, so that a window server that is started again gives
+    /// none that the one before it gave: no program opens a thousand windows
+    /// in each second.
+    pub(super) fn next_number(&mut self) -> u64 {
+        self.numbered = match self.numbered {
+            0 => u64::try_from(sysapi::time::since_start().as_millis()).unwrap_or(0).max(1),
+            last => last + 1,
+        };
+        self.numbered
+    }
+
+    /// The window of the number `number`, if an AI client may have something
+    /// done with it: one that is no dialog and no utility window, and neither
+    /// private nor elevated, nor is any dialog of it.
+    pub fn for_client(&self, number: u64) -> Option<&Framed> {
+        let framed = self.framed.iter().find(|framed| framed.number == number)?;
+        let closed = |window: &Window| self.private(window) || elevated(window);
+        let its = self.family_of(&framed.window);
+        (is_listed(framed) && !its.iter().any(closed)).then_some(framed)
     }
 
     /// Has `window`, or the window it is fastened to, be on all desktops of

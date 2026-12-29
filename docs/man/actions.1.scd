@@ -21,6 +21,8 @@ actions - use your apps from AI clients and scripts, and see and take back what 
 
 *actions remote* [*on*|*off*]
 
+*actions stop* [*on*|*off*]
+
 *actions data* _number_
 
 # DESCRIPTION
@@ -77,9 +79,16 @@ each client may do, and what you refused for good.
 	run, and the yes goes to *bundled*. It exits with 0 once you allowed
 	it, and says why not otherwise. Run by anything else it is refused.
 
-Listing, *log*, *remote* and taking back a refusal are yours alone: type
+*stop* [*on*|*off*]
+	Stop every AI client, as the desktop's Stop does: each call ends, each
+	card that waits closes as a refusal, copying and moving files for a
+	client pauses, and nothing is taken of any client, also after a
+	restart, until you say *actions stop off*. A program may stop them too,
+	and only you let them go on.
+
+Listing, *log*, *remote*, *stop off* and taking back a refusal are yours alone: type
 them at the prompt of a terminal window. Run by a script or a program,
-the first three are refused. *remove* then takes back only what clients of
+the first four are refused. *remove* then takes back only what clients of
 that name may do, leaves your refusals as they are, and says the same
 whatever there was. *nukesh*(1) says which lines count as typed.
 

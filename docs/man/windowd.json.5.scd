@@ -937,8 +937,8 @@ settings below.
 	The keys it had before are then a program's. A row of nine keys, as
 	*app* has, is changed by its first, that of the digit 1. *super_menu*
 	can only be turned off. The keys that a person gets out of trouble
-	with cannot be changed: *secure*, *console*, *magnify_off* and
-	*screens_back*.
+	with cannot be changed: *secure*, *console*, *stop_clients*,
+	*magnify_off* and *screens_back*.
 
 *keys.own*
 	A list of at most 64 keys that open an app: *keys*, which is *""* for
@@ -1000,6 +1000,7 @@ area              Super+B
 center            Super+N
 notices_close     Super+Shift+N
 card              Super+A
+stop_clients      Super+Shift+Escape
 terminal          Ctrl+Alt+T
 lock              Super+L
 sleep             Sleep

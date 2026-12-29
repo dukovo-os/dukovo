@@ -25,19 +25,20 @@ const HIDE: Key = Key::Desktop("taskbar.hide");
 const SPEED: Key = Key::Windows("pointer.speed");
 const PINNED: Key = Key::Desktop("taskbar.pinned");
 
-fn set(key: Key, value: Value) -> StoreCommand {
+/// What a row sends that sets `key` to `value`.
+pub(crate) fn set(key: Key, value: Value) -> StoreCommand {
     let label = Text::verbatim("Its row");
     StoreCommand::Set(Changes { key, label, dimmed: None, value, percent: false, mirror: None })
 }
 
 /// The window with a store on the files of `folder`.
-struct Running {
-    app: TestApp,
-    store: Shared<Store>,
+pub(crate) struct Running {
+    pub(crate) app: TestApp,
+    pub(crate) store: Shared<Store>,
 }
 
 impl Running {
-    fn on(folder: &Folder) -> Running {
+    pub(crate) fn on(folder: &Folder) -> Running {
         let made: Rc<OnceCell<Shared<Store>>> = Rc::default();
         let (keeps, files) = (Rc::clone(&made), folder.files());
         // A model that is made as a window opens is one that runs.
@@ -52,7 +53,7 @@ impl Running {
         Running { app, store }
     }
 
-    fn run(&mut self, command: StoreCommand) {
+    pub(crate) fn run(&mut self, command: StoreCommand) {
         self.app.run(WindowCommand::Store(command));
     }
 
@@ -62,7 +63,7 @@ impl Running {
 }
 
 /// Has another program set `key` in the person's file.
-fn another_sets(folder: &Folder, key: Key, value: &Value) {
+pub(crate) fn another_sets(folder: &Folder, key: Key, value: &Value) {
     let (group, name) = key.path();
     let file = folder.files().personal(key.file()).to_owned();
     change(&file, |text| with(text, group.as_slice(), name, value).map(Some)).unwrap();
@@ -303,7 +304,7 @@ fn what_shows_after_a_write_is_what_the_thread_that_wrote_read() {
     let read = OnDisk::of(&folder.files());
     another_sets(&folder, SIZE, &json!(62));
     store.writing = true;
-    store.wrote(File::Desktop, Ok(None), read);
+    store.wrote(File::Desktop, Ok(None), read, dukui::system::now());
     assert_eq!(store.value(SIZE), 60);
 }
 
@@ -314,7 +315,7 @@ fn a_reading_that_is_older_than_a_change_is_read_again() {
     let (stamp, read) = (store.stamp, OnDisk::of(&folder.files()));
     store.set(HIDE, json!(true), dukui::system::now());
     store.waiting.clear();
-    store.read(stamp, read);
+    store.read(stamp, read, dukui::system::now());
     assert!(store.is_on(HIDE) && store.stale);
 }
 

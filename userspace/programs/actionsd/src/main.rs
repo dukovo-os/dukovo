@@ -37,6 +37,10 @@ const SHELL: &str = "/system/commands/nukesh";
 /// The commands an administrator can also set.
 const MANAGED: &str = "/system/resources/actions/managed";
 
+/// The queries of the system's apps that are relaxed for one conversation
+/// alone, in the same form.
+const IN_CONVERSATION: &str = "/system/resources/actions/in-conversation";
+
 /// The system's terminal, as cards name it.
 const TERMINAL: (&str, &str) = ("org.dukovo.terminal", "Terminal");
 
@@ -58,7 +62,7 @@ fn descriptors(words: &[String]) -> Result<[RawFd; 4], String> {
 
 /// The commands of the list `text`, one a line: an app's ID, a space and
 /// the action's ID.
-fn managed(text: &str) -> Vec<(String, String)> {
+fn listed(text: &str) -> Vec<(String, String)> {
     let lines = text.lines().map(str::trim).filter(|line| !line.starts_with('#'));
     let entries = lines.filter_map(|line| line.split_once(' '));
     entries.map(|(app, action)| (app.into(), action.trim().into())).collect()
@@ -79,7 +83,7 @@ fn here() -> io::Result<Here> {
     let account = sysapi::process::uid();
     let user = sysapi::users::user_by_id(account)?;
     let name = user.map(|user| user.name);
-    let list = fs::read_to_string(MANAGED).map_err(|why| named(MANAGED, &why))?;
+    let list = |path| fs::read_to_string(path).map_err(|why| named(path, &why));
     let (id, terminal) = TERMINAL;
     Ok(Here {
         account,
@@ -88,7 +92,9 @@ fn here() -> io::Result<Here> {
         bundle: file(BUNDLE)?,
         shell: file(SHELL)?,
         terminal: consent::App { id: id.into(), name: terminal.into() },
-        managed: managed(&list),
+        managed: listed(&list(MANAGED)?),
+        in_conversation: listed(&list(IN_CONVERSATION)?),
+        run: sysapi::random::bytes()?,
     })
 }
 
@@ -184,8 +190,10 @@ mod tests {
     fn a_list_names_an_app_and_a_command_a_line() {
         let list = "# A note.\n\norg.dukovo.settings display.set-scale\n  org.dukovo.files a.b \n";
         let named = [("org.dukovo.settings", "display.set-scale"), ("org.dukovo.files", "a.b")];
-        assert_eq!(managed(list), named.map(|(app, id)| (app.to_owned(), id.to_owned())));
+        assert_eq!(listed(list), named.map(|(app, id)| (app.to_owned(), id.to_owned())));
         // The list that ships holds only notes.
-        assert_eq!(managed(include_str!("../../../actions/managed")), []);
+        assert_eq!(listed(include_str!("../../../actions/managed")), []);
+        let briefly = listed(include_str!("../../../actions/in-conversation"));
+        assert_eq!(briefly, [("org.dukovo.desktop".into(), "desktop.notifications".into())]);
     }
 }

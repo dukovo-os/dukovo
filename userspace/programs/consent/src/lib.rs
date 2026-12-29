@@ -18,15 +18,22 @@
 //! readable: every text is there where it must be and no longer than its
 //! place allows, and no list is longer than the person can be asked to
 //! read.
+//!
+//! A change of the desktop's own app holds [acts](Act) beside its words: what
+//! the window server itself does once the person said yes (ADR 1271).
 
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
 
+mod act;
 mod plain;
 #[cfg(test)]
 mod tests;
 
+pub use act::{
+    ACTS_MOST, Act, DESKTOP, DESKTOP_NAME_MOST, Desktop, Layout, read_loosened, write_loosened,
+};
 pub use plain::{plain, plain_address, shown_as_is};
 
 /// How many bytes a card's file has at the most.
@@ -314,6 +321,12 @@ pub struct Change {
     /// card has Close alone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub managed: String,
+    /// What the window server does for it, all of it or nothing, at most
+    /// [`ACTS_MOST`]: only for [`DESKTOP`], the desktop's own app. The card
+    /// then says these in the window server's words, and none of the app's
+    /// (`does`, `lines`, `through`, `question`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acts: Vec<Act>,
 }
 
 /// Something a client would read.
@@ -447,6 +460,11 @@ pub enum Fault {
     Long(&'static str),
     /// A list has nothing in it, or more than a card holds.
     Count(&'static str),
+    /// It holds acts of the desktop's, and is another app's change.
+    NotTheDesktop,
+    /// It would have the person not be asked again about an act that is
+    /// asked about each time.
+    Loose,
 }
 
 impl core::fmt::Display for Fault {
@@ -456,6 +474,8 @@ impl core::fmt::Display for Fault {
             Fault::Empty(what) => write!(f, "{what} is empty"),
             Fault::Long(what) => write!(f, "{what} is too long"),
             Fault::Count(what) => write!(f, "too few or too many {what}"),
+            Fault::NotTheDesktop => write!(f, "only the desktop's own app has acts"),
+            Fault::Loose => write!(f, "an act is loosened that is asked about each time"),
         }
     }
 }
@@ -552,6 +572,19 @@ fn below(lines: &[Line], notes: &[Note]) -> Result<(), Fault> {
     Ok(())
 }
 
+impl Change {
+    fn check_acts(&self) -> Result<(), Fault> {
+        act::check(&self.acts)?;
+        if !self.acts.is_empty() && self.app.id != DESKTOP {
+            return Err(Fault::NotTheDesktop);
+        }
+        if self.relaxes && !self.acts.iter().all(Act::may_be_loosened) {
+            return Err(Fault::Loose);
+        }
+        Ok(())
+    }
+}
+
 impl Marked {
     fn check(&self) -> Result<(), Fault> {
         self.app.check()?;
@@ -600,7 +633,8 @@ impl Asks {
                 below(&change.lines, &change.notes)?;
                 fits("a command's title", &change.through, NAME_MOST)?;
                 fits("an app's question", &change.question, VALUE_MOST)?;
-                fits("a reason", &change.managed, NAME_MOST)
+                fits("a reason", &change.managed, NAME_MOST)?;
+                change.check_acts()
             }
             Asks::Read(read) => {
                 read.app.check()?;

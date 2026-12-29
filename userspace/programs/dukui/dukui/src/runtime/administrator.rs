@@ -7,6 +7,7 @@
 //! person takes their time over a question. In a test each waits for the
 //! test's answer.
 
+use std::sync::Arc;
 #[cfg(feature = "testing")]
 use std::sync::Weak;
 use std::thread;
@@ -21,10 +22,12 @@ use crate::administrator::Lives;
 use crate::chain::{Chain, WorkOf};
 use crate::command::uses;
 use crate::file::administrator;
-use crate::file::service::OpenLink;
+use crate::file::service::{Open, OpenLink};
 use crate::file::{FileCheck, FileMistake, FileRef, NotChecked, NotSaved, SavedAsAdministrator};
+use crate::ids::Address;
 use crate::log;
-use crate::{AdministratorPlan, AdministratorsWork, NotAdministered, UnlockedPage};
+use crate::task::Making;
+use crate::{AdministratorPlan, AdministratorsWork, NotAdministered, Origin, UnlockedPage};
 
 /// Who waits for an answer.
 #[derive(Debug)]
@@ -140,6 +143,44 @@ impl Asks {
 }
 
 impl Runtime {
+    /// Has the trusted prompt ask about `plan` for the client's call of
+    /// `chain`, before the command that `to` is to run for it does, and hands
+    /// `land` what came of it. A call that is given up takes the question
+    /// away.
+    pub(crate) fn asks_before(
+        &mut self,
+        to: Address,
+        chain: &Arc<Chain>,
+        plan: AdministratorPlan,
+        land: impl FnOnce(Result<(), NotAdministered>) + 'static,
+    ) {
+        let Origin::Client(client) = chain.origin() else { return };
+        let by = By::Client(client.name().to_owned());
+        let (tell, told) = oneshot::channel();
+        let open = Open::default();
+        #[cfg(feature = "testing")]
+        let task = Arc::new(());
+        let waits = Waits {
+            tell,
+            link: open.link(),
+            #[cfg(feature = "testing")]
+            task: Arc::downgrade(&task),
+        };
+        let answer = async move {
+            // It closes the question if the call is given up.
+            let _open = open;
+            told.await.unwrap_or(Err(NotAdministered::Gone))
+        };
+        let land = move |came| {
+            #[cfg(feature = "testing")]
+            drop(task);
+            land(came);
+        };
+        self.answer_later(to, chain, Making::Awaits(Box::pin(answer)), land);
+        chain.note_use(WorkOf::start(), uses::SYSTEM_ELEVATE);
+        self.puts(vec![Asks::Plan { plan, by, waits }]);
+    }
+
     /// How many tasks wait for a test's answer, or for it to lock the page
     /// that it unlocked.
     #[cfg(feature = "testing")]

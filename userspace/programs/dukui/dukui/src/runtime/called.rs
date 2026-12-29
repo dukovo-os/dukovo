@@ -321,6 +321,12 @@ impl Runtime {
         Some(self.called.works.swap_remove(at))
     }
 
+    /// The person stopped the client of the call of `chain`: its tasks are
+    /// told so before they end.
+    pub(crate) fn hold_call(&self, chain: &Arc<Chain>) {
+        self.tasks.hold(chain);
+    }
+
     /// The client gave up the call of `chain`: its tasks end, and what has
     /// not run of it does not.
     pub(crate) fn give_up_call(&mut self, chain: &Arc<Chain>) {

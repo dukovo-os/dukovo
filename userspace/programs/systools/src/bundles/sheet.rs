@@ -19,6 +19,7 @@ use manifest::bundle::permissions;
 use manifest::bundle::{Manifest, Need, RunsWith};
 
 use dkv::flaws::List;
+pub use dkv::size;
 use serde::Serialize;
 
 use super::documents::{InFolder, Withdrawn};
@@ -65,21 +66,6 @@ pub fn shown(text: &str, max: usize) -> String {
         out = out.chars().take(max.saturating_sub(3)).collect::<String>() + "...";
     }
     out
-}
-
-/// A size as people read it: bytes, KB, MB or GB, by thousands.
-pub fn size(bytes: u64) -> String {
-    const UNITS: [&str; 3] = ["KB", "MB", "GB"];
-    if bytes < 1000 {
-        return format!("{bytes} bytes");
-    }
-    let mut value = bytes as f64 / 1000.0;
-    let mut unit = 0;
-    while value >= 1000.0 && unit < UNITS.len() - 1 {
-        value /= 1000.0;
-        unit += 1;
-    }
-    format!("{value:.1} {}", UNITS[unit])
 }
 
 fn day(seconds: u64) -> String {
@@ -1437,11 +1423,7 @@ mod tests {
     }
 
     #[test]
-    fn sizes_and_shown_text() {
-        assert_eq!(size(999), "999 bytes");
-        assert_eq!(size(1000), "1.0 KB");
-        assert_eq!(size(2_500_000), "2.5 MB");
-        assert_eq!(size(7_000_000_000_000), "7000.0 GB");
+    fn a_text_is_shown_on_one_line_as_far_as_it_fits() {
         assert_eq!(shown("a\tb\u{7}c", 10), "a b c");
         assert_eq!(shown("abcdefghijk", 8), "abcde...");
         assert_eq!(shown("abcdefgh", 8), "abcdefgh");

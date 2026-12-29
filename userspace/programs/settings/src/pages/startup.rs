@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use super::added::{STARTUP_MOST, in_list};
 use super::{Group, Page, installed};
+use crate::ai::Ai;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
 use crate::rows::{Row, note, own, switch};
@@ -44,8 +45,9 @@ fn rows() -> Vec<Row> {
         note(t!("startup-apps-note")),
         own("startup-apps", [STARTUP, OFF], List::new)
             .words(t!("startup-apps"))
-            .words(t!("startup-apps-words")),
-        switch(Desktop("session.open_again"), t!("open-again")).label(t!("sign-in")),
+            .words(t!("startup-apps-words"))
+            .ai(Ai::Never),
+        switch(Desktop("session.open_again"), t!("open-again")).label(t!("sign-in")).ai(Ai::Never),
     ]
 }
 

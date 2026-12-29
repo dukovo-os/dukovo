@@ -32,10 +32,10 @@ fn remote(over: Over, from: &str) -> Client {
 /// The card, a line for each part and one for the buttons: a default
 /// button stands in brackets.
 fn written(client: Client, asks: Asks) -> Vec<String> {
-    lines(&worded(&Card { client, name: "Assistant".into(), asks }, false))
+    lines(&worded(&Card { client, name: "Assistant".into(), asks }, &[], false))
 }
 
-fn lines(worded: &Worded) -> Vec<String> {
+pub(super) fn lines(worded: &Worded) -> Vec<String> {
     let Worded { sheet, means, .. } = worded;
     assert_eq!(sheet.buttons.len(), means.len());
     let default = means[sheet.default];
@@ -71,6 +71,12 @@ fn part(part: &Part) -> Vec<String> {
             return apps.iter().map(|app| format!("( ) {}, {}", app.name, app.says)).collect();
         }
         Part::Tiles(_) => unreachable!("an AI client's card has no tiles"),
+        Part::Laid(places) => {
+            return places
+                .iter()
+                .map(|(_, name, words)| format!("[{name}] {}", words.plain()))
+                .collect();
+        }
         Part::Tick(words) => format!("[ ] {words}"),
         Part::Details(details) => {
             return details.iter().map(|(label, value)| format!("> {label}: {value}")).collect();
@@ -153,6 +159,7 @@ fn a_rule_of_the_managers_takes_the_yes_away() {
             name: "Assistant".into(),
             asks: Asks::Use { rule: Rule::Never },
         },
+        &[],
         false,
     );
     assert!(never.sheet.locked);
@@ -259,6 +266,7 @@ fn trash() -> Change {
     let words = |text: &str| Piece::Words(text.to_owned());
     let name = |text: &str| Piece::Name(text.to_owned());
     Change {
+        acts: Vec::new(),
         app: app("Notes"),
         does: vec![
             words("Move "),
@@ -292,6 +300,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
     let client = || "Terminal's client".to_owned();
     let line = |label: &str, value: &str| Line { label: label.into(), value: value.into() };
     let forward = Change {
+        acts: Vec::new(),
         app: app("Mail"),
         does: vec![Piece::Words("Forward a message.".to_owned())],
         lines: vec![line("To", "ap@example.com"), line("Cc", "")],
@@ -339,6 +348,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
     let asks = Asks::Change(managed);
     let worded = worded(
         &Card { client: Client::App { app: app("Assistant") }, name: "Assistant".into(), asks },
+        &[],
         false,
     );
     assert!(worded.sheet.locked);
@@ -357,7 +367,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
 fn a_card_that_follows_a_yes_says_that_the_request_changed() {
     let card = Card { client: program(), name: "Assistant".into(), asks: Asks::Change(trash()) };
     let says = "! What was asked for changed since your answer. This is what it is now.";
-    assert_eq!(lines(&worded(&card, true))[0], says);
+    assert_eq!(lines(&worded(&card, &[], true))[0], says);
 }
 
 #[test]
@@ -553,6 +563,7 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
     let long = "x".repeat(SHOWN_MOST + 1);
     let short = format!("{}…", "x".repeat(SHOWN_MOST));
     let change = Change {
+        acts: Vec::new(),
         lines: vec![
             Line { label: "Text".to_owned(), value: long.clone() },
             Line { label: "Note".to_owned(), value: "a\nb\u{202e}c\u{1b}[1m\u{e0041}".to_owned() },
@@ -633,6 +644,7 @@ fn every_card() -> Vec<Card> {
     ];
     let change = |managed: String| {
         Asks::Change(Change {
+            acts: Vec::new(),
             app: app("Notes"),
             does: does.clone(),
             lines: lines.clone(),
@@ -691,7 +703,7 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
     for card in every_card() {
         // An argument's label is the app's, and is so under Details too.
         let of_a_line = |label: &str| label.starts_with("To MINE");
-        for part in worded(&card, true).sheet.parts {
+        for part in worded(&card, &[], true).sheet.parts {
             let own = match &part {
                 Part::Who { words, .. }
                 | Part::Sentence(words)
@@ -699,6 +711,7 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
                 | Part::Quiet(words)
                 | Part::Quote { whose: words, .. }
                 | Part::Flag { words, .. } => words.own(),
+                Part::Laid(places) => places.iter().map(|(.., words)| words.own()).collect(),
                 Part::Details(details) => {
                     let labels = details.iter().map(|(label, _)| label.as_str());
                     labels.filter(|label| !of_a_line(label)).collect()
