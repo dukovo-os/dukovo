@@ -200,6 +200,7 @@ impl FromStr for Frame {
             input: found.time("input")?,
             configured: found.time("configured")?,
             build,
+            marks: false,
             render: found.number("render")?,
             commit: found.number("commit")?,
             predicted: found.number("predicted")?,

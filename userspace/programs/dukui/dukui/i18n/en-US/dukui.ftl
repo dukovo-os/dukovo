@@ -185,12 +185,14 @@ dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
 dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }
 dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
 dukui-format-time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
+dukui-format-weekday-narrow = { DATETIME($when, weekday: "narrow", timeZone: "UTC") }
 dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
 dukui-format-month = { DATETIME($when, month: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
 dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
 dukui-format-month-day-long = { DATETIME($when, month: "long", day: "numeric", timeZone: "UTC") }
+dukui-format-month-day-full = { DATETIME($when, weekday: "long", month: "long", day: "numeric", timeZone: "UTC") }
 dukui-format-list = { LIST($items) }
 
 # How long ago or from now an instant is (section 14.3).
@@ -271,6 +273,8 @@ dukui-suggestions-count = { $count ->
 # (section 12).
 dukui-calendar-today = Today
 dukui-calendar-marked = Has entries
+# The name of a week's row of days for the screen reader; $day is its first.
+dukui-week-of = Week of { $day }
 
 # The token field (section 12).
 dukui-token-added = Added { $name }
@@ -427,6 +431,7 @@ dukui-bar-lead-and-rest = { $lead } { $rest }
 dukui-notice-not-saved = Your changes are not being saved. { $reason }
 dukui-notice-try-again = Try Again
 dukui-notice-set-aside = A settings file was damaged, so its settings are back to the defaults. The damaged file was kept as { $file }.
+dukui-notice-set-aside-yesterday = A file of this app was damaged, so what it holds is as it was yesterday or the last time before. The damaged file was kept as { $file }.
 dukui-notice-seen = OK
 dukui-notice-not-restored = Your windows from last time were not opened, because the app quit while it was opening them.
 dukui-notice-restore = Restore Windows
@@ -529,6 +534,12 @@ dukui-meter-high = { $value }, high
 dukui-meter-good = Good
 dukui-meter-fair = Could be better
 dukui-meter-poor = Needs attention
+# A bar that runs out (`meter(..).runs_out(..)`).
+dukui-meter-seconds-left =
+    { $seconds ->
+        [one] 1 second left
+       *[other] { $seconds } seconds left
+    }
 
 # Avatars (section 12): where a person is, which the screen reader says
 # after their name.
@@ -565,6 +576,7 @@ dukui-file-full = The disk is full.
 dukui-file-gone = The drive or network folder with the file is no longer there.
 dukui-file-too-large = The file is too large.
 dukui-file-damaged = The disk could not read the file.
+dukui-file-newer = A newer version of the app wrote the file, so this one leaves it as it is.
 dukui-file-failed = The file could not be used.
 
 # What the reader says of a drag (section 16.4).
@@ -1270,3 +1282,66 @@ dukui-place-downloads = Downloads
 dukui-place-music = Music
 dukui-place-pictures = Pictures
 dukui-place-videos = Videos
+
+# The keys that type nothing to be seen, as a key cap and the screen reader
+# name them (`KeyCode::label`).
+dukui-key-escape = Escape
+dukui-key-backspace = Backspace
+dukui-key-tab = Tab
+dukui-key-enter = Enter
+dukui-key-space = Space
+dukui-key-control-left = Left Ctrl
+dukui-key-control-right = Right Ctrl
+dukui-key-shift-left = Left Shift
+dukui-key-shift-right = Right Shift
+dukui-key-alt-left = Left Alt
+dukui-key-alt-right = Right Alt
+dukui-key-super-left = Left Super
+dukui-key-super-right = Right Super
+dukui-key-menu = Menu
+dukui-key-caps-lock = Caps Lock
+dukui-key-num-lock = Num Lock
+dukui-key-scroll-lock = Scroll Lock
+dukui-key-print-screen = Print Screen
+dukui-key-pause = Pause
+dukui-key-power = Power
+dukui-key-insert = Insert
+dukui-key-delete = Delete
+dukui-key-home = Home
+dukui-key-end = End
+dukui-key-page-up = Page Up
+dukui-key-page-down = Page Down
+dukui-key-arrow-up = Up arrow
+dukui-key-arrow-down = Down arrow
+dukui-key-arrow-left = Left arrow
+dukui-key-arrow-right = Right arrow
+dukui-key-numpad-enter = Numpad Enter
+dukui-key-mute = Mute
+dukui-key-volume-down = Volume down
+dukui-key-volume-up = Volume up
+dukui-key-play-pause = Play or pause
+dukui-key-stop = Stop
+dukui-key-next-track = Next track
+dukui-key-previous-track = Previous track
+# A key of the number pad: what it types.
+dukui-key-numpad = Numpad { $key }
+# A key that has no name of its own.
+dukui-key-number = Key { $number }
+
+# Why a key can never be a game's (`GameKeys`).
+dukui-key-refused-super = The Super key belongs to the desktop.
+dukui-key-refused-escape = Escape pauses a game and leaves what is open.
+dukui-key-refused-full-screen = F11 makes the window full screen.
+dukui-key-refused-screenshot = Print Screen takes a picture of the screen.
+dukui-key-refused-media = This key belongs to the system, for sound and power.
+
+# The field that sets one of a game's keys (`key_field`).
+dukui-key-field-empty = None
+dukui-key-field-waiting = Press a key…
+dukui-key-field-told = Press a key. Escape leaves it as it was.
+# A key that another action has. $action is that action's name.
+dukui-key-field-used = { $key } is used for { $action }. Press it again to use it here.
+dukui-key-field-first = First key back
+dukui-key-field-none = No key
+dukui-key-field-is-first = This is the first key.
+dukui-key-field-is-empty = There is no key to take away.

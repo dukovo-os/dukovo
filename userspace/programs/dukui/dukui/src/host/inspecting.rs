@@ -558,7 +558,9 @@ impl<P: Platform> AppHost<P> {
                     given: &window.tree.given_names(),
                     alike: &window.controls_alike(&self.app),
                     rows: &window.tree.row_numbers(),
+                    undescribed: &window.tree.numbers_of_undescribed_drawings(),
                     twinless: window.drags_without_twin(&mut self.app),
+                    gestures: window.gestures_alone(&mut self.app),
                 };
                 (seen.outline, seen.summary, seen.facts) = inspector::accessibility(window, chosen);
                 seen.summary.extend(inspecting.announced.says());

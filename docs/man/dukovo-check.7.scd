@@ -152,6 +152,13 @@ with a title that never ends, and with what went wrong.
 
 	Offer Cut, Copy or Move To on it, with the same effect.
 
+*gestures*
+	The pointer or a finger does something with an element, by a pan or a long
+	press, that nothing the keyboard reaches does.
+
+	Make the element a button, give the canvas that draws it *.on_key*, or
+	have a menu or a shortcut send what a long press does.
+
 *refused*
 	With every permission and the network refused the window shows nothing,
 	not a word, a control or a picture, or the app ends. A person may refuse
@@ -256,6 +263,25 @@ the function calls.
 *previews*
 	A preview cannot be shown, or the previews do not build. An app made
 	with DukUI that has no preview is told so. (That one is advice.)
+
+*terminal*
+	An app that works in a terminal, which _bundle.toml_ says with
+	*terminal* = _true_ in *[app]*, is built for this computer and started
+	with no display and *--help*, as somebody at a terminal starts it
+	first. It has to print an answer and end with 0 within 20 seconds, without
+	waiting for its input, and open no window. So *main* reads its words
+	before anything else, answers *--help* and returns, and launches a
+	window only where *dukui::can_show_windows* says one can open:
+
+```
+if std::env::args().any(|word| word == "--help") {
+	print_help();
+} else if text || !dukui::can_show_windows() {
+	play_in_text();
+} else {
+	app().launch()?;
+}
+```
 
 *licenses*
 	A crate of the app is under a license that asks for something. (Advice,

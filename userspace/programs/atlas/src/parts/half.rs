@@ -32,7 +32,8 @@ use crate::words;
 /// folder are the `recent` files, where they have room.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<AtlasCommand> {
     // The address keeps its own height, with the room around it.
-    let address = two.then(|| row![address::address(atlas, pane)].padding(Inset::of(4.0, 6.0)));
+    let address = two
+        .then(|| row![address::address(atlas, pane)].padding(Inset::vertical(4.0).horizontal(6.0)));
     let content = match (&pane.photos, pane.search()) {
         (Some(photos), _) => bring_in::page(atlas, pane, photos),
         (None, Some(search)) => found(atlas, pane, search),
@@ -106,7 +107,7 @@ fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
     let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
-    ground(Ground::Head, head.padding(Inset::of(8.0, 14.0).bottom(6.0)))
+    ground(Ground::Head, head.padding(Inset::vertical(8.0).horizontal(14.0).bottom(6.0)))
 }
 
 /// "Sort: Name", which opens the orders.

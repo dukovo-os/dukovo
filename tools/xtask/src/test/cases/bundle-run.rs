@@ -23,6 +23,10 @@
 //! asks (netgrant nearby, ADRs 0337 and 0338). Each command is on her
 //! PATH, a link to bundle(1) in her applications/commands, run by its
 //! name or by bundle run.
+//! A fourth says that it works in a terminal too (*terminal*): typed by
+//! its name on the console, where no display is, it gets its arguments
+//! and the terminal's input, output and error output, and its exit status
+//! is the command's.
 //! Unsealed by an administrator, a bundle no longer runs; removing one
 //! removes its command. The power button ends it.
 
@@ -32,7 +36,7 @@ use super::help_session::as_root;
 /// The test.
 pub const CASE: Case = Case {
     name: "bundle-run",
-    about: "bundles run in a sandbox of their own (ADR 0225): one that asks for no permission cannot make a socket, sees only its own data of alice's home and cannot change the system's settings, and is a job of the shell's that runs it, with its pipes, Ctrl+Z, fg, Ctrl+C, signals and exit status (ADR 1098); one that asks to connect out and listen on ports gets exactly that; one that asks for the local network gets the local right and discoverd once allowed (ADRs 0337, 0338); commands are on PATH as links to bundle(1); an unsealed bundle does not run",
+    about: "bundles run in a sandbox of their own (ADR 0225): one that asks for no permission cannot make a socket, sees only its own data of alice's home and cannot change the system's settings, and is a job of the shell's that runs it, with its pipes, Ctrl+Z, fg, Ctrl+C, signals and exit status (ADR 1098); one that asks to connect out and listen on ports gets exactly that; one that asks for the local network gets the local right and discoverd once allowed (ADRs 0337, 0338); commands are on PATH as links to bundle(1); an app that works in a terminal too gets its arguments and the terminal's streams where no display is; an unsealed bundle does not run",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     // As a normal boot: Spark starts the services, bundled among them.
@@ -65,6 +69,14 @@ const ONLINE: &str = r#"{"network.outbound": {"need": "required"}, "network.list
 
 /// The third's.
 const NEARBY: &str = r#"{"network.local": {"need": "required"}}"#;
+
+/// The fourth's command: a script that tells its arguments, the display it
+/// was given and the line it read, and writes to the error output.
+const TERMINAL: &str = "#!/bin/sh\\necho words $*\\necho display ${WAYLAND_DISPLAY:-none}\\n\
+                        read line\\necho read $line\\necho to the error output >&2\\nexit 3\\n";
+
+/// What the fourth's manifest adds, the display being one it does without.
+const WINDOWLESS: &str = r#""terminal": true, "permissions": {"display": {"need": "optional"}}"#;
 
 fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
@@ -180,10 +192,45 @@ fn bundle_run(vm: &mut Vm, case: &Case) -> Result<(), String> {
         "netgrant: every check passed",
         "status 0",
     ])?;
+    works_in_a_terminal(vm)?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect("Power: `spark` asked to power off the machine; syncing the filesystems")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
+}
+
+/// The fourth bundle is an app that works in a terminal too: typed by its
+/// name where no display is, it has the terminal as any command does. The
+/// third goes first, as the homes have no room for both.
+fn works_in_a_terminal(vm: &mut Vm) -> Result<(), String> {
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; bundle remove --purge org.example.nearby > /dev/null; bundle new \
+             org.example.greet greet > /dev/null; printf '{TERMINAL}' > greet/bin/greet; chmod \
+             755 greet/bin/greet; sed -i 's/\"permissions\": {{}}/{WINDOWLESS}/' \
+             greet/manifest.json; bundle pack greet -o greet.dkv > /dev/null; bundle install \
+             --yes greet.dkv | grep -e windows -e installed; rm -r greet greet.dkv"
+        ),
+    )?;
+    vm.expect_screen(&[
+        "works in a terminal without them",
+        "installed org.example.greet 0.1.0, for you",
+    ])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; echo typed | greet --help 2> said.txt; echo \"status $?\"; echo \"error: $(cat \
+         said.txt)\"",
+    )?;
+    vm.expect_screen(&[
+        "words --help",
+        "display none",
+        "read typed",
+        "status 3",
+        "error: to the error output",
+    ])
 }
 
 /// The first bundle's command is a job of alice's shell as any program is,

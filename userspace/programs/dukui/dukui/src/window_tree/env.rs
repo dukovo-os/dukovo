@@ -16,8 +16,10 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use dukui_platform::WindowColor;
+use dukui_render::geometry::Point;
 use dukui_render::icon::{IconSet, SYSTEM_ICONS};
 use dukui_text::Shaper;
 use dukui_tokens::Resolved;
@@ -29,7 +31,7 @@ use crate::command::{AnyCommand, label_message};
 use crate::i18n::{self, Catalog, Translations};
 use crate::image::{DEFAULT_BUDGET, Pictures};
 use crate::keymap::{self, Keymap};
-use crate::style::{ControlSize, Scheme, built_in};
+use crate::style::{ControlSize, Ground, Scheme, built_in};
 use crate::time::settings::locale_and_extensions;
 
 /// Answers whether a command can run now, as the component holding it
@@ -44,7 +46,7 @@ pub(crate) struct Shared {
     pub(crate) shaper: Shaper,
     /// The app's messages and its libraries', which `translations` are
     /// made from when the person's languages change.
-    pub(crate) catalog: Rc<Catalog>,
+    pub(crate) catalog: Arc<Catalog>,
     pub(crate) translations: Rc<Translations>,
     pub(crate) icons: Rc<IconSet>,
     /// The app's pictures and their cache.
@@ -59,9 +61,9 @@ impl Shared {
     pub(crate) fn new(shaper: Shaper, catalog: Catalog) -> Shared {
         i18n::carry(&catalog);
         let icons = IconSet::system().unwrap_or_else(|_| IconSet::empty(SYSTEM_ICONS));
-        let catalog = Rc::new(catalog);
+        let catalog = Arc::new(catalog);
         let translations = Rc::new(Translations::english());
-        i18n::pieces::set_current(Rc::clone(&translations), Rc::clone(&catalog));
+        i18n::pieces::set_current(Rc::clone(&translations), Arc::clone(&catalog));
         Shared {
             shaper,
             catalog,
@@ -76,7 +78,7 @@ impl Shared {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn for_tests_of(catalog: Catalog) -> Shared {
         i18n::carry(&catalog);
-        let mut shared = Shared { catalog: Rc::new(catalog), ..Shared::for_tests() };
+        let mut shared = Shared { catalog: Arc::new(catalog), ..Shared::for_tests() };
         shared.translate(&[], None);
         shared
     }
@@ -86,7 +88,7 @@ impl Shared {
     pub(crate) fn for_tests() -> Shared {
         Shared {
             shaper: Shaper::new(dukui_text::Fonts::for_tests()),
-            catalog: Rc::new(Catalog::new()),
+            catalog: Arc::new(Catalog::new()),
             translations: Rc::new(Translations::english()),
             icons: Rc::new(IconSet::for_tests()),
             pictures: Rc::new(Pictures::new(None, DEFAULT_BUDGET)),
@@ -97,7 +99,7 @@ impl Shared {
     /// pictures be read anew.
     pub(crate) fn read_again(&mut self, catalog: Catalog) {
         i18n::carry(&catalog);
-        self.catalog = Rc::new(catalog);
+        self.catalog = Arc::new(catalog);
         let languages: Vec<String> =
             self.translations.languages().iter().map(ToString::to_string).collect();
         self.translate(&languages, self.translations.formats().cloned());
@@ -138,7 +140,7 @@ impl Shared {
         let translations = Translations::formatted_in(&tags, formats, &self.catalog);
         i18n::set_person(translations.languages());
         self.translations = Rc::new(translations);
-        i18n::pieces::set_current(Rc::clone(&self.translations), Rc::clone(&self.catalog));
+        i18n::pieces::set_current(Rc::clone(&self.translations), Arc::clone(&self.catalog));
     }
 }
 
@@ -363,6 +365,18 @@ impl Env {
     }
 }
 
+/// What lies under a part of the view, whose words are in the ink that
+/// reads on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Under {
+    /// The region's own grounds, which every token of ink reads on.
+    Region,
+    /// A selected item.
+    Selected,
+    /// The theme's highlight, which a prominent button is filled with.
+    Highlight,
+}
+
 /// What a node's subtree inherits from the regions above it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Inherited<'a> {
@@ -370,8 +384,12 @@ pub(crate) struct Inherited<'a> {
     pub(crate) tokens: &'a Resolved,
     pub(crate) direction: Direction,
     pub(crate) control_size: ControlSize,
-    /// Whether what is drawn lies on the ground of a selected item.
-    pub(crate) on_selected: bool,
+    /// What is drawn lies on this.
+    pub(crate) under: Under,
+    /// Whether the nearest context menu around is open.
+    pub(crate) menu_open: bool,
+    /// Where in the window the press was that opened that menu last.
+    pub(crate) menu_press: Option<Point>,
 }
 
 impl<'a> Inherited<'a> {
@@ -382,8 +400,16 @@ impl<'a> Inherited<'a> {
             tokens: env.tokens(),
             direction: env.direction,
             control_size: ControlSize::Regular,
-            on_selected: false,
+            under: Under::Region,
+            menu_open: false,
+            menu_press: None,
         }
+    }
+
+    /// What lies on an item's ground inherits: that it is a `selected`
+    /// one's, or what the item itself lies on.
+    pub(crate) fn on_item(self, selected: bool) -> Inherited<'a> {
+        Inherited { under: if selected { Under::Selected } else { self.under }, ..self }
     }
 
     /// What the content of a node with `modifiers` inherits.
@@ -404,6 +430,11 @@ impl<'a> Inherited<'a> {
         }
         if let Some(size) = modifiers.control_size {
             inside.control_size = size;
+        }
+        match modifiers.ground {
+            Some(Ground::Pane) => inside.under = Under::Region,
+            Some(Ground::Chosen) => inside.under = Under::Selected,
+            None => {}
         }
         inside
     }

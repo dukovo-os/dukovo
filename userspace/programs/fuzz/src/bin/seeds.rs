@@ -57,6 +57,9 @@ use update_fuzz::{
 const TEST_KEYS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tools/test-keys/secure-boot");
 
+/// The levels of Rubble Rebound, walls as `rubble-wall` reads them.
+const RUBBLE_LEVELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../games/rubble/levels");
+
 /// The example advisory the tests of system-release read.
 const ADVISORY: &str = include_str!("../../../system-release/tests/fixtures/DKSA-2026-0001.json");
 
@@ -621,6 +624,23 @@ fn startup_image() -> Vec<u8> {
     pe::with_sections(&pe::test_stub(), &sections).expect("the sections are added")
 }
 
+/// The seeds of `rubble-wall`: a level of each place, a wall with lines as
+/// Windows ends them and a name in other scripts, and one with everything
+/// that can be wrong with a wall.
+fn rubble_walls() {
+    for level in ["01-first-arch", "08-keystone", "17-skylight", "24-summit-cross"] {
+        let file = Path::new(RUBBLE_LEVELS).join(format!("{level}.rubble"));
+        put("rubble-wall", level, &std::fs::read(file).expect("the level is read"));
+    }
+    let head = "rubble 1\r\nname: \u{202e}Mur \u{5e7}\u{5d9}\u{5e8} \u{1f9f1}\r\n";
+    let windows = format!("{head}place: Old Town\r\n\r\nccs.........mt..\r\n");
+    put("rubble-wall", "windows-lines", windows.as_bytes());
+    let faulty = "rubble 1\nname: Faulty\nplace: Summit\n\n\
+                  ................\n......iii.......\n......ici.......\n......iii.......\n\
+                  ................\n..cc............\n";
+    put("rubble-wall", "faulty", faulty.as_bytes());
+}
+
 /// A file of the test keys.
 fn test_key(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(TEST_KEYS).join(name)).expect("the test key is read")
@@ -704,6 +724,8 @@ fn main() {
     for (name, input) in phone::seeds() {
         put("phone-device", name, &input);
     }
+
+    rubble_walls();
 
     put("startup-image", "image", &startup_image());
     put("startup-image", "sbat", SBAT.as_bytes());

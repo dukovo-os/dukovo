@@ -46,7 +46,7 @@ use window_protocols::client::SurfaceAcks;
 use super::{begin_read, dispatching, gone};
 use crate::ledger::{Choice, Ledger, MOST, Shape, pick};
 use crate::present::{Canvas, Commit, Held, LARGEST, Presenter};
-use crate::{Event, Interest, PlatformError, Rect, Wait, WindowId};
+use crate::{Event, Interest, PlatformError, Rect, Stale, Wait, WindowId};
 
 /// A window's objects that the render thread draws through, which the
 /// UI thread made.
@@ -736,7 +736,7 @@ fn picture<'a>(drawing: &'a mut Drawing, shape: &Shape) -> Canvas<'a> {
             .filter(|picture| picture.len() >= shape.memory);
         drawing.picture = Some((memory.unwrap_or_else(|| vec![0; shape.memory]), *shape));
     }
-    let behind = if kept { 0..0 } else { 0..shape.size.1 };
+    let behind = if kept { Stale::default() } else { Stale::all(shape.size) };
     let pixels =
         drawing.picture.as_mut().map_or(&mut [][..], |(picture, _)| &mut picture[..shape.bytes()]);
     Canvas {

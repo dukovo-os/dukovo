@@ -12,6 +12,7 @@ use dukui_render::image::{Alpha, Image};
 use dukui_render::painter::{Mask, Painter, Shadow};
 use dukui_render::paper::{Part, Tag};
 use dukui_render::scene::{BlendMode, Scene};
+use dukui_render::sprite::Sprite;
 use dukui_text::{Direction, Fonts, Options, Shaper, TextStyle};
 use krilla::configure::{Accessibility, ConfigurationBuilder};
 
@@ -340,6 +341,9 @@ fn groups_shadows_and_pictures_are_written() {
         Point::new(0.0, 172.0),
         [(0.0, BLUE), (1.0, BLUE.with_alpha(0.0))],
     );
+    let dot = Sprite::draw(Size::new(20.0, 20.0), SCALE, |painter| {
+        painter.fill(&Circle::new(Point::new(10.0, 10.0), 10.0), BLUE);
+    });
     let scene = drawn(|painter| {
         painter.shadow(&card, &Shadow::new(Vector::new(0.0, 3.0), 9.0, BLACK.with_alpha(0.5)));
         painter.fill(&card, sky.clone());
@@ -354,12 +358,13 @@ fn groups_shadows_and_pictures_are_written() {
         painter.blur(2.0, |painter| {
             painter.fill(&Circle::new(Point::new(300.0, 300.0), 20.0), BLUE);
         });
+        painter.sprite(&dot, Point::new(300.0, 400.0));
     });
     let pdf = Pdf::read(&written(&[&scene]));
     assert_eq!(pdf.lines(0), ["Faded"]);
     assert_eq!(pdf.tree(), "P Faded\n");
-    // The shadow, the picture and the blur; the card, twice.
-    assert_eq!(pdf.drawn(0), (2, 3));
+    // The shadow, the picture, the blur and the sprite; the card, twice.
+    assert_eq!(pdf.drawn(0), (2, 4));
 }
 
 #[test]

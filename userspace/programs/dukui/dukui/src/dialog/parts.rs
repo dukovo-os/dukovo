@@ -23,7 +23,8 @@ use crate::Text;
 use crate::access::{self, Action, Role, State};
 use crate::command::{AnyCommand, label_message};
 use crate::controls::look::{
-    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act, text_options,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+    text_options,
 };
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind};
 use crate::host::NoticeAnswer;
@@ -130,7 +131,8 @@ impl AnyWidget for OwnButton {
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let face = self.touch.face();
-        button_face(cx, painter, bounds, face, self.kind.primary);
+        let emphasis = if self.kind.primary { Emphasis::Primary } else { Emphasis::Plain };
+        button_face(cx, painter, bounds, face, emphasis);
         let Some(laid) = &self.laid else { return };
         let width = laid.size().width;
         let x =
@@ -246,7 +248,7 @@ impl AnyWidget for CommandLink {
         let dim = if self.shown.available { 1.0 } else { 0.6 };
         painter.opacity(dim, |painter| {
             let face = if self.shown.available { self.touch.face() } else { Face::Rest };
-            button_face(cx, painter, bounds, face, false);
+            button_face(cx, painter, bounds, face, Emphasis::Plain);
             let mut top = bounds.top() + LINK_DOWN;
             for (index, laid) in self.lines.iter().enumerate() {
                 let width = laid.size().width;

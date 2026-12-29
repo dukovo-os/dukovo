@@ -640,12 +640,8 @@ const GO_APPS_FILES: u8 = 44;
 const CADDY_FILES: u8 = 45;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
-/// two desktop games alone ([`cases::desktop_games::make_disk`]).
+/// catalog's games alone ([`cases::games_play::make_disk`]).
 const GAMES_FILES: u8 = 63;
-
-/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
-/// desktop's three later games alone ([`cases::desktop_more_games::make_disk`]).
-const MORE_GAMES_FILES: u8 = 64;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the test programs of the
 /// `dukui-window` test, which `ob` builds for it: a window server with test
@@ -668,6 +664,10 @@ const DUKUI_TEXT_FILES: u8 = 69;
 /// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-widgets` test ([`cases::dukui_widgets::make_disk`]).
 const DUKUI_WIDGETS_FILES: u8 = 70;
+
+/// [`Disk::fat`] for the same programs with the script of the
+/// `dukui-game-canvas` test ([`cases::dukui_game_canvas::make_disk`]).
+const DUKUI_GAME_FILES: u8 = 85;
 
 /// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
@@ -2288,7 +2288,6 @@ fn needs_packing(case: &Case) -> bool {
                 | LINUX_NODE_FILES
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
-                | MORE_GAMES_FILES
                 | OLLAMA_FILES
                 | OPEN_WEBUI_FILES
                 | PHP_FILES
@@ -2315,6 +2314,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
+                | DUKUI_GAME_FILES
                 | DUKUI_INPUT_FILES
                 | DUKUI_RECONNECT_FILES
                 | DUKUI_TEXT_FILES
@@ -2424,7 +2424,8 @@ fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
 /// them ended sooner in a shard that makes the preparation once more than in
 /// the one that has it, by a time that is a few seconds longer. Where they
 /// take more than an even share of all the tests they are not kept together,
-/// as no other shard would then be as long as theirs.
+/// as no other shard would then be as long as theirs. What the preparation
+/// itself takes does not count: split, they pay for it once more.
 fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     let share = seconds.iter().sum::<u32>() / parts as u32;
     let mut alone: Vec<usize> = (0..cases.len()).collect();
@@ -2432,7 +2433,7 @@ fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     for preparation in &PREPARATIONS {
         let (need, others): (Vec<usize>, Vec<usize>) =
             alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
-        let long = preparation.seconds + need.iter().map(|&i| seconds[i]).sum::<u32>();
+        let long: u32 = need.iter().map(|&i| seconds[i]).sum();
         if !need.is_empty() && long <= share {
             shared_out.push(need);
             alone = others;
@@ -6341,12 +6342,7 @@ fn make_disks(
             continue;
         }
         if disk.fat == GAMES_FILES {
-            cases::desktop_games::make_disk(ctx, disk, &image.path)?;
-            made.push(image);
-            continue;
-        }
-        if disk.fat == MORE_GAMES_FILES {
-            cases::desktop_more_games::make_disk(ctx, disk, &image.path)?;
+            cases::games_play::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6462,6 +6458,11 @@ fn make_disks(
         }
         if disk.fat == DUKUI_WIDGETS_FILES {
             cases::dukui_widgets::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == DUKUI_GAME_FILES {
+            cases::dukui_game_canvas::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -7188,9 +7189,9 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
-/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`],
-/// [`MORE_GAMES_FILES`]), Ollama's, Hollama's and Open WebUI's on their
-/// tests' ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
+/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
+/// Ollama's, Hollama's and Open WebUI's on their tests'
+/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
 /// programs ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python
 /// 3.12's on the disk of the `python` test ([`PYTHON_FILES`]), so that the
@@ -7214,17 +7215,8 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
-            && !is_game_bundle(name)
+            && !cases::games_play::is_game(name)
     })
-}
-
-/// Whether the bundle file `name` is one of the desktop games', which are
-/// on disks of their own ([`GAMES_FILES`], [`MORE_GAMES_FILES`]).
-fn is_game_bundle(name: &str) -> bool {
-    cases::desktop_games::GAMES
-        .iter()
-        .chain(&cases::desktop_more_games::GAMES)
-        .any(|(id, _)| name.starts_with(&format!("{id}-")))
 }
 
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names

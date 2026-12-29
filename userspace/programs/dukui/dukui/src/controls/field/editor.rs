@@ -42,7 +42,7 @@ use super::frame::{NATURAL_WIDTH, PAD_X, PAD_Y, ink, paint_box, text_box};
 use super::input::{Input, Outcome, Rules};
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
-use crate::controls::look::{Shown, control_height, same_act};
+use crate::controls::look::{DIMMED, Shown, control_height, same_act};
 use crate::document::{Edit, EditKind, TextDocument};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, RunMark};
 use crate::keep::Kept;
@@ -257,7 +257,7 @@ impl ElementKind for EditorKind {
             own: VecDeque::new(),
             undoable: Vec::new(),
             redoable: Vec::new(),
-            shown: Shown { available: true, reason: None },
+            shown: Shown::of(cx.env, &self.shown),
             focused: false,
             size: Size::default(),
         })
@@ -509,10 +509,7 @@ impl AnyWidget for EditorWidget {
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let outer = Rect::new(cx.bounds().origin, self.size);
-        let dim = match (self.shown.available, cx.high_contrast()) {
-            (true, _) | (false, true) => 1.0,
-            (false, false) => 0.55,
-        };
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
             if !self.kind.look.flat {
                 paint_box(cx, painter, outer, self.focused, false);

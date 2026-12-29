@@ -39,7 +39,7 @@ use dukui_tokens::Token;
 
 use super::badge;
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
 };
 use crate::Choices;
 use crate::access::{self, Action, Role, State};
@@ -535,7 +535,7 @@ impl ItemWidget {
                     painter.fill(&bar, cx.color(Token::Accent));
                 }
             } else {
-                button_face(cx, painter, tall, self.touch.face(), false);
+                button_face(cx, painter, tall, self.touch.face(), Emphasis::Plain);
             }
         });
     }

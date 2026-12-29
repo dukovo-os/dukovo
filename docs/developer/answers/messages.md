@@ -87,7 +87,9 @@ tests only compare. Run `dukovo test` on your computer and commit the folder.
 ### A golden picture differs
 
 `target/dukovo/pictures/` has how it is now, how it was and where they differ. Take the
-new one with `dukovo test --accept` if it is right.
+new one with `dukovo test --accept` if it is right. Where only a checksum is kept, there
+is no picture of how it was: run the test with `DUKUI_PICTURES=all` on the commit before
+your change to see it.
 
 ## As the app runs
 

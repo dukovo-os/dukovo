@@ -169,7 +169,8 @@ pub(crate) fn drawn(
     let card = row![icon, lines];
     let card = card.spacing(11.0).align(Align::Center);
     // As high as the highest beside it.
-    ground(Ground::Card { chosen }, card.padding(Inset::of(9.0, 11.0))).height(Length::Fill)
+    ground(Ground::Card { chosen }, card.padding(Inset::vertical(9.0).horizontal(11.0)))
+        .height(Length::Fill)
 }
 
 /// `command` as a link, by its words.
@@ -269,7 +270,10 @@ pub fn trash_line(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         sized(icon::decorative("dialog-information"), 15.0),
         wrap![text(stays), change].spacing(Space::Related).width(Length::Fill),
     ];
-    ground(Ground::Head, line.spacing(9.0).align(Align::Center).padding(Inset::of(7.0, 14.0)))
+    ground(
+        Ground::Head,
+        line.spacing(9.0).align(Align::Center).padding(Inset::vertical(7.0).horizontal(14.0)),
+    )
 }
 
 #[cfg(test)]

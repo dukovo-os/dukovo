@@ -646,6 +646,7 @@ dependencies = [
  "toml",
  "unic-langid",
  "window-protocols",
+ "writeable",
 ]
 
 [[package]]
