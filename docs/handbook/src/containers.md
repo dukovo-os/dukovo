@@ -533,12 +533,6 @@ make there is yours outside, with the mode you made it with. `devbox run work
 stops one and `devbox remove` takes it away; your home folder is never
 touched.
 
-A Fedora devbox has the programs of its image, but `dnf` and `rpm` do not work
-in a container yet: they end with "disk I/O error", as their package database
-needs memory that programs share through a file. The same holds for the
-containers of Red Hat's systems. Take another image where you need more
-packages.
-
 A devbox shares the machine's network and your home folder, so it reaches
 what your own terminal reaches. It keeps the distribution's programs apart
 from Dukovo's; it is not a place for code you do not trust. It cannot be
