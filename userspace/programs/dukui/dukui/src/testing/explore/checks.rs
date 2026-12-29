@@ -33,6 +33,10 @@ use crate::{App, Origin, Recording};
 /// a daily one is, one next week is not.
 const TIMERS_WITHIN: Duration = Duration::from_hours(24);
 
+/// How far ahead while a game's loop draws: in a day it would draw five
+/// million frames.
+const TIMERS_WITHIN_A_GAME: Duration = Duration::from_secs(10);
+
 /// The most undo steps recorded before all of them are undone and compared.
 const STEPS_APART: usize = 20;
 
@@ -333,7 +337,8 @@ fn differs(was: &str, is: &str) -> String {
 pub(super) fn waiting_work(app: &mut TestApp) {
     let wakes = app.engine_mut().host.runtime_mut().wakes_at();
     let ahead = wakes.since(app.clock.get());
-    if ahead <= TIMERS_WITHIN {
+    let plays = app.engine_mut().host.wants_loop_frames();
+    if ahead <= if plays { TIMERS_WITHIN_A_GAME } else { TIMERS_WITHIN } {
         app.advance(ahead);
     }
     if app.is_running() {

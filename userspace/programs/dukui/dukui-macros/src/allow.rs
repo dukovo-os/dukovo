@@ -13,7 +13,7 @@ use syn::{Error, Ident, ItemFn, LitStr, Result, Token};
 /// The rules by their names in dukovo-check(7): those a preview is held to,
 /// which are `Rule` in DukUI's `inspector/check.rs`, where a test allows
 /// each, and `unrecorded`, for which `dukovo check` reads the code.
-const RULES: [&str; 12] = [
+const RULES: [&str; 13] = [
     "nameless",
     "contrast",
     "cut-words",
@@ -23,6 +23,7 @@ const RULES: [&str; 12] = [
     "names",
     "labels",
     "drags",
+    "gestures",
     "refused",
     "restless",
     "unrecorded",

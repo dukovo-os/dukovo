@@ -1,0 +1,31 @@
+format = 1
+prefix = "play"
+owner = "component"
+
+[commands.new-game]
+flags = ["always-ask"]
+description = "Begins a new game, in place of the one under way."
+shortcut = ["Ctrl+N"]
+
+[commands.pause]
+description = "Pauses the game."
+shortcut = ["P"]
+
+[commands.go-on]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way."
+
+[commands.go-home]
+description = "Shows the home page, and keeps the game under way."
+shortcut = ["Escape"]
+
+[internal.stands]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[queries.status]
+description = "The score, the best score, the ships left and the stage."
+returns = "seen"
+
+[types.seen]
+fields = [{ name = "playing", type = "bool" }, { name = "score", type = "u32" }, { name = "best", type = "u32" }, { name = "ships", type = "u32" }, { name = "stage", type = "u32" }]

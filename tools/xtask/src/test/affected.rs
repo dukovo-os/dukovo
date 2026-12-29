@@ -74,6 +74,7 @@ const NOTHING: &[&str] = &[
     // the others.
     "tools/xtask/src/sdk/index.rs",
     "userspace/programs/sdk/samples/clock/",
+    "userspace/programs/sdk/samples/comet/",
     "userspace/programs/sdk/samples/counter/",
     "userspace/programs/sdk/samples/hello-http/",
     "userspace/programs/sdk/samples/notes/",

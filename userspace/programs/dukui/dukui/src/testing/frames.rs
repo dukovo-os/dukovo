@@ -66,8 +66,9 @@ impl Frames {
                     Report::Spare(window, made) => Heard::Spare(window, made),
                     Report::Failed(window, why) => Heard::Failed(window, why),
                     Report::Gone => Heard::Gone,
-                    // A test's scroll layers record all their rows.
-                    Report::Wants(..) => return,
+                    // A test's scroll layers record all their rows, and it
+                    // hands over no loop.
+                    Report::Wants(..) | Report::Sent(..) => return,
                     // Only the inspector asks, and the calls of clients.
                     Report::Weighed(_) | Report::Drawn(..) => return,
                 };

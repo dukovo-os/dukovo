@@ -23,7 +23,7 @@ use dukui_render::icon::Icon;
 use dukui_render::painter::Drawn;
 use dukui_tokens::Resolved;
 
-use super::env::Inherited;
+use super::env::{Inherited, Under};
 use super::paint::{PaintWalk, paint_node};
 use crate::layout::Size;
 use crate::reconcile::Retained;
@@ -36,9 +36,8 @@ pub(crate) struct Drawing(RefCell<Option<Box<Last>>>);
 struct Last {
     drawn: Drawn,
     size: Size,
-    /// Whether it was on the ground of a selected item. What else a node
-    /// inherits marks it when it changes.
-    on_selected: bool,
+    /// What it lay on. What else a node inherits marks it when it changes.
+    under: Under,
 }
 
 impl Drawing {
@@ -99,7 +98,7 @@ pub(crate) fn paint_or_repeat(
     }
     let corner = node.place.origin;
     let as_it_was = |last: &Last| {
-        last.size == node.place.size && last.on_selected == around.on_selected && !node.dirty.paint
+        last.size == node.place.size && last.under == around.under && !node.dirty.paint
     };
     let mut last = node.drawing.0.borrow_mut();
     if let Some(last) = last.as_deref().filter(|last| as_it_was(last))
@@ -112,7 +111,7 @@ pub(crate) fn paint_or_repeat(
     let layers = walk.layers_made();
     let drawn = painter.keep(node.place, |painter| paint_node(walk, node, painter, around));
     *last = (walk.layers_made() == layers)
-        .then(|| Box::new(Last { drawn, size: node.place.size, on_selected: around.on_selected }));
+        .then(|| Box::new(Last { drawn, size: node.place.size, under: around.under }));
 }
 
 /// Forgets what `node` and those below it drew where something in it is

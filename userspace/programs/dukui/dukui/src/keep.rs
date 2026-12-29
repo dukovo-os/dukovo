@@ -142,6 +142,9 @@ pub(crate) struct Place {
     /// The name of the element that had the focus.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) focus: Option<String>,
+    /// Whether it was full screen, for a game's window alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) full_screen: Option<bool>,
 }
 
 impl Place {
@@ -161,6 +164,9 @@ pub(crate) struct KindPlace {
     /// The sizes of the splits, by the text of their keys.
     pub(crate) splits: BTreeMap<String, SplitPlace>,
     pub(crate) bars: Bars,
+    /// Whether the person left the last one full screen, of a game's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) full_screen: Option<bool>,
 }
 
 impl KindPlace {
@@ -174,6 +180,7 @@ impl KindPlace {
         for (name, split) in &place.splits {
             follow(&mut self.splits, name, split);
         }
+        self.full_screen = place.full_screen.or(self.full_screen);
     }
 
     /// What a new window of the kind starts with.
@@ -181,7 +188,12 @@ impl KindPlace {
         let kept =
             |columns: &ColumnPlaces| Kept { columns: Some(columns.clone()), ..Kept::default() };
         let elements = self.columns.iter().map(|(name, columns)| (name.clone(), kept(columns)));
-        Place { elements: elements.collect(), splits: self.splits.clone(), focus: None }
+        Place {
+            elements: elements.collect(),
+            splits: self.splits.clone(),
+            focus: None,
+            full_screen: self.full_screen,
+        }
     }
 }
 

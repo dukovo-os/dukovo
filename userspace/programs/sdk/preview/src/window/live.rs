@@ -11,6 +11,8 @@
 //! well, but for the wheel where the window asks for it: a picture larger
 //! than its place is moved by it until the person goes into the app.
 //!
+//! While a bar over a game shows, its keys are the window's as well.
+//!
 //! A right press with Ctrl and Shift held is not the program's: it asks the
 //! window for the menu of what is under it.
 //!
@@ -24,19 +26,27 @@ use dukui::access::{Action, Node, Role};
 use dukui::command::{Commands, Uses};
 use dukui::image::Image;
 use dukui::layout::{Point, Rect, RoundedRect, Size};
-use dukui::render::Painter;
+use dukui::render::{Painter, StrokeStyle};
+use dukui::style::Color;
 use dukui::widget::{
     AccessCx, BuildCx, Constraints, Event, EventCx, Handled, KeyCode, KeyEvent, KeyPhase, LayoutCx,
     PaintCx, PointerButton, PointerEvent, PointerPhase, UpdateCx, Widget,
 };
 use dukui::{Element, IntoElement, Text, t};
 use dukui_host::{Cursor, Input, Side};
-use dukui_platform::{Button, CursorShape, Modifiers, PointerKind};
+use dukui_platform::{Button, CursorShape, Modifiers, PointerKind, Rect as Pixels};
 
 use crate::session::picture::{Picture, Tile};
 
 /// How soon after a first Escape a second one leaves the picture.
 const ESCAPES_WITHIN: Duration = Duration::from_millis(500);
+/// The keys of the bar over a game, which a game that is previewed goes
+/// without: the person who plays has no hand free for the bar itself.
+const BAR_KEYS: [KeyCode; 2] = [KeyCode::F7, KeyCode::F8];
+/// The color of what was drawn again, which no app and no part of this
+/// window has much of, and how much of it lies over the picture.
+const DRAWN_AGAIN: Color = Color::rgb8(0xff, 0x5c, 0xc8);
+const DRAWN_AGAIN_OVER: f32 = 0.13;
 /// How far the focus ring is from the picture's edge, which cuts off what
 /// is outside of it, and how round it is there.
 const RING: (f64, f64) = (1.0, 6.0);
@@ -74,18 +84,30 @@ pub struct Live<C> {
     name: Text,
     /// Whether the wheel is for what is around it.
     leaves_wheel: bool,
+    game: Playing,
     sends: Sends<C>,
+}
+
+/// What of a game's bar the picture has a part in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Playing {
+    /// There is a bar, whose keys ([`BAR_KEYS`]) are not the program's.
+    pub has_bar: bool,
+    /// What of the picture was drawn again for the frame, in its pixels, if
+    /// that is to show.
+    pub parts: Vec<Pixels>,
 }
 
 /// Shows `picture`, `size` large, as the app of the window titled `name`,
 /// over which the pointer looks like `cursor`. The wheel is for what is
-/// around it if `leaves_wheel`.
+/// around it if `leaves_wheel`, and `game` says what is so of a game in it.
 pub fn live<V: Uses<C>, C: Commands>(
     picture: &Picture,
     size: Size,
     cursor: Option<Cursor>,
     name: Text,
     leaves_wheel: bool,
+    game: Playing,
     sends: Sends<C>,
 ) -> Element<V> {
     let pixels = (picture.width, picture.height);
@@ -102,7 +124,7 @@ pub fn live<V: Uses<C>, C: Commands>(
         let element: Element<V> = TileWidget::element::<V>(tile.image.clone());
         element.key(number)
     });
-    let element = Live { size, pixels, places, cursor, name, leaves_wheel, sends };
+    let element = Live { size, pixels, places, cursor, name, leaves_wheel, game, sends };
     // Time and place in it are the app's own, whichever way the window's
     // lines run.
     LiveWidget::<C>::element_with(element, tiles).keep_direction()
@@ -116,6 +138,7 @@ struct LiveWidget<C> {
     cursor: Option<Cursor>,
     name: Text,
     leaves_wheel: bool,
+    game: Playing,
     sends: Sends<C>,
     /// The modifiers held when the person last did something that says so,
     /// which a turn of the wheel does not.
@@ -192,6 +215,20 @@ impl<C: Commands> LiveWidget<C> {
         }
     }
 
+    /// Draws a frame around each part of the picture that a game had drawn
+    /// again, over the picture whose corner is at `origin`.
+    fn paint_parts(&self, origin: Point, painter: &mut Painter<'_>) {
+        let across = self.size.width / f64::from(self.pixels.0.max(1));
+        let down = self.size.height / f64::from(self.pixels.1.max(1));
+        for part in &self.game.parts {
+            let [x, y, width, height] = [part.x, part.y, part.width, part.height].map(f64::from);
+            let corner = Point::new(origin.x + x * across, origin.y + y * down);
+            let place = Rect::new(corner, Size::new(width * across, height * down));
+            painter.fill(&place, DRAWN_AGAIN.with_alpha(DRAWN_AGAIN_OVER));
+            painter.stroke(&place.inset(0.75), DRAWN_AGAIN, &StrokeStyle::new(1.5));
+        }
+    }
+
     /// Whether `key`, which goes down, leaves the picture.
     fn leaves(&mut self, key: &KeyEvent) -> bool {
         let before = self.escaped.take();
@@ -259,6 +296,7 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
             cursor: element.cursor,
             name: element.name.clone(),
             leaves_wheel: element.leaves_wheel,
+            game: element.game.clone(),
             sends: element.sends,
             modifiers: Modifiers::default(),
             held: Held::default(),
@@ -279,6 +317,12 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
             cx.accessibility_changed();
         }
         self.leaves_wheel = element.leaves_wheel;
+        if self.game != element.game {
+            if self.game.parts != element.game.parts {
+                cx.repaint();
+            }
+            self.game = element.game.clone();
+        }
         (self.cursor, self.sends) = (element.cursor, element.sends);
     }
 
@@ -294,6 +338,7 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
         for tile in 0..self.places.len() {
             cx.paint_child(tile, painter);
         }
+        self.paint_parts(cx.bounds().origin, painter);
         // With nothing beside it there is no doubt what has the keyboard.
         if cx.ringed() && self.sends.leave.is_some() {
             let (inside, corner) = RING;
@@ -316,6 +361,9 @@ impl<C: Commands> Widget<C> for LiveWidget<C> {
             }
             Event::Scroll(_) if self.leaves_wheel => return Handled::No,
             Event::Scroll(scroll) => self.point(cx, scroll.to_platform(), scroll.position()),
+            Event::Key(key) if self.game.has_bar && BAR_KEYS.contains(&key.code()) => {
+                return Handled::No;
+            }
             Event::Key(key) => self.key(cx, key),
             Event::Focus(focus) => cx.send((self.sends.input)(Input::Focus(*focus))),
             _ => return Handled::No,

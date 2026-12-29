@@ -151,7 +151,7 @@ pub(crate) enum SystemValue {
     Windows,
     /// Whether a stored model is saved.
     Stored,
-    /// The window's size class or idiom.
+    /// The window's size class or idiom, or whether it is full screen.
     SizeClass,
     /// The room a view builds for changed.
     Room,
@@ -196,9 +196,6 @@ pub(crate) struct Built {
     pub(crate) laid_out: u64,
     /// How long the views took that it shows.
     pub(crate) views: Duration,
-    /// It shows nothing new of the app: it was drawn for the inspector's
-    /// own marks.
-    pub(crate) marks: bool,
 }
 
 /// The components of the app that a batch which ran a command left alone:
@@ -409,21 +406,14 @@ impl Recorder {
     }
 
     /// The window whose root is `window` built the frame it began and
-    /// handed over at `build`, laid out by `laid_out`, which shows nothing
-    /// new but the inspector's `marks` or something of the app's.
-    pub(crate) fn framed(
-        &mut self,
-        window: InstanceId,
-        build: (u64, u64),
-        laid_out: u64,
-        marks: bool,
-    ) {
+    /// handed over at `build`, laid out by `laid_out`.
+    pub(crate) fn framed(&mut self, window: InstanceId, build: (u64, u64), laid_out: u64) {
         if !self.takes(Some(window)) {
             return;
         }
         let at = self.unframed.iter().position(|(of, _)| *of == window);
         let views = at.map_or(Duration::ZERO, |at| self.unframed.swap_remove(at).1);
-        keep(&mut self.frames, Built { window, build, laid_out, views, marks }, FRAMES);
+        keep(&mut self.frames, Built { window, build, laid_out, views }, FRAMES);
         self.news += 1;
     }
 }
@@ -563,11 +553,34 @@ mod tests {
         record.viewed(own, "Inspector", Vec::new(), ms(9));
         record.viewed(other, "Other", Vec::new(), ms(4));
         record.viewed(one, "Part", Vec::new(), ms(1));
-        record.framed(one, (10, 30), 20, false);
-        record.framed(one, (40, 50), 45, false);
-        record.framed(own, (40, 50), 45, false);
+        record.framed(one, (10, 30), 20);
+        record.framed(one, (40, 50), 45);
+        record.framed(own, (40, 50), 45);
         let frames: Vec<_> = record.frames().iter().map(|frame| frame.views).collect();
         assert_eq!(frames, [ms(3), Duration::ZERO]);
         assert_eq!(record.views().len(), 3);
+    }
+
+    #[derive(serde::Serialize)]
+    struct Counter {
+        count: u32,
+    }
+
+    #[test]
+    fn a_model_is_passed_over_once_it_is_slow_time_after_time() {
+        let mut record = Recorder::new(InstanceId::new());
+        let model = ModelId::new();
+        let ms = Duration::from_millis;
+        let mut holds = |count: u32, took: Duration| {
+            let state = Tree::of(&Counter { count }).unwrap();
+            let changes = record.holds(model, "Counter", (state, took));
+            (changes.len(), record.passes_over(model))
+        };
+        assert_eq!(holds(1, ms(9)), (0, false), "nothing was known before it");
+        assert_eq!(holds(2, ms(9)), (1, false));
+        assert_eq!(holds(3, ms(1)), (1, false), "it counts from the start again");
+        assert_eq!(holds(4, ms(9)), (1, false));
+        assert_eq!(holds(5, ms(9)), (1, false));
+        assert_eq!(holds(6, ms(9)), (1, true));
     }
 }

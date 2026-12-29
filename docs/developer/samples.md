@@ -31,6 +31,9 @@ for each thing that cannot be done, Undo, and tests that press the buttons.
   A second window, and settings that every window follows.
 - ![Clock: a face with its hands and a timer](picture:userspace/programs/sdk/samples/clock/src/previews.rs#a_minute_and_a_half_left) [Clock](page:samples/clock)\
   Timers, and a face that is drawn by hand.
+- ![Comet: a ship under falling comets](picture:userspace/programs/sdk/samples/comet/src/previews.rs#a_game_is_played) [Comet](page:samples/comet)\
+  A whole small game: a loop of its own, and rules that a test plays a thousand times.
+  [The guide on games](guides/games.md) reads it through.
 
 Two have no window:
 

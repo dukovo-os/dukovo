@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! AI clients for the boot tests `dukui-actions` and, with the scripts of
-//! [`mcp_files`](crate::mcp_files), `atlas-client`: `window-test mcp SCRIPT`
-//! starts `actions mcp` with pipes and is one MCP client of actionsd(8),
-//! of the protocol of 2025-11-25, with its handshake, and of 2026-07-28,
-//! where each request says who asks.
+//! [`mcp_files`](crate::mcp_files) and [`mcp_games`](crate::mcp_games),
+//! `atlas-client` and `games-ai`: `window-test mcp SCRIPT` starts
+//! `actions mcp` with pipes and is one MCP client of actionsd(8), of the
+//! protocol of 2025-11-25, with its handshake, and of 2026-07-28, where each
+//! request says who asks.
 //!
 //! Each script is one process, and so one client, whatever connections it
 //! opens: the person is asked about at most three new clients and apps an
@@ -31,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use window_test::Outcome;
 
-use crate::{TURN, ensure, mcp_files, say_in_log, write};
+use crate::{TURN, ensure, mcp_files, mcp_games, say_in_log, write};
 
 /// The thread's name, with which the log starts the lines.
 const NAME: &str = "mcp";
@@ -679,9 +680,12 @@ pub fn run(words: &[&str]) -> Outcome {
         ["asker"] => asker(&signals),
         ["again"] => again(&signals),
         ["files"] => mcp_files::works(&signals, &home),
+        ["games"] => mcp_games::plays(),
         ["direct"] => direct(),
         ["knock", path] => knock(Path::new(path)),
-        _ => Err("usage: window-test mcp first|asker|again|files|direct|knock PATH".to_owned()),
+        _ => {
+            Err("usage: window-test mcp first|asker|again|files|games|direct|knock PATH".to_owned())
+        }
     }
 }
 

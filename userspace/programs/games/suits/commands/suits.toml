@@ -1,0 +1,236 @@
+format = 1
+prefix = "suits"
+owner = "component"
+uses = ["preferences", "book"]
+
+[commands.new-game]
+description = "Deals a new game with the choices of the home page, of the solitaire that is named or else of the one that shows. With a game of it of more than a minute under way it answers that and does nothing; `replace-game` takes its place."
+args = [{ name = "value", type = "option", of = "kind" }]
+value = "value"
+bind = { "Ctrl+N" = { none = true } }
+
+[commands.replace-game]
+flags = ["always-ask"]
+description = "Deals a new game in place of the one of that solitaire under way, which is lost."
+args = [{ name = "value", type = "option", of = "kind" }]
+value = "value"
+
+[commands.replace]
+flags = ["not-scriptable"]
+description = "Starts the game the person was asked about."
+
+[commands.go-on]
+flags = ["not-scriptable"]
+description = "Shows the game of the solitaire that shows on the home page."
+
+[commands.go-on-with]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way, which has so many moves."
+args = [{ name = "game", type = "kind", description = "The solitaire." }, { name = "moves", type = "u32", description = "The moves made." }]
+
+[commands.go-home]
+description = "Shows the home page, and keeps the game under way."
+shortcut = ["Escape"]
+
+[commands.start-again]
+flags = ["not-scriptable"]
+description = "Deals the same cards again, from the beginning."
+shortcut = ["Ctrl+R"]
+
+[commands.play-today]
+flags = ["not-scriptable"]
+description = "Deals today's cards, or shows the game with them."
+
+[commands.move]
+description = "Plays the move of this number, as the query `moves` counts them, and answers the table after it. The game counts as played with help."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+returns = "table-said"
+
+[commands.undo]
+description = "Takes the last move back and answers the table before it."
+returns = "table-said"
+shortcut = ["Ctrl+Z"]
+
+[commands.redo]
+flags = ["not-scriptable"]
+description = "Makes the move again that was taken back."
+shortcut = ["Ctrl+Shift+Z", "Ctrl+Y"]
+
+[commands.go-back-to]
+description = "Goes to the moment after so many moves and answers the table there."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+returns = "table-said"
+
+[commands.go-back-there]
+flags = ["not-scriptable"]
+description = "Goes back to the last moment found to win from."
+args = [{ name = "moment", type = "u32", description = "The moves made then." }]
+
+[commands.play-on]
+flags = ["not-scriptable"]
+description = "Goes on with a game that can't be won."
+
+[commands.hint]
+description = "Shows one move that leads to a win where one is known, and else a sensible one, and answers with it."
+returns = "hint-said"
+shortcut = ["H"]
+
+[commands.way-back]
+flags = ["not-scriptable"]
+description = "Opens the way back, a line of the whole game, or closes it."
+shortcut = ["B"]
+
+[commands.finish]
+flags = ["not-scriptable"]
+description = "Plays every card home once all lie open."
+
+[commands.send-on]
+flags = ["not-scriptable"]
+description = "Sends the card to its best place, or does what the place is for: the place that is named, or else the keyboard's."
+args = [{ name = "value", type = "option", of = "spot-arg" }]
+value = "value"
+bind = { "Enter" = { none = true } }
+
+[commands.pick-up]
+flags = ["not-scriptable"]
+description = "Picks the card up with those on it, or lays down what is held."
+args = [{ name = "value", type = "option", of = "spot-arg" }]
+value = "value"
+bind = { "Space" = { none = true } }
+
+[commands.show-where]
+flags = ["not-scriptable"]
+description = "Rings the piles that take the card."
+args = [{ name = "value", type = "option", of = "spot-arg" }]
+value = "value"
+
+[commands.show-days]
+flags = ["view"]
+description = "Shows the month's deals, one for everybody each day."
+
+[commands.show-statistics]
+flags = ["view"]
+description = "Shows what is counted of all games."
+
+[commands.how-to-play]
+flags = ["view"]
+description = "Shows how to play."
+shortcut = ["F1"]
+
+[commands.show-preferences]
+flags = ["not-scriptable"]
+description = "Shows the preferences."
+
+[commands.understood]
+flags = ["not-scriptable"]
+description = "Goes on after a notice, which the person has read."
+
+[internal.keep-it]
+
+[internal.play-day]
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[internal.press]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.choose]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.let-go]
+
+[internal.lift]
+
+[internal.held-over]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.put-down]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.put-back]
+
+[internal.hover]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.cursor]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.over]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.moment]
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[internal.deal-on]
+
+[internal.lies]
+
+[internal.show-on]
+
+[internal.finish-on]
+
+[internal.tick]
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[internal.looked-at]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.note-said]
+
+[internal.looks-long]
+
+[internal.chosen]
+
+[internal.found]
+args = [{ name = "0", type = "native" }, { name = "1", type = "native" }]
+
+[internal.found-of]
+args = [{ name = "0", type = "date" }, { name = "1", type = "native" }]
+
+[internal.hinted]
+args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }, { name = "2", type = "native" }]
+
+[internal.is-lost]
+args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }, { name = "2", type = "bool" }]
+
+[internal.last-chance]
+args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }, { name = "2", type = "native" }]
+
+[queries.status]
+description = "Which page shows, and how the game on the table stands."
+returns = "standing"
+
+[queries.table]
+description = "The cards of the game on the table that can be seen."
+returns = "table-said"
+
+[queries.moves]
+description = "The moves allowed now, numbered for the command `move`."
+returns = { type = "list", of = "move-said" }
+
+[types.hint-said]
+fields = [{ name = "best", type = "option", of = "move-said" }, { name = "wins", type = "bool" }]
+
+[types.move-said]
+fields = [{ name = "number", type = "u32" }, { name = "says", type = "string" }]
+
+[types.spot-arg]
+fields = [{ name = "pile", type = "u8" }, { name = "count", type = "u8" }]
+
+[types.standing]
+fields = [{ name = "page", type = "string" }, { name = "game", type = "option", of = "string" }, { name = "under-way", type = "list", of = "string" }, { name = "moves", type = "u32" }, { name = "seconds", type = "u64" }, { name = "helped", type = "bool" }, { name = "won", type = "bool" }, { name = "says", type = "list", of = "string" }]
+
+[types.table-said]
+fields = [{ name = "piles", type = "list", of = "string" }, { name = "says", type = "list", of = "string" }]

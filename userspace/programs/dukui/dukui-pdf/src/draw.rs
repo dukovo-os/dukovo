@@ -118,6 +118,10 @@ impl Writer<'_, '_, '_, '_> {
                     self.stretch(self.tags.owner(at, false));
                     self.picture(at, self.soft());
                 }
+                Part::Picture => {
+                    self.stretch(self.tags.owner(at, false));
+                    self.picture(at, 1);
+                }
                 Part::Blur(end) => {
                     self.stretch(self.tags.owner_of_group(at, end, &self.texts));
                     self.picture(at, self.soft());

@@ -13,9 +13,13 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use dukui_platform::{Key, Modifiers, Named};
 
 use crate::window_tree::env::Direction;
+
+pub(crate) mod label;
 
 macro_rules! key_codes {
     ($($name:ident = $evdev:literal,)*) => {
@@ -34,6 +38,9 @@ macro_rules! key_codes {
 
         /// Each named key with its evdev code.
         const EVDEV: &[(u32, KeyCode)] = &[$(($evdev, KeyCode::$name),)*];
+
+        /// The web's name of each, in the order of [`EVDEV`].
+        const NAMES: &[&str] = &[$(stringify!($name),)*];
     };
 }
 
@@ -184,7 +191,7 @@ impl KeyCode {
     }
 
     /// The evdev code of the key, which [`KeyCode::from_evdev`] reads.
-    fn evdev(self) -> u32 {
+    pub(crate) fn evdev(self) -> u32 {
         match self {
             KeyCode::Unidentified(code) => code,
             key => EVDEV.iter().find_map(|&(evdev, at)| (at == key).then_some(evdev)).unwrap_or(0),
@@ -194,7 +201,7 @@ impl KeyCode {
 
 /// Names the phase of a key's life: every `Down` is followed by an `Up`, or by a `Cancel` when the
 /// element loses the focus while the key is held.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KeyPhase {
     /// The key went down.
@@ -283,6 +290,19 @@ impl KeyEvent {
             time,
             keys_down,
         }
+    }
+
+    /// The same event at `time`, for a test whose clock is another.
+    #[cfg(feature = "testing")]
+    pub(crate) fn stamped(self, time: Duration) -> KeyEvent {
+        KeyEvent { time, ..self }
+    }
+
+    /// The same event with `keys_down` held, for a test that has no window
+    /// to say so.
+    #[cfg(feature = "testing")]
+    pub(crate) fn holding(self, keys_down: KeySet) -> KeyEvent {
+        KeyEvent { keys_down, ..self }
     }
 
     /// The platform's key event that this one is of, for a widget that

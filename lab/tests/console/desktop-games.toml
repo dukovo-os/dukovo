@@ -1,18 +1,16 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The desktop's five games on a machine in the lab (ADRs 0950, 0951):
-# the catalog's bundles org.dukovo.meander, org.dukovo.rubble,
-# org.dukovo.zappers, org.dukovo.mosaic and org.dukovo.suits, each
-# installed for everyone and run by its path, as a script runs it. A
-# person signed in at the console starts `desktop` with a game in it, on
-# the machine's own card, keyboard and screen; Enter starts a game, deals
-# or uncovers a tile, and Alt+F4 closes the window, which ends the game
-# and the desktop with the game's status. What needs someone to look at
-# the picture, the colors of the boards, the fields and the cards, the
-# pause when the window server is started again, and what the screen
-# reader says, is the boot tests': desktop-games and desktop-more-games.
-about = "Meander, Rubble Rebound, Zenith Zappers, Mine Mosaic and Suit Yourself, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: Enter starts a game, deals or uncovers a tile, Suit Yourself deals Klondike, TriPeaks and Pyramid in turn, Alt+F4 closes the window, and the desktop ends with the game's status (ADRs 0950, 0951)"
+# The catalog's five games on a machine in the lab (ADR 1320): the bundles
+# org.dukovo.meander, org.dukovo.rubble, org.dukovo.zappers,
+# org.dukovo.mosaic and org.dukovo.suits, each installed for everyone and
+# run by its path, as a script runs it. A person signed in at the console
+# starts `desktop` with a game in it, on the machine's own card, keyboard
+# and screen; a key plays, deals or opens a tile, and Alt+F4 closes the
+# window, which ends the game and the desktop with the game's status. What
+# needs someone to look at the picture, what the screen reader says and how
+# a game goes on where it was left are the boot test's, games-play.
+about = "Meander, Rubble Rebound, Zenith Zappers, Mine Mosaic and Suit Yourself, installed from the catalog's bundles, each runs in the desktop on the machine's card and keyboard: a key plays, opens a tile or deals, Alt+F4 closes the window, and the desktop ends with the game's status (ADR 1320)"
 time = "16m"
 host_needs = ["scp"]
 
@@ -35,38 +33,27 @@ expect = "copied: org.dukovo.suits"
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.meander > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.meander.dkv | tail -1'"
 root = true
-expect = "installed org.dukovo.meander"
+expect = "installed org.dukovo.meander 2."
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.rubble > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.rubble.dkv | tail -1'"
 root = true
-expect = "installed org.dukovo.rubble"
+expect = "installed org.dukovo.rubble 2."
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.zappers > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.zappers.dkv | tail -1'"
 root = true
-expect = "installed org.dukovo.zappers"
+expect = "installed org.dukovo.zappers 2."
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.mosaic > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.mosaic.dkv | tail -1'"
 root = true
-expect = "installed org.dukovo.mosaic"
+expect = "installed org.dukovo.mosaic 2."
 [[step]]
 run = "sh -c 'bundle remove --for-everyone --purge org.dukovo.suits > /dev/null 2>&1; bundle install --for-everyone --yes /users/lab/org.dukovo.suits.dkv | tail -1'"
 root = true
-expect = "installed org.dukovo.suits"
+expect = "installed org.dukovo.suits 2."
+# With no display, Meander's name alone answers in the terminal.
 [[step]]
 run = "/applications/meander/bin/meander --version"
-expect = "meander 1.0.0"
-[[step]]
-run = "/applications/rubble/bin/rubble --version"
-expect = "rubble 1.0.0"
-[[step]]
-run = "/applications/zappers/bin/zappers --version"
-expect = "zappers 1.0.0"
-[[step]]
-run = "/applications/mosaic/bin/mosaic --version"
-expect = "mosaic 1.0.0"
-[[step]]
-run = "/applications/suits/bin/suits --version"
-expect = "suits 1.0.0"
+expect = "meander 2."
 
 [[step]]
 screen = "Name:"
@@ -79,9 +66,10 @@ type = "{password}\n"
 [[step]]
 serial = "authd: lab signed in on pts/"
 
-# Meander. The words after the command are written so that the typed
-# line does not hold what the screen is read for, and the screen is
-# cleared so that the first game's words are not read for the second's.
+# The words after the command are written so that the typed line does not
+# hold what the screen is read for, and the screen is cleared so that one
+# game's words are not read for the next one's.
+# Meander waits for its first turn, and goes that way.
 [[step]]
 type = "clear; desktop /applications/meander/bin/meander; echo \"desktop ended\"\": $?\"\n"
 [[step]]
@@ -90,9 +78,8 @@ serial = "consoled: the screens are lent to another program"
 # the screens.
 [[step]]
 wait = "10s"
-# Enter in the menu starts a Classic game.
 [[step]]
-keys = ["ret"]
+keys = ["right"]
 [[step]]
 wait = "3s"
 # Alt+F4 closes the window, and the desktop ends with the game.
@@ -101,7 +88,7 @@ keys = ["alt-f4"]
 [[step]]
 screen = "desktop ended: 0"
 
-# Rubble Rebound, in the same way: Enter in the menu starts level 1.
+# Rubble Rebound: the ball lies on the paddle, and Space sends it.
 [[step]]
 type = "clear; desktop /applications/rubble/bin/rubble; echo \"desktop ended\"\": $?\"\n"
 [[step]]
@@ -109,7 +96,7 @@ serial = "consoled: the screens are lent to another program"
 [[step]]
 wait = "10s"
 [[step]]
-keys = ["ret"]
+keys = ["spc"]
 [[step]]
 wait = "3s"
 [[step]]
@@ -117,7 +104,7 @@ keys = ["alt-f4"]
 [[step]]
 screen = "desktop ended: 0"
 
-# Zenith Zappers: Enter in the menu starts stage 1.
+# Zenith Zappers waits at the first stage; Space begins it.
 [[step]]
 type = "clear; desktop /applications/zappers/bin/zappers; echo \"desktop ended\"\": $?\"\n"
 [[step]]
@@ -125,7 +112,7 @@ serial = "consoled: the screens are lent to another program"
 [[step]]
 wait = "10s"
 [[step]]
-keys = ["ret"]
+keys = ["spc"]
 [[step]]
 wait = "3s"
 [[step]]
@@ -133,8 +120,8 @@ keys = ["alt-f4"]
 [[step]]
 screen = "desktop ended: 0"
 
-# Mine Mosaic opens on a board: Enter uncovers the tile in its middle,
-# which opens a region.
+# Mine Mosaic opens on a board: Space opens the tile in its middle, which
+# clears a region.
 [[step]]
 type = "clear; desktop /applications/mosaic/bin/mosaic; echo \"desktop ended\"\": $?\"\n"
 [[step]]
@@ -142,7 +129,7 @@ serial = "consoled: the screens are lent to another program"
 [[step]]
 wait = "10s"
 [[step]]
-keys = ["ret"]
+keys = ["spc"]
 [[step]]
 wait = "3s"
 [[step]]
@@ -150,12 +137,7 @@ keys = ["alt-f4"]
 [[step]]
 screen = "desktop ended: 0"
 
-# Suit Yourself: Enter in the menu deals the game it opens on, Klondike
-# the first time. Esc goes back to the menu, Up seven times reaches the
-# games, and Right three times and Enter deal TriPeaks; Esc, Up five times
-# (its menu has fewer rows), Right and Enter deal Pyramid. The suits unit
-# test the_lab_tests_keys_deal_klondike_then_tripeaks_then_pyramid
-# presses the same keys.
+# Suit Yourself opens on its home page, where Enter deals Klondike.
 [[step]]
 type = "clear; desktop /applications/suits/bin/suits; echo \"desktop ended\"\": $?\"\n"
 [[step]]
@@ -164,14 +146,6 @@ serial = "consoled: the screens are lent to another program"
 wait = "10s"
 [[step]]
 keys = ["ret"]
-[[step]]
-wait = "3s"
-[[step]]
-keys = ["esc", "up", "up", "up", "up", "up", "up", "up", "right", "right", "right", "ret"]
-[[step]]
-wait = "3s"
-[[step]]
-keys = ["esc", "up", "up", "up", "up", "up", "right", "ret"]
 [[step]]
 wait = "3s"
 [[step]]

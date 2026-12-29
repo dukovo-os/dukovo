@@ -724,6 +724,7 @@ impl Row {
         dukui::choice(value, move |value: String| make(value.into()))
             .of(of.iter().map(|(word, ..)| (*word).to_owned()))
             .label(words)
+            .describe(|_| Text::verbatim(""))
             .drawn(|word| match its(word) {
                 Some((_, name, sample)) => sample.drawn(name.clone(), *word == chosen),
                 None => Element::empty(),

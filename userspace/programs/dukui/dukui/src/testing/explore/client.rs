@@ -430,6 +430,7 @@ impl Maker<'_> {
             }
             "weekday" => text(["Monday", "Friday", "Sunday"][usize::try_from(small % 3).ok()?]),
             "hour-cycle" => text(["H12", "H23"][usize::try_from(small % 2).ok()?]),
+            "key-code" => text(["KeyW", "Space", "ArrowLeft"][usize::try_from(small % 3).ok()?]),
             "decimal" => text(["0", "1", "-2.5", "1000000"][usize::try_from(small % 4).ok()?]),
             "url" => text("https://example.org/"),
             "color" => text(["#000000", "#ff8800"][usize::try_from(small % 2).ok()?]),

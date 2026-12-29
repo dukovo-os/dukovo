@@ -1,0 +1,21 @@
+name: The Zenith
+boss: Zenith
+
+star A 240 45
+star B 200 165
+star C 280 165
+star D 240 315
+star E 60 75
+star F 420 75
+star G 120 245
+star H 360 245
+line A B
+line A C
+line B D
+line C D
+line B E
+line E G
+line G D
+line C F
+line F H
+line H D

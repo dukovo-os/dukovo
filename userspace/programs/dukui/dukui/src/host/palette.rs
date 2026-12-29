@@ -294,7 +294,11 @@ impl WindowHost {
     /// or under a dialog's, over the dialog the focus was in, whose
     /// commands it lists.
     fn palette_surface(&self, open: &Open) -> Overlay {
-        let within = self.surface_of(open.restore.as_ref().map(NodeRef::path));
+        // The widget may be gone with its surface, whose place this one then
+        // has: a palette in whose stead the shortcuts window opens, over a
+        // window with nothing to give the focus back to.
+        let before = open.restore.as_ref().and_then(|before| self.tree.find(before));
+        let within = self.surface_of(before.as_deref());
         let over = within
             .and_then(|root| self.surface_area(root))
             .unwrap_or_else(|| Rect::new(Point::default(), self.window_size()));

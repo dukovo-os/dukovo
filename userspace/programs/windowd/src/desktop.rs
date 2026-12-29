@@ -280,6 +280,9 @@ where
     kept: Vec<u16>,
     /// The pointers' buttons that are held.
     held: Vec<u16>,
+    /// The pointer was last moved by a device that points at places, as a
+    /// tablet does, a virtual machine's window or a helper from afar.
+    points_at_places: bool,
     /// The keys and buttons that are down, and when each went down.
     down: Vec<(u16, u64)>,
     /// The banners over the windows.
@@ -475,6 +478,7 @@ where
             alt_used: false,
             kept: Vec::new(),
             held: Vec::new(),
+            points_at_places: false,
             down: Vec::new(),
             banners: Banners::default(),
             almost_empty: None,
@@ -1720,7 +1724,8 @@ where
                     && pointer.current_focus().as_ref() == Some(surface) =>
             {
                 let within = pointer.current_location() - *at;
-                let kind = constraints::takes(surface, &pointer, within);
+                let moves = !self.points_at_places;
+                let kind = constraints::takes(surface, &pointer, within, moves);
                 kind.map(|kind| Held { surface: surface.clone(), at: *at, kind })
             }
             _ => None,
@@ -2633,6 +2638,7 @@ where
     /// that counted `counts`: a mouse's motion after the speed's
     /// curve, and what mouse keys move it by (ADR 0893).
     fn carry(&mut self, time_ns: u64, by: Point<f64, Logical>, counts: (f64, f64)) {
+        self.points_at_places = false;
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         if self.picturing.marks() {
             return self.put(time_ns, pointer.current_location() + by);
@@ -2662,6 +2668,7 @@ where
         let Some(first) = self.screens.first().map(Rectangle::to_f64) else {
             return;
         };
+        self.points_at_places = true;
         let mut at = pointer.current_location();
         if let Some(x) = x {
             at.x = first.loc.x + x.clamp(0.0, 1.0) * (first.size.w - 1.0);

@@ -1,0 +1,33 @@
+format = 1
+prefix = "games"
+
+[commands.set-playing]
+flags = ["view"]
+description = "Plays the game, or pauses it."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.play-card]
+description = "Plays a card of the hand, or takes it back from the table."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.turn-card]
+description = "Turns a card over, or up again."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.play-all]
+description = "Plays all cards, or takes them all back."
+
+[internal.hit]
+
+[internal.missed]
+
+[internal.lift]
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[internal.put-down]
+args = [{ name = "value", type = "native" }]
+value = "value"

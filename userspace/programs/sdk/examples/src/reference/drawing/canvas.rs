@@ -7,7 +7,7 @@ use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 use dukui::widget::PenGesture;
-use dukui::{CanvasCx, CanvasNode, Gesture};
+use dukui::{CanvasCx, CanvasGesture, CanvasNode};
 
 use crate::shown;
 
@@ -50,23 +50,23 @@ impl Component for Walk {
         });
         // ANCHOR_END: CanvasNode
         // ANCHOR: canvas
-        // ANCHOR: Gesture
+        // ANCHOR: CanvasGesture
         // ANCHOR: double_tap_at
         // ANCHOR: pen_gesture
-        let taps: Gesture<WalkCommand> = double_tap_at(WalkCommand::Stop);
+        let taps: CanvasGesture<WalkCommand> = double_tap_at(WalkCommand::Stop);
         let squeeze = pen_gesture(|gesture| {
             (gesture == PenGesture::Squeeze).then_some(WalkCommand::RemoveLast)
         });
         let map = canvas(move |painter, cx| draw(&stops, painter, cx))
-            .gesture(taps)
-            .gesture(squeeze)
+            .on_gesture(taps)
+            .on_gesture(squeeze)
             .accessible(nodes)
             .redraw_when(&self.stops.len())
             .width(Length::Fixed(240.0))
             .height(Length::Fixed(140.0));
         // ANCHOR_END: pen_gesture
         // ANCHOR_END: double_tap_at
-        // ANCHOR_END: Gesture
+        // ANCHOR_END: CanvasGesture
         // ANCHOR_END: canvas
         col![map, row![button(WalkCommand::Add), button(WalkCommand::RemoveLast)]]
             .padding(Space::Margin)

@@ -19,6 +19,7 @@ use std::ops::BitOr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use accesskit::NodeId;
 use dukui_render::geometry::Rect;
 use dukui_render::golden::{self, Golden, Picture};
 use dukui_render::kept;
@@ -31,7 +32,7 @@ use crate::style::Scheme;
 
 /// The thread counts each image is drawn with beside one thread, which
 /// must draw the same bytes.
-const THREADS: &[usize] = &[2];
+pub(super) const THREADS: &[usize] = &[2];
 
 /// The window's widths for the size classes, in points: compact, regular
 /// and expanded (section 11.7).
@@ -63,28 +64,41 @@ const DIRECTIONS: [(Direction, &str); 2] =
 /// size class, and the window through each of the screen's color filters,
 /// in any subset.
 ///
+/// Each is kept as a picture, or, after [`Variants::as_checksums`], as a
+/// line of text that is another as soon as one pixel is.
+///
 /// The English pseudo-locale `en-XA` is not among them: it waits on the
 /// pseudo-locale (`docs/deferred.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Variants(u32);
+pub struct Variants {
+    /// Those that are kept as pictures, a bit each.
+    pictures: u32,
+    /// Those that are kept as checksums. None is in both.
+    checksums: u32,
+}
 
 impl Variants {
     /// The default: dark, 100 percent text, left to right.
-    pub const DEFAULT: Variants = Variants(1);
+    pub const DEFAULT: Variants = Variants::pictures(1);
     /// The three schemes crossed with 100 and 200 percent text and both
     /// directions: twelve images.
-    pub const ALL: Variants = Variants(0x0fff);
+    pub const ALL: Variants = Variants::pictures(0x0fff);
     /// Dark, light and high contrast, at 100 percent text, left to right:
     /// three images.
-    pub const SCHEMES: Variants = Variants(0x0111);
+    pub const SCHEMES: Variants = Variants::pictures(0x0111);
     /// The window at a compact, a regular and an expanded width, in the
     /// default look.
-    pub const SIZE_CLASSES: Variants = Variants(0x7000);
+    pub const SIZE_CLASSES: Variants = Variants::pictures(0x7000);
     /// The window in the default look through the window server's
     /// grayscale, red-green, red-green-weak-red and blue-yellow filters,
     /// each at strength 100, as people who turn them on see it: four
     /// images.
-    pub const COLOR_FILTERS: Variants = Variants(0x78000);
+    pub const COLOR_FILTERS: Variants = Variants::pictures(0x78000);
+
+    /// Those whose bits are in `pictures`, each kept as a picture.
+    const fn pictures(pictures: u32) -> Variants {
+        Variants { pictures, checksums: 0 }
+    }
 
     /// The one variant of `scheme`, `text_size` percent text and
     /// `direction`.
@@ -108,24 +122,53 @@ impl Variants {
             Direction::LeftToRight => 0,
             Direction::RightToLeft => 1,
         };
-        Variants(1 << (scheme * 4 + text * 2 + direction))
+        Variants::pictures(1 << (scheme * 4 + text * 2 + direction))
     }
 
-    /// These variants and `other`'s.
+    /// The same variants, each kept as a checksum of its size and its pixels
+    /// in `tests/golden/<name>.sums` instead of as a picture of its own.
+    ///
+    /// It finds the same: one pixel of another color fails the test, which
+    /// leaves the picture as it is drawn now to look at. What it can't show is
+    /// the picture before. In return it costs the project a line of text,
+    /// where a project's history keeps every picture it ever had. Good for
+    /// the further looks of a window whose usual look is a picture:
+    ///
+    /// ```
+    /// use dukui::testing::Variants;
+    ///
+    /// // For `app.snapshot_in("editor", LOOKS)`.
+    /// const LOOKS: Variants = Variants::DEFAULT.union(Variants::ALL.as_checksums());
+    /// assert_eq!(LOOKS.count(), 12);
+    /// ```
+    #[must_use]
+    pub const fn as_checksums(self) -> Variants {
+        Variants { pictures: 0, checksums: self.pictures | self.checksums }
+    }
+
+    /// These variants and `other`'s. One that is a picture in either stays a
+    /// picture.
     #[must_use]
     pub const fn union(self, other: Variants) -> Variants {
-        Variants(self.0 | other.0)
+        let pictures = self.pictures | other.pictures;
+        Variants { pictures, checksums: (self.checksums | other.checksums) & !pictures }
     }
 
     /// How many images these variants take.
     #[must_use]
     pub const fn count(self) -> u32 {
-        self.0.count_ones()
+        (self.pictures | self.checksums).count_ones()
     }
 
     /// Each variant, in order.
     fn each(self) -> impl Iterator<Item = Variant> {
-        (0..VARIANTS).filter(move |bit| self.0 & (1 << bit) != 0).map(Variant)
+        let all = self.pictures | self.checksums;
+        (0..VARIANTS).filter(move |bit| all & (1 << bit) != 0).map(Variant)
+    }
+
+    /// Whether `variant` is one of these that are kept as a checksum.
+    fn is_checksum(self, variant: Variant) -> bool {
+        self.checksums & (1 << variant.0) != 0
     }
 }
 
@@ -218,8 +261,12 @@ impl TestApp {
     /// # Panics
     ///
     /// When the window draws other pixels than the image, naming both
-    /// files; `DUKUI_BLESS=1` writes the image instead.
+    /// files; `DUKUI_BLESS=1` writes the image instead. And after
+    /// [`TestApp::set_text_size`] or [`TestApp::set_direction`] turned the
+    /// window from the default look, which the picture would not show:
+    /// [`TestApp::snapshot_in`] takes the look it is told.
     pub fn snapshot(&mut self, name: &str) {
+        self.expect_default_look(name);
         self.snapshot_in(name, Variants::DEFAULT);
     }
 
@@ -227,7 +274,8 @@ impl TestApp {
     /// `<name>.png` for the default, `<name>-light-200-rtl.png` and the
     /// like for the others, `<name>-compact.png` and the like for the
     /// size classes, and `<name>-grayscale.png` and the like for the
-    /// color filters.
+    /// color filters. Those of [`Variants::as_checksums`] are lines of
+    /// `<name>.sums`, each with the name that its picture would have.
     ///
     /// # Panics
     ///
@@ -236,6 +284,20 @@ impl TestApp {
         let mut golden = golden(kept::Kind::Golden);
         self.take(&mut golden, name, variants, None);
         golden.finish();
+    }
+
+    /// Stops a picture of the default look from standing for another look
+    /// that the test set, which a `snapshot` would silently not be of.
+    fn expect_default_look(&self, name: &str) {
+        let text = self.look.text_size;
+        let turned = matches!(self.direction, Some(Direction::RightToLeft));
+        assert!(
+            text == 100 && !turned,
+            "`snapshot(\"{name}\")` draws 100 percent text from left to right, not the {text} \
+             percent{} that this test set: say the look with `snapshot_in(\"{name}\", \
+             Variants::one(..))`",
+            if turned { " right to left" } else { "" }
+        );
     }
 
     /// Takes the images of `variants` named for `name` into `golden`: of
@@ -263,20 +325,26 @@ impl TestApp {
             self.apply_look();
             let filter = variant.filter().and_then(|(kind, _)| Filter::of(kind, 100));
             let (scene, size) = self.scene();
-            let surfaces = self.engine().host.shown().surface_scenes();
+            let surfaces = self.engine().host.shown().hung_scenes();
             let crop = element.map(|id| self.pixels_of(id, &scene));
-            golden.check_with(&variant.name(name), THREADS, |renderer, workers| {
+            let draw = |renderer: &Renderer, workers: &dyn TileWorkers| {
                 let picture = golden::draw(&scene, size.0, size.1, renderer, workers);
-                let picture = composed(picture, &surfaces, renderer, workers);
+                let (picture, corner) = composed(picture, &surfaces, renderer, workers);
                 let mut picture = match crop {
-                    Some(rect) => cropped(&picture, rect),
+                    Some(rect) => cropped(&picture, corner, rect),
                     None => picture,
                 };
                 if let Some(filter) = &filter {
                     filter.rgba(&mut picture.data);
                 }
                 picture
-            });
+            };
+            let picture = variant.name(name);
+            if variants.is_checksum(variant) {
+                golden.check_sum_with(name, &picture, THREADS, draw);
+            } else {
+                golden.check_with(&picture, THREADS, draw);
+            }
         }
         (self.look.scheme, self.look.text_size, self.direction, self.size) = kept;
         self.engine_mut().host.draw_flat(false);
@@ -293,37 +361,39 @@ impl TestApp {
         (scene, (f64::from(size.width) / text_size, f64::from(size.height) / text_size))
     }
 
-    /// The pixels of the screen reader's node `id` in `scene`: left, top,
-    /// width and height. The reader's places are in the window's points,
-    /// and the scene has the screen's pixels a point times the text size
-    /// a logical pixel.
-    fn pixels_of(&self, id: u32, scene: &Scene) -> [usize; 4] {
+    /// The pixels of the screen reader's node `id` in `scene`, as the picture
+    /// has them: left, top, width and height. The reader's places are in the
+    /// window's points, and the scene has the screen's pixels a point times
+    /// the text size a logical pixel.
+    fn pixels_of(&self, id: u32, scene: &Scene) -> [i64; 4] {
         let node = self.tree().node(id).expect("the element is in the window");
         let Some(at) = node.at else {
             panic!("{} has no place on screen to take", super::found::described(node));
         };
-        let scale = scene.scale() / self.engine().host.shown().tree().env().text_size;
-        #[expect(
-            clippy::cast_possible_truncation,
-            clippy::cast_sign_loss,
-            reason = "a place in a window, which is no larger than a picture"
-        )]
-        let pixels = at.map(|logical| (f64::from(logical.max(0)) * scale).round() as usize);
-        pixels
+        let shown = self.engine().host.shown();
+        let text_size = shown.tree().env().text_size;
+        let path = shown.tree().path_of(NodeId(id.into()));
+        let hangs = path.map_or_default(|path| shown.hangs(&path)) * text_size;
+        let [left, top, width, height] = at.map(f64::from);
+        #[expect(clippy::cast_possible_truncation, reason = "a place in a picture")]
+        let pixel = |points: f64| (points * scene.scale() / text_size).round() as i64;
+        [left + hangs.x, top + hangs.y, width, height].map(pixel)
     }
 }
 
-/// `window` with the popups' `surfaces` drawn over it where they are, on
-/// a picture as large as all of them, as the screen shows them together;
-/// what none of them covers is clear. Each surface is in the window's
-/// logical pixels.
+/// `window` with the `surfaces` over it drawn where they are, on a picture
+/// as large as all of them, as the screen shows them together, and the
+/// picture's corner in the window's pixels; what none of them covers is
+/// clear. Each surface is in the window's logical pixels.
 fn composed(
     window: Picture,
     surfaces: &[(Scene, Rect)],
     renderer: &Renderer,
     workers: &dyn TileWorkers,
-) -> Picture {
-    let Some(scale) = surfaces.first().map(|(scene, _)| scene.scale()) else { return window };
+) -> (Picture, (i64, i64)) {
+    let Some(scale) = surfaces.first().map(|(scene, _)| scene.scale()) else {
+        return (window, (0, 0));
+    };
     #[expect(clippy::cast_possible_truncation, reason = "a place in a picture")]
     let pixel = |logical: f64| (logical * scale).round() as i64;
     let drawn: Vec<(Picture, (i64, i64))> = surfaces
@@ -362,16 +432,18 @@ fn composed(
             }
         }
     }
-    Picture { width, height, data }
+    (Picture { width, height, data }, (left, top))
 }
 
-/// The rectangle `[left, top, width, height]` of `picture`, inside it.
-fn cropped(picture: &Picture, [left, top, width, height]: [usize; 4]) -> Picture {
+/// The rectangle `[left, top, width, height]` of the window whose `picture`
+/// begins at `corner`, inside it.
+fn cropped(picture: &Picture, corner: (i64, i64), place: [i64; 4]) -> Picture {
     let (across, down) = (usize::from(picture.width), usize::from(picture.height));
-    let left = left.min(across);
-    let top = top.min(down);
-    let width = width.min(across - left);
-    let height = height.min(down - top);
+    let inside = |at: i64, room: usize| usize::try_from(at).map_or(0, |at| at.min(room));
+    let left = inside(place[0] - corner.0, across);
+    let top = inside(place[1] - corner.1, down);
+    let width = inside(place[2], across - left);
+    let height = inside(place[3], down - top);
     let mut data = Vec::with_capacity(width * height * 4);
     for row in top..top + height {
         let start = (row * across + left) * 4;
@@ -394,6 +466,7 @@ impl Found<'_> {
     /// As [`TestApp::snapshot`], and when the element has no place on
     /// screen.
     pub fn snapshot(&mut self, name: &str) {
+        self.app().expect_default_look(name);
         self.snapshot_in(name, Variants::DEFAULT);
     }
 
@@ -481,6 +554,19 @@ mod tests {
     }
 
     #[test]
+    fn a_variant_is_a_picture_or_a_checksum_and_never_both() {
+        let schemes = Variants::SCHEMES.as_checksums();
+        assert_eq!(names(schemes), names(Variants::SCHEMES));
+        assert!(schemes.each().all(|variant| schemes.is_checksum(variant)));
+        for looks in [Variants::DEFAULT | schemes, schemes | Variants::DEFAULT] {
+            assert_eq!(looks.count(), 3);
+            assert!(!looks.is_checksum(Variant(0)));
+            assert_eq!(looks.each().filter(|&variant| looks.is_checksum(variant)).count(), 2);
+        }
+        assert_eq!((Variants::DEFAULT | schemes).as_checksums(), schemes);
+    }
+
+    #[test]
     fn variants_name_any_subset() {
         let two = Variants::DEFAULT | Variants::one(Scheme::Light, 200, Direction::RightToLeft);
         assert_eq!(names(two), ["row", "row-light-200-rtl"]);
@@ -504,10 +590,10 @@ mod tests {
         let data =
             (0..3_u8).flat_map(|row| (0..4_u8).flat_map(move |column| [column, row, 0, 255]));
         let picture = Picture { width: 4, height: 3, data: data.collect() };
-        let part = cropped(&picture, [1, 1, 2, 5]);
+        let part = cropped(&picture, (0, 0), [1, 1, 2, 5]);
         assert_eq!((part.width, part.height), (2, 2));
         assert_eq!(part.data, [1, 1, 0, 255, 2, 1, 0, 255, 1, 2, 0, 255, 2, 2, 0, 255]);
-        let outside = cropped(&picture, [9, 0, 2, 2]);
+        let outside = cropped(&picture, (0, 0), [9, 0, 2, 2]);
         assert_eq!((outside.width, outside.height), (0, 2));
     }
 }
