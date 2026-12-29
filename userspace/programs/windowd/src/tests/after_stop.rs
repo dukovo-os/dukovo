@@ -12,7 +12,7 @@ use std::time::Instant;
 use accounts::request::ClientsWork;
 use display::screen_link::Says;
 use serde_json::{Value, json};
-use settings_file::lately::{Lately, Who, note};
+use settings_file::lately::{Lately, PAUSE, Who, note};
 use settings_file::read;
 use sysapi::time::monotonic_ns;
 use window_frame::consent::Spot;
@@ -49,9 +49,14 @@ impl Kept {
 
     /// `who` has the settings go from `before` to `after`.
     fn sets(&self, who: &Who, before: &Value, after: &Value) {
+        self.set(who, before, after, 0);
+    }
+
+    /// As [`Kept::sets`], and it was `ago` seconds ago.
+    fn set(&self, who: &Who, before: &Value, after: &Value, ago: u64) {
         let (before, after) = (before.to_string(), after.to_string());
         fs::write(self.home.join(".config").join(FILE), &after).unwrap();
-        let at = crate::consent::after::now();
+        let at = crate::consent::after::now() - ago;
         note(&self.home, FILE, who, at, Some(&before), &after).unwrap().unwrap();
     }
 
@@ -129,7 +134,8 @@ fn what_the_stopped_clients_changed_goes_back_when_the_person_says_so_and_nothin
     let of = |theme: &str, tint: bool| json!({ "look": { "theme": theme, "tint": tint } });
     kept.sets(&Who::Person, &of("dark", false), &of("dark", true));
     let other = Who::Client { key: "other".to_owned(), name: "Assistant".to_owned(), call: None };
-    kept.sets(&other, &of("dark", true), &of("dark", false));
+    // Its work was over long before the Stop.
+    kept.set(&other, &of("dark", true), &of("dark", false), PAUSE + 60);
     kept.sets(&client(), &of("dark", false), &of("light", false));
     kept.stage.stops();
     assert_eq!(kept.comes(), ASKS);
@@ -145,6 +151,71 @@ fn what_the_stopped_clients_changed_goes_back_when_the_person_says_so_and_nothin
     // It is noted as the person's, who can have it back in Settings.
     let last = Lately::read(&kept.home).unwrap().notes().last().unwrap().who.clone();
     assert_eq!(last, Who::Person);
+}
+
+#[test]
+fn a_stop_finds_the_work_of_a_client_from_before_windowd_was_started_again() {
+    let mut kept = Kept::new("before");
+    let of = |theme: &str, tint: bool| json!({ "look": { "theme": theme, "tint": tint } });
+    // windowd has not seen this one act since it runs. Its go began before.
+    let other = Who::Client { key: "other".to_owned(), name: "Scribe".to_owned(), call: None };
+    kept.set(&other, &of("dark", true), &of("dark", false), PAUSE + 60);
+    kept.set(&other, &of("dark", false), &of("light", false), PAUSE / 2);
+    kept.stage.stops();
+    assert_eq!(kept.comes()[1..], ["Scribe changed 2 settings since it began."]);
+    kept.stage.world.answers(PUT_BACK);
+    assert_eq!(kept.comes(), ["2 settings are as they were."]);
+    let text = read(&kept.home.join(".config").join(FILE)).unwrap().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), of("dark", true));
+}
+
+/// A program that drives the desktop presses each of the rows that only the
+/// person chooses, and the buttons of the question.
+#[cfg(feature = "test-input")]
+#[test]
+fn no_program_that_drives_the_desktop_puts_back_or_lets_the_clients_go_on() {
+    use super::screen_pictures::drives_keys;
+    use input::abi::{KEY_DOWN, KEY_ENTER, KEY_TAB};
+
+    let mut kept = Kept::new("driven");
+    kept.sets(&client(), &theme("dark"), &theme("light"));
+    let tester = super::test_input::start(&mut kept.stage.world);
+    // The row of the list, with the keyboard on it.
+    kept.stage.world.super_a();
+    let rows = kept.stage.world.desktop.clients_listed();
+    let at = rows.iter().position(|(words, _)| words == "Put back its last changes").unwrap();
+    for _ in 0..rows.len() {
+        drives_keys(&mut kept.stage.world, &tester, &[KEY_ENTER, KEY_DOWN]);
+    }
+    assert!(at > 0 && kept.nothing_comes());
+    assert_eq!(kept.theme(), Some(json!("light")));
+    if !kept.stage.world.desktop.clients_listed().is_empty() {
+        kept.stage.world.super_a();
+    }
+    // The question: neither "Go on" nor "Stop and put back", by a key or a
+    // press.
+    kept.stage.stops();
+    assert_eq!(kept.comes(), ASKS);
+    kept.stage.world.super_a();
+    kept.stage.world.kernel.borrow_mut().pass(2_000_000_000);
+    kept.stage.world.settle();
+    for _ in 0..4 {
+        drives_keys(&mut kept.stage.world, &tester, &[KEY_TAB, KEY_ENTER]);
+    }
+    for spot in [Spot::Button(0), PUT_BACK] {
+        let (x, y) = kept.stage.world.spot(spot);
+        let done = super::test_input::send(&mut kept.stage.world, &tester, move |driver| {
+            driver.input().pointer_to(1.0, 1.0).unwrap();
+            driver.input().pointer_to(f64::from(x), f64::from(y)).unwrap();
+            driver.input().button(input::abi::BTN_LEFT.into(), true).unwrap();
+            driver.input().button(input::abi::BTN_LEFT.into(), false).unwrap();
+        });
+        done.unwrap();
+        kept.stage.world.settle();
+        assert_eq!(kept.comes(), ASKS, "the question still stands");
+    }
+    assert_eq!(kept.work(), [ClientsWork::Waits]);
+    assert_eq!(kept.theme(), Some(json!("light")));
 }
 
 #[test]
@@ -205,7 +276,8 @@ fn the_list_shows_what_a_client_changed_last_and_puts_it_back() {
     kept.stage.chooses("What it did");
     assert_eq!(kept.comes(), ["Assistant changed 1 setting last."]);
     kept.stage.world.answers(Spot::Button(0));
-    assert!(kept.stage.world.desktop.take_says().contains(&Says::ActionsLog));
+    let its_log = Says::ActionsLog(Some("Assistant".into()));
+    assert!(kept.stage.world.desktop.take_says().contains(&its_log));
     kept.stage.chooses("Put back its last changes");
     assert_eq!(kept.comes(), ["1 setting is as it was."]);
     assert_eq!(kept.theme(), Some(json!("dark")));

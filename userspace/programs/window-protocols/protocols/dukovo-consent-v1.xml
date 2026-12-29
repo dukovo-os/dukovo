@@ -360,6 +360,22 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="app" type="string"/>
       <arg name="connection" type="fd"/>
     </event>
+
+    <event name="picture">
+      <description summary="the picture that the person chose for a client">
+        The serial is that of the may_act with which the person said yes to
+        the card. They marked the picture themselves since, saw it and sent
+        it. The file is sealed memory that holds a PNG of size bytes, at most
+        8388608, from its first byte on. It comes before the desktop hears
+        that its act was done, so that actionsd has it when the call is
+        answered, and it is for that call alone.
+
+        Nothing is sent when the person gives no picture.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
   </interface>
 
   <interface name="dukovo_app_actions_v1" version="1">

@@ -26,6 +26,9 @@
 //! screen reader says. A second press on one, or Enter, sends the command
 //! that `.on_activate(..)` gives.
 //!
+//! `.listed()` is a radio group too: lines in a box, each with an icon, its
+//! words and a word at the end, the chosen one on the selection (`listed`).
+//!
 //! A radio group and a segmented strip are each one stop of Tab's: the
 //! arrows move within, and in a radio group they choose the item they
 //! reach (`window_tree::focus`). When a control reads wrong, compare its
@@ -35,6 +38,7 @@ pub(crate) mod combo;
 mod fitting;
 mod group;
 pub(crate) mod list;
+mod listed;
 #[cfg(all(test, feature = "testing"))]
 mod tests;
 
@@ -96,6 +100,7 @@ enum Look {
     Segmented,
     Combo,
     Drawn,
+    Listed,
 }
 
 /// Where a choice's values and words come from: the variants of an enum
@@ -160,13 +165,19 @@ pub struct Choice<'a, C, G, V, S = Variants> {
     draw: Option<Draw<'a, C, V>>,
     describe: Option<Describe<'a, V>>,
     activate: Option<Activation<'a, V>>,
+    icon: Option<Icon<'a, V>>,
+    trailing: Option<Describe<'a, V>>,
     _commands: PhantomData<fn() -> C>,
 }
 
 /// Makes the content of the item of a value.
 type Draw<'a, C, V> = Box<dyn Fn(&V) -> Element<C> + 'a>;
 
-/// Says what the drawn item of a value shows.
+/// Names the icon of a value's line.
+type Icon<'a, V> = Box<dyn Fn(&V) -> &'static str + 'a>;
+
+/// Says what the drawn item of a value shows, or what is at the end of its
+/// line.
 type Describe<'a, V> = Box<dyn Fn(&V) -> Text + 'a>;
 
 /// Makes the command that a second press on the item of a value sends.
@@ -201,6 +212,8 @@ where
         draw: None,
         describe: None,
         activate: None,
+        icon: None,
+        trailing: None,
         _commands: PhantomData,
     }
 }
@@ -231,6 +244,8 @@ impl<'a, C, G, V> Choice<'a, C, G, V, Given<V>> {
             draw: self.draw,
             describe: self.describe,
             activate: self.activate,
+            icon: self.icon,
+            trailing: self.trailing,
             _commands: PhantomData,
         }
     }
@@ -248,6 +263,8 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
             draw: self.draw,
             describe: self.describe,
             activate: self.activate,
+            icon: self.icon,
+            trailing: self.trailing,
             _commands: PhantomData,
         }
     }
@@ -319,6 +336,35 @@ impl<'a, C, G, V, S> Choice<'a, C, G, V, S> {
         self
     }
 
+    /// Shows the choices as lines in a box, the chosen one on the selection,
+    /// as a page does that shows on one side what the other side is about.
+    /// Each has its words, an `.icon(..)` before them and a word at its end
+    /// with `.trailing(..)`. The box is as wide as its room, and `.height(..)`
+    /// makes it reach further than its lines. It is one radio group: the
+    /// arrows choose.
+    #[must_use]
+    pub fn listed(mut self) -> Choice<'a, C, G, V, S> {
+        self.look = Some(Look::Listed);
+        self
+    }
+
+    /// The icon of the system's set before the words of each value's line,
+    /// for a choice that is `.listed()`.
+    #[must_use]
+    pub fn icon(mut self, icon: impl Fn(&V) -> &'static str + 'a) -> Choice<'a, C, G, V, S> {
+        self.icon = Some(Box::new(icon));
+        self
+    }
+
+    /// The few words at the end of each value's line, for a choice that is
+    /// `.listed()`: how many there are of it ("6 apps"). The screen reader
+    /// says them after the line's words.
+    #[must_use]
+    pub fn trailing(mut self, trailing: impl Fn(&V) -> Text + 'a) -> Choice<'a, C, G, V, S> {
+        self.trailing = Some(Box::new(trailing));
+        self
+    }
+
     /// Shows the chosen one in a box that opens the list of the choices.
     #[must_use]
     pub fn combo(mut self) -> Choice<'a, C, G, V, S> {
@@ -338,13 +384,23 @@ where
         let (route, made) = (C::route(), self.made);
         let entries = self.source.entries();
         let chosen = entries.iter().position(|(value, _)| *value == self.value);
-        let contents: Vec<Element<C>> = match &self.draw {
-            Some(draw) => entries.iter().map(|(value, _)| draw(value)).collect(),
-            None => Vec::new(),
+        let trailing: Vec<Option<Text>> =
+            entries.iter().map(|(value, _)| self.trailing.as_ref().map(|say| say(value))).collect();
+        let contents: Vec<Element<C>> = match (&self.draw, self.look) {
+            (_, Some(Look::Listed)) => entries
+                .iter()
+                .zip(&trailing)
+                .map(|((value, label), trailing)| {
+                    let icon = self.icon.as_ref().map(|icon| icon(value));
+                    listed::content(icon, label.clone(), trailing.clone())
+                })
+                .collect(),
+            (Some(draw), _) => entries.iter().map(|(value, _)| draw(value)).collect(),
+            (None, _) => Vec::new(),
         };
         let descriptions: Vec<Option<Text>> = match &self.describe {
             Some(describe) => entries.iter().map(|(value, _)| Some(describe(value))).collect(),
-            None => Vec::new(),
+            None => trailing,
         };
         let mut activations = match &self.activate {
             Some(make) => entries.iter().map(|(value, _)| Some(make(value.clone()))).collect(),
@@ -374,6 +430,14 @@ where
                 shown.command.id()
             ));
         }
+        let of_listed = [("icon", self.icon.is_some()), ("trailing", self.trailing.is_some())];
+        let misplaced = of_listed.iter().find(|(_, is_given)| *is_given);
+        if let Some((method, _)) = misplaced.filter(|_| self.look != Some(Look::Listed)) {
+            log::bug(format_args!(
+                "`.{method}` is for the lines of a choice that is `.listed()`, and {} is not",
+                shown.command.id()
+            ));
+        }
         let look =
             self.look.unwrap_or(if picks.len() <= RADIO_MOST { Look::Radio } else { Look::Combo });
         match look {
@@ -381,10 +445,11 @@ where
                 let kind = ComboKind { shown, picks: picks.into(), chosen };
                 Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(made)
             }
-            Look::Radio | Look::RadioRow | Look::Segmented | Look::Drawn => {
+            Look::Radio | Look::RadioRow | Look::Segmented | Look::Drawn | Look::Listed => {
                 let (shape, mark) = match look {
                     Look::Segmented => (Shape::Strip, Mark::Segment),
                     Look::Drawn => (Shape::Flow, Mark::Drawn),
+                    Look::Listed => (Shape::Lines, Mark::Line),
                     Look::RadioRow => (Shape::Row, Mark::Radio),
                     _ => (Shape::Column, Mark::Radio),
                 };
@@ -420,7 +485,7 @@ where
                 let group = Element::new(Kind::Widget(Rc::new(group)), items, false).made(made);
                 let group = match shape {
                     Shape::Row | Shape::Flow => group.modified(|m| m.reflows = true),
-                    Shape::Column | Shape::Strip => group,
+                    Shape::Column | Shape::Strip | Shape::Lines => group,
                 };
                 match combo {
                     Some(combo) => fitting::fitting(group, combo).made(made),

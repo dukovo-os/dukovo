@@ -9,7 +9,7 @@ use super::request::{
     HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind,
     Launched, Mode, Opens, PLAN_WHAT_MOST, PLAN_WORDS_MAX, PROMPT_SHOWN_MAX, PlanWords, PressAsked,
     Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun,
-    StartedFor, WorkWaits, ended, ended_status, signal, stopped, stopped_signal,
+    StartedFor, TerminalShows, WorkWaits, ended, ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -1894,10 +1894,20 @@ fn the_screen_sessions_requests_read_back_and_hide_their_secrets() {
             Request::ScreenReady { number: 412, terminal: true },
             b"screen-ready\x00412\0terminal\0".to_vec(),
         ),
-        (Request::ScreenTerminal { number: 412, log: false }, b"screen-terminal\x00412\0".to_vec()),
         (
-            Request::ScreenTerminal { number: 412, log: true },
+            Request::ScreenTerminal { number: 412, shows: TerminalShows::Shell },
+            b"screen-terminal\x00412\0".to_vec(),
+        ),
+        (
+            Request::ScreenTerminal { number: 412, shows: TerminalShows::Log },
             b"screen-terminal\x00412\0log\0".to_vec(),
+        ),
+        (
+            Request::ScreenTerminal {
+                number: 412,
+                shows: TerminalShows::LogOf("Terminal's client".into()),
+            },
+            b"screen-terminal\x00412\0log\0Terminal's client\0".to_vec(),
         ),
         (Request::ScreenAiService { number: 412 }, b"screen-ai-service\x00412\0".to_vec()),
         (Request::ScreenNotifications { number: 412 }, b"screen-notifications\x00412\0".to_vec()),

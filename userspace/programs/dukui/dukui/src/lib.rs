@@ -227,7 +227,8 @@ pub use collection::{
     table_copy, tree,
 };
 pub use command::{
-    Attributes, CommandState, Commands, ModelCommands, NewId, NoCommands, SetsValue, Uses,
+    Attributes, CallingClient, CommandState, Commands, ModelCommands, NewId, NoCommands, SetsValue,
+    Uses, calling_client,
 };
 pub use component::{Component, Declare};
 pub use consent::Act as DesktopAct;
@@ -246,6 +247,7 @@ pub use controls::{
     range_slider, rating, rating_shown, search_field, slider, status_page, stepper, swatch, text,
     text_area, text_editor, text_field, toggle, token_field,
 };
+pub use controls::{BoxLine, LineBox, box_line, line_box};
 pub use controls::{
     CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks,
     Indent, Severity, code_editor,

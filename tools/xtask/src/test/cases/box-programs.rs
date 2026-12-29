@@ -340,5 +340,5 @@ fn by_name(vm: &mut Vm) -> Result<(), String> {
         "clear; actions box remove Code; ls .local/state/actions/boxes; cat Code/made; ls mine; echo \
          \"left $?\"",
     )?;
-    vm.expect_screen(&["Removed the box \"Code\".", "settings", "made", "left 1"])
+    vm.expect_screen(&["Removed the box \"Code\".", "settings", "made", "left 2"])
 }

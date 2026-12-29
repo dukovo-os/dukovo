@@ -385,9 +385,10 @@ impl Sessions {
         self.says.push(Says::WhoAsked { serial, app, client });
     }
 
-    /// The person wants to see the log of what AI clients did.
-    pub fn open_log(&mut self) {
-        self.says.push(Says::ActionsLog);
+    /// The person wants to see the log of what AI clients did, or what those
+    /// called `client` did.
+    pub fn open_log(&mut self, client: Option<&str>) {
+        self.says.push(Says::ActionsLog(client.map(client_name)));
     }
 
     /// The person would have a manager allow the AI client `name`.

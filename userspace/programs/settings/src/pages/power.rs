@@ -32,7 +32,7 @@ use crate::look::{Face, press, title};
 use crate::rows::{Row, own};
 use crate::start::Starter;
 use crate::store::{Changes, Store, StoreCommand};
-use crate::whole::after;
+use crate::whole::{Changing, after};
 
 const LOCK_AFTER: Key = Windows("session.lock_after");
 const LOCK_ON_LID: Key = Windows("session.lock_on_lid");
@@ -688,8 +688,10 @@ impl Component for Power {
                 let elevate = self.store.get().computer().elevate.clone();
                 let words = ["session", "settings", &format!("--{}", of.option()), &value]
                     .map(str::to_owned);
+                let sets = [(format!("power.{}", of.option()), value)];
+                let changing = Changing::by_administrator(&self.store.get(), sets);
                 cx.spawn_blocking(
-                    move || computer::as_administrator(&elevate, &words),
+                    move || changing.made_by(|| computer::as_administrator(&elevate, &words)),
                     PowerCommand::Changed,
                 );
             }

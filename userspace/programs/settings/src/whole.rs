@@ -13,17 +13,19 @@
 //!
 //! [`Row::for_everyone`]: crate::rows::Row::for_everyone
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use dukui::{Text, t};
 use file_versions::Settings as Copies;
+use settings_file::lately::{OfComputer, Who, note_computer};
 use settings_file::region;
 use sysapi::process::kill;
 
 use crate::ai::Can;
-use crate::computer::Computer;
-use crate::host;
+use crate::computer::{Computer, Outcome};
+use crate::store::Store;
+use crate::{change, host};
 
 /// The most bytes of session.toml(5) that are read, far more than it has.
 const SESSION_MOST: u64 = 256 * 1024;
@@ -101,6 +103,60 @@ pub(crate) fn has(computer: &Computer, key: &str, value: &str) -> bool {
         // A folder of the database is no zone.
         "time.zone" => computer.zoneinfo.join(value).is_file(),
         _ => true,
+    }
+}
+
+/// Settings of the whole computer that are about to change, with what each is
+/// until then, for the person's notes ("Changed lately").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Changing {
+    home: PathBuf,
+    who: Who,
+    settings: Vec<OfComputer>,
+}
+
+impl Changing {
+    /// `settings` of the computer of `store`, each by its key and what it is to
+    /// be, which `who` changes.
+    pub(crate) fn new(
+        store: &Store,
+        who: Who,
+        settings: impl IntoIterator<Item = (String, String)>,
+    ) -> Changing {
+        let from = |key: &str| now(store.computer(), key);
+        let of = |(key, to): (String, String)| OfComputer { from: from(&key), key, to };
+        let settings = settings.into_iter().map(of).collect();
+        Changing { home: store.home().to_owned(), who, settings }
+    }
+
+    /// The same, which the person changes with an administrator's yes. Their
+    /// own, if they are one: the system asks an administrator for their own
+    /// password, and everybody else for an administrator's.
+    pub(crate) fn by_administrator(
+        store: &Store,
+        settings: impl IntoIterator<Item = (String, String)>,
+    ) -> Changing {
+        let is_person = store.computer().is_administrator(sysapi::process::uid());
+        Changing::new(store, Who::Administrator { is_person }, settings)
+    }
+
+    /// Does `work`, which makes the change, and notes it if it was made. It
+    /// waits, so it is for a thread that does not draw.
+    pub(crate) fn made_by(&self, work: impl FnOnce() -> Outcome) -> Outcome {
+        let outcome = work();
+        if outcome == Outcome::Done {
+            self.note();
+        }
+        outcome
+    }
+
+    /// Notes the change, which was made. It waits for the disk.
+    pub(crate) fn note(&self) {
+        let Changing { home, who, settings } = self;
+        // The change is made. That it is not in the list is for the log.
+        if let Err(why) = note_computer(home, who, change::now(), settings) {
+            eprintln!("settings: the change was not noted: {why}");
+        }
     }
 }
 

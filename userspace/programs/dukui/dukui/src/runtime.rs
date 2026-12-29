@@ -2693,6 +2693,7 @@ impl Runtime {
         // The command's own target is state the chain is about to change,
         // so its marks are met before the command runs.
         item.chain.note_target(item.to);
+        let asked_for = context::Calling::by(item.chain.call().map(|call| &call.client));
         let attributes = item.command.attributes();
         let mut terms = Terms::of(&*item.command);
         // What the values say counts where somebody else's chain is held to
@@ -2745,6 +2746,7 @@ impl Runtime {
                 }
             }
         }
+        drop(asked_for);
         // The person is asked last, and only about what can run.
         match self.cleared(item, refusal, attributes.uses) {
             asking::Cleared::Runs(item) => self.run(item, id, queue, step),
@@ -3342,6 +3344,14 @@ impl Runtime {
     fn register_model(&mut self, model: &Rc<dyn AnyModel>) {
         self.list_model(model);
         self.start_model(model);
+    }
+
+    /// The app has `model`, which a test may have made before it ran.
+    #[cfg(feature = "testing")]
+    pub(crate) fn has_model(&mut self, model: &Rc<dyn AnyModel>) {
+        if !self.models.contains_key(&model.id()) {
+            self.register_model(model);
+        }
     }
 
     fn list_model(&mut self, model: &Rc<dyn AnyModel>) {

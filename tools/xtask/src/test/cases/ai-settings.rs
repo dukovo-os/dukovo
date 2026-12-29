@@ -23,7 +23,9 @@
 //! tests of settings(1) check, and what the prompt draws.
 
 use super::super::*;
-use super::ai_desktop::{ALLOW, hears, may_use, no_card, on_the_card, relaxes, writes};
+use super::ai_desktop::{
+    ALLOW, HOLDS, hears, may_use, no_card, on_the_card, relaxes, writes,
+};
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::games_play::{MACHINE, said};
 use super::session_prompts::next_terminal;
@@ -54,27 +56,25 @@ pub const CASE: Case = Case {
 };
 
 /// What the client does.
-const CLIENT: &str = r#"ask() { actions call "$@" 2>&1; }
-says() { word=$1; shift; logger "$word: $(ask "$@")"; }
-sets() { word=$1; what=$2; shift 2; says "$word" "$what" "{\"settings\":[$(echo "$@" | sed 's/\([^ =]*\)=\([^ ]*\)/{"setting":"\1","value":"\2"}/g; s/ /,/g')]}"; }
-is() { ask settings_get "{\"settings\":[\"$1\"]}"; }
-logger "may: $(ask request_access '{"app":"settings"}' | head -n 1)"
-logger "found: $(ask settings_find '{"words":"taskbar size"}' | grep -c '"setting":"taskbar.size"')"
-logger "magnifier: $(is magnifier.on)"
+const CLIENT: &str = r#"sets() { word=$1; what=$2; shift 2; says "$word" "$what" "{\"settings\":[$(echo "$@" | sed 's/\([^ =]*\)=\([^ ]*\)/{"setting":"\1","value":"\2"}/g; s/ /,/g')]}"; }
+is() { says "$1" settings_get "{\"settings\":[\"$2\"]}"; }
+counts() { ask settings_find "{\"words\":\"$2\"}"; logger "$1: $(echo "$answer" | grep -c "$3")"; }
+says may request_access '{"app":"settings"}'
+counts found 'taskbar size' '"setting":"taskbar.size"'
+is magnifier magnifier.on
 sets two settings_set taskbar.size=48 look.motion=reduced
-change=$(ask settings_set '{"settings":[{"setting":"taskbar.size","value":"56"}]}')
-logger "next: $change"
-logger "larger: $(is taskbar.size)"
+sets next settings_set taskbar.size=56; change=$answer
+is larger taskbar.size
 sets motion settings_set look.motion=full
 sets refused settings_set_for_everyone power.sleep=7200
-logger "sleeps not: $(is power.sleep)"
+is 'sleeps not' power.sleep
 sets everyone settings_set_for_everyone power.sleep=7200
-logger "sleeps: $(is power.sleep)"
+is sleeps power.sleep
 says undone settings_undo "$change"
-logger "smaller: $(is taskbar.size)"
-logger "hidden: $(ask settings_find '{"words":"lock the screen after"}' | grep -c lock_after)"
-logger "never: $(is session.lock_after)"
-logger "none: $(is session.no_such_setting)"
+is smaller taskbar.size
+counts hidden 'lock the screen after' lock_after
+is never session.lock_after
+is none session.no_such_setting
 "#;
 
 /// What a client hears of a name that no setting has.
@@ -91,7 +91,7 @@ const SLEEP: &str = "7200";
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    writes(vm, "client.sh", CLIENT)?;
+    writes(vm, "client.sh", &format!("{HOLDS}{CLIENT}"))?;
     powers_off(vm)
 }
 
@@ -132,7 +132,7 @@ fn changes(vm: &mut Vm) -> Result<(), String> {
     hears(vm, "next", "\"changes\":[")?;
     hears(vm, "larger", "\"now\":\"56\"")?;
     no_card(vm, from)?;
-    on_the_card(vm, &["Change a setting", "Less to Full"], "Cancel, button")?;
+    on_the_card(vm, &["Change a setting", "Less to Full"], "Don't allow, button")?;
     hears(vm, "motion", DECLINED).map(drop)
 }
 

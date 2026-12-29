@@ -12,7 +12,7 @@
 
 use dukui::{Text, t};
 use serde_json::Value;
-use settings_file::lately::{Changed, Note, Who};
+use settings_file::lately::{COMPUTER, Changed, Note, Who};
 
 use crate::ai::{Can, Setting, settings};
 use crate::key::Key;
@@ -98,7 +98,26 @@ fn page_of(file: &str, path: &[String]) -> Option<(Text, &'static str)> {
     })
 }
 
+/// A setting of the whole computer that changed, whose values are words.
+fn of_computer(all: &[Setting], changed: &Changed) -> Option<What> {
+    let its = all.iter().find(|its| its.whole && changed.key == [&*its.name])?;
+    let said =
+        |value: &Option<Value>| Some(its.can.said(&its.can.read(None, value.as_ref()?.as_str()?)?));
+    let values = changed.values.as_ref();
+    let from_to = values.and_then(|(from, to)| Some((said(from)?, said(to)?)));
+    let words = match from_to {
+        Some((from, to)) => t!("client-from-to", from = from, to = to),
+        None => t!("lately-something"),
+    };
+    Some(What { title: its.title.clone(), page: Some(its.page), words })
+}
+
 fn what(store: &Store, all: &[Setting], file: &str, changed: &Changed) -> What {
+    if file == COMPUTER
+        && let Some(what) = of_computer(all, changed)
+    {
+        return what;
+    }
     if let Some((its, key)) = setting_of(all, file, &changed.key) {
         let words = match &changed.values {
             Some(values) if !matches!(its.can, Can::ByHand) => {
@@ -121,7 +140,8 @@ fn who(store: &Store, who: &Who) -> Text {
         Who::Person => t!("lately-person"),
         Who::Client { name, .. } => Text::data(name),
         Who::App(id) => store.called(id),
-        Who::Administrator => t!("lately-administrator"),
+        Who::Administrator { is_person: true } => t!("lately-as-administrator"),
+        Who::Administrator { is_person: false } => t!("lately-administrator"),
         Who::Unknown => t!("lately-unknown"),
     }
 }
@@ -131,19 +151,21 @@ fn icon_of(who: &Who, page: Option<&'static str>) -> &'static str {
     match who {
         Who::Client { .. } => "starred",
         Who::Person => "avatar-default",
-        Who::Administrator => "shield",
+        Who::Administrator { .. } => "shield",
         Who::App(_) | Who::Unknown => {
             page.and_then(Page::named).map_or("preferences-system", |page| page.group.icon())
         }
     }
 }
 
-/// Whether a key of `note` still has what the note left.
+/// Whether a key of `note` still has what the note left. A setting of the whole
+/// computer goes back on its page, where the system asks an administrator.
 fn can_go_back(store: &Store, note: &Note) -> bool {
-    note.keys.iter().any(|changed| {
-        let Some((_, left)) = &changed.values else { return false };
-        store.has(note.file, &changed.key) == *left
-    })
+    note.file != COMPUTER
+        && note.keys.iter().any(|changed| {
+            let Some((_, left)) = &changed.values else { return false };
+            store.has(note.file, &changed.key) == *left
+        })
 }
 
 /// What was changed lately, the newest first.

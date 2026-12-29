@@ -5,6 +5,7 @@
 //! changed lately, and the pages used last.
 
 use std::fs;
+use std::path::Path;
 
 use dukui::access::Role;
 use dukui::prelude::Scheme;
@@ -13,6 +14,7 @@ use serde_json::json;
 use settings_file::lately::{Who, note};
 
 use super::{Folder, Stage};
+use crate::computer::tests::program;
 use crate::key::Key;
 
 /// A fixed time for a note, so that a picture stays as it is.
@@ -84,6 +86,62 @@ fn the_pages_used_last_are_named_until_the_person_has_them_forgotten() {
     stage.app.expect_none(Role::Heading, "You were here last");
 }
 
+/// The home of an administrator, for whose computer an update waits. What the
+/// terminal is started with goes to the file `ran`.
+fn with_an_update() -> Stage {
+    let folder = lived_in();
+    let files = folder.files();
+    let me = sysapi::process::uid();
+    fs::write(&files.computer.household.passwd, format!("alex:x:{me}:{me}::/users/alex:/s\n"))
+        .unwrap();
+    fs::write(&files.computer.household.group, format!("{}:x:10:alex\n", accounts::ADMINS))
+        .unwrap();
+    fs::create_dir_all(&files.launchers.1).unwrap();
+    let launcher = "../../launchers/updates.toml";
+    let launcher = Path::new(env!("CARGO_MANIFEST_DIR")).join(launcher);
+    fs::copy(launcher, files.launchers.1.join("updates.toml")).unwrap();
+    let ran = folder.path().join("ran");
+    program(
+        &files.computer.terminal,
+        &format!("echo \"$*\" > '{0}.new'; mv '{0}.new' '{0}'", ran.display()),
+    );
+    at_home(folder)
+}
+
+#[test]
+fn an_administrator_updates_and_restarts_from_home_and_is_asked_first() {
+    let mut stage = with_an_update();
+    let ran = stage.folder.path().join("ran");
+    for (chooses, restarts) in [("Cancel", false), ("Update and restart", true)] {
+        stage.app.click(Role::Button, "Restart now…");
+        stage.app.settle();
+        stage.app.find_containing(Role::Label, "Your apps are asked to save first.");
+        assert!(!ran.exists(), "nothing runs before the answer");
+        stage.app.click(Role::Button, chooses);
+        stage.app.settle();
+        stage.app.expect_none(Role::Label, "Your apps are asked to save first.");
+        if restarts {
+            stage.until(|_| ran.exists());
+        }
+    }
+    let elevate = stage.folder.files().computer.elevate;
+    let words = format!("{} /system/commands/update apply --restart --tell\n", elevate.display());
+    assert_eq!(fs::read_to_string(ran).unwrap(), words);
+}
+
+#[test]
+fn who_is_no_administrator_reads_of_the_update_and_has_no_button_for_it() {
+    let mut stage = at_home(lived_in());
+    stage.app.find_containing(Role::Group, "A system update is ready");
+    stage.app.expect_none(Role::Button, "Restart now…");
+    let computer = stage.folder.files().computer;
+    let people = "alex:x:1000:1000::/users/alex:/s\nben:x:1001:1001::/users/ben:/s\n";
+    fs::write(&computer.household.passwd, people).unwrap();
+    fs::write(&computer.household.group, format!("{}:x:10:alex\n", accounts::ADMINS)).unwrap();
+    let are = [1000, 1001, 1002].map(|uid| computer.is_administrator(uid));
+    assert_eq!(are, [true, false, false]);
+}
+
 #[test]
 fn all_changes_are_a_page_under_home() {
     let mut stage = at_home(lived_in());
@@ -126,7 +184,7 @@ fn busy() -> Folder {
         note(folder.path(), "desktop.json", who, at, Some(&before), &after).unwrap();
     };
     put(&Who::Person, AT - 800_000, size(32, 40));
-    put(&Who::Administrator, AT - 90_000, size(40, 44));
+    put(&Who::Administrator { is_person: false }, AT - 90_000, size(40, 44));
     put(&Who::Person, AT - 9_000, size(44, 46));
     put(&client, AT, size(46, 48));
     let colors = r#"{"colors": {"on": false}}"#;

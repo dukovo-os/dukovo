@@ -74,6 +74,7 @@ pub use crate::{
     table_column, tabs, task_dialog, teaching_tip, text, text_area, text_editor, text_field,
     text_table, time_field, time_ruler, toggle, token_field, tree, watch, week, wrap, zoomable,
 };
+pub use crate::{BoxLine, LineBox, box_line, line_box};
 pub use crate::{
     Decoration, Decorations, Diagnostic, Diagnostics, Folds, GutterMark, GutterMarks, Indent,
     Severity, code_editor,

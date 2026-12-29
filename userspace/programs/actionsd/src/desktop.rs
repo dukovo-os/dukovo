@@ -269,6 +269,8 @@ fn told(told: ConsentTold) -> Option<Heard> {
         ConsentTold::MayActLoosened { request, serial } => {
             Heard::MayActLoosened { request, serial }
         }
+        // The call says itself that its picture is not there.
+        ConsentTold::Picture { serial, png } => Heard::Picture { serial, png: png? },
         // Its descriptor is taken as it comes.
         ConsentTold::AppConnection { .. } => return None,
     })

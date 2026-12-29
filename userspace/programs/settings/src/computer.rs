@@ -256,6 +256,18 @@ impl Computer {
         };
         AreaIcon::WORDS.iter().map(|(_, icon)| *icon).filter(there).collect()
     }
+
+    /// Whether the person `uid` is an administrator of this computer, by the
+    /// accounts, which are two short files.
+    #[must_use]
+    pub fn is_administrator(&self, uid: u32) -> bool {
+        let read = |path: &Path| std::fs::read_to_string(path).unwrap_or_default();
+        let users = accounts::users(&read(&self.household.passwd));
+        let person = users.entries().find(|user| user.uid == uid);
+        person.is_some_and(|person| {
+            accounts::is_admin(person, &accounts::groups(&read(&self.household.group)))
+        })
+    }
 }
 
 /// Whether one of the network cards in `folder` takes a cable.

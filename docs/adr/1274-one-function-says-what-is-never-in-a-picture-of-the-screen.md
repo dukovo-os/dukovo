@@ -33,7 +33,9 @@ against the person. Whoever asks for a capture is taken for hostile.
 - **Whom it is for matters.** Others never have: elevated windows, windows that
   hide their contents and their dialogs, those that the person keeps out,
   cards, notifications, what was copied before, and what else desktopd marks. The person's own pictures have
-  their notifications and the windows that they keep from others.
+  their notifications and the windows that they keep from others. A picture that
+  the person marks for an AI client (ADR 1271) has what others have, less a
+  window in which they are typing a password.
 - **A plate stands there, not a hole and not a blur.** It says "Not shown", so
   that nobody takes the picture for whole. windowd draws no pixel of the thing
   and then covers it: the glass of a frame above shows the plate too.

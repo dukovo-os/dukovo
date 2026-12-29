@@ -336,6 +336,28 @@ fn an_app_that_nobody_opened_for_ninety_days_loses_its_yes_and_keeps_its_no() {
 }
 
 #[test]
+fn an_app_that_nobody_opens_keeps_its_yes_where_the_person_wants_that() {
+    let shared = Shared::empty();
+    let _runner = meeting(&shared);
+    let key = runs::held(&shared, UID, PROCESS).unwrap().key;
+    let grant = Grant {
+        permission: "screen.capture".into(),
+        said: Said::Allow,
+        since: now() - 91 * DAY,
+        given: Vec::new(),
+        asked: Vec::new(),
+    };
+    set_takes_back_idle(&shared, UID, false);
+    record(&shared, UID, MEETING, key, grant).unwrap();
+    opened(&shared, UID, MEETING, Started::Asked);
+    assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::Granted));
+    assert!(fs::read_to_string(uses_file(UID)).unwrap().starts_with("keep-idle\n"));
+    // Once they want it taken back, it goes at once.
+    set_takes_back_idle(&shared, UID, true);
+    assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::NotAsked));
+}
+
+#[test]
 fn a_use_is_kept_of_what_is_allowed_alone_and_goes_with_the_person() {
     let shared = Shared::empty();
     let _runner = meeting(&shared);
@@ -383,7 +405,7 @@ fn answers(shared: &Shared, server: Server, ran: bool) -> Vec<Told> {
     while hears.read_line(&mut line).is_ok_and(|read| read > 0) {
         let told = Told::read(line.trim_end_matches('\n')).unwrap();
         line.clear();
-        if let Told::Press { number, .. } = &told {
+        if let Told::Press { number, .. } | Told::Did { number, .. } = &told {
             // One that was not asked changes nothing.
             link.hear(shared, Ask::Ran { number: number + 1, ran: true });
             link.hear(shared, Ask::Ran { number: *number, ran });
@@ -445,7 +467,8 @@ fn a_window_server_is_asked_about_a_few_presses_at_once_and_one_that_ends_says_n
     let mut server = Server::of(&shared, UID);
     let (says, said) = mpsc::channel();
     let link = Arc::clone(&server.link);
-    let ask = |_| link.ask_press(PROCESS, &pressed(), &says);
+    let did = |number| Told::Did { number, process: PROCESS, serial: 31 };
+    let ask = |_| link.ask(did, &says);
     let asked: Vec<Option<u64>> = (0..1000).map(ask).collect();
     assert_eq!(asked.iter().flatten().count(), PRESSES_MAX);
     assert_eq!(server.hears().len(), PRESSES_MAX);
@@ -455,4 +478,27 @@ fn a_window_server_is_asked_about_a_few_presses_at_once_and_one_that_ends_says_n
     let begun = Instant::now();
     assert!(!any_yes(&said, Duration::from_secs(60)));
     assert!(begun.elapsed() < Duration::from_secs(30));
+}
+
+#[test]
+fn what_settings_does_itself_takes_a_press_that_a_window_server_of_the_person_saw() {
+    let shared = Shared::empty();
+    assert!(shared.links.person_did(UID, PROCESS, 31).is_err(), "there is no desktop");
+    for saw in [false, true] {
+        let server = Server::of(&shared, UID);
+        let link = Arc::clone(&server.link);
+        let mut other = Server::of(&shared, UID + 1);
+        std::thread::scope(|scope| {
+            let shared = &shared;
+            let asked = scope.spawn(move || answers(shared, server, saw));
+            assert_eq!(shared.links.person_did(UID, PROCESS, 31).is_ok(), saw);
+            let _ = locked(&link.writer).shutdown(std::net::Shutdown::Both);
+            assert_eq!(
+                asked.join().unwrap(),
+                [Told::Did { number: 1, process: PROCESS, serial: 31 }]
+            );
+        });
+        assert_eq!(other.hears(), [], "another person's hears nothing");
+        locked(&shared.links.0).clear();
+    }
 }

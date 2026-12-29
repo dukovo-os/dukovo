@@ -76,3 +76,7 @@ client that drives it.
   the app may ask again.
 - bundled keeps the hour in which each app was last opened and last used each of
   these, in a file for each person that is root's alone.
+- Settings shows all that the person's apps may do, takes any of it back, and
+  gives back what they had refused. For that and for keeping what an idle app
+  was allowed, the press in Settings' window has to be one that windowd saw, as
+  for an app's own question.

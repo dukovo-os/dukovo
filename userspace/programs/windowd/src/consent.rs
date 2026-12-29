@@ -54,6 +54,7 @@ use crate::shell_protocol::started::First;
 
 mod acting;
 pub mod after;
+pub mod picture;
 pub mod service;
 mod status;
 mod stop;
@@ -62,6 +63,7 @@ mod words;
 
 use acting::Acting;
 use after::After;
+use picture::Pictures;
 pub use status::{ForAll, HEADING, STOPPED, Status};
 use stop::Stopped;
 use wanted::Wanted;
@@ -149,6 +151,8 @@ pub struct Consents {
     wanted: Wanted,
     /// What the person said yes to that the desktop is to do.
     pub for_clients: ForClients,
+    /// The pictures that they choose for them.
+    pub pictures: Pictures,
     /// Whether the person stopped every client.
     stopped: Stopped,
     /// What becomes of their work then.
@@ -202,6 +206,7 @@ impl Consents {
             acting: Acting::default(),
             wanted: Wanted::default(),
             for_clients: ForClients::default(),
+            pictures: Pictures::default(),
             stopped: Stopped::default(),
             after: After::default(),
         }
@@ -240,6 +245,7 @@ impl Consents {
     pub fn set_locked(&mut self, locked: bool) {
         if locked {
             self.for_clients.empty();
+            self.pictures.empty();
         }
         if std::mem::replace(&mut self.locked, locked) != locked {
             self.tell(object::LOCKED, [Argument::Uint(locked.into())]);
@@ -295,6 +301,7 @@ impl Consents {
         self.acting = Acting::default();
         self.after.all_rest(after::now());
         self.for_clients.empty();
+        self.pictures.empty();
         std::mem::take(&mut self.asked)
     }
 
@@ -752,6 +759,7 @@ impl Shell {
             (object::CLIENT_GONE, [Argument::Uint(client)]) => {
                 self.consents.acting.gone(*client, now_ns);
                 self.consents.for_clients.forget(*client);
+                self.consents.pictures.forget(*client);
                 self.consents.after.rests(*client, after::now());
             }
             (object::CLIENT_KEY, [Argument::Uint(client), Argument::Str(Some(key))]) => {

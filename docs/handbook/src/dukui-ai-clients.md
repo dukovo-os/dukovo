@@ -141,6 +141,12 @@ An app that keeps notes of who changed what has the client's name from
 one after an update, so note `cx.client_key()` beside it, which is the same
 for one client for good and no other's.
 
+What a command may do can depend on who calls: a client takes back its own
+changes, and no other client's. `dukui::calling_client()` says for whom the app
+is asked in `command_state`, `describe`, `acts_on` and `reads`, with the
+client's name and its key. It is none for the person and for the app itself, as
+when a button is drawn.
+
 ## Testing
 
 `mcp_call` calls as a client named "Test" that the person let use the app.

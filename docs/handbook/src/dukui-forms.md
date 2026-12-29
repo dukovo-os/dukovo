@@ -64,7 +64,10 @@ and Enter, send what `.on_activate(PlayCommand::Level)` gives, as in a list; the
 chooses it. A choice that is `.segmented()` shows its answers side by side where there is room for
 them, and is a combo box where there is not, in every language and at every size of text. An answer
 takes its words with 12 pixels at each side, and 75 pixels at least: a choice of four needs about
-300 pixels, more where an answer is a long word.
+300 pixels, more where an answer is a long word. A choice that is `.listed()` shows its answers as
+lines in a box, the chosen one on the selection, for a page that shows on one side what the other
+side is about. `.icon(..)` names an icon for each line and `.trailing(..)` gives the few words at its
+end, such as how many there are of it.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:state}}

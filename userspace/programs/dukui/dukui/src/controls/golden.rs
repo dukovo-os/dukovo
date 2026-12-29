@@ -337,6 +337,14 @@ fn buttons_in_their_variants() {
 }
 
 #[test]
+fn a_pill_with_an_icon_and_without() {
+    let view: E = row![button(Cmd::Save).pill("folder"), button(Cmd::Pin(true)).pill("")]
+        .spacing(8.0)
+        .padding(8.0);
+    sheets("button_pill", Size::new(200.0, 50.0), &view);
+}
+
+#[test]
 fn a_plate_with_its_buttons_over_a_scene() {
     let view: E = card(
         row![button(Cmd::Save).prominent(), button(Cmd::Pin(true)), button(Cmd::Locked(false))]

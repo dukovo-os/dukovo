@@ -9,8 +9,8 @@
 //!
 //! Every word typed must match, in any order: at the start of a word of the
 //! name, of a keyword or as initials; failing that anywhere in a word; and
-//! failing that, for a word of four letters or more, with one letter wrong,
-//! missing or swapped with its neighbor. Results come by the kind of match,
+//! failing that, for a word of four letters or more, with one letter missing
+//! or swapped with its neighbor, or from five on wrong. Results come by the kind of match,
 //! then by how often the person opened them after typing that text, what is
 //! called just that before the rest, by how often and how lately at all, apps
 //! before windows before actions, by name and by ID, so that the order is the
@@ -45,7 +45,8 @@ const WORDS_MOST: usize = 16;
 /// The most open windows that are searched, far more than a taskbar holds.
 const WINDOWS_MOST: usize = 256;
 
-/// The shortest word that may have a letter wrong.
+/// The shortest word that may have a letter missing or swapped; one that is
+/// longer may also have a letter wrong.
 const NEAR_LEAST: usize = 4;
 
 /// What the session can be asked to do.
@@ -349,7 +350,9 @@ fn near(typed: &[char], word: &[char]) -> Option<usize> {
     let differ = typed.iter().zip(word).position(|(a, b)| a != b);
     if let (Some(at), true) = (differ, word.len() >= n) {
         let rest = at + 1..n;
-        let wrong = typed[rest.clone()] == word[rest];
+        // In a short word one other letter makes another word: "lake" is not
+        // meant where "late" is found.
+        let wrong = n > NEAR_LEAST && typed[rest.clone()] == word[rest];
         let swapped = at + 1 < n
             && typed[at] == word[at + 1]
             && typed[at + 1] == word[at]

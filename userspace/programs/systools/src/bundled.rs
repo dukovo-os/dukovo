@@ -58,6 +58,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use accounts::request::{Choice, Question};
+use launchers::permitted::When;
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{Manifest, Need, OsVersion, Request as Asked, RunsWith};
 use radix_abi::process::LoginKind;
@@ -151,6 +152,7 @@ pub(crate) mod develop;
 mod fonts;
 mod menus;
 mod openers;
+mod permitted;
 mod programs;
 mod runs;
 
@@ -3775,10 +3777,16 @@ fn grant(
     Ok(format!("gave {id} {permission}{shown}"))
 }
 
-/// `bundle revoke`: takes `permission` away from app `id`, now and from
-/// now on: each run of it that watches is told at once. Taking away needs
-/// no prompt.
-fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<String, String> {
+/// `bundle revoke`, and Settings: takes `permission` away from app `id`, from
+/// now on. Each run of it that watches is told at once, which ends it, or with
+/// [`When::AsItCloses`] has it until it closes. Taking away needs no prompt.
+fn take_away(
+    shared: &Shared,
+    asker: u32,
+    id: &str,
+    permission: &str,
+    when: When,
+) -> Result<String, String> {
     let found = permissions::find(permission).ok_or("no such permission")?;
     let (installed, asked) = match with_manifest(shared, asker, id) {
         Ok((installed, manifest)) => {
@@ -3799,6 +3807,8 @@ fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<Str
         given: Vec::new(),
         asked,
     };
+    let before = shared.grants().of(asker, id, &installed.key);
+    let refused = before.iter().any(|g| g.permission == permission && g.said == Said::Never);
     // First, so that no run has it for the moment between the two.
     at_use::end_here(shared, asker, id, permission);
     record(shared, asker, id, installed.key, grant)?;
@@ -3807,6 +3817,13 @@ fn revoke(shared: &Shared, asker: u32, id: &str, permission: &str) -> Result<Str
     if found.tier == Tier::AtUse {
         // It goes on without it, and its runner has nothing to do with that.
         return Ok(format!("took {permission} away from {id}"));
+    }
+    if when == When::AsItCloses {
+        // One that runs since an earlier no has nothing to keep.
+        let runs = !refused && runs::keep_until_closed(shared, asker, id, permission) > 0;
+        at_use::changed(shared, asker, Some(id));
+        let running = if runs { "; it runs, and has it until it closes" } else { "" };
+        return Ok(format!("took {permission} away from {id}{running}"));
     }
     let told = tell_watchers(shared, asker, id, permission);
     let running = if told > 0 { format!("; {told} running told at once") } else { String::new() };
@@ -6102,6 +6119,8 @@ enum Lasts {
     Menus(menus::Following),
     /// It is a page of an app in Settings, which hears of what the app is.
     Page(adds::Page),
+    /// It is the page of the permissions in Settings.
+    Permitted(permitted::Page),
     /// It is a window server's link for permissions, with what it said after
     /// its first line.
     Permissions(Arc<at_use::Link>, UnixStream, Vec<u8>),
@@ -6252,7 +6271,9 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
         Ok(Request::Grant { id, permission, words }) => {
             grant(shared, &connection, asker, &id, &permission, words)
         }
-        Ok(Request::Revoke { id, permission }) => revoke(shared, asker, &id, &permission),
+        Ok(Request::Revoke { id, permission }) => {
+            take_away(shared, asker, &id, &permission, When::Now)
+        }
         Ok(Request::Watch { id }) => {
             let installed = installed_for(shared, asker, &id);
             // A run of a stopped version that got this far ends too.
@@ -6344,6 +6365,28 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<Lasts> {
         }
         Ok(Request::PressButton(pressed)) => {
             adds::press(shared, &connection.stream, asker, &pressed)
+        }
+        Ok(Request::Permitted { follow: true }) => {
+            match permitted::follow(shared, &connection.stream, asker) {
+                Ok(page) => return Some(Lasts::Permitted(page)),
+                Err(why) => Err(why),
+            }
+        }
+        Ok(Request::Permitted { follow: false }) => {
+            let listed = permitted::list(shared, &connection.stream, asker);
+            listed.and_then(|all| {
+                connection.send(&all).map_err(|e| format!("{e}"))?;
+                Ok("what the apps may do".into())
+            })
+        }
+        Ok(Request::GivePermission(give)) => {
+            permitted::give(shared, &connection.stream, asker, &give)
+        }
+        Ok(Request::TakePermission(take)) => {
+            permitted::take(shared, &connection.stream, asker, &take)
+        }
+        Ok(Request::TakeBackIdle { on, serial }) => {
+            permitted::idle(shared, &connection.stream, asker, (on, serial))
         }
         Ok(Request::DeveloperKey { key }) => {
             let mut registry = shared.lock();
@@ -6713,6 +6756,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
             match lasts {
                 Some(Lasts::Menus(following)) => following.run(&answering),
                 Some(Lasts::Page(page)) => page.run(&answering),
+                Some(Lasts::Permitted(page)) => page.run(&answering),
                 Some(Lasts::Permissions(link, stream, said)) => link.run(&answering, stream, said),
                 None => {}
             }

@@ -124,7 +124,7 @@ const RELAX: &[&str] = &["left", "left", "left", "spc", "right", "right", "ret"]
 /// Refuse it and stop asking.
 const NEVER: &[&str] = &["right", "ret"];
 /// Always allow what the app's own work wants. The card of such work has
-/// "Always allow" between "Allow" and "Cancel" while each client that
+/// "Always allow" between "Allow" and "Don't allow" while each client that
 /// changed what it is about runs and may use the app, and else the buttons
 /// of every card.
 const ALWAYS: &[&str] = &["left", "ret"];

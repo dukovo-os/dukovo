@@ -198,7 +198,7 @@ fn notes_end_after_thirty_days_and_no_number_comes_again() {
     let old = home.sets(&Who::Person, 10, "theme", "light");
     home.sets(&Who::Unknown, 10 + 30 * DAY, "size", "large");
     assert_eq!(home.lately().notes().len(), 2);
-    home.sets(&Who::Administrator, 11 + 30 * DAY, "accent", "green");
+    home.sets(&Who::Administrator { is_person: false }, 11 + 30 * DAY, "accent", "green");
     assert_eq!(home.lately().notes().len(), 2);
     assert!(home.put_back(&[old], &Who::Person).is_err());
 
@@ -310,4 +310,31 @@ fn two_notes_are_of_one_call_only_where_both_say_its_number() {
     assert!(!by("k", Some(1)).is_same_call(&by("k", Some(2))));
     assert!(!by("k", Some(1)).is_same_call(&by("other", Some(1))));
     assert!(!by("k", None).is_same_call(&by("k", None)));
+}
+
+#[test]
+fn a_change_of_the_computer_is_noted_with_the_administrator_and_is_not_put_back() {
+    let home = Home::new("computer");
+    let of = |key: &str, from: Option<&str>, to: &str| OfComputer {
+        key: key.into(),
+        from: from.map(Into::into),
+        to: to.into(),
+    };
+    let you = Who::Administrator { is_person: true };
+    let zone = of("time.zone", Some("Europe/Berlin"), "America/Denver");
+    let same = of("time.automatic", Some("true"), "true");
+    let number = note_computer(&home.0, &you, 10, &[zone, same.clone()]).unwrap().unwrap();
+    assert_eq!(note_computer(&home.0, &you, 11, &[same]), Ok(None));
+    let another = Who::Administrator { is_person: false };
+    note_computer(&home.0, &another, 12, &[of("power.sleep", None, "off")]).unwrap().unwrap();
+    let lately = home.lately();
+    let [first, second] = lately.notes() else { panic!("{lately:?}") };
+    let values = Some((Some(json!("Europe/Berlin")), Some(json!("America/Denver"))));
+    let changed = Changed { key: vec!["time.zone".into()], values };
+    assert_eq!((&first.who, first.file, &first.keys[..]), (&you, COMPUTER, &[changed][..]));
+    assert_eq!((&second.who, &second.keys[0].values), (&another, &None));
+    assert_eq!(lately.would_go_back(&[number]), []);
+    let stays = (COMPUTER, vec!["time.zone".to_owned()], Stays::OfComputer);
+    let done = home.put_back(&[number], &Who::Person).unwrap();
+    assert_eq!((done.back, done.stayed), (vec![], vec![stays]));
 }

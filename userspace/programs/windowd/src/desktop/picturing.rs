@@ -52,6 +52,37 @@ use crate::windows::Framed;
 /// What the reader calls a picture of a part of a screen.
 const A_PART: &str = "a part";
 
+/// Who gets what the person marks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Whose {
+    /// The person, who has it saved.
+    Person,
+    /// The app of this capture, which gets a part of a screen.
+    App(ObjectId),
+    /// An AI client ([`crate::consent::picture`]).
+    Client,
+}
+
+impl Whose {
+    /// Whom the picture is for, as far as it says what is left out.
+    fn whom(&self) -> For {
+        match self {
+            Whose::Person => For::Person,
+            Whose::App(_) => For::Others,
+            Whose::Client => For::Client,
+        }
+    }
+
+    /// What windowd's own bar offers for it.
+    fn ways(&self) -> &'static [Way] {
+        match self {
+            Whose::Person => &Way::ALL,
+            Whose::App(_) => &Way::OF_AREA,
+            Whose::Client => &Way::OF_CLIENT,
+        }
+    }
+}
+
 impl<L: Link> Desktop<L>
 where
     PixmanRenderer: Bind<L::Pixels>,
@@ -130,7 +161,7 @@ where
         }
         let at = self.shell.pointer_at();
         let done = match asked {
-            Asked::Shot(Shot::Part) => self.mark(at, None),
+            Asked::Shot(Shot::Part) => self.mark(at, Whose::Person),
             Asked::Shot(Shot::Screen) => self.picture_screen_at(at),
             Asked::Shot(Shot::Window) => match self.shell.active().cloned() {
                 Some(window) => self.picture_window(&window, For::Person, (None, false)),
@@ -312,8 +343,22 @@ where
         &mut self,
         window: &Window,
         whom: For,
-        (stood, shadow): (Option<&Shown>, bool),
+        how: (Option<&Shown>, bool),
     ) -> Result<(), PixmanError> {
+        if let Some((pixels, title)) = self.window_pixels(window, whom, how)? {
+            self.keep_picture(pixels, 0, &format!("the window {title}"));
+        }
+        Ok(())
+    }
+
+    /// The pixels of `window` as [`Desktop::picture_window`] takes them, and
+    /// its title: none, and the person is told why, if it is left out or gone.
+    pub(super) fn window_pixels(
+        &mut self,
+        window: &Window,
+        whom: For,
+        (stood, shadow): (Option<&Shown>, bool),
+    ) -> Result<Option<(Pixels, String)>, PixmanError> {
         let why = hides(&self.shell.windows, window);
         if has(leave_out::Thing::Window(why), whom) != Has::Itself {
             let why = if why == Some(Hides::Elevated) {
@@ -323,13 +368,13 @@ where
                  \u{201c}Take a picture of it\u{201d}."
             };
             self.tell("No picture", why);
-            return Ok(());
+            return Ok(None);
         }
         self.glaze_over_plates(whom)?;
         let windows = &self.shell.windows;
         let Some(framed) = windows.framed(window) else {
             self.tell("No picture", "The window is gone.");
-            return Ok(());
+            return Ok(None);
         };
         let mut pixels = taking::window(&mut self.renderer, windows, framed)?;
         let stood_by = stood;
@@ -350,9 +395,7 @@ where
         if shadow {
             pixels = taking::with_shadow(&mut self.renderer, windows, framed, &pixels)?;
         }
-        let of = format!("the window {}", framed.title());
-        self.keep_picture(pixels, 0, &of);
-        Ok(())
+        Ok(Some((pixels, framed.title().to_owned())))
     }
 
     /// Has the marking show the window that is lit by itself where something
@@ -375,14 +418,15 @@ where
         }
     }
 
-    /// The pixels of `window` for the person's picture of it: none if that
-    /// leaves it out, or if it is gone.
+    /// The pixels of `window` for the picture that the person marks: none if
+    /// that leaves it out, or if it is gone.
     fn by_itself(&mut self, window: &Window) -> Result<Option<Pixels>, PixmanError> {
+        let whom = if self.picturing.for_client { For::Client } else { For::Person };
         let why = hides(&self.shell.windows, window);
-        if has(leave_out::Thing::Window(why), For::Person) != Has::Itself {
+        if has(leave_out::Thing::Window(why), whom) != Has::Itself {
             return Ok(None);
         }
-        self.glaze_over_plates(For::Person)?;
+        self.glaze_over_plates(whom)?;
         let windows = &self.shell.windows;
         let Some(framed) = windows.framed(window) else { return Ok(None) };
         taking::window(&mut self.renderer, windows, framed).map(Some)
@@ -423,7 +467,7 @@ where
     /// `object` gets a picture of. The screens stand still as the app may
     /// have them, and the picture is of what they show once it is marked.
     pub(super) fn mark_for(&mut self, object: &ObjectId) {
-        let done = self.mark(self.shell.pointer_at(), Some(object.clone()));
+        let done = self.mark(self.shell.pointer_at(), Whose::App(object.clone()));
         if !self.picturing.marks() {
             self.shell.captures.end(object, Reason::Failed);
         }
@@ -431,19 +475,17 @@ where
     }
 
     /// Has the screens stand still for the person, whose pointer is at
-    /// `at`, to mark what they want: for the capture `for_app`, if it is for
-    /// one, a part of a screen.
-    fn mark(
+    /// `at`, to mark what `whose` is to be: for an app, a part of a screen.
+    pub(super) fn mark(
         &mut self,
         at: Point<f64, Logical>,
-        for_app: Option<ObjectId>,
+        whose: Whose,
     ) -> Result<(), PixmanError> {
         let on = self.screens.as_pictured();
         if on.is_empty() {
             return Ok(());
         }
-        let whom = if for_app.is_some() { For::Others } else { For::Person };
-        let ways = if for_app.is_some() { &Way::OF_AREA[..] } else { &Way::ALL };
+        let (whom, ways, is_own) = (whose.whom(), whose.ways(), whose == Whose::Person);
         let stills = self.stills(&on, whom, false)?;
         let pointer = if whom == For::Person { self.pointer_over_still(&on, at)? } else { None };
         let dress = self.shell.windows.dress().clone();
@@ -467,29 +509,38 @@ where
         });
         let (seen, windows) = seen.unzip();
         let left_out = places(&self.shell.windows, whom);
-        let is_for_app = for_app.is_some();
-        let mut marking = if is_for_app {
-            Marking::of_area(screens, at)
-        } else {
-            Marking::new(screens, seen, at)
+        let mut marking = match whose {
+            Whose::Person => Marking::new(screens, seen, at),
+            Whose::App(_) => Marking::of_area(screens, at),
+            Whose::Client => Marking::for_client(screens, seen, at),
         };
-        marking.have_parts_stay(self.picturing.choices.stays && !is_for_app);
-        if let Some((area, part)) = self.picturing.last.filter(|_| !is_for_app) {
+        marking.have_parts_stay(self.picturing.choices.stays && is_own);
+        if let Some((area, part)) = self.picturing.last.filter(|_| is_own) {
             let screen = marking.screens().iter().position(|screen| screen.area == area);
             screen.into_iter().for_each(|screen| marking.with_part(screen, part));
         }
         self.picturing.held_at = self.holds_pointer().then_some(at);
-        let does = if for_app.is_some() { "Mark what it gets" } else { "Take a picture" };
-        self.shell.reader.did(does);
-        self.picturing.for_app = for_app;
+        let does = match whose {
+            Whose::Person => Some("Take a picture"),
+            Whose::App(_) => Some("Mark what it gets"),
+            // Its name was said.
+            Whose::Client => None,
+        };
+        does.into_iter().for_each(|does| self.shell.reader.did(does));
+        let says_part = matches!(whose, Whose::App(_));
+        self.picturing.for_client = whose == Whose::Client;
+        self.picturing.for_app = match whose {
+            Whose::App(object) => Some(object),
+            Whose::Person | Whose::Client => None,
+        };
         let pointer = (pointer, self.picturing.choices.pointer);
         let shown = Shown::new(&dress, marking, stills, windows, left_out, pointer);
         self.picturing.stage = Some(Stage::Marking(Box::new(shown)));
-        if !is_for_app {
+        if is_own {
             self.begin_shot_bar(monotonic_ns());
         }
         if let Some(marking) = self.picturing.marking() {
-            let says = if is_for_app { marking.says() } else { marking.says_way() };
+            let says = if says_part { marking.says() } else { marking.says_way() };
             self.shell.reader.did(&says);
         }
         self.shell.changed.windows = true;
@@ -681,7 +732,15 @@ where
             }
             Does::Takes(thing) => {
                 let Some(Stage::Marking(shown)) = self.picturing.stage.take() else { return };
-                if let Some(object) = self.picturing.for_app.take() {
+                if self.picturing.for_client {
+                    if !self.client_may_have(&shown, thing) {
+                        self.picturing.stage = Some(Stage::Marking(shown));
+                        return;
+                    }
+                    self.picturing.for_client = false;
+                    let done = self.marked_for_client(Some((&shown, thing)));
+                    self.say_failed(done);
+                } else if let Some(object) = self.picturing.for_app.take() {
                     let marked = match thing {
                         Thing::Part(on, part) => Some((shown.marking.screens()[on].area, part)),
                         Thing::Window(_) | Thing::Screen(_) => None,
@@ -718,6 +777,9 @@ where
                 self.picturing.stage = None;
                 if let Some(object) = self.picturing.for_app.take() {
                     self.marked_for(&object, None);
+                }
+                if std::mem::take(&mut self.picturing.for_client) {
+                    self.shell.consents.pictures.declined();
                 }
                 self.shell.reader.did("No picture taken");
                 self.end_marking(time_ns);
@@ -834,6 +896,10 @@ where
             self.settle_captures();
             self.marked_for(&object, None);
             self.shell.captures.end_color(&object, Reason::Canceled);
+        }
+        // Nobody marked anything for the client, if its call is not over.
+        if std::mem::take(&mut self.picturing.for_client) && self.shell.consents.pictures.marks() {
+            self.shell.consents.pictures.declined();
         }
         if self.picturing.stage.take().is_some() {
             self.shell.changed.windows = true;

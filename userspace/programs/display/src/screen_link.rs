@@ -683,9 +683,9 @@ pub enum Says {
     /// The person pressed Ctrl+Alt+T: authd is to start a terminal in
     /// the session, in the person's own domain.
     Terminal,
-    /// The person chose Open the actions log in the status area: authd is
-    /// to start a terminal that shows it.
-    ActionsLog,
+    /// The person chose Open the actions log: authd is to start a terminal
+    /// that shows it, of the AI clients of this name alone if one is given.
+    ActionsLog(Option<String>),
     /// authd is to start an app in the session, as itself starts a
     /// terminal: [`Said::Started`] answers (ADR 1098).
     App {
@@ -976,7 +976,8 @@ impl Says {
             ("sign-out", "canceled") => Says::SignOutCanceled,
             ("picture", "") => Says::Picture,
             ("terminal", "") => Says::Terminal,
-            ("actions-log", "") => Says::ActionsLog,
+            ("actions-log", "") => Says::ActionsLog(None),
+            ("actions-log", client) => Says::ActionsLog(Some(client_name(client)?)),
             ("sleep", "") => Says::Sleep,
             ("reader", "") => Says::Reader,
             ("ai-service", "") => Says::AiService,
@@ -1042,7 +1043,10 @@ impl fmt::Display for Says {
             Says::SignOutCanceled => f.write_str("sign-out canceled"),
             Says::Picture => f.write_str("picture"),
             Says::Terminal => f.write_str("terminal"),
-            Says::ActionsLog => f.write_str("actions-log"),
+            Says::ActionsLog(None) => f.write_str("actions-log"),
+            Says::ActionsLog(Some(client)) => {
+                write!(f, "actions-log {}", plain(client, WORDS_MAX, ' '))
+            }
             Says::Sleep => f.write_str("sleep"),
             Says::Reader => f.write_str("reader"),
             Says::AiService => f.write_str("ai-service"),
@@ -1640,7 +1644,8 @@ mod tests {
             Says::Terminal,
             Says::EndProgram(803),
             Says::GoOnProgram(803),
-            Says::ActionsLog,
+            Says::ActionsLog(None),
+            Says::ActionsLog(Some("Terminal's client".into())),
             Says::Sleep,
             Says::Volume(VolumeKey::Up),
             Says::Volume(VolumeKey::Down),

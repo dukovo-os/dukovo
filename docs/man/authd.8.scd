@@ -568,7 +568,7 @@ closes the connection, but for a session (below):
 	answer is *ok* and its process number. Refused for a session that
 	is ready already. Only *sessiond* may ask.
 
-*screen-terminal* _N_ [*log*]
+*screen-terminal* _N_ [*log* [_CLIENT_]]
 	Starts _/system/commands/terminal_ (*terminal*(1)) in session _N_,
 	for Ctrl+Alt+T in the session's desktop, as the session's first
 	program starts: as the person, in their own domain, joined to login
@@ -576,9 +576,10 @@ closes the connection, but for a session (below):
 	window server does not start it: what it starts runs in the screen
 	domain. With *log*, for *Open the actions log* in the desktop's
 	status area, the terminal runs _/system/commands/actions_ with the
-	arguments *log --wait* in place of the shell. The answer is *ok* and the new
-	process's number, and the start is in the audit log. Refused for a
-	session that is not ready or is ending. Only *sessiond* may ask.
+	arguments *log --wait* in place of the shell, and with a name also
+	*--client=*_CLIENT_, for the button of *What it did*. The answer is *ok*
+	and the new process's number, and the start is in the audit log. Refused
+	for a session that is not ready or is ending. Only *sessiond* may ask.
 
 *screen-app* _N_ _id_ *shown*|*quiet*|*windowless*|*terminal* [_launcher_ [_task_]]
 	Starts the app _id_ in session _N_, for the session's window

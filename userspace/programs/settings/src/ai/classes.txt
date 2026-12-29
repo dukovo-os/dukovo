@@ -169,6 +169,7 @@ date-and-time: time.zone: Ask, for everyone, read when asked
 date-and-time: time.automatic: Ask, for everyone, read when asked
 date-and-time: taskbar.date: Change
 date-and-time: taskbar.seconds: Change
+permissions: permissions/permissions: Never
 accessibility: look.size: Change, read when asked
 accessibility: look.theme: Change, read when asked
 accessibility: look.transparency: Change, read when asked

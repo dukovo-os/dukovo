@@ -69,7 +69,7 @@ fn screen_name(stage: &mut Stage) -> Value {
 }
 
 /// Every command that the window server does, with arguments for it.
-fn commands() -> [(&'static str, Value); 13] {
+fn commands() -> [(&'static str, Value); 14] {
     [
         ("open-app", json!({ "app": "web" })),
         ("show-window", json!({ "window": 1 })),
@@ -84,6 +84,7 @@ fn commands() -> [(&'static str, Value); 13] {
         ("restart", json!({})),
         ("shut-down", json!({})),
         ("sign-out", json!({})),
+        ("ask-for-picture", json!({ "reason": "To see the error" })),
     ]
 }
 
@@ -122,6 +123,26 @@ fn an_app_that_did_not_open_is_said() {
 }
 
 #[test]
+fn a_person_who_gives_no_picture_is_told_of_as_that() {
+    let mut stage = stage();
+    stage.app.acts_come_to(Acted::Declined);
+    let result = call(&mut stage, "ask-for-picture", json!({ "reason": "To see the error" }));
+    assert!(result.is_error(), "{result:?}");
+    assert_eq!(result.text(), "The person gave no picture.");
+}
+
+#[test]
+fn a_picture_is_asked_for_with_a_reason_that_fits_the_card() {
+    for reason in [String::new(), "  ".into(), "a".repeat(401)] {
+        let mut stage = stage();
+        let asking = stage.app.mcp_call("desktop.ask-for-picture", json!({ "reason": reason }));
+        assert!(stage.app.card().is_none(), "{reason}");
+        assert!(asking.result().is_error(), "{reason}");
+        assert!(stage.asked().is_empty(), "{reason}");
+    }
+}
+
+#[test]
 fn the_card_holds_the_acts_and_names_the_desktop_by_its_own_number() {
     let mut stage = stage();
     let screen = screen_name(&mut stage).as_str().unwrap().to_owned();
@@ -133,12 +154,21 @@ fn the_card_holds_the_acts_and_names_the_desktop_by_its_own_number() {
 
 #[test]
 fn what_is_always_asked_is_asked_whatever_was_relaxed() {
-    for command in ["close-window", "restart", "shut-down", "sign-out", "set-do-not-disturb"] {
+    let always = [
+        "close-window",
+        "restart",
+        "shut-down",
+        "sign-out",
+        "set-do-not-disturb",
+        "ask-for-picture",
+    ];
+    for command in always {
         let mut stage = stage();
         stage.app.relax_for_client("Test", &format!("desktop.{command}"));
         let arguments = match command {
             "close-window" => json!({ "window": 1 }),
             "set-do-not-disturb" => json!({ "on": true }),
+            "ask-for-picture" => json!({ "reason": "To see the error" }),
             _ => json!({}),
         };
         let _call = stage.app.mcp_call(&format!("desktop.{command}"), arguments);

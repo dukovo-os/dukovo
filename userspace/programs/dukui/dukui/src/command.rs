@@ -1164,6 +1164,59 @@ pub mod uses {
         [DEVICE_CAMERA, DEVICE_MICROPHONE, LOCATION, SCREEN_CAPTURE, SYSTEM_ELEVATE];
 }
 
+/// An AI client whose call the app is asked about, as [`calling_client`] gives
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallingClient {
+    name: String,
+    key: String,
+}
+
+impl CallingClient {
+    /// What it is called, as the person's cards show it. Another client may
+    /// be called the same.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// What tells it from every other client for good, as
+    /// [`Cx::client_key`](crate::Cx::client_key) does while a command runs.
+    /// None for a call from an older system, which has no such word.
+    #[must_use]
+    pub fn key(&self) -> Option<&str> {
+        Some(&*self.key).filter(|key| !key.is_empty())
+    }
+}
+
+/// The AI client for whose call the app is asked now: in `command_state`,
+/// `describe`, `acts_on` and `reads`, and as a query is answered. An app can
+/// say there what only this client may do, such as taking back its own
+/// changes and no other's, before the person is asked about it. None while
+/// the person's own work or the app's is asked about, as when a button is
+/// drawn, so a view does not go by it. While a command runs, `cx.origin()`
+/// and `cx.client_key()` say who began it.
+///
+/// ```
+/// use dukui::{CommandState, Text, calling_client};
+///
+/// /// Whether what the client of the key `by` changed can be taken back.
+/// fn can_take_back(by: &str) -> CommandState {
+///     match calling_client() {
+///         Some(client) if client.key() != Some(by) => {
+///             CommandState::unavailable(Text::verbatim("Another client changed this."))
+///         }
+///         _ => CommandState::available(),
+///     }
+/// }
+/// assert!(can_take_back("7f").is_available());
+/// ```
+#[must_use]
+pub fn calling_client() -> Option<CallingClient> {
+    let client = crate::context::calling()?;
+    Some(CallingClient { name: client.name, key: client.key })
+}
+
 /// Whether a command can run now (section 9.3): available, unavailable for
 /// now with a reason, or gone for good because what it names no longer
 /// exists. Every surface asks the same function and shows the answer

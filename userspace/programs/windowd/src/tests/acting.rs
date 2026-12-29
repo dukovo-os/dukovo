@@ -96,7 +96,7 @@ fn the_mark_opens_the_list_of_what_each_client_does_which_leads_to_the_log() {
     let log_row = world.desktop.clients_listed()[3].1.unwrap();
     press(&mut world, log_row);
     assert_eq!(listed(&world), [""; 0]);
-    assert!(world.desktop.take_says().contains(&Says::ActionsLog));
+    assert!(world.desktop.take_says().contains(&Says::ActionsLog(None)));
     // A second press on the mark puts the list away.
     press(&mut world, area);
     assert_eq!(listed(&world).len(), 4);
@@ -116,7 +116,7 @@ fn super_and_a_opens_the_list_while_no_card_asks() {
     world.chord(KEY_LEFTMETA, KEY_A);
     world.tap(KEY_ENTER);
     world.settle();
-    assert!(world.desktop.take_says().contains(&Says::ActionsLog));
+    assert!(world.desktop.take_says().contains(&Says::ActionsLog(None)));
     world.chord(KEY_LEFTMETA, KEY_A);
     world.tap(KEY_ESC);
     assert_eq!(listed(&world), [""; 0]);

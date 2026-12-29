@@ -9,6 +9,7 @@ use std::time::Duration;
 use dukui_actions_protocol::{Arguments, Target};
 use manifest::bundle::actions::{Action, ActionKind, ActionOwner};
 use mcp::connection::Key;
+use mcp::content::Block;
 use mcp::elicit::{Binding, Choice, KEY, Retry, STATE_TTL};
 use mcp::protocol::{ClientCan, Reply};
 use mcp::tasks::State as TaskState;
@@ -220,6 +221,15 @@ impl Desk {
             Came::Told(told) => result::told(&told),
             Came::Value(value) => match found {
                 Some((app, action)) => result::of(view, app, action, Ok(Some(value))),
+                None => result::told(&Told::NoSuchAction),
+            },
+            Came::Pictured(value, png) => match found {
+                Some((app, action)) => {
+                    let mut result = result::of(view, app, action, Ok(Some(value)));
+                    let (mime_type, bytes) = ("image/png".to_owned(), png.to_vec());
+                    result.content.push(Block::Image { mime_type, bytes });
+                    result
+                }
                 None => result::told(&Told::NoSuchAction),
             },
             _ => result::told(&Told::NotNow),

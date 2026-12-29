@@ -873,6 +873,7 @@ impl Session {
             PollFd::optional(self.presses.as_ref().and_then(presses::Link::waited_on), heard),
             // The next turn of the loop settles what was found.
             PollFd::optional(self.desktop.after_waited_on(), heard),
+            PollFd::optional(self.desktop.picture_waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));

@@ -174,6 +174,13 @@ pub fn went_back(back: &Result<PutBack, String>) -> Sheet {
                     "stays as it is: what it was is too long to be kept.",
                     "stay as they are: what they were is too long to be kept.",
                 ),
+                (
+                    Stays::OfComputer,
+                    "stays as it is: it is the whole computer's, and an administrator changes it \
+                     in Settings.",
+                    "stay as they are: they are the whole computer's, and an administrator \
+                     changes them in Settings.",
+                ),
             ] {
                 let count = stayed.iter().filter(|(.., stays)| *stays == why).count();
                 if count > 0 {

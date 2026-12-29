@@ -14,10 +14,17 @@ use super::{gradient, shown};
 /// How high the scene is.
 const SCENE: f64 = 270.0;
 
-#[derive(Default)]
 pub struct Numbers {
     /// Whether the scene waits under its cover.
     paused: bool,
+    /// Which walk is on the selection, by the days since it.
+    walk: u32,
+}
+
+impl Default for Numbers {
+    fn default() -> Numbers {
+        Numbers { paused: false, walk: 1 }
+    }
 }
 
 #[derive(Commands)]
@@ -29,6 +36,10 @@ pub enum NumbersCommand {
     GoOn,
     /// Shows a button that can't be pressed.
     Locked,
+    /// Shows the walk of one of the days.
+    Walk(u32),
+    /// Goes to the page of the maps.
+    Maps,
 }
 
 fn counts() -> [(Text, Text); 3] {
@@ -62,6 +73,25 @@ impl Numbers {
     }
 }
 
+impl Numbers {
+    /// The last two walks as lines of a box, one of them on the selection.
+    fn walks(&self) -> Element<NumbersCommand> {
+        let today = system::today();
+        line_box([1, 4].map(|before| {
+            let day = format::date(today.plus_days(-i64::from(before)), DateStyle::Medium);
+            let words = col![text(day), text(t!("numbers-walk-more", count = before)).caption()];
+            box_line(words.spacing(2.0).read_as_one())
+                .icon(dukui::icon::decorative("folder"))
+                .beside(text(format::percent(0.1)).caption())
+                .at_end(button(NumbersCommand::Maps))
+                .chosen(self.walk == before)
+                .on_choose(NumbersCommand::Walk(before))
+                .key(before)
+        }))
+        .into_element()
+    }
+}
+
 impl Component for Numbers {
     type Command = NumbersCommand;
 
@@ -90,6 +120,15 @@ impl Component for Numbers {
                 text_table(titles, days).accessible_name(t!("caption-text-table")),
             ),
             shown(t!("caption-plate"), self.scene()),
+            shown(t!("caption-line-box"), self.walks()),
+            shown(
+                t!("caption-pill"),
+                wrap([
+                    button(NumbersCommand::Maps).pill("folder").into_element().key("maps"),
+                    button(NumbersCommand::Locked).pill("").into_element().key("locked"),
+                ])
+                .spacing(8.0),
+            ),
         ]
     }
 
@@ -97,7 +136,8 @@ impl Component for Numbers {
         match command {
             NumbersCommand::Pause => self.paused = true,
             NumbersCommand::GoOn => self.paused = false,
-            NumbersCommand::Locked => {}
+            NumbersCommand::Walk(walk) => self.walk = walk,
+            NumbersCommand::Locked | NumbersCommand::Maps => {}
         }
     }
 

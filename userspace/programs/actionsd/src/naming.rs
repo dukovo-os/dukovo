@@ -79,6 +79,11 @@ pub struct Facts<'a> {
     /// Whether the connection is for the person's own requests
     /// (`manage`, and `box`, which starts nothing by itself).
     pub manage: bool,
+    /// The file of Settings in the sealed image, and that of authd(8), where
+    /// the image has them.
+    pub settings: Option<FileId>,
+    /// See [`Facts::settings`].
+    pub authd: Option<FileId>,
     /// The boxes the person started, each by the process that runs it.
     pub boxes: &'a BTreeMap<u64, Boxed>,
 }
@@ -171,6 +176,29 @@ pub fn name(lineage: &Lineage, facts: &Facts<'_>) -> Result<Named, Unnamed> {
         None if ends_in_a_runner(above, facts.account) => refused(Refused::AppUnknown),
         None => refused(Refused::NoOwner),
     }
+}
+
+/// Whether the connection that the kernel reported as `lineage` is of the
+/// command `actions`, run by the Settings that `facts` name, in the session.
+///
+/// authd started that Settings itself, and it runs one program since: nothing
+/// of the person's chose its arguments, its environment or its files, or can
+/// write to its memory. So what it asks for its page is the person's to read.
+pub fn is_settings(lineage: &Lineage, facts: &Facts<'_>) -> bool {
+    let [command, settings, starter, ..] = &lineage.processes[..] else { return false };
+    let theirs = |process: &Process| {
+        process.user == facts.account
+            && process.programs == 1
+            && facts.session != 0
+            && process.login == facts.session
+    };
+    let runs = |process: &Process, file: Option<FileId>| file.is_some() && file == process.file;
+    theirs(command)
+        && runs(command, Some(facts.command))
+        && theirs(settings)
+        && runs(settings, facts.settings)
+        && starter.user == 0
+        && runs(starter, facts.authd)
 }
 
 /// The nearest of a client and what is above it that the system started.

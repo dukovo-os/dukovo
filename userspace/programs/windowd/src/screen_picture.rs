@@ -5,8 +5,12 @@
 //!
 //! windowd takes them itself, when the person presses Print, and at
 //! desktopd's `take_picture` with the serial of a press of the person's.
-//! No program can ask for one, and none is told of one. What drives the
-//! desktop, a test or an AI client, takes none and marks none.
+//! No program takes one, and none is told of one. What drives the desktop,
+//! a test or an AI client, takes none and marks none.
+//!
+//! An AI client can ask the person for a picture ([`crate::consent::picture`]):
+//! they mark it themselves, in the same marking, look at it and send it or
+//! not. It is no file of theirs, and is not on their clipboard.
 //!
 //! [`marking`] is what the person marks, as plain data, and how it looks.
 //! [`taking`] has the pixels, from the pieces of [`crate::scene`].
@@ -352,6 +356,9 @@ pub struct Picturing {
     /// the color that they point at, if it is for one: nothing is kept for the
     /// person then.
     pub for_app: Option<ObjectId>,
+    /// Whether the person marks what an AI client gets
+    /// ([`crate::consent::picture`]): nothing is kept for them then either.
+    pub for_client: bool,
     /// Where a program held the pointer when the marking began, to put it
     /// back there.
     pub held_at: Option<Point<f64, Logical>>,
@@ -394,6 +401,7 @@ impl Picturing {
             stage: None,
             taken: Vec::new(),
             for_app: None,
+            for_client: false,
             held_at: None,
             arrow: None,
             choices: ShotChoices::default(),

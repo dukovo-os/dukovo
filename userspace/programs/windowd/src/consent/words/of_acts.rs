@@ -112,7 +112,7 @@ fn a_card_says_each_act_in_the_words_of_the_window_server() {
         "Terminal wants to sign you out.",
         "Terminal wants to restart this computer.",
         "Terminal wants to shut down this computer.",
-        "Terminal wants to have a picture of the screen that you choose.",
+        "Terminal asks to be shown something.",
         "Terminal wants to put a text on your clipboard.",
     ];
     assert_eq!(says, expected);

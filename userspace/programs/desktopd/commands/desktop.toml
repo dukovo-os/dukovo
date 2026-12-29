@@ -76,6 +76,13 @@ flags = ["always-ask", "local", "long"]
 description = "Signs the person out."
 returns = "string"
 
+[commands.ask-for-picture]
+flags = ["always-ask", "local", "long"]
+description = "Asks the person to mark a picture of the screen and send it. No picture comes unless they do."
+args = [{ name = "reason", type = "string", description = "What it is for, in a sentence that they read." }]
+returns = "string"
+card-leaves-out = ["reason"]
+
 [commands.set-volume]
 flags = ["local"]
 description = "Sets the volume."

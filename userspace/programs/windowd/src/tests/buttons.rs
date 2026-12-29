@@ -61,8 +61,12 @@ fn runs(world: &mut World, process: u64, serial: u32, id: &str) -> bool {
 
 fn runs_at(world: &mut World, (process, serial): (u64, u32), id: &str, now_ns: u64) -> bool {
     let command = "log.open".to_owned();
-    let press = Asked::Press { number: 7, process, serial, id: id.to_owned(), command };
-    world.desktop.permissions().hear(press);
+    says(world, Asked::Press { number: 7, process, serial, id: id.to_owned(), command }, now_ns)
+}
+
+/// bundled asks `asked` at `now_ns`: what it is answered.
+fn says(world: &mut World, asked: Asked, now_ns: u64) -> bool {
+    world.desktop.permissions().hear(asked);
     world.desktop.press_buttons(now_ns);
     let said = world.desktop.permissions().take_says();
     world.settle();
@@ -107,6 +111,30 @@ fn a_button_with_no_press_or_an_old_or_another_programs_runs_nothing() {
     assert_eq!(starts(&mut world), Vec::<String>::new());
     assert!(runs(&mut world, SETTINGS, serial, WATER), "none of these spent it");
     assert_eq!(told(&mut world, &water), [run()]);
+}
+
+#[test]
+fn what_settings_does_itself_takes_a_press_of_its_own_too_and_no_app_hears_of_it() {
+    let (mut world, settings) = with_settings();
+    let water = hears(&mut world, WATER, RUNS);
+    let did = |world: &mut World, process, serial, now_ns| {
+        says(world, Asked::Did { number: 7, process, serial }, now_ns)
+    };
+    let now = monotonic_ns;
+    assert!(!did(&mut world, SETTINGS, 0, now()), "the person did nothing yet");
+    let serial = press(&mut world, &settings);
+    assert!(!did(&mut world, OTHER, serial, now()), "another program's");
+    assert!(!did(&mut world, SETTINGS, serial, now() + 2 * SECOND), "an old one");
+    world.desktop.lock(true, now());
+    assert!(!did(&mut world, SETTINGS, serial, now()), "the session is locked");
+    world.desktop.lock(false, now());
+    world.settle();
+    let serial = press(&mut world, &settings);
+    assert!(did(&mut world, SETTINGS, serial, now()));
+    assert!(!did(&mut world, SETTINGS, serial, now()), "one press is for one act");
+    assert!(!runs(&mut world, SETTINGS, serial, WATER), "nor for a button after it");
+    assert_eq!(told(&mut world, &water), []);
+    assert_eq!(starts(&mut world), Vec::<String>::new());
 }
 
 #[test]

@@ -313,10 +313,12 @@ fn the_letters_that_matched_are_marked_in_the_name() {
 }
 
 #[test]
-fn one_letter_wrong_missing_or_swapped_counts_from_four_letters_on() {
+fn a_short_word_may_miss_or_swap_a_letter_and_a_longer_one_have_one_wrong() {
     let typed =
         |t: &str, w: &str| near(&t.chars().collect::<Vec<_>>(), &w.chars().collect::<Vec<_>>());
-    assert_eq!(typed("tarm", "terminal"), Some(4));
+    assert_eq!(typed("tarm", "terminal"), None);
+    assert_eq!(typed("lake", "lately"), None);
+    assert_eq!(typed("tarmi", "terminal"), Some(5));
     assert_eq!(typed("trem", "terminal"), Some(4));
     assert_eq!(typed("trmi", "terminal"), Some(5));
     assert_eq!(typed("term", "ter"), None);

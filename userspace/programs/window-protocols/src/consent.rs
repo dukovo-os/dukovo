@@ -22,6 +22,11 @@ pub const TEXT_MOST: usize = 200;
 /// How many bytes a card's file has at the most.
 pub const FILE_MOST: usize = 256 * 1024;
 
+/// How many bytes the file of a picture that a client gets has at the most:
+/// what an answer to a client has room for, and a picture of a whole screen
+/// needs less.
+pub const PICTURE_MOST: usize = 8 * 1024 * 1024;
+
 /// `dukovo_consent_v1`: the global actionsd binds, which the window
 /// server offers on its connection to actionsd alone.
 pub static CONSENT: Interface = Interface {
@@ -189,6 +194,7 @@ pub static CONSENT: Interface = Interface {
         event("may_act_loosened", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("stopped", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("app_connection", &[ArgumentType::Str(AllowNull::No), ArgumentType::Fd]),
+        event("picture", &[ArgumentType::Uint, ArgumentType::Fd, ArgumentType::Uint]),
     ],
     c_ptr: None,
 };
@@ -409,6 +415,8 @@ pub mod object {
     pub const STOPPED: u16 = 9;
     /// The event `app_connection`: the app, the connection.
     pub const APP_CONNECTION: u16 = 10;
+    /// The event `picture`: the serial, the file, its size.
+    pub const PICTURE: u16 = 11;
     /// The error `bad_text`.
     pub const BAD_TEXT: u32 = 0;
     /// The error `bad_card`.
@@ -515,6 +523,7 @@ mod tests {
             (object::MAY_ACT_LOOSENED, "may_act_loosened"),
             (object::STOPPED, "stopped"),
             (object::APP_CONNECTION, "app_connection"),
+            (object::PICTURE, "picture"),
         ];
         assert_eq!(events.len(), CONSENT.events.len());
         for (place, name) in events {
@@ -555,6 +564,7 @@ mod tests {
     fn the_xml_says_how_much_there_may_be() {
         let said = XML.split_whitespace().collect::<Vec<_>>().join(" ");
         assert_eq!(said.matches(&format!("size bytes, at most {FILE_MOST},")).count(), 2);
+        assert_eq!(said.matches(&format!("size bytes, at most {PICTURE_MOST},")).count(), 1);
         assert!(said.contains(&format!("At most {CARDS_MOST} wait")));
         assert!(said.contains(&format!("of at most {TEXT_MOST} bytes each")));
         assert!(said.contains(&format!("At most {CLIENTS_MOST} clients are named")));

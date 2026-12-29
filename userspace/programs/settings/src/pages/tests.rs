@@ -150,6 +150,13 @@ fn text_of(name: &str) -> String {
 }
 
 #[test]
+fn permissions_has_nothing_that_an_ai_client_is_offered() {
+    let page = PAGES.iter().find(|page| page.id == "permissions").unwrap();
+    let settings = (page.rows)().iter().flat_map(|row| row.settings(page.id)).collect::<Vec<_>>();
+    assert!(settings.iter().all(|its| its.ai == crate::ai::Ai::Never));
+}
+
+#[test]
 fn the_list_for_the_desktop_s_search_is_what_the_program_prints() {
     let list = text_of("search.json");
     assert!(list == search::list(), "write `settings --search-list` to search.json");

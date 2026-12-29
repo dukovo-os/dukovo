@@ -9,7 +9,7 @@
     "group": "System",
     "id": "display",
     "title": "Display",
-    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange identify number Comfort Brightness Night light warm blue light evening tint Warmer colors from Warmer colors begin Warmer colors end Warmth"
+    "words": "monitor screen resolution scale zoom rotate brightness night light Your screens Your screens resolution size of everything scale turn rotate main screen arrange identify number Comfort Brightness Night light warm blue light evening tint Warmer colors from Warmer colors begin Warmer colors end Warmth blue light, orange screen"
   },
   {
     "group": "System",
@@ -21,7 +21,7 @@
     "group": "System",
     "id": "clipboard",
     "title": "Clipboard",
-    "words": "copy paste history copied What was copied History Keep what you copy, to paste it again with Super+V Hours a copy stays What never gets into it"
+    "words": "copy paste history copied What was copied History Keep what you copy, to paste it again with Super+V clipboard history, paste what was copied before Hours a copy stays What never gets into it"
   },
   {
     "group": "System",
@@ -51,7 +51,7 @@
     "group": "Personalize",
     "id": "colors",
     "title": "Colors and theme",
-    "words": "dark light mode accent appearance Colors Theme Dark Light High contrast By the time of day Light from Dark from Windows Window color Sky Twilight Steel Lagoon Fern Duke Orchid Graphite Strength Transparency Full Less Size and motion Bars and words Normal Larger Largest Motion Full Less"
+    "words": "dark light mode accent appearance Colors Theme Dark Light High contrast By the time of day night mode, dark mode, black background Light from Dark from Windows Window color Sky Twilight Steel Lagoon Fern Duke Orchid Graphite Strength Transparency Full Less see-through, glass Size and motion Bars and words Normal Larger Largest letters bigger, text size, font size, zoom Motion Full Less animations, moving things"
   },
   {
     "group": "Personalize",
@@ -81,7 +81,7 @@
     "group": "Devices",
     "id": "mouse",
     "title": "Mouse and touchpad",
-    "words": "pointer cursor trackpad trackpoint click Pointer Speed Double press Size Color White Black Yellow Main button Left Right Show where it is when I tap Ctrl Middle press pastes what I selected Touchpad Use it Always Not while a mouse is plugged in Never Speed Scrolling Tap to press Pages follow my fingers Swipe with three or four fingers Ignore my palm Normal Strictly Not at all Pressing it By fingers and by side By fingers By side Pointing stick Speed Scroll while the middle button is held"
+    "words": "pointer cursor trackpad trackpoint click Pointer Speed mouse speed, cursor speed Double press double-click speed Size bigger mouse pointer, cursor size Color White Black Yellow Main button Left Right Show where it is when I tap Ctrl Middle press pastes what I selected Touchpad Use it Always Not while a mouse is plugged in Never Speed Scrolling Tap to press Pages follow my fingers Swipe with three or four fingers Ignore my palm Normal Strictly Not at all Pressing it By fingers and by side By fingers By side Pointing stick Speed Scroll while the middle button is held"
   },
   {
     "group": "Devices",
@@ -162,9 +162,15 @@
     "words": "clock calendar time zone 12 24 hour Time zone city country region Set the clock over the network Date and time by hand Set the clock Hours 12 hours, 9:41 PM 24 hours, 21:41 Dates The week starts on dates week first day format On the taskbar Show the date Show seconds"
   },
   {
+    "group": "Privacy and security",
+    "id": "permissions",
+    "title": "Permissions",
+    "words": "privacy apps allowed access rights camera screen files internet network take back revoke privacy apps allowed access rights camera screen files internet network take back revoke"
+  },
+  {
     "group": "Settings",
     "id": "accessibility",
     "title": "Accessibility",
-    "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest High contrast Less transparency Less motion More time to read messages that go away Arrow keys follow the order of mixed-direction text Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray Filter strength Magnifier Magnify the screen Magnifier The keyboard's place The text cursor Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
+    "words": "a11y vision hearing disability ease of access Seeing Bars and words Normal Larger Largest letters bigger, text size, font size, zoom High contrast Less transparency Less motion More time to read messages that go away Arrow keys follow the order of mixed-direction text Colors I tell apart poorly None Red and green, weak green Red and green, weak red Blue and yellow Gray only Inverted Inverted gray color blindness, color blind, invert Filter strength Magnifier Magnify the screen magnifying glass, zoom in, enlarge the screen Magnifier The keyboard's place The text cursor Size in percent Shape Whole screen Lens With the pointer Moves at the edge Keeps it centered Screen reader Read the screen aloud Mark what is being read speech voice speak narrator Keys Sticky keys: press one at a time Slow keys: ignore quick presses Slow keys wait Move the pointer with the number pad Move the pointer with the number pad Pointer speed Time to full speed"
   }
 ]

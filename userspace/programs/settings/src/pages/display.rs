@@ -144,6 +144,7 @@ fn rows() -> Vec<Row> {
         slider(Windows("tint.warmth"), t!("warmth"))
             .ends(t!("cool"), t!("warm"))
             .dimmed(night_is_off)
+            .also(t!("also-warmth"))
             .ai(Ai::Change),
     ]
 }

@@ -29,6 +29,8 @@ const PTS: u64 = 7;
 const ACTIONS: FileId = FileId { mount: 1, file: 10 };
 const NUKESH: FileId = FileId { mount: 1, file: 11 };
 const BUNDLE: FileId = FileId { mount: 1, file: 13 };
+const SETTINGS: FileId = FileId { mount: 1, file: 14 };
+const AUTHD: FileId = FileId { mount: 1, file: 15 };
 const OTHER: FileId = FileId { mount: 9, file: 12 };
 
 fn process(number: u64, path: &str, file: FileId) -> Process {
@@ -118,6 +120,8 @@ impl World {
             actions: ACTIONS,
             bundle: BUNDLE,
             shell: NUKESH,
+            settings: Some(SETTINGS),
+            authd: Some(AUTHD),
             terminal: Shown { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
             in_conversation: Vec::new(),
@@ -334,6 +338,19 @@ impl World {
     /// What the person's own request `ask` is answered.
     fn managed(&mut self, ask: &Value) -> Vec<Value> {
         let conn = self.typed(Greeting::Manage);
+        self.answers(conn, ask)
+    }
+
+    /// What the request `ask` is answered that Settings makes.
+    fn shown(&mut self, ask: &Value) -> Vec<Value> {
+        let settings = process(210, "/system/commands/settings", SETTINGS);
+        let authd = Process { user: 0, login: 0, ..process(5, "/system/commands/authd", AUTHD) };
+        let conn = self.greets(actions(211, vec![settings, authd]), Greeting::Manage);
+        self.answers(conn, ask)
+    }
+
+    /// All that `ask` on the connection `conn` is answered.
+    fn answers(&mut self, conn: Conn, ask: &Value) -> Vec<Value> {
         self.says(conn, ask);
         let mut lines = self.lines(conn);
         while !self.is_closed(conn) {
@@ -396,6 +413,17 @@ fn a_call_goes_through_the_person_and_the_app_and_back() {
     assert_eq!(log.last(), Some(&json!({"say": "end"})));
     let listed = world.managed(&json!({"ask": "list"}));
     assert_eq!(listed[0]["app"], "org.example.notes");
+    // Settings shows them both to the person, and changes nothing.
+    assert_eq!(world.shown(&json!({"ask": "log"})), log);
+    assert_eq!(world.shown(&json!({"ask": "list"})), listed);
+    let other = world.shown(&json!({"ask": "log", "client": "somebody else"}));
+    assert_eq!(other, [json!({"say": "end"})]);
+    for ask in [json!({"ask": "remote", "on": true}), json!({"ask": "stop", "on": true})] {
+        assert_eq!(world.shown(&ask)[0]["why"], actions::manage::TYPE_IT, "{ask}");
+    }
+    let taken = world.shown(&json!({"ask": "remove", "client": "Terminal's client"}));
+    assert_eq!(taken[0]["why"], actions::manage::TYPE_IT);
+    assert_eq!(world.managed(&json!({"ask": "list"})), listed);
 }
 
 #[test]

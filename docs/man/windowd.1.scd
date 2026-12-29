@@ -1222,23 +1222,26 @@ scroll it. *Open the actions log* shows what clients did: windowd asks
 as for Ctrl+Alt+T, with *actions log --wait* in the shell's place
 (*actions*(1)). The row is there while actionsd runs. *What it did*, below a
 client, shows the settings that it changed in its last go: all with no pause of
-more than ten minutes between two. *Put back its last changes* gives each the
-value it had, unless somebody changed it since, and says what became of it. A
-program that drives the desktop cannot choose that.
+more than ten minutes between two. Its *Open the actions log* shows what the
+clients of that name did, in apps and files too. *Put back its last changes*
+gives each the value it had, unless somebody changed it since, and says what
+became of it. A setting of the whole computer stays, since an administrator
+changes it back in Settings. A program that drives the desktop cannot choose
+that.
 
 *What the desktop does for a client* (ADR 1271) is on the card in windowd's
 words: which windows, by their title and their app, which desktops, and for
 windows that are arranged a small picture. What it says stays as it is while
 the card shows, though a program gives its window another title. The acts are to
 show, minimize, move, arrange or close windows, to make, name or go to a
-desktop, to open an app, to put a text on the clipboard, to lock the screen, to
-sign out, to restart and to shut down, at most 20 on one card; the last four,
-and no other, stand alone on theirs. A yes gives actionsd a serial of windowd's own, which it hands to
+desktop, to open an app, to put a text on the clipboard, to have the person
+choose a picture, to lock the screen, to sign out, to restart and to shut down,
+at most 20 on one card; the last five, and no other, stand alone on theirs. A yes gives actionsd a serial of windowd's own, which it hands to
 desktopd with the call and with which desktopd has windowd do just that: once,
 within 10 seconds, and not after the screen was locked, the client ended or the
 person stopped the clients. At most 32 of them stand at once. An act that need
-not be asked about gets such a serial too; to close a window, to sign out, to
-restart and to shut down are always asked about.
+not be asked about gets such a serial too; to close a window, to choose a
+picture, to sign out, to restart and to shut down are always asked about.
 
 No client has anything done with a window that is private or an
 administrator's, with a dialog, such as a chooser of files, or with a window
@@ -1248,6 +1251,18 @@ goes, and the client is told that the system does not allow it. The log says
 *an AI client's act was not done*, and why, once a minute at the most. An act
 that was not asked about just now leaves the keyboard where the person pressed
 something within the last 2 seconds, and opens an app behind the others.
+
+*A picture for a client.* A client can ask the person for one. After the yes the
+screens stand still, and the person marks a part, a window or a screen, within a
+minute. A second card shows the picture as it would go, at most 2,000 pixels wide
+or high, with *Send*, *Choose again...* and *Don't send*. windowd gives it to
+actionsd after the press on *Send*, for that call, and to no program before; no
+file of it is written. A window that is private, an administrator's or kept out
+of recordings, one in which the person is typing a password, a card, a
+notification and what *desktopd*(8) marks are a plate in it. Where the screen
+locks, the client goes or the person stops the clients, no picture goes. At most
+4 calls wait for one, and those after the first ask once it is over. A program
+that drives the desktop can neither mark for a client nor send.
 
 A text that a client puts on the clipboard is offered as text and as
 _application/x-dukovo-ai-client_, which holds the client's name, so that a
@@ -1275,7 +1290,9 @@ is. What the clients did in apps and files is not put back. The question comes
 again by Stop, and by a row of the list. On a locked screen it does not show,
 and what is pressed there is no answer. The changes are those that Settings and
 the desktop noted in _~/.local/state/settings-file/changed.json_, by the key that
-actionsd gives with each client.
+actionsd gives with each client. Those notes also say what clients changed in the
+last ten minutes that worked before windowd was started again. A program that
+drives the desktop can press none of the buttons.
 
 windowd gives actionsd and desktopd an end each of a connection between them,
 over which a client's calls reach the desktop, and another whenever either is

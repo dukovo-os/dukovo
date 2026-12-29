@@ -50,7 +50,7 @@ use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
 use accounts::managed::Place as Where;
-use accounts::request::{Answer, StartedFor};
+use accounts::request::{Answer, StartedFor, TerminalShows};
 use accounts::screens::{Ended, KeptScreen, LoginReport, ScreenEvent, ScreenRefusal, Tile};
 use accounts::signins::{self, Event, Seat};
 use accounts::{FIRST_SERVICE, LAST_SERVICE, SESSION, User, shown};
@@ -1052,7 +1052,7 @@ impl Authd {
         }
         // A session with no terminal is one its person can still press
         // Ctrl+Alt+T in.
-        match self.start_terminal(files, number, &user, false) {
+        match self.start_terminal(files, number, &user, &TerminalShows::Shell) {
             Ok(process) => Answer::Done(process.to_string()),
             Err(why) => {
                 audit!("the terminal of screen session {number} did not start: {why}");
@@ -1165,30 +1165,35 @@ impl Authd {
         &mut self,
         files: &Files,
         number: u64,
-        log: bool,
+        shows: &TerminalShows,
         peer: Peer,
     ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
             Ok(user) => user,
             Err(refusal) => return refusal,
         };
-        match self.start_terminal(files, number, &user, log) {
+        match self.start_terminal(files, number, &user, shows) {
             Ok(process) => Answer::Done(process.to_string()),
             Err(why) => failed(&why),
         }
     }
 
     /// Starts the system's terminal in `user`'s screen session `number`:
-    /// its process number. With `log` it shows the actions log.
+    /// its process number.
     fn start_terminal(
         &mut self,
         files: &Files,
         number: u64,
         user: &User,
-        log: bool,
+        shows: &TerminalShows,
     ) -> Result<u64, String> {
-        let shows = if log { signin::ACTIONS_LOG } else { &[] };
-        let command = [&[signin::TERMINAL], shows].concat();
+        let of = match shows {
+            TerminalShows::LogOf(client) => Some(format!("--client={client}")),
+            TerminalShows::Shell | TerminalShows::Log => None,
+        };
+        let runs = if *shows == TerminalShows::Shell { &[] } else { signin::ACTIONS_LOG };
+        let command: Vec<&str> =
+            [signin::TERMINAL].iter().chain(runs).copied().chain(of.as_deref()).collect();
         let command = (&*command, StartedFor::Person);
         let process = self.start_in_screen(files, number, user, command, Within::OwnDomain)?;
         audit!("{} started a terminal in screen session {number}: process {process}", user.name);

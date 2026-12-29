@@ -40,9 +40,9 @@ pub(super) const CLIENT: u32 = 1;
 pub(super) struct Stage {
     pub(super) world: World,
     pub(super) actionsd: Actionsd,
-    desktopd: Desktopd,
-    letter: Program,
-    numbers: Program,
+    pub(super) desktopd: Desktopd,
+    pub(super) letter: Program,
+    pub(super) numbers: Program,
 }
 
 impl Stage {
@@ -74,18 +74,18 @@ impl Stage {
     }
 
     /// A card for the client that has `acts` done.
-    fn asks(&mut self, acts: Vec<Act>) -> ConsentCard {
+    pub(super) fn asks(&mut self, acts: Vec<Act>) -> ConsentCard {
         self.actionsd.asks(&mut self.world, CLIENT, false, wants(acts, true))
     }
 
     /// What `card` heard since this was last asked.
-    fn told(&mut self, card: &ConsentCard) -> Vec<CardTold> {
+    pub(super) fn told(&mut self, card: &ConsentCard) -> Vec<CardTold> {
         self.actionsd.catches_up(&mut self.world);
         card.told()
     }
 
     /// The serial that comes with the person's yes to `acts`.
-    fn allowed(&mut self, acts: Vec<Act>) -> u32 {
+    pub(super) fn allowed(&mut self, acts: Vec<Act>) -> u32 {
         let card = self.asks(acts);
         self.world.answers(Spot::Button(0));
         match self.told(&card)[..] {
@@ -99,7 +99,7 @@ impl Stage {
     }
 
     /// What comes of the acts that desktopd names by `serial`.
-    fn acted(&mut self, serial: u32) -> Acted {
+    pub(super) fn acted(&mut self, serial: u32) -> Acted {
         self.desktopd.shell.act(serial).unwrap();
         match self.desktopd.told(&mut self.world)[..] {
             [Told::Acted { serial: of, outcome }] if of == serial => outcome,

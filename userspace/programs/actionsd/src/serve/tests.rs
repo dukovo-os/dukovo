@@ -464,6 +464,19 @@ fn an_answer_is_structured_as_the_manifest_wraps_it_and_an_error_is_not() {
 }
 
 #[test]
+fn a_picture_that_the_person_sent_stands_beside_the_answer_as_an_image() {
+    let mut client = Client::new("picture");
+    let (number, _) = client.tool_call("notes_note_new", json!({}));
+    client.came(number, Came::Pictured(json!("9"), vec![1, 2, 3].into()));
+    let result = client.line()["result"].clone();
+    assert_eq!(result["structuredContent"], json!({"value": "9"}));
+    let images =
+        result["content"].as_array().unwrap().iter().filter(|block| block["type"] == "image");
+    let image = json!({"type": "image", "mimeType": "image/png", "data": "AQID"});
+    assert_eq!(images.collect::<Vec<_>>(), [&image]);
+}
+
+#[test]
 fn an_id_a_command_returns_links_to_the_resource_that_reads_it() {
     let mut client = Client::new("link");
     client.initialize();

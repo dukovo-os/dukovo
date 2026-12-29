@@ -33,6 +33,10 @@ const WORDS_MOST: usize = 4000;
 /// windows than a person can use.
 const TARGETS_MOST: usize = 100;
 
+/// What a client is told whose picture the person sent and that did not come
+/// here, as when it could not be read.
+const NO_PICTURE: &str = "The picture that the person sent was lost. Ask them again.";
+
 /// How long after one word of a call's progress the client gets the next. A
 /// bar moves smoothly with that, and an app that never stops to say how far
 /// it is does not fill the client's connection.
@@ -352,11 +356,20 @@ impl Calls {
 
     /// Hands on how the call `number` ended.
     fn answer(&mut self, state: &mut State, number: Number, end: End, now: Now) {
-        let Some(open) = self.open.get(&number) else { return };
+        let Some(open) = self.open.get_mut(&number) else { return };
+        let picture = open.picture.take();
         let (came, end) = match end {
+            // The window server sends it before the desktop answers.
+            End::Value { .. } if picture.is_none() && Calls::asks_for_picture(open) => {
+                return self.tell(state, number, Told::App(NO_PICTURE.to_owned()), now);
+            }
             End::Value { value } if matches!(open.nature, Nature::Reads | Nature::Replies) => {
                 self.answered_with(state, number, &value);
-                (Came::Value(value), log::End::Gave)
+                let came = match picture {
+                    Some(png) => Came::Pictured(value, png),
+                    None => Came::Value(value),
+                };
+                (came, log::End::Gave)
             }
             End::Done { undo } if matches!(open.nature, Nature::Runs | Nature::Long) => {
                 let undo = undo.map(|undo| fit(&undo, WORDS_MOST));

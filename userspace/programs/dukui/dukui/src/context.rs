@@ -19,6 +19,8 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use dukui_actions_protocol::Client;
+
 use crate::FileErrorKind;
 use crate::app::Folders;
 use crate::chain::Chain;
@@ -214,6 +216,32 @@ thread_local! {
 
     /// Whether a command is cloned for the history to name a step by.
     static NAMING: Cell<bool> = const { Cell::new(false) };
+
+    /// The client for whose call the app is asked something now.
+    static CALLING: RefCell<Option<Client>> = const { RefCell::new(None) };
+}
+
+/// For as long as this lives, the app is asked for the call of a client, or
+/// for nobody's: what it answers may go by who that is
+/// ([`calling_client`](crate::calling_client)).
+pub(crate) struct Calling(Option<Client>);
+
+impl Calling {
+    pub(crate) fn by(client: Option<&Client>) -> Calling {
+        Calling(CALLING.with_borrow_mut(|now| std::mem::replace(now, client.cloned())))
+    }
+}
+
+impl Drop for Calling {
+    fn drop(&mut self) {
+        let around = self.0.take();
+        CALLING.with_borrow_mut(|now| *now = around);
+    }
+}
+
+/// The client for whose call the app is asked now.
+pub(crate) fn calling() -> Option<Client> {
+    CALLING.with_borrow(Clone::clone)
 }
 
 /// Calls `f` with the context, when an app runs on this thread and the

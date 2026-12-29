@@ -15,6 +15,76 @@ no-page = There is no page that way
 search = Search settings
 search-none = Nothing is called that.
 found-row = { $row } ({ $page })
+found-beside = { $first } ▸ { $second }
+found-also = { $at } · also called { $also }
+found-open = Open { $name }
+found-open-short = Open
+found-headed = { $heading }: { $row }
+search-results = Results for “{ $asked }”
+search-count =
+    { $count ->
+        [one] One result
+       *[other] { $count } results
+    }
+also-text-size = letters bigger, text size, font size, zoom
+also-theme = night mode, dark mode, black background
+also-transparency = see-through, glass
+also-motion = animations, moving things
+also-color-filter = color blindness, color blind, invert
+also-magnifier = magnifying glass, zoom in, enlarge the screen
+also-pointer-speed = mouse speed, cursor speed
+also-double-press = double-click speed
+also-pointer-size = bigger mouse pointer, cursor size
+also-clipboard = clipboard history, paste what was copied before
+also-warmth = blue light, orange screen
+group-privacy = Privacy and security
+permissions = Permissions
+permissions-words = privacy apps allowed access rights camera screen files internet network take back revoke
+permissions-what = What each app may do, by kind. Apps ask when they need something, and you can change your mind here.
+kind-files-folder = Your folders
+kind-files-volumes = Drives you plug in
+kind-files-shared = Shared folders
+kind-files-home = All your files
+kind-files-app-data = Other apps' data
+kind-keyring-shared = Your keyring
+kind-network-outbound = Internet
+kind-network-listen = Being reached by others
+kind-network-local = Your home network
+kind-devices-serial = Serial devices
+kind-memory-jit = Making code as it runs
+kind-start-at-login = Starting when you sign in
+kind-notifications = Notifications
+kind-notifications-critical = Urgent notifications
+kind-display = Windows
+kind-clipboard-read = Reading what you copy
+kind-screen-capture = Your screen
+kind-input-control = Mouse and keys
+kind-processes-debug = Other programs
+kind-shortcuts-global = Keys from anywhere
+permissions-kind = Kind of permission
+permissions-counted = { $count ->
+    [0] nobody
+    [one] 1 app
+   *[other] { $count } apps
+}
+permissions-asking = Asking what the apps may do…
+permissions-none = No installed app asks for a permission.
+permissions-allowed-to = { $app }: allowed
+permissions-asks-itself = The app asks again when it needs this.
+permissions-screen = An app with this may ask you to share a window or the screen. { $pick }, and a sign shows while it looks.
+permissions-screen-pick = You pick what it sees each time
+permissions-screen-never = Windows you mark “Keep out of recordings and sharing”, passwords, and Dukovo’s own questions are never in a picture, whatever is allowed here.
+permissions-take-all = Take all of these back
+permissions-nobody-has = No app has it.
+permissions-ends = What you take back ends at once: an app that holds it is closed, but one that sees the screen or uses your mouse and keys goes on without that. An app asks again when it needs something.
+permissions-unused = What an app asked for while it ran is taken back when you did not open it for 90 days.
+permissions-given = Allowed since it was installed
+permissions-allowed = Allowed
+permissions-allowed-since = Allowed on { $day }
+permissions-never = Not allowed
+permissions-not-asked = Not asked yet
+open-another = Open in a new window
+search-how = Change it right here, or press Enter to open the page with the setting lit.
 # A setting with the page and the heading it is under, where the page has two
 # of that name: "Speed (Mouse and touchpad, Pointer)".
 found-under = { $row } ({ $page }, { $heading })
@@ -119,6 +189,11 @@ home-then = · { $part }
 home-needs = Needs you
 home-update = A system update is ready
 home-update-more = It installs when you restart the computer.
+home-restart = Restart now…
+home-update-and-restart = Update and restart
+home-restart-asks = Update and restart this computer?
+home-restart-says = Your apps are asked to save first. Nothing is lost without asking you.
+home-not-restarted = The computer was not restarted: { $why }
 home-failing = The disk { $disk } is failing
 home-failing-more = Copy what you want to keep to another disk now.
 home-full = The disk is nearly full
@@ -127,6 +202,8 @@ home-show-storage = Show storage
 home-changed = Changed lately
 home-change = { $what }: { $words }
 home-change-in = { $page }: { $what } { $words }
+home-something = { $what }: changed
+home-something-in = { $page }: { $what }: changed
 home-and-more = { $change }, and { $count } more
 home-stays = It was changed again since, or what it was is not known.
 home-put-back-of = Put back { $what }
@@ -135,6 +212,7 @@ home-no-changes = Nothing was changed in the last 30 days.
 home-recent = You were here last
 home-forget = Forget what I did
 lately-administrator = An administrator
+lately-as-administrator = You, as administrator
 lately-unknown = Not known
 lately-put-back = Put back
 # Of a change whose values are too long or of a kind that only its page shows.

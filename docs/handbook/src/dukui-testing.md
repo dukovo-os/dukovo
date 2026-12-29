@@ -34,6 +34,10 @@ with the same name, and `run(command)` sends a command without a control.
 from outside, and `names` gives the names of all elements of a role, for a test
 that holds each of them to a rule.
 
+`app.run(command)` runs a command in the window's component or in the app's one
+model of its group. Where a window has a model of its own, or there are several
+documents, `app.run_in(&model, command)` runs it in that one.
+
 ## Time and waiting
 
 Acting does not wait for tasks or streams: `settle()` does. The clock is the

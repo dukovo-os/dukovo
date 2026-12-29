@@ -6,9 +6,11 @@
 //! and what only the window server knows of the session. An app's side of
 //! `dukovo_app_actions_v1`, which asks for actionsd, is here too.
 
+use std::fs::File;
 use std::io;
 use std::num::NonZeroU32;
 use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::FileExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -18,7 +20,8 @@ use wayland_backend::protocol::{Argument, Message};
 
 use super::{Connection, Global, NotSent, bind, bind_with, halves, long, request, string, text};
 use crate::consent::{
-    APP_ACTIONS, Answer, CONSENT, FILE_MOST, How, Rule, TEXT_MOST, app_actions, card, object::*,
+    APP_ACTIONS, Answer, CONSENT, FILE_MOST, How, PICTURE_MOST, Rule, TEXT_MOST, app_actions, card,
+    object::*,
 };
 
 /// What the window server told actionsd.
@@ -86,6 +89,14 @@ pub enum Told {
         app: String,
         /// The connection, on which the app answers as every app does.
         connection: Connection,
+    },
+    /// The picture that the person marked, saw and sent, for the call that
+    /// was given this serial. One that cannot be read is told of as none.
+    Picture {
+        /// The serial that [`CardTold::MayAct`] had.
+        serial: u32,
+        /// The PNG.
+        png: Option<Arc<[u8]>>,
     },
 }
 
@@ -179,6 +190,9 @@ impl ObjectData for Hears<Told> {
                 let connection = Connection::of(connection);
                 Some(Told::AppConnection { app: string(app), connection })
             }
+            (PICTURE, [Argument::Uint(serial), Argument::Fd(file), Argument::Uint(size)]) => {
+                Some(Told::Picture { serial: *serial, png: held_in(file, *size) })
+            }
             _ => None,
         };
         self.push(told);
@@ -251,6 +265,15 @@ fn sealed(bytes: &[u8]) -> io::Result<OwnedFd> {
     let (mut mapping, descriptor) = file.seal_and_give(len)?;
     mapping.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
     Ok(descriptor)
+}
+
+/// The picture of `size` bytes that `file` begins with, if it has as many
+/// and they are no more than [`PICTURE_MOST`].
+fn held_in(file: &OwnedFd, size: u32) -> Option<Arc<[u8]>> {
+    let size = usize::try_from(size).ok().filter(|size| *size <= PICTURE_MOST)?;
+    let file = File::from(file.try_clone().ok()?);
+    let mut bytes = vec![0; size];
+    file.read_exact_at(&mut bytes, 0).ok().map(|()| bytes.into())
 }
 
 impl Consent {
@@ -541,9 +564,7 @@ impl Drop for AppActions {
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
-    use std::fs::File;
     use std::io::{Read, Write};
-    use std::os::unix::fs::FileExt;
     use std::os::unix::net::UnixStream;
 
     use super::*;
@@ -636,6 +657,22 @@ mod tests {
         let mut said = [0; 5];
         UnixStream::from(taken).read_exact(&mut said).unwrap();
         assert_eq!(&said, b"hello");
+    }
+
+    #[test]
+    fn a_picture_is_told_with_its_bytes_and_one_that_is_too_large_or_cut_short_with_none() {
+        let (backend, _theirs) = connected();
+        let hears = Arc::new(Hears::<Told>::new(Arc::default()));
+        let most = PICTURE_MOST as u32;
+        for (serial, size) in [(7, 5), (8, most + 1), (9, most)] {
+            let file = Argument::Fd(sealed(b"a png").unwrap());
+            let args = vec![Argument::Uint(serial), file, Argument::Uint(size)];
+            hears.clone().event(&backend, event(PICTURE, args));
+        }
+        let told: Vec<_> = hears.take().into_iter().map(|(_, told)| told).collect();
+        let picture =
+            |serial, png: Option<&[u8]>| Told::Picture { serial, png: png.map(Arc::from) };
+        assert_eq!(told, [picture(7, Some(b"a png")), picture(8, None), picture(9, None)]);
     }
 
     #[test]

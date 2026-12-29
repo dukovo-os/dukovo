@@ -1125,8 +1125,8 @@ impl Authd {
                 Request::ScreenReady { number, terminal } => {
                     (self.screen_ready(&files, *number, *terminal, peer), now)
                 }
-                Request::ScreenTerminal { number, log } => {
-                    (self.screen_terminal(&files, *number, *log, peer), now)
+                Request::ScreenTerminal { number, shows } => {
+                    (self.screen_terminal(&files, *number, shows, peer), now)
                 }
                 Request::ScreenApp { number, id, opens, launched } => {
                     (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)

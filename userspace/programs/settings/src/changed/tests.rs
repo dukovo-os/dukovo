@@ -6,11 +6,13 @@
 use std::time::Duration;
 
 use serde_json::json;
-use settings_file::lately::note;
+use settings_file::lately::{Lately, note};
 
 use super::*;
+use crate::computer::Outcome;
 use crate::store::tests::{Running, another_sets, set};
 use crate::tests::Folder;
+use crate::whole::Changing;
 
 const SIZE: Key = Key::Desktop("taskbar.size");
 const HIDE: Key = Key::Desktop("taskbar.hide");
@@ -129,4 +131,32 @@ fn what_no_words_say_is_said_to_be_changed() {
         (line.what[0].page, line.what[0].words.in_english()),
         (Some("atlas"), "changed".into())
     );
+}
+
+/// What an administrator's yes changed is there with its page's words, and is
+/// put back on that page alone.
+#[test]
+fn a_setting_of_the_computer_is_said_with_the_administrator_who_allowed_it() {
+    let folder = Folder::with("", "");
+    let computer = folder.files().computer;
+    std::fs::create_dir_all(computer.localtime.parent().unwrap()).unwrap();
+    let _ = std::fs::remove_file(&computer.localtime);
+    std::os::unix::fs::symlink("/usr/share/zoneinfo/Europe/Berlin", &computer.localtime).unwrap();
+    let mut running = Running::on(&folder);
+    let sets = |key: &str, to: &str| [(key.to_owned(), to.to_owned())];
+    // Nobody of the test's computer has an account, so nobody administers it.
+    let zone = Changing::by_administrator(&running.store.get(), sets("time.zone", "Asia/Tokyo"));
+    assert_eq!(zone.made_by(|| Outcome::Canceled), Outcome::Canceled);
+    assert!(Lately::read(folder.path()).unwrap().notes().is_empty(), "nothing was changed");
+    assert_eq!(zone.made_by(|| Outcome::Done), Outcome::Done);
+    let person = Who::Administrator { is_person: true };
+    Changing::new(&running.store.get(), person, sets("power.lid-close", "lock")).note();
+    running.run(StoreCommand::Reread);
+    running.app.settle();
+    let said = said(&running);
+    assert_eq!(said[1], "An administrator: Time zone: Europe/Berlin to Asia/Tokyo");
+    assert!(said[0].starts_with("You, as administrator: "), "{said:?}");
+    let lines = lines(&running.store.get());
+    assert!(lines.iter().all(|line| !line.can_go_back && line.icon == "shield"));
+    assert_eq!(lines[1].what[0].page, Some("date-and-time"));
 }

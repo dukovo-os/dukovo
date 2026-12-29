@@ -13,6 +13,7 @@ mod again;
 mod any;
 mod appearance;
 mod area;
+mod asked_picture;
 mod buttons;
 mod capture;
 mod checked;

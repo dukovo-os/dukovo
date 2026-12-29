@@ -102,7 +102,7 @@ impl Field {
 
     /// Whether what is typed into it is nobody else's to see: a password, a
     /// PIN or what the hints call hidden or sensitive.
-    fn is_for_secrets(&self) -> bool {
+    pub fn is_for_secrets(&self) -> bool {
         let secret = [ContentPurpose::Password, ContentPurpose::Pin];
         self.is_secret() || secret.iter().any(|purpose| self.purpose == u32::from(*purpose))
     }

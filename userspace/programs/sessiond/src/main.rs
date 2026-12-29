@@ -70,7 +70,7 @@ use ::display::screen_link::{
     self, AiRule, LevelKind, Look, Opens, PICTURE_SIDE_MOST, Said, Says, Verdict, WITHIN_MOST_MS,
     Why,
 };
-use accounts::request::{self, Answer, Prompted, Request};
+use accounts::request::{self, Answer, Prompted, Request, TerminalShows};
 use accounts::screens::{Ended, KeptScreen, ScreenEvent, ScreenRefusal, Tile};
 use file_work::allow::Running;
 use launchers::run::Command;
@@ -754,13 +754,14 @@ impl Sessiond {
                 }
                 Do::LeaveFor(console) => self.leave_for(console, now),
                 Do::Terminal(number) => {
-                    let request = Request::ScreenTerminal { number, log: false };
+                    let request = Request::ScreenTerminal { number, shows: TerminalShows::Shell };
                     self.authd.ask(request, &[], For::Terminal(number), now);
                 }
                 // Answered as any terminal is, so that the window server
                 // hears that the system started it.
-                Do::ActionsLog(number) => {
-                    let request = Request::ScreenTerminal { number, log: true };
+                Do::ActionsLog(number, client) => {
+                    let shows = client.map_or(TerminalShows::Log, TerminalShows::LogOf);
+                    let request = Request::ScreenTerminal { number, shows };
                     self.authd.ask(request, &[], For::Terminal(number), now);
                 }
                 Do::App { number, serial, id, opens } => {

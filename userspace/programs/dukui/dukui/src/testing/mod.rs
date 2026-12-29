@@ -50,6 +50,8 @@ mod administrators_work_tests;
 mod app;
 #[cfg(test)]
 mod app_host_tests;
+#[cfg(test)]
+mod calling_client_tests;
 mod capture;
 mod chains;
 #[cfg(test)]

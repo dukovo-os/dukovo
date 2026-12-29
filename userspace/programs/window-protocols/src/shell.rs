@@ -961,6 +961,8 @@ pub enum Acted {
     Yours = 2,
     /// An app did not open. What came before it was done.
     NotOpened = 3,
+    /// The person said yes to the card, and gave no picture after all.
+    Declined = 4,
 }
 
 impl Acted {
@@ -971,6 +973,7 @@ impl Acted {
             0 => Acted::Done,
             2 => Acted::Yours,
             3 => Acted::NotOpened,
+            4 => Acted::Declined,
             _ => Acted::Refused,
         }
     }
@@ -1201,6 +1204,7 @@ mod tests {
             ("outcome.refused", Acted::Refused as u32),
             ("outcome.yours", Acted::Yours as u32),
             ("outcome.not_opened", Acted::NotOpened as u32),
+            ("outcome.declined", Acted::Declined as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
@@ -1455,7 +1459,7 @@ mod tests {
         for number in 0..4 {
             assert_eq!(Acted::of(number) as u32, number);
         }
-        assert_eq!(Acted::of(4), Acted::Refused);
+        assert_eq!(Acted::of(5), Acted::Refused);
         for number in 0..3 {
             assert_eq!(When::of(number).map(|when| when as u32), Some(number));
         }

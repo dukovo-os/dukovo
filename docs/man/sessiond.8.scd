@@ -599,10 +599,11 @@ From the window server:
 	(*screen-terminal*), and logs *sessiond: session* _N_ *has a new
 	terminal: process* _P_, or why it did not start.
 
-*actions-log*
-	The person chose *Open the actions log* in the status area. As for
-	*terminal*, with a terminal that shows the log (*screen-terminal*
-	_N_ *log*).
+*actions-log* [_CLIENT_]
+	The person chose *Open the actions log* in the status area, or on the
+	card of what the AI client called _CLIENT_ did. As for *terminal*, with a
+	terminal that shows the log, or what the clients of that name did
+	(*screen-terminal* _N_ *log* [_CLIENT_]).
 
 *app* _SERIAL_ *shown*|*quiet*|*windowless* _ID_
 	Start the app _ID_ in the session: sessiond has *authd*(8) start

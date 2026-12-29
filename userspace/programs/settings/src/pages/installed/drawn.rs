@@ -6,7 +6,6 @@
 //! changes how the words around it read.
 
 use dukui::format::{self, DateStyle};
-use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::{TextAlign, Weight};
 use manifest::bundle::settings::value::{SettingValue, shown};
@@ -64,12 +63,7 @@ impl Installed {
     /// The app's own picture, or the plain one until it is there, with the
     /// wrench on that of an app in the making.
     fn picture(&self, id: &str, size: f64) -> Element<InstalledCommand> {
-        let side = Length::Fixed(size);
-        let its = match self.pictures.get(id) {
-            Some(Some(own)) => dukui::image::decorative(own.clone()).width(side).height(side),
-            _ => decorative("application-x-executable").width(side).height(side),
-        };
-        if manifest::bundle::is_developed(id) { app_icon::developed(its, size) } else { its }
+        super::picture(self.pictures.get(id).and_then(Option::as_ref), id, size)
     }
 
     /// The apps, by name.
@@ -168,8 +162,11 @@ impl Installed {
         }
         let ways = pages.iter().map(|page| {
             let name = Text::data(&title_of(page, app));
-            let way = press(Face::Pill, name, InstalledCommand::Page(page.id.0.clone()));
-            way.into_element().key(page.id.0.clone())
+            button(InstalledCommand::Page(page.id.0.clone()))
+                .pill("")
+                .content(text(name.clone()).style(TextStyle::caption()))
+                .accessible_name(name)
+                .key(page.id.0.clone())
         });
         col![heading(t!("installed-settings"), false), wrap(ways).spacing(8.0)].spacing(8.0)
     }

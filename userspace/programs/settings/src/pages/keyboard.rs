@@ -21,7 +21,7 @@ use crate::key::Key::Windows;
 use crate::look::Ground;
 use crate::rows::{Row, heading, link, note, own, slider};
 use crate::store::Store;
-use crate::whole::{self, layout_in};
+use crate::whole::{self, Changing, layout_in};
 
 /// How wide the list of the layouts and the field to try in are.
 const LAYOUTS: f64 = 240.0;
@@ -208,8 +208,10 @@ impl Component for Layout {
                 (self.asking, self.refused) = (true, None);
                 let elevate = self.store.get().computer().elevate.clone();
                 let words = ["keymap".to_owned(), name.clone()];
+                let sets = [("keyboard.layout".to_owned(), name.clone())];
+                let changing = Changing::by_administrator(&self.store.get(), sets);
                 cx.spawn_blocking(
-                    move || computer::as_administrator(&elevate, &words),
+                    move || changing.made_by(|| computer::as_administrator(&elevate, &words)),
                     move |done| LayoutCommand::Chosen(name, done),
                 );
             }

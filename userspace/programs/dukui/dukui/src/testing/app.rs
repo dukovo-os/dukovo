@@ -958,6 +958,21 @@ impl TestApp {
         self.run_from(crate::Origin::Person, command);
     }
 
+    /// Runs `command` in `model`, as [`TestApp::run`] does in the app's one
+    /// model of a group: for a document, or for a model of which a window
+    /// has its own. A model that the test made before the app ran is the app's
+    /// from here on, with its `start` and its subscriptions.
+    ///
+    /// # Panics
+    ///
+    /// When the value the command carries is outside its `range`, and when
+    /// `command_state` refuses it, naming the reason.
+    pub fn run_in<M: crate::Model>(&mut self, model: &crate::Shared<M>, command: M::Command) {
+        self.start();
+        self.engine_mut().host.runtime_mut().has_model(&model.untyped());
+        self.run_at(Address::Model(model.id()), crate::Origin::Person, command);
+    }
+
     /// As [`TestApp::run`], for a command that the app sends by itself, as
     /// when another program told it something: a panel that opens from it is
     /// not given the keyboard.
@@ -1000,9 +1015,16 @@ impl TestApp {
                 std::any::type_name::<C>()
             );
         };
+        self.run_at(to, origin, command);
+    }
+
+    /// Runs `command` in `to` as `origin` sends it.
+    fn run_at<C: Commands>(&mut self, to: Address, origin: crate::Origin, command: C) {
         assert!(command.in_range(), "{}", super::out_of_range(command.id()));
+        let engine = self.engine_mut();
         let attributes = command.attributes();
         if !attributes.internal {
+            let runtime = engine.host.runtime_mut();
             let state =
                 runtime.state_at(to, &command).unwrap_or_else(crate::CommandState::available);
             if !state.is_available() {

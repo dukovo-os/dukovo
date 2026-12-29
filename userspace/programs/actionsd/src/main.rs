@@ -34,6 +34,11 @@ const ACTIONS: &str = "/system/commands/actions";
 const BUNDLE: &str = "/system/commands/bundle";
 const SHELL: &str = "/system/commands/nukesh";
 
+/// Settings, which shows the person what clients may do and did, and the
+/// service that starts it.
+const SETTINGS: &str = "/system/commands/settings";
+const AUTHD: &str = "/system/commands/authd";
+
 /// The commands an administrator can also set.
 const MANAGED: &str = "/system/resources/actions/managed";
 
@@ -91,6 +96,8 @@ fn here() -> io::Result<Here> {
         actions: file(ACTIONS)?,
         bundle: file(BUNDLE)?,
         shell: file(SHELL)?,
+        settings: file(SETTINGS).ok(),
+        authd: file(AUTHD).ok(),
         terminal: consent::App { id: id.into(), name: terminal.into() },
         managed: listed(&list(MANAGED)?),
         in_conversation: listed(&list(IN_CONVERSATION)?),

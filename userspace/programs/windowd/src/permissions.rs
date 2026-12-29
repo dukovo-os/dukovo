@@ -480,7 +480,11 @@ impl Permissions {
         }
         match heard {
             Heard::Press { number, process, serial, id: bundle, command } => {
-                self.pressed.push(PressedButton { number, process, serial, bundle, command });
+                let runs = Some((bundle, command));
+                self.pressed.push(PressedButton { number, process, serial, runs });
+            }
+            Heard::Did { number, process, serial } => {
+                self.pressed.push(PressedButton { number, process, serial, runs: None });
             }
             Heard::Maker { id, maker } => {
                 self.later.insert(id, maker);

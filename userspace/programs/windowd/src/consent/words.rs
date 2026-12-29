@@ -13,8 +13,8 @@
 //! would reach an app's data: a yes is for the whole of it.
 
 use consent::{
-    Asks, Card, Change, Client, Data, Item, Line, Marked, Note, Offer, Over, Piece, Reach, Read,
-    Rule, Wants, plain, plain_address,
+    App, Asks, Card, Change, Client, DESKTOP, Data, Item, Line, Marked, Note, Offer, Over, Piece,
+    Reach, Read, Rule, Wants, plain, plain_address,
 };
 use display::screen_link::ago;
 use window_frame::consent::Icon;
@@ -97,15 +97,17 @@ impl Says {
 }
 
 /// A yes, a no and a lasting no.
-fn allows(no: &'static str) -> Vec<Means> {
-    let mut buttons = once("Allow", no);
+fn allows() -> Vec<Means> {
+    let mut buttons = once("Allow");
     buttons.push((Button::no(STOP_ASKING), Answer::Never, false));
     buttons
 }
 
-/// The yes `yes` and the no `no`.
-fn once(yes: &'static str, no: &'static str) -> Vec<Means> {
-    vec![(Button::yes(yes), Answer::Allowed, false), (Button::no(no), Answer::Refused, true)]
+/// The yes `yes`, and the no that every card for a client has: one word for
+/// one answer.
+fn once(yes: &'static str) -> Vec<Means> {
+    let no = Button::no("Don't allow");
+    vec![(Button::yes(yes), Answer::Allowed, false), (no, Answer::Refused, true)]
 }
 
 /// The one button of a card that offers no yes.
@@ -181,6 +183,13 @@ fn details(client: &Client) -> Vec<(String, String)> {
 pub(super) fn short(text: &str) -> String {
     let text = shown(text);
     cut(&text).unwrap_or(text)
+}
+
+/// `app`'s name inside a sentence. The desktop's is words of ours and no name
+/// of its own, so a capital there would read as one. An app that calls itself
+/// so keeps the name it chose.
+fn inside(app: &App) -> String {
+    if app.id == DESKTOP { "the desktop".to_owned() } else { short(&app.name) }
 }
 
 /// The line that says who `client` is, from what the system knows of it.
@@ -342,7 +351,7 @@ fn says(writes: &mut Writes, client: &Client, asks: &Asks, said: &[Said]) -> Say
             let such = "Such a client runs in a sign-in over SSH, in the web console, at a text \
                         console or as a timer's job. Its cards show here, and say Remote.";
             let parts = vec![Part::Sentence(asks), text(such)];
-            Says::new(Icon::Person, parts, once("Allow", "Don't allow"))
+            Says::new(Icon::Person, parts, once("Allow"))
         }
     };
     // Whose work an app's own is, its card says in its sentence.
@@ -360,10 +369,10 @@ fn to_use(client: &Client, wants: Words, rule: Rule) -> Says {
         parts.push(Part::Quiet(Words::new().name(short(&app.name)).say(words)));
     }
     match rule {
-        Rule::Allowed => Says::new(Icon::Client, parts, allows("Don't allow")),
+        Rule::Allowed => Says::new(Icon::Client, parts, allows()),
         Rule::Ask => {
             parts.push(text("On this account, a manager allows AI clients first."));
-            let mut buttons = allows("Don't allow");
+            let mut buttons = allows();
             buttons[0] = (Button::yes("Ask a manager"), Answer::AskManager, false);
             Says::new(Icon::Client, parts, buttons)
         }
@@ -383,13 +392,14 @@ fn grant(writes: &mut Writes, asker: Words, query: &str, apps: &[Offer]) -> Says
     let mut parts = Vec::new();
     if let [offer] = apps {
         let app = short(&offer.app.name);
-        parts.push(Part::Sentence(lets.say(" use ").name(&app).say("?")));
+        parts.push(Part::Sentence(lets.say(" use ").name(inside(&offer.app)).say("?")));
         if !offer.says.is_empty() {
             let words = writes.short("What the app says of itself", &offer.says);
             parts.push(Part::Quote { whose: whose(&app, "says"), words });
         }
         let may = " offers and ask to make changes, which you approve one by one.";
-        parts.push(Part::Text(Words::new().say("It can read what ").name(&app).say(may)));
+        let can = Words::new().say("It can read what ").name(inside(&offer.app)).say(may);
+        parts.push(Part::Text(can));
         parts.extend(also(writes, "the app", offer));
     } else {
         let query = writes.short("The words it asked with", query);
@@ -418,7 +428,7 @@ fn grant(writes: &mut Writes, asker: Words, query: &str, apps: &[Offer]) -> Says
     }
     let leaves = "What it reads can leave this computer through the client.";
     parts.push(Part::Flag { warns: false, words: Words::new().say(leaves) });
-    Says::new(Icon::Client, parts, allows("Don't allow"))
+    Says::new(Icon::Client, parts, allows())
 }
 
 /// What else a client gets with the app of `offer`, which the details call
@@ -428,7 +438,7 @@ fn also(writes: &mut Writes, which: &str, offer: &Offer) -> Vec<Part> {
     let mut also = Vec::new();
     if !offer.events.is_empty() {
         let told = " runs, the client is told when something happens in it.";
-        also.push(Part::Text(Words::new().say("While ").name(&app).say(told)));
+        also.push(Part::Text(Words::new().say("While ").name(inside(&offer.app)).say(told)));
         let words = writes.short(&format!("What {which} says it tells of"), &offer.events);
         also.push(Part::Quote { whose: whose(&app, "says it tells of"), words });
     }
@@ -481,14 +491,16 @@ fn desktop(writes: &mut Writes, asker: &Words, asks: &Change, said: &[Said]) -> 
         parts.push(Part::Tick(if asks.briefly { BRIEFLY } else { acts::tick(said) }));
     }
     let icon = if acts::ends(said) { Icon::Warning } else { Icon::Client };
-    Says { about, ..Says::new(icon, parts, allows("Don't allow")) }
+    let mut buttons = allows();
+    buttons[0].0 = Button::yes(acts::yes(said));
+    Says { about, ..Says::new(icon, parts, buttons) }
 }
 
 /// The client `asker` would have an app do something.
 fn change(writes: &mut Writes, asker: &Words, asks: &Change) -> Says {
     let app = short(&asks.app.name);
     let mut parts = vec![
-        Part::Sentence(asker.clone().say(" wants ").name(&app).say(" to:")),
+        Part::Sentence(asker.clone().say(" wants ").name(inside(&asks.app)).say(" to:")),
         Part::Action(writes.sentence(&asks.does)),
     ];
     writes.below(&mut parts, asker, &asks.lines, &asks.notes);
@@ -514,16 +526,13 @@ fn change(writes: &mut Writes, asker: &Words, asks: &Change) -> Says {
         parts.push(Part::Tick(if asks.briefly { BRIEFLY } else { lasts }));
     }
     let icon = if asks.lasting { Icon::Warning } else { Icon::Client };
-    Says::new(icon, parts, allows("Cancel"))
+    Says::new(icon, parts, allows())
 }
 
 /// The client `asker` would read something of an app's.
 fn read(writes: &mut Writes, asker: &Words, asks: &Read) -> Says {
-    let app = short(&asks.app.name);
-    let mut parts = vec![
-        Part::Sentence(asker.clone().say(" wants to read from ").name(app).say(":")),
-        Part::Action(writes.sentence(&asks.reads)),
-    ];
+    let from = asker.clone().say(" wants to read from ").name(inside(&asks.app));
+    let mut parts = vec![Part::Sentence(from.say(":")), Part::Action(writes.sentence(&asks.reads))];
     if asks.stays {
         parts.push(text("It keeps reading this as it changes."));
     }
@@ -532,7 +541,7 @@ fn read(writes: &mut Writes, asker: &Words, asks: &Read) -> Says {
         let lasts = "Don't ask again for this query from this client";
         parts.push(Part::Tick(if asks.briefly { BRIEFLY } else { lasts }));
     }
-    Says::new(Icon::Client, parts, allows("Cancel"))
+    Says::new(Icon::Client, parts, allows())
 }
 
 /// An app's own work would use what clients changed.
@@ -578,7 +587,7 @@ fn marked(writes: &mut Writes, asks: &Marked) -> Says {
         parts.push(part(begins.say(format!("{number} things{with} that AI clients changed:"))));
         parts.extend(asks.items.iter().map(|item| Part::Text(one(Words::new(), item))));
     }
-    let mut buttons = allows("Cancel");
+    let mut buttons = allows();
     if asks.always {
         buttons.insert(1, (Button::yes("Always allow"), Answer::Always, false));
     }
@@ -626,14 +635,14 @@ fn data(wants: Words, asks: &Data) -> Says {
         _ => text("You are asked each time a program wants this."),
     };
     parts.push(again);
-    Says { about: "App data", ..Says::new(Icon::Note, parts, once("Allow", "Cancel")) }
+    Says { about: "App data", ..Says::new(Icon::Note, parts, once("Allow")) }
 }
 
 /// The client `asker` would open `address`, which shows whole.
 fn link(asker: Words, address: &str) -> Says {
     let mut parts = vec![Part::Sentence(asker.say(" wants to open this address:"))];
     parts.extend(whole_address(address));
-    Says::new(Icon::Address, parts, once("Open", "Cancel"))
+    Says::new(Icon::Address, parts, once("Open"))
 }
 
 /// `address`, whole, with what the person should know of its site.

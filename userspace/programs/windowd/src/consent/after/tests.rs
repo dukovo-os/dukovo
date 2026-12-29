@@ -160,6 +160,20 @@ fn last() -> Vec<Changed> {
 }
 
 #[test]
+fn a_setting_of_the_whole_computer_stays_and_the_card_says_where_it_goes_back() {
+    let stayed = vec![("computer", vec!["time.zone".to_owned()], Stays::OfComputer)];
+    let sheet = words::went_back(&Ok(PutBack { back: Vec::new(), stayed }));
+    let [Part::Sentence(said), Part::Flag { words: why, .. }, ..] = &sheet.parts[..] else {
+        panic!("{:?}", sheet.parts)
+    };
+    assert_eq!(said.plain(), "Nothing was put back.");
+    let whole = "1 setting stays as it is: it is the whole computer's, and an administrator \
+                 changes it in Settings.";
+    assert_eq!(why.plain(), whole);
+    assert_eq!(details(&sheet), [("Setting".to_owned(), "time.zone: stays".to_owned())]);
+}
+
+#[test]
 fn what_a_client_did_is_said_also_where_there_is_nothing_or_no_note_can_be_read() {
     let says = |sheet: &Sheet| match &sheet.parts[0] {
         Part::Sentence(words) => words.plain(),

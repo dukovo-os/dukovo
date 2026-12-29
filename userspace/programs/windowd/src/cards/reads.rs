@@ -91,6 +91,9 @@ impl Read {
                 let said: Vec<_> = places.iter().map(|(.., words)| words.plain()).collect();
                 said.join(". ")
             }
+            Part::Picture { of: (width, height), .. } => {
+                format!("The picture, {width} by {height} pixels.")
+            }
             Part::Pick(_) | Part::Tiles(_) | Part::Tick(_) | Part::Details(_) => return None,
         }))
     }

@@ -66,6 +66,14 @@ pub enum Said {
     Clipboard(String),
 }
 
+/// What a yes to a picture leads to.
+const PICTURE: &str = "You pick a window or a part of the screen, look at the picture, and send \
+                       it or not. Nothing is sent before.";
+
+/// What is left out of every picture for a client.
+const NEVER_IN_IT: &str = "Never in the picture: a private window or an administrator's, one \
+                           where you are typing a password, and the questions of the system.";
+
 impl Shell {
     fn named(&self, framed: &Framed) -> Named {
         let whose = |framed: &Framed| {
@@ -227,8 +235,24 @@ impl Writes {
         }
     }
 
+    /// What the card says of a picture that `asker` asks the person for, for
+    /// the reason `why`: that they choose it themselves and see it before it
+    /// goes, and what cannot be in it.
+    fn picture(&mut self, asker: &Words, why: &str) -> Vec<Part> {
+        let text = |words: &str| Words::new().say(words);
+        vec![
+            Part::Sentence(asker.clone().say(" asks to be shown something.")),
+            Part::Quote { whose: text("Why it asks:"), words: self.short("Why it asks", why) },
+            Part::Text(text(PICTURE)),
+            Part::Quiet(text(NEVER_IN_IT)),
+        ]
+    }
+
     /// What the card says of the acts `said`, which `asker` wants.
     pub(super) fn acts(&mut self, asker: &Words, said: &[Said]) -> Vec<Part> {
+        if let [Said::Picture(why)] = said {
+            return self.picture(asker, why);
+        }
         let [one] = said else {
             let asks = format!(" wants to do {} things on your desktop:", said.len());
             let mut parts = vec![Part::Sentence(asker.clone().say(asks))];
@@ -250,10 +274,9 @@ impl Writes {
             _ => None,
         };
         parts.extend(more.map(|more| Part::Text(Words::new().say(more))));
-        if let Said::Clipboard(text) | Said::Picture(text) = one {
-            let whose = if matches!(one, Said::Picture(_)) { "Why it asks:" } else { "The text:" };
-            let words = self.short(whose.trim_end_matches(':'), text);
-            parts.push(Part::Quote { whose: Words::new().say(whose), words });
+        if let Said::Clipboard(text) = one {
+            let words = self.short("The text", text);
+            parts.push(Part::Quote { whose: Words::new().say("The text:"), words });
         }
         parts
     }
@@ -293,6 +316,12 @@ pub(super) fn tick(said: &[Said]) -> &'static str {
         // A card that relaxes has none of these.
         Said::Close(_) | Said::SignOut | Said::Restart | Said::ShutDown | Said::Picture(_) => "",
     }
+}
+
+/// The button that says yes to `said`: a picture is not given with it, only
+/// chosen.
+pub(super) fn yes(said: &[Said]) -> &'static str {
+    if matches!(said, [Said::Picture(_)]) { "Choose what to show\u{2026}" } else { "Allow" }
 }
 
 /// Whether `said` ends something, which the card's sign warns of.

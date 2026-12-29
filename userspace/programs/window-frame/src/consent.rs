@@ -196,6 +196,16 @@ pub enum Part<'a> {
         /// What there is to say of each.
         lines: &'a [Vec<Span<'a>>],
     },
+    /// A picture that the card is about: whole, as large as it is where the
+    /// card has the room, and smaller where it has not. A card with one is
+    /// wider than others.
+    Picture {
+        /// Its width and height.
+        size: (i32, i32),
+        /// Its pixels, as [`Canvas::lay`] takes them. A picture that has not
+        /// as many as its size is an empty frame.
+        pixels: &'a [u8],
+    },
     /// A box to tick.
     Tick {
         /// What it says.
@@ -439,11 +449,12 @@ pub(crate) fn button_rows(
     (rects, all)
 }
 
-/// The card's width: 33 em, or 46 with tiles to pick one of, or as much more
+/// The card's width: 33 em, or 46 with tiles to pick one of or a picture, or as much more
 /// as its widest button needs, and never more than the `room` the screen has
 /// for it.
 fn width_of(set: Set<'_>, card: &Card<'_>, room: i32) -> i32 {
-    let tiles = card.parts.iter().any(|part| matches!(part, Part::Tiles { .. }));
+    let pictured = |part: &Part<'_>| matches!(part, Part::Tiles { .. } | Part::Picture { .. });
+    let tiles = card.parts.iter().any(pictured);
     let widest = card
         .buttons
         .iter()
@@ -699,6 +710,7 @@ fn draw_item(set: Set<'_>, item: &Item, lit: Lit, (x, y): (i32, i32), canvas: &m
             let icon = Icon::App { size: *size, pixels };
             icons::draw(canvas, theme, icon, rect.moved(x, y));
         }
+        Item::Shown { rect, pixels } => canvas.lay(rect.moved(x, y), pixels),
         Item::Lit { spot, on, off } => {
             let item = if lit.hot == Some(*spot) { Some(on) } else { off.as_ref() };
             if let Some(item) = item {

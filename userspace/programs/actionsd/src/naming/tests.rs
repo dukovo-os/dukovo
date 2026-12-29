@@ -16,6 +16,8 @@ const ACTIONS: FileId = FileId { mount: 1, file: 10 };
 const SHELL: FileId = FileId { mount: 1, file: 11 };
 const OTHER: FileId = FileId { mount: 9, file: 12 };
 const MAIL: FileId = FileId { mount: 2, file: 20 };
+const SETTINGS: FileId = FileId { mount: 1, file: 14 };
+const AUTHD_FILE: FileId = FileId { mount: 1, file: 15 };
 
 /// The processes of the machine in these tests, by their numbers.
 const AUTHD: u64 = 5;
@@ -116,6 +118,8 @@ fn asked(lineage: &Lineage, told: &Told) -> (Result<Named, Refused>, Vec<u64>) {
             plugin: told.plugin,
             typed: told.typed,
             manage: told.manage,
+            settings: Some(SETTINGS),
+            authd: Some(AUTHD_FILE),
             boxes: &told.boxes,
         };
         match name(lineage, &facts) {
@@ -340,9 +344,59 @@ fn nobody_is_local_when_the_desktop_s_session_is_unknown() {
         plugin: None,
         typed: true,
         manage: false,
+        settings: None,
+        authd: None,
         boxes: &BTreeMap::new(),
     };
     assert!(!name(&lineage, &facts).unwrap().local);
+}
+
+#[test]
+fn a_page_of_settings_is_shown_the_log_only_where_nothing_of_the_person_s_had_a_hand_in_it() {
+    let terminal_app = App { id: "org.dukovo.terminal".into(), name: "Terminal".into() };
+    let (runs_now, boxes) = (BTreeMap::new(), BTreeMap::new());
+    let facts = |session, settings| Facts {
+        command: ACTIONS,
+        shell: SHELL,
+        account: ME,
+        account_name: "ops",
+        session,
+        terminals: &[TERMINAL],
+        terminal: &terminal_app,
+        runs: &runs_now,
+        plugin: None,
+        typed: false,
+        manage: true,
+        settings,
+        authd: Some(AUTHD_FILE),
+        boxes: &boxes,
+    };
+    let here = facts(SCREEN, Some(SETTINGS));
+    let settings = || runs(210, "/system/commands/settings", SETTINGS);
+    let authd = || Process { file: Some(AUTHD_FILE), ..service(AUTHD, "/system/commands/authd") };
+    let its = report([actions(), settings(), authd()]);
+    assert!(is_settings(&its, &here));
+    assert!(!is_settings(&its, &facts(0, Some(SETTINGS))), "the desktop's session is unknown");
+    // An image without Settings: a file that is unknown is not the one looked for.
+    let no_file = Process { file: None, ..settings() };
+    assert!(!is_settings(&report([actions(), no_file, authd()]), &facts(SCREEN, None)));
+    let far = |process: Process| Process { login: 77, ..process };
+    let ran_before = |process: Process| Process { programs: 2, ..process };
+    for (above, why) in [
+        (vec![settings(), shell(), authd()], "a shell started it"),
+        (vec![settings(), other(AUTHD, "/system/commands/authd")], "nothing of the system's did"),
+        (vec![settings(), service(AUTHD, "/system/commands/authd")], "another service did"),
+        (vec![other(210, "/system/commands/settings"), authd()], "another file of that name"),
+        (vec![ran_before(settings()), authd()], "it ran another program before"),
+        (vec![far(settings()), authd()], "it is in another sign-in"),
+        (vec![shell(), settings(), authd()], "a program that it started asks"),
+        (vec![settings()], "nobody says who started it"),
+    ] {
+        let lineage = report([actions()].into_iter().chain(above));
+        assert!(!is_settings(&lineage, &here), "{why}");
+    }
+    let changed = report([ran_before(actions()), settings(), authd()]);
+    assert!(!is_settings(&changed, &here));
 }
 
 #[test]

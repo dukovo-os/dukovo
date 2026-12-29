@@ -12,10 +12,12 @@
 //! then says lines, tab-separated, at any time: windowd an [`Ask`], bundled a
 //! [`Told`]. Neither waits for the other, and an app never speaks here.
 //!
-//! The link carries one more question, the other way: whether the person pressed
-//! a button that an app has on its page in Settings ([`Told::Press`]). bundled
-//! knows the button and windowd the press, so the button's command runs only
-//! where both agree (ADR 1273).
+//! The link carries two more questions, the other way: whether the person pressed
+//! a button that an app has on its page in Settings ([`Told::Press`]), and
+//! whether they pressed anything there at all ([`Told::Did`]). bundled knows the
+//! button and windowd the press, so the button's command runs only where both
+//! agree (ADR 1273), and Settings gives an app a permission back only for a press
+//! of the person's.
 //!
 //! bundled also says which apps are of a later maker than their ID had first
 //! ([`Told::Maker`]), for windowd keeps the keys that the person gave an app
@@ -205,11 +207,12 @@ pub enum Ask {
     },
     /// The session was locked: what holds once ends.
     Locked,
-    /// What came of [`Told::Press`] `number`.
+    /// What came of [`Told::Press`] or [`Told::Did`] `number`.
     Ran {
         /// Which.
         number: u64,
-        /// Whether the person pressed it, and the app was told or is started.
+        /// Whether the person pressed it, and for a button, the app was told or
+        /// is started.
         ran: bool,
     },
 }
@@ -257,6 +260,17 @@ pub enum Told {
         id: String,
         /// The command's ID.
         command: String,
+    },
+    /// Settings, the process `process`, says that the person did something in its
+    /// window by the event with this serial, which only they may do. bundled
+    /// knows that it is Settings, and does it itself. [`Ask::Ran`] is the answer.
+    Did {
+        /// Its number, which no other on this link has.
+        number: u64,
+        /// The process of Settings.
+        process: u64,
+        /// The serial, as in [`Told::Press`].
+        serial: u32,
     },
     /// The person's app `id` is of a later maker than the first that the ID
     /// had on this computer. It holds from the next [`Told::Makers`] on.
@@ -341,6 +355,9 @@ impl Told {
             Told::Press { number, process, serial, id, command } => {
                 format!("press\t{number}\t{process}\t{serial}\t{id}\t{command}\n")
             }
+            Told::Did { number, process, serial } => {
+                format!("did\t{number}\t{process}\t{serial}\n")
+            }
             Told::Maker { id, maker } => format!("maker\t{maker}\t{id}\n"),
             Told::Makers => "makers\n".into(),
         }
@@ -388,6 +405,10 @@ impl Told {
                     id,
                     command,
                 })?
+            }
+            "did" => {
+                let (number, process) = (process, number(words.next()?)?);
+                Told::Did { number, process, serial: words.next()?.parse().ok()? }
             }
             _ => return None,
         };
@@ -440,9 +461,10 @@ mod tests {
         let states = State::ALL.map(|state| Told::State { process, kind, state });
         let command = "log.open".to_owned();
         let press = Told::Press { number: 7, process, serial: 31, id: id.clone(), command };
+        let did = Told::Did { number: 8, process, serial: 32 };
         let maker = Told::Maker { id: id.clone(), maker: 2 };
         let run = Told::Run { process, id, name };
-        let others = [press, maker, Told::Makers, run, Told::NoRun { process }];
+        let others = [press, did, maker, Told::Makers, run, Told::NoRun { process }];
         for told in others.iter().chain(&states) {
             let line = told.line();
             assert_eq!(line.strip_suffix('\n').and_then(Told::read).as_ref(), Some(told));
@@ -485,6 +507,9 @@ mod tests {
             "press\t7\t71\t31\torg.example.water",
             "press\t7\t71\t-1\torg.example.water\tlog.open",
             "press\t7\t71\t31\t\tlog.open",
+            "did\t7\t71",
+            "did\t7\t71\t-1",
+            "did\t7\t71\t31\torg.example.water",
             "maker\t1",
             "maker\t1\t",
             "maker\t-1\torg.example.water",

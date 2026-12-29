@@ -72,6 +72,10 @@ impl Way {
     /// the windows and the screens were on the card before.
     pub const OF_AREA: [Way; 2] = [Way::Part, Way::Leave];
 
+    /// Those of a person who marks what an AI client gets a picture of: as for
+    /// one of their own, and now, since the client waits.
+    pub const OF_CLIENT: [Way; 4] = [Way::Part, Way::Window, Way::Screen, Way::Leave];
+
     /// What the bar says of it: its name, and how it is done.
     pub fn words(self) -> (&'static str, &'static str) {
         match self {
@@ -292,6 +296,16 @@ impl Marking {
     /// the pointer at `at`. Their bars offer [`Way::OF_AREA`].
     pub fn of_area(screens: Vec<Screen>, at: Point<f64, Logical>) -> Marking {
         Marking { ways: &Way::OF_AREA, of_area: true, ..Marking::new(screens, Vec::new(), at) }
+    }
+
+    /// The marking of what an AI client gets, of `screens` and `windows` as
+    /// [`Marking::new`] has them. Their bars offer [`Way::OF_CLIENT`].
+    pub fn for_client(
+        screens: Vec<Screen>,
+        windows: Vec<Seen>,
+        at: Point<f64, Logical>,
+    ) -> Marking {
+        Marking { ways: &Way::OF_CLIENT, ..Marking::new(screens, windows, at) }
     }
 
     /// Has the part `part` of the screen at place `on` there, which was taken

@@ -1743,7 +1743,7 @@ impl Manager {
             Hold::Clients { does, stops, .. } => {
                 if let Some((_, does)) = does.iter().find(|(at, _)| *at == row) {
                     match does {
-                        ForAll::Log => shell.sessions.open_log(),
+                        ForAll::Log => shell.sessions.open_log(None),
                         ForAll::Stop => shell.stop_clients(),
                         // A program that drives the desktop may be the one
                         // that was stopped.

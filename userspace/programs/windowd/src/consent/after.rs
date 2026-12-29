@@ -8,8 +8,9 @@
 //! The settings programs note who changed what ([`settings_file::lately`]),
 //! and actionsd says by which key each client is noted. [`After`] keeps since
 //! when each of them works. As the person stops them, a thread
-//! ([`notes`]) looks up what they changed since, and authd is told that an
-//! administrator's job of theirs waits ([`ClientsWork`]). If there is
+//! ([`notes`]) looks up what they changed since, and what clients changed that
+//! worked before windowd was started, which the notes alone know. authd is told
+//! that an administrator's job of theirs waits ([`ClientsWork`]). If there is
 //! anything of either, a card asks; if not, there is nothing to ask.
 //!
 //! The card is the desktop's own, so a lock hides it, and it asks again after
@@ -96,6 +97,8 @@ pub struct After {
     home: Option<PathBuf>,
     worked: Vec<Worked>,
     stage: Stage,
+    /// The clients that the last Stop ended, whose work the question is about.
+    stopped: Vec<Since>,
     /// How many of authd's jobs wait for the person's answer.
     waits: usize,
     /// What authd is to be told.
@@ -104,8 +107,8 @@ pub struct After {
     /// Cards that say what became of putting back, whose one button closes
     /// them.
     said: Vec<Id>,
-    /// Cards that say what a client did, which lead on to the log.
-    shows: Vec<Id>,
+    /// Cards that say what the client of a name did, which lead on to its log.
+    shows: Vec<(Id, String)>,
 }
 
 /// The time, in seconds since 1970.
@@ -204,14 +207,14 @@ impl After {
 }
 
 /// What the person chose on a card of these.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Chose {
     /// Nothing that has anything done.
     Nothing,
     GoOn,
     PutBack,
-    /// To see the log.
-    Log,
+    /// To see the log of the client of this name.
+    Log(String),
 }
 
 impl After {
@@ -225,12 +228,13 @@ impl After {
             }
             return Some(Chose::Nothing);
         }
-        if let Some(at) = self.shows.iter().position(|shows| *shows == id) {
-            if told != Told::Shown {
-                self.shows.remove(at);
+        if let Some(at) = self.shows.iter().position(|(shows, _)| *shows == id) {
+            if told == Told::Shown {
+                return Some(Chose::Nothing);
             }
+            let (_, client) = self.shows.remove(at);
             let opens = matches!(told, Told::Answered(answer) if answer.button == words::LOG);
-            return Some(if opens && !locked { Chose::Log } else { Chose::Nothing });
+            return Some(if opens && !locked { Chose::Log(client) } else { Chose::Nothing });
         }
         let Stage::Asks { card, due, .. } = &mut self.stage else { return None };
         if *card != Some(id) {
@@ -265,8 +269,8 @@ impl Shell {
         match after.stage {
             Stage::Nothing => {
                 after.waits = 0;
-                let stopped = after.at_work(now());
-                let looks = !stopped.is_empty() && after.ask(Task::Stopped(stopped));
+                after.stopped = after.at_work(now());
+                let looks = after.ask(Task::Stopped(after.stopped.clone()));
                 after.stage = if looks {
                     Stage::Looks
                 } else {
@@ -319,9 +323,10 @@ impl Shell {
         }
         for found in found {
             match found {
-                Found::Stopped(found) => {
+                Found::Stopped(found, stopped) => {
                     let after = &mut self.consents.after;
                     if matches!(after.stage, Stage::Looks) {
+                        after.stopped = stopped;
                         after.stage = Stage::Asks { found, card: None, due: true };
                     }
                 }
@@ -332,7 +337,7 @@ impl Shell {
                 Found::Last(name, last) => {
                     let sheet = words::did(&name, &last);
                     let id = self.cards.ask(now_ns, Owner::Desktop, Place::Next, sheet);
-                    self.consents.after.shows.push(id);
+                    self.consents.after.shows.push((id, name));
                 }
                 Found::NoLast(name) => {
                     self.say_of_clients(now_ns, words::nothing_back(&name));
@@ -349,7 +354,9 @@ impl Shell {
             && asks
         {
             let sheet = words::question(found, after.waits);
-            *card = Some(self.cards.ask(now_ns, Owner::Desktop, Place::Next, sheet));
+            let id = self.cards.ask(now_ns, Owner::Desktop, Place::Next, sheet);
+            self.cards.is_the_persons(id);
+            *card = Some(id);
             *due = false;
         }
     }
@@ -389,11 +396,11 @@ impl Shell {
         match chose {
             Chose::Nothing => {}
             Chose::GoOn => self.let_clients_go_on(),
-            Chose::Log => self.sessions.open_log(),
+            Chose::Log(client) => self.sessions.open_log(Some(&client)),
             Chose::PutBack => {
                 // Looked up anew: a call that was at work as the clients were
                 // stopped may have changed something since.
-                let stopped = after.at_work(now());
+                let stopped = std::mem::take(&mut after.stopped);
                 if !stopped.is_empty() && !after.ask(Task::PutBack(stopped)) {
                     let sheet = words::went_back(&Err("nothing can look it up".to_owned()));
                     self.say_of_clients(monotonic_ns(), sheet);

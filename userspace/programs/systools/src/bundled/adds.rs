@@ -118,7 +118,7 @@ pub(super) fn is_settings(stream: &UnixStream, uid: u32) -> bool {
 
 /// The process of the Settings at the other end of `stream`, if
 /// [`is_settings`].
-fn settings_process(stream: &UnixStream, uid: u32) -> Option<u64> {
+pub(super) fn settings_process(stream: &UnixStream, uid: u32) -> Option<u64> {
     let theirs = started_by::who(stream, uid, SETTINGS, &[]).is_ok_and(|is| is == Is::Theirs);
     let slot = crate::sys::slot_of(stream.as_raw_fd());
     let state = radix_abi::file::socket_state(&crate::sys::SYS, slot).ok()?;

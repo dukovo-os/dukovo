@@ -15,16 +15,14 @@ use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use dukui::icon::decorative;
-use dukui::layout::{Children, Layout, Point, Rect, Size};
 use dukui::prelude::*;
-use dukui::widget::Constraints;
 use dukui::{BadgeTone, Text, Weight, t};
 use file_kit::drives::Room;
 
 use crate::changed::{Line, lines};
 use crate::computer::{Computer, has_battery};
 use crate::last::Last;
-use crate::look::{Face, Ground, press, title};
+use crate::look::{Face, press, title};
 use crate::pages::power::has_lid;
 use crate::pages::{Group, Page};
 use crate::store::Store;
@@ -42,14 +40,9 @@ const NEWEST: usize = 4;
 /// How many lines "Needs you" has at the most.
 const NEEDS_MOST: usize = 3;
 
-/// The computer's picture across, a line's icon, and the room between them.
+/// The computer's picture across, and the room to its name.
 const PICTURE: f64 = 48.0;
-const ICON: f64 = 24.0;
 const BETWEEN: f64 = 12.0;
-
-/// The least room of a line's words beside who and when: under it, those
-/// two stand under the words.
-const WORDS_LEAST: f64 = 220.0;
 
 /// The most bytes read of one of the computer's files.
 const READ_MOST: u64 = 64 * 1024;
@@ -68,8 +61,12 @@ pub(super) const PAGE: Page = Page {
 /// Something that needs the person.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Need {
-    /// The system's update waits for a restart.
-    Update,
+    /// The system's update waits for a restart, for which the person may ask
+    /// if they are an administrator.
+    Update {
+        /// Whether they are one.
+        may_restart: bool,
+    },
     /// The disk of this name says that it is failing.
     Failing(String),
     /// The system's disk is nearly full.
@@ -152,7 +149,9 @@ impl Facts {
             .into_iter()
             .map(Need::Failing)
             .chain(room.is_some_and(Room::is_nearly_full).then_some(Need::Full))
-            .chain(update.then_some(Need::Update));
+            .chain(update.then(|| Need::Update {
+                may_restart: computer.is_administrator(sysapi::process::uid()),
+            }));
         Facts {
             version,
             model: model.filter(|model| !model.is_empty()),
@@ -183,9 +182,9 @@ impl Facts {
         .spacing(2.0)
         .read_as_one();
         let kind = if self.portable { "computer-laptop" } else { "computer" };
-        row![picture(kind, PICTURE), words.width(Length::Fill)]
-            .spacing(BETWEEN)
-            .align(Align::Center)
+        let square = Length::Fixed(PICTURE);
+        let picture = decorative(kind).width(square).height(square);
+        row![picture, words.width(Length::Fill)].spacing(BETWEEN).align(Align::Center)
     }
 
     fn needs(&self) -> Option<Element<WindowCommand>> {
@@ -199,7 +198,11 @@ impl Facts {
                     .into_element()
             };
             let (icon, what, more, act) = match need {
-                Need::Update => ("view-refresh", t!("home-update"), t!("home-update-more"), None),
+                Need::Update { may_restart } => {
+                    let restart = || button(WindowCommand::AskRestart).into_element();
+                    let (what, more) = (t!("home-update"), t!("home-update-more"));
+                    ("view-refresh", what, more, may_restart.then(restart))
+                }
                 Need::Failing(disk) => (
                     "drive-harddisk",
                     t!("home-failing", disk = Text::data(disk)),
@@ -211,157 +214,18 @@ impl Facts {
                 }
             };
             let words = col![text(what), text(more).caption()].spacing(2.0).read_as_one();
-            Boxed {
-                icon,
-                words,
-                who: Element::empty(),
-                when: Element::empty(),
-                act: act.unwrap_or_else(Element::empty),
-            }
+            let line = box_line(words).icon(decorative(icon));
+            if let Some(act) = act { line.at_end(act) } else { line }
         };
         let heading = heading(t!("home-needs")).key("heading");
-        let lines = boxed(self.needs.iter().map(line)).key("lines");
+        let lines = line_box(self.needs.iter().map(line)).key("lines");
         Some(col![heading, lines].spacing(8.0))
     }
-}
-
-/// `name`, an icon of the system's, as large as `points`.
-fn picture(name: &str, points: f64) -> Element<WindowCommand> {
-    decorative(name).width(Length::Fixed(points)).height(Length::Fixed(points))
 }
 
 /// A heading of a part of the page.
 fn heading(words: Text) -> Element<WindowCommand> {
     title(words, TextStyle::body().weight(Weight::Semibold), 2).into_element()
-}
-
-/// One line of a box.
-struct Boxed {
-    icon: &'static str,
-    words: Element<WindowCommand>,
-    who: Element<WindowCommand>,
-    when: Element<WindowCommand>,
-    act: Element<WindowCommand>,
-}
-
-/// How many children of [`Columns`] a line is made of.
-const CELLS: usize = 5;
-
-/// The lines in one card, with a hairline between two, and their parts in
-/// columns that line up.
-fn boxed(lines: impl Iterator<Item = Boxed>) -> Element<WindowCommand> {
-    let mut cells = Vec::new();
-    let mut count = 0;
-    for (at, line) in lines.enumerate() {
-        let parts =
-            [picture(line.icon, ICON), line.words, line.who, line.when, line.act].into_iter();
-        cells.extend(parts.enumerate().map(|(cell, part)| part.key((at, cell))));
-        count = at + 1;
-    }
-    let rules = (1..count).map(|at| {
-        let line = Element::empty().height(Length::Fixed(1.0)).width(Length::Fill);
-        Ground::Line.under(line).key((at, CELLS))
-    });
-    cells.extend(rules);
-    Ground::Card.under(layout(Columns { lines: count }, cells))
-}
-
-/// Lines of icon, words, who, when and button, each part as wide in every
-/// line. In too little room who and when stand under the words.
-struct Columns {
-    lines: usize,
-}
-
-/// Where the parts of the lines go: each cell, and the whole height.
-struct Plan {
-    cells: Vec<(usize, Point, Size)>,
-    high: f64,
-}
-
-impl Columns {
-    fn plan(&self, width: f64, children: &mut Children<'_>) -> Plan {
-        let any = Constraints::loose(Size::new(f64::INFINITY, f64::INFINITY));
-        let capped = Constraints::loose(Size::new(width * 0.28, f64::INFINITY));
-        let mut natural = Vec::new();
-        for line in 0..self.lines {
-            let first = line * CELLS;
-            natural.push([
-                children.measure(first + 2, capped),
-                children.measure(first + 3, any),
-                children.measure(first + 4, any),
-            ]);
-        }
-        let widest = |at: usize| natural.iter().map(|sizes| sizes[at].width).fold(0.0, f64::max);
-        let (who, when, act) = (widest(0), widest(1), widest(2));
-        let after = |wide: f64| if wide > 0.0 { wide + BETWEEN } else { 0.0 };
-        let start = BETWEEN + ICON + BETWEEN;
-        let end = width - BETWEEN;
-        let beside = end - start - after(who) - after(when) - after(act);
-        let wide = beside >= WORDS_LEAST.max(2.0 * when);
-        let room = if wide { beside } else { (end - start - after(act)).max(0.0) };
-        let mut cells = Vec::new();
-        let mut top = 0.0;
-        for (line, [its_who, its_when, its_act]) in natural.into_iter().enumerate() {
-            let first = line * CELLS;
-            if line > 0 {
-                let rule = Size::new(width, 1.0);
-                let index = self.lines * CELLS + line - 1;
-                children.measure(index, Constraints::tight(rule));
-                cells.push((index, Point::new(0.0, top), rule));
-                top += 1.0;
-            }
-            let words =
-                children.measure(first + 1, Constraints::loose(Size::new(room, f64::INFINITY)));
-            let both = its_who.width > 0.0 && its_when.width > 0.0;
-            let one_row = its_who.width + if both { BETWEEN } else { 0.0 } + its_when.width <= room;
-            let under = match (wide, one_row) {
-                (true, _) => 0.0,
-                (false, true) => its_who.height.max(its_when.height),
-                (false, false) => its_who.height + its_when.height,
-            };
-            let text = words.height + under + if under > 0.0 { 4.0 } else { 0.0 };
-            let high = text.max(its_act.height).max(ICON) + 2.0 * 8.0;
-            let middle = |size: Size| top + (high - size.height) / 2.0;
-            let icon = Size::new(ICON, ICON);
-            children.measure(first, Constraints::tight(icon));
-            cells.push((first, Point::new(BETWEEN, middle(icon)), icon));
-            let above = top + (high - text) / 2.0;
-            cells.push((first + 1, Point::new(start, above), words));
-            if wide {
-                let left = start + room + BETWEEN;
-                cells.push((first + 2, Point::new(left, middle(its_who)), its_who));
-                let left = left + after(who);
-                cells.push((first + 3, Point::new(left, middle(its_when)), its_when));
-            } else {
-                let below = above + words.height + 4.0;
-                cells.push((first + 2, Point::new(start, below), its_who));
-                let at = if one_row {
-                    Point::new(start + after(its_who.width), below)
-                } else {
-                    Point::new(start, below + its_who.height)
-                };
-                cells.push((first + 3, at, its_when));
-            }
-            cells.push((first + 4, Point::new(end - its_act.width, middle(its_act)), its_act));
-            top += high;
-        }
-        Plan { cells, high: top }
-    }
-}
-
-impl Layout for Columns {
-    fn size(&self, room: Constraints, children: &mut Children<'_>) -> Size {
-        let width = room.max_width();
-        let high = self.plan(width, children).high;
-        room.fit(Size::new(width, high))
-    }
-
-    fn place(&self, bounds: Rect, children: &mut Children<'_>) {
-        for (child, at, size) in self.plan(bounds.width(), children).cells {
-            let at = Point::new(bounds.left() + at.x, bounds.top() + at.y);
-            children.place(child, at, size);
-        }
-    }
 }
 
 /// When something was, as the person says it.
@@ -375,7 +239,13 @@ fn said(line: &Line, at: usize) -> Text {
     let what = &line.what[at];
     let (title, words) = (what.title.clone(), what.words.clone());
     let page = what.page.and_then(Page::named).map(|page| (page.title)());
+    // Without its values it is a sentence of its own, which colons part.
+    let something = words == t!("lately-something");
     match page {
+        Some(page) if page != title && something => {
+            t!("home-something-in", page = page, what = title)
+        }
+        _ if something => t!("home-something", what = title),
         Some(page) if page != title => {
             t!("home-change-in", page = page, what = title, words = words)
         }
@@ -384,7 +254,7 @@ fn said(line: &Line, at: usize) -> Text {
 }
 
 /// One change as a line of a box.
-fn change(line: &Line, now: DateTime) -> Boxed {
+fn change(line: &Line, now: DateTime) -> BoxLine<WindowCommand> {
     let first = text(said(line, 0)).into_element().key("first");
     let more = (line.what.len() > 1).then(|| {
         let others = u32::try_from(line.what.len() - 2).unwrap_or(u32::MAX);
@@ -407,8 +277,8 @@ fn change(line: &Line, now: DateTime) -> Boxed {
     } else {
         button(WindowCommand::Stays).accessible_name(name).into_element()
     };
-    let when = text(when(line.at, now)).caption().into_element();
-    Boxed { icon: line.icon, words, who, when, act: back }
+    let when = text(when(line.at, now)).caption();
+    box_line(words).icon(decorative(line.icon)).beside(who).beside(when).at_end(back)
 }
 
 /// The page of every change, or the page itself.
@@ -421,7 +291,7 @@ pub(crate) fn view(
     let changes = lines(store);
     let shown = if all { changes.len() } else { NEWEST };
     let listed = (!changes.is_empty())
-        .then(|| boxed(changes.iter().take(shown).map(|line| change(line, facts.now))));
+        .then(|| line_box(changes.iter().take(shown).map(|line| change(line, facts.now))));
     if all {
         let none =
             changes.is_empty().then(|| text(t!("home-no-changes")).into_element().key("none"));
@@ -441,9 +311,10 @@ pub(crate) fn view(
     let recent: Vec<&Page> = last.recent.iter().filter_map(|id| Page::named(id)).collect();
     if !recent.is_empty() {
         let pills = recent.iter().map(|page| {
-            press(Face::Pill, (page.title)(), WindowCommand::Go(page.id))
-                .icon(page.group.icon())
-                .into_element()
+            button(WindowCommand::Go(page.id))
+                .pill(page.group.icon())
+                .content(text((page.title)()).style(TextStyle::caption()))
+                .accessible_name((page.title)())
                 .key(page.id)
         });
         let forget = press(Face::Link, t!("home-forget"), WindowCommand::Forget);

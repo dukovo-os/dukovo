@@ -107,6 +107,8 @@ combo box above the page stands for the list.
 A list of many pages in groups takes `.one_group_at_a_time()`: a press on a
 group opens it and closes the one opened before, its arrow (or Right) keeps it
 open, and a letter goes on to the next row that begins with it.
+`.on_middle_press(Cmd::Another)` sends a command for the value of the row
+that the middle button presses, as to open its page in a window of its own.
 
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pages}}
@@ -151,6 +153,16 @@ What an app counts reads the same in every app with these:
   oldest first. Each that went well has the letter, so it takes no eye for color.
 - **`facts(rows).at_ends()`** has the labels at one end and the values at the
   other, as on a receipt.
+- **`line_box([box_line(words), ..])`** shows lines in one box with a hairline
+  between two, for what was done or who may do something. A line has an `.icon(..)`,
+  something `.before(..)` it such as a time, columns `.beside(..)` its words and a
+  control `.at_end(..)`. The columns line up in all lines, each as wide as the
+  widest thing in it, and go under the words where the box is narrow. A line that
+  is `.chosen(true)` is on the selection, and `.on_choose(command)` lets a press
+  beside its controls, Enter and Space choose it. Give each a `.key(..)` when lines
+  come and go.
+- **`button(command).pill(icon)`** has round ends and small words, for one of
+  several ways on from a page, in a `wrap(..)`.
 
 `shelf(title, cards)` is a titled row of cards that moves sideways, for the few worth showing
 first, and `.see_all(command)` adds the link to the rest. The row is one stop for Tab, the arrows

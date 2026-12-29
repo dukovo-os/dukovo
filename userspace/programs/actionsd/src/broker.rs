@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use actions::Greeting;
@@ -242,6 +243,14 @@ pub enum Heard {
         /// The serial.
         serial: NonZeroU32,
     },
+    /// The person sent this picture for the call whose yes was worth this
+    /// serial: a PNG.
+    Picture {
+        /// The serial.
+        serial: u32,
+        /// The file.
+        png: Arc<[u8]>,
+    },
     /// A card was answered.
     Answered {
         /// The card.
@@ -282,6 +291,10 @@ pub struct Here {
     pub bundle: FileId,
     /// The file of `nukesh` in the sealed image.
     pub shell: FileId,
+    /// The file of Settings in the sealed image, if it has one.
+    pub settings: Option<FileId>,
+    /// The file of authd(8), likewise.
+    pub authd: Option<FileId>,
     /// The system's terminal, as cards name it.
     pub terminal: Shown,
     /// The commands of the system's apps that an administrator can set
@@ -323,6 +336,8 @@ enum Stage {
     Serves(ClientNumber, Box<Desk>),
     /// It is to ask one thing of the person's own.
     Manages(Named),
+    /// It is Settings', and is to ask for one thing that a page shows.
+    Shows,
     /// It gets the log, a part whenever the part before is out, which it is
     /// if the next one is due.
     Reads(log::Reading, bool),
@@ -497,6 +512,7 @@ impl Broker {
             }
             Heard::Shown(card) => calls.shown(state, card, now),
             Heard::MayAct { card, serial } => calls.may_act(card, serial),
+            Heard::Picture { serial, png } => calls.pictured(serial, png),
             Heard::Answered { card, answer, choice } => {
                 if !self.remotes_answered(card, answer, now)
                     && !self.data_answered(card, answer, now)
@@ -675,8 +691,14 @@ impl Broker {
             },
             typed: connected.typed,
             manage: matches!(greeting, Greeting::Manage | Greeting::Box(_)),
+            settings: self.here.settings,
+            authd: self.here.authd,
             boxes: &self.boxes,
         };
+        if *greeting == Greeting::Manage && naming::is_settings(&connected.lineage, &facts) {
+            connected.stage = Stage::Shows;
+            return;
+        }
         match naming::name(&connected.lineage, &facts) {
             Err(Unnamed::Ask(process)) => {
                 if self.asked.insert(process) {
@@ -768,6 +790,7 @@ impl Broker {
                 let named = named.clone();
                 self.managed(conn, &named, line, now);
             }
+            Stage::Shows => self.shows(conn, line),
             // The program reads no line of a connection in these.
             Stage::Greets(_)
             | Stage::Unnamed(_)
@@ -836,7 +859,7 @@ impl Broker {
                     }
                     desk.is_busy()
                 }
-                Stage::Greets(_) | Stage::Refuses(..) | Stage::Manages(_) => false,
+                Stage::Greets(_) | Stage::Refuses(..) | Stage::Manages(_) | Stage::Shows => false,
                 _ => true,
             };
             if holds != connected.held {

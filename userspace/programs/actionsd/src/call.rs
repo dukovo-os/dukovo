@@ -32,6 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::num::NonZeroU32;
+use std::sync::Arc;
 use std::time::Duration;
 
 use dukui_actions_protocol::frame::FRAME_MAX;
@@ -287,6 +288,8 @@ struct Open {
     loosened: Option<Loosened>,
     /// The serial that the person's yes to its card is worth.
     may_act: Option<NonZeroU32>,
+    /// The picture that the person sent for it, a PNG.
+    picture: Option<Arc<[u8]>>,
     /// The items its card named, and then those the app said it touched.
     touched: Vec<Touched>,
     /// The app's number for it, if it is a command that the app was given
@@ -1226,6 +1229,7 @@ impl Open {
             stricter,
             loosened: None,
             may_act: None,
+            picture: None,
             touched: Vec::new(),
             untold: None,
             window: None,

@@ -120,6 +120,15 @@ and notifications are read only after you say yes, each on a card of its own
 kind. Closing a window, signing out, restarting and shutting down are asked
 about every time, and you still see what is not saved.
 
+A client cannot see your screen. It can ask you for a picture, and says why.
+Choose *Choose what to show…*, and mark a part, a window or a screen as with
+[Print](desktop.md#pictures-of-the-screen). A card then shows you the picture
+as the client would get it: *Send* it, *Choose again…*, or *Don't send*. Nothing
+goes to the client before you press *Send*, and Esc while you mark gives it
+none. A private window, one of the administrator, one in which you are typing a
+password, your notifications and the system's own questions are a plain plate in
+the picture.
+
 No client is shown a private window's title, or a notification with a code to
 sign in or pay with, or one about passwords, permissions or your managers. The
 card says how many notifications were left out.

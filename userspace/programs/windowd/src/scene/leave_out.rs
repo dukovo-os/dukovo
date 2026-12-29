@@ -55,6 +55,9 @@ pub enum For {
     PersonOfOne,
     /// Others: what an app captures it may show and send to anybody.
     Others,
+    /// An AI client, by a picture that the person marks for it. It has no
+    /// window either in which they are typing a password.
+    Client,
 }
 
 /// Why a window is left out of pictures.
@@ -68,6 +71,9 @@ pub enum Hides {
     Private,
     /// The person keeps it out of what apps record and share.
     Kept,
+    /// The person was typing a password or a code in it as they were to mark
+    /// a picture for an AI client.
+    Secret,
 }
 
 /// A thing on a screen, as far as pictures tell one from another.
@@ -125,17 +131,23 @@ pub fn has(thing: Thing, whom: For) -> Has {
         (Thing::Window(Some(Hides::Elevated)), _) => Has::Plate,
         // The person has its contents in front of them and asks for these.
         (Thing::Window(Some(Hides::Private)), For::PersonOfOne) => Has::Itself,
-        (Thing::Window(Some(Hides::Private)), For::Person | For::Others) => Has::Plate,
-        (Thing::Window(Some(Hides::Kept)), For::Others) => Has::Plate,
+        (Thing::Window(Some(Hides::Private)), For::Person | For::Others | For::Client) => {
+            Has::Plate
+        }
+        (Thing::Window(Some(Hides::Kept)), For::Others | For::Client) => Has::Plate,
+        (Thing::Window(Some(Hides::Secret)), For::Client) => Has::Plate,
+        (Thing::Window(Some(Hides::Secret)), For::Person | For::PersonOfOne | For::Others) => {
+            Has::Itself
+        }
         (Thing::Window(Some(Hides::Kept)), For::Person | For::PersonOfOne) => Has::Itself,
         (Thing::Card | Thing::Marked | Thing::Keys { secret: true }, _) => Has::Plate,
         (Thing::Keys { secret: false }, _) => Has::Itself,
-        (Thing::Banner, For::Others) => Has::Plate,
+        (Thing::Banner, For::Others | For::Client) => Has::Plate,
         (Thing::Banner, For::Person | For::PersonOfOne) => Has::Itself,
         (Thing::Box, _) => Has::Itself,
         (Thing::Sign, For::Person | For::PersonOfOne) => Has::Itself,
         // Another app is not to read there who shares what.
-        (Thing::Sign, For::Others) => Has::Nothing,
+        (Thing::Sign, For::Others | For::Client) => Has::Nothing,
         (Thing::Dragged | Thing::Aid | Thing::Still | Thing::ShotBar, _) => Has::Nothing,
     }
 }
@@ -147,8 +159,10 @@ pub fn hides(windows: &Windows, window: &Window) -> Option<Hides> {
         Some(Hides::Elevated)
     } else if windows.private(window) {
         Some(Hides::Private)
+    } else if windows.kept_out(window) {
+        Some(Hides::Kept)
     } else {
-        windows.kept_out(window).then_some(Hides::Kept)
+        (windows.with_secret.as_ref() == Some(window)).then_some(Hides::Secret)
     }
 }
 

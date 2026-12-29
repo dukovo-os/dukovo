@@ -168,6 +168,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="the window server did its part and the rest is the desktop's: it names the desktop, or asks sessiond as its power menu does"/>
       <entry name="not_opened" value="3"
              summary="an app did not open; what came before it was done"/>
+      <entry name="declined" value="4"
+             summary="the person was to choose a picture, and gave none"/>
     </enum>
 
     <request name="destroy" type="destructor">

@@ -45,7 +45,7 @@ use crate::last::Last;
 use crate::pages::Page;
 use crate::search::nearest;
 use crate::store::{FILTER, FILTERS_ON, Store, StoreCommand};
-use crate::whole;
+use crate::whole::{self, Changing};
 use crate::window::Frame;
 
 /// The most settings that one call changes or reads: as many as a person reads
@@ -154,7 +154,10 @@ pub enum SettingsCommand {
     Wrote(Result<Vec<u64>, Text>),
     /// The settings of the computer are changed, or not, and why.
     #[command(internal)]
-    Allowed(Result<(), NotAdministered>),
+    Allowed(Result<Changing, NotAdministered>),
+    /// That is noted.
+    #[command(internal)]
+    Noted,
 }
 
 /// The settings, as AI clients can use them.
@@ -241,16 +244,21 @@ impl Clients {
         Ok(changes)
     }
 
-    /// What an administrator is asked to allow for `settings`, whatever they
-    /// are now: once it is done they are what they were to be. None where one
-    /// is no setting that a client can change.
-    fn plan(&self, settings: &[NewValue]) -> Option<AdministratorPlan> {
+    /// `settings` of the whole computer as authd takes them, each by its key.
+    /// None where one is no setting that a client can change.
+    fn of_computer(&self, settings: &[NewValue]) -> Option<Vec<(String, String)>> {
         let one = |NewValue { setting, value }: &NewValue| {
             let its = self.offered(setting).filter(|its| its.whole)?;
             Some((its.name.clone(), word_of(&its.can.read(None, value)?)))
         };
-        let sets = settings.iter().map(one).collect::<Option<Vec<_>>>()?;
-        let mut sets = sets.into_iter();
+        settings.iter().map(one).collect()
+    }
+
+    /// What an administrator is asked to allow for `settings`, whatever they
+    /// are now: once it is done they are what they were to be. None as for
+    /// [`Clients::of_computer`].
+    fn plan(&self, settings: &[NewValue]) -> Option<AdministratorPlan> {
+        let mut sets = self.of_computer(settings)?.into_iter();
         let (key, value) = sets.next()?;
         let first = AdministratorPlan::setting(key, value);
         Some(sets.fold(first, |plan, (key, value)| plan.and_setting(key, value)))
@@ -386,7 +394,9 @@ impl Model for Clients {
                     Some(_) => CommandState::available(),
                 }
             }
-            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) => CommandState::available(),
+            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {
+                CommandState::available()
+            }
         }
     }
 
@@ -422,7 +432,7 @@ impl Model for Clients {
                     Clients::say(its, &from, &to, on);
                 }
             }
-            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) => {}
+            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {}
         }
     }
 
@@ -460,17 +470,27 @@ impl Model for Clients {
                 cx.spawn_blocking(work, SettingsCommand::Wrote);
             }
             SettingsCommand::SetForEveryone { settings } => {
-                let Some(plan) = self.plan(&settings) else {
+                let plan = self.plan(&settings).zip(self.of_computer(&settings));
+                let Some((plan, sets)) = plan else {
                     return cx.fail(t!("client-none"));
                 };
+                let who = match Clients::who(cx) {
+                    Who::Person => None,
+                    client => Some(client),
+                };
+                let store = self.store.get();
+                let changing = match who {
+                    Some(client) => Changing::new(&store, client, sets),
+                    None => Changing::by_administrator(&store, sets),
+                };
                 // For a client the prompt asked about it before, and it is done.
-                cx.as_administrator(plan, SettingsCommand::Allowed);
+                cx.as_administrator(plan, |done| SettingsCommand::Allowed(done.map(|()| changing)));
             }
-            SettingsCommand::Allowed(done) => {
-                if let Err(why) = done {
-                    cx.fail(why.reason());
-                }
+            SettingsCommand::Allowed(Ok(changing)) => {
+                cx.spawn_blocking(move || changing.note(), |()| SettingsCommand::Noted);
             }
+            SettingsCommand::Allowed(Err(why)) => cx.fail(why.reason()),
+            SettingsCommand::Noted => {}
             SettingsCommand::Undo { changes } => {
                 let (home, who) = (self.store.get().home().to_owned(), Clients::who(cx));
                 let work = move || match lately::put_back(&home, &changes, &who, change::now()) {

@@ -55,6 +55,7 @@ const EVERY: &[Part<'static>] = &[
     Part::Address { before: "https://", host: "example.com", after: "/session?token=8f2c41d09e" },
     Part::Pick { rows: ROWS, picked: 0 },
     Part::Laid { places: HALVES, lines: &[] },
+    Part::Picture { size: (2, 1), pixels: &[0, 0, 255, 255, 255, 0, 0, 255] },
     Part::Tick { words: "Don't ask again for this action from this client", on: true },
     Part::Details { open: true, lines: &[("Command line", "node agent.js --watch")] },
 ];
@@ -678,4 +679,32 @@ fn an_apps_own_icon_is_made_the_size_of_its_box_and_a_wrong_one_is_left_out() {
     };
     assert!(shown(2, &red).as_chunks::<PIXEL>().0.iter().all(|pixel| *pixel == [0, 0, 255, 255]));
     assert!(shown(3, &red).iter().all(|&byte| byte == 0));
+}
+
+#[test]
+fn a_picture_shows_whole_and_no_larger_than_it_is_and_one_that_is_cut_short_not_at_all() {
+    let theme = Theme::basic();
+    let letters = Fixed::new();
+    let set = Set { theme: &theme, letters: &letters };
+    let line = set.frame(1);
+    let shown = |size: (i32, i32), pixels: &[u8]| {
+        let column = Column::of(set, 100 + 2 * line, &[Part::Picture { size, pixels }]);
+        column.items.into_iter().find_map(|item| match item {
+            Item::Shown { rect, pixels } => Some(((rect.w, rect.h), pixels)),
+            _ => None,
+        })
+    };
+    // Its left half is black and its right half white.
+    let halves = |(wide, high): (i32, i32)| {
+        let row = |x: i32| if x < wide / 2 { [0, 0, 0, 255] } else { [255; PIXEL] };
+        (0..high).flat_map(|_| (0..wide).flat_map(row)).collect::<Vec<u8>>()
+    };
+    let as_is = shown((40, 20), &halves((40, 20))).unwrap();
+    assert_eq!(as_is, ((40, 20), halves((40, 20))));
+    assert_eq!(shown((400, 200), &halves((400, 200))).unwrap(), ((100, 50), halves((100, 50))));
+    assert_eq!(shown((100, 400), &halves((100, 400))).unwrap().0, (18, 75), "it is not cut");
+    let thin = shown((300, 3), &[[0, 0, 0, 255], [255; 4], [0, 0, 0, 255]].concat().repeat(300));
+    assert_eq!(&thin.unwrap().1[..PIXEL], [85, 85, 85, 255], "a thin line stays to be seen");
+    assert!(shown((40, 20), &halves((40, 19))).is_none());
+    assert!(shown((0, 0), &[]).is_none());
 }

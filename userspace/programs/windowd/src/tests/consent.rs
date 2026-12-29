@@ -667,7 +667,7 @@ fn the_keyboard_is_a_window_s_again_once_the_person_works_in_one() {
         |heard: &Heard| matches!(heard, Heard::Key { code, .. } if *code == u32::from(KEY_ENTER));
     // A press in the window that has the focus already.
     world.super_a();
-    assert_eq!(world.keyed().as_deref(), Some("Cancel"));
+    assert_eq!(world.keyed().as_deref(), Some("Don't allow"));
     world.click(512, 700);
     assert_eq!(world.keyed(), None);
     world.kernel.borrow_mut().pass(HOLD_NS);
@@ -702,7 +702,7 @@ fn a_key_with_a_modifier_held_never_steps_or_presses_on_a_card() {
     let card = actionsd.asks(&mut world, 1, false, change("Notes"));
     world.super_a();
     let default = world.keyed();
-    assert_eq!(default.as_deref(), Some("Cancel"));
+    assert_eq!(default.as_deref(), Some("Don't allow"));
     world.kernel.borrow_mut().pass(HOLD_NS);
     world.settle();
     world.told(&program);

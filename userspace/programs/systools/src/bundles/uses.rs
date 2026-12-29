@@ -43,9 +43,17 @@ pub struct App {
     pub used: BTreeMap<Kind, u64>,
 }
 
-/// One person's apps, by their full IDs.
+/// The line of a person who does not want what is allowed taken back from the
+/// apps that nobody opens.
+const KEEP_IDLE: &str = "keep-idle";
+
+/// One person's apps, by their full IDs, and whether one that nobody opens
+/// keeps what it was allowed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Uses(BTreeMap<String, App>);
+pub struct Uses {
+    apps: BTreeMap<String, App>,
+    keeps_idle: bool,
+}
 
 impl Uses {
     /// What the text of a person's file says. A line that is none of these is
@@ -53,10 +61,14 @@ impl Uses {
     pub fn read(text: &str) -> Uses {
         let mut uses = Uses::default();
         for line in text.lines() {
+            if line == KEEP_IDLE {
+                uses.keeps_idle = true;
+                continue;
+            }
             let words: Vec<&str> = line.split('\t').collect();
             let [id, what, at] = words[..] else { continue };
             let (Ok(()), Ok(at)) = (check_full_id(id), at.parse()) else { continue };
-            let app = uses.0.entry(id.to_owned()).or_default();
+            let app = uses.apps.entry(id.to_owned()).or_default();
             match what {
                 "opened" => app.opened = at,
                 _ => app.used.extend(Kind::of(what).map(|kind| (kind, at))),
@@ -68,7 +80,10 @@ impl Uses {
     /// The text of the file.
     pub fn text(&self) -> String {
         let mut text = String::new();
-        for (id, app) in &self.0 {
+        if self.keeps_idle {
+            text = format!("{KEEP_IDLE}\n");
+        }
+        for (id, app) in &self.apps {
             // Writing to a String cannot fail.
             let _ = writeln!(text, "{id}\topened\t{}", app.opened);
             for (kind, at) in &app.used {
@@ -79,13 +94,29 @@ impl Uses {
     }
 
     fn app(&mut self, id: &str) -> &mut App {
-        if !self.0.contains_key(id) && self.0.len() >= APPS_MAX {
-            let oldest = self.0.iter().min_by_key(|(_, app)| app.opened);
+        if !self.apps.contains_key(id) && self.apps.len() >= APPS_MAX {
+            let oldest = self.apps.iter().min_by_key(|(_, app)| app.opened);
             if let Some(oldest) = oldest.map(|(id, _)| id.clone()) {
-                self.0.remove(&oldest);
+                self.apps.remove(&oldest);
             }
         }
-        self.0.entry(id.to_owned()).or_default()
+        self.apps.entry(id.to_owned()).or_default()
+    }
+
+    /// What is known of the app `id`.
+    pub fn app_of(&self, id: &str) -> Option<&App> {
+        self.apps.get(id)
+    }
+
+    /// Whether an app that nobody opened for [`IDLE`] loses what it was
+    /// allowed, which it does until the person says otherwise.
+    pub fn takes_back_idle(&self) -> bool {
+        !self.keeps_idle
+    }
+
+    /// Has [`Uses::takes_back_idle`] be `on`. Returns whether it was not.
+    pub fn set_takes_back_idle(&mut self, on: bool) -> bool {
+        std::mem::replace(&mut self.keeps_idle, !on) == on
     }
 
     /// The person opened the app `id` at `now`. Returns whether that is
@@ -105,13 +136,13 @@ impl Uses {
     /// Whether at `now` nobody has opened the app `id` for [`IDLE`], nor
     /// allowed it anything, which was `since`.
     pub fn is_idle(&self, id: &str, since: u64, now: u64) -> bool {
-        let last = self.0.get(id).map_or(0, |app| app.opened).max(since);
+        let last = self.apps.get(id).map_or(0, |app| app.opened).max(since);
         now.saturating_sub(last) > IDLE.as_secs()
     }
 
     /// Forgets the app `id`: whether anything was known of it.
     pub fn forget(&mut self, id: &str) -> bool {
-        self.0.remove(id).is_some()
+        self.apps.remove(id).is_some()
     }
 }
 
@@ -142,6 +173,18 @@ mod tests {
     }
 
     #[test]
+    fn idle_apps_lose_what_they_were_allowed_until_the_person_says_otherwise() {
+        let mut uses = Uses::default();
+        assert!(uses.takes_back_idle() && Uses::read("").takes_back_idle());
+        assert!(!uses.set_takes_back_idle(true), "no news");
+        assert!(uses.set_takes_back_idle(false));
+        uses.opened(MEETING, DAY);
+        let read = Uses::read(&uses.text());
+        assert!(!read.takes_back_idle() && read == uses);
+        assert!(uses.set_takes_back_idle(true) && !uses.text().contains(KEEP_IDLE));
+    }
+
+    #[test]
     fn what_happens_again_in_the_same_hour_is_no_news() {
         let mut uses = Uses::default();
         assert!(uses.used(MEETING, Kind::ScreenCapture, DAY));
@@ -169,7 +212,7 @@ mod tests {
         for number in 0..=APPS_MAX as u64 {
             uses.opened(&format!("org.example.n{number}"), (number + 1) * HOUR);
         }
-        assert_eq!(uses.0.len(), APPS_MAX);
-        assert!(!uses.0.contains_key("org.example.n0") && uses.0.contains_key("org.example.n1"));
+        assert_eq!(uses.apps.len(), APPS_MAX);
+        assert!(uses.app_of("org.example.n0").is_none() && uses.app_of("org.example.n1").is_some());
     }
 }

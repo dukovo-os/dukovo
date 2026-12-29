@@ -36,6 +36,10 @@ const ANSWER_MOST: u64 = 4096;
 /// The ID of Atlas's launcher.
 const ATLAS: &str = "atlas";
 
+/// The ID of the launcher for updates, and its task that installs what waits
+/// and restarts the computer.
+const UPDATES: (&str, &str) = ("updates", "restart");
+
 /// What Atlas is to show of the folder that it is started in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shows {
@@ -95,6 +99,37 @@ impl Starter {
         // Waited for, so that no ended process stays behind.
         std::thread::spawn(move || child.wait());
         Ok(())
+    }
+
+    /// Has the update that waits installed and the computer restarted, as the
+    /// desktop's power menu does: by the task of the launcher in the folder
+    /// `launchers`, for which the system asks the administrator. Outside of a
+    /// session of authd's, `terminal` runs it through `elevate`.
+    ///
+    /// # Errors
+    ///
+    /// Why it did not start.
+    pub fn update_and_restart(
+        &self,
+        launchers: &Path,
+        terminal: &Path,
+        elevate: &Path,
+    ) -> Result<(), String> {
+        let (name, task) = UPDATES;
+        if let Some((authd, number)) = &self.authd {
+            let request = Request::ScreenProgram {
+                number: *number,
+                name: name.to_owned(),
+                task: Some(task.to_owned()),
+                folder: None,
+                whom: StartedFor::Administrator,
+            };
+            return asks(authd, &request);
+        }
+        let words = launchers::system_launcher(launchers, name)?.command(Some(task));
+        let mut command = Command::new(terminal);
+        command.arg(elevate).args(words.ok_or("the launcher for updates cannot restart")?);
+        self.begin(command)
     }
 
     /// Has Atlas, whose launcher is in the folder `launchers`, do what `link`
@@ -265,7 +300,13 @@ mod tests {
         let link = link.unwrap();
         let heard = std::thread::scope(|scope| {
             let authd = scope.spawn(|| {
-                let answers = ["ok 7\n", "no failed there is no program\n", "ok 8\n", "ok 9\n"];
+                let answers = [
+                    "ok 7\n",
+                    "no failed there is no program\n",
+                    "ok 8\n",
+                    "ok 9\n",
+                    "ok 10 terminal\n",
+                ];
                 answers.map(|answer| {
                     let (mut stream, _) = listener.accept().unwrap();
                     let mut asked = Vec::new();
@@ -279,6 +320,8 @@ mod tests {
             assert_eq!(refused, Err("there is no program".to_owned()));
             assert_eq!(starter.atlas_at(&launchers, "atlas://connect"), Ok(()));
             assert_eq!(starter.atlas_at(&launchers, &link), Ok(()));
+            let nowhere = Path::new("/nowhere");
+            assert_eq!(starter.update_and_restart(nowhere, nowhere, nowhere), Ok(()));
             authd.join().unwrap()
         });
         std::fs::remove_file(socket).unwrap();
@@ -294,5 +337,17 @@ mod tests {
         assert_eq!(heard[1], atlas_task(40, "by-size", Some("/data")));
         assert_eq!(heard[2], atlas_task(40, "connect", None));
         assert_eq!(heard[3], runs("", &["/system/commands/atlas", &link]));
+        // authd takes the command from the launcher that it has.
+        let restarts = Request::ScreenProgram {
+            number: 40,
+            name: "updates".into(),
+            task: Some("restart".into()),
+            folder: None,
+            whom: StartedFor::Administrator,
+        };
+        assert_eq!(heard[4], restarts);
+        let launcher = launchers::system_launcher(&launchers, "updates").unwrap();
+        let words = launcher.command(Some("restart")).unwrap();
+        assert_eq!(words, ["/system/commands/update", "apply", "--restart", "--tell"]);
     }
 }

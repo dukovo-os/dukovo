@@ -32,14 +32,19 @@ fn has_stick(store: &Store) -> bool {
 fn rows() -> Vec<Row> {
     let pointer = vec![
         heading(t!("pointer")),
-        slider(Windows("pointer.speed"), t!("speed")).ends(t!("slow"), t!("fast")).ai(Ai::Change),
+        slider(Windows("pointer.speed"), t!("speed"))
+            .ends(t!("slow"), t!("fast"))
+            .also(t!("also-pointer-speed"))
+            .ai(Ai::Change),
         slider(Windows("pointer.double_click_ms"), t!("double-press"))
             .seconds()
             .backwards()
             .ends(t!("slow"), t!("fast"))
+            .also(t!("also-double-press"))
             .ai(Ai::Change),
         slider(Windows("pointer.size"), t!("pointer-size"))
             .ends(t!("small"), t!("large"))
+            .also(t!("also-pointer-size"))
             .ai(Ai::Change),
         named_swatches(
             Windows("pointer.color"),

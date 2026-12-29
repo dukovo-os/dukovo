@@ -23,6 +23,7 @@ use crate::host::{self, Voice};
 use crate::key::Key::{self, Windows};
 use crate::rows::{Row, Shows, choice, heading, own, slider, ticks, word_ticks};
 use crate::store::{Store, StoreCommand};
+use crate::whole::Changing;
 
 const MARK: Key = Windows("reader.mark");
 const FOLLOW: Key = Windows("magnifier.follow");
@@ -73,6 +74,7 @@ fn seeing() -> Vec<Row> {
             ],
         )
         .across()
+        .also(t!("also-text-size"))
         .ai(Ai::Change)
         .reads(),
         word_ticks([
@@ -98,6 +100,7 @@ fn seeing() -> Vec<Row> {
                 ("inverted-grayscale", t!("filter-inverted-grayscale")),
             ],
         )
+        .also(t!("also-color-filter"))
         .ai(Ai::Change)
         .reads(),
         slider(Windows("colors.strength"), t!("filter-strength"))
@@ -113,6 +116,7 @@ fn seeing() -> Vec<Row> {
             .reads(),
         ticks([(Windows("magnifier.on"), t!("magnify"))])
             .label(t!("magnifier"))
+            .also(t!("also-magnifier"))
             .ai(Ai::Change)
             .reads(),
         own("magnifier", [FOLLOW], Magnifier::new)
@@ -618,9 +622,13 @@ impl Component for Reader {
                 let Some(from) = self.saved.clone() else { return };
                 let (to, computer) = (self.shown.clone(), self.store.get().computer().clone());
                 self.saving = true;
+                let sets =
+                    [("reader.voice", to.name.clone()), ("reader.rate", to.rate.to_string())]
+                        .map(|(key, to)| (key.to_owned(), to));
+                let changing = Changing::by_administrator(&self.store.get(), sets);
                 cx.spawn_blocking(
                     move || {
-                        let done = host::set_voice(&computer, &from, &to);
+                        let done = changing.made_by(|| host::set_voice(&computer, &from, &to));
                         (host::voice(&computer), done)
                     },
                     |(voice, done)| ReaderCommand::Saved(voice, done),

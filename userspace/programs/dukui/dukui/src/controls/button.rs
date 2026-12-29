@@ -23,6 +23,9 @@
 //! a soft red ground. `.hold(..)` runs the command only after a press that
 //! long (`hold`).
 //!
+//! `.pill(..)` is a button with round ends and small words, one of several
+//! ways on from a page (`pill`).
+//!
 //! `.progress(..)` shows work that the button started: a fill along its
 //! bottom edge, or a ring while the length is not known. A press then
 //! sends `.on_stop(..)` in place of the command (`work`).
@@ -40,6 +43,7 @@ use dukui_text::{Laid, TextStyle, Weight};
 use dukui_tokens::Token;
 
 use self::hold::{Held, Holding};
+use self::pill::Pill;
 use self::work::Work;
 use super::badge;
 use super::look::{
@@ -75,6 +79,7 @@ const HELD_STRENGTH: f32 = 0.45;
 
 mod ball;
 mod hold;
+mod pill;
 mod work;
 
 #[cfg(test)]
@@ -88,6 +93,7 @@ pub struct Button<C, G> {
     flat: bool,
     icon_only: bool,
     ball: bool,
+    pill: Option<Pill>,
     badge: Option<u32>,
     badge_label: Option<Text>,
     expanded: Option<bool>,
@@ -110,6 +116,7 @@ pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
         flat: false,
         icon_only: false,
         ball: false,
+        pill: None,
         badge: None,
         badge_label: None,
         expanded: None,
@@ -169,6 +176,17 @@ impl<C, G: Commands> Button<C, G> {
     pub fn ball(mut self) -> Button<C, G> {
         self.icon_only = true;
         self.ball = true;
+        self
+    }
+
+    /// A button with round ends and small words, for one of several ways on
+    /// from a page that stand in a `wrap(..)`: the pages used last, or an
+    /// app's own settings. `icon` names an icon of the system's set that
+    /// stands before the words; an empty name is no icon. It looks alike
+    /// with every emphasis.
+    #[must_use]
+    pub fn pill(mut self, icon: &'static str) -> Button<C, G> {
+        self.pill = Some(Pill { icon });
         self
     }
 
@@ -280,6 +298,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
             flat: self.flat,
             icon_only: self.icon_only,
             ball: self.ball,
+            pill: self.pill,
             badge: self.badge.filter(|count| *count > 0),
             badge_label: self.badge_label,
             expanded: self.expanded,
@@ -308,6 +327,8 @@ pub(crate) struct ButtonKind {
     flat: bool,
     icon_only: bool,
     ball: bool,
+    /// The round ends and the icon of one that is a pill.
+    pill: Option<Pill>,
     /// The count its badge shows, which is never 0.
     badge: Option<u32>,
     badge_label: Option<Text>,
@@ -576,7 +597,8 @@ impl AnyWidget for ButtonWidget {
                     self.kind.ball,
                     self.kind.badge,
                     &self.kind.badge_label,
-                );
+                )
+            || kind.pill != self.kind.pill;
         let turned = kind.expanded != self.kind.expanded;
         let at_work = kind.work.is_some();
         let other_stop = match (&kind.stop, &self.kind.stop) {
@@ -631,6 +653,15 @@ impl AnyWidget for ButtonWidget {
         let (padding, style) = self.words(size);
         let least = cx.token_size("control-size.button-width");
         self.has_content = cx.len() > 0;
+        if let Some(pill) = self.kind.pill {
+            if self.has_content {
+                self.text = None;
+                return pill.lay_out_content(cx, room);
+            }
+            let (laid, size) = pill.lay_out(cx, &self.label, room);
+            self.text = Some(laid);
+            return size;
+        }
         self.badge = self.kind.badge.map(|count| badge::lay_out(cx, count));
         let badge = self.badge.as_ref().map_or(0.0, |laid| badge::GAP + badge::width(laid));
         let (lead, trail) = work::room(&self.kind);
@@ -678,6 +709,11 @@ impl AnyWidget for ButtonWidget {
             return;
         }
         let dim = if self.shown.available { 1.0 } else { 0.6 };
+        if let Some(pill) = self.kind.pill {
+            let (face, words) = (self.face(), self.text.as_deref());
+            painter.opacity(dim, |painter| pill.paint(cx, painter, bounds, face, words));
+            return;
+        }
         painter.opacity(dim, |painter| {
             let face = self.face();
             if self.kind.flat {

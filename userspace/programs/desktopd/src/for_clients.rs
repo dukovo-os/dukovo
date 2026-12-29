@@ -68,6 +68,9 @@ const DARKEST: u8 = 10;
 const QUIETEST: u8 = 10;
 /// The most characters of a title.
 const TITLE_MOST: usize = 200;
+/// The most bytes of the reason why a client asks for a picture: as many as the
+/// person's card takes.
+const REASON_MOST: usize = 400;
 /// The most characters of a notification's text.
 const BODY_MOST: usize = 2000;
 /// The most notifications of one answer, the newest.
@@ -346,6 +349,13 @@ pub enum ClientCommand {
     /// Signs the person out.
     #[command(local, long, always_ask, returns = String)]
     SignOut,
+    /// Asks the person to mark a picture of the screen and send it. No picture
+    /// comes unless they do.
+    #[command(local, long, always_ask, returns = String)]
+    AskForPicture {
+        /// What it is for, in a sentence that they read.
+        reason: String,
+    },
     /// Sets the volume.
     #[command(local, returns = String)]
     SetVolume {
@@ -518,6 +528,11 @@ impl ForClients {
             ClientCommand::Restart => session(DesktopAct::Restart, Ask::Restart),
             ClientCommand::ShutDown => session(DesktopAct::ShutDown, Ask::ShutDown),
             ClientCommand::SignOut => session(DesktopAct::SignOut, Ask::SignOut),
+            // The picture goes from the window server to the clients' service,
+            // and is never here.
+            ClientCommand::AskForPicture { reason } => {
+                done(DesktopAct::ChoosePicture { reason: reason.clone() })
+            }
             _ => None,
         }
     }
@@ -536,6 +551,11 @@ impl ForClients {
                 let own = launchers::own::file_of(app).is_some()
                     || self.desk.get().apps().get(app).is_some_and(|app| app.own.is_some());
                 if own { Err(t!("for-clients-refused")) } else { Ok(()) }
+            }
+            ClientCommand::AskForPicture { reason }
+                if reason.trim().is_empty() || reason.len() > REASON_MOST =>
+            {
+                Err(t!("for-clients-reason", most = REASON_MOST))
             }
             ClientCommand::SetVolume { percent } if *percent > 100 => {
                 Err(t!("for-clients-percent"))
@@ -589,6 +609,7 @@ impl ForClients {
         match (outcome, own) {
             (Acted::Refused, _) => return cx.fail(t!("for-clients-refused")),
             (Acted::NotOpened, _) => return cx.fail(t!("for-clients-not-opened")),
+            (Acted::Declined, _) => return cx.fail(t!("for-clients-no-picture")),
             (Acted::Done, _) | (Acted::Yours, Own::Nothing) => {}
             (Acted::Yours, Own::Name(screen, number, name)) => {
                 cx.send(&self.desk, DeskCommand::NameDesktop(screen, number, name));

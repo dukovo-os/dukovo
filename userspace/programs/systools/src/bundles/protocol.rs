@@ -24,8 +24,8 @@ use super::minisign::PublicKey;
 use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
 use dkv::flaws::Severity;
-use launchers::adds;
 use launchers::openers::{self, At};
+use launchers::{adds, permitted};
 
 /// Where bundled answers.
 pub const SOCKET: &str = "/system/live/bundled/socket";
@@ -260,6 +260,18 @@ pub enum Request {
     /// Has an app run the command of a button on a page of its settings, which
     /// Settings alone asks for, after a press that the window server knows of.
     PressButton(adds::Pressed),
+    /// What each app the asker runs may do, and with `follow` again each time
+    /// that it is another ([`launchers::permitted`]). Settings alone asks for it
+    /// and for the three that follow.
+    Permitted { follow: bool },
+    /// Gives an app back what the person had refused it, after a press that the
+    /// window server knows of.
+    GivePermission(permitted::Give),
+    /// Takes a permission back from an app, or from each that has it.
+    TakePermission(permitted::Take),
+    /// Whether an app that nobody opens loses what it was allowed, with the
+    /// serial of the person's press.
+    TakeBackIdle { on: bool, serial: u32 },
 }
 
 /// How an app that authd starts came to be started.
@@ -647,6 +659,10 @@ impl Request {
             Request::Adds { id } => adds::request(id.as_deref()),
             Request::AddsFollowed { id } => adds::follow_request(id),
             Request::PressButton(pressed) => adds::press_request(pressed),
+            Request::Permitted { follow } => permitted::request(*follow),
+            Request::GivePermission(give) => give.request(),
+            Request::TakePermission(take) => take.request(),
+            Request::TakeBackIdle { on, serial } => permitted::idle_request(*on, *serial),
             Request::SetSetting { id, model, key, value } => {
                 format!("{}\t{id}\t{model}\t{key}\t{value}\n", adds::SET)
             }
@@ -720,6 +736,18 @@ impl Request {
                 Ok(Request::SetSetting { id, model, key, value })
             }
             [adds::PRESS, words @ ..] => Ok(Request::PressButton(adds::press_words(words)?)),
+            [permitted::ASK] => Ok(Request::Permitted { follow: false }),
+            [permitted::ASK, "follow"] => Ok(Request::Permitted { follow: true }),
+            [permitted::GIVE, words @ ..] => {
+                Ok(Request::GivePermission(permitted::Give::read(words)?))
+            }
+            [permitted::TAKE, words @ ..] => {
+                Ok(Request::TakePermission(permitted::Take::read(words)?))
+            }
+            [permitted::IDLE, words @ ..] => {
+                let (on, serial) = permitted::idle_words(words)?;
+                Ok(Request::TakeBackIdle { on, serial })
+            }
             ["lines", name] => Ok(Request::Lines { name: checked_name(name)? }),
             ["default", name, line, place] => Ok(Request::Default {
                 name: checked_name(name)?,
@@ -1941,6 +1969,20 @@ mod tests {
                 command: "prefs.sign-in".into(),
                 serial: 31,
             }),
+            Request::Permitted { follow: false },
+            Request::Permitted { follow: true },
+            Request::GivePermission(permitted::Give {
+                id: "org.example.notes".into(),
+                permission: "files.folder".into(),
+                words: vec!["documents=read".into(), "music=read-write".into()],
+                serial: 31,
+            }),
+            Request::TakePermission(permitted::Take {
+                permission: "network.outbound".into(),
+                when: permitted::When::AsItCloses,
+                id: None,
+            }),
+            Request::TakeBackIdle { on: false, serial: 31 },
             Request::Forget { id: "org.example.notes".into(), everyone: true },
             Request::Forget { id: "org.example.notes".into(), everyone: false },
             Request::Hold {

@@ -37,6 +37,8 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
+[internal.noted]
+
 [queries.find]
 flags = ["local"]
 description = "Finds settings by words, such as \"text size\": what each can be and what you may do with it."

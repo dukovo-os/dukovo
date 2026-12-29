@@ -59,6 +59,7 @@ fn start(terminal: &Terminal<'_>, program: &[&str]) -> Pid {
 }
 
 /// Turns `relay` until the person has seen `text`, and gives all they saw.
+#[track_caller]
 fn sees(relay: &mut Relay<'_>, person: &Person, text: &str) -> String {
     let mut seen = Vec::new();
     until(relay, |turn| {
@@ -74,6 +75,7 @@ fn sees(relay: &mut Relay<'_>, person: &Person, text: &str) -> String {
 }
 
 /// Turns `relay` until `done` says so of a turn.
+#[track_caller]
 fn until(relay: &mut Relay<'_>, mut done: impl FnMut(Turn) -> bool) {
     let begun = Instant::now();
     while !done(relay.turn().unwrap()) {
@@ -120,10 +122,13 @@ fn a_box_has_a_terminal_of_its_own_whose_keys_and_size_are_the_persons() {
     person.types("\x04");
     until(&mut relay, |turn| turn == Turn::Ended(7));
 
-    // What the runner's own shell sends to it goes to what is in front.
-    let program = start(&terminal, &["bash", "-c", "echo sleeps; exec sleep 100"]);
+    // What the runner's own shell sends to it goes to what is in front. That
+    // is cat once it gives a word back: bash ignores this signal.
+    let program = start(&terminal, &["bash", "-c", "stty -echo; echo ready; exec cat"]);
     let mut relay = Relay::new(&terminal, program);
-    sees(&mut relay, &person, "sleeps");
+    sees(&mut relay, &person, "ready");
+    person.types("three\r");
+    sees(&mut relay, &person, "three");
     signal::raise(libc::SIGQUIT).unwrap();
     until(&mut relay, |turn| turn == Turn::Ended(128 + libc::SIGQUIT));
 

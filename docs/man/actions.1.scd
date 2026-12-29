@@ -63,7 +63,12 @@ each client may do, and what you refused for good.
 	Calls one tool once, with the arguments in the JSON object _json_,
 	and prints its value as a line of JSON, or its text where it has no
 	value. A call is never made again when its answer is lost, since it
-	may have run. Ctrl+C gives the call up.
+	may have run. Ctrl+C gives the call up. A picture in the answer is not
+	printed.
+	What you allow a script lasts until the process that ran *actions*
+	ends, and a part of the script that runs apart, as in a pipe, may be
+	such a process of its own. So a script of more than one call holds one
+	connection of *actions mcp*; see *EXAMPLES*.
 
 *remove* _client_ [_app_]
 	Takes back what _client_ may do, in _app_ or in every app, and what
@@ -98,11 +103,12 @@ each client may do, and what you refused for good.
 	Runs _program_, or a shell, in a box, for an AI client that you do not
 	want to give all of your files. See *BOXES*.
 
-Listing, *log*, *remote*, *stop off* and taking back a refusal are yours alone: type
-them at the prompt of a terminal window. Run by a script or a program,
-the first four are refused. *remove* then takes back only what clients of
-that name may do, leaves your refusals as they are, and says the same
-whatever there was. *nukesh*(1) says which lines count as typed.
+Listing, *log*, *remote*, *stop off* and taking back a refusal are yours alone:
+type them at the prompt of a terminal window. Run by a script or a program,
+the first four are refused, but for Settings, which shows you the first two.
+*remove* then takes back only what clients of that name may do, leaves your
+refusals as they are, and says the same whatever there was. *nukesh*(1) says
+which lines count as typed.
 
 # BOXES
 
@@ -232,6 +238,17 @@ A script makes a note, if you allow it:
 
 ```
 actions call notes_note_new '{}'
+```
+
+A script asks once and calls as often as it likes: it holds one connection,
+as a client does, and what you allow it holds until it ends. It writes the
+requests of the Model Context Protocol, each on a line, first _initialize_
+and then _tools/call_, and reads an answer for each:
+
+```
+coproc actions mcp
+printf '%s\\n' "$request" >&"${COPROC[1]}"
+read -r answer <&"${COPROC[0]}"
 ```
 
 A client works in one folder, with the internet, and again the next day:

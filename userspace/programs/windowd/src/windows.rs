@@ -1052,6 +1052,9 @@ pub struct Windows {
     /// The applications whose windows they keep out of what apps record and
     /// share.
     pub kept_out: BTreeSet<String>,
+    /// The window in which the person was typing a password as they were to
+    /// mark a picture for an AI client: none, if they were not.
+    pub with_secret: Option<Window>,
     /// The windows that an app captures, each with what the renderer knows
     /// the four sides of the line around it by.
     pub shared: Vec<(Window, [Id; 4])>,

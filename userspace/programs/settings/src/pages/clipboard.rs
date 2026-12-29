@@ -26,7 +26,10 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         heading(t!("copies")),
-        switch(HISTORY, t!("copies-keep")).label(t!("copies-history")).ai(Ai::Change),
+        switch(HISTORY, t!("copies-keep"))
+            .label(t!("copies-history"))
+            .also(t!("also-clipboard"))
+            .ai(Ai::Change),
         slider(Desktop("clipboard.hours"), t!("copies-hours"))
             .whole(CLIPBOARD_HOURS, 1)
             .ends(t!("copies-shortest"), t!("copies-longest"))

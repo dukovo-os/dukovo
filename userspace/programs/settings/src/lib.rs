@@ -37,6 +37,7 @@ mod look;
 pub mod machine;
 mod numbers;
 pub mod pages;
+mod results;
 pub mod rows;
 pub mod search;
 pub mod start;
@@ -57,8 +58,9 @@ use window::{Frame, WindowCommand};
 /// The app's ID.
 pub const ID: &str = "org.dukovo.settings";
 
-/// The app, on the settings of `files`, which it follows if `follows`. It
-/// has one window: started again with a page, that window goes to it.
+/// The app, on the settings of `files`, which it follows if `follows`. Its
+/// windows share one store, so a change in one shows in the others; started
+/// again with a page, a window of it goes there.
 #[must_use]
 pub fn app(files: Files, follows: bool) -> App {
     App::new(ID)
@@ -66,7 +68,6 @@ pub fn app(files: Files, follows: bool) -> App {
         .model_with(move || Store::new(files, follows))
         .model_with(|| Clients::new(Shared::of_app()))
         .window(|| Frame::window(Shared::of_app(), Shared::of_app()))
-        .single_window()
         .on_open(|opened| {
             // Of an app's settings a page may be named after the app.
             let its = opened.files().iter().skip(1).take(2).map(dukui::prelude::FileRef::name);

@@ -79,6 +79,7 @@
 //! screen-ready\0412\0
 //! screen-terminal\0412\0
 //! screen-terminal\0412\0log\0
+//! screen-terminal\0412\0log\0Assistant\0
 //! screen-unlock\0412\0secret\0
 //! end-screen-session\0412\0asked\0
 //! end-program\0412\0803\0
@@ -253,6 +254,17 @@ impl Opens {
         let all = [Opens::InFront, Opens::Behind, Opens::Nothing, Opens::InTerminal];
         all.into_iter().find(|how| how.word() == word)
     }
+}
+
+/// What a terminal that authd starts in a screen session shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TerminalShows {
+    /// The person's shell.
+    Shell,
+    /// The log of what AI clients did.
+    Log,
+    /// What the clients of this name did.
+    LogOf(String),
 }
 
 /// Whom a program of the system's is started for on a desktop.
@@ -1067,14 +1079,14 @@ pub enum Request {
     },
     /// The person in screen session `number` pressed Ctrl+Alt+T: authd
     /// starts a terminal in it, as their own program in their own
-    /// domain, as it starts their first (sessiond's to ask). With `log`
+    /// domain, as it starts their first (sessiond's to ask). For the log
     /// its first program is `actions log --wait` in place of the shell:
     /// the person chose Open the actions log.
     ScreenTerminal {
         /// The session.
         number: u64,
-        /// Whether it shows the actions log.
-        log: bool,
+        /// What it shows.
+        shows: TerminalShows,
     },
     /// The desktop of screen session `number` starts the app `id` in it,
     /// as it starts a terminal: with no program of the person's between
@@ -2605,10 +2617,14 @@ impl Request {
                 fields.extend(terminal.then_some(&b"terminal"[..]));
                 fields
             }
-            Request::ScreenTerminal { number: session, log } => {
+            Request::ScreenTerminal { number: session, shows } => {
                 number = session.to_string();
                 let mut fields: Vec<&[u8]> = vec![b"screen-terminal", number.as_bytes()];
-                fields.extend(log.then_some(&b"log"[..]));
+                match shows {
+                    TerminalShows::Shell => {}
+                    TerminalShows::Log => fields.push(b"log"),
+                    TerminalShows::LogOf(client) => fields.extend([b"log", client.as_bytes()]),
+                }
                 fields
             }
             Request::ScreenAiService { number: session } => {
@@ -3232,13 +3248,20 @@ impl Request {
                 number: text(number)?.parse().map_err(|_| malformed())?,
                 terminal: true,
             }),
-            [b"screen-terminal", number] => Ok(Request::ScreenTerminal {
+            [b"screen-terminal", number, ref shows @ ..] => Ok(Request::ScreenTerminal {
                 number: text(number)?.parse().map_err(|_| malformed())?,
-                log: false,
-            }),
-            [b"screen-terminal", number, b"log"] => Ok(Request::ScreenTerminal {
-                number: text(number)?.parse().map_err(|_| malformed())?,
-                log: true,
+                shows: match shows {
+                    [] => TerminalShows::Shell,
+                    [b"log"] => TerminalShows::Log,
+                    [b"log", client] => {
+                        let client = text(client)?;
+                        if !is_client_name(&client) {
+                            return Err(malformed());
+                        }
+                        TerminalShows::LogOf(client)
+                    }
+                    _ => return Err(malformed()),
+                },
             }),
             [b"screen-ai-service", number] => Ok(Request::ScreenAiService {
                 number: text(number)?.parse().map_err(|_| malformed())?,
@@ -3710,8 +3733,8 @@ impl std::fmt::Debug for Request {
             Request::ScreenReady { number, terminal } => {
                 write!(f, "ScreenReady {{ number: {number}, terminal: {terminal} }}")
             }
-            Request::ScreenTerminal { number, log } => {
-                write!(f, "ScreenTerminal {{ number: {number}, log: {log} }}")
+            Request::ScreenTerminal { number, shows } => {
+                write!(f, "ScreenTerminal {{ number: {number}, shows: {shows:?} }}")
             }
             Request::ScreenAiService { number } => {
                 write!(f, "ScreenAiService {{ number: {number} }}")

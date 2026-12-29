@@ -3,8 +3,8 @@
 
 //! An AI client works on the desktop, each step as the person allows it (ADR
 //! 1271). The client is a script in alice's terminal, which calls the
-//! desktop's own actions by actions(1) and says in the log what it hears. The
-//! screen reader says in the log what each card asks and which button the
+//! desktop's own actions over one `actions mcp` that it holds, and says in the
+//! log what it hears. The screen reader says in the log what each card asks and which button the
 //! keyboard is on, and alice answers by her keys.
 //!
 //! - The client lists the windows of Terminal, Settings and Atlas once alice
@@ -53,26 +53,50 @@ pub const CASE: Case = Case {
     }),
 };
 
+/// How a client of the tests works, before what it does: it holds one `actions
+/// mcp` as long as it runs, as an AI client does, since what the person allows a
+/// client that they did not type themselves ends with its process. `ask TOOL
+/// JSON` has `answer` be the value of a call, or the words of one that failed,
+/// and `says WORD TOOL JSON` has the log say it. The service writes the members
+/// of an object in the order of their names, so an answer begins with its number
+/// and ends with its value.
+pub(super) const HOLDS: &str = r#"mkfifo asks answers
+actions mcp < asks > answers &
+exec 3> asks 4< answers
+number=0
+none={}
+sends() { printf '%s\n' "{\"jsonrpc\":\"2.0\",$1}" >&3; }
+request() { number=$((number + 1)); sends "\"id\":$number,\"method\":\"$1\",\"params\":$2"
+while read -r answer <&4; do case $answer in "{\"id\":$number,"*) return;; esac; done; }
+ask() { request tools/call "{\"name\":\"$1\",\"arguments\":${2:-$none}}"
+case $answer in
+*'"structuredContent":'*) answer=${answer#*'"structuredContent":'}; answer=${answer%'}}'};;
+*'"text":"'*) answer=${answer#*'"text":"'}; answer=${answer%%'"'*};;
+esac; }
+says() { word=$1; shift; ask "$@"; logger "$word: $answer"; }
+has() { case $answer in *"$1"*) ;; *) return 1;; esac; }
+request initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"client.sh","version":"1"}}'
+sends '"method":"notifications/initialized"'
+"#;
+
 /// What the client does. It begins once Atlas is there, the last of the three.
-/// The desktop's lists are lines of JSON, one for each call.
-const CLIENT: &str = r#"ask() { actions call "$@" 2>&1; }
-says() { word=$1; shift; logger "$word: $(ask "$@")"; }
-of() { echo "$windows" | tr '}' '\n' | grep "\"app\":\"$1\""; }
+/// Its lists of windows are lines of JSON.
+const CLIENT: &str = r#"of() { echo "$windows" | tr '}' '\n' | grep "\"app\":\"$1\""; }
 number() { of "$1" | sed 's/.*"window":\([0-9]*\).*/\1/'; }
 place() { of "$1" | sed 's/.*"place":\[\([-0-9]*\),\([-0-9]*\),.*/\1 \2/'; }
 until pgrep -x atlas > /devices/null; do sleep 1; done
-logger "may: $(ask request_access '{"app":"desktop"}' | head -n 1)"
-windows=$(ask desktop_windows)
+says may request_access '{"app":"desktop"}'
+ask desktop_windows; windows=$answer
 terminal=$(number Terminal); settings=$(number Settings); atlas=$(number Atlas)
 logger "windows: $terminal $settings $atlas"
 says arranged desktop_arrange_windows "{\"layout\":\"quarters\",\"windows\":[$terminal,$settings,$atlas]}"
-windows=$(ask desktop_windows)
+ask desktop_windows; windows=$answer
 logger "places: $(place Terminal) $(place Settings) $(place Atlas)"
 says closes desktop_close_window "{\"window\":$settings}"
-until ! ask desktop_windows | grep -q '"app":"Settings"'; do sleep 1; done
+while ask desktop_windows; has '"app":"Settings"'; do sleep 1; done
 logger "Settings is closed"
 says volume desktop_set_volume '{"percent":40}'
-until ask desktop_quick_settings | grep -q '"volume":40'; do sleep 1; done
+until ask desktop_quick_settings; has '"volume":40'; do sleep 1; done
 logger "the volume is 40"
 until session list | grep -q ' alice .*locked'; do sleep 1; done
 says locked desktop_close_window "{\"window\":$atlas}"
@@ -164,7 +188,7 @@ pub(super) fn may_use(vm: &mut Vm, app: &str) -> Result<(), String> {
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    writes(vm, "client.sh", CLIENT)?;
+    writes(vm, "client.sh", &format!("{HOLDS}{CLIENT}"))?;
     powers_off(vm)
 }
 
@@ -177,7 +201,7 @@ fn works(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     comes_up(vm, |vm| start(vm, alice, "settings"))?;
     opens_atlas(vm, alice)?;
 
-    may_use(vm, "The desktop")?;
+    may_use(vm, "the desktop")?;
     relaxes(vm, &["Terminal's client wants to read from ", "See which windows are open"])?;
     arranges(vm)?;
     on_the_card(vm, &["Terminal's client wants to close ", "Settings"], ALLOW)?;

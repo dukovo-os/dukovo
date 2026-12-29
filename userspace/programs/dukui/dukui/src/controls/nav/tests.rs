@@ -213,6 +213,29 @@ fn focused(app: &mut TestApp) -> Option<String> {
 }
 
 #[test]
+fn a_middle_press_on_a_row_sends_its_command_and_chooses_nothing() {
+    struct Aside;
+    impl Component for Aside {
+        type Command = Cmd;
+
+        fn view(&self) -> Element<Cmd> {
+            let row = |name: &'static str, spot| nav_item("go-home", Text::verbatim(name), spot);
+            let rows = [row("Network", Spot::Network), row("Display", Spot::Display)];
+            nav_pane(&Spot::Network, Cmd::Go, rows).on_middle_press(Cmd::Go).into_element()
+        }
+
+        fn run(&mut self, command: Cmd, _cx: &mut Cx<Aside>) {
+            RAN.with_borrow_mut(|ran| ran.push(command));
+        }
+    }
+    RAN.with_borrow_mut(Vec::clear);
+    let mut app = TestApp::showing(Aside);
+    app.middle_click(Role::ListItem, "Display");
+    app.settle();
+    assert_eq!(ran(), [Cmd::Go(Spot::Display)]);
+}
+
+#[test]
 fn a_pane_of_pages_is_a_pane_holding_a_list() {
     let mut app = app_of(Kind::Pages, Spot::Network);
     app.expect(Role::Pane, "");

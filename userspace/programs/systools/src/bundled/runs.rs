@@ -125,6 +125,9 @@ pub(super) struct Watcher {
     pub(super) uid: u32,
     pub(super) id: String,
     pub(super) stream: UnixStream,
+    /// The permissions that it has until it closes, though the person took them
+    /// back.
+    keeps: Vec<String>,
     /// What `run-of` says of it, for a run that authd started.
     app: Option<App>,
 }
@@ -184,7 +187,7 @@ impl Watcher {
 /// does not read is forgotten rather than hold up every revoke.
 pub(super) fn watch(shared: &Shared, uid: u32, id: String, stream: UnixStream) {
     if stream.set_nonblocking(true).is_ok() {
-        keep(&mut shared.watchers(), Watcher { uid, id, stream, app: None });
+        keep(&mut shared.watchers(), Watcher { uid, id, stream, keeps: Vec::new(), app: None });
     }
 }
 
@@ -451,8 +454,10 @@ fn follow(
         here: Vec::new(),
         handed: Arc::clone(&handed),
     };
-    keep(&mut watchers, Watcher { uid, id: id.into(), stream, app: Some(app) });
+    let run = Watcher { uid, id: id.into(), stream, keeps: Vec::new(), app: Some(app) };
+    keep(&mut watchers, run);
     drop((watchers, registry));
+    menus::permissions_changed(shared, uid);
     if another {
         // What it offers may be other than the build's before.
         changed(shared, Place::User(uid));
@@ -922,6 +927,50 @@ pub(super) fn say_here(shared: &Shared, uid: u32, process: u64, said: (Kind, boo
     }
 }
 
+/// A run of an app, as far as Settings is told of it.
+pub(super) struct Running {
+    pub(super) id: String,
+    /// What the person said for this run alone.
+    pub(super) here: Vec<(Kind, bool)>,
+    /// The permissions that it has until it closes.
+    pub(super) keeps: Vec<String>,
+}
+
+/// The runs of `uid`'s apps.
+pub(super) fn running(shared: &Shared, uid: u32) -> Vec<Running> {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    let theirs = watchers.iter().filter(|w| w.uid == uid);
+    let run = |w: &Watcher| Running {
+        id: w.id.clone(),
+        here: w.app.as_ref().map_or_default(|app| app.here.clone()),
+        keeps: w.keeps.clone(),
+    };
+    theirs.map(run).collect()
+}
+
+/// Notes that the runs of `uid`'s app `id` have `permission` until they close:
+/// how many there are.
+pub(super) fn keep_until_closed(shared: &Shared, uid: u32, id: &str, permission: &str) -> usize {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    let mut count = 0;
+    for run in watchers.iter_mut().filter(|w| w.uid == uid && w.id == id) {
+        if !run.keeps.iter().any(|kept| kept == permission) {
+            run.keeps.push(permission.to_owned());
+        }
+        count += 1;
+    }
+    count
+}
+
+/// Notes that the person gave `uid`'s app `id` `permission` again.
+pub(super) fn keep_no_more(shared: &Shared, uid: u32, id: &str, permission: &str) {
+    for run in shared.watchers().iter_mut().filter(|w| w.uid == uid && w.id == id) {
+        run.keeps.retain(|kept| kept != permission);
+    }
+}
+
 /// Forgets of what the person said for the runs of `uid`'s apps alone what
 /// `which` chooses, by the app's ID.
 pub(super) fn forget_here(shared: &Shared, uid: u32, which: impl Fn(&str, (Kind, bool)) -> bool) {
@@ -1001,7 +1050,8 @@ pub(super) mod tests {
             here: Vec::new(),
             handed,
         };
-        keep(&mut shared.watchers(), Watcher { uid, id: id.into(), stream: ours, app: Some(app) });
+        let run = Watcher { uid, id: id.into(), stream: ours, keeps: Vec::new(), app: Some(app) };
+        keep(&mut shared.watchers(), run);
         runner
     }
 

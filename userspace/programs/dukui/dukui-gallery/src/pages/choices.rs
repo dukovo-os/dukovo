@@ -39,6 +39,8 @@ pub enum ChoicesCommand {
     Drop(Size),
     /// Picks a size by its drawing.
     Draw(Size),
+    /// Picks a size in the box of lines.
+    List(Size),
     /// Picks any of the days.
     Days(Vec<Day>),
     /// Shows an unavailable toggle.
@@ -105,6 +107,11 @@ impl Component for Choices {
                 drawn(self.size, ChoicesCommand::LockedSize),
             ),
             beside(
+                t!("caption-listed"),
+                listed(self.size, ChoicesCommand::List),
+                listed(self.size, ChoicesCommand::LockedSize),
+            ),
+            beside(
                 t!("caption-several"),
                 choices(self.days.clone(), ChoicesCommand::Days),
                 choices(self.days.clone(), ChoicesCommand::LockedDays),
@@ -119,7 +126,8 @@ impl Component for Choices {
             ChoicesCommand::Pick(size)
             | ChoicesCommand::Segment(size)
             | ChoicesCommand::Drop(size)
-            | ChoicesCommand::Draw(size) => self.size = size,
+            | ChoicesCommand::Draw(size)
+            | ChoicesCommand::List(size) => self.size = size,
             ChoicesCommand::Days(days) => self.days = days,
             ChoicesCommand::Locked(_)
             | ChoicesCommand::LockedSize(_)
@@ -135,6 +143,25 @@ impl Component for Choices {
             _ => CommandState::available(),
         }
     }
+}
+
+/// A choice whose items are lines in a box, each with an icon and how many
+/// notes there are of the size.
+fn listed(
+    size: Size,
+    make: fn(Size) -> ChoicesCommand,
+) -> impl IntoElement<ChoicesCommand> + use<> {
+    choice(size, make)
+        .listed()
+        .icon(|size| match size {
+            Size::Small => "text-x-generic",
+            Size::Large => "folder",
+        })
+        .trailing(|size| match size {
+            Size::Small => t!("choices-notes", count = 6),
+            Size::Large => t!("choices-notes", count = 0),
+        })
+        .width(Length::Fixed(190.0))
 }
 
 /// A choice whose items the app draws: a square of each size, with a frame

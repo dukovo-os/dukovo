@@ -220,9 +220,8 @@ impl Shell {
             | Act::SignOut
             | Act::Restart
             | Act::ShutDown
-            | Act::PutOnClipboard { .. } => true,
-            // Nothing in windowd does this for a client.
-            Act::ChoosePicture { .. } => false,
+            | Act::PutOnClipboard { .. }
+            | Act::ChoosePicture { .. } => true,
         }
     }
 
@@ -247,13 +246,25 @@ impl Shell {
             Some(given) if !self.allows(&given.acts) => Err("it cannot be done any more"),
             Some(given) => Ok(given),
         };
-        let Given { acts, yes, name, .. } = match outcome {
+        let Given { acts, yes, name, client, .. } = match outcome {
             Ok(good) => good,
             Err(why) => {
                 self.desktopd.pass_over(&format!("an AI client's act was not done: {why}"));
                 return self.desktopd.say_acted(serial, Acted::Refused);
             }
         };
+        if matches!(acts[..], [Act::ChoosePicture { .. }]) {
+            // The person marks it themselves, which desktopd hears of once
+            // they have: they said yes to nothing yet but to be asked.
+            let whose = (client, &*name);
+            let wants =
+                yes == Yes::OnCard && self.consents.pictures.want(serial, whose, since_start());
+            if !wants {
+                self.desktopd.pass_over("a client that wants another picture gets none now");
+                self.desktopd.say_acted(serial, Acted::Refused);
+            }
+            return;
+        }
         for act in &acts {
             self.do_for_client(act, yes, &name);
         }
@@ -323,7 +334,8 @@ impl Shell {
                 }
             }
             Act::PutOnClipboard { text } => self.clipboard.copy_of_client(text, whose),
-            // The apps are opened together, and the rest is not windowd's.
+            // The apps are opened together, the picture is the person's to
+            // mark, and the rest is not windowd's.
             Act::OpenApp { .. }
             | Act::Lock
             | Act::SignOut

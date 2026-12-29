@@ -42,6 +42,7 @@ mod layouts;
 mod lock;
 mod mouse;
 mod notifications;
+mod permissions;
 mod power;
 mod screen_capture;
 mod search;
@@ -82,6 +83,7 @@ pub const PAGES: &[Page] = &[
     screen_capture::PAGE,
     search::PAGE,
     date_time::PAGE,
+    permissions::PAGE,
     accessibility::PAGE,
 ];
 
@@ -104,6 +106,8 @@ pub enum Group {
     Search,
     /// The clock and the calendar, a page of its own.
     DateAndTime,
+    /// What may see and do what.
+    Privacy,
     /// Seeing, hearing and moving with less, a page of its own.
     Accessibility,
 }
@@ -111,7 +115,7 @@ pub enum Group {
 impl Group {
     /// The groups, in the order of the tree. One without a page does not
     /// show.
-    pub const ALL: [Group; 9] = [
+    pub const ALL: [Group; 10] = [
         Group::Home,
         Group::System,
         Group::Personalize,
@@ -120,6 +124,7 @@ impl Group {
         Group::Apps,
         Group::Search,
         Group::DateAndTime,
+        Group::Privacy,
         Group::Accessibility,
     ];
 
@@ -135,6 +140,7 @@ impl Group {
             Group::Apps => t!("group-apps"),
             Group::Search => t!("group-search"),
             Group::DateAndTime => t!("group-date-and-time"),
+            Group::Privacy => t!("group-privacy"),
             Group::Accessibility => t!("group-accessibility"),
         }
     }
@@ -151,6 +157,7 @@ impl Group {
             Group::Apps => "software-store",
             Group::Search => "edit-find",
             Group::DateAndTime => "clock",
+            Group::Privacy => "shield",
             Group::Accessibility => "accessibility",
         }
     }

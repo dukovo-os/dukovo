@@ -25,9 +25,11 @@ settings shows a window in the desktop (*desktop*(1)) with the settings
 of your account, a page for each part of the desktop. The pages are in
 the tree on the left, and the page that is chosen is on the right.
 
-It opens on the page you used last, or on _page_, by its ID. There is
-one window: started again with a page while it is open, the window that
-is there goes to that page and comes to the front.
+It opens on the page you used last, or on _page_, by its ID. Started again
+with a page while it is open, the window that is there goes to that page
+and comes to the front. A press of the middle button on a page of the tree
+opens it in a second window, and *Ctrl+Shift+N* opens a new one; a change
+in one window shows in the others.
 A _page_ of small letters, digits and *-* that there is not opens the first
 page, *home*, with a line that says there is no such page. Before you
 used any page it opens on *home* too.
@@ -39,7 +41,10 @@ updated with it. The desktop knows its window as the app
 *Home* says what the computer is, and what needs you: an update that waits
 for a restart, a disk that is nearly full or one that is failing. It lists
 what was changed lately, by whom, with *Put back*, and the pages you used
-last, until you choose *Forget what I did*.
+last, until you choose *Forget what I did*. An administrator has *Restart
+now* beside an update that waits. After a question it does what *Update and
+restart* in the desktop's power menu does (*update*(8)), for which the system
+asks for the administrator's password.
 
 The list opens one group at a time: a press on a group opens it and closes
 the one opened before, and its arrow, or *Right*, keeps it open.
@@ -90,6 +95,13 @@ setting was and is, in _~/.local/state/settings-file/changed.json_. A
 change that another program made without noting it is noted as nobody's:
 settings does not guess who made it. It finds one while it runs, and as it
 starts one of a setting that has a note.
+
+What you change here for the whole computer is noted for you too, as *You, as
+administrator*, or as *An administrator* where somebody else gave their
+password for it. An AI client that had it changed is named. The note has no
+*Put back*: the setting goes back on its page, where an administrator is asked
+again. The time zone, the clock, the keyboard's layout, power and sleep, the
+screen reader's voice and how long earlier versions are kept are such settings.
 
 # AI CLIENTS
 
@@ -143,9 +155,11 @@ fixed cannot be changed.
 # SEARCH
 
 The box at the top right finds a row by its label and by other words for
-it. *Down* goes to what was found and *Enter* opens it: the page scrolls
-to the row, which is lit for a moment, and the keyboard goes to the row's
-first control. Accents make no difference, and a search that finds
+it. What is found takes the place of the page: each setting with the page
+it is on and its own control, so that it can be changed right there. A
+setting whose control only its page holds has a link to it. *Enter* in the
+box opens the first: the page scrolls to the row, which is lit for a
+moment, and the keyboard goes to the row's first control. Accents make no difference, and a search that finds
 nothing says so. A row that this computer does not have is not found.
 A screen reader says the title of a page that Back, Forward
 or a second start of settings goes to, and of a page that a search finds
@@ -463,6 +477,13 @@ with no row.
 	on the taskbar shows the date and the seconds. A zone is found by a
 	city, a country or its name, with or without accents.
 
+*permissions*
+	What each app may do, by kind: a list of the kinds with how many
+	apps have each, and the apps that ask for the chosen one, since when
+	they may, with a check box each. Clearing one takes the permission
+	back, which is *bundle revoke*. Nothing is given back here: an app
+	asks again when it needs it. No AI client is offered the page.
+
 *accessibility*
 	The size of bars and words, contrast, transparency and motion,
 	the color filter, the magnifier, the screen reader, and sticky,
@@ -482,7 +503,8 @@ _/system/settings/desktop.json_, _/system/settings/windowd.json_, _/system/setti
 	The system's, which yours are laid over, with the keys that are fixed.
 
 _~/.local/state/settings-file/changed.json_
-	What was changed in these files in the last 30 days, and by whom.
+	What was changed in these files, and by you for the whole computer, in
+	the last 30 days, and by whom.
 
 _/system/resources/settings/leases/_
 	What each page may change of the whole computer once it is unlocked

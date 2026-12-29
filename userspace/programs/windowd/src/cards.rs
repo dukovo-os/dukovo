@@ -73,6 +73,10 @@ pub const WITHDRAWN_NS: u64 = 2_000_000_000;
 /// that shows in its place, in nanoseconds.
 const JUST_NS: u64 = LONG_HOLD_NS;
 
+/// How many cards are kept that the person alone answers: one shows and the
+/// next of the few kinds waits, so the oldest of so many is long gone.
+const PERSONS_MOST: usize = 16;
+
 /// How far a key scrolls the parts, in rows of the desktop.
 const LINE_ROWS: f64 = 40.0;
 
@@ -182,6 +186,8 @@ fn elsewhere(dress: &Dress, every: &[On], first: On, sheet: &Sheet, look: Look) 
 #[derive(Debug)]
 pub struct Cards {
     queue: Queue<Held>,
+    /// The cards that no program answers which drives the desktop.
+    persons: Vec<Id>,
     shown: Option<Shown>,
     guard: Guard,
     /// How long a card shows with nobody answering it, in nanoseconds.
@@ -222,6 +228,7 @@ impl Cards {
             pressed: None,
             pointer: Point::default(),
             went: None,
+            persons: Vec::new(),
             banners: Vec::new(),
             were: Vec::new(),
             away: false,
@@ -257,6 +264,25 @@ impl Cards {
             self.queue.push(waiting);
         }
         id
+    }
+
+    /// The person alone answers the card `id`: input of a program that drives
+    /// the desktop, as a test's or an aid's, does nothing on it.
+    pub fn is_the_persons(&mut self, id: Id) {
+        if self.persons.len() >= PERSONS_MOST {
+            self.persons.remove(0);
+        }
+        self.persons.push(id);
+    }
+
+    /// Whether the card that shows is one of those.
+    pub fn shows_the_persons(&self) -> bool {
+        self.shown.as_ref().is_some_and(|shown| self.persons.contains(&shown.held.id))
+    }
+
+    /// What was pressed on the card chooses nothing once it is let go.
+    pub fn forget_press(&mut self) {
+        self.pressed = None;
     }
 
     /// Has `sheet` shown at once on every screen, before whatever card

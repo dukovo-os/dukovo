@@ -16,8 +16,9 @@ use crate::key::Key;
 use crate::last::{Last, Remember};
 use crate::look::{Face, Ground, Step, press, title};
 use crate::pages::{Group, PAGES, Page, PutBack, Undoes, home, installed};
+use crate::results;
 use crate::rows::{Owns, Row};
-use crate::search::{Found, found};
+use crate::search::found;
 use crate::store::{Store, StoreCommand};
 
 /// The window's size as it opens, high enough that the tree of the pages
@@ -62,6 +63,8 @@ pub enum WindowCommand {
     Store(StoreCommand),
     /// Goes to the page with this ID.
     Go(&'static str),
+    /// Opens the page with this ID in a window of its own.
+    Another(&'static str),
     /// Goes to a page, and to the row of this name there.
     Find(&'static str, Option<&'static str>),
     /// Goes to an app's own settings, as a search found them.
@@ -72,6 +75,15 @@ pub enum WindowCommand {
     Forward,
     /// Goes to the page of Storage, from a line of Home that warns of a disk.
     ShowStorage,
+    /// Asks whether the update that waits is to restart the computer now.
+    AskRestart,
+    /// Installs it and restarts the computer, after the system asked for the
+    /// administrator.
+    Restart,
+    /// The computer is not restarted, as the person chose.
+    NoRestart,
+    /// Whether that began, or why not.
+    Restarts(Result<(), String>),
     /// Put back, of a change that cannot be: it says why.
     Stays,
     /// What Home says of the computer was read.
@@ -119,12 +131,17 @@ impl Commands for WindowCommand {
         match self {
             WindowCommand::Store(command) => command.id(),
             WindowCommand::Go(_) => "window.go",
+            WindowCommand::Another(_) => "window.another",
             WindowCommand::Find(..) => "window.find",
             WindowCommand::FindIts(_) => "window.find-its",
             WindowCommand::Back => "window.back",
             WindowCommand::Forward => "window.forward",
             WindowCommand::Changes => "window.changes",
             WindowCommand::ShowStorage => "window.show-storage",
+            WindowCommand::AskRestart => "window.ask-restart",
+            WindowCommand::Restart => "window.restart",
+            WindowCommand::NoRestart => "window.no-restart",
+            WindowCommand::Restarts(_) => "window.restarts",
             WindowCommand::Stays => "window.stays",
             WindowCommand::Facts(_) => "window.facts",
             WindowCommand::Forget => "window.forget",
@@ -159,6 +176,7 @@ impl Commands for WindowCommand {
             | WindowCommand::Changed
             | WindowCommand::Elsewhere(_)
             | WindowCommand::Undone(_)
+            | WindowCommand::Restarts(_)
             | WindowCommand::Facts(_) => its.internal(),
             _ => its,
         }
@@ -170,6 +188,7 @@ impl Commands for WindowCommand {
             WindowCommand::Go(_) | WindowCommand::Find(..) | WindowCommand::FindIts(_) => {
                 t!("go-to-page")
             }
+            WindowCommand::Another(_) => t!("open-another"),
             WindowCommand::Back => t!("back"),
             WindowCommand::Forward => t!("forward"),
             WindowCommand::Search | WindowCommand::Asked(_) => t!("search"),
@@ -177,6 +196,8 @@ impl Commands for WindowCommand {
             WindowCommand::PutBack => t!("put-page-back"),
             WindowCommand::Changes => t!("home-all"),
             WindowCommand::ShowStorage => t!("home-show-storage"),
+            WindowCommand::AskRestart => t!("home-restart"),
+            WindowCommand::Restart => t!("home-update-and-restart"),
             WindowCommand::Stays => t!("lately-put-back"),
             WindowCommand::Forget => t!("home-forget"),
             WindowCommand::PinsToo(_) => t!("pins-too"),
@@ -269,6 +290,8 @@ pub struct Frame {
     tree: bool,
     /// While it asks how to put the page back, whether the pins go too.
     asks: Option<bool>,
+    /// Whether it asks if the computer is to restart now.
+    asks_restart: bool,
     /// What undoes the last putting back of what another program keeps.
     undoes: Option<Undoes>,
     /// Why another program did not put back all of what it keeps.
@@ -379,7 +402,17 @@ impl Frame {
     /// The window on the page used last.
     #[must_use]
     pub fn window(store: Shared<Store>, last: Shared<Last>) -> Window<Frame> {
-        let page = Page::named(&last.get().page).or(Page::named(FIRST)).unwrap_or(&PAGES[0]);
+        Frame::window_on(store, last, None)
+    }
+
+    /// A window on `page`, or on the page used last.
+    fn window_on(
+        store: Shared<Store>,
+        last: Shared<Last>,
+        page: Option<&'static Page>,
+    ) -> Window<Frame> {
+        let used = || Page::named(&last.get().page).or(Page::named(FIRST));
+        let page = page.or_else(used).unwrap_or(&PAGES[0]);
         let rows = PAGES.iter().flat_map(|page| (page.rows)());
         let owns = Owns::of_rows(rows, &store);
         let facts = home::Facts::unread(store.get().computer());
@@ -396,13 +429,14 @@ impl Frame {
             lit: None,
             tree: false,
             asks: None,
+            asks_restart: false,
             undoes: None,
             refused: None,
             missing: None,
             said: 0,
             owns,
         };
-        Window::new(frame).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1).unique(())
+        Window::new(frame).size(SIZE.0, SIZE.1).min_size(LEAST.0, LEAST.1)
     }
 
     /// The elements that the pages draw themselves.
@@ -419,7 +453,7 @@ impl Frame {
     fn show(&mut self, to: Spot, cx: &mut Cx<Frame>) {
         self.tree = false;
         self.lit = None;
-        self.asks = None;
+        (self.asks, self.asks_restart) = (None, false);
         self.missing = None;
         let Some(page) = Page::named(to.page) else { return };
         if page.id == home::ID {
@@ -452,6 +486,7 @@ impl Frame {
 
     /// Goes to `to`, from which Back leads here.
     fn go(&mut self, to: Spot, cx: &mut Cx<Frame>) {
+        self.asked.clear();
         let from = self.spot();
         self.show(to, cx);
         self.came(from);
@@ -594,21 +629,6 @@ impl Frame {
         }
     }
 
-    fn suggestions(frame: &Frame, asked: &str) -> Vec<Suggestion<WindowCommand>> {
-        let suggest = |found: Found| {
-            let command = found.command();
-            Suggestion::new(found.title).icon(found.icon).command(command)
-        };
-        let found = found(asked, &frame.store.get());
-        if found.is_empty() && !asked.trim().is_empty() {
-            // A list that does not open would say nothing. Its one line
-            // leaves the words as they are.
-            let none = Suggestion::new(t!("search-none").in_english());
-            return vec![none.command(WindowCommand::Asked(asked.to_owned()))];
-        }
-        found.into_iter().map(suggest).collect()
-    }
-
     /// What is on the window's glass.
     fn bar(&self, narrow: bool) -> Element<WindowCommand> {
         let way = |forward, name, command, pages: &Vec<Spot>| {
@@ -622,7 +642,6 @@ impl Frame {
         });
         let search = search_field(&self.asked, WindowCommand::Asked)
             .placeholder(t!("search"))
-            .suggestions(Self::suggestions)
             .on_submit(WindowCommand::First)
             .id(SEARCH_BOX);
         row![
@@ -678,6 +697,7 @@ impl Frame {
         });
         nav_pane_within(height, &self.page.id, WindowCommand::Go, groups)
             .one_group_at_a_time()
+            .on_middle_press(WindowCommand::Another)
             .accessible_name(t!("pages"))
     }
 
@@ -690,13 +710,18 @@ impl Frame {
         let own = (self.page.id == home::ID)
             .then(|| home::view(&store, &self.last.get(), &self.facts, self.its.is_some()));
         let heading = title(self.title(), TextStyle::heading().size(18.0), 1);
+        // While something is asked for, what it finds is in the page's place.
+        let searches = !self.asked.trim().is_empty();
         let head = std::iter::once(heading.key("title"));
-        let page = scroll(
-            col(head.chain(rows).chain(own.into_iter().flatten())).spacing(APART).padding(AROUND),
-        )
-        .id(self.page.id);
+        let content: Vec<Element<WindowCommand>> = if searches {
+            results::view(&self.asked, &store)
+        } else {
+            head.chain(rows).chain(own.into_iter().flatten()).collect()
+        };
+        let page = scroll(col(content).spacing(APART).padding(AROUND)).id(self.page.id);
         // A page opens at its top, wherever the one before it was scrolled to.
-        let page = page.height(Length::Fill).into_element().key((self.page.id, self.its.clone()));
+        let page = page.height(Length::Fill).into_element();
+        let page = page.key((self.page.id, self.its.clone(), searches));
         let trouble = store.trouble().map(|why| {
             info_bar(InfoKind::Error, why.clone())
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
@@ -706,7 +731,9 @@ impl Frame {
             .missing
             .as_ref()
             .map(|name| info_bar(InfoKind::Info, t!("no-such-page", page = Text::data(name))));
-        col![missing, trouble, page, self.foot(&store, put_back)].spacing(0.0)
+        // What was found is no page to put back.
+        let foot = if searches { Element::empty() } else { self.foot(&store, put_back) };
+        col![missing, trouble, page, foot].spacing(0.0)
     }
 
     fn row(&self, row: &Row, store: &Store) -> Element<WindowCommand> {
@@ -755,6 +782,25 @@ impl Frame {
             .button(WindowCommand::PutBackSo)
             .on_cancel(WindowCommand::Keep)
     }
+
+    /// Asks before the computer restarts for the update that waits.
+    fn restart_question() -> Dialog<WindowCommand> {
+        task_dialog(t!("home-restart-asks"))
+            .content(t!("home-restart-says"))
+            .button(WindowCommand::Restart)
+            .on_cancel(WindowCommand::NoRestart)
+    }
+
+    /// Has the update that waits installed, and the computer restarted.
+    fn restart(&self, cx: &mut Cx<Frame>) {
+        let store = self.store.get();
+        let (computer, launchers) = (store.computer().clone(), store.launchers().to_owned());
+        let work = move || {
+            let (terminal, elevate) = (&computer.terminal, &computer.elevate);
+            computer.starter.update_and_restart(&launchers, terminal, elevate)
+        };
+        cx.spawn_blocking(work, WindowCommand::Restarts);
+    }
 }
 
 impl Component for Frame {
@@ -776,7 +822,11 @@ impl Component for Frame {
             .spacing(0.0)
             .window_title(t!("settings"))
             .help(help_on(self.page.id))
-            .dialog(self.asks.map(|pins| self.question(pins)))
+            .dialog(
+                self.asks
+                    .map(|pins| self.question(pins))
+                    .or_else(|| self.asks_restart.then(Frame::restart_question)),
+            )
             .offer(WindowCommand::Search)
             .offer(WindowCommand::Back)
             .offer(WindowCommand::Forward)
@@ -824,6 +874,10 @@ impl Component for Frame {
                 cx.send(&self.store, command);
             }
             WindowCommand::Go(id) => self.go(Spot::of(id), cx),
+            WindowCommand::Another(id) => {
+                let (store, last) = (self.store.clone(), self.last.clone());
+                cx.open_window(Frame::window_on(store, last, Page::named(id)));
+            }
             WindowCommand::Find(id, row) => self.find(id, row, cx),
             WindowCommand::FindIts(its) => {
                 self.asked.clear();
@@ -853,6 +907,16 @@ impl Component for Frame {
                 self.go(Spot::of("storage"), cx);
                 self.say_page(cx);
             }
+            WindowCommand::AskRestart => self.asks_restart = true,
+            WindowCommand::NoRestart => self.asks_restart = false,
+            WindowCommand::Restart => {
+                self.asks_restart = false;
+                self.restart(cx);
+            }
+            WindowCommand::Restarts(Ok(())) => {}
+            WindowCommand::Restarts(Err(why)) => {
+                cx.show_note(t!("home-not-restarted", why = why));
+            }
             WindowCommand::Stays => {}
             WindowCommand::Facts(mut facts) => {
                 facts.now = cx.now();
@@ -863,10 +927,14 @@ impl Component for Frame {
             }
             WindowCommand::Asked(asked) => {
                 let store = self.store.get();
-                let none =
-                    |asked: &str| !asked.trim().is_empty() && found(asked, &store).is_empty();
-                if none(&asked) && !none(&self.asked) {
-                    cx.announce(t!("search-none"));
+                // How many show is said as it changes.
+                let count =
+                    |asked: &str| (!asked.trim().is_empty()).then(|| found(asked, &store).len());
+                match count(&asked) {
+                    now if now == count(&self.asked) => {}
+                    Some(0) => cx.announce(t!("search-none")),
+                    Some(count) => cx.announce(t!("search-count", count = count)),
+                    None => {}
                 }
                 drop(store);
                 self.asked = asked;

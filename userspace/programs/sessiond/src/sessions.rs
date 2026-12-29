@@ -184,8 +184,8 @@ pub enum Do {
     /// (`screen-terminal`).
     Terminal(Number),
     /// Ask authd to start a terminal in the session that shows the actions
-    /// log (`screen-terminal`).
-    ActionsLog(Number),
+    /// log, or what the AI clients of a name did (`screen-terminal`).
+    ActionsLog(Number, Option<String>),
     /// Ask authd to start an app in the session (`screen-app`).
     App {
         /// The session.
@@ -591,17 +591,17 @@ impl Sessions {
             }
             // What the person asks of the session in front, and of no
             // other: a window server behind hears no keys.
-            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal | Says::ActionsLog
+            Says::Lock | Says::Switch | Says::Console(_) | Says::Terminal | Says::ActionsLog(_)
                 if !in_front =>
             {
                 return Err(OutOfTurn("asked while not in front"));
             }
             // In front is unlocked; a lock is taken as asked first.
-            Says::Terminal | Says::ActionsLog if session.locked => {
+            Says::Terminal | Says::ActionsLog(_) if session.locked => {
                 return Err(OutOfTurn("asked while locked"));
             }
             Says::Terminal => return Ok(vec![Do::Terminal(number)]),
-            Says::ActionsLog => return Ok(vec![Do::ActionsLog(number)]),
+            Says::ActionsLog(client) => return Ok(vec![Do::ActionsLog(number, client)]),
             // An AI client's call may start an app while the person is
             // away; its window server says when a client may act.
             Says::App { serial, id, opens } => {
@@ -1362,10 +1362,14 @@ mod tests {
         let mut sessions = ana_in_front();
         // A terminal is the session in front's, started as its person.
         assert_eq!(sessions.said(40, Says::Terminal, 2 * S), Ok(vec![Do::Terminal(40)]));
-        assert_eq!(sessions.said(40, Says::ActionsLog, 2 * S), Ok(vec![Do::ActionsLog(40)]));
+        for of in [None, Some("Assistant".to_owned())] {
+            let says = Says::ActionsLog(of.clone());
+            assert_eq!(sessions.said(40, says, 2 * S), Ok(vec![Do::ActionsLog(40, of)]));
+        }
         sessions.opened(41, "ben", 3 * S);
         sessions.said(41, Says::Up { terminal: false }, 4 * S).unwrap();
-        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal, Says::ActionsLog] {
+        let log = Says::ActionsLog(None);
+        for says in [Says::Lock, Says::Switch, Says::Console(2), Says::Terminal, log] {
             assert!(sessions.said(41, says, 5 * S).is_err());
         }
         // An AI client's call goes on while the person is elsewhere.

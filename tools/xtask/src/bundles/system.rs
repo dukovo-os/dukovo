@@ -286,6 +286,7 @@ mod tests {
             "desktop.answer-notification AlwaysAsked",
             "desktop.apps Reads",
             "desktop.arrange-windows Changes",
+            "desktop.ask-for-picture AlwaysAsked",
             "desktop.clear-notifications AlwaysAsked",
             "desktop.close-window AlwaysAsked",
             "desktop.desktops Reads",

@@ -15,18 +15,23 @@
 //! takes acts from no other app.
 
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use consent::{Act, DESKTOP};
 use dukui_actions_protocol::{CallNumber, Digest, Shown, Stricter, ToApp};
 
 use super::app::Peer;
 use super::decide::Judges;
-use super::{Calls, Number, Stage};
+use super::{Calls, Number, Open, Stage};
 use crate::grants::Before;
 use crate::now::Now;
 use crate::state::{CardNumber, Does, Link, State};
 use crate::told::Told;
 use crate::who::AppKey;
+
+/// The command of the desktop's with which a client asks the person for a
+/// picture of the screen.
+const ASK_FOR_PICTURE: &str = "desktop.ask-for-picture";
 
 /// A call whose acts the window server was asked for, with no card.
 #[derive(Debug)]
@@ -128,5 +133,21 @@ impl Calls {
         if let Some(open) = number.and_then(|number| self.open.get_mut(number)) {
             open.may_act = Some(serial);
         }
+    }
+
+    /// The person sent the picture `png` for the call whose yes was worth
+    /// `serial`. It goes with the end of that call, and with none if that is
+    /// over.
+    pub fn pictured(&mut self, serial: u32, png: Arc<[u8]>) {
+        let is_its = |open: &&mut Open| open.may_act.is_some_and(|its| its.get() == serial);
+        if let Some(open) = self.open.values_mut().find(is_its) {
+            open.picture = Some(png);
+        }
+    }
+
+    /// Whether the call `open` is one that asks the person for a picture.
+    pub(super) fn asks_for_picture(open: &Open) -> bool {
+        open.app.as_ref().is_some_and(is_desktop)
+            && open.called().is_some_and(|(action, _)| action == ASK_FOR_PICTURE)
     }
 }

@@ -1048,8 +1048,8 @@ with*, *Save as* and *Move to Trash*. When it goes, the picture is saved in
 `~/pictures/screenshots`, or in the folder you chose, and a notification says so.
 A window that hides its contents, and one that runs as the administrator, are a
 plain plate in it. No program can take a picture of the screen unless you allow
-it and pick what it sees, and an AI client that works in your windows can take
-none.
+it and pick what it sees. An AI client can only ask you for one, which you mark
+and send yourself ([AI clients](ai-clients.md#your-desktop)).
 
 With the keys alone, Tab goes through the bar and Space presses a choice. The
 arrows move the frame, or go from window to window or from screen to screen, and

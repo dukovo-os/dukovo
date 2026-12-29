@@ -10,6 +10,9 @@
 //! would ask again. Only a grant is taken back for any program, which makes
 //! less, and the program hears nothing by it: neither whether there was
 //! one, nor which clients and apps there are.
+//!
+//! Settings reads what clients may do and the log for its page about them, and
+//! changes nothing by this.
 
 use actions::manage::{Reply, Request, TYPE_IT};
 use consent::Card;
@@ -63,18 +66,8 @@ impl Broker {
             }
             _ if !types => self.fails(conn, TYPE_IT),
             Request::Stop { .. } => self.fails(conn, TYPE_IT),
-            Request::List => {
-                let list = manage::list(&self.state.grants, &self.state.catalog);
-                self.replies(conn, &list);
-            }
-            Request::Log { since, app, client } => {
-                match self.state.log.read(Filter { since, app, client }) {
-                    Ok(reading) => {
-                        self.stage(conn, Stage::Reads(reading, true));
-                    }
-                    Err(error) => self.fails(conn, &format!("the log cannot be read: {error}")),
-                }
-            }
+            Request::List => self.lists(conn),
+            Request::Log { since, app, client } => self.logs(conn, Filter { since, app, client }),
             Request::Remote { on: None } => {
                 self.replies(conn, &[Reply::Remote { on: self.state.grants.remotes_allowed() }]);
             }
@@ -103,6 +96,32 @@ impl Broker {
                     shows: Box::new(shows),
                 });
             }
+        }
+    }
+
+    /// Answers the one request of Settings' connection `conn`.
+    pub(super) fn shows(&mut self, conn: Conn, line: &[u8]) {
+        match serde_json::from_slice(line) {
+            Ok(Request::List) => self.lists(conn),
+            Ok(Request::Log { since, app, client }) => {
+                self.logs(conn, Filter { since, app, client });
+            }
+            Ok(_) => self.fails(conn, TYPE_IT),
+            Err(error) => self.fails(conn, &format!("the request does not read: {error}")),
+        }
+    }
+
+    /// Answers with what each client may do.
+    fn lists(&mut self, conn: Conn) {
+        let list = manage::list(&self.state.grants, &self.state.catalog);
+        self.replies(conn, &list);
+    }
+
+    /// Answers with the records that `filter` lets through.
+    fn logs(&mut self, conn: Conn, filter: Filter) {
+        match self.state.log.read(filter) {
+            Ok(reading) => self.stage(conn, Stage::Reads(reading, true)),
+            Err(error) => self.fails(conn, &format!("the log cannot be read: {error}")),
         }
     }
 

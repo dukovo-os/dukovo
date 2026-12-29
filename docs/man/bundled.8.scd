@@ -629,7 +629,66 @@ app runs on. *bundle grant* of what is never given for good, as
 bundled notes the hour in which each app was last opened by the person,
 and in which it last used each of these, and nothing else of it. As an app
 starts, each app that nobody has opened for 90 days loses what it was
-allowed in this way, which is in the audit log, and keeps each no.
+allowed in this way, which is in the audit log, and keeps each no. A person
+can keep that from happening to their apps, in Settings.
+
+bundled says *did* with a number, a process of Settings and the serial of an
+event where Settings says that the person did something in its window, and
+windowd answers *ran* where they did: a press that windowd saw there and that
+nothing else counted yet. An AI client's press is none.
+
+# WHAT SETTINGS SHOWS OF PERMISSIONS
+
+Settings alone reads and changes what the person's apps may do, for the
+person who runs it, by these requests. bundled knows it as it does for a
+bundle's settings (WHAT APPS ADD, AND THEIR SETTINGS).
+
+*app-permissions* answers with a line *document* _BYTES_, as many bytes of JSON
+and *ok*. With *follow* behind it, the connection stays open and the document
+comes again each time that it is another: as the person answers an app, as an
+app uses what it may, as one is installed, removed, opened or closed. Each
+account can have eight such connections. The document has at most 512 apps and
+4 MiB:
+
+```
+{"takes-back-idle": true, "apps": [{
+  "id": ID, "name": NAME, "runs": BOOL, "opened": DAY,
+  "permissions": [{
+    "name": KIND, "stands": STANDS, "words": [WORD...], "why": TEXT,
+    "since": DAY, "used": DAY, "closes": BOOL, "keeps": BOOL, "fixed": TEXT
+  }...]
+}...]}
+```
+
+_STANDS_ is *installed*, for what the app has by being installed, *allowed*,
+*once*, *refused* or *not-asked*. _WORD_ is a folder and how it is used, or
+another app. A day is as _2026-12-29_, never the hour, and is *null* where
+bundled knows none: *used* is known for what is asked at use alone. *closes*
+says that the app runs and closes if this is taken back at once, and *keeps*
+that it was taken back and the app has it until it closes. *fixed* says why
+nobody can give it, or is *null*. A permission that an administrator alone
+gives is not listed.
+
+*give-permission* _ID_ _KIND_ _WORDS_ _SERIAL_ gives an app what the person had
+refused it or taken back. _WORDS_ is what the document said it gives, with
+commas between, or *-*: a version that asks for something else by now is
+refused, so that a yes is for what the person saw. The press is their yes, and
+windowd has to have seen it. What is never given for good may be asked for
+again. What the person was never asked is refused: the app asks them.
+_SERIAL_ is that of the event that Settings was told of the press by, or *0*
+where it was told by none, as of a press through a screen reader.
+
+*take-permission* _KIND_ *now*|*closes* _ID_|*-* takes a permission from an
+app, or from every app that has it. With *now* it ends at once, which closes
+an app that runs and has it from its start. With *closes*, such an app has it
+until it closes. What is asked at use ends at once either way, and the app goes
+on. It needs no press.
+
+*take-back-idle* *on*|*off* _SERIAL_ says whether an app that nobody opens for
+90 days loses what it was allowed at use. *off* needs the person's press.
+
+Each of the three is answered with *ok*, or *error* and why, and is a security
+event of the audit log.
 
 # CATALOGS
 
@@ -1130,8 +1189,9 @@ _/system/state/grants/UID_
 _/system/state/permission-uses/UID.uses_
 	When a person's apps were last opened, and last used what they are
 	allowed at use, mode 0600: a line for each, with the app's ID, *opened*
-	or the permission, and the hour in seconds since 1970. A line that does
-	not read is passed over.
+	or the permission, and the hour in seconds since 1970. The line
+	*keep-idle* says that an app which nobody opens keeps what it was
+	allowed. A line that does not read is passed over.
 
 _/system/state/defaults/UID_
 	What each person chose to open files and links with, by their user

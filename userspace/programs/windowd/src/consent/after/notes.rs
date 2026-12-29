@@ -10,7 +10,7 @@ use std::os::fd::{AsFd as _, BorrowedFd};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
-use settings_file::lately::{Changed, Lately, Note, PutBack, Who, put_back};
+use settings_file::lately::{Changed, Lately, Note, PAUSE, PutBack, Who, put_back};
 
 use super::{Changes, now};
 use crate::log;
@@ -42,8 +42,9 @@ pub enum Task {
 /// What it has for windowd.
 #[derive(Debug)]
 pub enum Found {
-    /// What the clients that were stopped changed.
-    Stopped(Vec<Changes>),
+    /// What the clients that were stopped changed, and which those are: also
+    /// clients that worked before windowd was started.
+    Stopped(Vec<Changes>, Vec<Since>),
     /// What went back, or why nothing did.
     Back(Result<PutBack, String>),
     /// What the client of this name changed in its last go, or why that is
@@ -109,7 +110,14 @@ impl Notes {
 fn run(home: &Path, asked: &Receiver<Task>, (says, mut wake): (&Sender<Found>, PipeWriter)) {
     while let Ok(task) = asked.recv() {
         let found = match task {
-            Task::Stopped(stopped) => Found::Stopped(changed(home, stopped)),
+            Task::Stopped(stopped) => {
+                let lately = read(home).unwrap_or_else(|why| {
+                    log::say(&format!("clients: what they changed is not known: {why}"));
+                    Lately::default()
+                });
+                let stopped = at_work_by(&lately, stopped, now());
+                Found::Stopped(changed(&lately, &stopped), stopped)
+            }
             Task::PutBack(stopped) => Found::Back(all_back(home, &stopped)),
             Task::Last(client) => {
                 let keys = |note: &Note| note.keys.clone();
@@ -133,17 +141,37 @@ fn read(home: &Path) -> Result<Lately, String> {
     Lately::read(home).map_err(|err| format!("{}: {err}", Lately::file(home).display()))
 }
 
+/// The clients whose work a Stop at `at` ends, by the notes as well: `known`,
+/// which windowd saw at work, and those that changed something within
+/// [`PAUSE`] before. windowd knows nothing of what was before its own start,
+/// and the notes do. A client's work began with the first change of the go
+/// that goes on, unless windowd saw it earlier.
+fn at_work_by(lately: &Lately, known: Vec<Since>, at: u64) -> Vec<Since> {
+    let mut all = known;
+    for note in lately.notes().iter().filter(|note| at.abs_diff(note.at) <= PAUSE) {
+        let Who::Client { key, name, .. } = &note.who else { continue };
+        // A client of an older system has none, and then it may be another's.
+        if key.is_empty() {
+            continue;
+        }
+        let go = lately.go_of(note.number);
+        let first = lately.notes().iter().find(|note| go.contains(&note.number));
+        let began = first.map_or(note.at, |first| first.at);
+        match all.iter_mut().find(|client| client.key == *key) {
+            Some(client) => client.began = client.began.min(began),
+            None => all.push(Since { key: key.clone(), name: name.clone(), began }),
+        }
+    }
+    all
+}
+
 /// What each of `clients` changed that can go back; none that changed nothing.
-fn changed(home: &Path, clients: Vec<Since>) -> Vec<Changes> {
-    let lately = read(home).unwrap_or_else(|why| {
-        log::say(&format!("clients: what they changed is not known: {why}"));
-        Lately::default()
-    });
-    let of = |client: Since| {
+fn changed(lately: &Lately, clients: &[Since]) -> Vec<Changes> {
+    let of = |client: &Since| {
         let backs = lately.would_go_back(&lately.of_client(&client.key, client.began));
-        Changes { name: client.name, backs }
+        Changes { name: client.name.clone(), backs }
     };
-    clients.into_iter().map(of).filter(|changes| !changes.backs.is_empty()).collect()
+    clients.iter().map(of).filter(|changes| !changes.backs.is_empty()).collect()
 }
 
 /// The notes of the last go of `client`, the oldest first.

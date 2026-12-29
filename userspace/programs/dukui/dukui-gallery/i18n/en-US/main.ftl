@@ -98,6 +98,12 @@ choices-pick = Icon size
 choices-segment = View size
 choices-drop = Print size
 choices-draw = Stamp size
+choices-list = Note size
+choices-notes = { $count ->
+    [0] nobody
+    [one] { $count } app
+   *[other] { $count } apps
+}
 choices-days = Back up on
 choices-locked = Share folder
 size-small = Small
@@ -137,6 +143,16 @@ display-about = Notes you write show up here.
 numbers-pause = Rest
 numbers-go-on = Walk on
 numbers-locked = Fly home
+numbers-walk = The walk of { $value ->
+    [one] yesterday
+   *[other] { $value } days ago
+}
+    .title = Walk
+numbers-maps = Maps
+numbers-walk-more = { $count ->
+    [one] { $count } mile
+   *[other] { $count } miles
+}
 numbers-day = Day
 numbers-walks = Walks
 numbers-longest = Miles
@@ -214,6 +230,7 @@ caption-check = Check box
 caption-switch = Switch
 caption-radio = Radio buttons
 caption-segmented = Segmented control
+caption-listed = Lines in a box
 caption-segmented-narrow = The same with too little room
 caption-dropdown = Combo box
 caption-drawn = Items the app draws
@@ -280,6 +297,8 @@ caption-week = Week with the days that count
 caption-figures = Figures
 caption-figure-tiles = Figures on tiles
 caption-outcomes = How the last ones went
+caption-line-box = Lines whose columns line up
+caption-pill = Ways on from a page
 caption-divider = Divider
 caption-text-table = Table of words
 caption-plate = Plate over a scene, and a cover once it is pressed

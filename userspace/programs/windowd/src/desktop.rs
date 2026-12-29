@@ -14,6 +14,7 @@
 //! ([`crate::manager`]): what it does not keep reaches the program
 //! whose surface is under the pointer, or which has the keyboard.
 
+mod asked_picture;
 mod capturing;
 mod corner;
 mod desktopd;
@@ -707,7 +708,7 @@ where
 
     /// Has the apps run the commands of the buttons in Settings that bundled
     /// asked about, those that the person pressed at most a second before
-    /// `now_ns`, and tells it which.
+    /// `now_ns`, and tells it which they pressed.
     pub fn press_buttons(&mut self, now_ns: u64) {
         for button in self.shell.permissions.take_pressed() {
             let ran = self.shell.press_button(&button, now_ns);
@@ -2555,6 +2556,8 @@ where
             }
             None if tapped => self.ask(Ask::List, at, None),
             Some(Kept::Shortcut) => self.shell.changed.windows = true,
+            Some(Kept::Card { .. })
+                if self.shell.clipboard.inputs.driven && self.shell.cards.shows_the_persons() => {}
             Some(Kept::Card { shift }) => {
                 self.shell.cards.key(&dress, time_ns, code, shift);
                 self.shell.changed.windows = true;
@@ -2612,6 +2615,7 @@ where
         self.settle_captures();
         self.settle_picker(now_ns);
         self.settle_eyedropper();
+        self.settle_asked_picture(now_ns);
         self.shell.shortcuts.set_session(locked, front);
         self.shell.permissions.set_session(locked, front);
         self.shell.cards.set_away(locked || !front || self.picturing.marks());
@@ -2629,6 +2633,7 @@ where
                 } else if !shortcuts.told(now_ns, &dress, cards, id, told)
                     && !permissions.told(now_ns, id, told)
                     && !self.shell.after_told(id, told)
+                    && !self.asked_picture_told(id, told)
                 {
                     self.shell.client_told(now_ns, id, told);
                 }
@@ -2774,6 +2779,11 @@ where
         self.shell.work_waits(waits);
     }
 
+    /// What to wait on for a picture that is made ready for a client.
+    pub fn picture_waited_on(&self) -> Option<BorrowedFd<'_>> {
+        self.shell.consents.pictures.waited_on()
+    }
+
     /// What to wait on for what the clients changed.
     pub fn after_waited_on(&self) -> Option<BorrowedFd<'_>> {
         self.shell.consents.after.waited_on()
@@ -2835,13 +2845,22 @@ where
             return;
         }
         let dress = self.shell.windows.dress().clone();
+        let driven = self.shell.clipboard.inputs.driven;
         let cards = &mut self.shell.cards;
+        let is_none_of_its = driven && cards.shows_the_persons();
         let card = if pressed {
             // A press while another button is held belongs with that one,
             // and one while a program holds the pointer is the program's.
             let holds = matches!(self.shell.held, Some(Held { kind: Kind::Locked { .. }, .. }));
-            cards.press(&dress, time_ns, code, self.held.is_empty() && !holds)
+            let card = cards.press(&dress, time_ns, code, self.held.is_empty() && !holds);
+            if is_none_of_its {
+                cards.forget_press();
+            }
+            card
         } else {
+            if is_none_of_its {
+                cards.forget_press();
+            }
             cards.release(&dress, time_ns, code)
         };
         if card {

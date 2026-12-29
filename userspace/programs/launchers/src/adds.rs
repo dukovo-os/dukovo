@@ -45,7 +45,7 @@ pub const DOCUMENT_MAX: usize = 1 << 20;
 /// document would go beyond it is left out, which bundled logs.
 pub const LIST_BYTES_MAX: usize = 16 << 20;
 
-const TOO_LONG: &str = "the list of what the apps add is too long";
+const TOO_LONG: &str = "what bundled says of the apps is too long";
 
 /// The most characters of why an app's settings cannot be changed.
 const WHY_MAX: usize = 200;
@@ -241,7 +241,7 @@ pub fn read(input: &mut impl BufRead) -> io::Result<Vec<Adds>> {
         let Some(length) = said.strip_prefix("document ") else {
             return ended(&said).map(|()| apps);
         };
-        let text = text_of(input, length)?;
+        let text = text_of(input, length, DOCUMENT_MAX)?;
         bytes += text.len();
         if bytes > LIST_BYTES_MAX || apps.len() == APPS_MAX {
             return Err(bad(TOO_LONG));
@@ -262,13 +262,14 @@ pub fn next(input: &mut impl BufRead) -> io::Result<Adds> {
     let Some(length) = said.strip_prefix("document ") else {
         return ended(&said).and(Err(bad("an answer that ends where more was to come")));
     };
-    Adds::of(&text_of(input, length)?).map_err(bad)
+    Adds::of(&text_of(input, length, DOCUMENT_MAX)?).map_err(bad)
 }
 
-/// The text of a document of `length` bytes, as its line says it.
-fn text_of(input: &mut impl BufRead, length: &str) -> io::Result<String> {
+/// The text of a document of `length` bytes, as its line says it, and of no
+/// more than `most`.
+pub(crate) fn text_of(input: &mut impl BufRead, length: &str, most: usize) -> io::Result<String> {
     let length: usize = length.parse().map_err(|_| bad("a document without its length"))?;
-    if length > DOCUMENT_MAX {
+    if length > most {
         return Err(bad(TOO_LONG));
     }
     let mut text = vec![0; length];
@@ -276,7 +277,8 @@ fn text_of(input: &mut impl BufRead, length: &str) -> io::Result<String> {
     String::from_utf8(text).map_err(|_| bad("a document that is not text"))
 }
 
-/// Reads bundled's answer to a [`set_request`] or a [`press_request`].
+/// Reads bundled's answer to a [`set_request`] or a [`press_request`], and to
+/// a change of what an app may do ([`super::permitted`]).
 ///
 /// # Errors
 ///
@@ -287,13 +289,13 @@ pub fn read_set(input: &mut impl BufRead) -> io::Result<()> {
 }
 
 /// What the last line of an answer says.
-fn ended(said: &str) -> io::Result<()> {
+pub(crate) fn ended(said: &str) -> io::Result<()> {
     if said == "ok" || said.starts_with("ok ") {
         return Ok(());
     }
     match said.strip_prefix("error ") {
         Some(why) => Err(io::Error::other(super::field(why, LINE_MAX))),
-        None => Err(bad("a line that is not of what the apps add")),
+        None => Err(bad("a line that ends no answer of bundled's")),
     }
 }
 

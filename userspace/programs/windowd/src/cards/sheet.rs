@@ -9,8 +9,11 @@
 //! [`window_frame::consent`] draws them.
 
 use std::fmt;
+use std::sync::Arc;
 
 use window_frame::consent::{self, Icon, Kind, Row, Span, Spot, State};
+
+use crate::screen_picture::taking::Pixels;
 
 /// A line of a card in pieces, each written in its way. A piece that a
 /// program chose is one of its own.
@@ -128,6 +131,9 @@ pub enum Part {
     /// Windows laid out on a screen: each place, the name of what goes
     /// there and what there is to say of it.
     Laid(Vec<(consent::Place, String, Words)>),
+    /// A picture that the card is about, and its own width and height: what
+    /// the card shows may be smaller.
+    Picture { shows: Arc<Pixels>, of: (u32, u32) },
     /// A box to tick.
     Tick(&'static str),
     /// Each value whole, behind Details.
@@ -340,7 +346,9 @@ fn lend(part: &Part) -> Lent<'_> {
             let lines = lines.iter().map(|(label, value)| (label.as_str(), value.as_str()));
             Lent { lines: lines.collect(), ..Lent::default() }
         }
-        Part::Line { .. } | Part::Address { .. } | Part::Tick(_) => Lent::default(),
+        Part::Picture { .. } | Part::Line { .. } | Part::Address { .. } | Part::Tick(_) => {
+            Lent::default()
+        }
     }
 }
 
@@ -359,6 +367,11 @@ fn as_part<'a>(part: &'a Part, lent: &'a Lent<'a>, made: Made) -> consent::Part<
         Part::Pick(_) => consent::Part::Pick { rows: &lent.rows, picked: made.picked },
         Part::Tiles(_) => consent::Part::Tiles { tiles: &lent.tiles, picked: made.picked },
         Part::Laid(_) => consent::Part::Laid { places: &lent.places, lines: &lent.says },
+        Part::Picture { shows, .. } => {
+            // No picture on a card has a side that is longer than a screen's.
+            let size = (shows.size.0 as i32, shows.size.1 as i32);
+            consent::Part::Picture { size, pixels: &shows.bytes }
+        }
         Part::Tick(words) => consent::Part::Tick { words, on: made.ticked },
         Part::Details(_) => consent::Part::Details { open: made.open, lines: &lent.lines },
     }

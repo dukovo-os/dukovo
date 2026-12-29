@@ -25,8 +25,8 @@ use crate::shell::Shell;
 
 /// All that goes on in windowd for an AI client, each by what ends it. What a
 /// client can have go on without a call that waits for it joins the list.
-const ACTING_FOR_THE_PERSON: [fn(&mut Shell); 3] =
-    [Shell::take_back_acts, Shell::refuse_cards, Shell::ask_after_stop];
+const ACTING_FOR_THE_PERSON: [fn(&mut Shell); 4] =
+    [Shell::take_back_acts, Shell::refuse_cards, Shell::give_no_picture, Shell::ask_after_stop];
 
 /// Whether the clients are stopped, and what the person did about it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -115,6 +115,11 @@ impl Shell {
     fn take_back_acts(&mut self) {
         self.consents.for_clients.empty();
         self.consents.allowed = None;
+    }
+
+    /// No client gets the picture that the person marks, or looks at, for it.
+    fn give_no_picture(&mut self) {
+        self.consents.pictures.empty();
     }
 
     /// Answers every card of a client's with a no, and takes it away.

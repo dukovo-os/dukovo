@@ -35,7 +35,7 @@ use crate::key::Key::{self, Desktop, Windows};
 use crate::look::{Face, Ground, Press, press};
 use crate::rows::{Leaves, Row, note, own_that_leaves, ticks};
 use crate::store::{Changes, Store, StoreCommand};
-use crate::whole;
+use crate::whole::{self, Changing};
 
 const HOURS: Key = Windows("region.hours");
 const DATE: Key = Windows("region.date");
@@ -332,6 +332,8 @@ struct Clock {
     network: Option<Result<bool, Text>>,
     lock: Lock,
     busy: bool,
+    /// What an administrator is being asked to change, for the notes.
+    changing: Option<Changing>,
     /// Whether the question of the network's clock waits for its answer.
     listening: bool,
     why: Option<Text>,
@@ -351,6 +353,7 @@ impl Clock {
             network: None,
             lock: Lock::default(),
             busy: false,
+            changing: None,
             listening: false,
             why: None,
         };
@@ -385,6 +388,8 @@ impl Clock {
     fn set(&mut self, key: &str, value: &str, cx: &mut Cx<Clock>) {
         (self.busy, self.why) = (true, None);
         let plan = AdministratorPlan::setting(key, value);
+        let sets = [(key.to_owned(), value.to_owned())];
+        self.changing = Some(Changing::by_administrator(&self.store.get(), sets));
         cx.as_administrator(plan, |came| ClockCommand::Changed(lock::outcome(came)));
     }
 
@@ -564,8 +569,14 @@ impl Component for Clock {
             ClockCommand::ByHand(typed) => self.by_hand = typed,
             ClockCommand::Set => self.set_time(cx),
             ClockCommand::Changed(outcome) => {
+                let changing = self.changing.take();
                 match outcome {
-                    Outcome::Done => self.typed.clear(),
+                    Outcome::Done => {
+                        self.typed.clear();
+                        if let Some(changing) = changing {
+                            cx.spawn_blocking(move || changing.note(), |()| ClockCommand::Tick);
+                        }
+                    }
                     Outcome::Canceled => {}
                     Outcome::Failed(why) => {
                         cx.announce(t!("not-changed", why = why.clone()));

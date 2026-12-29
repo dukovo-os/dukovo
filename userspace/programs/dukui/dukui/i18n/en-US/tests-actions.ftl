@@ -142,6 +142,8 @@ outbox-help = Help
 # The stage of src/testing/client_told_tests.rs, whose client is told why
 # nothing opens.
 
+taken-board-take-back = Take back
+own-counter-clear = Clear
 stage-show = Show the screen
 stage-insist = Show the screen in any case
 stage-try = Try the screen

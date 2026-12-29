@@ -11,12 +11,17 @@
 //! ([`Shell::person_did`]). Neither takes the other's part on trust, and no app
 //! asks here for anything.
 //!
+//! What Settings itself may do for a press of the person's alone, such as giving
+//! an app a permission back, bundled asks about in the same way
+//! ([`Told::Did`]) and does itself: no app hears of it.
+//!
 //! An app that runs is sent the event `run`, and its window comes in front. One
 //! that does not run is started in front, and hears of the command as it
 //! binds the protocol. An app whose toolkit does not know the event has its
 //! window come in front, and nothing else.
 //!
 //! [`Told::Press`]: manifest::bundle::permissions::at_use::Told::Press
+//! [`Told::Did`]: manifest::bundle::permissions::at_use::Told::Did
 
 use accounts::request::PressAsked;
 use smithay::desktop::Window;
@@ -37,10 +42,9 @@ pub struct Button {
     pub process: u64,
     /// The serial of the event that it was told of the press by.
     pub serial: u32,
-    /// The bundle's ID of the app.
-    pub bundle: String,
-    /// The command.
-    pub command: String,
+    /// The bundle's ID of the app, and the command that it runs; none for what
+    /// bundled does itself.
+    pub runs: Option<(String, String)>,
 }
 
 impl Shortcuts {
@@ -102,7 +106,7 @@ impl Shell {
     /// Has the app of `button` run its command, if the person pressed it at
     /// most a second before `now_ns`. Returns whether they did.
     pub fn press_button(&mut self, button: &Button, now_ns: u64) -> bool {
-        let Button { process, serial, bundle, command, .. } = button;
+        let Button { process, serial, .. } = button;
         if self.shortcuts.is_away() {
             return false;
         }
@@ -111,6 +115,7 @@ impl Shell {
         if self.person_did(asked, now_ns).is_none_or(|window| window == 0) {
             return false;
         }
+        let Some((bundle, command)) = &button.runs else { return true };
         match self.window_of_app(bundle) {
             Some((window, program)) => {
                 self.go_to(&window);

@@ -62,7 +62,9 @@ started it, never for the file it runs.
 	terminal that the system started, which the shell vouches for and
 	the Enter in that terminal backs. An *actions* that the system's
 	terminal runs itself, as the window of the actions log does, is the
-	person too, for the person's own requests alone.
+	person too, for the person's own requests alone. One that *Settings*
+	runs, which *authd*(8) started, is answered what each client may do and
+	what the log has, for its page, and nothing else.
 
 *A box*
 	Whatever runs in a box that the person started with *actions box*
@@ -178,7 +180,9 @@ these acts, or without a card for an act that may do without one, such as
 showing a window or moving it, where the person need not be asked. What ends
 something, as closing a window or signing out, has a card each time, whatever
 the desktop says of it. actionsd hands the serial to the desktop with the
-call, and ends the connection of any other app that says it acts.
+call, and ends the connection of any other app that says it acts. A picture
+that the person marked and sent for a client comes from windowd as well, under
+that serial, and goes to the client as an image of that call's answer.
 
 An app that holds work which came from a client, and has no connection, asks
 *windowd*(1) for the service. actionsd asks *bundled*(8) which app the

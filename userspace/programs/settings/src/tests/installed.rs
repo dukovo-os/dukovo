@@ -534,7 +534,7 @@ fn a_search_finds_an_app_s_setting_with_the_app_s_name_and_goes_to_it() {
     stage.app.click(Role::SearchField, "Search settings");
     stage.app.type_text("remind");
     stage.app.settle();
-    stage.app.expect(Role::ListItem, "Remind me - Water");
+    stage.app.expect(Role::Link, "Open Remind me - Water");
     stage.app.press("Enter");
     stage.app.settle();
     assert!(stage.is_on("Installed apps, Water, General"));

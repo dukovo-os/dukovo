@@ -55,6 +55,8 @@ pub(super) enum Follows {
     Launchers,
     /// An app's page in Settings.
     Page,
+    /// What the apps may do, for the page of the permissions.
+    Permissions,
 }
 
 /// How long after what a [`Stirs`] told of the next look at it is, for one
@@ -300,6 +302,16 @@ pub(super) fn changed(shared: &Shared, place: Place) {
     for follower in followers(shared).iter() {
         if place == Place::Everyone || place == Place::User(follower.uid) {
             // A full pipe holds a wake that is not yet taken, which does.
+            let _ = (&follower.wake).write(&[0]);
+        }
+    }
+}
+
+/// Has each page of the permissions of `uid`'s look again.
+pub(super) fn permissions_changed(shared: &Shared, uid: u32) {
+    for follower in followers(shared).iter() {
+        if follower.uid == uid && follower.what == Follows::Permissions {
+            // As in `changed`.
             let _ = (&follower.wake).write(&[0]);
         }
     }

@@ -37,6 +37,7 @@ mod help;
 mod home;
 mod installed;
 mod names;
+mod permissions;
 mod screen_capture;
 mod search;
 mod shared;
@@ -419,6 +420,60 @@ fn a_search_finds_a_row_and_goes_to_it() {
     stage.app.advance(Duration::from_secs(2));
     // Nothing is left in the box for the next search.
     assert_eq!(stage.app.find(Role::SearchField, "Search settings").value(), "");
+}
+
+#[test]
+fn what_a_search_finds_can_be_changed_right_there() {
+    let mut stage = Stage::new();
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("letters bigger");
+    stage.app.settle();
+    stage.app.snapshot("results");
+    stage.app.check_accessibility();
+    assert!(stage.said().iter().any(|said| said.contains("result")));
+    // A setting that two pages have is there once.
+    stage.app.click(Role::RadioButton, "Larger");
+    stage.app.settle();
+    assert_eq!(stage.folder.has(Key::Windows("look.size")), Some(json!("larger")));
+    // The page stays as it was, and Enter goes to the row.
+    stage.app.click(Role::SearchField, "Search settings");
+    stage.app.press("Enter");
+    stage.app.settle();
+    assert_eq!(stage.app.find(Role::SearchField, "Search settings").value(), "");
+}
+
+#[test]
+fn a_search_shows_each_setting_with_its_control_at_every_width() {
+    let mut stage = Stage::new();
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("pointer");
+    stage.app.settle();
+    stage.app.snapshot("results-many");
+    stage.app.check_accessibility();
+    stage.app.resize(600, 690);
+    stage.app.settle();
+    stage.app.snapshot("results-narrow");
+    stage.app.check_accessibility();
+}
+
+#[test]
+fn a_middle_press_on_a_page_opens_it_in_a_second_window_that_shows_the_same() {
+    let mut stage = Stage::new();
+    stage.go("Accessibility");
+    stage.go("Taskbar");
+    stage.app.middle_click(Role::TreeItem, "Accessibility");
+    stage.app.settle();
+    assert_eq!(stage.app.windows(), 2);
+    assert!(stage.is_on("Taskbar"));
+    let _ = stage.app.window(1);
+    stage.app.expect(Role::Heading, "Accessibility");
+    stage.app.click(Role::CheckBox, "Less motion");
+    stage.app.settle();
+    let _ = stage.app.window(0);
+    stage.go("Accessibility");
+    assert!(stage.app.find(Role::CheckBox, "Less motion").is_checked());
+    stage.app.press("Ctrl+Shift+N");
+    assert_eq!(stage.app.windows(), 3);
 }
 
 #[test]
@@ -1080,11 +1135,11 @@ fn a_search_of_the_settings_that_finds_nothing_says_so() {
     stage.app.press("Ctrl+F");
     stage.app.type_text("w\u{e0}llpaper");
     stage.app.settle();
-    assert!(stage.app.find_containing(Role::ListItem, "Wallpaper").text().contains("Wallpaper"));
+    stage.app.expect(Role::Heading, "Results for \u{201c}w\u{e0}llpaper\u{201d}");
     stage.app.press("Ctrl+A");
     stage.app.type_text("zzzz");
     stage.app.settle();
-    stage.app.expect(Role::ListItem, "Nothing is called that.");
+    stage.app.expect(Role::Label, "Nothing is called that.");
     assert!(stage.said().contains(&"Nothing is called that.".to_owned()));
     stage.app.press("Enter");
     stage.app.settle();

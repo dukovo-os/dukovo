@@ -12,6 +12,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use consent::Act;
 use dukui_actions_protocol::{Arguments, Document, Message, Target, ToApp, Window};
@@ -381,6 +382,9 @@ pub enum Came {
     Has(AppKey),
     /// The answer of a query, or the reply of a command, not wrapped.
     Value(Value),
+    /// The same, with the picture that the person marked, saw and sent for
+    /// this very call: a PNG.
+    Pictured(Value, Arc<[u8]>),
     /// The command ran.
     Done {
         /// The name of the undo step it left.

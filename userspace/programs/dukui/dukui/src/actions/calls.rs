@@ -569,6 +569,7 @@ impl Calls {
         open: &mut Open,
     ) -> Result<Stage, Halt> {
         let now = (desk.clock)();
+        let _asked_for = context::Calling::by(Some(&open.call.client));
         if desk.away {
             return Err(open.for_app.or(now, End::NotNow));
         }

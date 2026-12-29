@@ -23,7 +23,8 @@ serials of ADR 1202 or a serial that somebody made up.
 - **An act is data, and the card says it.** A card for the desktop's own app
   (`org.dukovo.desktop`) carries a list of `consent::Act`, at most 20: show,
   minimize, close or move a window, arrange windows, make, name or go to a
-  desktop, open an app, lock, sign out, restart, shut down. The window server
+  desktop, open an app, lock, sign out, restart, shut down, and have the person
+  choose a picture. The window server
   writes the sentence from the act, with the window's title as it has it, the
   app from the system's records, and the desktop's name. An arrangement has a
   small picture. What actionsd wrote beside it is not shown for it.
@@ -55,7 +56,9 @@ serials of ADR 1202 or a serial that somebody made up.
   its cards alone are answered by the person's own hand and hidden by the lock,
   and puts back only what the notes give the stopped clients since each began.
   A client is known in the notes by its key, which actionsd hands on as it names
-  the client. A job of authd's stops between two of its parts, never within one:
+  the client. The notes also say which clients worked before the window server was
+  started again. No program that drives the desktop answers the question. A job of
+  authd's stops between two of its parts, never within one:
   half a part would leave the system as nobody had asked for it.
 - **A text that a client puts on the clipboard says so.** It is a copy of the
   window server's own with one kind of data more, `application/x-dukovo-ai-client`,
@@ -84,6 +87,9 @@ serials of ADR 1202 or a serial that somebody made up.
   since two clients can have one name. Put back and a client's own undo go by
   the notes: a key goes back only while it has the value that the change left,
   and not past what somebody else chose between.
+  Settings notes a change of the whole computer as well, with the administrator
+  who allowed it. That one goes back on its page alone, where the system asks an
+  administrator again (ADR 1272).
 - **Four quick settings have no such note, and their cards say so.** The volume,
   the brightness, the power mode and do not disturb stand in no file of the
   person's: sessiond and notifyd hold how they are at the moment. The person
@@ -92,6 +98,21 @@ serials of ADR 1202 or a serial that somebody made up.
   and do not disturb last longer, and can have a note once the service that
   holds each keeps who changed it. Until then the card of all four says that the
   person puts them back themselves, and that "Changed lately" does not list them.
+- **A client asks for a picture, and the person makes it.** Its yes only starts
+  the marking of ADR 1211, with a part, a window or a screen and nothing that
+  copies or opens. The picture is then on a second card, as it would go, with
+  *Send*, *Choose again…* and *Don't send*, on which the keyboard rests. Until
+  the press on *Send* it is in the window server alone. It goes to actionsd over
+  the connection of the cards, under the serial of the yes, and from there with
+  the answer of that one call: desktopd hears that it was sent and never has it.
+  No file of it is written and the person's clipboard does not get it. A program
+  that drives the desktop, also an aid that presses for the person, can neither
+  mark nor send for a client. Its longer edge is 2,000 pixels at the most, which
+  a model reads as well as more.
+- **Never in it** is what no app's capture has (ADR 1274), and a window in which
+  the person is typing a password, for as long as they do. The first card says
+  so. A person who leaves the marking or does not send gives no picture, and the
+  client hears that and not why.
 - **What is no act stays the desktop's.** The quick settings and the
   notifications touch no window: actionsd's card alone stands before them.
   `for_clients::QUICK` names how strictly each quick setting is asked about, and
@@ -111,8 +132,10 @@ serials of ADR 1202 or a serial that somebody made up.
   since ADR 1202. A client cannot reach that: its calls come as acts.
 - A window has a second number, `number`, that is given once and never again
   while the machine runs. The ID that desktopd has is that of a connection.
-- To choose a picture of the screen for a client has its act and its words, and
-  is refused.
+- A picture that the person sent is with the client and with whoever runs its
+  model. No Stop takes it back.
+- A window server that cannot see a password field, as in a program that tells
+  nothing of its fields, shows what the program itself shows there: dots.
 - Two boot tests have a client work as the person allows it, by what the screen
   reader says of each card: `ai-desktop` on the windows and the quick settings,
   behind the lock and with Stop in the middle, and `ai-settings` on the

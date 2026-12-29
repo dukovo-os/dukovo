@@ -19,7 +19,12 @@ fn serial(number: u32) -> Option<NonZeroU32> {
 
 /// The desktop's own app.
 fn desktop() -> App {
+    let mut picture = action("desktop.ask-for-picture", "command", "change", &json!({}));
+    picture["output_schema"] = json!({"type": "string"});
+    picture["output_wrapped"] = true.into();
+    picture["long"] = true.into();
     let list = [
+        picture,
         action("window.list", "query", "read", &json!({})),
         action("window.show", "command", "view", &json!({})),
         action("window.move", "command", "change", &json!({})),
@@ -238,4 +243,67 @@ fn a_change_of_the_desktop_has_a_card_until_the_person_relaxes_it() {
     let call = world.app_runs_call(link);
     world.app_says(link, FromApp::Ready { call, shown });
     assert_eq!((world.loosened().len(), world.cards()), (1, Vec::new()));
+}
+
+/// What the desktop answers once the person sent a picture.
+const SENT: &str = "The person sent a picture.";
+
+/// Two clients that ask for a picture at a time, and the person says yes to
+/// the first under the serial 9 and to the second under 10.
+fn two_ask_for_a_picture(name: &str) -> (World, Link, [(Asker, CallNumber); 2]) {
+    let (mut world, first) = world(name, Vec::new());
+    let second = world.person_with(6, &[&desktop()]);
+    let link = world.desktop_comes();
+    let mut asked = Vec::new();
+    for (client, worth) in [(first, serial(9)), (second, serial(10))] {
+        let asker = world.do_window(client, "desktop.ask-for-picture");
+        let act = Act::ChoosePicture { reason: "To see the error".into() };
+        let call = world.app_words(link, &with_acts(&[act]));
+        let (card, _) = world.card();
+        world.calls.may_act(card, worth.unwrap());
+        world.answer(card, Answer::Allowed);
+        assert_eq!(world.app_hears(link).len(), 1);
+        asked.push((asker, call));
+    }
+    (world, link, asked.try_into().unwrap())
+}
+
+fn png(byte: u8) -> std::sync::Arc<[u8]> {
+    vec![byte; 3].into()
+}
+
+#[test]
+fn the_picture_that_the_person_sent_goes_with_the_end_of_its_own_call() {
+    let (mut world, link, [(first, call), (second, other)]) = two_ask_for_a_picture("picture");
+    world.calls.pictured(10, png(2));
+    world.calls.pictured(9, png(1));
+    // A serial that no yes was worth.
+    world.calls.pictured(11, png(3));
+    assert_eq!(world.came_for(first), [], "nothing is told before the desktop answers");
+    world.app_ends(link, call, End::Value { value: json!(SENT) });
+    world.app_ends(link, other, End::Value { value: json!(SENT) });
+    assert_eq!(world.came_for(first), [Came::Pictured(json!(SENT), png(1))]);
+    assert_eq!(world.came_for(second), [Came::Pictured(json!(SENT), png(2))]);
+    world.is_at_rest();
+}
+
+#[test]
+fn a_picture_that_was_lost_is_not_told_as_sent() {
+    let (mut world, link, [(first, call), (second, other)]) = two_ask_for_a_picture("lost");
+    world.app_ends(link, call, End::Value { value: json!(SENT) });
+    let lost = "The picture that the person sent was lost. Ask them again.";
+    world.told(first, Told::App(lost.into()));
+    // The picture of a call that is over goes with no other's end.
+    world.calls.pictured(9, png(1));
+    world.app_ends(link, other, End::Value { value: json!(SENT) });
+    world.told(second, Told::App(lost.into()));
+    world.is_at_rest();
+}
+
+#[test]
+fn a_client_whose_person_sent_no_picture_gets_none() {
+    let (mut world, link, [(first, call), _]) = two_ask_for_a_picture("no-picture");
+    world.calls.pictured(9, png(1));
+    world.app_ends(link, call, End::Failed { why: "The person gave no picture.".into() });
+    world.told(first, Told::App("The person gave no picture.".into()));
 }

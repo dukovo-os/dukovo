@@ -82,7 +82,7 @@ type Place = (String, String);
 /// The apps' own pictures, by their IDs, and none for one that has none. Two
 /// answers are never taken for the same.
 #[derive(Clone, Debug)]
-struct Pictures(Vec<(String, Option<Image>)>);
+pub(super) struct Pictures(pub(super) Vec<(String, Option<Image>)>);
 
 impl PartialEq for Pictures {
     fn eq(&self, _: &Pictures) -> bool {
@@ -382,6 +382,31 @@ pub(crate) fn languages() -> Vec<String> {
 pub(crate) fn pages_of(adds: &Adds) -> Vec<SettingsPage> {
     let languages = languages();
     adds.pages(&languages.iter().map(String::as_str).collect::<Vec<_>>())
+}
+
+/// What reads the pictures of the apps that `store` has launchers of, for a
+/// thread that may wait.
+pub(super) fn pictures(store: &Store) -> impl FnOnce() -> Pictures + Send + 'static {
+    let mut asks: Vec<(String, String, String)> = Vec::new();
+    for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
+        let id = app_id(launcher);
+        if asks.len() < PICTURES_MOST && !asks.iter().any(|(its, ..)| its == id) {
+            asks.push((id.to_owned(), launcher.id.clone(), launcher.icon.clone()));
+        }
+    }
+    let asked = Asked::of(store);
+    move || Pictures(asked.pictures(asks))
+}
+
+/// The picture `own` of the app `id`, or the plain one of an app that has
+/// none, with the wrench on that of an app in the making.
+pub(super) fn picture<C: Commands>(own: Option<&Image>, id: &str, size: f64) -> Element<C> {
+    let side = Length::Fixed(size);
+    let its = match own {
+        Some(own) => dukui::image::decorative(own.clone()).width(side).height(side),
+        None => dukui::icon::decorative("application-x-executable").width(side).height(side),
+    };
+    if manifest::bundle::is_developed(id) { app_icon::developed(its, size) } else { its }
 }
 
 /// The ID of the app that the launcher `launcher` is one of.

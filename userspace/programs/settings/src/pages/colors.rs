@@ -73,6 +73,7 @@ fn rows() -> Vec<Row> {
             ],
         )
         .across()
+        .also(t!("also-theme"))
         .ai(Ai::Change),
         own("theme-hours", [LIGHT_FROM, DARK_FROM], Hours::new)
             .words(t!("light-from"))
@@ -96,6 +97,7 @@ fn rows() -> Vec<Row> {
         )
         .across()
         .dimmed(in_contrast)
+        .also(t!("also-transparency"))
         .ai(Ai::Change),
         heading(t!("size-and-motion")),
         choice(
@@ -108,6 +110,7 @@ fn rows() -> Vec<Row> {
             ],
         )
         .across()
+        .also(t!("also-text-size"))
         .ai(Ai::Change),
         choice(
             Windows("look.motion"),
@@ -115,6 +118,7 @@ fn rows() -> Vec<Row> {
             [("full", t!("motion-full")), ("reduced", t!("motion-reduced"))],
         )
         .across()
+        .also(t!("also-motion"))
         .ai(Ai::Change),
     ]
 }

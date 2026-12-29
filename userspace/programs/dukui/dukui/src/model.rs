@@ -214,6 +214,12 @@ impl<T: Model> Shared<T> {
         self.0.id
     }
 
+    /// The model, for the runtime of an app that it was made before.
+    #[cfg(feature = "testing")]
+    pub(crate) fn untyped(&self) -> Rc<dyn AnyModel> {
+        Rc::clone(&self.0) as _
+    }
+
     /// The model, for a change outside its own `run`: a document's edit,
     /// which the runtime is told of apart.
     ///

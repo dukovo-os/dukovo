@@ -1144,7 +1144,7 @@ fn a_card_is_said_as_it_appears_and_the_keys_on_it_are_read() {
     // The card is a dialog of the desktop's, whose keys are on the button
     // that says no.
     world.chord(KEY_LEFTMETA, KEY_A);
-    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Cancel, button"]);
+    assert_eq!(says_of_own(&mut own, world.reader_told(&reader)), ["Don't allow, button"]);
     let dialog = own.order().into_iter().filter_map(|id| own.node(id));
     let dialog = dialog.filter(|node| node.role == Role::AlertDialog).count();
     assert_eq!(dialog, 1);

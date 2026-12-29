@@ -476,6 +476,8 @@ impl World {
             actions: ACTIONS,
             bundle: BUNDLE,
             shell: NUKESH,
+            settings: None,
+            authd: None,
             terminal: consent::App { id: "org.dukovo.terminal".into(), name: "Terminal".into() },
             managed: Vec::new(),
             in_conversation: Vec::new(),

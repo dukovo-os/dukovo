@@ -310,6 +310,38 @@ impl<C> NavPane<C> {
         self
     }
 
+    /// Sends the command that `make` gives for a row's value when the middle
+    /// button presses the row, as to open its page in a window of its own.
+    /// The value is of the type that the pane's rows have.
+    ///
+    /// ```
+    /// use dukui::SetsValue;
+    /// use dukui::prelude::*;
+    ///
+    /// fn pages<C>(open: usize, show: fn(usize) -> C, another: fn(usize) -> C) -> Element<C>
+    /// where
+    ///     C: Commands + SetsValue<usize>,
+    /// {
+    ///     let sound = nav_item("audio-volume-high", Text::verbatim("Sound"), 0);
+    ///     nav_pane(&open, show, [sound]).on_middle_press(another).into_element()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn on_middle_press<G, V>(mut self, make: impl Fn(V) -> G) -> NavPane<C>
+    where
+        C: Uses<G>,
+        G: Commands,
+        V: Clone + 'static,
+    {
+        let route = C::route();
+        for meta in Rc::make_mut(&mut self.metas).iter_mut().filter(|meta| meta.act.is_some()) {
+            if let Some(value) = meta.value.as_ref().and_then(|value| value.downcast_ref::<V>()) {
+                meta.middle = Some(Act::new(Rc::new(make(value.clone())), route));
+            }
+        }
+        self
+    }
+
     /// Makes a window of pages: `page`, the one whose row is marked, stands
     /// beside the pane. It takes the rest of the window and scrolls where it
     /// is too long, and another page begins at its top. A window too narrow
@@ -450,7 +482,7 @@ pub fn nav_pane<C, G, V>(
 where
     C: Uses<G>,
     G: Commands + SetsValue<V>,
-    V: Clone + PartialEq,
+    V: Clone + PartialEq + 'static,
 {
     pane(None, value, make, items)
 }
@@ -472,7 +504,7 @@ pub fn nav_pane_within<C, G, V>(
 where
     C: Uses<G>,
     G: Commands + SetsValue<V>,
-    V: Clone + PartialEq,
+    V: Clone + PartialEq + 'static,
 {
     pane(Some(height), value, make, items)
 }
@@ -488,7 +520,7 @@ fn pane<C, G, V>(
 where
     C: Uses<G>,
     G: Commands + SetsValue<V>,
-    V: Clone + PartialEq,
+    V: Clone + PartialEq + 'static,
 {
     let shown = make(value.clone());
     debug_assert!(
@@ -536,7 +568,7 @@ where
 /// Adds `item` and the rows inside it to `out`, in the order they show,
 /// and stops at the most rows and levels a pane has, marking `cut` when
 /// it leaves a row out.
-fn flatten<V: PartialEq>(
+fn flatten<V: Clone + PartialEq + 'static>(
     item: NavItem<V>,
     parent: Option<usize>,
     depth: usize,
@@ -560,6 +592,8 @@ fn flatten<V: PartialEq>(
         drawn: item.drawn,
         label: item.label,
         act: item.value.as_ref().map(act_of),
+        value: item.value.clone().map(|value| Rc::new(value) as Rc<dyn Any>),
+        middle: None,
         selected: item.value.as_ref().is_some_and(|own| own == current),
         deeper: item.deeper,
         apart: item.apart,
@@ -588,6 +622,10 @@ struct Meta {
     label: Text,
     /// What choosing the row sends; none for a header.
     act: Option<Act>,
+    /// The row's value, for `.on_middle_press`.
+    value: Option<Rc<dyn Any>>,
+    /// What a press of the middle button sends.
+    middle: Option<Act>,
     selected: bool,
     /// Choosing it goes somewhere though it is marked.
     deeper: bool,
@@ -1427,6 +1465,15 @@ impl AnyWidget for RowWidget {
     fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
         if self.is_header() {
             return Handled::No;
+        }
+        if let Event::Pointer(pointer) = event
+            && pointer.phase() == PointerPhase::Down
+            && pointer.button() == Some(PointerButton::Middle)
+            && self.shown.available
+            && let Some(act) = &self.kind.meta.middle
+        {
+            cx.send(act.clone());
+            return Handled::Yes;
         }
         // The pane opens and closes a group.
         if self.kind.meta.group {

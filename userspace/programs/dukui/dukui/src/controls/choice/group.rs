@@ -3,7 +3,8 @@
 
 //! The groups of items a choice or a set of choices shows: radio buttons
 //! one under the other, check boxes, buttons side by side in one strip,
-//! or items the app draws, side by side in as many rows as they need.
+//! items the app draws, side by side in as many rows as they need, or lines
+//! in a box (`listed`).
 //!
 //! A group holds an item for each choice, and each item holds the command
 //! that picks it, so a press on an item sends that command and the group
@@ -24,11 +25,13 @@ use dukui_render::stroke::StrokeStyle;
 use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
+use super::super::lines::paint_ground;
 use super::super::look::{
     Emphasis, Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start,
     same_act, two_stops,
 };
 use super::super::toggle::{BOX, GAP, paint_box};
+use super::listed;
 use crate::access::{self, Action, Role, State};
 use crate::command::label_message;
 use crate::element::{Act, ElementKind};
@@ -73,6 +76,8 @@ pub(super) enum Shape {
     Row,
     /// The same with one gap both ways: items the app draws.
     Flow,
+    /// One under the other in a box, each as wide as the box.
+    Lines,
 }
 
 /// What an item draws at its start.
@@ -86,6 +91,8 @@ pub(super) enum Mark {
     Segment,
     /// None: the item's one child, which the app made, is all it shows.
     Drawn,
+    /// None: the item is a line, which is on the selection when chosen.
+    Line,
 }
 
 /// Where an item is in its group, which tells a strip's button which of
@@ -138,7 +145,7 @@ impl GroupKind {
     /// The group of a single choice's items.
     pub(super) fn of_choice(shown: Act, shape: Shape, raised: Vec<usize>) -> GroupKind {
         let focus = match shape {
-            Shape::Column | Shape::Row | Shape::Flow => Focus::Chooser,
+            Shape::Column | Shape::Row | Shape::Flow | Shape::Lines => Focus::Chooser,
             Shape::Strip => Focus::Group,
         };
         GroupKind { shown, shape, role: Role::RadioGroup, focus, raised }
@@ -147,7 +154,7 @@ impl GroupKind {
     /// The group of the items of a set.
     pub(super) fn of_set(shown: Act, shape: Shape, raised: Vec<usize>) -> GroupKind {
         let focus = match shape {
-            Shape::Column | Shape::Row | Shape::Flow => Focus::None,
+            Shape::Column | Shape::Row | Shape::Flow | Shape::Lines => Focus::None,
             Shape::Strip => Focus::Group,
         };
         GroupKind { shown, shape, role: Role::Group, focus, raised }
@@ -299,6 +306,7 @@ impl AnyWidget for GroupWidget {
         match self.kind.shape {
             Shape::Column => Self::lay_out_column(cx, room),
             Shape::Strip => Self::lay_out_strip(cx, room),
+            Shape::Lines => listed::lay_out_box(cx, room),
             Shape::Row => {
                 let below = cx.spacing(Space::Label);
                 Self::lay_out_flow(cx, room, (RADIO_GAP, below), false)
@@ -312,6 +320,9 @@ impl AnyWidget for GroupWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
+        if self.kind.shape == Shape::Lines {
+            paint_ground(cx, painter, cx.bounds());
+        }
         let raised = &self.kind.raised;
         (0..cx.len()).filter(|index| !raised.contains(index)).for_each(|index| {
             cx.paint_child(index, painter);
@@ -351,7 +362,7 @@ pub(super) struct ItemKind {
     pub(super) gate: Act,
     pub(super) on: bool,
     pub(super) place: Place,
-    /// What a drawn item shows beyond its name.
+    /// What a drawn item, or a line of a box, shows beyond its name.
     pub(super) description: Option<Text>,
     /// What a drawn item sends when it is pressed twice, or with Enter.
     pub(super) activation: Option<Act>,
@@ -527,6 +538,7 @@ impl AnyWidget for ItemWidget {
                 cx.place(0, Point::new(0.0, 0.0), size);
                 room.fit(size)
             }
+            Mark::Line => listed::lay_out_line(cx, room),
         }
     }
 
@@ -542,6 +554,12 @@ impl AnyWidget for ItemWidget {
                     cx.item(painter, state, bounds.inset(-DRAWN_HOVER));
                 }
                 cx.paint_child(0, painter);
+            }
+            Mark::Line => {
+                let hovered = self.touch.hovered && self.shown.available;
+                let state = LookState { hovered, selected: self.kind.on, ..LookState::default() };
+                cx.item(painter, state, bounds);
+                cx.paint_child_of_item(0, state.selected, painter);
             }
         });
     }
@@ -580,6 +598,12 @@ impl AnyWidget for ItemWidget {
             match &self.kind.description {
                 Some(description) => node.set_description(description.clone()),
                 None => node.set_undescribed(),
+            }
+        }
+        if self.kind.mark == Mark::Line {
+            node.leave_content_out();
+            if let Some(trailing) = &self.kind.description {
+                node.set_description(trailing.clone());
             }
         }
         if self.kind.on {

@@ -42,7 +42,7 @@ use manifest::bundle::permissions::at_use::{self, Ask, Kind, Said as Answered, S
 use manifest::bundle::permissions::{self, Tier};
 
 use super::runs::{self, Held};
-use super::{Shared, account, now, record, save_grants, write_whole};
+use super::{Shared, account, menus, now, record, save_grants, write_whole};
 use crate::bundles::grants::{Grant, Said};
 use crate::bundles::protocol::Started;
 use crate::bundles::registry::Place;
@@ -152,16 +152,38 @@ impl Links {
     ///
     /// Why the app runs nothing, for the person.
     pub(super) fn press(&self, uid: u32, settings: u64, pressed: &Pressed) -> Result<(), String> {
+        let Pressed { id, command, serial, .. } = pressed;
+        self.ask(uid, |number| Told::Press {
+            number,
+            process: settings,
+            serial: *serial,
+            id: id.clone(),
+            command: command.clone(),
+        })
+    }
+
+    /// Whether the person did something in a window of the process `settings` of
+    /// `uid`'s a moment ago, by the event with `serial`. It is spent with the
+    /// answer.
+    ///
+    /// # Errors
+    ///
+    /// Why not, for the person.
+    pub(super) fn person_did(&self, uid: u32, settings: u64, serial: u32) -> Result<(), String> {
+        self.ask(uid, |number| Told::Did { number, process: settings, serial })
+    }
+
+    /// Asks each window server of `uid`'s what `told` makes of the number of the
+    /// question, until one says yes.
+    fn ask(&self, uid: u32, told: impl Fn(u64) -> Told) -> Result<(), String> {
         let links: Vec<Arc<Link>> =
             locked(&self.0).iter().filter(|link| link.uid == uid).cloned().collect();
         if links.is_empty() {
             return Err("no desktop says what you pressed".into());
         }
         let (says, said) = mpsc::channel();
-        let asked: Vec<(&Arc<Link>, u64)> = links
-            .iter()
-            .filter_map(|link| Some((link, link.ask_press(settings, pressed, &says)?)))
-            .collect();
+        let asked: Vec<(&Arc<Link>, u64)> =
+            links.iter().filter_map(|link| Some((link, link.ask(&told, &says)?))).collect();
         drop(says);
         let ran = any_yes(&said, PRESS_WAIT);
         for (link, number) in asked {
@@ -205,8 +227,9 @@ fn stands_for(shared: &Shared, uid: u32, held: &Held, kind: Kind) -> State {
 }
 
 /// Tells each window server of `uid`'s where the permissions of its apps
-/// stand, for `id` alone if it names one.
+/// stand, for `id` alone if it names one, and has Settings look again.
 pub(super) fn changed(shared: &Shared, uid: u32, id: Option<&str>) {
+    menus::permissions_changed(shared, uid);
     let links: Vec<Arc<Link>> =
         locked(&shared.links.0).iter().filter(|link| link.uid == uid).cloned().collect();
     for link in links {
@@ -301,12 +324,13 @@ impl Link {
             Ask::Answer { process, kind, said } => {
                 answered(shared, self.uid, process, kind, said);
                 self.tell(shared, process, None);
+                menus::permissions_changed(shared, self.uid);
             }
             Ask::Used { process, kind } => {
                 if let Some(held) = runs::held(shared, self.uid, process)
                     && stands_for(shared, self.uid, &held, kind).gives()
                 {
-                    shared.uses.change(self.uid, |uses| uses.used(&held.id, kind, now()));
+                    used(shared, self.uid, &held.id, kind);
                 }
             }
             Ask::Locked => end_once(shared, self.uid),
@@ -320,10 +344,10 @@ impl Link {
         }
     }
 
-    /// Asks the server about `pressed` in a window of the process `process`,
-    /// which `says` is to have the answer of. Returns the question's number, or
-    /// none if it cannot be asked.
-    fn ask_press(&self, process: u64, pressed: &Pressed, says: &Sender<bool>) -> Option<u64> {
+    /// Asks the server what `told` makes of the question's number, which `says`
+    /// is to have the answer of. Returns the number, or none if it cannot be
+    /// asked.
+    fn ask(&self, told: impl Fn(u64) -> Told, says: &Sender<bool>) -> Option<u64> {
         let number = {
             let mut presses = locked(&self.presses);
             if presses.waits.len() >= PRESSES_MAX {
@@ -334,10 +358,8 @@ impl Link {
             presses.waits.push((number, says.clone()));
             number
         };
-        let (id, command) = (pressed.id.clone(), pressed.command.clone());
-        let press = Told::Press { number, process, serial: pressed.serial, id, command };
         let writer = locked(&self.writer);
-        if runs::send(&writer, press.line().as_bytes(), &[]).is_err() {
+        if runs::send(&writer, told(number).line().as_bytes(), &[]).is_err() {
             // Part of a line may have gone, so nothing more can be said.
             let _ = writer.shutdown(std::net::Shutdown::Both);
             locked(&self.presses).waits.retain(|(waits, _)| *waits != number);
@@ -448,6 +470,12 @@ fn answered(shared: &Shared, uid: u32, process: u64, kind: Kind, said: Answered)
     }
 }
 
+/// The app `id` of `uid`'s used `kind`, which it may.
+pub(super) fn used(shared: &Shared, uid: u32, id: &str, kind: Kind) {
+    shared.uses.change(uid, |uses| uses.used(id, kind, now()));
+    menus::permissions_changed(shared, uid);
+}
+
 /// When each person last opened and used what, as [`uses`] keeps it.
 #[derive(Default)]
 pub(super) struct AllUses(Mutex<std::collections::BTreeMap<u32, Uses>>);
@@ -486,6 +514,11 @@ impl AllUses {
         }
     }
 
+    /// What is known of `uid`'s.
+    pub(super) fn of(&self, uid: u32) -> Uses {
+        self.with(uid, |uses| uses.clone())
+    }
+
     /// Forgets the person `uid`.
     pub(super) fn forget_person(&self, uid: u32) {
         locked(&self.0).remove(&uid);
@@ -520,8 +553,17 @@ pub(super) fn opened(shared: &Shared, uid: u32, id: &str, how: Started) {
     }
 }
 
+/// The person `uid` wants what [`opened`] takes back from the apps that nobody
+/// opens taken back, or with `on` off, does not.
+pub(super) fn set_takes_back_idle(shared: &Shared, uid: u32, on: bool) {
+    shared.uses.change(uid, |uses| uses.set_takes_back_idle(on));
+    take_back_idle(shared, uid);
+    menus::permissions_changed(shared, uid);
+}
+
 /// Takes back what each app of `uid`'s was allowed while it ran, if nobody
-/// opened it for [`uses::IDLE`]. The person is asked again when it wants it.
+/// opened it for [`uses::IDLE`], unless the person does not want that. They are
+/// asked again when the app wants it.
 fn take_back_idle(shared: &Shared, uid: u32) {
     let now = now();
     let at_use = |name: &str| permissions::find(name).is_some_and(|p| p.tier == Tier::AtUse);
@@ -530,6 +572,9 @@ fn take_back_idle(shared: &Shared, uid: u32) {
         let mut grants = shared.grants();
         let Some(records) = grants.0.get_mut(&uid) else { return };
         shared.uses.with(uid, |uses| {
+            if !uses.takes_back_idle() {
+                return;
+            }
             records.retain(|record| {
                 let grant = &record.grant;
                 let goes = grant.said == Said::Allow

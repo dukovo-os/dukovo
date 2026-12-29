@@ -17,6 +17,7 @@
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+#[cfg(feature = "testing")]
 use crate::kept::{ALL, PICTURES};
 use crate::picture::Picture;
 

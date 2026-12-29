@@ -27,6 +27,12 @@ use crate::{change, read, with, without};
 /// The settings files whose changes are noted.
 pub const FILES: [&str; 4] = ["desktop.json", "documents.json", "files.json", "windowd.json"];
 
+/// What a note has in the place of a file for the settings of the whole
+/// computer, which an administrator's yes changed. Its keys are one word each,
+/// by which authd(8) lists them, such as `time.zone`, and its values are words.
+/// They are in files of the system's, so [`put_back`] leaves them.
+pub const COMPUTER: &str = "computer";
+
 /// How long a note is kept, in seconds.
 const KEPT: u64 = 30 * 24 * 60 * 60;
 
@@ -69,7 +75,10 @@ pub enum Who {
     /// An app, by its ID.
     App(String),
     /// An administrator of the computer.
-    Administrator,
+    Administrator {
+        /// Whether that is the person whose notes these are.
+        is_person: bool,
+    },
     /// Nobody knows: the file was found to hold something else.
     Unknown,
 }
@@ -96,7 +105,7 @@ pub struct Note {
     pub at: u64,
     /// Who made it.
     pub who: Who,
-    /// The settings file, one of [`FILES`].
+    /// The settings file, one of [`FILES`], or [`COMPUTER`].
     pub file: &'static str,
     /// The keys that changed.
     pub keys: Vec<Changed>,
@@ -117,6 +126,9 @@ pub enum Stays {
     ChangedSince,
     /// What it was is too long to have been noted.
     NotNoted,
+    /// It is a setting of the whole computer, which goes back on its page with
+    /// an administrator's yes.
+    OfComputer,
 }
 
 /// What became of putting back.
@@ -152,7 +164,9 @@ impl Who {
                 said
             }
             Who::App(id) => json!({"is": "app", "id": id}),
-            Who::Administrator => json!({"is": "administrator"}),
+            Who::Administrator { is_person } => {
+                json!({"is": "administrator", "person": is_person})
+            }
             Who::Unknown => json!({"is": "unknown"}),
         }
     }
@@ -167,7 +181,9 @@ impl Who {
                 call: value.get("call").and_then(Value::as_u64),
             },
             "app" => Who::App(word("id")?),
-            "administrator" => Who::Administrator,
+            "administrator" => {
+                Who::Administrator { is_person: value.get("person") == Some(&Value::Bool(true)) }
+            }
             "unknown" => Who::Unknown,
             _ => return None,
         })
@@ -238,7 +254,7 @@ impl Note {
             at: value.get("at")?.as_u64()?,
             who: Who::read(value.get("who")?)?,
             // The name leads to a file that is written, so it is one of these.
-            file: FILES.into_iter().find(|known| *known == file)?,
+            file: FILES.into_iter().chain([COMPUTER]).find(|known| *known == file)?,
             keys: keys.collect::<Option<_>>()?,
         })
     }
@@ -512,13 +528,62 @@ pub fn note(
     if keys.is_empty() {
         return Ok(None);
     }
+    add_note(home, file, who, at, keys).map(Some)
+}
+
+/// A setting of the whole computer that changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfComputer {
+    /// The word by which authd(8) lists it.
+    pub key: String,
+    /// What it was, if that is known.
+    pub from: Option<String>,
+    /// What it is.
+    pub to: String,
+}
+
+/// Notes that `who` changed `settings` of the whole computer at `at`, in
+/// seconds since 1970, for the person whose home `home` is. Gives the number of
+/// the change, or none when each is what it was.
+///
+/// # Errors
+///
+/// Why it could not be noted, for the person to read.
+pub fn note_computer(
+    home: &Path,
+    who: &Who,
+    at: u64,
+    settings: &[OfComputer],
+) -> Result<Option<u64>, String> {
+    let changed = settings.iter().filter(|its| its.from.as_ref() != Some(&its.to));
+    let keys: Vec<Changed> = changed
+        .map(|OfComputer { key, from, to }| {
+            // Where it is not known what it was, the change alone is noted.
+            let values = from.as_deref().map(|from| (Some(json!(from)), Some(json!(to))));
+            Changed { key: vec![key.clone()], values }
+        })
+        .collect();
+    if keys.is_empty() {
+        return Ok(None);
+    }
+    add_note(home, COMPUTER, who, at, keys).map(Some)
+}
+
+/// Notes `keys` of `file`, which `who` changed at `at`. Gives the number.
+fn add_note(
+    home: &Path,
+    file: &'static str,
+    who: &Who,
+    at: u64,
+    keys: Vec<Changed>,
+) -> Result<u64, String> {
     let mut number = 0;
     change(&Lately::file(home), |text| {
         let mut lately = Lately::of(text);
         number = lately.add(file, who, at, keys);
         Ok(Some(lately.text()))
     })?;
-    Ok(Some(number))
+    Ok(number)
 }
 
 /// Notes as nobody's what changed in the settings file `file`, one of
@@ -606,6 +671,13 @@ pub fn put_back(home: &Path, numbers: &[u64], who: &Who, at: u64) -> Result<PutB
             note(home, file, who, at, changed.before.as_deref(), &changed.after)?;
         }
     }
+    let asked = lately.notes.iter().filter(|note| numbers.contains(&note.number));
+    let of_computer: BTreeSet<&Vec<String>> = asked
+        .filter(|note| note.file == COMPUTER)
+        .flat_map(|note| note.keys.iter().map(|changed| &changed.key))
+        .collect();
+    let stays = of_computer.into_iter().map(|key| (COMPUTER, key.clone(), Stays::OfComputer));
+    done.stayed.extend(stays);
     Ok(done)
 }
 

@@ -76,6 +76,11 @@ pub struct Row {
     /// What a screen reader calls a box or a list whose words another on
     /// the page has too.
     spoken: Option<Text>,
+    /// What else people call it, as a search says of the first it found.
+    also: Option<Text>,
+    /// Whether its control shows without the label beside it, among what a
+    /// search found.
+    bare: bool,
     /// What an AI client may do with it, which each row with a key says.
     ai: Option<Ai>,
     /// Whether an AI client that wants to know what it is is asked about.
@@ -232,6 +237,8 @@ fn row(kind: Kind) -> Row {
         unsaid: false,
         beside: false,
         spoken: None,
+        also: None,
+        bare: false,
         ai: None,
         reads: false,
         lets: Vec::new(),
@@ -412,6 +419,12 @@ impl Row {
     pub fn words(mut self, words: Text) -> Row {
         self.words.push(words);
         self
+    }
+
+    /// Also called `words`, which a search says of it.
+    #[must_use]
+    pub fn also(self, words: Text) -> Row {
+        Row { also: Some(words), ..self }
     }
 
     /// Dimmed while `why` gives a reason, which the row then says.
@@ -691,7 +704,26 @@ impl Row {
             _ => Vec::new(),
         };
         let shown = self.label.iter().chain(&self.spoken).cloned();
-        shown.chain(its).chain(self.words.iter().cloned()).collect()
+        shown.chain(its).chain(self.words.iter().cloned()).chain(self.also.clone()).collect()
+    }
+
+    /// What else people call it.
+    pub(crate) fn also_called(&self) -> Option<Text> {
+        self.also.clone()
+    }
+
+    /// Whether it has a control that shows wherever the row is: a page's
+    /// own elements live on their page.
+    pub(crate) fn has_control(&self) -> bool {
+        !matches!(
+            self.kind,
+            Kind::Heading(_) | Kind::Note(_) | Kind::Said(_) | Kind::Link { .. } | Kind::Own(_)
+        )
+    }
+
+    /// Its control without the label beside it.
+    pub(crate) fn bare(self) -> Row {
+        Row { bare: true, ..self }
     }
 
     /// Whether it says what an AI client may do with it, or has nothing that
@@ -874,12 +906,15 @@ impl Row {
         let some = self.dimmed_some.and_then(|(_, why)| why(store));
         let why = why.filter(|_| !self.unsaid);
         let said = if fixed { Some(t!("fixed")) } else { why.or(some) };
-        let row = labeled(self.label.as_ref(), control);
+        let beside = |label: Option<&Text>, control| {
+            if self.bare { control } else { labeled(label, control) }
+        };
+        let row = beside(self.label.as_ref(), control);
         match said {
             // On a line of its own, so that the label stays in line with
             // the control.
             Some(why) => {
-                col![row, labeled(None, text(why).caption().into_element())].spacing(Space::Tight)
+                col![row, beside(None, text(why).caption().into_element())].spacing(Space::Tight)
             }
             None => row,
         }

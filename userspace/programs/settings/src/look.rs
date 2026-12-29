@@ -9,7 +9,6 @@
 //! choice presses.
 
 use dukui::access::{Action, Node, Role, State};
-use dukui::icon::decorative;
 use dukui::layout::{Circle, Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui::render::{Painter, Shadow, StrokeStyle};
 use dukui::style::{Color, Gradient, Outline, Scheme, Token};
@@ -46,14 +45,6 @@ const GAP: f64 = 8.0;
 const BEFORE_NAME: f64 = DOT + GAP + CHIP + 6.0;
 const AFTER_NAME: f64 = 14.0;
 
-/// How high a pill is at least, and the room around its words.
-const PILL: f64 = 26.0;
-const IN_PILL: Size = Size { width: 26.0, height: 8.0 };
-
-/// A pill's icon across, and the room that it and its gap take.
-const PILL_ICON: f64 = 16.0;
-const BEFORE_PILL: f64 = PILL_ICON + 6.0;
-
 /// What something to press looks like.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Face {
@@ -68,8 +59,6 @@ pub(crate) enum Face {
     Word,
     /// The sign for a drive that can be taken out, a bar under a triangle.
     Eject,
-    /// Small words in a round frame, one of several ways on from a page.
-    Pill,
 }
 
 /// What one of several to choose from looks like.
@@ -215,24 +204,17 @@ pub(crate) struct Press<C> {
     command: C,
     /// Why it cannot be pressed, if it cannot.
     dimmed: Option<Text>,
-    /// The icon before a pill's words.
-    icon: Option<&'static str>,
 }
 
 /// Something named `name` that sends `command`.
 pub(crate) fn press<C: Commands>(face: Face, name: Text, command: C) -> Press<C> {
-    Press { face, name, command, dimmed: None, icon: None }
+    Press { face, name, command, dimmed: None }
 }
 
 impl<C: Commands> Press<C> {
     /// It cannot be pressed, for the reason `why`, if there is one.
     pub(crate) fn dimmed(self, why: Option<Text>) -> Press<C> {
         Press { dimmed: why, ..self }
-    }
-
-    /// A pill has `icon` before its words.
-    pub(crate) fn icon(self, icon: &'static str) -> Press<C> {
-        Press { icon: Some(icon), ..self }
     }
 }
 
@@ -242,8 +224,7 @@ impl<C: Commands> IntoElement<C> for Press<C> {
         let orb = matches!(self.face, Face::Orb { .. });
         // A sign has no words of its own to be read by.
         let tip = (self.face == Face::Eject).then(|| self.name.clone());
-        let icon = self.icon.map(decorative);
-        let pressed = <Pressed<C> as Widget<C>>::element_with(self, icon);
+        let pressed = <Pressed<C> as Widget<C>>::element(self);
         // The window's focus ring follows the outline.
         let pressed = if orb { pressed.clip(Outline::Circle) } else { pressed };
         match (tip, why) {
@@ -339,29 +320,12 @@ impl<C: Commands> Widget<C> for Pressed<C> {
             Face::Orb { .. } => Size::new(ORB, ORB),
             Face::Link | Face::Word => lay(room.max_width()),
             Face::Eject => Size::new(SIGN, SIGN),
-            Face::Pill => {
-                let before = if self.press.icon.is_some() { BEFORE_PILL } else { 0.0 };
-                let words = lay((room.max_width() - IN_PILL.width - before).max(0.0));
-                let high = (words.height + IN_PILL.height).max(PILL);
-                Size::new(words.width + IN_PILL.width + before, high)
-            }
         });
-        if self.press.icon.is_some() {
-            let size = Size::new(PILL_ICON, PILL_ICON);
-            cx.layout_child(0, Constraints::tight(size));
-            let top = (self.size.height - PILL_ICON) / 2.0;
-            cx.place_child(0, Point::new(IN_PILL.width / 2.0, top));
-        }
         self.size
     }
 
     fn baseline(&self) -> Option<f64> {
-        let words = self.words.as_ref()?;
-        let above = match self.press.face {
-            Face::Pill => (self.size.height - words.size().height) / 2.0,
-            _ => 0.0,
-        };
-        Some(above + words.baseline())
+        self.words.as_ref().map(Words::baseline)
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
@@ -377,15 +341,6 @@ impl<C: Commands> Widget<C> for Pressed<C> {
                 }
             }
             Face::Eject => eject(cx, painter, bounds, look),
-            Face::Pill => {
-                if let Some(words) = &self.words {
-                    let before = self.press.icon.map_or(0.0, |_| BEFORE_PILL);
-                    pill(cx, painter, bounds, look, words, before);
-                    if before > 0.0 {
-                        cx.paint_child(0, painter);
-                    }
-                }
-            }
         });
     }
 
@@ -413,7 +368,7 @@ impl<C: Commands> Widget<C> for Pressed<C> {
     fn accessibility(&self, _cx: &AccessCx, node: &mut Node) {
         node.set_name(self.press.name.clone());
         node.set_role(match self.press.face {
-            Face::Orb { .. } | Face::Eject | Face::Pill => Role::Button,
+            Face::Orb { .. } | Face::Eject => Role::Button,
             Face::Link | Face::Word => Role::Link,
         });
         if self.acts() {
@@ -494,31 +449,6 @@ fn eject(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect, look: Look) 
     sign.close();
     painter.fill(&sign, cx.color(Token::Text));
     painter.fill(&Rect::new(at(-5.5, 2.5), Size::new(11.0, 2.0)), cx.color(Token::Text));
-}
-
-/// Words in the middle of a round frame.
-fn pill(
-    cx: &PaintCx<'_>,
-    painter: &mut Painter<'_>,
-    bounds: Rect,
-    look: Look,
-    words: &Words,
-    before: f64,
-) {
-    let round = |inset: f64| RoundedRect::new(bounds.inset(inset), bounds.height() / 2.0 - inset);
-    let ground = if look.down { Token::Sunken } else { Token::Pane };
-    painter.fill(&round(0.0), cx.color(ground));
-    let line = if look.lit { Token::Focus } else { Token::Border };
-    painter.stroke(&round(0.5), cx.color(line), &StrokeStyle::new(1.0));
-    let size = words.size();
-    let (left, top) = ((bounds.width() - size.width) / 2.0, (bounds.height() - size.height) / 2.0);
-    // The icon stands where reading starts.
-    let shift = match cx.direction() {
-        Direction::LeftToRight => before / 2.0,
-        Direction::RightToLeft => -before / 2.0,
-    };
-    let at = Point::new(bounds.left() + left + shift, bounds.top() + top);
-    words.draw(cx, painter, at, cx.color(Token::Text));
 }
 
 /// The line around one of several, which is thick around the one chosen.
