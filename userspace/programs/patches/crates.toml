@@ -84,7 +84,8 @@ license = "BSD-3-Clause"
 
 # The messages of DukUI. The patch has the plural form of a number with 20
 # fraction digits or more looked up without a power of ten that overflows,
-# which ended a program built with overflow checks.
+# and lets a message choose by a literal and have more placeables than are
+# written. Each ended the program.
 [[crate]]
 name = "fluent-bundle"
 version = "0.16.0"

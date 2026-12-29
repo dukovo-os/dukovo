@@ -158,6 +158,18 @@ fn a_plural_is_found_for_a_number_with_more_digits_than_fit_in_64_bits() {
 }
 
 #[test]
+fn a_message_with_too_many_parts_in_a_choice_by_a_literal_gives_way_to_english() {
+    let parts = "{ $n }".repeat(101);
+    for literal in ["1", "\"one\"", "{ 1 }", "{ \"one\" }"] {
+        let mut catalog = Catalog::new();
+        catalog.add("de", format!("m = {{ {literal} ->\n   *[other] {parts}\n}}\n"));
+        let translations = Translations::new(&["de"], &catalog);
+        let text = Text::message_in("m", "m = English\n").arg("n", 1);
+        assert_eq!(translations.format(&text), "English", "{literal}");
+    }
+}
+
+#[test]
 fn a_number_has_no_more_digits_than_a_hundred_after_the_separator() {
     let shown = |options: &str, value: f64| {
         let mut catalog = Catalog::new();

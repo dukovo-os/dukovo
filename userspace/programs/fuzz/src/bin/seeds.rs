@@ -918,6 +918,10 @@ fn main() {
     // Plural forms of numbers with more digits than fit in 64 bits.
     let digits = "m = { NUMBER($n, minimumFractionDigits: 60) ->\n    [one] one\n   *[other] other\n}\n    .a = { 1.0000000000000000000000000 ->\n    [one] one\n   *[other] other\n}\n";
     put("fluent-args", "many-digits", &seed(&[digits, "n=f0.5"]));
+    // More placeables than are written, in a choice by a literal.
+    let parts = "{ $n }".repeat(101);
+    let choice = format!("m = {{ 1 ->\n   *[other] {parts}\n}}\n");
+    put("fluent-args", "many-parts", &seed(&[&choice, "n=i1"]));
     let endless = "m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }\n    .a = { NUMBER($n, minimumFractionDigits: 99999999999999999999, minimumSignificantDigits: 1) }\n";
     put("fluent-args", "endless-digits", &seed(&[endless, "n=i1"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");

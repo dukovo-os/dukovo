@@ -5,11 +5,28 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 The plural form of a number with 20 fraction digits or more, asked for with
 `NUMBER` or written in the message, was looked up by a power of ten that
 does not fit in 64 bits. That ended a program built with overflow checks,
-and could give the wrong form in any other.
+and could give the wrong form in any other. It is looked up by the most
+zeros that fit, which the plural rules read the same way.
 
-It is looked up by the most zeros that fit, which the plural rules read the
-same way.
+A message has at most 100 placeables written, and the one that goes over
+stands there as its source. For a choice by a literal, `{ 1 -> ... }`, that
+source was held to be impossible, and the program ended. The literal is
+written.
 
+diff -ruN a/src/resolver/inline_expression.rs b/src/resolver/inline_expression.rs
+--- a/src/resolver/inline_expression.rs	2026-12-29 02:26:41.994683744 +0000
++++ b/src/resolver/inline_expression.rs	2026-12-29 03:10:46.332105259 +0000
+@@ -142,7 +142,9 @@
+             } => write!(w, "-{}", id.name),
+             Self::FunctionReference { id, .. } => write!(w, "{}()", id.name),
+             Self::VariableReference { id } => write!(w, "${}", id.name),
+-            _ => unreachable!(),
++            Self::StringLiteral { value } => write!(w, "\"{value}\""),
++            Self::NumberLiteral { value } => w.write_str(value),
++            Self::Placeable { expression } => expression.write_error(w),
+         }
+     }
+ }
 diff -ruN a/src/types/number.rs b/src/types/number.rs
 --- a/src/types/number.rs	2026-12-29 02:26:41.994803319 +0000
 +++ b/src/types/number.rs	2026-12-29 02:44:00.409935645 +0000
