@@ -38,7 +38,7 @@ root = true
 expect = ["Restored /volumes/lab-stick/work/note.txt from /volumes/lab-stick/@snapshots/work/", "stick note"]
 [[step]]
 run = "snap list /volumes/lab-stick/work"
-expect = ["NAME", "newest, daily, weekly"]
+expect = ["NAME", "newest, hourly, daily, weekly"]
 [[step]]
 run = "umount /volumes/lab-stick"
 root = true
