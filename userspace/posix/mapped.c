@@ -630,5 +630,8 @@ int main(int argc, char **argv) {
 		for(size_t i = 0; i < sizeof(MADE) / sizeof(MADE[0]); i++)
 			unlink(path_of(MADE[i]));
 	}
+	// The boot test looks at the disks once this ends: everything goes there.
+	if(is_disk)
+		sync();
 	return check_end();
 }
