@@ -20,7 +20,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::mem::CachePage;
-use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
+use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut, write_zeros};
 use radix_sync::{Mutex, Once};
 use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, READ_RUN, page_len};
 use radix_vfs::mem::{self, Alloc, KArc};
@@ -327,18 +327,23 @@ impl FatNode {
         Ok(pieces)
     }
 
-    /// Where the file's whole pages from byte `pos` on lie in one run on the
-    /// disk: the device byte, and how many, up to `max` of them.
-    fn run_at(&self, pos: u64, max: usize) -> Result<(u64, usize)> {
+    /// Where the file's bytes from `pos` on lie in one run on the disk: the
+    /// device byte, and how many.
+    fn bytes_at(&self, pos: u64) -> Result<(u64, u64)> {
         let geo = &self.fs.geo;
         let size = u64::from(geo.cluster_size);
         let index = u32::try_from(pos / size).map_err(|_| Error::Corrupt)?;
         let mut meta = self.meta.lock();
         let (cluster, run) = self.chain(&mut meta)?.extent(index).ok_or(Error::Corrupt)?;
         let within = pos % size;
-        let room = u64::from(run) * size - within;
-        let pages = (room / PAGE_SIZE as u64).min(max as u64) as usize;
-        Ok((geo.cluster_offset(cluster) + within, pages))
+        Ok((geo.cluster_offset(cluster) + within, u64::from(run) * size - within))
+    }
+
+    /// Where the file's whole pages from byte `pos` on lie in one run on the
+    /// disk: the device byte, and how many, up to `max` of them.
+    fn run_at(&self, pos: u64, max: usize) -> Result<(u64, usize)> {
+        let (byte, room) = self.bytes_at(pos)?;
+        Ok((byte, (room / PAGE_SIZE as u64).min(max as u64) as usize))
     }
 
     /// Its clusters' bytes.
@@ -507,16 +512,14 @@ impl Backing for FileBacking<'_> {
     }
 
     fn zero(&self, from: u64, to: u64) -> Result<()> {
-        let zeros = CachePage::new()?;
-        let end = to.min(self.0.allocated());
-        let device = self.0.fs.cache.device();
+        let node = self.0;
+        let end = to.min(node.allocated());
         let mut at = from;
         while at < end {
-            let n = (end - at).min(PAGE_SIZE as u64) as usize;
-            for (sector, offset, len) in self.0.pieces(at, n)?.iter() {
-                device.write(sector, &[Segment { page: &zeros, offset, len }])?;
-            }
-            at += n as u64;
+            let (byte, room) = node.bytes_at(at)?;
+            let n = room.min(end - at);
+            write_zeros(&**node.fs.cache.device(), byte, n)?;
+            at += n;
         }
         Ok(())
     }

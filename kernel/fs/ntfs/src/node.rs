@@ -57,7 +57,7 @@ use core::cmp::Ordering as Order;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::mem::CachePage;
-use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
+use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut, write_zeros};
 use radix_sync::{Mutex, Once};
 use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, READ_RUN, page_len};
 use radix_vfs::mem::{self, Alloc, KArc, KVec};
@@ -2910,7 +2910,6 @@ impl FileBacking<'_> {
         let geo = &self.0.fs.vol.geo;
         let device = self.0.fs.vol.cache.device();
         let ss = u64::from(geo.sector_size);
-        let mut page = CachePage::new()?;
         let mut at = from - from % ss;
         let in_hole = |at: u64| {
             let cs = u64::from(geo.cluster_size);
@@ -2920,6 +2919,7 @@ impl FileBacking<'_> {
             at += ss;
         } else if at != from {
             // The sector the data ends in keeps the data.
+            let mut page = CachePage::new()?;
             let within = (from - at) as usize;
             let pieces = pieces(geo, stream, at, ss as usize)?;
             for (sector, offset, len) in pieces.iter() {
@@ -2930,7 +2930,6 @@ impl FileBacking<'_> {
             for (sector, offset, len) in pieces.iter() {
                 device.write(sector, &[Segment { page: &page, offset, len }])?;
             }
-            page.bytes_mut().fill(0);
             at += ss;
         }
         let cs = u64::from(geo.cluster_size);
@@ -2942,11 +2941,9 @@ impl FileBacking<'_> {
                 at = run_end.min(to);
                 continue;
             }
-            let n = (to - at).min(PAGE - at % PAGE).min(run_end - at) as usize;
-            for (sector, offset, len) in pieces(geo, stream, at, n)?.iter() {
-                device.write(sector, &[Segment { page: &page, offset, len }])?;
-            }
-            at += n as u64;
+            let n = run_end.min(to) - at;
+            write_zeros(&**device, geo.cluster_offset(lcn) + at % cs, n)?;
+            at += n;
         }
         Ok(())
     }

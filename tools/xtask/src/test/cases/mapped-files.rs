@@ -19,7 +19,7 @@ pub const CASE: Case = Case {
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep -- --compress nvme0n1 --posix /system/tests/posix/mapped --disk \
-              /volumes/nvme0n1 /volumes/vda /volumes/sda",
+              /volumes/nvme0n1 /volumes/sda /volumes/vda",
     cpus: 4,
     memory: "1G",
     reboot: false,
@@ -35,12 +35,11 @@ pub const CASE: Case = Case {
 /// host keeps only what is written to them.
 const KIB: u64 = 3 << 20;
 
-/// The disks, `nvme0n1`, `vda` and `sda` in the order the kernel finds
-/// them.
+/// The disks, `nvme0n1`, `sda` and `vda`.
 const DISKS: &[Disk] = &[
     Disk { kib: KIB, ..btrfs_disk(Bus::Nvme(0), 4096, BTRFS_NEW, btrfs_checked) },
-    ext4_disk(KIB, 4096, "RADIXEXT4", Bus::Virtio, 512, ext4_checked),
     fat_disk(KIB, 32, "RADIXFAT", Table::None, Bus::Sata),
+    ext4_disk(KIB, 4096, "RADIXEXT4", Bus::Virtio, 512, ext4_checked),
 ];
 
 /// The program works in each volume, with no check failed.

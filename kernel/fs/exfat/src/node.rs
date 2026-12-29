@@ -30,7 +30,7 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::mem::CachePage;
-use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
+use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut, write_zeros};
 use radix_fat::chain::Chain;
 use radix_sync::{Mutex, Once};
 use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, page_len};
@@ -430,6 +430,18 @@ impl ExfatNode {
         Ok(pieces)
     }
 
+    /// Where the file's bytes from `pos` on lie in one run on the disk,
+    /// written or not: the device byte, and how many.
+    fn bytes_at(&self, pos: u64) -> Result<(u64, u64)> {
+        let geo = &self.fs.geo;
+        let cs = u64::from(geo.cluster_size);
+        let mut meta = self.meta.lock();
+        let index = u32::try_from(pos / cs).map_err(|_| Error::Corrupt)?;
+        let (cluster, run) = self.chain(&mut meta)?.extent(index).ok_or(Error::Corrupt)?;
+        let within = pos % cs;
+        Ok((geo.cluster_offset(cluster) + within, u64::from(run) * cs - within))
+    }
+
     /// Where the file's whole pages from byte `pos` lie in one run on the
     /// disk, up to `max` of them and none past the written data: the
     /// device byte, and how many; or how many bytes were written, when
@@ -467,9 +479,9 @@ impl ExfatNode {
     fn zero_disk(&self, from: u64, to: u64) -> Result<()> {
         let device = self.fs.cache.device();
         let ss = u64::from(self.fs.geo.sector_size);
-        let mut page = CachePage::new()?;
         let mut at = from - from % ss;
         if at != from {
+            let mut page = CachePage::new()?;
             // The sector the data ends in keeps the data.
             let within = (from - at) as usize;
             let pieces = self.pieces(at, ss as usize)?;
@@ -481,15 +493,13 @@ impl ExfatNode {
             for (sector, offset, len) in pieces.iter() {
                 device.write(sector, &[Segment { page: &page, offset, len }])?;
             }
-            page.bytes_mut().fill(0);
             at += ss;
         }
         while at < to {
-            let n = (to - at).min(PAGE - at % PAGE) as usize;
-            for (sector, offset, len) in self.pieces(at, n)?.iter() {
-                device.write(sector, &[Segment { page: &page, offset, len }])?;
-            }
-            at += n as u64;
+            let (byte, room) = self.bytes_at(at)?;
+            let n = room.min(to - at);
+            write_zeros(&**device, byte, n)?;
+            at += n;
         }
         Ok(())
     }
@@ -656,17 +666,8 @@ impl Backing for FileBacking<'_> {
             let at = pos + k as u64 * PAGE;
             // Whole pages in a row on the disk go in one request; the
             // written data does not limit them.
-            let run = {
-                let geo = &node.fs.geo;
-                let cs = u64::from(geo.cluster_size);
-                let mut meta = node.meta.lock();
-                let chain = node.chain(&mut meta)?;
-                let index = u32::try_from(at / cs).map_err(|_| Error::Corrupt)?;
-                let (cluster, run) = chain.extent(index).ok_or(Error::Corrupt)?;
-                let room = u64::from(run) * cs - at % cs;
-                (geo.cluster_offset(cluster) + at % cs, (room / PAGE) as usize)
-            };
-            let n = run.1.min(pages.len() - k).min(max);
+            let (byte, room) = node.bytes_at(at)?;
+            let n = ((room / PAGE) as usize).min(pages.len() - k).min(max);
             if n == 0 {
                 let n = if k == last { len } else { PAGE_SIZE };
                 self.write_one(index + k as u64, pages[k], n)?;
@@ -678,7 +679,7 @@ impl Backing for FileBacking<'_> {
                 let len = if i == last { sectors_of(len, sector) } else { PAGE_SIZE };
                 mem::push(&mut segments, Segment { page, offset: 0, len })?;
             }
-            node.fs.cache.device().write(run.0 / SECTOR, &segments)?;
+            node.fs.cache.device().write(byte / SECTOR, &segments)?;
             k += n;
         }
         let mut meta = node.meta.lock();

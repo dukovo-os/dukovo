@@ -264,6 +264,7 @@ machine-check 56
 machine-check-program 28
 machine-restore 190
 managed-accounts 190
+mapped-files 70
 megaraid 94
 memory-test 54
 memory-test-bios 32

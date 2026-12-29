@@ -715,3 +715,31 @@ pub fn read_sector(
     out.copy_from_slice(&page.bytes()[at..at + 512]);
     Ok(())
 }
+
+/// The most pages of zeros one request of [`write_zeros`] writes.
+const ZERO_PAGES: usize = 32;
+
+/// Writes zeros over the `len` bytes of `device` from byte `at`, both whole
+/// logical blocks: for the part of a file that its disk has no other way
+/// to say is empty. Each request writes one page over and over, so that a
+/// file grown by a gigabyte does not cost a request for each page of it.
+///
+/// # Errors
+///
+/// As [`BlockDevice::write`], with some of the zeros written.
+pub fn write_zeros(device: &dyn BlockDevice, at: u64, len: u64) -> Result<(), Error> {
+    let zeros = mem::CachePage::new()?;
+    let most = device.info().max_segments.clamp(1, ZERO_PAGES);
+    let mut done = 0;
+    while done < len {
+        let now = (len - done).min((most * PAGE_SIZE) as u64) as usize;
+        let segments: [Segment<'_>; ZERO_PAGES] = core::array::from_fn(|i| Segment {
+            page: &zeros,
+            offset: 0,
+            len: now.saturating_sub(i * PAGE_SIZE).min(PAGE_SIZE),
+        });
+        device.write((at + done) / SECTOR, &segments[..now.div_ceil(PAGE_SIZE)])?;
+        done += now as u64;
+    }
+    Ok(())
+}
