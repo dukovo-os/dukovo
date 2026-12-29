@@ -217,9 +217,16 @@ test('a restart that is asked for again drops the words of the one before', asyn
 
 test('the frame hands the words and the options of a restart to the banner, gives it api.js\'s get, and shows the page again when the server is back', () => {
   const frame = readFileSync(`${ROOT}shell/frame.js`, 'utf8');
-  assert.match(frame, /async expectRestart\(words, options\) \{\n\s+offline = true;\n\s+\(await begin\(\)\)\.expectRestart\(words, options\);/);
+  assert.match(frame, /async expectRestart\(words, options\) \{\n\s+offline = true;\n\s+\(await begin\(\)\)\?\.expectRestart\(words, options\);/);
   assert.match(frame, /createOnline\(\{[^}]*\n\s+get,\n/);
   assert.match(frame, /onBack\(restarted\) \{[^}]*if \(restarted\) router\.refresh\(\);\n\s+else bus\.emit\('online'\);/);
+});
+
+test('the frame reads the banner\'s module again when a first read failed, and calls nothing of one that is not there', () => {
+  const frame = readFileSync(`${ROOT}shell/frame.js`, 'utf8');
+  assert.match(frame, /waiting \?\?= import\('\.\/online\.js'\)[\s\S]*?\}\), \(\) => \{ waiting = null; \}\);\n\s+return waiting;/);
+  assert.doesNotMatch(frame, /\(await begin\(\)\)\./);
+  assert.match(frame, /made\?\.stop\(\)/);
 });
 
 test('a look that gets no answer is given up after ten seconds, and a later one sees the server back', async (context) => {

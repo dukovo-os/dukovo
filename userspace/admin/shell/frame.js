@@ -151,8 +151,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
   shell.parts = parts;
 
   // The offline banner is another module, read once the first page is shown,
-  // so that it is here when the server does not answer. `offline` is what the
-  // rest of the shell asks.
+  // and at need when that failed. The rest of the shell asks `offline`.
   let offline = false;
   let waiting = null;
   const online = {
@@ -160,13 +159,13 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
     async lost() {
       wentAway = true;
       offline = true;
-      (await begin()).lost();
+      (await begin())?.lost();
     },
     async expectRestart(words, options) {
       offline = true;
-      (await begin()).expectRestart(words, options);
+      (await begin())?.expectRestart(words, options);
     },
-    stop: () => waiting?.then((made) => made.stop()),
+    stop: () => waiting?.then((made) => made?.stop()),
   };
   const begin = () => {
     waiting ??= import('./online.js').then(({ createOnline }) => createOnline({
@@ -184,7 +183,7 @@ export async function enterShell({ app, session: first, signOut, signInAgain, on
         tasks.load().catch(() => {});
         nav.readBadges('event');
       },
-    }));
+    }), () => { waiting = null; });
     return waiting;
   };
   shell.online = online;
