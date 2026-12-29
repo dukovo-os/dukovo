@@ -35,6 +35,7 @@ use std::sync::Arc;
 
 use crate::access::Described;
 use crate::clients::{self, Peer, Serves};
+use crate::scene::ReadIn;
 use crate::shell::{Shell, app_of};
 use crate::shell_protocol::surfaces::Surfaces;
 use crate::windows::layouts::Layout;
@@ -372,21 +373,26 @@ impl Reader {
         (core::mem::take(&mut self.speech), self.screen.take())
     }
 
-    /// Where the reader reads, on the desktop, if it marks a place of
-    /// a window or a panel that shows or of the desktop.
-    pub fn mark(&self, windows: &Windows, panels: &Surfaces) -> Option<Rectangle<i32, Logical>> {
+    /// Where the reader reads, on the desktop, and in what, if it marks a
+    /// place of a window or a panel that shows or of the desktop.
+    pub fn mark(
+        &self,
+        windows: &Windows,
+        panels: &Surfaces,
+    ) -> Option<(Rectangle<i32, Logical>, ReadIn<'_>)> {
         let (number, area) = self.mark?;
         if number == protocol::OWN {
-            return Some(area);
+            return Some((area, ReadIn::Own));
         }
         let known = self.known.iter().find(|known| known.number == number)?;
-        let at = match &known.what {
+        let (at, of) = match &known.what {
             Described::Window(window) => {
-                windows.framed(window).filter(|framed| !framed.minimized())?.geometry_at()
+                let framed = windows.framed(window).filter(|framed| !framed.minimized())?;
+                (framed.geometry_at(), ReadIn::Window(window))
             }
-            Described::Panel(surface, _) => panels.of(surface)?.at(),
+            Described::Panel(surface, _) => (panels.of(surface)?.at(), ReadIn::Panel),
         };
-        Some(Rectangle::new(at + area.loc, area.size))
+        Some((Rectangle::new(at + area.loc, area.size), of))
     }
 
     /// The reader's object `object` of `version` is bound: it is told

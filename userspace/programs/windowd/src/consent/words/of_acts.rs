@@ -8,7 +8,7 @@ use ::consent::{App, Asks, Card, Change, Client, DESKTOP, Layout, Piece};
 use window_frame::theme::{Scheme, Size};
 
 use super::acts::{Named, Whose};
-use super::tests::lines;
+use super::tests::{lines, often_and_briefly};
 use super::{Said, Worded, worded};
 use crate::cards::golden::{are_as_their_pictures, are_as_their_pictures_in, dress, dress_of};
 use crate::settings::Looks;
@@ -25,6 +25,7 @@ fn card(said: &[Said], relaxes: bool) -> Worded {
         question: String::new(),
         lasting: false,
         relaxes,
+        briefly: false,
         managed: String::new(),
         acts: Vec::new(),
     };
@@ -194,6 +195,27 @@ fn an_arrangement_is_as_its_picture_in_each_scheme_and_with_large_letters() {
     are_as_their_pictures_in(&dress(Scheme::HighContrast), &[("act-arrange-contrast", sheet())]);
     let largest = dress_of(&Looks { size: Size::Largest, ..Looks::default() });
     are_as_their_pictures_in(&largest, &[("act-arrange-largest", sheet())]);
+}
+
+#[test]
+fn the_card_after_thirty_changes_and_one_for_a_conversation_are_as_their_pictures() {
+    let looks = [
+        ("", dress(Scheme::Dark)),
+        ("-light", dress(Scheme::Light)),
+        ("-contrast", dress(Scheme::HighContrast)),
+        ("-largest", dress_of(&Looks { size: Size::Largest, ..Looks::default() })),
+    ];
+    for (name, dress) in looks {
+        let client = Client::App {
+            app: App { id: "org.example.assistant".into(), name: "Assistant".into() },
+        };
+        let [often, briefly] = often_and_briefly().map(|asks| {
+            let card = Card { client: client.clone(), name: "Assistant".into(), asks };
+            worded(&card, &[], false).sheet
+        });
+        let (first, second) = (format!("asks-often{name}"), format!("asks-briefly{name}"));
+        are_as_their_pictures_in(&dress, &[(&*first, often), (&*second, briefly)]);
+    }
 }
 
 #[test]

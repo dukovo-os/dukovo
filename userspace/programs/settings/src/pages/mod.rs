@@ -35,6 +35,7 @@ mod display;
 mod documents;
 mod drives;
 mod folders;
+pub(crate) mod home;
 pub(crate) mod installed;
 mod keyboard;
 mod layouts;
@@ -54,6 +55,7 @@ mod wallpaper;
 
 /// Every page, in the order of the tree: those of a group together.
 pub const PAGES: &[Page] = &[
+    home::PAGE,
     display::PAGE,
     notifications::PAGE,
     clipboard::PAGE,
@@ -86,6 +88,8 @@ pub const PAGES: &[Page] = &[
 /// What the pages are grouped by in the tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Group {
+    /// What needs the person and what was changed, a page of its own.
+    Home,
     /// The screens, what the system says, and when it rests.
     System,
     /// What the desktop looks like.
@@ -107,7 +111,8 @@ pub enum Group {
 impl Group {
     /// The groups, in the order of the tree. One without a page does not
     /// show.
-    pub const ALL: [Group; 8] = [
+    pub const ALL: [Group; 9] = [
+        Group::Home,
         Group::System,
         Group::Personalize,
         Group::Devices,
@@ -122,6 +127,7 @@ impl Group {
     #[must_use]
     pub fn title(self) -> Text {
         match self {
+            Group::Home => t!("page-home"),
             Group::System => t!("group-system"),
             Group::Personalize => t!("group-personalize"),
             Group::Devices => t!("group-devices"),
@@ -137,6 +143,7 @@ impl Group {
     #[must_use]
     pub fn icon(self) -> &'static str {
         match self {
+            Group::Home => "go-home",
             Group::System => "computer",
             Group::Personalize => "image-x-generic",
             Group::Devices => "input-mouse",
@@ -151,7 +158,7 @@ impl Group {
     /// Whether it is one page, which stands in the tree by itself.
     #[must_use]
     pub fn is_page(self) -> bool {
-        matches!(self, Group::Search | Group::DateAndTime | Group::Accessibility)
+        matches!(self, Group::Home | Group::Search | Group::DateAndTime | Group::Accessibility)
     }
 }
 

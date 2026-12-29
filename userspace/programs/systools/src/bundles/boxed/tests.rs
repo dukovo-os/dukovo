@@ -194,7 +194,7 @@ fn a_program_s_words_reach_it_as_they_are() {
     assert_eq!(arguments(&of), ["nukesh"]);
     of.program = vec!["git".into(), "commit".into(), "-m".into(), "$HOME `x`".into()];
     let words = arguments(&of);
-    assert_eq!(words[..4], ["nukesh", "-c", "exec \"$@\"", "nukesh"]);
+    assert_eq!(words[..4], ["nukesh", "-c", terminal::START, "nukesh"]);
     assert_eq!(words[4..], of.program);
 }
 

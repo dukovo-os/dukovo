@@ -232,6 +232,7 @@ fn a_yes_that_comes_after_the_window_closed_or_the_session_locked_unlocks_nothin
         press: None,
         window: Some(WINDOW),
         is_left: false,
+        by_client: false,
     };
     for (window, is_left) in [(Some(WINDOW), true), (None, true), (Some(WINDOW + 1), false)] {
         let mut clients = unlocked();

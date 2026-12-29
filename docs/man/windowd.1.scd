@@ -1031,6 +1031,10 @@ there, and sooner when it is dragged or opened, when the next picture is taken,
 when the session locks and when it ends. Where desktopd does not run and while
 the session is locked, it is written at once.
 
+A window that something covers a part of stands whole while it is lit, in front
+of what covers it, and its picture is what the person saw then. One that no
+picture has stays where it is, with the line around it alone.
+
 The keys reach all of this. *Tab* goes through the bar and *Space* presses what
 it is at. The screen reader says what each choice has the arrows do, each window
 and screen they come to, the seconds of a count, and what was taken with its
@@ -1216,7 +1220,11 @@ and the arrow keys, Page Up, Page Down, Home, End, the wheel and a drag
 scroll it. *Open the actions log* shows what clients did: windowd asks
 *sessiond*(8), which has *authd*(8) start *terminal*(1) as the person,
 as for Ctrl+Alt+T, with *actions log --wait* in the shell's place
-(*actions*(1)). The row is there while actionsd runs.
+(*actions*(1)). The row is there while actionsd runs. *What it did*, below a
+client, shows the settings that it changed in its last go: all with no pause of
+more than ten minutes between two. *Put back its last changes* gives each the
+value it had, unless somebody changed it since, and says what became of it. A
+program that drives the desktop cannot choose that.
 
 *What the desktop does for a client* (ADR 1271) is on the card in windowd's
 words: which windows, by their title and their app, which desktops, and for
@@ -1255,6 +1263,19 @@ Until the person chooses *Let AI clients go on* in the list, no card shows for a
 client, and a mark on the first screen says *AI clients are stopped*. actionsd
 keeps that on the disk; windowd starts one to write it down if none runs. A
 program that drives the desktop cannot choose that row.
+
+*What becomes of their work* a card asks right after a Stop, if there is
+anything to ask: a setting that a client changed since its work began, or a job
+with an administrator's rights that waits (*authd*(8), *clients-work*). A
+client's work goes on over a pause of up to ten minutes. *Go on* lets the
+clients go on; *Stop and put back* gives each of those settings the value it
+had, unless somebody changed it since, ends the jobs, and says what went back
+and what stayed, and why; *Stay stopped*, or no answer, leaves everything as it
+is. What the clients did in apps and files is not put back. The question comes
+again by Stop, and by a row of the list. On a locked screen it does not show,
+and what is pressed there is no answer. The changes are those that Settings and
+the desktop noted in _~/.local/state/settings-file/changed.json_, by the key that
+actionsd gives with each client.
 
 windowd gives actionsd and desktopd an end each of a connection between them,
 over which a client's calls reach the desktop, and another whenever either is

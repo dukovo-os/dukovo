@@ -7,9 +7,11 @@
 //! `actions box` becomes `bundle run-box` with the box as JSON ([`main`]).
 //! That process is the box's runner: it lays out the view ([`layout`]),
 //! which has the system, the applications, a home folder of the box's own
-//! and the folders the person picked; makes it, a resource domain and a
-//! network space, and starts the program in them ([`kernel`]); and ends all
-//! that is left in the box when the program ends. A socket of the runner's
+//! and the folders the person picked; makes it, a resource domain, a network
+//! space and a terminal, and starts the program in them ([`kernel`]); relays
+//! that terminal to the person's ([`terminal`]), but for what a terminal
+//! would do beyond showing text ([`written`]); and ends all that is left in
+//! the box when the program ends. A socket of the runner's
 //! ([`relay`]) finds bundles for programs in the box and does nothing else.
 //!
 //! A program in a box finds [`MARK`] ([`inside`]). There a bundle's program
@@ -23,6 +25,8 @@
 
 mod kernel;
 mod relay;
+mod terminal;
+mod written;
 
 use std::path::Path;
 use std::sync::OnceLock;
@@ -255,13 +259,13 @@ fn box_environment(
     env
 }
 
-/// The arguments of the shell that starts the program: the shell finds it
-/// as a line typed in the box would, and becomes it.
+/// The arguments of the shell that starts the program, which it finds as a
+/// line typed in the box would, or of the shell that is the program.
 fn arguments(boxed: &Boxed) -> Vec<String> {
     if boxed.program.is_empty() {
         return vec!["nukesh".into()];
     }
-    let words = ["nukesh", "-c", "exec \"$@\"", "nukesh"].map(String::from);
+    let words = ["nukesh", "-c", terminal::START, "nukesh"].map(String::from);
     words.into_iter().chain(boxed.program.iter().cloned()).collect()
 }
 

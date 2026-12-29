@@ -52,7 +52,7 @@ const QUIET_IN: Duration = Duration::from_mins(1);
 /// together, before the person is asked whether that is meant: more than
 /// anyone who watches would want to follow, and what a client does that runs
 /// in a circle.
-const CHANGES: usize = 30;
+pub const CHANGES: u32 = 30;
 const CHANGES_IN: Duration = Duration::from_mins(1);
 
 /// What stands among the identifiers an app sends by when it can send data
@@ -274,7 +274,7 @@ impl Access {
 
     /// Whether one more change goes on a relaxed answer, which counts it.
     pub fn changes_on(&mut self, tick: Duration) -> bool {
-        goes_among(&mut self.changes, CHANGES, CHANGES_IN, tick)
+        goes_among(&mut self.changes, CHANGES as usize, CHANGES_IN, tick)
     }
 
     /// The person was asked whether so many changes are meant, and they are.

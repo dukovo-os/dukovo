@@ -118,6 +118,7 @@ impl Desktop {
                 Ok(())
             }
             Does::Client { client, name, doing } => consent.client(*client, name, doing),
+            Does::ClientKey { client, key } => consent.client_key(*client, key),
             Does::ClientGone { client } => consent.client_gone(*client),
             Does::Acts { client, process, surface } => consent.acts(*client, *process, *surface),
             Does::Done { client, process, surface } => consent.done(*client, *process, *surface),

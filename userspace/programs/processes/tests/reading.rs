@@ -3,6 +3,8 @@
 
 //! The reader over a tree like the kernel's `/processes`.
 
+#![forbid(unsafe_code)]
+
 use std::fs;
 use std::path::PathBuf;
 

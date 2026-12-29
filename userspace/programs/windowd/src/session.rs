@@ -429,10 +429,11 @@ impl Session {
             if let Some(link) = &mut self.permissions {
                 link.tick(now, self.desktop.permissions());
             }
-            let ended = self.desktop.take_ended();
+            let (ended, work) = (self.desktop.take_ended(), self.desktop.take_clients_work());
             if let Some(link) = &mut self.presses {
                 link.tell(now, &ended);
                 link.tick(now);
+                link.tell_work(&work);
             }
             if let Some(service) = &mut self.service {
                 service.look_after();
@@ -870,6 +871,8 @@ impl Session {
             PollFd::optional(self.saver.as_ref().map(Saver::waited_on), heard),
             PollFd::optional(self.permissions.as_ref().and_then(Link::waited_on), heard),
             PollFd::optional(self.presses.as_ref().and_then(presses::Link::waited_on), heard),
+            // The next turn of the loop settles what was found.
+            PollFd::optional(self.desktop.after_waited_on(), heard),
         ];
         let fixed = fds.len();
         fds.extend(self.devices.waited_on().map(|fd| PollFd::new(fd, heard)));
@@ -1131,6 +1134,9 @@ impl Session {
         if let Some(link) = self.presses.as_mut().filter(|_| woke.presses) {
             let now = time::monotonic_ns();
             link.hear(now, |asked| self.desktop.person_did(asked, now));
+            if let Some(jobs) = link.take_waits() {
+                self.desktop.work_waits(jobs);
+            }
         }
         if woke.client_waits {
             self.ask_for_service();

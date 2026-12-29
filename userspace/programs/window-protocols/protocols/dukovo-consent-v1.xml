@@ -236,6 +236,21 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="stopped" type="uint"/>
     </request>
 
+    <request name="client_key">
+      <description summary="say what a client's changes are noted by">
+        Whoever changes a setting for a client notes it with this key, which
+        tells the client from every other for good, whatever it is called.
+        By it the window server finds what the client changed, once the
+        person stops the clients or asks for it in the status area, and puts
+        that back if they say so. The key is a text of 200 bytes at the most.
+
+        Sent after the client request that names the client, whenever it was
+        not there before.
+      </description>
+      <arg name="client" type="uint"/>
+      <arg name="key" type="string"/>
+    </request>
+
     <event name="session">
       <description summary="the session the window server serves">
         Sent once, first. A client of another login session than this is

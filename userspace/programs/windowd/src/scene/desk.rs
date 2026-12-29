@@ -23,7 +23,7 @@ use window_frame::{Colour, Rect, Shape, Theme, Zoom};
 use window_protocols::shell::Layer;
 
 use super::leave_out::{Has, Thing, has};
-use super::{Behind, Onto, Piece, Preview, Scene, solid, window};
+use super::{Behind, Mark, Onto, Piece, Preview, ReadIn, Scene, solid, window};
 use crate::copies::{Asked, Of};
 use crate::motion::Pose;
 use crate::picture::Picture;
@@ -83,6 +83,8 @@ pub struct Desk<'a> {
     pub windows: &'a Windows,
     /// The preview under one of them.
     pub preview: Option<Preview<'a>>,
+    /// The box around what the screen reader reads in one of them.
+    pub mark: Option<Mark<'a>>,
     /// What lies behind them all.
     pub behind: Behind<'a>,
 }
@@ -111,6 +113,10 @@ impl Desk<'_> {
     ) -> Result<(), PixmanError> {
         let theme = self.windows.theme();
         for placed in among {
+            let of = ReadIn::Window(&placed.framed.window);
+            if let Some(mark) = self.mark.filter(|mark| mark.of == of) {
+                mark.pieces(theme, onto, pieces);
+            }
             self.placed(renderer, placed, (screen, onto), pieces)?;
             let its = |preview: &Preview<'_>| *preview.window == placed.framed.window;
             if let Some(preview) = self.preview.filter(its) {
@@ -379,9 +385,9 @@ impl Scene<'_> {
 
     /// The windows, and what lies behind them.
     pub(super) fn desk(&self) -> Desk<'_> {
-        let Scene { panels, wallpapers, leaves, .. } = *self;
+        let Scene { panels, wallpapers, leaves, preview, mark, .. } = *self;
         let behind = Behind { panels, wallpapers, leaves };
-        Desk { windows: self.windows, preview: self.preview, behind }
+        Desk { windows: self.windows, preview, mark, behind }
     }
 
     /// Adds to `pieces` what lies under the panels of `layer` on

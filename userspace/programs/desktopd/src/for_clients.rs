@@ -631,7 +631,8 @@ impl ForClients {
             Origin::Client(client) => client.name().to_owned(),
             _ => String::new(),
         };
-        let who = Who::Client { key: cx.client_key().unwrap_or_default().to_owned(), name };
+        let key = cx.client_key().unwrap_or_default().to_owned();
+        let who = Who::Client { key, name, call: Some(lately::call_number()) };
         cx.spawn_blocking(
             move || {
                 let file = home.join(settings_file::windows::PERSONAL);

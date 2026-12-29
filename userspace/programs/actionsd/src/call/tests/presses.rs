@@ -75,7 +75,10 @@ impl Talk {
                 cards += 1;
                 let relaxes = match shows.asks {
                     consent::Asks::Change(change) => change.relaxes,
-                    consent::Asks::Read(read) => read.relaxes,
+                    consent::Asks::Read(read) => {
+                        assert_eq!(read.briefly, id == "notification.list");
+                        read.relaxes
+                    }
                     other => panic!("{other:?}"),
                 };
                 world.answer(card, if relaxes { Answer::Relaxed } else { Answer::Allowed });

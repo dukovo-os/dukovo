@@ -321,6 +321,17 @@ impl Consent {
         self.send(CLIENT, [Argument::Uint(client), text(name), text(doing)])
     }
 
+    /// Says that what the client `client`, which was just named, changes is
+    /// noted by `key`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Consent::client`].
+    pub fn client_key(&self, client: u32, key: &str) -> Result<(), NotSent> {
+        checked(key)?;
+        self.send(CLIENT_KEY, [Argument::Uint(client), text(key)])
+    }
+
     /// Says that the client `client` does nothing more.
     ///
     /// # Errors
@@ -698,6 +709,7 @@ mod tests {
         assert_eq!(why(consent.loosened(1, 2, b"acts")), Some(NotSent::Gone));
         let sent = [
             consent.client(1, "Assistant", "reading"),
+            consent.client_key(1, "0f"),
             consent.client_gone(1),
             consent.acts(1, 2, 3),
             consent.done(1, 2, 3),

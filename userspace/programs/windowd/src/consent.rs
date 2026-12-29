@@ -24,7 +24,8 @@
 //!
 //! **Stop.** The person stops every client with one key or in the list of
 //! what they do ([`Shell::stop_clients`]). Until they let them go on, no card
-//! shows and nothing is done for a client ([`stop`]).
+//! shows and nothing is done for a client ([`stop`]). What becomes of what
+//! the clients had done by then is asked on a card ([`after`]).
 
 use std::ffi::CString;
 use std::os::fd::{OwnedFd, RawFd};
@@ -52,6 +53,7 @@ use crate::shell::Shell;
 use crate::shell_protocol::started::First;
 
 mod acting;
+pub mod after;
 pub mod service;
 mod status;
 mod stop;
@@ -59,6 +61,7 @@ pub mod wanted;
 mod words;
 
 use acting::Acting;
+use after::After;
 pub use status::{ForAll, HEADING, STOPPED, Status};
 use stop::Stopped;
 use wanted::Wanted;
@@ -148,6 +151,8 @@ pub struct Consents {
     pub for_clients: ForClients,
     /// Whether the person stopped every client.
     stopped: Stopped,
+    /// What becomes of their work then.
+    pub after: After,
 }
 
 /// A number of 64 bits as two arguments, its high half first.
@@ -198,6 +203,7 @@ impl Consents {
             wanted: Wanted::default(),
             for_clients: ForClients::default(),
             stopped: Stopped::default(),
+            after: After::default(),
         }
     }
 
@@ -287,6 +293,7 @@ impl Consents {
         self.starts.clear();
         self.rules.clear();
         self.acting = Acting::default();
+        self.after.all_rest(after::now());
         self.for_clients.empty();
         std::mem::take(&mut self.asked)
     }
@@ -745,6 +752,13 @@ impl Shell {
             (object::CLIENT_GONE, [Argument::Uint(client)]) => {
                 self.consents.acting.gone(*client, now_ns);
                 self.consents.for_clients.forget(*client);
+                self.consents.after.rests(*client, after::now());
+            }
+            (object::CLIENT_KEY, [Argument::Uint(client), Argument::Str(Some(key))]) => {
+                let Consents { acting, after, .. } = &mut self.consents;
+                if let (key, Some(name)) = (text_of(key)?, acting.name_of(*client)) {
+                    after.works(*client, (key, name), after::now());
+                }
             }
             (
                 object::ACTS | object::DONE,

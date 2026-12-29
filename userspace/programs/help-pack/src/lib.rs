@@ -10,6 +10,8 @@
 //! first, at `search`. A program's own page, which is not in the tree, is
 //! read by `html`.
 
+#![forbid(unsafe_code)]
+
 mod html;
 pub mod make;
 pub mod scd;

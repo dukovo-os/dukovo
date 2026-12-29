@@ -26,7 +26,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
-use accounts::request::{PressAsked, Request};
+use accounts::request::{ClientsWork, PressAsked, Request, WorkWaits};
 use smithay::desktop::Window;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ClientId;
@@ -62,6 +62,9 @@ pub struct Link {
     retry_at: u64,
     /// How long after a try that fails the next one is.
     retry_in: u64,
+    /// How many jobs of the stopped clients' wait, if authd said that since
+    /// it was asked last.
+    waits: Option<usize>,
 }
 
 impl Link {
@@ -72,7 +75,8 @@ impl Link {
 
     /// As [`Link::new`], with authd's socket at `socket`.
     fn at(socket: PathBuf) -> Link {
-        Link { socket, stream: None, pending: Vec::new(), retry_at: 0, retry_in: RETRY_NS }
+        let (pending, retry_at, retry_in) = (Vec::new(), 0, RETRY_NS);
+        Link { socket, stream: None, pending, retry_at, retry_in, waits: None }
     }
 
     /// The descriptor to wait on until it can be read, while there is a
@@ -135,6 +139,22 @@ impl Link {
         }
     }
 
+    /// Tells authd what becomes of the administrator's work that clients
+    /// began. The log says where it does not hear that.
+    pub fn tell_work(&self, work: &[ClientsWork]) {
+        for work in work {
+            if let Err(why) = self.says(&Request::ClientsWork(*work)) {
+                log::say(&format!("presses: authd does not hear of the clients' work: {why}"));
+            }
+        }
+    }
+
+    /// How many jobs of the stopped clients' wait for the person, if authd
+    /// said that since this was asked last.
+    pub fn take_waits(&mut self) -> Option<usize> {
+        self.waits.take()
+    }
+
     /// Reads what authd asks, at `now_ns`, and answers it by `did`: in which
     /// window the person did what a question names, if they did.
     pub fn hear(&mut self, now_ns: u64, mut did: impl FnMut(PressAsked) -> Option<u64>) {
@@ -165,7 +185,9 @@ impl Link {
             let line: Vec<u8> = self.pending.drain(..=end).collect();
             let line = String::from_utf8_lossy(&line[..end]);
             // authd answers.
-            if line != OK {
+            if let Some(WorkWaits(jobs)) = WorkWaits::decode(&line) {
+                self.waits = Some(jobs);
+            } else if line != OK {
                 let asked = PressAsked::decode(&line).ok_or_else(|| line.to_string())?;
                 let window = did(asked);
                 if let Err(why) = self.says(&Request::Pressed { id: asked.id, window }) {
@@ -483,6 +505,23 @@ mod tests {
         authd.write_all(b" 0\n").unwrap();
         link.hear(2, |asked| (asked != questions[1]).then_some(3));
         assert_eq!(request(&listener).0, Request::Pressed { id: 5, window: None });
+        assert_eq!(link.due(), None, "the link stays");
+        std::fs::remove_file(socket).unwrap();
+    }
+
+    #[test]
+    fn authd_hears_what_becomes_of_the_clients_work_and_says_how_much_waits() {
+        let (socket, listener, mut link) = with_authd("work");
+        link.tick(0);
+        let (_, mut authd) = request(&listener);
+        link.tell_work(&[ClientsWork::Waits]);
+        assert_eq!(request(&listener).0, Request::ClientsWork(ClientsWork::Waits));
+        authd.write_all(b"ok\n").unwrap();
+        link.hear(1, |_| None);
+        assert_eq!(link.take_waits(), None);
+        authd.write_all(WorkWaits(2).encode().as_bytes()).unwrap();
+        link.hear(2, |_| None);
+        assert_eq!((link.take_waits(), link.take_waits()), (Some(2), None));
         assert_eq!(link.due(), None, "the link stays");
         std::fs::remove_file(socket).unwrap();
     }

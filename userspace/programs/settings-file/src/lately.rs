@@ -17,6 +17,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value, json};
 
@@ -43,7 +44,7 @@ const NAME_MOST: usize = 128;
 /// The longest time between two changes of one client in one go, in seconds:
 /// a client that thinks between two calls is within it, and what the same
 /// client is asked for later in the day is not.
-const PAUSE: u64 = 10 * 60;
+pub const PAUSE: u64 = 10 * 60;
 
 /// How long after a change of the person's a further one of the same key is
 /// noted as the same, in seconds: a slider writes many times on its way.
@@ -61,6 +62,9 @@ pub enum Who {
         key: String,
         /// What it was called when it made the change.
         name: String,
+        /// The number of the call that made the change, the same for each
+        /// file that one call writes. A note without one stands alone.
+        call: Option<u64>,
     },
     /// An app, by its ID.
     App(String),
@@ -125,17 +129,28 @@ pub struct PutBack {
 }
 
 /// What a key is set back from and to.
-struct Back {
-    key: Vec<String>,
-    from: Option<Value>,
-    to: Option<Value>,
+#[derive(Clone, Debug, PartialEq)]
+pub struct Back {
+    /// The key, after the group it is in.
+    pub key: Vec<String>,
+    /// What the change left: none for a key that the person's file did not
+    /// have then.
+    pub from: Option<Value>,
+    /// What it was before.
+    pub to: Option<Value>,
 }
 
 impl Who {
     fn json(&self) -> Value {
         match self {
             Who::Person => json!({"is": "person"}),
-            Who::Client { key, name } => json!({"is": "client", "key": key, "name": name}),
+            Who::Client { key, name, call } => {
+                let mut said = json!({"is": "client", "key": key, "name": name});
+                if let Some(call) = call {
+                    said["call"] = json!(call);
+                }
+                said
+            }
             Who::App(id) => json!({"is": "app", "id": id}),
             Who::Administrator => json!({"is": "administrator"}),
             Who::Unknown => json!({"is": "unknown"}),
@@ -146,7 +161,11 @@ impl Who {
         let word = |key: &str| Some(value.get(key)?.as_str()?.chars().take(NAME_MOST).collect());
         Some(match value.get("is")?.as_str()? {
             "person" => Who::Person,
-            "client" => Who::Client { key: word("key")?, name: word("name")? },
+            "client" => Who::Client {
+                key: word("key")?,
+                name: word("name")?,
+                call: value.get("call").and_then(Value::as_u64),
+            },
             "app" => Who::App(word("id")?),
             "administrator" => Who::Administrator,
             "unknown" => Who::Unknown,
@@ -155,6 +174,17 @@ impl Who {
     }
 
     /// Whether this is the client that `other` is, under whatever name.
+    /// Whether both changes were made by one call of one client.
+    #[must_use]
+    pub fn is_same_call(&self, other: &Who) -> bool {
+        match (self, other) {
+            (Who::Client { call: Some(call), .. }, Who::Client { call: its, .. }) => {
+                *its == Some(*call) && self.is_same_client(other)
+            }
+            _ => false,
+        }
+    }
+
     fn is_same_client(&self, other: &Who) -> bool {
         match (self, other) {
             (Who::Client { key, .. }, Who::Client { key: other, .. }) => key == other,
@@ -315,6 +345,22 @@ impl Lately {
         if go.is_empty() { vec![number] } else { go.iter().map(|note| note.number).collect() }
     }
 
+    /// The numbers of the changes that the AI client with `key` made at
+    /// `since`, in seconds since 1970, or later, the oldest first.
+    #[must_use]
+    pub fn of_client(&self, key: &str, since: u64) -> Vec<u64> {
+        let its = |note: &&Note| matches!(&note.who, Who::Client { key: its, .. } if its == key);
+        let notes = self.notes.iter().filter(its).filter(|note| note.at >= since);
+        notes.map(|note| note.number).collect()
+    }
+
+    /// What the changes `numbers` would be put back to by the notes alone:
+    /// [`put_back`] looks at what the files have as well.
+    #[must_use]
+    pub fn would_go_back(&self, numbers: &[u64]) -> Vec<Back> {
+        FILES.iter().flat_map(|file| self.backs(file, numbers).0).collect()
+    }
+
     /// Notes `keys` of `file`, which `who` changed at `at`. Gives the note's
     /// number.
     fn add(&mut self, file: &'static str, who: &Who, at: u64, keys: Vec<Changed>) -> u64 {
@@ -430,6 +476,14 @@ impl Lately {
         }
         (backs, stayed)
     }
+}
+
+/// A number for one call of a client, which no other call of the person's
+/// has: the time in nanoseconds since 1970.
+#[must_use]
+pub fn call_number() -> u64 {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since.as_nanos()).unwrap_or(u64::MAX)
 }
 
 /// Whether one of `one` and `other` is the group that the other is in.

@@ -51,10 +51,51 @@ one.
 `/processes` has the domain's processes alone, and what is left in it ends
 with its program. A box does not start where a domain cannot be made.
 
-**The box has a network space.** 127.0.0.1 is its own, so what listens on the
-computer's own address is out of reach. With `--internet` it is on a segment
-of its own and reaches what is beyond the local networks, with its gateway as
-the resolver.
+**The box has a network space.** 127.0.0.1 is its own. With `--internet` it is
+on a segment of its own and reaches what is beyond the local networks, with
+its gateway as the resolver. The space is made without the right to the
+computer (ADR 0638), so a connection to an address of the computer's is
+refused, the gateway's too, whatever listens there and on whichever address.
+The resolver, port 53 of the gateway, is the one exception. The space is at
+the descriptor of the network, and answers the question for a socket as the
+network does, so the C library, and with it Python and git, and Linux programs
+make theirs in it as anywhere else.
+
+**The box has a session and a terminal of its own.** Its first program leads a
+session on a pseudo-terminal, and the runner relays between that and the
+person's. A signal from the box reaches the box alone, since ADR 0526 lets one
+go to the sender's session and domain, and what a program does to its terminal
+is done to the box's: its settings, its foreground group and what is typed
+ahead. A descriptor of the runner's that is a pipe or a file is given as it is.
+
+- The size is passed on as it changes, and the person's terminal is raw while
+  the box runs, so each key is the box's terminal's to understand: Ctrl+C
+  interrupts what is in front in the box, and the end of the input is a key.
+- Ctrl+Z stops what is in front in the box. Where that is the box's program,
+  nukesh above it in the box stops itself, and the runner sees that, gives the
+  person their terminal back and stops as a job does. *fg* has all go on. The
+  kernel drops Ctrl+Z's signal for a session's first program, as there is
+  nobody to have it go on (POSIX), so a box without that shell would not stop.
+- The box ends with the exit status of its program, or 128 and the number of
+  the signal that ended it.
+
+**What a box writes to the person's terminal is filtered.** A terminal acts on
+what is written to it. Text, colors, the cursor, the screen's modes and the
+questions that a full-screen program asks, which are answered with numbers,
+pass. So do the title, links, words for the screen reader, how far a program
+is, colors by number and the marks of a shell's prompt. What is held back:
+
+- the clipboard, to set it and to ask for it (OSC 52 and others');
+- what a terminal answers with text of the asker's or the person's choice, as
+  if it was typed: the title, a setting, a checksum of the screen, ENQ;
+- the strings for the terminal itself (DCS, APC, PM and SOS), which name files
+  or wrap another sequence;
+- to move, size or lower the window, to print, and to leave UTF-8;
+- any command to the terminal (OSC) that is not named above, and a sequence of
+  over 4 KiB.
+
+A new command is held back until it is known, which is the safe side of the
+two: a program draws a picture less, and does not put words at the prompt.
 
 **In a box, bundle(1) runs a bundle's program in place.** It asks nothing and
 makes no sandbox, as the program has nothing that the box does not have. The
@@ -95,18 +136,26 @@ of the four is another client, which is asked about from the start.
   a program of the person's, with root's rights beside it.
 - **bundled's own socket in the box.** bundled takes who connects for the
   person, who installs, removes and allows.
+- **The person's terminal in the box, with some of its calls refused.** The
+  session would still be theirs, and a signal goes by the session.
+- **A filter that knows what is bad.** Terminals differ, and each has commands
+  that the others do not.
 
 ## Consequences
 
-- A box that has the internet reaches what listens on every address of the
-  computer, as anything on the network does: the gateway of its segment passes
-  such a connection on. A space that reaches the internet and not its own
-  computer needs the kernel to tell the two apart.
-- A process of the box may signal the processes of the login terminal it was
-  started in, which are of one session (ADR 0526). It does not see them and
-  cannot read, write or trace them. A session of the box's own needs a
-  pseudo-terminal, which `join` gives a process that has not started (ADR
-  1158), and a runner that passes on what goes through it.
+- A box can still draw anything while it runs: a prompt that looks like the
+  shell's or like *elevate*'s, a false title, and a link whose text says
+  another place than it leads to. The terminal shows where a link goes, and a
+  question that counts is asked by a card or by the trusted prompt.
+- Colors and modes that a box leaves behind stay in the person's terminal, as
+  with any program. `reset` puts them back.
+- What goes to a pipe or a file is not filtered. A file that is shown later
+  with `cat` is shown as anybody else's is.
+- A box with the internet does not reach a server that the person runs on the
+  same computer. That server is started in the box.
+- A program of the C library's that listens without naming an address first is
+  refused in a space, as `listen` asks the network for one there. Servers name
+  theirs.
 - Another program of the person's, outside, may still change a box's record,
   its home and its folders. The box holds what is in it, and no other program.
 - A Linux program in a box is not given a picked folder in which a guarded
@@ -114,5 +163,7 @@ of the four is another client, which is asked about from the start.
   does not go into another.
 - Add-ons that are installed in a box (`npm install -g`, `pip install`) stay in
   its home.
-- The `box-programs` boot test tries each way out and runs git, Python and
-  node. The catalog has no bundle with cargo.
+- The `box-programs` boot test tries each way out, by files, processes and the
+  network, has the terminal's keys do their work, and runs git, Python and
+  node. The catalog has no bundle with cargo. What is held back of a box's
+  writing is tested beside the filter (`bundles/boxed/written.rs`).

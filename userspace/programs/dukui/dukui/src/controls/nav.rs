@@ -28,7 +28,13 @@
 //! is always open, and every group is while the whole tree fits the height
 //! of the pane, or two thirds of it where the pane scrolls; in less room
 //! the others are closed until the person opens them. What the person
-//! opened or closed stays so. A `nav_item` beside the groups looks as they
+//! opened or closed stays so.
+//!
+//! A list of many pages takes `.one_group_at_a_time()` instead: a press or
+//! Enter on a group's name opens it and closes the one opened before; its
+//! arrow, or Right, opens it and keeps it open. The group of a page that is
+//! gone to opens, and may be closed like any other. A letter goes on to the
+//! next row whose name begins with it. A `nav_item` beside the groups looks as they
 //! do, and is a group that is its own page. The reader says a row with its
 //! place in its group: "Taskbar, page 3 of 5 in Personalize". Such a pane
 //! may be taller than its room, so it stands in a `scroll`, which gives it
@@ -272,9 +278,38 @@ pub struct NavPane<C> {
     page: Option<(Element<C>, bool)>,
     /// Where the app's code made it.
     made: MadeAt,
+    /// It opens one group at a time.
+    one_group: bool,
 }
 
 impl<C> NavPane<C> {
+    /// Opens one group at a time, for a pane with `nav_group`s: a press on a
+    /// group's name opens it and closes the one opened before, unless the
+    /// person opened that one with its arrow, which keeps it.
+    ///
+    /// ```
+    /// use dukui::SetsValue;
+    /// use dukui::prelude::*;
+    ///
+    /// fn pages<C>(open: usize, show: fn(usize) -> C) -> Element<C>
+    /// where
+    ///     C: Commands + SetsValue<usize>,
+    /// {
+    ///     let sound = nav_item("audio-volume-high", Text::verbatim("Sound"), 0);
+    ///     let system = nav_group("computer", Text::verbatim("System"), [sound]);
+    ///     nav_pane(&open, show, [system]).one_group_at_a_time().into_element()
+    /// }
+    /// ```
+    #[must_use]
+    pub fn one_group_at_a_time(mut self) -> NavPane<C> {
+        self.one_group = true;
+        // No group is held open by the row shown.
+        for meta in Rc::make_mut(&mut self.metas).iter_mut().filter(|meta| meta.group) {
+            meta.holds_shown = false;
+        }
+        self
+    }
+
     /// Makes a window of pages: `page`, the one whose row is marked, stands
     /// beside the pane. It takes the rest of the window and scrolls where it
     /// is too long, and another page begins at its top. A window too narrow
@@ -376,6 +411,7 @@ impl<C> NavPane<C> {
             tree,
             grouped,
             within: self.within,
+            one_group: self.one_group,
             gate: self.gate.clone(),
             metas: Rc::clone(metas),
             expansion,
@@ -493,7 +529,8 @@ where
             meta.position = (*place, counts.get(&group).copied().unwrap_or(*place));
         }
     }
-    NavPane { gate, metas: Rc::new(metas), within, page: None, made: MadeAt::here() }
+    let metas = Rc::new(metas);
+    NavPane { gate, metas, within, page: None, made: MadeAt::here(), one_group: false }
 }
 
 /// Adds `item` and the rows inside it to `out`, in the order they show,
@@ -732,6 +769,8 @@ struct PaneKind {
     grouped: bool,
     /// The height of the pane, when its parent does not give it.
     within: Option<f64>,
+    /// It opens one group at a time.
+    one_group: bool,
     /// The command made for the value shown, whose state the rows share.
     gate: Act,
     metas: Rc<Vec<Meta>>,
@@ -748,14 +787,20 @@ impl ElementKind for PaneKind {
     }
 
     fn build(&self, cx: &mut BuildCx<'_>) -> Box<dyn AnyWidget> {
-        Box::new(PaneWidget {
+        let mut widget = PaneWidget {
             kind: self.clone(),
             shown: Shown::of(cx.env, &self.gate),
             closed: HashSet::new(),
             groups: HashMap::new(),
+            open: None,
+            kept: HashSet::new(),
+            selected: None,
+            words: Vec::new(),
             fits: true,
             places: Vec::new(),
-        })
+        };
+        widget.read(cx.env);
+        Box::new(widget)
     }
 }
 
@@ -768,6 +813,14 @@ struct PaneWidget {
     /// The groups that the person opened or closed, by key, and whether
     /// each is open since.
     groups: HashMap<String, bool>,
+    /// In a pane of one group at a time: the group that a press or the page
+    /// gone to opened, and those that the person keeps open, by key.
+    open: Option<String>,
+    kept: HashSet<String>,
+    /// The key of the row shown, so that its group opens when it changes.
+    selected: Option<String>,
+    /// The rows' names, which a letter is looked for in.
+    words: Vec<String>,
     /// Whether enough of the tree fits the pane's height for every group to
     /// be open.
     fits: bool,
@@ -782,6 +835,9 @@ impl PaneWidget {
         if !meta.group {
             return self.closed.contains(&meta.key);
         }
+        if self.kind.one_group {
+            return self.open.as_ref() != Some(&meta.key) && !self.kept.contains(&meta.key);
+        }
         !meta.holds_shown && !self.groups.get(&meta.key).copied().unwrap_or(self.fits)
     }
 
@@ -790,6 +846,21 @@ impl PaneWidget {
         let closed = (0..metas.len()).filter(|at| metas[*at].opens && self.is_closed(*at));
         let closed = closed.map(|at| metas[at].key.clone()).collect();
         self.kind.expansion.closed.replace(closed);
+    }
+
+    /// Reads what the rows are called, and opens the group of a row that
+    /// has just become the one shown.
+    fn read(&mut self, env: &Env) {
+        let metas = &self.kind.metas;
+        self.words = metas.iter().map(|meta| env.text(&meta.label)).collect();
+        let shown = metas.iter().find(|meta| meta.selected);
+        let key = shown.map(|meta| meta.key.clone());
+        if key != self.selected {
+            if let Some(group) = shown.and_then(|meta| meta.parent) {
+                self.open = Some(metas[group].key.clone());
+            }
+            self.selected = key;
+        }
     }
 
     /// Whether every row fits in `height` with every group open, or enough of
@@ -806,14 +877,24 @@ impl PaneWidget {
         down * share <= height
     }
 
-    /// Opens or closes the row at `at`.
-    fn flip(&mut self, at: usize, cx: &mut EventCx<'_>) {
+    /// Opens or closes the row at `at`. A group that `keeps` is opened with
+    /// stays open when another is pressed.
+    fn flip(&mut self, at: usize, keeps: bool, cx: &mut EventCx<'_>) {
         let meta = &self.kind.metas[at];
         if !meta.may_close() {
             return;
         }
         let key = meta.key.clone();
-        if meta.group {
+        if meta.group && self.kind.one_group {
+            if !self.is_closed(at) {
+                self.kept.remove(&key);
+                self.open.take_if(|open| *open == key);
+            } else if keeps {
+                self.kept.insert(key);
+            } else {
+                self.open = Some(key);
+            }
+        } else if meta.group {
             let open = self.is_closed(at);
             self.groups.insert(key, open);
         } else if !self.closed.remove(&key) {
@@ -844,6 +925,8 @@ impl AnyWidget for PaneWidget {
         let keys: HashSet<&String> = self.kind.metas.iter().map(|meta| &meta.key).collect();
         self.closed.retain(|key| keys.contains(key));
         self.groups.retain(|key, _| keys.contains(key));
+        self.kept.retain(|key| keys.contains(key));
+        self.read(cx.env);
         self.publish();
         cx.relayout();
         if available != self.shown.available || reason != self.shown.reason {
@@ -862,7 +945,7 @@ impl AnyWidget for PaneWidget {
                 .kind
                 .within
                 .map_or(room.max.height, |height| (height - 2.0 * GROUPED_PADDING.height).max(0.0));
-            self.fits = self.all_fit(cx, row, height);
+            self.fits = !self.kind.one_group && self.all_fit(cx, row, height);
             self.publish();
         }
         self.places = vec![None; cx.len()];
@@ -917,7 +1000,9 @@ impl AnyWidget for PaneWidget {
                             .is_some_and(|place| place.contains(at) && pressed(place))
                 });
                 let Some(hit) = hit else { return Handled::No };
-                self.flip(hit, cx);
+                let arrow = self.places[hit]
+                    .is_some_and(|place| arrow_of(place, cx.direction()).contains(at));
+                self.flip(hit, arrow, cx);
                 Handled::Yes
             }
             Event::Key(key) if key.phase() == KeyPhase::Down => {
@@ -925,13 +1010,18 @@ impl AnyWidget for PaneWidget {
                 if held.control || held.alt || held.logo || held.shift {
                     return Handled::No;
                 }
+                if self.kind.one_group
+                    && let Key::Character(typed) = key.key()
+                {
+                    return self.letter(cx, typed);
+                }
                 self.key(cx, key.key())
             }
             Event::Action(action @ (Action::Expand | Action::Collapse)) => {
                 let Some(row) = cx.via_child() else { return Handled::No };
                 let opens = *action == Action::Expand;
                 if self.kind.metas[row].opens && opens == self.is_closed(row) {
-                    self.flip(row, cx);
+                    self.flip(row, true, cx);
                 }
                 Handled::Yes
             }
@@ -939,7 +1029,7 @@ impl AnyWidget for PaneWidget {
                 let Some(row) = cx.via_child().filter(|row| self.kind.metas[*row].group) else {
                     return Handled::No;
                 };
-                self.flip(row, cx);
+                self.flip(row, false, cx);
                 Handled::Yes
             }
             _ => Handled::No,
@@ -1006,6 +1096,23 @@ fn chevron_of(place: Rect, direction: Direction) -> Rect {
 }
 
 impl PaneWidget {
+    /// Goes to the next row after the one the keys are on whose name begins
+    /// with `typed`, around the end of the pane.
+    fn letter(&self, cx: &mut EventCx<'_>, typed: &str) -> Handled {
+        let Some(from) = cx.via_child() else { return Handled::No };
+        let typed = typed.to_lowercase();
+        if typed.trim().is_empty() {
+            return Handled::No;
+        }
+        let reachable = self.reachable();
+        let later = reachable.iter().filter(|at| **at > from);
+        let around = later.chain(reachable.iter().filter(|at| **at < from));
+        let mut found = around.filter(|at| self.words[**at].to_lowercase().starts_with(&typed));
+        let Some(next) = found.next() else { return Handled::No };
+        cx.focus_child(*next);
+        Handled::Yes
+    }
+
     /// The keys of a tree and Home and End.
     fn key(&mut self, cx: &mut EventCx<'_>, key: &Key) -> Handled {
         let Some(from) = cx.via_child() else { return Handled::No };
@@ -1018,7 +1125,7 @@ impl PaneWidget {
         };
         match *name {
             Named::Enter | Named::Space if self.kind.metas[from].group => {
-                self.flip(from, cx);
+                self.flip(from, false, cx);
                 Handled::Yes
             }
             Named::Home => {
@@ -1037,7 +1144,7 @@ impl PaneWidget {
                     return Handled::No;
                 }
                 if self.is_closed(from) {
-                    self.flip(from, cx);
+                    self.flip(from, true, cx);
                 } else if let Some(child) =
                     reachable.iter().find(|at| self.kind.metas[**at].parent == Some(from))
                 {
@@ -1048,7 +1155,7 @@ impl PaneWidget {
             name if self.kind.tree && name == closes => {
                 let meta = &self.kind.metas[from];
                 if meta.may_close() && !self.is_closed(from) {
-                    self.flip(from, cx);
+                    self.flip(from, false, cx);
                     return Handled::Yes;
                 }
                 let Some(parent) =
@@ -1451,6 +1558,13 @@ fn paint_ember(cx: &PaintCx<'_>, painter: &mut Painter<'_>, plate: Rect) {
     let color = Color::hex(EMBER);
     let outline = RoundedRect::new(plate, PLATE_CORNER);
     painter.clip(&outline, |painter| painter.fill(&line, color));
+}
+
+/// Where a press on a group's arrow counts, at the end of its row.
+fn arrow_of(place: Rect, direction: Direction) -> Rect {
+    let width = ARROW + 2.0 * INSET;
+    let left = from_start(place, direction, place.width() - width, width);
+    Rect::new(Point::new(left, place.top()), Size::new(width, place.height()))
 }
 
 /// Draws a group's arrow at the end of its row: down while it is open, and

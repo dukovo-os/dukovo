@@ -293,8 +293,42 @@ fn trash() -> Change {
         question: String::new(),
         lasting: false,
         relaxes: true,
+        briefly: false,
         managed: String::new(),
     }
+}
+
+/// The card of a change that comes after thirty that nobody was asked about,
+/// and the one that reads what is relaxed for one conversation.
+pub(super) fn often_and_briefly() -> [Asks; 2] {
+    let often = Change { notes: vec![Note::Often { changes: 30 }], relaxes: false, ..trash() };
+    let read = Read {
+        app: App { id: consent::DESKTOP.to_owned(), name: "Desktop".to_owned() },
+        reads: vec![Piece::Words("Your notifications.".to_owned())],
+        lines: Vec::new(),
+        notes: Vec::new(),
+        stays: false,
+        relaxes: true,
+        briefly: true,
+    };
+    [Asks::Change(often), Asks::Read(read)]
+}
+
+#[test]
+fn a_card_after_thirty_changes_says_so_and_one_for_a_conversation_says_how_long_it_holds() {
+    let [often, read] = often_and_briefly();
+    let often = written(program(), often);
+    let why = "! Terminal's client made 30 changes in the last minute that you were not asked \
+               about. Allow this one if you mean them to go on.";
+    assert!(often.contains(&why.to_owned()), "{often:#?}");
+    assert!(!often.iter().any(|line| line.starts_with("[ ]")), "it is let go on already");
+    let box_of = |asks| {
+        let lines = written(program(), asks);
+        lines.into_iter().find(|line| line.starts_with("[ ]")).unwrap()
+    };
+    let briefly = "[ ] Don't ask again, for this conversation only";
+    assert_eq!(box_of(read), briefly);
+    assert_eq!(box_of(Asks::Change(Change { briefly: true, ..trash() })), briefly);
 }
 
 #[test]
@@ -334,6 +368,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
         question: "Send it now?".to_owned(),
         lasting: true,
         relaxes: false,
+        briefly: false,
         managed: String::new(),
     };
     let card = written(program(), Asks::Change(forward.clone()));
@@ -395,6 +430,7 @@ fn a_read_names_what_it_is_of_and_that_it_stays() {
         notes: Vec::new(),
         stays: true,
         relaxes: true,
+        briefly: false,
     };
     assert_eq!(
         written(Client::App { app: app("Assistant") }, Asks::Read(read)),
@@ -582,6 +618,7 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
         ],
         does: vec![Piece::Words("Add ".to_owned()), Piece::Name(long.clone())],
         relaxes: false,
+        briefly: false,
         ..trash()
     };
     let client = Client::Program {
@@ -666,6 +703,7 @@ fn every_card() -> Vec<Card> {
             question: long("question"),
             lasting: true,
             relaxes: true,
+            briefly: false,
             managed,
         })
     };
@@ -676,6 +714,7 @@ fn every_card() -> Vec<Card> {
         notes: notes.clone(),
         stays: true,
         relaxes: true,
+        briefly: false,
     };
     let marked = |address: Option<&str>, items| {
         let wants = if address.is_some() { Wants::Open } else { Wants::Send };

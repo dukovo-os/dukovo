@@ -252,10 +252,11 @@ ends when the session locks, or after 12 hours.
 
 What is relaxed holds for thirty changes in a minute, in all apps together.
 One more is asked about again, so that a client that runs in a circle, or is
-led to change everything, meets the person; a yes lets it make thirty more.
+led to change everything, meets the person; a yes lets it make thirty more. The
+card says how many there were, and has no box to tick.
 A few queries read what others wrote and what is new each time, such as the
 notifications. *Don't ask again* holds for these until the client's
-connection ends, and is not stored.
+connection ends, and is not stored; the card says *for this conversation only*.
 
 An update that changes what an action is asks again for what was relaxed
 for it, and one that adds a way to send data out asks again for the app.

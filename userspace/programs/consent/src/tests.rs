@@ -25,11 +25,15 @@ fn change() -> Change {
             Piece::Words(" to the trash.".to_owned()),
         ],
         lines: vec![Line { label: "Place".to_owned(), value: String::new() }],
-        notes: vec![Note::ReadFrom { app: "Mail".to_owned(), ago: 120 }],
+        notes: vec![
+            Note::ReadFrom { app: "Mail".to_owned(), ago: 120 },
+            Note::Often { changes: 30 },
+        ],
         through: String::new(),
         question: String::new(),
         lasting: false,
         relaxes: true,
+        briefly: false,
         managed: String::new(),
         acts: Vec::new(),
     }
@@ -76,6 +80,7 @@ fn a_card_reads_as_it_was_written() {
             notes: Vec::new(),
             stays: true,
             relaxes: true,
+            briefly: false,
         }),
         Asks::Link { address: "https://example.org/".to_owned() },
         Asks::Marked(Marked {

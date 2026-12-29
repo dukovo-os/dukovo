@@ -104,6 +104,10 @@ is open next to it. The page scrolls by itself, begins at its top when another o
 opens, and has the room at its sides that a page has. In a narrow window a
 combo box above the page stands for the list.
 
+A list of many pages in groups takes `.one_group_at_a_time()`: a press on a
+group opens it and closes the one opened before, its arrow (or Right) keeps it
+open, and a letter goes on to the next row that begins with it.
+
 ```rust
 {{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pages}}
 ```

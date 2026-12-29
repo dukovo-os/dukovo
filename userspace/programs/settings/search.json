@@ -1,5 +1,11 @@
 [
   {
+    "group": "Settings",
+    "id": "home",
+    "title": "Home",
+    "words": "overview history recent changes undo put back computer name version free room"
+  },
+  {
     "group": "System",
     "id": "display",
     "title": "Display",

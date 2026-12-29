@@ -34,6 +34,7 @@ mod defaults;
 mod documents;
 mod drives;
 mod help;
+mod home;
 mod installed;
 mod names;
 mod screen_capture;
@@ -44,6 +45,7 @@ mod storage;
 use crate::app;
 use crate::computer::tests::program;
 use crate::key::{Files, Key};
+use crate::pages::PAGES;
 use crate::window::WindowCommand;
 
 /// A folder with the files of a test, which goes with it.
@@ -97,6 +99,17 @@ impl Folder {
 /// The pictures of the machine of [`Stage::on_machine`].
 const WALLPAPERS: [&str; 6] = ["twilight", "daybreak", "aurora", "ember", "ridgeline", "tide"];
 
+/// Opens the group of the page called `page`, if the tree has it closed.
+fn reveal(app: &mut TestApp, page: &str) {
+    if app.has(Role::TreeItem, page) {
+        return;
+    }
+    let found = PAGES.iter().find(|its| (its.title)().in_english() == page);
+    let group = found.expect("a page of this name").group.title().in_english();
+    app.click(Role::TreeItem, &group);
+    app.settle();
+}
+
 struct Stage {
     app: TestApp,
     folder: Folder,
@@ -114,6 +127,7 @@ impl Stage {
         app.settle();
         // The window opens on the page used last, which the tests of the
         // frame take to be the taskbar's.
+        reveal(&mut app, "Taskbar");
         app.click(Role::TreeItem, "Taskbar");
         app.settle();
         let mut app = app.restarted(Ending::Quit, crate::app(folder.files(), false));
@@ -172,7 +186,8 @@ impl Stage {
     }
 
     fn go(&mut self, page: &str) {
-        // The list of pages is higher than the window, and scrolls.
+        reveal(&mut self.app, page);
+        // The list of pages may be higher than the window, and scrolls.
         let low = |app: &mut TestApp, role, name| {
             let [_, y, _, height] = app.find(role, name).place().unwrap();
             y + height
@@ -428,7 +443,7 @@ fn started_again_with_a_page_the_one_window_goes_to_it() {
     let other = stage.app.test_folder().file("backups", "");
     stage.app.open_files([&other]);
     stage.app.settle();
-    assert!(stage.is_on("Taskbar"));
+    assert!(stage.is_on("Home"));
     stage.app.expect(Role::Status, "Settings has no page “backups”.");
     assert_eq!(stage.app.windows(), 1);
     stage.app.open_files([&page]);
@@ -3444,13 +3459,13 @@ fn every_view_is_forgotten_and_the_templates_have_a_folder() {
 }
 
 #[test]
-fn the_window_opens_with_every_group_of_its_tree_open() {
-    let folder = Folder::with("", "");
-    let mut app = TestApp::new(app(folder.files(), false));
-    app.settle();
-    for page in ["For developers", "Window layouts", "Shortcuts", "Added by you"] {
-        app.expect(Role::TreeItem, page);
-    }
+fn the_tree_has_open_the_group_of_the_page_alone_and_one_that_is_pressed() {
+    let mut stage = Stage::new();
+    stage.app.expect(Role::TreeItem, "Desktop");
+    stage.app.expect_none(Role::TreeItem, "Shortcuts");
+    stage.app.click(Role::TreeItem, "Devices");
+    stage.app.expect(Role::TreeItem, "Shortcuts");
+    stage.app.expect_none(Role::TreeItem, "Desktop");
 }
 
 #[test]

@@ -41,6 +41,10 @@ acpi-thermal userspace/programs/systools/src/power.rs userspace/programs/systool
 aer kernel/lib/hw/src/pci.rs kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pcie/
 aer kernel/radix/src/pcie/ kernel/radix/src/apei.rs kernel/radix/src/ras.rs kernel/radix/src/acpi/pci.rs
 aer kernel/radix/src/fs/sysfs.rs userspace/programs/systools/src/hardware/devices.rs
+ai-desktop userspace/programs/desktopd/ userspace/programs/windowd/ userspace/programs/window-frame/ userspace/programs/consent/ userspace/programs/window-protocols/
+ai-desktop userspace/programs/actionsd/ userspace/programs/actions/ userspace/actions/ userspace/programs/settings-file/ userspace/launchers/
+ai-settings userspace/programs/settings/ userspace/programs/settings-file/ userspace/programs/actionsd/ userspace/programs/actions/ userspace/actions/
+ai-settings userspace/programs/systools/src/authd/ userspace/programs/sessiond/ userspace/programs/windowd/src/consent/ userspace/programs/windowd/src/cards/
 apei kernel/lib/acpi/ kernel/lib/mca/ kernel/lib/smbios/ kernel/radix/src/apei.rs
 apei kernel/radix/src/ras.rs kernel/radix/src/dmi.rs kernel/hal/src/cmdline.rs
 apei kernel/arch/x86_64/src/memory.rs
@@ -365,7 +369,7 @@ boot-manager-speech-stick userspace/programs/consoled/ userspace/programs/systoo
 boot-manager-speech-stick ports/espeak-ng/
 box-programs userspace/programs/actions/ userspace/programs/systools/src/bundles/boxed.rs userspace/programs/systools/src/bundles/boxed/
 box-programs userspace/programs/systools/src/bundles/guarded.rs userspace/programs/systools/src/bundles/run.rs userspace/programs/systools/src/linux/
-box-programs kernel/radix/src/net/space.rs kernel/fs/vfs/ ports/node-24/ ports/python/ ports/git/ tools/xtask/src/bundles.rs
+box-programs kernel/radix/src/user/network_space.rs kernel/radix/src/user/files.rs kernel/radix/src/net/space.rs kernel/fs/vfs/ ports/node-24/ ports/python/ ports/git/ tools/xtask/src/bundles.rs
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
 braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs

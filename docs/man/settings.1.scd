@@ -29,11 +29,20 @@ It opens on the page you used last, or on _page_, by its ID. There is
 one window: started again with a page while it is open, the window that
 is there goes to that page and comes to the front.
 A _page_ of small letters, digits and *-* that there is not opens the first
-page, *taskbar*, with a line that says there is no such page.
+page, *home*, with a line that says there is no such page. Before you
+used any page it opens on *home* too.
 
 It is a program of the system, _/system/commands/settings_, and is
 updated with it. The desktop knows its window as the app
 *org.dukovo.settings*.
+
+*Home* says what the computer is, and what needs you: an update that waits
+for a restart, a disk that is nearly full or one that is failing. It lists
+what was changed lately, by whom, with *Put back*, and the pages you used
+last, until you choose *Forget what I did*.
+
+The list opens one group at a time: a press on a group opens it and closes
+the one opened before, and its arrow, or *Right*, keeps it open.
 
 # CHANGES
 
@@ -177,6 +186,9 @@ with no row.
 	it is in, and the _words_ that find it or one of its rows.
 
 # PAGES
+
+*home*
+	What needs you, what was changed lately and the pages used last.
 
 *display*
 	The screens, as pictures that are dragged to where they stand on the

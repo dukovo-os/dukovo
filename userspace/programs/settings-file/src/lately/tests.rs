@@ -54,7 +54,7 @@ fn look(key: &str) -> Vec<String> {
 }
 
 fn client(key: &str, name: &str) -> Who {
-    Who::Client { key: key.to_owned(), name: name.to_owned() }
+    Who::Client { key: key.to_owned(), name: name.to_owned(), call: None }
 }
 
 fn stays(key: &str, why: Stays) -> PutBack {
@@ -139,6 +139,26 @@ fn all_that_one_client_did_in_one_go_goes_back_together() {
     assert_eq!(home.has("theme"), Some("dark".into()));
     assert_eq!(home.has("accent"), None);
     assert_eq!((home.has("motion"), home.has("size")), (Some("less".into()), Some("large".into())));
+}
+
+#[test]
+fn what_a_client_did_since_a_moment_is_found_by_its_key() {
+    let home = Home::new("client");
+    let (notes, other) = (client("a", "Notes"), client("b", "Notes"));
+    home.sets(&Who::Person, 1, "theme", "dark");
+    let earlier = home.sets(&notes, 10, "motion", "less");
+    let first = home.sets(&notes, 2000, "theme", "light");
+    home.sets(&other, 2001, "size", "large");
+    let last = home.sets(&notes, 2002, "theme", "contrast");
+    let lately = home.lately();
+    assert_eq!(lately.of_client("a", 2000), [first, last]);
+    assert_eq!(lately.of_client("a", 0), [earlier, first, last]);
+    assert_eq!(lately.of_client("c", 0), [0_u64; 0]);
+    // From what it is to what it was before the first of them.
+    let (from, to) = (Some("contrast".into()), Some("dark".into()));
+    assert_eq!(lately.would_go_back(&[first, last]), [Back { key: look("theme"), from, to }]);
+    home.sets(&Who::Person, 3000, "theme", "dark");
+    assert_eq!(home.lately().would_go_back(&[first, last]), []);
 }
 
 #[test]
@@ -281,4 +301,13 @@ fn a_noted_key_with_another_value_was_changed_by_somebody_since() {
     home.sets(&client("7f", "Desk"), 200, "size", "largest");
     let after = read(&home.path()).unwrap();
     assert_eq!(home.lately().unnoted(WINDOWS, before.as_deref(), after.as_deref()), []);
+}
+
+#[test]
+fn two_notes_are_of_one_call_only_where_both_say_its_number() {
+    let by = |key: &str, call| Who::Client { key: key.into(), name: "Test".into(), call };
+    assert!(by("k", Some(1)).is_same_call(&by("k", Some(1))));
+    assert!(!by("k", Some(1)).is_same_call(&by("k", Some(2))));
+    assert!(!by("k", Some(1)).is_same_call(&by("other", Some(1))));
+    assert!(!by("k", None).is_same_call(&by("k", None)));
 }

@@ -266,7 +266,7 @@ const LOOKED_MOST: usize = 256;
 
 /// Whether a device in the kernel's list of the inputs at `list` has a
 /// lid's switch, which is the first bit of its `sw` bytes (radix-sysfs(5)).
-fn has_lid(list: &Path) -> bool {
+pub(crate) fn has_lid(list: &Path) -> bool {
     let text = std::fs::read_to_string(list).unwrap_or_default();
     let lid = |line: &str| {
         // The name is last and is the device's own words.

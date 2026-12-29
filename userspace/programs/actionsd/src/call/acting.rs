@@ -142,6 +142,10 @@ impl Acting {
         if self.said.get(&client) != Some(&doing) {
             let name = fit(&super::card::name(&acts.name), TEXT_MOST);
             state.does.push(Does::Client { client, name, doing: doing.clone() });
+            if !is_said && let Some(named) = state.clients.get(client).map(|its| &its.named) {
+                let key = state.clients.key(&named.identity);
+                state.does.push(Does::ClientKey { client, key });
+            }
             self.said.insert(client, doing);
         }
     }

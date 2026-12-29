@@ -619,6 +619,9 @@ pub enum Request {
         /// The window.
         window: Option<u64>,
     },
+    /// The window server of a screen session says what the person has become
+    /// of the administrator's work that their AI clients began (ADR 1271).
+    ClientsWork(ClientsWork),
     /// The file service of a person, docd(8), which authd started, asks for
     /// what it cannot do as them (ADR 1222).
     Files {
@@ -2202,6 +2205,9 @@ impl Request {
                 return format!("left\0{window}\0").into_bytes();
             }
             Request::Left { window: None } => return b"left\0all\0".to_vec(),
+            Request::ClientsWork(work) => {
+                return format!("clients-work\0{}\0", work.word()).into_bytes();
+            }
             _ => {}
         }
         if let Request::Console(console) = self {
@@ -2373,7 +2379,7 @@ impl Request {
             Request::Administrator { asked, .. } => vec![b"administrator", asked.as_bytes()],
             Request::Presses => vec![b"presses"],
             // Encoded above.
-            Request::Pressed { .. } | Request::Left { .. } => Vec::new(),
+            Request::Pressed { .. } | Request::Left { .. } | Request::ClientsWork(_) => Vec::new(),
             Request::Files { asked, .. } => vec![b"files", asked.as_bytes()],
             Request::Drives { asked, .. } => vec![b"drives", asked.as_bytes()],
             Request::Unlock { password, ask } => {
@@ -2939,6 +2945,10 @@ impl Request {
             [b"left", window] => {
                 Ok(Request::Left { window: Some(text(window)?.parse().map_err(|_| malformed())?) })
             }
+            [b"clients-work", word] => {
+                let work = ClientsWork::of(&text(word)?).ok_or_else(malformed)?;
+                Ok(Request::ClientsWork(work))
+            }
             [b"files", asked] => Ok(Request::Files { asked: text(asked)?, password: None }),
             [b"drives", asked] => Ok(Request::Drives { asked: text(asked)?, typed: None }),
             [b"run-app", id, display] => {
@@ -3483,6 +3493,7 @@ impl Request {
             | Request::Presses
             | Request::Pressed { .. }
             | Request::Left { .. }
+            | Request::ClientsWork(_)
             | Request::ScreenEvents
             | Request::ScreenSessions { .. }
             | Request::PowerMode { .. }
@@ -3760,6 +3771,7 @@ impl std::fmt::Debug for Request {
                 write!(f, "Pressed {{ id: {id}, window: {window:?} }}")
             }
             Request::Left { window } => write!(f, "Left {{ window: {window:?} }}"),
+            Request::ClientsWork(work) => write!(f, "ClientsWork({work:?})"),
             Request::ScreenSessions { numbers } => {
                 write!(f, "ScreenSessions {{ numbers: {numbers:?} }}")
             }
@@ -3904,6 +3916,54 @@ impl PressAsked {
             serial: words.next()?.parse().ok()?,
         };
         words.next().is_none().then_some(asked)
+    }
+}
+
+/// What becomes of the administrator's work that an AI client began, once the
+/// person stopped every client ([`Request::ClientsWork`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClientsWork {
+    /// It waits, once the part that is being done is over.
+    Waits,
+    /// It goes on.
+    GoesOn,
+    /// It ends there. The parts that were done stay done.
+    Ends,
+}
+
+impl ClientsWork {
+    fn word(self) -> &'static str {
+        match self {
+            ClientsWork::Waits => "waits",
+            ClientsWork::GoesOn => "goes-on",
+            ClientsWork::Ends => "ends",
+        }
+    }
+
+    fn of(word: &str) -> Option<ClientsWork> {
+        [ClientsWork::Waits, ClientsWork::GoesOn, ClientsWork::Ends]
+            .into_iter()
+            .find(|work| work.word() == word)
+    }
+}
+
+/// authd's word to the window server of a screen session, on the connection
+/// of [`Request::Presses`]: how many pieces of work that AI clients of the
+/// person began wait there to go on or to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkWaits(pub usize);
+
+impl WorkWaits {
+    /// Its line.
+    #[must_use]
+    pub fn encode(self) -> String {
+        format!("waits {}\n", self.0)
+    }
+
+    /// What `line`, which has its end no more, says.
+    #[must_use]
+    pub fn decode(line: &str) -> Option<WorkWaits> {
+        line.strip_prefix("waits ")?.parse().ok().map(WorkWaits)
     }
 }
 

@@ -15,7 +15,7 @@ use settings_file::before::{self, Kept};
 use crate::key::Key;
 use crate::last::{Last, Remember};
 use crate::look::{Face, Ground, Step, press, title};
-use crate::pages::{Group, PAGES, Page, PutBack, Undoes, installed};
+use crate::pages::{Group, PAGES, Page, PutBack, Undoes, home, installed};
 use crate::rows::{Owns, Row};
 use crate::search::{Found, found};
 use crate::store::{Store, StoreCommand};
@@ -70,6 +70,16 @@ pub enum WindowCommand {
     Back,
     /// Goes to the page that Back left.
     Forward,
+    /// Goes to the page of Storage, from a line of Home that warns of a disk.
+    ShowStorage,
+    /// Put back, of a change that cannot be: it says why.
+    Stays,
+    /// What Home says of the computer was read.
+    Facts(Box<home::Facts>),
+    /// Goes to the page of every change, under Home.
+    Changes,
+    /// Forgets the pages used last.
+    Forget,
     /// Goes to the search box.
     Search,
     /// The search box holds this.
@@ -113,6 +123,11 @@ impl Commands for WindowCommand {
             WindowCommand::FindIts(_) => "window.find-its",
             WindowCommand::Back => "window.back",
             WindowCommand::Forward => "window.forward",
+            WindowCommand::Changes => "window.changes",
+            WindowCommand::ShowStorage => "window.show-storage",
+            WindowCommand::Stays => "window.stays",
+            WindowCommand::Facts(_) => "window.facts",
+            WindowCommand::Forget => "window.forget",
             WindowCommand::Search => "window.search",
             WindowCommand::Asked(_) => "window.asked",
             WindowCommand::First => "window.first",
@@ -143,7 +158,8 @@ impl Commands for WindowCommand {
             | WindowCommand::Unlit
             | WindowCommand::Changed
             | WindowCommand::Elsewhere(_)
-            | WindowCommand::Undone(_) => its.internal(),
+            | WindowCommand::Undone(_)
+            | WindowCommand::Facts(_) => its.internal(),
             _ => its,
         }
     }
@@ -159,6 +175,10 @@ impl Commands for WindowCommand {
             WindowCommand::Search | WindowCommand::Asked(_) => t!("search"),
             WindowCommand::Tree(_) => t!("pages"),
             WindowCommand::PutBack => t!("put-page-back"),
+            WindowCommand::Changes => t!("home-all"),
+            WindowCommand::ShowStorage => t!("home-show-storage"),
+            WindowCommand::Stays => t!("lately-put-back"),
+            WindowCommand::Forget => t!("home-forget"),
             WindowCommand::PinsToo(_) => t!("pins-too"),
             WindowCommand::AppsToo(_) => t!("apps-too"),
             WindowCommand::PutBackSo => t!("put-back-so"),
@@ -236,6 +256,8 @@ pub struct Frame {
     page: &'static Page,
     /// What of the apps' the page shows, if it shows one ([`Spot::its`]).
     its: Option<String>,
+    /// What Home says of the computer, read as it is gone to.
+    facts: home::Facts,
     /// How often something was pointed at when this looked last.
     pointed: u64,
     back: Vec<Spot>,
@@ -328,7 +350,7 @@ impl Layout for Trail {
 struct RowOf(&'static str);
 
 /// The page that the window opens on before one was used.
-const FIRST: &str = "taskbar";
+const FIRST: &str = home::ID;
 
 /// What F1 opens in Help on the page `id`: the answer that speaks of it, or
 /// the program's own page.
@@ -360,7 +382,9 @@ impl Frame {
         let page = Page::named(&last.get().page).or(Page::named(FIRST)).unwrap_or(&PAGES[0]);
         let rows = PAGES.iter().flat_map(|page| (page.rows)());
         let owns = Owns::of_rows(rows, &store);
+        let facts = home::Facts::unread(store.get().computer());
         let frame = Frame {
+            facts,
             store,
             last,
             page,
@@ -398,6 +422,10 @@ impl Frame {
         self.asks = None;
         self.missing = None;
         let Some(page) = Page::named(to.page) else { return };
+        if page.id == home::ID {
+            self.facts.now = cx.now();
+            self.read_facts(cx);
+        }
         if page.id != self.page.id {
             self.page = page;
             self.its = None;
@@ -406,10 +434,20 @@ impl Frame {
             cx.send(&self.store, StoreCommand::Settle);
             cx.send(&self.last, Remember::WentTo(page.id));
         }
+        if page.id == home::ID {
+            self.its.clone_from(&to.its);
+        }
         if page.id == installed::ID {
             self.its.clone_from(&to.its);
             cx.send(&self.store, StoreCommand::Point(to.its));
         }
+    }
+
+    /// Has what Home says of the computer read, off the thread that draws.
+    fn read_facts(&self, cx: &mut Cx<Frame>) {
+        let computer = self.store.get().computer().clone();
+        let read = move || Box::new(home::Facts::read(&computer));
+        cx.spawn_blocking(read, WindowCommand::Facts);
     }
 
     /// Goes to `to`, from which Back leads here.
@@ -466,6 +504,9 @@ impl Frame {
 
     /// What the page is called: an app's by the app's name.
     fn title(&self) -> Text {
+        if self.page.id == home::ID && self.its.is_some() {
+            return t!("home-all");
+        }
         let app =
             self.its.as_ref().map(|its| installed::steps(&self.store.get(), its).swap_remove(0));
         app.map_or_else(self.page.title, |app| Text::data(&app))
@@ -601,8 +642,13 @@ impl Frame {
     fn path(&self) -> Element<WindowCommand> {
         let group = (!self.page.group.is_page()).then(|| self.page.group.title());
         let steps = [Some(t!("settings")), group, Some((self.page.title)())];
-        let its = self.its.as_ref().map(|its| installed::steps(&self.store.get(), its));
-        let its = its.into_iter().flatten().map(|name| Some(Text::data(&name)));
+        let its = if self.page.id == home::ID {
+            self.its.iter().map(|_| t!("home-all")).collect::<Vec<_>>()
+        } else {
+            let its = self.its.as_ref().map(|its| installed::steps(&self.store.get(), its));
+            its.into_iter().flatten().map(|name| Text::data(&name)).collect()
+        };
+        let its = its.into_iter().map(Some);
         let step = |step| row![Step, text(step).single_line()].spacing(8.0).align(Align::Center);
         let steps = steps.into_iter().chain(its).enumerate();
         let steps = steps.filter_map(|(at, its)| Some(step(its?).key(at)));
@@ -631,6 +677,7 @@ impl Frame {
             vec![nav_group(group.icon(), group.title(), items)]
         });
         nav_pane_within(height, &self.page.id, WindowCommand::Go, groups)
+            .one_group_at_a_time()
             .accessible_name(t!("pages"))
     }
 
@@ -640,9 +687,14 @@ impl Frame {
         let rows = (self.page.rows)();
         let rows = rows.iter().enumerate().filter(|(_, row)| row.is_there(&store));
         let rows = rows.map(|(at, row)| self.row(row, &store).key((self.page.id, at)));
+        let own = (self.page.id == home::ID)
+            .then(|| home::view(&store, &self.last.get(), &self.facts, self.its.is_some()));
         let heading = title(self.title(), TextStyle::heading().size(18.0), 1);
         let head = std::iter::once(heading.key("title"));
-        let page = scroll(col(head.chain(rows)).spacing(APART).padding(AROUND)).id(self.page.id);
+        let page = scroll(
+            col(head.chain(rows).chain(own.into_iter().flatten())).spacing(APART).padding(AROUND),
+        )
+        .id(self.page.id);
         // A page opens at its top, wherever the one before it was scrolled to.
         let page = page.height(Length::Fill).into_element().key((self.page.id, self.its.clone()));
         let trouble = store.trouble().map(|why| {
@@ -669,6 +721,10 @@ impl Frame {
 
     /// The line at the foot of every page.
     fn foot(&self, store: &Store, put_back: bool) -> Element<WindowCommand> {
+        // Home has nothing of its own that shows at once or goes back.
+        if self.page.id == home::ID && !store.was_reset() && self.refused.is_none() {
+            return Element::empty();
+        }
         let (mut said, command, name) = if store.was_reset() {
             (t!("put-back"), WindowCommand::Store(StoreCommand::Undo), t!("undo"))
         } else {
@@ -735,6 +791,7 @@ impl Component for Frame {
         };
         match command {
             WindowCommand::Store(command) => self.store.get().command_state(command),
+            WindowCommand::Stays => CommandState::unavailable(t!("home-stays")),
             WindowCommand::Back => goes(&self.back),
             WindowCommand::Forward => goes(&self.forward),
             _ => CommandState::available(),
@@ -744,6 +801,9 @@ impl Component for Frame {
     fn start(&self, cx: &mut Cx<Frame>) {
         // A window that a client's call opened is to be somewhere.
         cx.run_next(WindowCommand::Changed);
+        if self.page.id == home::ID {
+            self.read_facts(cx);
+        }
     }
 
     fn subscriptions(&self) -> Subscriptions<WindowCommand> {
@@ -785,6 +845,22 @@ impl Component for Frame {
                 }
             }
             WindowCommand::Search => cx.focus(SEARCH_BOX),
+            WindowCommand::Changes => {
+                self.go(Spot { page: home::ID, its: Some(home::ALL.to_owned()) }, cx);
+                self.say_page(cx);
+            }
+            WindowCommand::ShowStorage => {
+                self.go(Spot::of("storage"), cx);
+                self.say_page(cx);
+            }
+            WindowCommand::Stays => {}
+            WindowCommand::Facts(mut facts) => {
+                facts.now = cx.now();
+                self.facts = *facts;
+            }
+            WindowCommand::Forget => {
+                cx.send(&self.last, Remember::Forget);
+            }
             WindowCommand::Asked(asked) => {
                 let store = self.store.get();
                 let none =
@@ -828,6 +904,7 @@ impl Component for Frame {
             WindowCommand::Keep => self.asks = None,
             WindowCommand::Unlit => self.lit = None,
             WindowCommand::Changed => {
+                self.facts.now = cx.now();
                 let put_backs = self.store.get().put_backs();
                 if put_backs != self.said {
                     self.said = put_backs;

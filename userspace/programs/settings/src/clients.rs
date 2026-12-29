@@ -331,7 +331,8 @@ impl Clients {
     fn who(cx: &ModelCx<Clients>) -> Who {
         match (cx.origin(), cx.client_key()) {
             (Origin::Client(client), Some(key)) => {
-                Who::Client { key: key.to_owned(), name: client.name().to_owned() }
+                let call = Some(lately::call_number());
+                Who::Client { key: key.to_owned(), name: client.name().to_owned(), call }
             }
             _ => Who::Person,
         }

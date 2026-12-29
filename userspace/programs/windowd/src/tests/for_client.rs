@@ -33,20 +33,20 @@ use crate::desktop::for_client::GIVEN_MOST;
 const NOTES: &str = "org.example.notes/main";
 
 /// The client that asks in the tests.
-const CLIENT: u32 = 1;
+pub(super) const CLIENT: u32 = 1;
 
 /// A desktop with a window called Letter and one called Numbers, the one
 /// that was used last.
-struct Stage {
-    world: World,
-    actionsd: Actionsd,
+pub(super) struct Stage {
+    pub(super) world: World,
+    pub(super) actionsd: Actionsd,
     desktopd: Desktopd,
     letter: Program,
     numbers: Program,
 }
 
 impl Stage {
-    fn new() -> Stage {
+    pub(super) fn new() -> Stage {
         let mut world = World::one_screen();
         let notes = Launcher { id: NOTES.to_owned(), listed: true, ..Launcher::default() };
         world.desktop.set_bundles(vec![notes]);
@@ -123,7 +123,7 @@ impl Stage {
     }
 
     /// The person presses the row `words` of the list of the clients.
-    fn chooses(&mut self, words: &str) {
+    pub(super) fn chooses(&mut self, words: &str) {
         self.world.super_a();
         let rows = self.world.desktop.clients_listed();
         let row = rows.iter().find(|(said, _)| said == words);
@@ -133,12 +133,12 @@ impl Stage {
         self.world.settle();
     }
 
-    fn lets_go_on(&mut self) {
+    pub(super) fn lets_go_on(&mut self) {
         self.chooses("Let AI clients go on");
     }
 
     /// The person presses the key that stops every client.
-    fn stops(&mut self) {
+    pub(super) fn stops(&mut self) {
         chord(&mut self.world, &[KEY_LEFTMETA, KEY_LEFTSHIFT], KEY_ESC);
     }
 
@@ -165,6 +165,7 @@ fn wants(acts: Vec<Act>, relaxes: bool) -> Asks {
         question: String::new(),
         lasting: false,
         relaxes,
+        briefly: false,
         managed: String::new(),
         acts,
     })

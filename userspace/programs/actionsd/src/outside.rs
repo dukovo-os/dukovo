@@ -371,6 +371,7 @@ impl Outside {
             | Does::AskRule { .. }
             | Does::Withdraw { .. }
             | Does::Client { .. }
+            | Does::ClientKey { .. }
             | Does::ClientGone { .. }
             | Does::Acts { .. }
             | Does::Done { .. }

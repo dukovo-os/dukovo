@@ -5,6 +5,8 @@
 //! reads, when the system is built. PROGRAMS has the man pages of the programs
 //! that are not the system's own, as HTML.
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::process::ExitCode;
 

@@ -175,7 +175,7 @@ fn a_no_changes_nothing() {
 fn a_setting_that_changed_while_the_card_was_open_is_not_overwritten() {
     let folder = Folder::with("", "");
     let (files, built) = (folder.files(), crate::key::Held::default());
-    let who = Who::Client { key: "7f".into(), name: "Test".into() };
+    let who = Who::Client { key: "7f".into(), name: "Test".into(), call: None };
     let from = built.value(Windows("look.size"));
     let sets = [
         Sets {
@@ -246,6 +246,8 @@ fn an_aid_that_goes_off_is_asked_about_each_time() {
 #[test]
 fn the_window_shows_what_a_client_changed() {
     let mut stage = Stage::new();
+    stage.app.click(dukui::access::Role::TreeItem, "Personalize");
+    stage.app.settle();
     stage.app.click(dukui::access::Role::TreeItem, "Taskbar");
     stage.app.settle();
     let hides = "Hide it until I need it";
@@ -262,7 +264,7 @@ fn a_change_is_noted_as_the_client_s_and_goes_back_by_its_number() {
     assert_eq!(notes.len(), 2, "one for each file: {notes:?}");
     for note in &notes {
         let is_client =
-            matches!(&note.who, Who::Client { key, name } if key == "7f" && name == "Test");
+            matches!(&note.who, Who::Client { key, name, .. } if key == "7f" && name == "Test");
         assert!(is_client, "{note:?}");
     }
     let call = stage.app.mcp_call("settings.undo", json!({ "changes": changes }));
@@ -282,7 +284,7 @@ fn a_change_is_noted_as_the_client_s_and_goes_back_by_its_number() {
 #[test]
 fn a_client_takes_back_nothing_that_another_or_the_person_changed() {
     let mut stage = Stage::new();
-    let other = Who::Client { key: "other".into(), name: "Test".into() };
+    let other = Who::Client { key: "other".into(), name: "Test".into(), call: None };
     let sets = |key: Key, to: Value| {
         let from = crate::key::Held::default().value(key);
         [Sets { key, from, to }]

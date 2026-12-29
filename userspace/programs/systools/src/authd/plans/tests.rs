@@ -16,7 +16,8 @@ fn zone(value: &str) -> Plan {
 fn job(uid: u32, process: i32, plan: Plan) -> (Job, UnixStream) {
     let (link, childs) = UnixStream::pair().unwrap();
     let of = (uid, "settings".to_owned());
-    (Job { of, person: "alice".into(), plan, process, link, came: None }, childs)
+    let person = "alice".into();
+    (Job { of, person, plan, process, link, came: None, client_in: None, waits: false }, childs)
 }
 
 #[test]
@@ -80,18 +81,26 @@ fn a_plan_stops_at_the_first_part_that_fails_and_says_how_many_were_done() {
         setting("power.sleep", "off"),
     ]));
     let mut ran = Vec::new();
-    let came = job::parts(&plan, |command| {
-        ran.push(command.join(" "));
-        if ran.len() == 2 { Err("no\u{202e} clock\n".into()) } else { Ok(()) }
-    });
+    let came = job::parts(
+        &plan,
+        || true,
+        |command| {
+            ran.push(command.join(" "));
+            if ran.len() == 2 { Err("no\u{202e} clock\n".into()) } else { Ok(()) }
+        },
+    );
     let Came::Failed { after: 1, why } = came else { panic!("{came:?}") };
     assert!(why.starts_with("no") && !why.contains(['\u{202e}', '\n']), "{why}");
     assert_eq!(ran, ["timedatectl set-timezone Europe/Berlin", "timedatectl set-ntp false"]);
     ran.clear();
-    let came = job::parts(&plan, |command| {
-        ran.push(command.join(" "));
-        Ok(())
-    });
+    let came = job::parts(
+        &plan,
+        || true,
+        |command| {
+            ran.push(command.join(" "));
+            Ok(())
+        },
+    );
     assert_eq!((came, ran.len()), (Came::Done, 3));
 }
 
@@ -99,7 +108,7 @@ fn a_plan_stops_at_the_first_part_that_fails_and_says_how_many_were_done() {
 fn a_job_runs_nothing_of_a_plan_that_is_out_of_its_bounds() {
     let service = Work::Service { name: "../sh".into(), act: ServiceAct::Start };
     for plan in [zone("-UTC"), Plan::new(service), Plan::new(Work::Settings(Vec::new()))] {
-        let came = job::parts(&plan, |command| panic!("{command:?}"));
+        let came = job::parts(&plan, || true, |command| panic!("{command:?}"));
         assert!(matches!(came, Came::Failed { after: 0, .. }), "{plan:?}");
     }
 }
@@ -223,6 +232,7 @@ fn only_the_window_server_that_was_asked_says_what_the_person_did() {
         press: Some((9, now + SAYS_IN)),
         window: None,
         is_left: false,
+        by_client: false,
     });
     server.presses = Some(2);
     other.presses = Some(3);

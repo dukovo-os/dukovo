@@ -947,6 +947,42 @@ fn what_the_reader_says_and_shows_is_kept_for_consoled_in_its_order() {
 }
 
 #[test]
+fn what_covers_a_window_covers_the_box_in_it() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    // High enough that a card is in front of its upper part.
+    let size = (320, 500);
+    world.show(&program, size, 7);
+    let reader = world.reads();
+    let (left, top) = middle(size);
+    let at = (160, 50);
+    // The left line of the box runs down through this place.
+    let reads = |world: &mut World| {
+        let place = [at.0 + 3, at.1 - 20, 40, 40];
+        world.reader_asks(&reader, move |reader| reader.mark(1, Some(place)));
+    };
+    reads(&mut world);
+    let line = |world: &mut World| world.colour(left + at.0 as u32, top + at.1 as u32);
+    assert_eq!(line(&mut world), MARK);
+    let actionsd = Actionsd::on(&mut world);
+    let card = actionsd.asks(&mut world, 1, false, change("Notes"));
+    let area = world.desktop.cards().area().unwrap();
+    assert!(area.contains(((left as i32 + at.0), (top as i32 + at.1))), "{area:?}");
+    assert_ne!(line(&mut world), MARK, "the card is in front of the window");
+    // What is read on the card itself has its box over that.
+    let own = [left as i32 + at.0 + 3, top as i32 + at.1 - 20, 40, 40];
+    world.reader_asks(&reader, move |reader| reader.mark(0, Some(own)));
+    assert_eq!(line(&mut world), MARK);
+    world.answers(Spot::Button(0));
+    drop(card);
+    reads(&mut world);
+    assert_eq!(line(&mut world), MARK);
+    let other = world.program();
+    world.show(&other, size, 9);
+    assert_ne!(line(&mut world), MARK, "another window lies over it");
+}
+
+#[test]
 fn a_box_shows_around_what_the_reader_reads_unless_the_person_wants_none() {
     let mut world = World::one_screen();
     let program = world.program();

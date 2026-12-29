@@ -389,11 +389,25 @@ impl Default for MarkParts {
     }
 }
 
-/// The box around what the screen reader reads (ADR 0883).
+/// What the thing is in that the screen reader reads.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ReadIn<'a> {
+    /// What the desktop draws itself, such as a card.
+    Own,
+    /// A window.
+    Window(&'a Window),
+    /// A panel of the desktop's.
+    Panel,
+}
+
+/// The box around what the screen reader reads (ADR 0883). It lies right over
+/// what that is in, so what covers a window covers the box in it.
 #[derive(Debug, Clone, Copy)]
 pub struct Mark<'a> {
     /// What it is around, on the desktop.
     pub area: Rectangle<i32, Logical>,
+    /// What that is in.
+    pub of: ReadIn<'a>,
     /// What the renderer knows the mark by.
     pub parts: &'a MarkParts,
 }
@@ -534,7 +548,7 @@ pub struct Scene<'a> {
     /// What the person drags, under the pointer and over every window.
     pub dragged: Option<Dragged<'a>>,
     /// The card that asks the person ([`crate::cards`]), over everything
-    /// but the reading mark.
+    /// but the reading mark in it.
     pub card: Option<Over<'a>>,
     /// The same card on the other screens, for one that shows on every
     /// screen.
@@ -550,8 +564,8 @@ pub struct Scene<'a> {
     /// The screens' numbers ([`crate::numbers`]), under what is over the
     /// level.
     pub numbers: &'a Numbers,
-    /// The box around what the screen reader reads, in front of all
-    /// but the pointer locator's rings.
+    /// The box around what the screen reader reads, in front of what that is
+    /// in.
     pub mark: Option<Mark<'a>>,
     /// The pointer locator's rings, while they show, in front of all.
     pub locator: Option<Over<'a>>,
@@ -678,7 +692,8 @@ impl Scene<'_> {
         if let Some(locator) = self.locator {
             pieces.push(onto.own(renderer, locator)?);
         }
-        if let Some(mark) = self.mark {
+        let mark_of = |of| self.mark.filter(|mark| mark.of == of);
+        if let Some(mark) = mark_of(ReadIn::Own) {
             mark.pieces(theme, onto, &mut pieces);
         }
         let output = self.windows.output_of(screen);
@@ -710,6 +725,9 @@ impl Scene<'_> {
             self.own(renderer, (self.over_is, *over), onto, &mut pieces)?;
         }
         if let Some(output) = output {
+            if let Some(mark) = mark_of(ReadIn::Panel) {
+                mark.pieces(theme, onto, &mut pieces);
+            }
             let covers = self.windows.over_panels(&output.name()) > 0;
             let looks = (theme, self.leaves);
             self.panels.popup_pieces(renderer, looks, (output, onto), covers, &mut pieces)?;

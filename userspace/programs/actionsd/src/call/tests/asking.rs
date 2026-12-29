@@ -303,6 +303,33 @@ fn a_relaxed_answer_lets_the_calls_that_waited_go_with_no_card() {
 }
 
 #[test]
+fn the_card_after_thirty_changes_says_first_why_it_is_there_and_offers_no_lasting_yes() {
+    let mut world = World::new("often");
+    let client = world.person_with(5, &[&notes()]);
+    world.call(client, &notes(), PIN, &note("7"));
+    let link = world.app_runs(&notes());
+    world.app_words(link, &words("Pin Plans"));
+    let (card, asks) = world.card();
+    let consent::Asks::Change(first) = asks else { panic!("{asks:?}") };
+    assert!(first.relaxes && first.notes.is_empty() && !first.briefly);
+    world.answer(card, Answer::Relaxed);
+    let heard = world.app_hears(link);
+    let [ToApp::Run { call, .. }] = heard[..] else { panic!("{heard:?}") };
+    world.app_ends(link, call, done());
+    for _ in 0..30 {
+        world.call(client, &notes(), PIN, &note("7"));
+        let call = world.app_runs_call(link);
+        world.app_ends(link, call, done());
+    }
+    world.call(client, &notes(), PIN, &note("7"));
+    world.app_words(link, &words("Pin Plans"));
+    let (_, asks) = world.card();
+    let consent::Asks::Change(often) = asks else { panic!("{asks:?}") };
+    assert_eq!(often.notes.first(), Some(&consent::Note::Often { changes: 30 }));
+    assert!(!often.relaxes);
+}
+
+#[test]
 fn while_a_card_is_out_every_other_call_that_is_no_query_is_held_in_order() {
     let mut world = World::new("held");
     let one = world.person_with(5, &[&notes()]);

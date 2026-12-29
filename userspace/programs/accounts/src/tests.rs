@@ -5,11 +5,11 @@ use super::group::Members;
 use super::lifecycle::{Day, Expiry, LifecycleChange};
 use super::managed::{AiActions, Allows, Installs, Places, RulesChange, Window};
 use super::request::{
-    Answer, BlockedEntry, CONTINUE, Choice, DriveLock, HelpEnded, HelpEvent, HelpKept, HelpProof,
-    HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind, Launched, Mode,
-    Opens, PLAN_WHAT_MOST, PLAN_WORDS_MAX, PROMPT_SHOWN_MAX, PlanWords, Prompt, Prompted, Question,
-    REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun, StartedFor, ended,
-    ended_status, signal, stopped, stopped_signal,
+    Answer, BlockedEntry, CONTINUE, Choice, ClientsWork, DriveLock, HelpEnded, HelpEvent, HelpKept,
+    HelpProof, HelpStarted, INSTALL_FIELD_MAX, InstallCheck, JOB_TEXT_MAX, KeepRunning, Kind,
+    Launched, Mode, Opens, PLAN_WHAT_MOST, PLAN_WORDS_MAX, PROMPT_SHOWN_MAX, PlanWords, PressAsked,
+    Prompt, Prompted, Question, REQUEST_MAX, Relay, Request, SSH_COMMAND_MAX, SshProof, SshRun,
+    StartedFor, WorkWaits, ended, ended_status, signal, stopped, stopped_signal,
 };
 use super::*;
 
@@ -476,6 +476,9 @@ fn requests_go_and_come_back() {
         Request::Pressed { id: u64::MAX, window: None },
         Request::Left { window: Some(3) },
         Request::Left { window: None },
+        Request::ClientsWork(ClientsWork::Waits),
+        Request::ClientsWork(ClientsWork::GoesOn),
+        Request::ClientsWork(ClientsWork::Ends),
         Request::Files { asked: r#"{"allow":{"program":412}}"#.into(), password: None },
         Request::Drives { asked: r#"{"eject":{"name":"A\nB c"}}"#.into(), typed: None },
         Request::Unlock { password: Some(b"s3cret".to_vec()), ask: false },
@@ -2189,5 +2192,16 @@ fn a_question_about_a_press_is_read_only_as_it_is_written() {
     }
     for wrong in [&b"pressed\x007\0maybe\0"[..], b"pressed\0x\0yes\0", b"presses\0now\0"] {
         assert!(Request::decode(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
+fn a_window_server_tells_the_two_lines_of_authds_apart() {
+    let (waits, press) = (WorkWaits(3), PressAsked { id: 3, process: 640, serial: 31 });
+    assert_eq!((waits.encode(), press.encode()), ("waits 3\n".into(), "press 3 640 31\n".into()));
+    assert_eq!(WorkWaits::decode("waits 3"), Some(waits));
+    assert_eq!(PressAsked::decode("waits 3"), None);
+    for line in ["press 3 640 31", "waits", "waits 3 4", "waits -1", "waits x"] {
+        assert_eq!(WorkWaits::decode(line), None, "{line}");
     }
 }

@@ -47,6 +47,7 @@ use crate::screens::Pointing;
 use crate::shell_protocol::Desktopd;
 use crate::shell_protocol::surfaces::Panel;
 use crate::tips::Help;
+use crate::windows::Framed;
 
 /// What the reader calls a picture of a part of a screen.
 const A_PART: &str = "a part";
@@ -305,8 +306,8 @@ where
 
     /// Takes `window` for `whom`, unless it is one that such a picture leaves
     /// out: the person is told why then. With `stood`, the screens as they
-    /// stood when the person marked it, it is as it was then wherever nothing
-    /// covered it. With `shadow` its frame's shadow is around it.
+    /// stood when the person marked it, it is as it was then, and where
+    /// something covered it as the marking showed it. With `shadow` its frame's shadow is around it.
     fn picture_window(
         &mut self,
         window: &Window,
@@ -331,6 +332,7 @@ where
             return Ok(());
         };
         let mut pixels = taking::window(&mut self.renderer, windows, framed)?;
+        let stood_by = stood;
         let stood = stood.and_then(|shown| Some((shown, shown.uncovered(window, framed.frame())?)));
         if let Some((shown, at)) = stood {
             let screen = &shown.marking.screens()[at];
@@ -339,12 +341,51 @@ where
                 taking::as_it_stood(&mut pixels, (x, y), &shown.stills[at], screen.size);
             }
         }
+        // What was covered is as the marking showed it, unless its program
+        // made it another size since.
+        let raised = stood_by.and_then(|shown| shown.raised(window));
+        if let Some(raised) = raised.filter(|raised| raised.size == pixels.size) {
+            pixels = raised.clone();
+        }
         if shadow {
             pixels = taking::with_shadow(&mut self.renderer, windows, framed, &pixels)?;
         }
         let of = format!("the window {}", framed.title());
         self.keep_picture(pixels, 0, &of);
         Ok(())
+    }
+
+    /// Has the marking show the window that is lit by itself where something
+    /// covers it, as its picture will be. One that the picture leaves out
+    /// stays as it is on the screen.
+    pub(super) fn raise_lit(&mut self) {
+        let Some(Stage::Marking(shown)) = &self.picturing.stage else { return };
+        let Some(at) = shown.to_raise() else { return };
+        let window = shown.windows[at].clone();
+        let raised = self.by_itself(&window);
+        let zoom = self.shell.windows.framed(&window).map_or_default(Framed::zoom);
+        let Some(Stage::Marking(shown)) = &mut self.picturing.stage else { return };
+        match raised {
+            Ok(pixels) => shown.raise(at, zoom, pixels),
+            Err(why) => {
+                // Not tried again at every frame.
+                shown.raise(at, zoom, None);
+                self.said.push(format!("a window that is marked does not show whole: {why}"));
+            }
+        }
+    }
+
+    /// The pixels of `window` for the person's picture of it: none if that
+    /// leaves it out, or if it is gone.
+    fn by_itself(&mut self, window: &Window) -> Result<Option<Pixels>, PixmanError> {
+        let why = hides(&self.shell.windows, window);
+        if has(leave_out::Thing::Window(why), For::Person) != Has::Itself {
+            return Ok(None);
+        }
+        self.glaze_over_plates(For::Person)?;
+        let windows = &self.shell.windows;
+        let Some(framed) = windows.framed(window) else { return Ok(None) };
+        taking::window(&mut self.renderer, windows, framed).map(Some)
     }
 
     /// What the reader calls a picture of the screen at `area`: by its number

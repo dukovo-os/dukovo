@@ -1747,8 +1747,11 @@ impl Manager {
                         ForAll::Stop => shell.stop_clients(),
                         // A program that drives the desktop may be the one
                         // that was stopped.
-                        ForAll::GoOn if shell.clipboard.inputs.driven => {}
+                        ForAll::GoOn | ForAll::PutBack(_) if shell.clipboard.inputs.driven => {}
                         ForAll::GoOn => shell.let_clients_go_on(),
+                        ForAll::Ask => shell.consents.after.ask_again(),
+                        ForAll::Did(client) => shell.show_last_of(*client),
+                        ForAll::PutBack(client) => shell.put_last_back(*client),
                     }
                 } else if let Some((_, app)) = stops.iter().find(|(at, _)| *at == row) {
                     shell.captures.stop(app);

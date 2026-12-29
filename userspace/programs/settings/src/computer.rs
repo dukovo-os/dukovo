@@ -45,6 +45,16 @@ const WORD_MOST: u64 = 256;
 /// Where the programs and the kernel's files of the computer are.
 #[derive(Clone, Debug)]
 pub struct Computer {
+    /// The computer's name, as gethostname(2) gives it.
+    pub host: Option<String>,
+    /// The system's os-release file.
+    pub release: PathBuf,
+    /// The firmware's name of the computer's model.
+    pub model: PathBuf,
+    /// updated(8)'s list of the updates that wait.
+    pub updates: PathBuf,
+    /// The folder where diskhealth(8) writes what each disk says.
+    pub disk_health: PathBuf,
     /// bundle(1).
     pub bundle: PathBuf,
     /// elevate(8).
@@ -150,6 +160,11 @@ impl Computer {
             household: household::Files::of(person),
             network: Network::of(person, &home.to_string_lossy(), &own),
             starter: Starter::of_this_process(Path::new(accounts::SOCKET)),
+            host: sysapi::system::host_name().ok(),
+            release: "/system/libraries/os-release".into(),
+            model: "/kernel/class/dmi/id/product_name".into(),
+            updates: "/system/state/sysupdate/updates-told".into(),
+            disk_health: "/system/live/diskhealth".into(),
         }
     }
 
@@ -211,6 +226,11 @@ impl Computer {
             },
             network: Network::in_folder(&folder.join("machine")),
             starter: Starter::default(),
+            host: Some("alex-laptop".to_owned()),
+            release: at("os-release"),
+            model: at("product_name"),
+            updates: at("updates-told"),
+            disk_health: at("diskhealth"),
         }
     }
 }

@@ -16,20 +16,24 @@ use settings_file::lately::{Changed, Note, Who};
 
 use crate::ai::{Can, Setting, settings};
 use crate::key::Key;
-use crate::pages::PAGES;
+use crate::pages::{PAGES, Page};
 use crate::store::{Store, StoreCommand};
 
 /// One change, as the person reads it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Line {
-    /// Its number.
+    /// Its number, the newest of those it is made of.
     pub number: u64,
+    /// The numbers of the others that a client made in the same go.
+    pub others: Vec<u64>,
     /// When it was made, in seconds since 1970.
     pub at: u64,
     /// Who made it, in words.
     pub who: Text,
     /// Whether an AI client did.
     pub by_client: bool,
+    /// The icon that says who did it, or else which page it is of.
+    pub icon: &'static str,
     /// What was changed.
     pub what: Vec<What>,
     /// Whether [`Line::put_back`] would put any of it back.
@@ -52,7 +56,7 @@ impl Line {
     /// Puts it back: each setting that nobody changed since gets what it had.
     #[must_use]
     pub fn put_back(&self) -> StoreCommand {
-        StoreCommand::PutBack(vec![self.number])
+        StoreCommand::PutBack(std::iter::once(self.number).chain(self.others.clone()).collect())
     }
 }
 
@@ -122,6 +126,18 @@ fn who(store: &Store, who: &Who) -> Text {
     }
 }
 
+/// The icon of a line: who did it, or else the page that was changed.
+fn icon_of(who: &Who, page: Option<&'static str>) -> &'static str {
+    match who {
+        Who::Client { .. } => "starred",
+        Who::Person => "avatar-default",
+        Who::Administrator => "shield",
+        Who::App(_) | Who::Unknown => {
+            page.and_then(Page::named).map_or("preferences-system", |page| page.group.icon())
+        }
+    }
+}
+
 /// Whether a key of `note` still has what the note left.
 fn can_go_back(store: &Store, note: &Note) -> bool {
     note.keys.iter().any(|changed| {
@@ -134,15 +150,38 @@ fn can_go_back(store: &Store, note: &Note) -> bool {
 #[must_use]
 pub fn lines(store: &Store) -> Vec<Line> {
     let all = settings();
-    let line = |note: &Note| Line {
-        number: note.number,
-        at: note.at,
-        who: who(store, &note.who),
-        by_client: matches!(note.who, Who::Client { .. }),
-        what: note.keys.iter().map(|changed| what(store, &all, note.file, changed)).collect(),
-        can_go_back: can_go_back(store, note),
+    let line = |note: &Note| {
+        let what: Vec<What> =
+            note.keys.iter().map(|changed| what(store, &all, note.file, changed)).collect();
+        Line {
+            number: note.number,
+            others: Vec::new(),
+            at: note.at,
+            who: who(store, &note.who),
+            by_client: matches!(note.who, Who::Client { .. }),
+            icon: icon_of(&note.who, what.first().and_then(|what| what.page)),
+            what,
+            can_go_back: can_go_back(store, note),
+        }
     };
-    store.lately().notes().iter().rev().map(line).collect()
+    let mut all: Vec<Line> = Vec::new();
+    let mut before: Option<&Note> = None;
+    for note in store.lately().notes().iter().rev() {
+        let one = line(note);
+        // One call of a client writes each file it changes, which makes a
+        // note of each.
+        let joins = before.is_some_and(|newer| newer.who.is_same_call(&note.who));
+        before = Some(note);
+        match all.last_mut() {
+            Some(last) if joins => {
+                last.others.push(one.number);
+                last.what.extend(one.what);
+                last.can_go_back |= one.can_go_back;
+            }
+            _ => all.push(one),
+        }
+    }
+    all
 }
 
 #[cfg(test)]

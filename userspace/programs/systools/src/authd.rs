@@ -1350,6 +1350,7 @@ impl Authd {
                 Request::Presses => (self.presses(i, peer), now),
                 Request::Pressed { id, window } => (self.pressed(*id, *window, peer, now), now),
                 Request::Left { window } => (self.left(*window, peer), now),
+                Request::ClientsWork(work) => (self.clients_work(*work, peer, now), now),
                 Request::Files { asked, password } => {
                     match self.files(i, &files, asked, password.as_deref(), peer, now) {
                         Some(answer) => answer,
@@ -4523,6 +4524,7 @@ impl Authd {
             self.tidy_helpers(now);
             self.tidy_presses(now);
             self.tidy_leases();
+            self.end_unasked_work();
             self.tidy_prompts(now);
             self.clients.retain(|c| !c.done);
             let time_next = self.keep_time(now);

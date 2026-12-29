@@ -888,7 +888,8 @@ impl Desk {
 
     /// Reads whether a system update waits. Whether that is news.
     fn look_for_update(&mut self) -> bool {
-        let waits = self.person.administrator && session::update_waits(&self.places.updates);
+        let waits =
+            self.person.administrator && settings_file::updates::waits(&self.places.updates);
         mem::replace(&mut self.update_waits, waits) != waits
     }
 

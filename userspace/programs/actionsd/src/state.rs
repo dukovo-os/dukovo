@@ -184,6 +184,13 @@ pub enum Does {
         /// What it does, in the person's language.
         doing: String,
     },
+    /// Say by which key the changes of a client that was just named are noted.
+    ClientKey {
+        /// The client.
+        client: ClientNumber,
+        /// The key.
+        key: String,
+    },
     /// The client does nothing more.
     ClientGone {
         /// The client.

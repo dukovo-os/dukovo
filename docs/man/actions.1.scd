@@ -119,9 +119,18 @@ and beside them:
 It has no other file of yours, none of your keys, no SSH agent, keyring or
 desktop, no variable of your environment but the terminal's type, the
 language and the time zone, and no *elevate*(8). It sees no process but its
-own. 127.0.0.1 is the box's own. It reaches the network only with
-*--internet*, and then what is beyond the networks your computer is on, and
-what listens on every address of your computer.
+own, and signals none but them. 127.0.0.1 is the box's own. It reaches the
+network only with *--internet*, and then what is beyond the networks your
+computer is on: not your computer, whatever listens there, and not the
+printer or the drive beside it.
+
+It has a terminal of its own, whose keys and size are those of yours. Ctrl+C
+and Ctrl+Z do what they do outside, and *fg* has the box go on. What it writes
+is shown in your terminal, but for what sets or reads the clipboard, has the
+terminal type an answer in words, moves the window or prints. It can still
+draw anything, set the title and write links: *a question in a box's terminal
+is the box's*, also when it looks like one of the system's. Do not type your
+password there. What it writes to a file or a pipe is not looked at.
 
 What decides what starts is not written from a box, also where a folder that
 you picked holds it: the settings of the desktop and launchers, what shells

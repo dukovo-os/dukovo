@@ -11,6 +11,8 @@
 //! that does not read, leaves the rest as it is. When a number is wrong,
 //! `cat` the file and compare it with the parser of the same name here.
 
+#![forbid(unsafe_code)]
+
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read};

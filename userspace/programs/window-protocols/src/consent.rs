@@ -160,6 +160,14 @@ pub static CONSENT: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
+        MessageDesc {
+            name: "client_key",
+            signature: &[ArgumentType::Uint, ArgumentType::Str(AllowNull::No)],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
     ],
     events: &[
         event("session", &[ArgumentType::Uint, ArgumentType::Uint]),
@@ -377,6 +385,8 @@ pub mod object {
     pub const LOOSENED: u16 = 10;
     /// The request `is_stopped`: the last event `stopped` heard, whether they are.
     pub const IS_STOPPED: u16 = 11;
+    /// The request `client_key`: the client, what its changes are noted by.
+    pub const CLIENT_KEY: u16 = 12;
     /// The event `session`: the login session (high, low).
     pub const SESSION: u16 = 0;
     /// The event `terminal`: the process (high, low).
@@ -487,6 +497,7 @@ mod tests {
             (object::WHO_ASKED, "who_asked"),
             (object::LOOSENED, "loosened"),
             (object::IS_STOPPED, "is_stopped"),
+            (object::CLIENT_KEY, "client_key"),
         ];
         assert_eq!(requests.len(), CONSENT.requests.len());
         for (place, name) in requests {

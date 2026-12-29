@@ -6,12 +6,15 @@
 //!
 //! The view is a new one (radix-directory(2)), with every place locked. The
 //! program is in a resource domain of the run's, so that `/processes` has
-//! the box's processes alone, a signal from one reaches no program of
-//! another domain (ADR 0526), and all of them end with the program. It is
-//! in a network space with a loopback of its own (ADR 0638), and on a
-//! segment that leads to the internet only if the box has it. It is given
-//! no capability of the runner's but the view, the standard streams, the
-//! network space and the one that lets a program ask for executable memory.
+//! the box's processes alone, and all of them end with the program. It leads
+//! a session on the box's own terminal ([`super::terminal`]), so that a
+//! signal from the box, which reaches the processes of its domain and of its
+//! session (ADR 0526), reaches none outside. It is in a network space with a
+//! loopback of its own (ADR 0638), and on a segment that leads to the
+//! internet only if the box has it, and never to this computer. It is given
+//! no capability of the runner's but the view, its streams that are no
+//! terminal, the network space and the one that lets a program ask for
+//! executable memory.
 //!
 //! If one of these cannot be made the box does not start: none is left out.
 //! The sentence names the step, and the kernel's word for why.
@@ -22,10 +25,11 @@ use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, OpenFlags};
 use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
 use radix_abi::{Status, network, network_space, process, startup};
-use sysapi::signal::{self, Caught};
 
 use super::relay::Served;
+use super::terminal::Terminal;
 use super::{From, Laid};
+use crate::elevate;
 use crate::ip::through_slots;
 use crate::signin::{self, Spares};
 use crate::sys::{self, SYS};
@@ -39,9 +43,6 @@ const KEPT: Rights = Rights::COPY.union(Rights::TRANSFER);
 const READ_ONLY: Rights = Rights::READ.union(KEPT);
 /// To change, too.
 const GIVEN: Rights = Rights::WRITE.union(READ_ONLY);
-
-/// SIGTERM or SIGHUP came, which ends the box.
-static ENDS: Caught = Caught::new();
 
 /// A box to start.
 pub(super) struct Start<'a> {
@@ -79,6 +80,8 @@ pub(super) fn run(start: &Start<'_>, served: &Served) -> Result<i32, String> {
     // Opened before the slots are taken: an empty one is a free descriptor
     // to the C library.
     let shell = File::open(SHELL).map_err(|err| format!("{SHELL}: {err}"))?;
+    let terminal =
+        Terminal::open(elevate::standard()).map_err(|err| format!("its terminal: {err}"))?;
     let links = root_links();
     let spares = Spares::new(8).map_err(|err| format!("no slots: {err}"))?;
     let [base, view, given, scratch, domain, child, network, space] =
@@ -87,12 +90,13 @@ pub(super) fn run(start: &Start<'_>, served: &Served) -> Result<i32, String> {
     make_domain(&s)?;
     let made = lay_out(start, &links, &s)
         .and_then(|()| make_network(start.internet, &s))
-        .and_then(|()| start_program(start, &shell, &s));
-    let code = made.map(|number| {
+        .and_then(|()| start_program(start, &shell, &terminal, &s));
+    let code = made.and_then(|number| {
         // From here on no slot of these is made or let go of until the
         // runner ends, so a connection that lands in an empty one stays.
         served.open();
-        wait(number)
+        let number = number.try_into().map_err(|_| "its number is none".to_owned())?;
+        terminal.relay(number).map_err(|err| format!("its terminal: {err}"))
     });
     // Whatever is left in the box ends with its program. None is left in one
     // whose program never started.
@@ -239,13 +243,22 @@ fn make_network(internet: bool, s: &Slots) -> Result<(), String> {
     capability::derive(&SYS, s.space, s.network, narrowed, 0).map_err(failed("its network"))
 }
 
-/// Starts the program: its process's number.
-fn start_program(start: &Start<'_>, shell: &File, s: &Slots) -> Result<u64, String> {
+/// Starts the program on `terminal`: its process's number.
+fn start_program(
+    start: &Start<'_>,
+    shell: &File,
+    terminal: &Terminal<'_>,
+    s: &Slots,
+) -> Result<u64, String> {
     resource_domain::create_process(&SYS, s.domain, signin::SLOTS, s.child)
         .map_err(failed("making its process"))?;
     // The program finds the space in its network slot, with these rights.
     process::join(&SYS, startup::SLOT_PROCESS, s.child, s.network)
         .map_err(failed("joining its network"))?;
+    // The kernel has it lead a session on the terminal once it runs.
+    let program_side = sysapi::kernel::slot_of(terminal.program());
+    process::join(&SYS, startup::SLOT_PROCESS, s.child, program_side)
+        .map_err(failed("joining its terminal"))?;
     let mut shares = vec![
         (s.given, startup::SLOT_ROOT),
         (startup::SLOT_RANDOM, startup::SLOT_RANDOM),
@@ -256,9 +269,10 @@ fn start_program(start: &Start<'_>, shell: &File, s: &Slots) -> Result<u64, Stri
         shares.push((startup::SLOT_JIT, startup::SLOT_JIT));
     }
     for fd in 0..3 {
-        let slot = sys::slot_of(fd);
+        let to = startup::SLOT_FD_BASE + fd;
+        let slot = if terminal.is_at(fd as usize) { program_side } else { to };
         if capability::info(&SYS, slot).is_ok() {
-            shares.push((slot, startup::SLOT_FD_BASE + fd as u32));
+            shares.push((slot, to));
         }
     }
     for (from, to) in shares {
@@ -276,45 +290,4 @@ fn start_program(start: &Start<'_>, shell: &File, s: &Slots) -> Result<u64, Stri
     process::exec(&SYS, s.child, sysapi::kernel::slot_of(shell), &block)
         .map_err(failed("starting it"))?;
     Ok(number)
-}
-
-/// Waits for the program `number`: its exit status as a shell gives it, or
-/// that of a signal which came for the runner. The terminal's Ctrl+C is the
-/// program's, and a stop of the program stops the runner too, so that the
-/// shell that ran it has its terminal back.
-fn wait(number: u64) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
-    let Ok(program) = libc::pid_t::try_from(number) else { return 1 };
-    for number in [libc::SIGINT, libc::SIGQUIT] {
-        // It fails only for a number that is no signal.
-        let _ = signal::ignore(number);
-    }
-    for number in [libc::SIGTERM, libc::SIGHUP] {
-        // As above. No restart, so that the wait below ends.
-        let _ = signal::catch(number, &ENDS, 0);
-    }
-    loop {
-        if ENDS.is_set() {
-            return 128 + libc::SIGTERM;
-        }
-        match sysapi::process::wait_with(program, libc::WUNTRACED) {
-            Ok(Some((_, status))) if status.stopped_signal().is_some() => {
-                // The terminal's Ctrl+Z stops the two at once, and is told
-                // here after both have gone on: no stop to pass on.
-                if crate::proc::process(number).is_ok_and(|one| one.run != "stopped") {
-                    continue;
-                }
-                // A stop of this process cannot fail, and the program may
-                // have ended meanwhile, which the next wait sees.
-                let _ = signal::raise(libc::SIGSTOP);
-                let _ = sysapi::process::kill(program, libc::SIGCONT);
-            }
-            Ok(Some((_, status))) => {
-                let by_signal = || status.signal().map(|signal| 128 + signal);
-                return status.code().or_else(by_signal).unwrap_or(1);
-            }
-            Err(err) if err.kind() != std::io::ErrorKind::Interrupted => return 1,
-            _ => {}
-        }
-    }
 }

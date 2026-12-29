@@ -573,6 +573,13 @@ impl Cards {
         area.loc + area.size.downscale(2.0).to_point()
     }
 
+    /// What the card says that shows and can be answered.
+    #[cfg(test)]
+    pub fn sheet(&self) -> Option<&Sheet> {
+        let shown = self.shown.as_ref().filter(|shown| !shown.withdrawn);
+        shown.map(|shown| &shown.held.sheet)
+    }
+
     /// Whether a card shows or waits that the person can answer.
     #[cfg(test)]
     pub fn takes_answers(&self) -> bool {

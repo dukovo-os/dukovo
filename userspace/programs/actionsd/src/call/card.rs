@@ -23,7 +23,7 @@ use super::decide::{Judges, keeps_answer};
 use super::note::named;
 use super::{About, Behind, CARD_WITHIN, Calls, Kind, Number, Open, ROUNDS_MOST, Stage, Yes, fit};
 use crate::catalog::{App, Catalog};
-use crate::grants::{Asked, Before, Needs, Then};
+use crate::grants::{Asked, Before, CHANGES, Needs, Then};
 use crate::log::{self, Log};
 use crate::now::Now;
 use crate::state::{Came, Does, State};
@@ -211,6 +211,7 @@ pub(super) fn change(app: &App, id: &str, shown_words: Shown, notes: Vec<Note>) 
         question: shown_words.question,
         lasting: risk == Risk::Destructive,
         relaxes: false,
+        briefly: false,
         managed: String::new(),
     }
 }
@@ -481,6 +482,10 @@ fn call_card(
     let gone = || DoesNotFit("the app does not offer it any more".to_owned());
     let (app, action) = open.action(&state.catalog).ok_or_else(gone)?;
     let mut notes = notes(&state.log, &app.key, &asked.notes, shown_words, now)?;
+    if asked.often {
+        // Why the card comes at all, before what else there is to know.
+        notes.insert(0, Note::Often { changes: CHANGES });
+    }
     if !asked.added.is_empty() {
         let added = added(&state.catalog, &app.key, &asked.added);
         notes.push(Note::Offers { app: name(&app.name), added });
@@ -496,10 +501,12 @@ fn call_card(
             notes,
             stays: matches!(open.kind, Kind::Watch { .. }),
             relaxes: asked.relaxes,
+            briefly: asked.briefly,
         })
     } else {
         let change = change(app, &action.id.0, words, notes);
-        let relaxes = asked.relaxes && change.acts.iter().all(Act::may_be_loosened);
-        Asks::Change(Change { relaxes, ..change })
+        // One that comes too often is let go on already.
+        let relaxes = asked.relaxes && !asked.often && change.acts.iter().all(Act::may_be_loosened);
+        Asks::Change(Change { relaxes, briefly: asked.briefly, ..change })
     })
 }

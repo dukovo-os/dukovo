@@ -25,10 +25,14 @@
 //!
 //! One yes may stand for the changes of a page, for as long as the person is
 //! at it: [`lease`].
+//!
+//! What an AI client began waits once the person stops the clients, and goes
+//! on or ends as they say: [`stopped`].
 
 mod job;
 mod kinds;
 mod lease;
+mod stopped;
 
 use std::io::{self, Read, Write as _};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -106,6 +110,8 @@ pub(super) struct Waiting {
     /// Whether that window closed since, or the session locked, so that no
     /// page of it is unlocked any more.
     is_left: bool,
+    /// Whether an AI client's call asks for it.
+    by_client: bool,
 }
 
 /// Who holds a plan while it waits.
@@ -131,7 +137,18 @@ impl Waiting {
         let asked = asked.to_owned();
         let held = Held::Child(child);
         let (words, press, window) = (None, None, None);
-        Waiting { kind, held, asked, screen, words, until, press, window, is_left: false }
+        Waiting {
+            kind,
+            held,
+            asked,
+            screen,
+            words,
+            until,
+            press,
+            window,
+            is_left: false,
+            by_client: false,
+        }
     }
 
     /// Whether it waits for the lease of a page, and not for a plan to be
@@ -175,6 +192,10 @@ struct Job {
     /// The job's end, on which it says what came of it.
     link: UnixStream,
     came: Option<(Came, Instant)>,
+    /// The screen session in which an AI client began it, if one did.
+    client_in: Option<u64>,
+    /// Whether it waits, as the person stopped the clients.
+    waits: bool,
 }
 
 impl Plans {
@@ -450,6 +471,7 @@ impl Authd {
             press: Some(press),
             window: None,
             is_left: false,
+            by_client: false,
         });
         Ok(())
     }
@@ -536,6 +558,7 @@ impl Authd {
             press,
             window: None,
             is_left: false,
+            by_client: matches!(led, Led::Client(_)),
         });
         Ok(())
     }
@@ -698,6 +721,7 @@ impl Authd {
         let Some(plan) = self.clients[i].plan.take() else { return (canceled(), now) };
         let kind = plan.kind;
         let waiting = (plan.screen, plan.window, plan.is_left);
+        let client_in = plan.screen.filter(|_| plan.by_client);
         let (process, answer) = match plan.held {
             Held::Page(page, asker) => {
                 return self.unlocks(i, (page, asker, waiting), (person, how), now);
@@ -719,7 +743,17 @@ impl Authd {
                     }
                 };
                 let (of, person) = ((person.uid, id), person.name.clone());
-                self.plans.jobs.push(Job { of, person, plan, process, link, came: None });
+                let (came, waits) = (None, false);
+                self.plans.jobs.push(Job {
+                    of,
+                    person,
+                    plan,
+                    process,
+                    link,
+                    came,
+                    client_in,
+                    waits,
+                });
                 self.plans.forget(now);
                 self.clients[i].doing = Some(process);
                 // For a job that is not done by then.

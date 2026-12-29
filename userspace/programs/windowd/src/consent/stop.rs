@@ -7,7 +7,9 @@
 //! Super+Shift+Escape and the list of what the clients do lead to
 //! [`Shell::stop_clients`]. It asks nobody: windowd takes back what may be
 //! done, answers every card with a no, and then tells actionsd, which ends
-//! the calls. [`ACTING_FOR_THE_PERSON`] is the one list of what ends so.
+//! the calls. [`ACTING_FOR_THE_PERSON`] is the one list of what ends so. What
+//! becomes of the work that is done by then, the person is asked after that
+//! ([`super::after`]).
 //!
 //! actionsd keeps on the disk whether the clients are stopped, so it lasts
 //! over a restart of either program. What the person did here is newer than
@@ -23,7 +25,8 @@ use crate::shell::Shell;
 
 /// All that goes on in windowd for an AI client, each by what ends it. What a
 /// client can have go on without a call that waits for it joins the list.
-const ACTING_FOR_THE_PERSON: [fn(&mut Shell); 2] = [Shell::take_back_acts, Shell::refuse_cards];
+const ACTING_FOR_THE_PERSON: [fn(&mut Shell); 3] =
+    [Shell::take_back_acts, Shell::refuse_cards, Shell::ask_after_stop];
 
 /// Whether the clients are stopped, and what the person did about it.
 #[derive(Clone, Copy, Debug, Default)]
@@ -80,6 +83,7 @@ impl Shell {
             self.consents.stopped.now = false;
             self.consents.stopped.times += 1;
             self.consents.say_stopped();
+            self.go_on_after_stop();
             self.changed.windows = true;
         }
     }
@@ -93,6 +97,8 @@ impl Shell {
         self.consents.stopped.now = stopped;
         if stopped {
             self.end_for_clients();
+        } else {
+            self.go_on_after_stop();
         }
         self.changed.windows = true;
     }

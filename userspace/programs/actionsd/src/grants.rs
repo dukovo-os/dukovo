@@ -52,6 +52,7 @@ mod tests;
 pub use list::{Listed, Which};
 pub use noes::{Against, Covers, No, Why};
 
+pub use access::CHANGES;
 use access::{Access, Always, Granted, Relaxed};
 use noes::Noes;
 use refusals::Refusals;
@@ -210,6 +211,9 @@ pub struct Asked {
     /// Whether it asks about one change more than go in a minute on what the
     /// person relaxed.
     pub often: bool,
+    /// Whether a choice not to be asked again holds for this conversation
+    /// alone.
+    pub briefly: bool,
     /// Which read was the client's last when the card was made: its other
     /// calls go on while the person reads the card, which names no source
     /// that came later.
@@ -1032,7 +1036,8 @@ fn goes(
     let last_read = access.last_read;
     let added = access.app(&app.key).map_or_default(|granted| granted.added(app));
     let reads = action.kind == ActionKind::Query;
-    Err(Asked { reads, relaxes, notes, added, terms, often, last_read })
+    let briefly = matches!(keeps, Keeps::InConversation { .. });
+    Err(Asked { reads, relaxes, notes, added, terms, often, briefly, last_read })
 }
 
 /// What a client's call of `action` can do. A document's query reads what

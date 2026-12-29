@@ -36,7 +36,7 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use accounts::request::PressAsked;
+use accounts::request::{ClientsWork, PressAsked};
 use aids::Did;
 use display::Holder;
 use display::abi::DisplayEvent;
@@ -1450,7 +1450,7 @@ where
                 .shell
                 .reader
                 .mark(&self.shell.windows, &self.shell.desktopd.surfaces)
-                .map(|area| (None, area)),
+                .map(|(area, _)| (None, area)),
         };
         let before = core::mem::replace(&mut self.looked, now.clone());
         let follow = self.magnifying.follow;
@@ -2616,6 +2616,7 @@ where
         self.shell.permissions.set_session(locked, front);
         self.shell.cards.set_away(locked || !front || self.picturing.marks());
         self.shell.settle_client_cards();
+        self.shell.settle_after(now_ns);
         let mut told = self.shell.cards.take_told();
         // An answer can have the next card asked for, which shows before
         // the others that wait.
@@ -2627,6 +2628,7 @@ where
                     tried = Some((id, told));
                 } else if !shortcuts.told(now_ns, &dress, cards, id, told)
                     && !permissions.told(now_ns, id, told)
+                    && !self.shell.after_told(id, told)
                 {
                     self.shell.client_told(now_ns, id, told);
                 }
@@ -2754,6 +2756,27 @@ where
     /// What ended the leases of pages since this was asked last (ADR 1272).
     pub fn take_ended(&mut self) -> Vec<presses::Ended> {
         self.shell.acts.take_ended(&self.shell.windows)
+    }
+
+    /// The person's settings, which the clients change, are in `home`.
+    pub fn keep_changes(&mut self, home: PathBuf) {
+        self.shell.consents.after.keep(home);
+    }
+
+    /// What authd is to be told of the clients' work since this was asked
+    /// last.
+    pub fn take_clients_work(&mut self) -> Vec<ClientsWork> {
+        self.shell.consents.after.take_says()
+    }
+
+    /// authd says that `waits` jobs of the clients' wait for the person.
+    pub fn work_waits(&mut self, waits: usize) {
+        self.shell.work_waits(waits);
+    }
+
+    /// What to wait on for what the clients changed.
+    pub fn after_waited_on(&self) -> Option<BorrowedFd<'_>> {
+        self.shell.consents.after.waited_on()
     }
 
     /// A key of the window manager's asked `ask`, with the pointer at
@@ -3516,6 +3539,7 @@ where
             self.pointer_picture += 1;
             self.screens.stale();
         }
+        self.raise_lit();
         // The frames of glass are drawn over what lies beneath them
         // now, before any screen is drawn that shows them (ADR 0879).
         let drew = self.screens.due(now_ns).is_some_and(|due| due <= now_ns);
@@ -3562,7 +3586,7 @@ where
             dragged: self.shell.dragged(),
             level: self.level.as_ref().map(OnScreen::over),
             numbers: &self.shell.numbers,
-            mark: marked.map(|area| Mark { area, parts: &self.mark }),
+            mark: marked.map(|(area, of)| Mark { area, of, parts: &self.mark }),
             locator: self.locator.as_ref().filter(|_| locating).map(Locator::over),
             drag_edge: self.drag_edge.over(),
             leaves: None,

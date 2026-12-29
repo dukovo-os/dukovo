@@ -102,6 +102,7 @@ pub(super) fn change(app: &str) -> Asks {
         question: String::new(),
         lasting: false,
         relaxes: true,
+        briefly: false,
         managed: String::new(),
     })
 }

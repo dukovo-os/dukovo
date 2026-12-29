@@ -298,6 +298,13 @@ pub enum Note {
         /// The actions' titles.
         added: Vec<String>,
     },
+    /// The person let the client make such changes unasked, and it made so
+    /// many of them in the last minute that this card asks whether they are
+    /// meant.
+    Often {
+        /// How many.
+        changes: u32,
+    },
 }
 
 /// Something an app is to do.
@@ -327,6 +334,9 @@ pub struct Change {
     /// Whether the person may choose not to be asked again.
     #[serde(default)]
     pub relaxes: bool,
+    /// Whether that choice holds for this conversation with the client alone.
+    #[serde(default)]
+    pub briefly: bool,
     /// Why the person cannot allow it, for a command someone else set. The
     /// card has Close alone.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -359,6 +369,9 @@ pub struct Read {
     /// Whether the person may choose not to be asked again.
     #[serde(default)]
     pub relaxes: bool,
+    /// Whether that choice holds for this conversation with the client alone.
+    #[serde(default)]
+    pub briefly: bool,
 }
 
 /// Work of an app's own that would use what a client changed.
@@ -582,6 +595,7 @@ fn below(lines: &[Line], notes: &[Note]) -> Result<(), Fault> {
                     needed("a new action", title, NAME_MOST)?;
                 }
             }
+            Note::Often { .. } => {}
         }
     }
     Ok(())

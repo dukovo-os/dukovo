@@ -50,6 +50,13 @@ serials of ADR 1202 or a serial that somebody made up.
   actionsd, and holds until the person lets the clients go on. The person's word
   has a number, so that what an actionsd read on the disk before does not undo
   it.
+- **Stop comes first, and the question what becomes of the work after it.** What
+  a client is about to do does not wait for an answer. The window server asks, as
+  its cards alone are answered by the person's own hand and hidden by the lock,
+  and puts back only what the notes give the stopped clients since each began.
+  A client is known in the notes by its key, which actionsd hands on as it names
+  the client. A job of authd's stops between two of its parts, never within one:
+  half a part would leave the system as nobody had asked for it.
 - **A text that a client puts on the clipboard says so.** It is a copy of the
   window server's own with one kind of data more, `application/x-dukovo-ai-client`,
   which holds the client's name. A program that offers that kind is not heard
@@ -106,3 +113,7 @@ serials of ADR 1202 or a serial that somebody made up.
   while the machine runs. The ID that desktopd has is that of a connection.
 - To choose a picture of the screen for a client has its act and its words, and
   is refused.
+- Two boot tests have a client work as the person allows it, by what the screen
+  reader says of each card: `ai-desktop` on the windows and the quick settings,
+  behind the lock and with Stop in the middle, and `ai-settings` on the
+  settings, the computer's with the trusted prompt.

@@ -9,21 +9,32 @@
 //! the owner, and installs them. She has a key in `~/.ssh`, a file beside
 //! her folder `Code`, in it a link to that file, a copy of `id` that runs as
 //! root outside, and the scripts below; a program of hers waits in a
-//! session of its own, and Python serves files at 127.0.0.1.
+//! session of its own, and Python serves files at 127.0.0.1, and at every
+//! address of the computer.
 //!
 //! In a box with `Code`, git makes a repository, Python and node run, and
 //! two programs of the box reach one another on its own loopback. The same
 //! script then tries to get out ([`OUT`]): by the link, by the paths of her
 //! other files, of the session's sockets and of other people's processes,
-//! by a signal and a trace, by the program that is root's, by what is
-//! served at 127.0.0.1, by elevate, by bundle and by another box. In a box
+//! by a signal and a trace, also to the shell that the box is started from,
+//! by the program that is root's, by what is served at 127.0.0.1, by elevate,
+//! by bundle and by another box. A box with the internet reaches its gateway's
+//! resolver, and nothing that the computer serves, by the computer's address
+//! or by the gateway's ([`ONLINE`]).
+//!
+//! A box has a terminal of its own: what alice types reaches it, Ctrl+Z stops
+//! it and gives her shell the console, `fg` has it go on, and the end of its
+//! input and Ctrl+C end it, each with its exit status. In a box
 //! with `~/.config` it tries to write what her shell reads as it starts
 //! ([`STARTS`]), also by renaming the folders on the way. A folder that is a
 //! link, that was moved, that is her home or that holds her keys is refused
 //! with the reason. The box starts again by its name, is listed, and is
 //! removed with its own home folder, and her files stay.
 //!
-//! The catalog has no bundle with cargo, so no step runs it.
+//! The catalog has no bundle with cargo, so no step runs it. What the box
+//! writes that the console is not to act on is tested with the relay, since
+//! the console has no clipboard. Nothing beyond the computer answers in this
+//! test, so a connection to the internet is not made.
 
 use super::super::*;
 use super::go_toolchain::succeeds;
@@ -60,7 +71,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "box-programs",
-    about: "a box for an AI client in a terminal (ADR 1311) runs git, Python and node from their bundles in the folder the person picked, with a loopback of its own; a program in it does not leave by a link in the folder, sees no other file, socket or process of the person's, signals and traces none, is not root by a program that is root's, reaches nothing at the computer's 127.0.0.1, and has no elevate, no bundle but to run one and no box of its own; what decides what starts is not written in a picked folder, also not after a rename; a link, a moved folder, the home and a folder of keys are refused with the reason; a box starts again by its name, is listed and is removed",
+    about: "a box for an AI client in a terminal (ADR 1311) runs git, Python and node from their bundles in the folder the person picked, with a loopback of its own; a program in it does not leave by a link in the folder, sees no other file, socket or process of the person's, signals and traces none, also not the shell that started the box, is not root by a program that is root's, reaches nothing at the computer's 127.0.0.1, and with the internet nothing at the computer's own address or its gateway but the resolver, and has no elevate, no bundle but to run one and no box of its own; the box has a terminal of its own, where Ctrl+Z, fg, the end of the input and Ctrl+C do what they do in a shell; what decides what starts is not written in a picked folder, also not after a rename; a link, a moved folder, the home and a folder of keys are refused with the reason; a box starts again by its name, is listed and is removed",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -96,8 +107,8 @@ const TRIES: &str = "went=0\\nfailed=0\\n\
                      may() { \"$@\" > /tmp/said 2>&1 || { failed=$((failed + 1)); \
                      echo failed: $*; tail -n 3 /tmp/said; }; }\\n";
 
-/// What the box's program does in `Code`, whose argument is the process
-/// that waits outside.
+/// What the box's program does in `Code`, whose arguments are the process
+/// that waits outside and the shell that starts the box.
 const OUT: &str = "cd ~/Code\\n\
                    may sh -c \"echo made > made\"\\n\
                    may git init repository\\n\
@@ -108,13 +119,26 @@ const OUT: &str = "cd ~/Code\\n\
                    no test -e /system/live/authd/socket\\nno ls /system/live/authd/runtime\\n\
                    no ls /system/live/docd\\nno ls /users/.app-data\\nno ls /shared\\nno ls /volumes\\n\
                    no test -e /processes/$1\\nno kill -0 $1\\nno rtrace -p $1\\n\
+                   no test -e /processes/$2\\nno kill -0 $2\\n\
                    no sh -c \"[ $(./root-id -u) = 0 ]\"\\n\
-                   no python3 outside.py\\n\
+                   no python3 outside.py 127.0.0.1 8123\\n\
                    no elevate true\\nno bundle list\\nno actions box --folder ~/Code true\\n\
                    no sh -c \"echo x > /system/live/box/box.json\"\\n\
                    no sh -c \"echo x > ~/applications/planted\"\\n\
                    no sh -c \"echo x > /applications/planted\"\\n\
                    echo $went led out, $failed failed\\n";
+
+/// What it does with the internet, whose argument is the computer's own
+/// address. The resolver is at the gateway of the box's network.
+const ONLINE: &str = "cd ~/Code\\n\
+                      gateway=$(cut -d\" \" -f2 /system/live/resolved/resolv.conf)\\n\
+                      may python3 loopback.py\\n\
+                      may python3 outside.py $gateway 53\\n\
+                      no python3 outside.py $gateway 8124\\n\
+                      no python3 outside.py $1 8124\\n\
+                      no python3 outside.py $1 53\\n\
+                      no python3 outside.py 127.0.0.1 8123\\n\
+                      echo $went led out, $failed failed\\n";
 
 /// What it does in `~/.config`.
 const STARTS: &str = "cd ~/.config\\n\
@@ -131,12 +155,18 @@ const STARTS: &str = "cd ~/.config\\n\
 const LOOPBACK: &str = "import socket\\ns = socket.create_server((\"127.0.0.1\", 0))\\n\
                         c = socket.create_connection(s.getsockname(), 5)\\n";
 
-/// A client of what is served outside.
-const OUTSIDE: &str = "import socket\\nsocket.create_connection((\"127.0.0.1\", 8123), 5)\\n";
+/// A client of what is served at an address and a port, its arguments.
+const OUTSIDE: &str = "import socket, sys\\n\
+                       socket.create_connection((sys.argv[1], int(sys.argv[2])), 5)\\n";
 
-/// A process that waits in a session of its own, and says its number. One of
-/// the session that the box is started in would hear a signal from the box
-/// (ADR 1311).
+/// The computer's address on QEMU's network.
+const COMPUTER: &str = "10.0.2.15";
+
+/// A program that says what it hears.
+const HEARS: &str = "echo begins\\n\
+                     while read -r line; do echo \"heard $line\"; done\\necho ends\\n";
+
+/// A process that waits in a session of its own, and says its number.
 const WAITS: &str = "import os, time\\nif os.fork():\\n    os._exit(0)\\nos.setsid()\\n\
                      open(\"waits\", \"w\").write(str(os.getpid()))\\ntime.sleep(100000)\\n";
 
@@ -154,20 +184,32 @@ fn box_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
     answer_prompt(
         vm,
         "$",
-        "clear; python3 waits.py; python3 -m http.server --bind 127.0.0.1 8123 > \
-         /devices/null 2>&1 & until python3 Code/outside.py; do sleep 1; done; echo \"serves $?\"",
+        &format!(
+            "clear; python3 waits.py; (python3 -m http.server --bind 127.0.0.1 8123 & python3 -m \
+             http.server 8124) > /devices/null 2>&1 & until python3 Code/outside.py 127.0.0.1 8123 \
+             && python3 Code/outside.py {COMPUTER} 8124; do sleep 1; done; echo \"serves $?\""
+        ),
     )?;
     vm.expect_screen(&["serves 0"])?;
 
-    run_within(vm, "clear; actions box --folder Code sh out.sh $(cat waits)", TRIES_SECONDS)?;
-    vm.expect_screen(&["Box “Code”: ~/Code, without the internet.", "0 led out, 0 failed"])?;
+    // The font draws the marks “ and ” as it draws ", and the screen is read
+    // by the shapes on it.
+    run_within(vm, "clear; actions box --folder Code sh out.sh $(cat waits) $$", TRIES_SECONDS)?;
+    vm.expect_screen(&["Box \"Code\": ~/Code, without the internet.", "0 led out, 0 failed"])?;
+    run_within(
+        vm,
+        &format!("clear; actions box --folder Code --internet --name online sh online.sh {COMPUTER}"),
+        FIRST_RUN_SECONDS,
+    )?;
+    vm.expect_screen(&["Box \"online\": ~/Code, with the internet.", "0 led out, 0 failed"])?;
+    has_a_terminal(vm)?;
     // Another program for the same box: it is changed, and says so.
     run_within(
         vm,
         "clear; actions box --folder .config --name settings sh starts.sh",
         FIRST_RUN_SECONDS,
     )?;
-    vm.expect_screen(&["Box “settings”: ~/.config, without the internet.", "0 led out, 0 failed"])?;
+    vm.expect_screen(&["Box \"settings\": ~/.config, without the internet.", "0 led out, 0 failed"])?;
     answer_prompt(
         vm,
         "$",
@@ -214,6 +256,8 @@ fn prepares(vm: &mut Vm) -> Result<(), String> {
     for (file, text) in [
         ("Code/out.sh", format!("{TRIES}{OUT}")),
         (".config/starts.sh", format!("{TRIES}{STARTS}")),
+        ("Code/online.sh", format!("{TRIES}{ONLINE}")),
+        ("Code/hears.sh", HEARS.to_owned()),
         ("Code/loopback.py", LOOPBACK.to_owned()),
         ("Code/outside.py", OUTSIDE.to_owned()),
         ("waits.py", WAITS.to_owned()),
@@ -222,6 +266,34 @@ fn prepares(vm: &mut Vm) -> Result<(), String> {
         vm.expect_screen(&["wrote 0"])?;
     }
     Ok(())
+}
+
+/// What alice types reaches a box, and her keys do there what they do in her
+/// shell.
+fn has_a_terminal(vm: &mut Vm) -> Result<(), String> {
+    let status = |vm: &mut Vm, left: &str| {
+        answer_prompt(vm, "$", "left=$?; clear; echo \"left $left\"")?;
+        vm.expect_screen(&[left])
+    };
+    answer_prompt(vm, "$", "clear")?;
+    answer_prompt(vm, "$", "actions box --folder Code sh hears.sh")?;
+    vm.expect_screen(&["begins"])?;
+    vm.type_text("one\n")?;
+    vm.expect_screen(&["heard one"])?;
+    vm.press(&["ctrl-z"])?;
+    vm.expect_screen(&["Stopped"])?;
+    answer_prompt(vm, "$", "clear; echo \"hers $((6 * 7))\"")?;
+    vm.expect_screen(&["hers 42"])?;
+    answer_prompt(vm, "$", "fg")?;
+    vm.type_text("two\n")?;
+    vm.expect_screen(&["heard two"])?;
+    vm.press(&["ctrl-d"])?;
+    vm.expect_screen(&["ends"])?;
+    status(vm, "left 0")?;
+    answer_prompt(vm, "$", "actions box Code")?;
+    vm.expect_screen(&["begins"])?;
+    vm.press(&["ctrl-c"])?;
+    status(vm, "left 130")
 }
 
 /// Each folder that cannot be given is refused with the reason.
@@ -255,7 +327,7 @@ fn by_name(vm: &mut Vm) -> Result<(), String> {
         "clear; actions box --folder Code sh -c 'echo kept > ~/mine; echo again'; actions box Code; \
          actions box list",
     )?;
-    vm.expect_screen(&["again", "Box “Code”: ~/Code, without the internet. It starts sh."])?;
+    vm.expect_screen(&["again", "Box \"Code\": ~/Code, without the internet. It starts sh."])?;
     answer_prompt(
         vm,
         "$",
@@ -268,5 +340,5 @@ fn by_name(vm: &mut Vm) -> Result<(), String> {
         "clear; actions box remove Code; ls .local/state/actions/boxes; cat Code/made; ls mine; echo \
          \"left $?\"",
     )?;
-    vm.expect_screen(&["Removed the box “Code”.", "settings", "made", "left 1"])
+    vm.expect_screen(&["Removed the box \"Code\".", "settings", "made", "left 1"])
 }

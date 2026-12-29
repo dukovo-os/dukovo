@@ -3,6 +3,8 @@
 
 //! The program as DukUI starts it, for what needs no network.
 
+#![forbid(unsafe_code)]
+
 use std::io::Write as _;
 use std::process::{Command, Stdio};
 

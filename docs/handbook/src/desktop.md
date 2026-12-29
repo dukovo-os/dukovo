@@ -1103,10 +1103,22 @@ what each client is doing. The list scrolls with the arrow keys, the wheel
 or a drag, and its last line opens the log of what they did. What they
 may do is yours to say ([What AI clients may do](ai-clients.md)).
 
+Below each client, **What it did** shows the settings that it changed last, and
+**Put back its last changes** gives them the values they had. What a client did
+in apps and files is in the log.
+
 To end it all at once, press Super+Shift+Esc, or **Stop all AI clients** in that
 list. What was asked is a no, and nothing is done for a client any more. The
 corner says **AI clients are stopped** until you press it and choose **Let AI
 clients go on**, also after you signed out or started the computer again.
+
+If the clients changed settings since they began, or work with an
+administrator's rights that they began is not done yet, a card asks what becomes
+of it. **Go on** lets the clients go on. **Stop and put back** gives the settings
+the values they had, and says which could not be put back, for example because
+you changed them yourself since. **Stay stopped** leaves everything as it is; you
+find the question again in the list in the corner. What the clients did in apps
+and files is not put back.
 
 A client can ask to have windows shown, moved, laid side by side or closed, a
 desktop made, or an app opened. The card says which windows and names their

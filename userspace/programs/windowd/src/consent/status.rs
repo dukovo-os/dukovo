@@ -9,9 +9,9 @@
 //! It is in front of every window and every banner, a full-screen
 //! window's too, so that no program hides it: only a card is in front of
 //! it. A press on it, or Super+A while no card shows, opens the list of
-//! what each client does now, which leads to the log of what they did and stops
-//! them all. While they are stopped the mark says so on the first screen, and
-//! its list lets them go on.
+//! what each client does now, which shows and puts back what one changed last,
+//! leads to the log of what they did and stops them all. While they are stopped the mark says so on the first screen, and
+//! its list lets them go on and asks again what becomes of their work.
 
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::Rect;
@@ -38,6 +38,16 @@ pub const STOPPED: &str = "AI clients are stopped";
 /// The row that stops them, and the one that lets them go on.
 const STOP: &str = "Stop all AI clients";
 const GO_ON: &str = "Let AI clients go on";
+
+/// The rows below a client that show what it changed in its last go, and
+/// put that back.
+const DID: &str = "What it did";
+const LAST: &str = "Put back its last changes";
+
+/// The rows that bring the question of what becomes of the stopped clients'
+/// work again, where they changed settings and where they did not.
+const PUT_BACK: &str = "Put back what they changed…";
+const END: &str = "End their work that waits…";
 
 /// The keys that do what [`STOP`] does, which nobody can change.
 const STOP_KEYS: &str = "Super+Shift+Esc";
@@ -137,6 +147,12 @@ pub enum ForAll {
     Stop,
     /// It lets them go on.
     GoOn,
+    /// It asks what becomes of their work.
+    Ask,
+    /// It shows what the client of this number changed last.
+    Did(u32),
+    /// It puts that back.
+    PutBack(u32),
 }
 
 impl Consents {
@@ -155,19 +171,35 @@ impl Consents {
     /// some of them does. No row opens the log while there is no actionsd to
     /// show it.
     pub fn listed(&self) -> (Vec<Row>, Vec<(usize, ForAll)>) {
-        let mut rows: Vec<Row> = self
-            .acting
-            .clients()
-            .map(|client| {
-                let (name, doing) = (client.name.to_owned(), client.doing.to_owned());
-                Row::Client { name, doing }
-            })
-            .collect();
+        let line = |words: &str, key| Row::Line {
+            words: words.to_owned(),
+            key,
+            mark: Mark::None,
+            off: false,
+        };
+        // The heading and a gap come first.
+        let (mut rows, mut does) = (Vec::new(), Vec::new());
+        for client in self.acting.clients() {
+            let (name, doing) = (client.name.to_owned(), client.doing.to_owned());
+            rows.push(Row::Client { name, doing });
+            // One whose changes nobody can note has none to show.
+            if self.after.knows(client.number) {
+                for (words, chooses) in
+                    [(DID, ForAll::Did(client.number)), (LAST, ForAll::PutBack(client.number))]
+                {
+                    does.push((2 + rows.len(), chooses));
+                    rows.push(line(words, ""));
+                }
+            }
+        }
         let mut chooses = Vec::new();
         if self.is_stopped() {
             // A client whose call is ending does nothing more.
-            rows = vec![Row::Says(STOPPED.to_owned())];
+            (rows, does) = (vec![Row::Says(STOPPED.to_owned())], Vec::new());
             chooses.push((GO_ON, "", ForAll::GoOn));
+            if let Some(can_go_back) = self.after.can_ask() {
+                chooses.push((if can_go_back { PUT_BACK } else { END }, "", ForAll::Ask));
+            }
         } else if rows.is_empty() {
             rows.push(Row::Says(NOBODY.to_owned()));
         } else {
@@ -182,14 +214,8 @@ impl Consents {
             rows.push(Row::Gap);
         }
         let first = rows.len();
-        let does = chooses.iter().enumerate().map(|(at, (.., does))| (first + at, *does)).collect();
-        let lines = chooses.into_iter().map(|(words, key, _)| Row::Line {
-            words: words.to_owned(),
-            key,
-            mark: Mark::None,
-            off: false,
-        });
-        rows.extend(lines);
+        does.extend(chooses.iter().enumerate().map(|(at, (.., does))| (first + at, *does)));
+        rows.extend(chooses.into_iter().map(|(words, key, _)| line(words, key)));
         (rows, does)
     }
 }

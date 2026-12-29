@@ -3,6 +3,8 @@
 
 //! The pack of the repository's own handbook, man pages and answers.
 
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::time::Instant;
 

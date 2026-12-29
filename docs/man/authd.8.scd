@@ -487,6 +487,14 @@ closes the connection, but for a session (below):
 	with *all*, that the session locked: the pages that are unlocked in it
 	are locked (AN ADMINISTRATOR'S WORK).
 
+*clients-work* *waits*|*goes-on*|*ends*
+	The same process says that the person stopped the AI clients. With *waits*
+	a job that a client began in this session does its part to the end and
+	waits before the next, and a prompt for a client's work closes with a no;
+	authd writes *waits* _COUNT_ on the connection of *presses*. *goes-on* has
+	the jobs go on, and *ends* ends them where they are, as does the end of
+	the window server.
+
 *files* _ask_
 	What the file service of a person asks (FILE SERVICES), a line of
 	JSON. Only a *docd* that authd started may.

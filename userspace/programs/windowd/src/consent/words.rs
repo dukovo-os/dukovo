@@ -38,6 +38,9 @@ const ABOUT: &str = "AI client";
 
 const STOP_ASKING: &str = "Don't allow, and stop asking";
 
+/// The box of a card whose lasting yes ends with the client's connection.
+const BRIEFLY: &str = "Don't ask again, for this conversation only";
+
 /// A card in words.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Worded {
@@ -175,7 +178,7 @@ fn details(client: &Client) -> Vec<(String, String)> {
 
 /// `text` for its place on a card, where its whole is of no use or shows
 /// elsewhere.
-fn short(text: &str) -> String {
+pub(super) fn short(text: &str) -> String {
     let text = shown(text);
     cut(&text).unwrap_or(text)
 }
@@ -290,6 +293,12 @@ impl Writes {
             }
             Note::Offers { app, added } => {
                 return self.offers("the app", &short(app), added);
+            }
+            Note::Often { changes } => {
+                let words = words.and_all(asker.clone());
+                let made = " changes in the last minute that you were not asked about.";
+                words
+                    .say(format!(" made {changes}{made} Allow this one if you mean them to go on."))
             }
         })
     }
@@ -469,7 +478,7 @@ fn desktop(writes: &mut Writes, asker: &Words, asks: &Change, said: &[Said]) -> 
         return Says { about, locked: true, ..says };
     }
     if asks.relaxes {
-        parts.push(Part::Tick(acts::tick(said)));
+        parts.push(Part::Tick(if asks.briefly { BRIEFLY } else { acts::tick(said) }));
     }
     let icon = if acts::ends(said) { Icon::Warning } else { Icon::Client };
     Says { about, ..Says::new(icon, parts, allows("Don't allow")) }
@@ -501,7 +510,8 @@ fn change(writes: &mut Writes, asker: &Words, asks: &Change) -> Says {
         parts.push(text("You can't undo this."));
     }
     if asks.relaxes {
-        parts.push(Part::Tick("Don't ask again for this action from this client"));
+        let lasts = "Don't ask again for this action from this client";
+        parts.push(Part::Tick(if asks.briefly { BRIEFLY } else { lasts }));
     }
     let icon = if asks.lasting { Icon::Warning } else { Icon::Client };
     Says::new(icon, parts, allows("Cancel"))
@@ -519,7 +529,8 @@ fn read(writes: &mut Writes, asker: &Words, asks: &Read) -> Says {
     }
     writes.below(&mut parts, asker, &asks.lines, &asks.notes);
     if asks.relaxes {
-        parts.push(Part::Tick("Don't ask again for this query from this client"));
+        let lasts = "Don't ask again for this query from this client";
+        parts.push(Part::Tick(if asks.briefly { BRIEFLY } else { lasts }));
     }
     Says::new(Icon::Client, parts, allows("Cancel"))
 }

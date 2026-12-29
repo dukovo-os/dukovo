@@ -36,7 +36,9 @@
 // this machine and joins groups (ADR 0337), and one that may only listen
 // on ports 9000 to 9009 cannot connect out or bind another port. The
 // runner gets Spark's network capability, and this test gets it through
-// fork and exec. And what CPython's suite found (ADR 0496): SO_LINGER
+// fork and exec. A network space in the place of the capability (ADR
+// 0638): its loopback is its own, and it reaches the machine only with the
+// local right, but for the resolver (ADR 1311). And what CPython's suite found (ADR 0496): SO_LINGER
 // with 0 seconds resets a connection on close, TCP_QUICKACK and
 // SO_OOBINLINE are kept, getpeername finds a connection made while its
 // non-blocking connect waited, a plain recvmsg receives from a network
@@ -1639,6 +1641,56 @@ static void as_a_session(void) {
 		radix_capability_delete(slot);
 }
 
+// Puts the process in a network space on a segment of its own, made with
+// `rights`: the C library makes its sockets in it as it does through a
+// network capability. The machine, at the segment's gateway, is reached with
+// the local right alone.
+static void in_a_space(uint64_t rights) {
+	uint32_t made = RADIX_STARTUP_SLOT_NETWORK, segment = made + 1;
+	uint32_t network = made + RADIX_STARTUP_NETWORK_SLOTS - 1;
+	only(0, 65536, rights);
+	CHECK(radix_network_make_space(network, made) == 0);
+	CHECK(radix_network_open_segment(network, "inet", 4, NULL, 0, NULL, 0, segment) == 0);
+	CHECK(radix_network_space_join_segment(made, segment, NULL, 0, NULL, 0) == 0);
+	struct radix_space_info info;
+	struct radix_network_space_info_results got;
+	CHECK(radix_network_space_info(made, &info, sizeof(info), &got) == 0 && got.has_place);
+	drop_network(made);
+	int server = listener();
+	close(connected(port_of(server)));
+	close(server);
+	struct sockaddr_in gateway = loopback(80);
+	memcpy(&gateway.sin_addr, info.v4_gateway, sizeof(gateway.sin_addr));
+	int near = (rights & RADIX_RIGHTS_LOCAL) != 0;
+	int fd = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(fd >= 0);
+	// This boot has no card, so the machine has no address to carry it to
+	// where it may: another error than the refusal.
+	CHECK(connect(fd, (struct sockaddr *)&gateway, sizeof(gateway)) < 0
+			&& (errno != EACCES) == near);
+	close(fd);
+	int d = socket(AF_INET, SOCK_DGRAM, 0);
+	CHECK(d >= 0);
+	CHECK(sendto(d, "x", 1, 0, (struct sockaddr *)&gateway, sizeof(gateway)) < 0
+			&& (errno != EACCES) == near);
+	gateway.sin_port = htons(53);
+	CHECK(sendto(d, "x", 1, 0, (struct sockaddr *)&gateway, sizeof(gateway)) == 1
+			|| errno != EACCES);
+	close(d);
+}
+
+static void spaces(void) {
+	uint64_t rights[] = {RADIX_RIGHTS_SEND, RADIX_RIGHTS_SEND | RADIX_RIGHTS_LOCAL};
+	for(size_t i = 0; i < sizeof(rights) / sizeof(rights[0]); i++) {
+		pid_t pid = check_fork();
+		if(pid == 0) {
+			in_a_space(rights[i]);
+			check_exit_child();
+		}
+		CHECK_CHILD(pid);
+	}
+}
+
 static void capabilities(void) {
 	// The runner was given the network, and so was this test.
 	struct radix_network_ports_results ports;
@@ -1996,5 +2048,6 @@ int main(void) {
 	RUN(addresses);
 	RUN(found_by_python);
 	RUN(capabilities);
+	RUN(spaces);
 	return check_end();
 }

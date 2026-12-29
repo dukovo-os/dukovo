@@ -51,6 +51,7 @@ pub mod lately;
 mod reading;
 pub mod region;
 pub mod screens;
+pub mod updates;
 mod watched;
 pub mod windows;
 

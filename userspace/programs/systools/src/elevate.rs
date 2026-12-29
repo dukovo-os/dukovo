@@ -927,6 +927,11 @@ impl Raw {
         }
         let mut raw = settings;
         terminal::make_raw(&mut raw);
+        // An output that goes elsewhere may come to the terminal through
+        // another program, as with `| tee`, whose lines need their ends.
+        if !Standard::Output.fd().is_terminal() {
+            raw.c_oflag = settings.c_oflag;
+        }
         let _ = terminal::set_attributes(Standard::Input.fd(), When::Drained, &raw);
     }
 

@@ -146,6 +146,7 @@ person who sees some of the screen: two pixels in the theme's
 *reading-mark-color* (*windowd-theme*(5)) with a dark line outside.
 *reader.mark* of *windowd.json*(5) says whether it shows; the reader's
 *M* turns it off and on until the reader next starts.
+What covers a window covers the box in it.
 
 # BRAILLE
 

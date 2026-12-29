@@ -78,8 +78,13 @@ Two things to know:
 - What a program writes in your folders is run by you, if you build or start
   it later. Look at the changes before you do, and before you use git there,
   as a repository can name programs that git runs.
-- With the internet, a box also reaches what your computer offers to everyone
-  on the network. It never reaches what listens on 127.0.0.1 alone.
+- A question in the box's terminal is the box's, also when it looks like one of
+  the system's. Do not type your password there.
+
+With the internet, a box reaches neither your computer's own services nor
+your home network. Start a server that the client is to use in the box. The
+terminal is one of its own too: Ctrl+C, Ctrl+Z and `fg` work as you know them,
+and a program in the box cannot read or change your clipboard through it.
 
 ADR 1311 says how it is made.
 
@@ -124,7 +129,8 @@ card says how many notifications were left out.
 A client that you let use Settings can find a setting, change it, and show it to
 you on its page. Ask it for "bigger text and a light theme", and one card lists
 both, each with what it is and what it becomes. If you choose *Don't ask again*,
-later changes of how things look come without a card.
+later changes of how things look come without a card. After 30 changes in a
+minute a card asks all the same, and says that this is why.
 
 You are asked each time, whatever you chose, before a client:
 

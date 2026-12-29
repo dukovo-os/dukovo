@@ -73,8 +73,8 @@ pub struct Taken {
 /// The screens as they stood when a marking began, and the marking.
 ///
 /// The still pictures are of all screens at their own pixels: 33,177,600
-/// bytes, about 33 MB, for each screen of 3840 by 2160. They live as long
-/// as this does, which is until the picture is taken or the person leaves.
+/// bytes, about 33 MB, for each screen of 3840 by 2160, and twice those of one
+/// window that something covers. They live as long as this does, which is until the picture is taken or the person leaves.
 #[derive(Debug)]
 pub struct Shown {
     /// What is marked.
@@ -91,7 +91,18 @@ pub struct Shown {
     pub with_pointer: bool,
     /// The pointer's picture, for the still.
     pointer_drawn: Option<Picture>,
+    /// The window that is lit though something covers it, by its place among
+    /// the marking's, and how it is by itself, unless no picture may show it.
+    raised: Option<(usize, Option<Raised>)>,
     drawn: Drawn,
+}
+
+/// A window that something covers, by itself: as the marking shows it and the
+/// picture has it.
+#[derive(Debug)]
+struct Raised {
+    pixels: Pixels,
+    picture: Picture,
 }
 
 impl Shown {
@@ -117,6 +128,7 @@ impl Shown {
             pointer,
             with_pointer,
             pointer_drawn,
+            raised: None,
             drawn: Drawn::default(),
         };
         shown.settle(dress);
@@ -148,7 +160,39 @@ impl Shown {
         };
         let pointer = self.pointer.as_ref().filter(|(on, _)| self.with_pointer && *on == at);
         let pointer = pointer.and(self.pointer_drawn.as_ref());
-        self.drawn.pieces(renderer, (&self.marking, at), (still, pointer), looks, pieces)
+        let raised = self.raised.as_ref().and_then(|(window, raised)| {
+            let is_lit = self.marking.lit() == Some(Thing::Window(*window));
+            raised.as_ref().filter(|_| is_lit).map(|raised| &raised.picture)
+        });
+        let (marking, shows) = ((&self.marking, at), (still, raised, pointer));
+        self.drawn.pieces(renderer, marking, shows, looks, pieces)
+    }
+
+    /// The window that is lit though something covers it, by its place among
+    /// the marking's, if [`Shown::raise`] was not called for it last.
+    pub fn to_raise(&self) -> Option<usize> {
+        let Some(Thing::Window(at)) = self.marking.lit() else { return None };
+        let was = self.raised.as_ref().map(|(at, _)| *at);
+        (self.marking.windows()[at].covered && was != Some(at)).then_some(at)
+    }
+
+    /// The window `at` of the marking's is by itself as `pixels` have it at
+    /// `zoom`: none if no picture may show it.
+    pub fn raise(&mut self, at: usize, zoom: Zoom, pixels: Option<Pixels>) {
+        let raised = pixels.map(|pixels| {
+            let each = pixels.bytes.as_chunks::<4>().0.iter();
+            let drawn: Vec<u32> = each.map(|pixel| u32::from_le_bytes(*pixel)).collect();
+            let rect = Rect::new(0, 0, pixels.size.0 as i32, pixels.size.1 as i32);
+            Raised { picture: Picture::of_pixels(zoom, rect, &drawn), pixels }
+        });
+        self.raised = Some((at, raised));
+    }
+
+    /// The pixels of `window` by itself as the marking showed them last, if
+    /// something covered it.
+    pub fn raised(&self, window: &Window) -> Option<&Pixels> {
+        let (at, raised) = self.raised.as_ref()?;
+        raised.as_ref().filter(|_| self.windows[*at] == *window).map(|raised| &raised.pixels)
     }
 
     /// The screen that `window` was whole on, by its place among the

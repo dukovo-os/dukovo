@@ -411,6 +411,9 @@ fn serve_on(
         desktop.keep_places(places, again.then(time::monotonic_ns), set.keep_desktops);
         desktop.keep_trial(trial);
     }
+    if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+        desktop.keep_changes(home.into());
+    }
     if screen.is_some() {
         desktop.serve_a_screen_session();
         desktop.await_makers();

@@ -282,8 +282,9 @@ impl Drawn {
     /// Adds to `pieces` what the screen at place `at` of the marking's
     /// shows, from the front to the back: the pixels at the pointer, a part's
     /// size, windowd's own bar, a part's handles, the line around what is lit,
-    /// the dimming, the `pointer` if the picture has it, and `still`, the
-    /// screen's picture.
+    /// the dimming, the `pointer` if the picture has it, the window that is lit
+    /// though something covers it as `raised` has it, and `still`, the screen's
+    /// picture.
     ///
     /// # Errors
     ///
@@ -292,7 +293,7 @@ impl Drawn {
         &self,
         renderer: &mut PixmanRenderer,
         (marking, at): (&Marking, usize),
-        (still, pointer): (&Picture, Option<&Picture>),
+        (still, raised, pointer): (&Picture, Option<&Picture>, Option<&Picture>),
         (theme, onto): (&Theme, Onto),
         pieces: &mut Vec<Piece>,
     ) -> Result<(), PixmanError> {
@@ -316,7 +317,7 @@ impl Drawn {
             }
         }
         let theme = &theme.zoomed(screen.zoom);
-        self.lit(marking, at, theme, |id, rect, color| {
+        self.lit((marking, raised.is_some()), at, theme, |id, rect, color| {
             pieces.push(Piece::Solid(SolidColorRenderElement::new(
                 id.clone(),
                 fit.rect(rect),
@@ -325,18 +326,24 @@ impl Drawn {
                 Kind::Unspecified,
             )));
         });
-        for own in pointer.into_iter().chain([still]) {
-            pieces.push(Piece::Own(own.laid(renderer, corner, onto.zoom())?));
+        if let Some(pointer) = pointer {
+            pieces.push(Piece::Own(pointer.laid(renderer, corner, onto.zoom())?));
         }
+        if let (Some(raised), Some(Thing::Window(window))) = (raised, marking.lit()) {
+            let lies = fit.rect(screen.pixels_of(marking.windows()[window].frame));
+            pieces.push(Piece::Own(raised.laid(renderer, lies.loc, onto.zoom())?));
+        }
+        pieces.push(Piece::Own(still.laid(renderer, corner, onto.zoom())?));
         Ok(())
     }
 
     /// Gives `put` each rectangle of one color that the screen at place
     /// `at` has over its picture. Of a window that something covers a part
-    /// of the edge is lit alone: what covers it is not in its picture.
+    /// of the edge is lit alone, unless it is raised over that: what covers it
+    /// is not in its picture.
     fn lit(
         &self,
-        marking: &Marking,
+        (marking, is_raised): (&Marking, bool),
         at: usize,
         theme: &Theme,
         mut put: impl FnMut(&Id, Rect, Colour),
@@ -351,7 +358,8 @@ impl Drawn {
             Some(Thing::Window(window)) => {
                 let window = &marking.windows()[window];
                 let frame = screen.pixels_of(window.frame);
-                let lit = if window.covered { Rect::default() } else { frame.shared(&whole) };
+                let hidden = window.covered && !is_raised;
+                let lit = if hidden { Rect::default() } else { frame.shared(&whole) };
                 (lit, Some(frame))
             }
             _ => (Rect::default(), None),
