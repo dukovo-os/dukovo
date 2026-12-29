@@ -15,7 +15,9 @@
 # it keeping its data, installs it again, and removes it with --purge: the
 # data stays between the two, and the second install finds it again. One
 # line a bundle, ok-ID, FAIL-ID with why, or skip-ID for one installed
-# for everyone before the test, which it leaves alone; then `MODE N of M`,
+# for everyone before the test, which it leaves alone, or whose command this
+# release has of its own, as the terminal's, which the catalogs keep for the
+# release before; then `MODE N of M`,
 # N of M bundles having left nothing. What a failed step printed is in
 # /tmp/every-catalog-app.log.
 mode=$1
@@ -60,7 +62,7 @@ installed() {
 # only the folder itself, so what is left in it still shows. The boot test
 # bundle-leaves-nothing holds the list, with the reason for each, but for
 # that folder, as its bundle's service reads none.
-outlives='/system/state/bundled/(installed|bound|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?|/system/live/timed(/.*)?|/users/\.app-data(/[0-9]+(/\.snapshots)?)?|/users/[^/]+/(applications|applications/commands)'
+outlives='/system/state/bundled/(installed|first|bound|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?|/system/live/timed(/.*)?|/users/\.app-data(/[0-9]+(/\.snapshots)?)?|/users/[^/]+/(applications|applications/commands)'
 
 # What a removal that keeps the data of the bundle `$1` leaves besides:
 # its data folder in /shared/services, by its ID, and its data in each
@@ -148,6 +150,9 @@ for id in $ids; do
 	if try "$id"; then
 		held=$((held + 1))
 		echo "ok-$id"
+	elif tail -n 1 /tmp/every-catalog-app.log | grep -q "its command .* is one of the system's"; then
+		checked=$((checked - 1))
+		echo "skip-$id: the system has its command"
 	else
 		bundle remove --for-everyone --purge "$id" >/dev/null 2>&1
 		echo "FAIL-$id: $(tail -n 1 /tmp/every-catalog-app.log | cut -c1-120)"
