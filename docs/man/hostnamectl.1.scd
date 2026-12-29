@@ -27,8 +27,8 @@ first line of _/system/settings/hostname_ (*hostname*(5)).
 $ hostnamectl
   Static hostname: web01
           Boot ID: 00112233445566778899aabbccddeeff
- Operating System: Dukovo Server 1.0.0-alpha.1
-           Kernel: Radix 1.0.0-alpha.1
+ Operating System: Dukovo Server 1.0.0-alpha.2
+           Kernel: Radix 1.0.0-alpha.2
      Architecture: x86-64
   Hardware Vendor: Supermicro
    Hardware Model: X11SCH-F
@@ -49,7 +49,7 @@ machine ID, so no line shows one, and no icon or chassis.
 ```
 {"format":1,"name":"duke-nas.example.org","first":"duke-nas",
  "domain":"example.org","local":"duke-nas.local",
- "release":"Dukovo Server 1.0.0-alpha.1"}
+ "release":"Dukovo Server 1.0.0-alpha.2"}
 ```
 
 *domain* is the rest of the name after its first word, null for a name

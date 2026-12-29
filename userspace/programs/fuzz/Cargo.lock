@@ -13,14 +13,14 @@ dependencies = [
 
 [[package]]
 name = "accounts"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "manifest",
 ]
 
 [[package]]
 name = "acl"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "actions"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "mcp",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "actionsd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "actions",
  "consent",
@@ -140,7 +140,7 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "authenticode"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ring",
  "startup-image",
@@ -357,7 +357,7 @@ dependencies = [
 
 [[package]]
 name = "consent"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "manifest",
  "serde",
@@ -516,7 +516,7 @@ checksum = "ac6b926516df9c60bfa16e107b21086399f8285a44ca9711344b9e553c5146e2"
 
 [[package]]
 name = "desktop-keys"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "window-protocols",
 ]
@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "dkv"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "blake2",
  "ed25519-compact",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "docd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -602,7 +602,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 
 [[package]]
 name = "dukui"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "consent",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-actions-protocol"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "serde",
@@ -660,7 +660,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-macros"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fluent-syntax",
  "heck",
@@ -673,7 +673,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-pdf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-render",
  "krilla",
@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-platform"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "keymap",
@@ -697,7 +697,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-render"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "arrayvec",
  "fax",
@@ -720,7 +720,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-text"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-render",
  "font-index",
@@ -732,7 +732,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-tokens"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "toml",
 ]
@@ -799,7 +799,7 @@ dependencies = [
 
 [[package]]
 name = "fatmap"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "fax"
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "file-inside"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "libc",
@@ -850,7 +850,7 @@ dependencies = [
 
 [[package]]
 name = "file-job"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "acl",
  "aes 0.9.3",
@@ -872,7 +872,7 @@ dependencies = [
 
 [[package]]
 name = "file-types"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "serde",
@@ -882,7 +882,7 @@ dependencies = [
 
 [[package]]
 name = "file-work"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "file-worker"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.9.3",
  "bzip2",
@@ -998,7 +998,7 @@ dependencies = [
 
 [[package]]
 name = "folder-server"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -1013,7 +1013,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "read-fonts 0.47.0",
 ]
@@ -1745,7 +1745,7 @@ dependencies = [
 
 [[package]]
 name = "keymap"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
@@ -1790,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "launchers"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "manifest",
  "serde_json",
@@ -1841,7 +1841,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linuxd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -1915,7 +1915,7 @@ checksum = "c17f346186eccb574ba5581acefc514f0c70a642db4f96e245034a0a158a7168"
 
 [[package]]
 name = "manifest"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -1924,7 +1924,7 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64",
  "ring",
@@ -1995,7 +1995,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "netproto"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes-siv",
 ]
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "notifications"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "manifest",
@@ -2180,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "phone-files"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "folder-server",
@@ -2320,26 +2320,26 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radix-abi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ridlc",
 ]
 
 [[package]]
 name = "radix-bootfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-bpf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-hw"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-linux"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
@@ -2383,7 +2383,7 @@ dependencies = [
 
 [[package]]
 name = "reading"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "serde",
@@ -2420,7 +2420,7 @@ dependencies = [
 
 [[package]]
 name = "ridlc"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "ring"
@@ -2659,7 +2659,7 @@ dependencies = [
 
 [[package]]
 name = "settings-file"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "desktop-keys",
  "jiff",
@@ -2688,7 +2688,7 @@ dependencies = [
 
 [[package]]
 name = "sftp"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "folder-server",
  "libc",
@@ -2790,7 +2790,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "slots"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "smallvec"
@@ -2816,7 +2816,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "startup-image"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -2856,7 +2856,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "supplies"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2907,7 +2907,7 @@ dependencies = [
 
 [[package]]
 name = "sysapi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -2920,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "system-release"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "authenticode",
  "base64",
@@ -3059,7 +3059,7 @@ checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "tuf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64",
  "ring",
@@ -3128,7 +3128,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "update-fuzz"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "actionsd",
  "authenticode",
@@ -3391,7 +3391,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window-protocols"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sysapi",
  "wayland-backend",

@@ -16,7 +16,7 @@ An operating system built on **Radix**, a capability kernel written in Rust.
 
 [![CI](https://github.com/dukovo-os/dukovo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dukovo-os/dukovo/actions/workflows/ci.yml)
 [![Benchmarks](https://github.com/dukovo-os/dukovo/actions/workflows/bench.yml/badge.svg?branch=main)](https://github.com/dukovo-os/dukovo/actions/workflows/bench.yml)
-![Version](https://img.shields.io/badge/version-1.0.0--alpha.1-44596B)
+![Version](https://img.shields.io/badge/version-1.0.0--alpha.2-44596B)
 ![License](https://img.shields.io/badge/license-Apache--2.0%20OR%20MIT-44596B)
 
 [Website](https://dukovo.org) ·
@@ -37,15 +37,15 @@ Rust, checked by Kani proofs and TLA+ models, and measured against Linux
 on every change.
 
 Release 1.0 is a **server** system, in the spirit of Ubuntu Server, run
-from the Nukesh shell or the **Dukovo Admin** web console. It already
-carries the window manager (`windowd`), which a person signed in at a
-console starts with `desktop`; the default desktop follows after 1.0
-([ADR 0078](docs/adr/0078-server-first-release.md)).
+from the Nukesh shell or the **Dukovo Admin** web console
+([ADR 0078](docs/adr/0078-server-first-release.md)). It already carries
+the default desktop, with the Super menu, Settings and Atlas, the file
+manager, which a computer installed as Dukovo Desktop starts into.
 
 > [!NOTE]
-> Dukovo is under active development. Its first public release,
-> [1.0.0-alpha.1](https://github.com/dukovo-os/dukovo/releases/tag/v1.0.0-alpha.1),
-> is out for testers.
+> Dukovo is under active development. Its
+> [releases](https://github.com/dukovo-os/dukovo/releases) so far are for
+> testers.
 
 ## Highlights
 
@@ -60,10 +60,10 @@ console starts with `desktop`; the default desktop follows after 1.0
 
 ## Status
 
-Phases 0 to 17 and 20 of the [roadmap](docs/roadmap.md) are done;
-the code of Phase 18 is in, with its lab runs left, and Phases 19 and 21
-are under way. Each phase ends in something that boots and is
-tested in QEMU, and on real machines in the project's test lab.
+Phases 0 to 18, 20, 23, 25 and 26 of the [roadmap](docs/roadmap.md) are
+done, and Phases 19, 21, 22 and 24 are under way. Each phase ends in
+something that boots and is tested in QEMU, and on real machines in the
+project's test lab.
 
 | Phase | What it brings | Status |
 | --- | --- | --- |
@@ -76,20 +76,24 @@ tested in QEMU, and on real machines in the project's test lab.
 | 15 | Atomic updates and snapshots | Done |
 | 16 | Server platform and the Dukovo Admin web console | Done |
 | 17 | Go toolchain and Go apps | Done |
-| 18 | Linux containers through Podman | Code in; lab runs left |
+| 18 | Linux containers through Podman | Done |
 | 19 | Server hardware: RAID controllers, fast network cards, the BMC, firmware updates: **Release 1.0** | Under way |
 | 20 | The window manager, `windowd`: screens, windows, the terminal, the looks and accessibility | Done |
 | 21 | Platform security: Dukovo's own boot manager and Secure Boot first | Under way |
+| 22 | Laptops and the sign-in screen: the lock screen, switching people, touchpads, sleep and power | Under way; VirtualBox as a guest left |
+| 23 | DukUI, Dukovo's own UI kit | Done |
+| 24 | The SDK, so that others write apps for Dukovo | Under way; Rust first |
+| 25 | The default desktop | Done |
+| 26 | Atlas, the file manager | Done |
 
 Five releases lead to 1.0.0: 1.0.0-alpha.1 (Phases 0 to 17),
-1.0.0-alpha.2 (containers and the first rack-server hardware),
+1.0.0-alpha.2 (containers, the first rack-server hardware and the desktop),
 1.0.0-beta.1 (every 1.0 feature), the release candidates and 1.0.0
 ([Releases to 1.0](docs/roadmap.md#releases-to-10)).
 
-After 1.0, Phases 22 to 50 add the default desktop, the UI kit and an
-SDK, Settings and the Store, everyday apps, more hardware, Linux desktop
-apps, developer tools, a local AI assistant, gaming, and AArch64 and
-RISC-V, with the desktop first. Versions follow a monthly release train,
+The phases up to 50 add the Store, everyday apps, more hardware, Linux
+desktop apps, developer tools, a local AI assistant, gaming, and AArch64
+and RISC-V. From 1.0 on, versions follow a monthly release train,
 and 2.0 is kept for a change that breaks apps
 ([Version numbers](docs/roadmap.md#version-numbers)).
 
@@ -142,7 +146,7 @@ Settings live in [`dukovo.toml`](dukovo.toml). The full manual is
 ```sh
 ./ob image
 lsblk -d -o NAME,SIZE,MODEL,TRAN          # find your stick, for example sdb
-sudo dd if=out/dukovo-1.0.0-alpha.1-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/dukovo-1.0.0-alpha.2-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Everything on the target device is erased. balenaEtcher, GNOME Disks
