@@ -245,6 +245,12 @@ fn below_vdso(region: &Region, vdso: u64) -> bool {
         && region.end() <= vdso
 }
 
+/// Whether each byte of the `pages` pages from page `first` of what a region
+/// maps has an offset there, which names a futex in it.
+fn has_offsets(first: u64, pages: u64) -> bool {
+    first.checked_add(pages).and_then(|end| end.checked_mul(PAGE_SIZE)).is_some()
+}
+
 /// Whether any of `regions` meets the range from `start` to `end`.
 fn overlaps(regions: &[Region], start: u64, end: u64) -> bool {
     regions.get(first_after(regions, start)).is_some_and(|r| r.start < end)

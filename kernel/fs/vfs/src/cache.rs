@@ -55,7 +55,7 @@ use radix_block::{PAGE_SIZE, Page, Wanted};
 use radix_sync::{Mutex, MutexGuard};
 
 pub use self::windows::{
-    AROUND, Ask, Entries, FrameOf, MapFile, MapNode, Mapped, Room, Window, Windows,
+    AROUND, Ask, Entries, FrameOf, MapFile, MapNode, Mapped, Place, Room, Window, Windows,
 };
 use crate::{APPEND, Error, In, Out, Result, mem};
 

@@ -608,10 +608,10 @@ fn linux_journal_files() -> Tree {
 fn what_a_program_stores_to_a_mapped_file_reaches_the_disk() {
     let volume = Volume::new(&mkfs(32, &[]));
     let root = volume.root();
-    let bytes = fake::check_stores(&*volume.fs(), &root, "mapped.db");
+    let bytes = fake::check_stores(volume.fs(), &root, "mapped.db");
     fsck(&volume.synced());
-    fake::check_stores_without_a_name(&*volume.fs(), &root);
-    fake::check_holes_are_read_in_runs(&*volume.fs(), &root);
+    fake::check_stores_without_a_name(volume.fs(), &root);
+    fake::check_holes_are_read_in_runs(volume.fs(), &root);
     fsck(&volume.synced());
     drop(root);
     let volume = volume.remount();

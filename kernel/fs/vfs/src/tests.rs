@@ -6,6 +6,7 @@
 //! boot archive.
 
 mod mapped;
+mod windows;
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;

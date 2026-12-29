@@ -3235,7 +3235,10 @@ fn list(
     address: u64,
     len: usize,
 ) -> Result<directory::ListResults> {
-    let mut out = radix_mm::bytes::zeroed(len.min(LIST_MAX), HEAP.with(Flags::MAY_SLEEP))
+    let heap = HEAP.with(Flags::MAY_SLEEP);
+    // One page does where memory has no longer run that is free.
+    let mut out = radix_mm::bytes::zeroed(len.min(LIST_MAX), heap)
+        .or_else(|_| radix_mm::bytes::zeroed(len.min(radix_mm::PAGE_SIZE), heap))
         .map_err(|_| error(Kernel::NoMemory))?;
     let mut used = 0usize;
     let mut count = 0u32;

@@ -36,7 +36,9 @@ when each page was first touched.
   window has taken its entry away and no CPU can use one. A count would have
   to be right on each path that ends a mapping, and a mistake would hand a
   frame to another program while the first still writes it. The walk of the
-  windows is spared a page that no program mapped.
+  windows is spared a page that no program mapped, and the list is kept in the
+  order of the file, in groups that know how far they reach, so that a walk
+  passes over the windows of other pages.
 - **A window belongs to one run of addresses in one space.** The pieces that
   `munmap` and `mprotect` make of a region share its window. A fork's child
   and a moved mapping get one of their own, and fault their pages in.

@@ -36,8 +36,12 @@ use radix_block::pagemap::PageMap;
 use radix_block::{Reach, Wanted};
 use radix_sync::{Mutex, MutexGuard};
 
+use self::list::List;
+pub use self::list::Place;
 use super::{Backing, FileCache, PAGE, READ_RUN, Slot, State, load, load_run, page_len};
-use crate::{Error, KArc, KVec, Result, mem};
+use crate::{Error, KArc, Result};
+
+pub(crate) mod list;
 
 /// The most pages of a file one read fault maps ([`Ask::around`]).
 pub const AROUND: usize = 16;
@@ -55,11 +59,8 @@ pub type FrameOf<'a> = &'a dyn Fn(u64) -> Option<u64>;
 ///
 /// The cache calls it with its own lock and the list's held, so it takes
 /// no lock but the page tables', and no memory. The pages it is asked
-/// about are some of [`Window::pages`].
+/// about are some of those that it was added for, or grew to.
 pub trait Window: Send + Sync {
-    /// The pages of the file that it shows.
-    fn pages(&self) -> Range<u64>;
-
     /// Takes write access from the entries of `pages` that point at their
     /// page's frame. No CPU can write through one once it returns.
     fn protect(&self, pages: Range<u64>, frame: FrameOf<'_>);
@@ -76,54 +77,28 @@ pub trait Window: Send + Sync {
 /// The windows that show a file.
 pub struct Windows(Mutex<List>);
 
-struct List {
-    /// The number of the next window.
-    next: u64,
-    /// Each with its number, which rises.
-    windows: KVec<(u64, KArc<dyn Window>)>,
-}
-
-impl List {
-    /// Calls `each` with every window that shows some of `pages`, and
-    /// with the pages that it shows.
-    fn walk(&self, pages: &Range<u64>, mut each: impl FnMut(&dyn Window, Range<u64>)) {
-        for (_, window) in &self.windows {
-            let shown = window.pages();
-            let both = shown.start.max(pages.start)..shown.end.min(pages.end);
-            if !both.is_empty() {
-                each(&**window, both);
-            }
-        }
-    }
-}
-
 impl Windows {
     pub(super) fn new() -> Windows {
-        Windows(Mutex::new(List { next: 0, windows: mem::vec() }))
+        Windows(Mutex::new(List::new()))
     }
 
-    /// Adds `window`, before its first entry is made; returns its number,
-    /// for [`Windows::remove`].
-    pub fn add(&self, window: KArc<dyn Window>) -> Result<u64> {
-        let mut list = self.0.lock();
-        let number = list.next;
+    /// Adds `window`, which shows `pages` of the file, before its first
+    /// entry is made; returns its place in the list.
+    pub fn add(&self, window: KArc<dyn Window>, pages: Range<u64>) -> Result<Place> {
         // Memory may be waited for here: reclaim passes over a list that
         // is held.
-        mem::push(&mut list.windows, (number, window))?;
-        list.next += 1;
-        Ok(number)
+        Ok(self.0.lock().add(window, pages)?)
     }
 
-    /// Takes away the window that [`Windows::add`] gave `number`, after
-    /// its last entry went.
-    pub fn remove(&self, number: u64) {
-        let gone = {
-            let mut list = self.0.lock();
-            match list.windows.binary_search_by_key(&number, |(number, _)| *number) {
-                Ok(at) => Some(list.windows.remove(at)),
-                Err(_) => None,
-            }
-        };
+    /// Has the window at `place` show the file as far as page `end`, before
+    /// it has an entry there; one that shows more already stays.
+    pub fn grow(&self, place: Place, end: u64) {
+        self.0.lock().grow(place, end);
+    }
+
+    /// Takes away the window at `place`, after its last entry went.
+    pub fn remove(&self, place: Place) {
+        let gone = self.0.lock().remove(place);
         // The last hold of its program's page tables may go with it, which
         // the list does not wait for.
         drop(gone);
@@ -131,7 +106,7 @@ impl Windows {
 
     /// Whether there are none, so that no page has an entry.
     fn is_empty(&self) -> bool {
-        self.0.lock().windows.is_empty()
+        self.0.lock().is_empty()
     }
 }
 
@@ -182,17 +157,40 @@ pub enum Mapped {
     Failed(Error),
 }
 
-/// Room on the disk for one page to change, to be taken before a fault for
-/// a store locks anything: having it may take long. It is given back when
-/// the page turned out not to need it.
+/// Room on the disk for one page to change, to be asked for before a fault
+/// for a store locks anything: having it may take long. It is given back
+/// when the page turned out not to need it, and that there is none matters
+/// only if the page does: one that is dirty has its room.
 pub struct Room<'n> {
     node: &'n dyn MapNode,
-    held: bool,
+    asked: Asked,
+}
+
+/// What came of asking for a page's room.
+#[derive(Clone, Copy)]
+enum Asked {
+    /// It is held.
+    Held,
+    /// There is none, as this says.
+    Refused(Error),
+    /// None is held: the file has no disk, or the room was used.
+    Not,
+}
+
+impl Room<'_> {
+    /// The room, for the page to keep until it is written back.
+    fn take(&mut self, backing: &dyn Backing) -> Result<()> {
+        match core::mem::replace(&mut self.asked, Asked::Not) {
+            Asked::Held => Ok(()),
+            Asked::Refused(err) => Err(err),
+            Asked::Not => backing.reserve_pages(1),
+        }
+    }
 }
 
 impl Drop for Room<'_> {
     fn drop(&mut self) {
-        if self.held {
+        if matches!(self.asked, Asked::Held) {
             self.node.backing(&mut |backing| backing.release_pages(1));
         }
     }
@@ -227,14 +225,14 @@ pub struct MapFile<'n> {
 impl<'n> MapFile<'n> {
     /// Room for one page to change ([`Room`]). A file without a disk
     /// takes the room of a page as it makes it, so there is none to take.
-    pub fn room(&self) -> Result<Room<'n>> {
-        let mut held = Ok(false);
+    pub fn room(&self) -> Room<'n> {
+        let mut asked = Asked::Not;
         self.node.backing(&mut |backing| {
             if backing.persistent() {
-                held = backing.reserve_pages(1).map(|()| true);
+                asked = backing.reserve_pages(1).map_or_else(Asked::Refused, |()| Asked::Held);
             }
         });
-        Ok(Room { node: self.node, held: held? })
+        Room { node: self.node, asked }
     }
 
     /// Waits for whoever uses the cache, and reads page `index` into
@@ -372,8 +370,11 @@ impl State {
     ) -> Result<bool> {
         let slot = self.pages.get_mut(index).ok_or(Error::NoMemory)?;
         let clean = !slot.dirty;
-        if clean && !room.is_some_and(|room| core::mem::take(&mut room.held)) {
-            backing.reserve_pages(1)?;
+        if clean {
+            match room {
+                Some(room) => room.take(backing)?,
+                None => backing.reserve_pages(1)?,
+            }
         }
         // The file is one to write back, and the page is dirty, before the
         // program can store to it: a sync that begins after a store ended
@@ -428,7 +429,7 @@ impl State {
         if reach != Reach::Unmapped {
             return (self.shrink_mapped(most, reach, windows), true);
         }
-        let shown = !windows.windows.is_empty();
+        let shown = !windows.is_empty();
         let (mut dropped, mut left) = (0, false);
         self.pages.retain(
             |_, slot| {

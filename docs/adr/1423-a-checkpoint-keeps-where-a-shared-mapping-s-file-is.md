@@ -32,9 +32,9 @@ to say which file, and a restore has to find it, on another machine perhaps.
   The path is the one that the file was opened by. If a database was replaced by
   a rename while a process still maps the old one, the path leads to the new
   file, and a restore would let the process write what it knows of the old one
-  into it. So Hull looks each path up and compares the numbers. A file without a
-  name is refused as well. The refusal names the process, the path and the
-  address, and the container runs on.
+  into it. So Hull looks each path up and compares the numbers, as it does for
+  open files. A file without a name is refused as well. The refusal names the
+  process, the path and the address, and the container runs on.
 
 ## Consequences
 

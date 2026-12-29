@@ -33,7 +33,9 @@ any moment, without a call. Three things depend on the kernel knowing.
   nothing.
 - **A store that cannot be kept is SIGBUS**, with the page as it was: the disk
   or a quota is full, or the filesystem has become read-only. A copy by the
-  kernel into such memory gives EFAULT or a short count.
+  kernel into such memory gives EFAULT or a short count. A page that is dirty
+  already has its room, so a full disk does not refuse a store to it, through
+  whatever mapping.
 - **A page that is being written to the disk cannot change.** Write-back takes
   write access from every entry of the run, waits until no CPU has the old one,
   and only then reads the bytes, for a checksum, for compression or for the
@@ -44,7 +46,7 @@ any moment, without a call. Three things depend on the kernel knowing.
   the disk nor a reader.
 - **`msync` with MS_SYNC is `fsync`** of each file mapped shared in the range.
   It goes over the whole range, and says ENOMEM at the end if a part was not
-  mapped. MS_ASYNC and MS_INVALIDATE have nothing to do, as on Linux: the
+  mapped, but stops at the first file that cannot be written. MS_ASYNC and MS_INVALIDATE have nothing to do, as on Linux: the
   writeback thread writes within five seconds anyway, and there is one copy of
   a page. Programs reach it as `sync` of radix-address-space(2).
 - **A page that could not be written stays dirty.** Every `fsync` and `msync`
@@ -60,8 +62,12 @@ any moment, without a call. Three things depend on the kernel knowing.
   `read` and `write` of it do. Linux holds up only the pages of the run. What a
   power failure may leave of a growing file rests on the lock being held, so it
   is a change of its own, for when a measurement asks for it.
-- **Room for holes on ext4 and FAT.** A store into a hole takes none there, as
-  a `write` does not, so a full disk shows at the `msync`.
+- **Room for holes on NTFS.** A store into a hole of a sparse or compressed
+  file takes none there, as a `write` does not, so a full disk shows at the
+  `msync`.
+- **Telling holes from data on ext4.** Every clean page takes the room of a new
+  one there, as it does for a `write`, so a full disk also refuses a store to a
+  page that has its blocks. Linux refuses only one into a hole.
 
 ## Consequences
 
@@ -70,5 +76,9 @@ any moment, without a call. Three things depend on the kernel knowing.
 - After `msync` returned 0 the stores before it survive a power failure. There
   is no order between pages without it, as on Linux: a database that maps its
   data to write it needs a log, as SQLite and LMDB have.
+- A store that faults may have other changes written back first, and may be the
+  kernel's own, deep in a system call that copies to the program. The kernel
+  stack of a program's thread holds that (ADR 0523): with the lock checker on,
+  `mapped.c` and reads into a mapping on a full disk came to 9 of its 32 KiB.
 - A snapshot, and the image that `btrfs send` reads, never hold half of a
   store's page from before and half from after.

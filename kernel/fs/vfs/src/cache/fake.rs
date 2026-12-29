@@ -53,7 +53,7 @@ impl Program {
     pub fn new(file: MapFile<'_>, shows: Range<u64>) -> Result<Arc<Program>> {
         let (tables, changes) = (Mutex::default(), AtomicUsize::new(0));
         let program = Arc::new(Program { shows, tables, changes });
-        file.cache.windows().add(program.window()?)?;
+        file.cache.windows().add(program.window()?, program.shows.clone())?;
         Ok(program)
     }
 
@@ -119,7 +119,7 @@ impl Program {
     }
 
     /// Runs `access` with the frame of page `index`, as an instruction
-    /// that stores to it if `write` does, after a fault if need be.
+    /// that stores to it if `write`, after a fault if need be.
     fn access(
         &self,
         file: MapFile<'_>,
@@ -153,11 +153,8 @@ impl Program {
     pub fn fault(&self, file: MapFile<'_>, index: u64, write: bool) -> Mapped {
         let around = index - index % AROUND as u64;
         let around = around.max(self.shows.start)..(around + AROUND as u64).min(self.shows.end);
-        let room = if write {
-            file.node.may_change().and_then(|()| file.room()).map(Some)
-        } else {
-            Ok(None)
-        };
+        let room =
+            if write { file.node.may_change().map(|()| Some(file.room())) } else { Ok(None) };
         let mut room = match room {
             Ok(room) => room,
             Err(err) => return Mapped::Failed(err),
@@ -180,6 +177,10 @@ impl Program {
     /// # Errors
     ///
     /// What the fault came to that would be a signal.
+    ///
+    /// # Panics
+    ///
+    /// When the bytes are not all in one page.
     pub fn store(
         &self,
         file: MapFile<'_>,
@@ -195,6 +196,10 @@ impl Program {
     /// # Errors
     ///
     /// As [`Program::store`].
+    ///
+    /// # Panics
+    ///
+    /// Likewise.
     pub fn load(
         &self,
         file: MapFile<'_>,
@@ -212,10 +217,6 @@ impl Program {
 struct Shown(Arc<Program>);
 
 impl Window for Shown {
-    fn pages(&self) -> Range<u64> {
-        self.0.shows.clone()
-    }
-
     fn protect(&self, pages: Range<u64>, frame: FrameOf<'_>) {
         let reads = |entry| Some(Entry { write: false, ..entry });
         self.0.walk(pages, frame, reads, |entry| entry.write);

@@ -243,7 +243,7 @@ fn programs_reads_and_writes_see_one_another_at_once() {
 
 #[test]
 fn a_page_is_held_still_while_it_is_written_and_dirty_again_after_the_next_store() {
-    let file = File::new(true, &[0; 8 * 4096]);
+    let file = File::new(true, &std::vec![0; 8 * 4096]);
     let (one, other) = (file.map(0..8), file.map(0..8));
     for index in 2..6 {
         one.store(file.mapped(), index * PAGE, b"first").unwrap();
@@ -320,7 +320,7 @@ fn what_is_stored_past_the_end_never_comes_into_the_file() {
 #[test]
 fn a_cut_takes_the_pages_past_the_new_end_from_every_program() {
     for persistent in [true, false] {
-        let file = File::new(persistent, &[1; 5 * 4096]);
+        let file = File::new(persistent, &std::vec![1; 5 * 4096]);
         let (one, other) = (file.map(0..8), file.map(3..5));
         one.store(file.mapped(), 3 * PAGE, b"gone").unwrap();
         one.store(file.mapped(), 2 * PAGE, b"kept").unwrap();
@@ -356,7 +356,7 @@ fn pages_replaced_on_the_disk_are_read_from_there() {
 
 #[test]
 fn reclaim_takes_pages_that_programs_use_last() {
-    let file = File::new(true, &[1; 12 * 4096]);
+    let file = File::new(true, &std::vec![1; 12 * 4096]);
     let program = file.map(0..6);
     assert_eq!(file.read(0, 12 * 4096).len(), 12 * 4096);
     // Every page of the window comes with the first fault, and pages 0, 1
@@ -429,12 +429,12 @@ fn a_window_that_went_is_walked_no_more() {
     let file = File::new(true, &[1; 4096]);
     let windows = file.cache.windows();
     let program = file.map(0..1);
-    let add = || windows.add(program.window().unwrap()).unwrap();
+    let add = || windows.add(program.window().unwrap(), 0..1).unwrap();
     let (first, second) = (add(), add());
     assert!(second > first);
     assert_eq!(Arc::strong_count(&program), 5);
     windows.remove(first);
-    // A number is a window's alone, and removed once.
+    // A place is a window's alone, and removed once.
     windows.remove(first);
     assert!(add() > second);
     windows.remove(second);
@@ -486,9 +486,19 @@ fn a_store_needs_room_on_the_disk_and_gives_back_what_it_did_not_use() {
     *file.disk.room.lock().unwrap() = 1;
     program.store(file.mapped(), 0, b"a").unwrap();
     assert_eq!(program.store(file.mapped(), PAGE, b"b"), Err(Mapped::Failed(Error::NoSpace)));
-    // The page stays as it was, to be read, and the dirty one is stored to.
+    // The page stays as it was, to be read, and the dirty one is stored to,
+    // by a program that has no entry of it yet as well: it has its room.
     assert_eq!(program.load(file.mapped(), PAGE, 1), Ok(std::vec![1]));
     program.store(file.mapped(), 1, b"a").unwrap();
+    let other = file.map(0..3);
+    other.store(file.mapped(), 2, b"a").unwrap();
+    assert_eq!(other.store(file.mapped(), PAGE, b"b"), Err(Mapped::Failed(Error::NoSpace)));
+    // So does one that a failed write left dirty.
+    file.disk.write_fails.store(true, Ordering::Relaxed);
+    assert_eq!(file.cache.sync(&file.disk), Err(Error::Io));
+    assert!(!program.can_store(0) && !other.can_store(0));
+    program.store(file.mapped(), 3, b"a").unwrap();
+    file.disk.write_fails.store(false, Ordering::Relaxed);
     file.cache.sync(&file.disk).unwrap();
     assert_eq!(*file.disk.room.lock().unwrap(), 1);
     // Room taken for a page past the end, or one that is dirty already.
@@ -524,7 +534,7 @@ fn a_hole_of_a_file_without_a_disk_becomes_a_page_that_is_charged() {
 
 #[test]
 fn a_load_maps_the_pages_about_it_that_are_in_memory() {
-    let file = File::new(true, &[1; 40 * 4096]);
+    let file = File::new(true, &std::vec![1; 40 * 4096]);
     let program = file.map(1..40);
     file.read(6 * PAGE, 1);
     program.load(file.mapped(), 5 * PAGE, 1).unwrap();
@@ -566,7 +576,7 @@ fn a_page_that_a_failed_write_left_past_the_end_is_not_mapped() {
 fn stores_while_the_kernel_syncs_reclaims_and_reads_are_all_kept() {
     const PAGES: u64 = 8;
     const ROUNDS: u32 = 400;
-    let file = File::new(true, &[0; PAGES as usize * 4096]);
+    let file = File::new(true, &std::vec![0; PAGES as usize * 4096]);
     let done = AtomicBool::new(false);
     std::thread::scope(|scope| {
         // Each program counts up in a word of its own in every page.

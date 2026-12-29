@@ -6,9 +6,11 @@
 //!
 //! [`run`] is alone with its files and takes their mappings apart in each
 //! way there is. [`store`] and [`write_back`] run on two CPUs: one stores
-//! to every page of a file once, round after round, while the other has the
-//! file written back and maps and cuts files beside it. [`tables`] maps
-//! more than its domain's memory limit has page tables for (ADR 1422).
+//! to every page of a file once, round after round, while the other syncs
+//! the file and maps and cuts files beside it. The files are a tmpfs's,
+//! which a sync leaves in memory: that stores survive a write-back to a disk
+//! `userspace/posix/mapped.c` checks. [`tables`] maps more than its domain's
+//! memory limit has page tables for (ADR 1422).
 
 use libradix::SYS;
 use libradix::abi::address_space::{self, MapFlags, PAGE_SIZE, RemapFlags, SyncFlags};
@@ -217,6 +219,22 @@ fn ends() {
         check!(now == 0, "{now} where {was} was before the file was cut");
     }
     unmap(page(0), 5);
+    // Each byte of a mapping has an offset in its file, however far on.
+    let last = u64::MAX - (PAGE_SIZE - 1);
+    let map_last =
+        address_space::map_file(&SYS, SLOT_SPACE, 0, PAGE_SIZE, READ, MapFlags::SHARED, FILE, last);
+    fails!(map_last, InvalidArgument, "a mapping past the last offset");
+    if map(page(0), 1, READ, FILE, last / PAGE_SIZE - 1) {
+        let none = RemapFlags::NONE;
+        let two = 2 * PAGE_SIZE;
+        fails!(
+            address_space::remap(&SYS, SLOT_SPACE, page(0), PAGE_SIZE, two, none, 0),
+            InvalidArgument,
+            "a mapping that grows past the last offset"
+        );
+        faults(page(0), "a page far past the end of its file");
+        unmap(page(0), 1);
+    }
 }
 
 /// A mapping stays one with its file as its pieces go and grow.
@@ -377,8 +395,7 @@ fn share() -> bool {
 }
 
 /// Stores to every page of a file once a round, and checks that each is in
-/// the file, while [`write_back`] writes it back: a store that a
-/// write-back missed would be lost once the page left memory.
+/// the file, while [`write_back`] maps and cuts beside it.
 pub fn store(argument: Argument) -> u64 {
     if !share() {
         return checks::failures();
@@ -397,9 +414,9 @@ pub fn store(argument: Argument) -> u64 {
     checks::failures()
 }
 
-/// Writes the file that [`store`] stores to back again and again, takes
-/// its own view of it apart and maps it afresh, and cuts another file it
-/// has mapped, until `store` is done.
+/// Syncs the file that [`store`] stores to again and again, takes its own
+/// view of it apart and maps it afresh, and cuts another file it has
+/// mapped, until `store` is done.
 pub fn write_back() -> u64 {
     if !share() || !open(b"cut", RW, READER) {
         return checks::failures();

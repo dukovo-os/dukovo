@@ -1180,8 +1180,11 @@ passed*; the boot test fails on any failure.
   the stack's, never a socket's.
 - A shared writable mapping of a file that a program serves (FUSE) fails
   with ENODEV.
-- On ext4 and FAT a store into a hole of a file takes no room for the page
-  at once, so a full disk shows at the next *msync* or *fsync* (ENOSPC).
+- On NTFS a store into a hole of a sparse or compressed file takes no room
+  for the page at once, so a full disk shows at the next *msync* or *fsync*
+  (ENOSPC). On a full ext4 disk a store to a page that is written back
+  already fails (SIGBUS), and a *write* over it (ENOSPC), also where the
+  file has its blocks.
 - A *poll* waits for a change anywhere, so many pollers on a busy system
   wake for each other's changes. An event queue does not: a change
   reaches only the queues that watch it.

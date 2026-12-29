@@ -78,7 +78,8 @@ use radix_sync::Mutex;
 
 use super::program::ProgramRef;
 use super::{
-    Backing, Region, SpaceObject, SpaceRef, first_after, insert, overlaps, reserve_region,
+    Backing, Region, SpaceObject, SpaceRef, first_after, has_offsets, insert, overlaps,
+    reserve_region,
 };
 use crate::Arch;
 use crate::domains::DomainRef;
@@ -907,6 +908,9 @@ impl SpaceObject {
         placement: Placement,
         offset: u64,
     ) -> Result<u64> {
+        if !has_offsets(offset, pages) {
+            return Err(Kernel::InvalidArgument.status(5));
+        }
         let mut regions = self.regions.lock();
         self.check_new_code(anon.access)?;
         // Read with the regions locked, so that a seal that forbids writing
@@ -1153,6 +1157,9 @@ impl SpaceObject {
                 return Err(error(Kernel::WrongKind));
             }
         };
+        if !has_offsets(region.offset + (start - region.start) / PAGE_SIZE, new_pages) {
+            return invalid(2);
+        }
         if pages == 0 || new_pages > pages || how.keep_old {
             self.check_new_code(access)?;
         }
@@ -1808,8 +1815,8 @@ impl SpaceObject {
             let mut copied = None;
             // A page made by the fault may be swapped out again before
             // the next walk finds it, under pressure, or a file's written
-            // back, which takes write access away: a few tries.
-            for _ in 0..3 {
+            // back, which takes write access away.
+            for _ in 0..COPY_TRIES {
                 // A walk of one page, under the page tables' lock: the
                 // frame cannot be unmapped, swapped out or freed until it
                 // returns.
@@ -2333,6 +2340,11 @@ impl SpaceObject {
         Ok(())
     }
 }
+
+/// How many times a copy to or from another program has a page made ready
+/// that was gone, or could not be written, when it looked: each time it has
+/// to happen in the moment between, so an end to it is all this gives.
+const COPY_TRIES: u32 = 16;
 
 /// How many times a fault lets go of its space's regions for the swap
 /// thread to make room ([`SpaceObject::resolve`]), and how long it waits

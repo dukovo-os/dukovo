@@ -17,6 +17,7 @@
 #include <stdatomic.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 
 #include "check.h"
@@ -71,16 +72,45 @@ static int put_byte(int fd, off_t offset, unsigned char byte) {
 	return pwrite(fd, &byte, 1, offset) == 1;
 }
 
-// Has the file's pages read from the disk next time: true but for a
-// filesystem that keeps its files in memory, whose pages stay.
-static void drop_cache(int fd) {
-	CHECK(fsync(fd) == 0);
+// Has the file's pages that are written back read from the disk next time,
+// but for a filesystem that keeps its files in memory, whose pages stay;
+// returns whether there is a way to ask.
+static int forget(int fd) {
 #ifdef __radix__
 	CHECK(radix_file_forget(RADIX_STARTUP_SLOT_FD_BASE + (uint32_t)fd) == 0);
+	return 1;
 #else
 	// Dukovo has no such call for Linux programs, and keeps the pages.
 	int refused = posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
 	CHECK(refused == 0 || refused == ENOSYS);
+	return refused == 0;
+#endif
+}
+
+// Has all of the file's pages read from the disk next time, as `forget`.
+static void drop_cache(int fd) {
+	CHECK(fsync(fd) == 0);
+	forget(fd);
+}
+
+// How many of this process's page faults read from a disk.
+static long major_faults(void) {
+#ifdef __radix__
+	long faults = -1;
+	char line[128];
+	snprintf(line, sizeof(line), "/processes/%d/status", (int)getpid());
+	FILE *status = fopen(line, "r");
+	while(status && fgets(line, sizeof(line), status))
+		if(sscanf(line, "major_faults: %ld", &faults) == 1)
+			break;
+	if(status)
+		fclose(status);
+	CHECK(faults >= 0);
+	return faults;
+#else
+	struct rusage usage;
+	CHECK(getrusage(RUSAGE_SELF, &usage) == 0);
+	return usage.ru_majflt;
 #endif
 }
 
@@ -314,6 +344,15 @@ static void syncs(void) {
 	if(is_disk)
 		CHECK(is_later(after.st_mtim, before.st_mtim) && is_later(after.st_ctim, before.st_ctim));
 	CHECK(munmap(at, 4 * PAGE) == 0);
+
+	// The page is on the disk, with no fsync: it is read from there, where
+	// one that is not written back would have stayed in memory.
+	if(forget(fd) && is_disk) {
+		at = map(fd, 0, 4, PROT_READ);
+		long faults = major_faults();
+		CHECK(at[2 * PAGE] == 'u' && major_faults() > faults);
+		CHECK(munmap(at, 4 * PAGE) == 0);
+	}
 	drop_cache(fd);
 	CHECK(byte_at(fd, 0) == 's' && byte_at(fd, 2 * PAGE) == 'u' && byte_at(fd, 3 * PAGE) == 't');
 	CHECK(close(fd) == 0);

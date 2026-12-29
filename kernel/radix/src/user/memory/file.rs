@@ -36,13 +36,13 @@ use radix_abi::errors::Kernel;
 use radix_hal::{PageEdit, Scanned, UserAccess, UserMode};
 use radix_mm::Kmalloc;
 use radix_vfs::Error;
-use radix_vfs::cache::{Ask, Entries, FrameOf, MapFile, Mapped, Room, Window};
+use radix_vfs::cache::{Ask, Entries, FrameOf, MapFile, Mapped, Place, Room, Window};
 use radix_vfs::mount::Location;
 use radix_vfs::writes::Writer;
 
 use super::{
-    AROUND, Backing, Fault, Placement, Region, SpaceObject, first_after, insert, kmalloc,
-    reserve_region, user_pages,
+    AROUND, Backing, Fault, Placement, Region, SpaceObject, first_after, has_offsets, insert,
+    kmalloc, reserve_region, user_pages,
 };
 use crate::Arch;
 use crate::fs::{FileObject, MapName, writeback};
@@ -109,14 +109,14 @@ impl SharedFile {
     }
 
     /// What a `write` does before it changes the file, for a store to a
-    /// page that is clean; returns room for the page to change. It may
-    /// wait for the disk: the caller holds no lock of its space.
+    /// page that is clean; returns room for the page to change, if there
+    /// is. It may wait for the disk: the caller holds no lock of its space.
     fn before_store<'f>(&self, pages: MapFile<'f>) -> radix_vfs::Result<Room<'f>> {
         self.at.writable()?;
         self.at.contents_change(self.through_map)?;
         writeback::throttle();
         pages.node.may_change()?;
-        pages.room()
+        Ok(pages.room())
     }
 }
 
@@ -127,12 +127,10 @@ impl SharedFile {
 struct FileWindow {
     /// The page tables, kept while the window is in the file's list.
     space: <Arch as UserMode>::Space,
-    /// The address of page `first` of the file.
+    /// The address of page `first` of the file. How far it goes on from
+    /// there the file's list knows.
     start: u64,
     first: u64,
-    /// How many pages from `first` it shows. It only grows, with its
-    /// space's regions locked ([`FileMap::grow`]).
-    pages: AtomicU64,
     /// The space's count of entries that point at files' pages.
     entries: Arc<AtomicU64, Kmalloc>,
 }
@@ -173,10 +171,6 @@ impl FileWindow {
 }
 
 impl Window for FileWindow {
-    fn pages(&self) -> Range<u64> {
-        self.first..self.first + self.pages.load(Ordering::Relaxed)
-    }
-
     fn protect(&self, pages: Range<u64>, frame: FrameOf<'_>) {
         self.edit(&pages, frame, |access| {
             if access.writes() {
@@ -211,14 +205,14 @@ impl Window for FileWindow {
 struct WindowHold {
     file: SharedFileRef,
     window: Arc<FileWindow, Kmalloc>,
-    /// Its number in the list.
-    number: u64,
+    /// Its place in the list.
+    place: Place,
 }
 
 impl Drop for WindowHold {
     fn drop(&mut self) {
         if let Some(pages) = self.file.pages() {
-            pages.cache.windows().remove(self.number);
+            pages.cache.windows().remove(self.place);
         }
     }
 }
@@ -248,15 +242,14 @@ impl FileMap {
             space: space.arch.clone(),
             start,
             first,
-            pages: AtomicU64::new(pages),
             entries: space.count_file_entries()?,
         };
         let window = Arc::try_new_in(window, kmalloc()).map_err(no_memory)?;
         let cached = file.pages().ok_or(Kernel::NotSupported.status(0))?;
-        let number =
-            cached.cache.windows().add(window.clone()).map_err(|_| error(Kernel::NoMemory))?;
+        let place = cached.cache.windows().add(window.clone(), first..first + pages);
+        let place = place.map_err(|_| error(Kernel::NoMemory))?;
         // Takes the window off the list if there is no memory to share it.
-        let hold = WindowHold { file, window, number };
+        let hold = WindowHold { file, window, place };
         Ok(FileMap { hold: Arc::try_new_in(hold, kmalloc()).map_err(no_memory)?, access })
     }
 
@@ -281,8 +274,9 @@ impl FileMap {
     /// region, whose space's regions are locked, grows that far. Another
     /// piece of the window may lie further on already.
     pub(super) fn grow(&self, end: u64) {
-        let window = &self.hold.window;
-        window.pages.fetch_max(end.saturating_sub(window.first), Ordering::Relaxed);
+        if let Some(pages) = self.hold.file.pages() {
+            pages.cache.windows().grow(self.hold.place, end);
+        }
     }
 
     /// The file it shows.
@@ -400,8 +394,8 @@ impl SpaceObject {
         access: Option<UserAccess>,
         placement: Placement,
     ) -> Result<u64> {
-        if first.checked_add(pages).is_none() {
-            return Err(Kernel::InvalidArgument.status(3));
+        if !has_offsets(first, pages) {
+            return Err(Kernel::InvalidArgument.status(5));
         }
         let mut regions = self.regions.lock();
         self.check_new_code(access)?;
@@ -562,12 +556,16 @@ impl SpaceObject {
     }
 
     /// Gives the pages of files from `start` to `end`, in a region that
-    /// shows one, `access`: none takes their entries away. Write access
-    /// comes back with the next store, as the cache has to know of it.
+    /// shows one, `access`: none takes their entries away. An entry gets no
+    /// write access that it did not have: that comes with the next store, as
+    /// the cache has to know of it.
     pub(super) fn protect_file(&self, start: u64, end: u64, access: Option<UserAccess>) {
         let Some(access) = access else { return self.unmap_file(start, end) };
-        let now = PageEdit::Set(Some(access.without_write()));
-        Arch::edit_pages(&self.arch, start, end, &mut |_, _, _| now, &mut |_| {});
+        let mut decide = |_, _, old: Option<UserAccess>| {
+            let writes = old.is_some_and(UserAccess::writes);
+            PageEdit::Set(Some(if writes { access } else { access.without_write() }))
+        };
+        Arch::edit_pages(&self.arch, start, end, &mut decide, &mut |_| {});
     }
 
     /// Takes away the entries from `start` to `end`, in a region that shows
