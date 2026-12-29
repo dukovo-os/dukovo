@@ -94,8 +94,8 @@ mod websites;
 use std::fmt;
 use std::net::IpAddr;
 
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 pub use self::secret::Secret;
@@ -1597,34 +1597,46 @@ pub fn offered() -> &'static [&'static dyn Registered] {
 /// the arguments that work, and for a change the action and
 /// arguments that put back what the first did (null when nothing does).
 /// The bad examples are in the unit tests alone.
+///
+/// In JSON, written one action at a time, as the description of the API is
+/// ([`openapi::text`]).
+///
+/// # Errors
+///
+/// None that it is known to give: serde's, for what is not JSON.
+///
+/// [`openapi::text`]: super::openapi::text
+pub fn listing(actions: &[&dyn Registered]) -> serde_json::Result<Vec<u8>> {
+    let mut text = Vec::new();
+    serde_json::Serializer::new(&mut text).collect_seq(actions.iter().map(|action| {
+        let (good, _, undo) = action.example_values();
+        serde_json::json!({
+            "id": action.id(),
+            "title": action.title(),
+            "area": action.area(),
+            "changes": action.changes(),
+            "method": if action.posts() { "POST" } else { "GET" },
+            "path": action.path(),
+            "runs": action.runs(),
+            "long": action.long(),
+            "secret_answer": action.secret_answer(),
+            "compares": action.compares(),
+            "not_self": action.not_self(),
+            "cuts_off": action.cuts_off_on().map(Through::listed),
+            "restarts": action.restarts().is_some(),
+            "errors": action.errors(),
+            "tests": action.tests(),
+            "input": schema(action.fields()),
+            "examples": { "good": good, "undo": undo },
+        })
+    }))?;
+    Ok(text)
+}
+
+/// The same, read.
+#[cfg(test)]
 pub fn listed(actions: &[&dyn Registered]) -> Value {
-    Value::Array(
-        actions
-            .iter()
-            .map(|action| {
-                let (good, _, undo) = action.example_values();
-                serde_json::json!({
-                    "id": action.id(),
-                    "title": action.title(),
-                    "area": action.area(),
-                    "changes": action.changes(),
-                    "method": if action.posts() { "POST" } else { "GET" },
-                    "path": action.path(),
-                    "runs": action.runs(),
-                    "long": action.long(),
-                    "secret_answer": action.secret_answer(),
-                    "compares": action.compares(),
-                    "not_self": action.not_self(),
-                    "cuts_off": action.cuts_off_on().map(Through::listed),
-                    "restarts": action.restarts().is_some(),
-                    "errors": action.errors(),
-                    "tests": action.tests(),
-                    "input": schema(action.fields()),
-                    "examples": { "good": good, "undo": undo },
-                })
-            })
-            .collect(),
-    )
+    serde_json::from_slice(&listing(actions).unwrap()).unwrap()
 }
 
 /// The arguments an address gave, by the names of its `{name}` parts.

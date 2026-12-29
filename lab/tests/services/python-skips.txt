@@ -243,3 +243,11 @@ test.test_os.test_os.TestScandir.test_attributes
 test.test_audit.AuditTest.test_builtin__import__
 test.test_audit.AuditTest.test_import_module
 test.test_audit.AuditTest.test_import_statement
+
+# A race that TCP allows and the test does not expect. It makes the socket
+# buffers 4 KiB, which cannot be set on Dukovo (docs/deferred.md), so that the
+# sender is always waiting when the other end closes. With 64 KiB the end may
+# be read before the reset; asyncio then drops what is left to send, and
+# sendfile() ends as if it had gone. Linux does the same with buffers of that
+# size once the reset comes 20 ms after the end.
+test.test_asyncio.test_sendfile.*.test_sendfile_ssl_close_peer_in_the_middle_closes_transport

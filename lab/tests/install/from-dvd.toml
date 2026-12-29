@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-about = "The install DVD starts from the optical drive into the installer, which names the disc, lists no optical drive among the disks and offers no setup file to save on the disc; it erases a blank disk and installs Dukovo from the release on the disc, and with the disc taken out the disk boots, and the account made in the screens signs in"
+about = "The install DVD starts from the optical drive into the installer, which names the disc, lists no optical drive among the disks and offers no setup file to save on the disc; it erases a blank disk and installs Dukovo from the release on the disc, and with the disc taken out the disk boots, and the account made in the screens signs in to the desktop, at the graphical sign-in, and at a text console. Check the screenshots installed-sign-in and installed-desktop by hand"
 time = "30m"
 boot = "dvd"
 disk = "8G"
@@ -109,8 +109,23 @@ disc = "eject"
 keys = ["ret"]
 [[step]]
 serial = "asked to restart the machine"
+# The Desktop edition starts at the graphical sign-in, which shows its one
+# person, and the account opens the desktop.
 [[step]]
-serial = "consoled: started /system/commands/login on tty1"
+serial = "sessiond: the screens show the panel of ada"
+[[step]]
+screenshot = "installed-sign-in"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "authd: ada signed in at the screen: session "
+[[step]]
+serial = "desktopd drew the desktop within "
+[[step]]
+screenshot = "installed-desktop"
+# The rest is typed at a text console.
+[[step]]
+keys = ["ctrl-alt-f2"]
 [[step]]
 screen = "Name:"
 [[step]]

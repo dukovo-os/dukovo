@@ -19,6 +19,7 @@ use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use slots::about::About;
 use slots::state::{self, COPIES, Copy};
@@ -357,7 +358,7 @@ fn take(rescue: bool) -> Result<Result<Lock, Held>, Fail> {
     if let Some(folder) = Path::new(LOCK).parent() {
         std::fs::create_dir_all(folder).map_err(|err| util::failed(&folder.display(), err))?;
     }
-    for _ in 0..2 {
+    for _ in 0..3 {
         match OpenOptions::new().write(true).create_new(true).open(LOCK) {
             Ok(mut file) => {
                 let pid = std::process::id();
@@ -369,7 +370,15 @@ fn take(rescue: bool) -> Result<Result<Lock, Held>, Fail> {
                 return Ok(Ok(Lock));
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let held = Held::read(&std::fs::read_to_string(LOCK).unwrap_or_default());
+                // Where it cannot be read, its holder has just let it go.
+                let Ok(mut text) = std::fs::read_to_string(LOCK) else { continue };
+                if text.is_empty() {
+                    // Its holder has made it and is about to write who it is.
+                    std::thread::sleep(LOOK);
+                    let Ok(later) = std::fs::read_to_string(LOCK) else { continue };
+                    text = later;
+                }
+                let held = Held::read(&text);
                 if !held.pid.is_empty() && Path::new("/processes").join(&held.pid).exists() {
                     return Ok(Err(held));
                 }
@@ -381,34 +390,55 @@ fn take(rescue: bool) -> Result<Result<Lock, Held>, Fail> {
     Err(fail(format!("cannot take the lock {LOCK}")))
 }
 
-/// Takes the lock on the slot state for a command, or says who holds it.
-/// A write of Rescue, which holds it for a minute or more once an update
-/// proves itself (ADR 0543), is waited out, and that is said, so that a
-/// rollback or a stage asked meanwhile goes ahead once it ends; it writes
-/// the EFI system partitions the slot state is kept on, which only one
-/// writer may have at a time.
+/// How long a command waits for a holder of the lock that does not say it
+/// writes Rescue: the health check holds it for a moment once the system
+/// has proved itself, when a stage may well be asked for.
+const BRIEFLY: Duration = Duration::from_secs(5);
+
+/// How long a command waits before it looks at the lock again.
+const LOOK: Duration = Duration::from_millis(200);
+
+/// Takes the lock on the slot state for a command, or says who holds it
+/// once that has lasted [`BRIEFLY`]. A write of Rescue, which holds it for
+/// a minute or more once an update proves itself (ADR 0543), is waited out,
+/// and that is said, so that a rollback or a stage asked meanwhile goes
+/// ahead once it ends; it writes the EFI system partitions the slot state
+/// is kept on, which only one writer may have at a time.
 ///
 /// # Errors
 ///
 /// If another sysupdate holds it.
 pub fn lock() -> Result<Lock, Fail> {
+    wait_out(|| take(false), std::thread::sleep)
+}
+
+/// What `take` takes once nothing holds it, looking again after each
+/// `sleep`, as [`lock`] waits.
+fn wait_out<T>(
+    mut take: impl FnMut() -> Result<Result<T, Held>, Fail>,
+    mut sleep: impl FnMut(Duration),
+) -> Result<T, Fail> {
     let mut said = false;
+    let mut waited = Duration::ZERO;
     loop {
-        match take(false)? {
-            Ok(lock) => return Ok(lock),
-            Err(held) if held.rescue => {
-                if !said {
-                    println!(
-                        "sysupdate: Rescue is being written, by process {}; waiting for it to \
-                         finish",
-                        held.pid
-                    );
-                    said = true;
-                }
-                std::thread::sleep(std::time::Duration::from_secs(1));
+        let held = match take()? {
+            Ok(taken) => return Ok(taken),
+            Err(held) => held,
+        };
+        if held.rescue {
+            if !said {
+                println!(
+                    "sysupdate: Rescue is being written, by process {}; waiting for it to finish",
+                    held.pid
+                );
+                said = true;
             }
-            Err(held) => return Err(held.refusal()),
+        } else if waited >= BRIEFLY {
+            return Err(held.refusal());
+        } else {
+            waited += LOOK;
         }
+        sleep(LOOK);
     }
 }
 
@@ -429,7 +459,7 @@ pub fn lock_now() -> Result<Lock, Fail> {
 /// # Errors
 ///
 /// If it is held all that time.
-pub fn lock_within(most: std::time::Duration) -> Result<Lock, Fail> {
+pub fn lock_within(most: Duration) -> Result<Lock, Fail> {
     within(most, false)
 }
 
@@ -440,14 +470,14 @@ pub fn lock_within(most: std::time::Duration) -> Result<Lock, Fail> {
 /// # Errors
 ///
 /// If it is held all that time.
-pub fn lock_for_rescue(most: std::time::Duration) -> Result<Lock, Fail> {
+pub fn lock_for_rescue(most: Duration) -> Result<Lock, Fail> {
     within(most, true)
 }
 
 /// Takes the lock, marked as a write of Rescue's if `rescue`, waiting up
 /// to `most` for its holder.
-fn within(most: std::time::Duration, rescue: bool) -> Result<Lock, Fail> {
-    let start = std::time::Instant::now();
+fn within(most: Duration, rescue: bool) -> Result<Lock, Fail> {
+    let start = Instant::now();
     loop {
         let why = match take(rescue) {
             Ok(Ok(lock)) => return Ok(lock),
@@ -457,7 +487,7 @@ fn within(most: std::time::Duration, rescue: bool) -> Result<Lock, Fail> {
         if start.elapsed() >= most {
             return Err(why);
         }
-        std::thread::sleep(std::time::Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 
@@ -490,6 +520,28 @@ mod tests {
         let none = Held::read("");
         assert_eq!((none.pid.as_str(), none.rescue), ("", false));
         assert_eq!(stage.refusal().message, "another sysupdate is at work, process 80");
+    }
+
+    #[test]
+    fn a_command_waits_briefly_for_the_lock_and_as_long_as_rescue_is_written() {
+        // What a command that finds `text` in the lock's file for its first
+        // `looks` looks comes to, and how long it slept.
+        let ask = |text: &str, looks: u32| {
+            let (mut looked, mut slept) = (0, Duration::ZERO);
+            let taken = wait_out(
+                || {
+                    looked += 1;
+                    Ok(if looked > looks { Ok(looked) } else { Err(Held::read(text)) })
+                },
+                |time| slept += time,
+            );
+            (taken.map_err(|why| why.message), slept)
+        };
+        assert_eq!(ask("80\n", 0), (Ok(1), Duration::ZERO));
+        assert_eq!(ask("80\n", 3), (Ok(4), 3 * LOOK));
+        let refused = "another sysupdate is at work, process 80".to_string();
+        assert_eq!(ask("80\n", 1000), (Err(refused), BRIEFLY));
+        assert_eq!(ask("79 rescue\n", 1000), (Ok(1001), 1000 * LOOK));
     }
 
     fn root(partitions: &[&str]) -> Root {
