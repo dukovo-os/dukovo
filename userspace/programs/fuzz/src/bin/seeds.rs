@@ -937,6 +937,8 @@ fn main() {
     // An escape cut off by a letter of two bytes, and one of three.
     let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
     put("fluent-args", "cut-escape", cut.as_bytes());
+    let endless = "m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }\n    .a = { NUMBER($n, minimumFractionDigits: 99999999999999999999, minimumSignificantDigits: 1) }\n";
+    put("fluent-args", "endless-digits", &seed(&[endless, "n=i1"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [

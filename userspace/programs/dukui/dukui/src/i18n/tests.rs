@@ -137,6 +137,25 @@ fn number_formats_and_selects_as_fluent_defines_it() {
 }
 
 #[test]
+fn a_number_has_no_more_digits_than_a_hundred_after_the_separator() {
+    let shown = |options: &str, value: f64| {
+        let mut catalog = Catalog::new();
+        catalog.add("en-US", format!("m = {{ NUMBER($n, {options}) }}\n"));
+        plain(&Translations::new(&["en-US"], &catalog).format(&Text::message("m").arg("n", value)))
+    };
+    let hundred = format!("1.{}", "0".repeat(100));
+    let endless = "minimumFractionDigits: 99999999999999999999";
+    assert_eq!(shown(endless, 1.0), hundred);
+    // What ICU4X does not format, Fluent writes by itself.
+    assert_eq!(shown(&format!("{endless}, minimumSignificantDigits: 3"), 1.0), hundred);
+    assert_eq!(shown(&format!("{endless}, style: \"currency\""), 1.0), hundred);
+    assert_eq!(shown(endless, f64::NAN), "NaN");
+    assert_eq!(shown("maximumFractionDigits: 99999999999999999999", 1.5), "1.5");
+    let before = "minimumIntegerDigits: 99999999999999999999, useGrouping: \"false\"";
+    assert_eq!(shown(before, 1.0), format!("{}1", "0".repeat(20)));
+}
+
+#[test]
 fn a_language_the_catalog_lacks_reads_english() {
     let translations = Translations::new(&["ja", "en-US"], &catalog());
     assert_eq!(plain(&translations.format(&greeting())), "Hello, Ana");
