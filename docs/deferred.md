@@ -1149,6 +1149,7 @@ machine asks for them.
 | The banner of a change that is being tried naming the AI client that asked for it: the journal's row and the task do, and the Security page's script is at its size budget | ADR 0690 |
 | What only a screen reader is told (`.sr-only`) held inside the scrolling box of every page, as the AI clients page holds its own: on a page whose table has such a caption below the window's end, the Overview at 1280 by 800 for one, the document is taller than its window and scrolls into nothing. One rule on the shell's page box does it for all pages, and moves what each page's menus and popovers are placed against, so each page is looked at first | Lab test `web-console/clients` |
 | The `show` request of sessiond's socket checking that the asker's console is the one in front, not only that the asker is in a console login session: consoled does not say which console shows, and a person at another console can ask for no more than the graphical console | ADR 1137 |
+| `requires_os` telling the alphas and betas of a release apart, as 1.0.0-alpha.2 counts as 1.0.0: before the catalog holds a bundle that fails on 1.0.0-alpha.2 | ADR 1349 |
 
 ### The desktop
 
