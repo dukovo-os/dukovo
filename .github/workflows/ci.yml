@@ -108,8 +108,8 @@ jobs:
       - name: ./ob lint
         run: ./ob lint
 
-      # Each release's default settings are in the image of those after it
-      # (ADR 1362): a new tag's are missing until they are added.
+      # The default settings of the releases that kept no record of them are
+      # in the image (ADR 1362).
       - name: ./ob earlier-settings --check
         run: |
           git fetch --depth 1 origin 'refs/tags/v*:refs/tags/v*'

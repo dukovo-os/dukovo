@@ -3288,11 +3288,12 @@ _target/userspace/_).
 		The folder to write the site into.
 
 *earlier-settings* [*--check*]
-	Write the default settings that each release from 0.15.0 on shipped,
-	from its tag, to _userspace/earlier-settings/VERSION_. They go with the
-	image, so that an update knows a setting that nobody edited from one
-	that the administrator did (ADR 1362). Run it after a release is
-	tagged, and commit what it writes.
+	Write the default settings that each release from 0.15.0 to
+	1.0.0-alpha.1 shipped, from its tag, to
+	_userspace/earlier-settings/VERSION_. They go with the image, so that
+	an update knows a setting that nobody edited from one that the
+	administrator did (ADR 1362). A system of a later release keeps a
+	record of what it was shipped, so a new release adds none.
 
 	*--check*
 		Write nothing, and fail if a tag's are missing, as CI does.
