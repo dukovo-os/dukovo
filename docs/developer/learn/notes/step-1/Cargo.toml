@@ -4,10 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-dukui = "1.0.0-alpha.1"
+dukui = "1.0.0-alpha.2"
 
 [dev-dependencies]
-dukui = { version = "1.0.0-alpha.1", features = ["testing"] }
+dukui = { version = "1.0.0-alpha.2", features = ["testing"] }
 
 # DukUI draws in software: the crates that do it are optimized in every build,
 # so that pages draw at full speed and pictures are tested in seconds.

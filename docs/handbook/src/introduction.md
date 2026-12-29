@@ -33,14 +33,17 @@ itself and is run from the shell or from a browser:
 Go software and Linux containers through Podman run on it today. Rack
 servers' own hardware (RAID controllers, 10 to 100 Gb/s network cards, the
 management controller and firmware updates) and managing several servers
-from one web console complete 1.0. The window manager (`windowd`), and the
-graphical side that builds on it, follow after it.
+from one web console complete 1.0. A computer installed as Dukovo Desktop
+starts into the default desktop, with Settings and Atlas, the file manager
+(see the desktop and Your files chapters); the apps that build on it follow
+after 1.0.
 
 ## Where the project is
 
 Dukovo is built in phases, each ending in something that runs. Phases 0
-to 17 are done. The code of Phase 18, Linux containers, is all in, and its
-lab runs are left. Phase 19, server hardware, is under way. Five releases lead to 1.0.0: 1.0.0-alpha.1, 1.0.0-alpha.2,
+to 18 are done, and so are the default desktop and its file manager.
+Phase 19, server hardware, is under way. Five releases lead to 1.0.0:
+1.0.0-alpha.1, 1.0.0-alpha.2,
 1.0.0-beta.1, the release candidates and 1.0.0 itself, as the roadmap's
 "Releases to 1.0" sets out.
 
@@ -89,6 +92,12 @@ lab runs are left. Phase 19, server hardware, is under way. Five releases lead t
   browser, a phone's included (see the Dukovo Admin web console chapter).
 - **Go.** The Go toolchain, and Go programs such as Caddy, built as
   ports (see the Go chapter).
+- **Containers.** Podman, Docker Compose, devboxes and services that are
+  containers, and Linux programs without one (see the Containers and Linux
+  programs chapters).
+- **The desktop.** A sign-in screen, the taskbar and the Super menu,
+  Settings, notifications, and Atlas for files (see the Signing in, desktop
+  and Your files chapters).
 
 Chapters for later phases are listed in the table of contents and are
 written as those phases land. The full plan is in

@@ -95,6 +95,10 @@ SLOTS = {"9c": 0x9C, "95": 0x95, "93": 0x93, "94": 0x94}
 # Secure Boot's RSA-2048, the one kind every firmware checks.
 KEY_TYPES = {"9c": "ECCP256", "95": "ECCP256", "93": "RSA2048", "94": "RSA2048"}
 
+# What a YubiKey answers when asked about a slot that holds no key
+# ("referenced data not found", ISO 7816-4).
+SW_NOT_FOUND = 0x6A88
+
 # The most messages `sign --messages` signs with one PIN.
 MESSAGES_MAX = 16
 
@@ -148,6 +152,10 @@ def yubikit():
 
 
 def device(yk, serial):
+    """The YubiKey with that serial number. Looking for it connects to
+    every YubiKey plugged in and powers its card down after, which resets a
+    connection that is open: find all that a command uses before opening
+    one."""
     for dev, info in yk.list_all_devices():
         if info.serial == serial:
             return dev
@@ -162,10 +170,13 @@ def slot_metadata(yk, piv, slot):
     except yk.NotSupportedError:
         sys.exit("yubikey-piv: this YubiKey's firmware cannot say what a slot holds: "
                  "Secure Boot's keys need firmware 5.3 or later")
-    except Exception:
+    except Exception as err:
         # yubikit raises ApduError, whose module differs between its
-        # versions, when the slot is empty.
-        return None
+        # versions, with the answer of the YubiKey. Every other fault, such
+        # as a connection that broke, says nothing of the slot.
+        if getattr(err, "sw", None) == SW_NOT_FOUND:
+            return None
+        raise
 
 
 def public(serial, slot):
@@ -490,10 +501,10 @@ def secure_boot_ca(serials, replace):
     yk = yubikit()
     program = pinentry_program()
     with contextlib.ExitStack() as stack:
+        found = [device(yk, serial) for serial in serials]
         sessions = [
-            yk.PivSession(stack.enter_context(
-                device(yk, serial).open_connection(yk.SmartCardConnection)))
-            for serial in serials
+            yk.PivSession(stack.enter_context(dev.open_connection(yk.SmartCardConnection)))
+            for dev in found
         ]
         if not replace:
             for serial, piv in zip(serials, sessions):

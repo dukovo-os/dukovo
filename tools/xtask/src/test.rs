@@ -2358,7 +2358,7 @@ const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
-    Preparation { needed: needs_dukui_programs, seconds: 240 },
+    Preparation { needed: needs_dukui_programs, seconds: 300 },
     Preparation { needed: needs_test_machine, seconds: 240 },
     Preparation { needed: needs_dukovo, seconds: 150 },
 ];
@@ -2425,13 +2425,12 @@ fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
 }
 
 /// `cases`, by their places, as they are shared out between `parts` shards:
-/// those that need one of [`PREPARATIONS`] all together, and every other one
+/// those that need one of [`PREPARATIONS`] together, and every other one
 /// alone. Shared out one by one, such tests would be split as soon as one of
 /// them ended sooner in a shard that makes the preparation once more than in
 /// the one that has it, by a time that is a few seconds longer. Where they
-/// take more than an even share of all the tests they are not kept together,
-/// as no other shard would then be as long as theirs. What the preparation
-/// itself takes does not count: split, they pay for it once more.
+/// take more than an even share of all the tests they are in as few groups as
+/// keep each within one, and where no number of groups does, each is alone.
 fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     let share = seconds.iter().sum::<u32>() / parts as u32;
     let mut alone: Vec<usize> = (0..cases.len()).collect();
@@ -2440,13 +2439,30 @@ fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
         let (need, others): (Vec<usize>, Vec<usize>) =
             alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
         let long: u32 = need.iter().map(|&i| seconds[i]).sum();
-        if !need.is_empty() && long <= share {
-            shared_out.push(need);
+        let fits = |&groups: &u32| long + groups * preparation.seconds <= groups * share;
+        if !need.is_empty()
+            && let Some(groups) = (1..=parts as u32).find(fits)
+        {
+            shared_out.extend(evenly(need, seconds, groups as usize));
             alone = others;
         }
     }
     shared_out.extend(alone.into_iter().map(|i| vec![i]));
     shared_out
+}
+
+/// `tests`, by their places, in `groups` that take about as long as each
+/// other: the longest first, each to the group with the least so far.
+fn evenly(mut tests: Vec<usize>, seconds: &[u32], groups: usize) -> Vec<Vec<usize>> {
+    tests.sort_by_key(|&i| std::cmp::Reverse(seconds[i]));
+    let mut shared_out = vec![(0u32, Vec::new()); groups];
+    for i in tests {
+        if let Some((long, group)) = shared_out.iter_mut().min_by_key(|(long, _)| *long) {
+            *long += seconds[i];
+            group.push(i);
+        }
+    }
+    shared_out.into_iter().map(|(_, group)| group).collect()
 }
 
 /// The boot tests, in the order they run. New ones of a phase built in
@@ -14309,16 +14325,29 @@ mod tests {
         }
     }
 
+    /// The fewest of [`affected::MOST_PARTS`] shards that hold the tests that
+    /// build DukUI's programs, each with its own build of them, when `cases`
+    /// take `seconds` and no shard has more than an even share of that.
+    fn fewest_shards(cases: &[&Case], seconds: &[u32]) -> usize {
+        let share = seconds.iter().sum::<u32>() / affected::MOST_PARTS as u32;
+        let building = cases.iter().zip(seconds).filter(|(case, _)| needs_dukui_programs(case));
+        let tests: u32 = building.map(|(_, long)| long).sum();
+        let text = cases.iter().copied().find(|case| case.name == "dukui-text").unwrap();
+        let build = cases_seconds(&[text]) - case_seconds(text);
+        tests.div_ceil(share - build) as usize
+    }
+
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard() {
+    fn tests_that_build_the_same_programs_share_as_few_shards_as_hold_them() {
         let cases: Vec<&Case> = all_cases().collect();
+        let seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let building = (1..=affected::MOST_PARTS)
             .filter(|&part| {
                 let shard = in_shard(cases.clone(), part, affected::MOST_PARTS);
                 shard.iter().any(|case| needs_dukui_programs(case))
             })
             .count();
-        assert_eq!(building, 1);
+        assert_eq!(building, fewest_shards(&cases, &seconds));
     }
 
     /// A test that packs the programs and is left out has its shard build
@@ -14339,7 +14368,7 @@ mod tests {
     }
 
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard_whatever_one_of_them_takes() {
+    fn tests_that_build_the_same_programs_stay_together_whatever_one_of_them_takes() {
         let cases: Vec<&Case> = all_cases().collect();
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
@@ -14350,7 +14379,12 @@ mod tests {
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);
             let building: std::collections::BTreeSet<usize> =
                 cases.iter().zip(shard_of).filter(builds).map(|(_, shard)| shard).collect();
-            assert_eq!(building.len(), 1, "at {measured} s they are in the shards {building:?}");
+            let fewest = fewest_shards(&cases, &seconds);
+            assert_eq!(
+                building.len(),
+                fewest,
+                "at {measured} s they are in the shards {building:?}"
+            );
         }
     }
 

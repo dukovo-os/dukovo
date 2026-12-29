@@ -30,7 +30,7 @@ Settings for net0:
 	Link detected: yes
 $ nic -i net0
 driver: radix-intel-net
-version: 1.0.0-alpha.1
+version: 1.0.0-alpha.2
 firmware-version: 
 expansion-rom-version: 
 bus-info: 0000:00:03.0

@@ -8,6 +8,7 @@
 # the tree gets DukUI from the SDK.
 [patch.crates-io]
 dukui = { path = "../dukui/dukui" }
+fluent-bundle = { path = "../patched/fluent-bundle-0.16.0" }
 fluent-syntax = { path = "../patched/fluent-syntax-0.12.0" }
 image-webp = { path = "../patched/image-webp-0.2.5" }
 krilla = { path = "../patched/krilla-0.8.2" }

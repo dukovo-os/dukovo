@@ -17,8 +17,8 @@ use std::sync::Arc;
 use dukui::layout::Room;
 use dukui::menu;
 use dukui::prelude::*;
-use dukui::style::{Border, Ground};
-use dukui::{Choices, Numerals, Weight};
+use dukui::style::{Border, Elevation, Ground};
+use dukui::{Choices, TextAlign, Weight};
 
 use super::shelf::{Shelf, ShelfCommand};
 use super::window::AppCommand;
@@ -418,13 +418,12 @@ impl Builder {
 }
 
 fn material_row(material: Material, is_chosen: bool) -> Element<BuilderCommand> {
-    let key = TextStyle::body().size(11.0).numerals(Numerals::Tabular);
-    let number = material as u32 + 1;
+    let key = material as u32 + 1;
     let row = row![
         scenes::brick(material).width(Length::Fixed(44.0)).height(Length::Fixed(22.0)),
         text(material.label()).style(TextStyle::body().size(12.5)),
         spacer(),
-        text(format::number(number)).style(key).color(Token::Muted),
+        keys_label(&key.to_string()),
     ]
     .spacing(9.0)
     .align(Align::Center)
@@ -434,8 +433,11 @@ fn material_row(material: Material, is_chosen: bool) -> Element<BuilderCommand> 
 }
 
 fn place_card(place: Place, is_chosen: bool) -> Element<BuilderCommand> {
-    let name = text(place.label()).style(TextStyle::body().size(11.5)).single_line();
+    let style = TextStyle::body().size(11.5);
+    let name = text(place.label()).style(style).single_line().text_align(TextAlign::Center);
     let picture = scenes::place(place).height(Length::Fixed(40.0));
-    let card = card(name).picture(picture).width(Length::Fixed((PANE - 34.0) / 2.0));
-    if is_chosen { card.border(Border::Chosen) } else { card.into_element() }
+    let card = card(name.width(Length::Fill)).picture(picture);
+    // They lie on the pane, which has no scene behind it to stand out from.
+    let card = card.width(Length::Fixed((PANE - 34.0) / 2.0)).shadow(Elevation::Flat);
+    if is_chosen { card.border(Border::Chosen) } else { card }
 }

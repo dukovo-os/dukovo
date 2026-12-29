@@ -126,22 +126,23 @@ impl Statistics {
         let tiles =
             || grid_auto(TILE, self.numbers().into_iter().enumerate().map(tile)).spacing(9.0);
         let table =
-            self.table().map_or_else(|| muted(t!("no-games-yet")), IntoElement::into_element);
+            || self.table().map_or_else(|| muted(t!("no-games-yet")), IntoElement::into_element);
         match self.sheet {
             Sheet::All => {
                 let book = self.book.get();
                 let helped = book.results.helped.played;
                 let helped = (helped > 0).then(|| muted(t!("helped-games", games = helped)));
-                col![title, tiles(), last_games(&book.results), table, helped]
+                // Where there are none, the words for the last games say so.
+                col![title, tiles(), last_games(&book.results), self.table(), helped]
             }
             Sheet::Times => {
                 let sizes = [BoardSize::Small, BoardSize::Medium, BoardSize::Large];
                 let sizes =
                     choice(self.size, StatisticsCommand::Size).of(sizes).label(Choices::label);
                 let boards = choice(self.boards, StatisticsCommand::Boards);
-                col![title, form![sizes.segmented(), boards.segmented()].spacing(11.0), table]
+                col![title, form![sizes.segmented(), boards.segmented()].spacing(11.0), table()]
             }
-            Sheet::Today => col![title, tiles(), table],
+            Sheet::Today => col![title, tiles(), table()],
         }
     }
 

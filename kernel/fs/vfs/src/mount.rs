@@ -1007,7 +1007,9 @@ impl Vfs {
     /// target, with a `/` after its last name fails with
     /// [`Error::IsDirectory`], whether or not the name exists, as does
     /// one whose last component is `.` or `..`. One that is there must let `who` do what
-    /// `flags.want` asks, and write it to truncate it; one the open makes
+    /// `flags.want` asks, and write it to truncate it, and if that is
+    /// nothing, be a plain file or a directory ([`Error::Denied`]
+    /// otherwise); one the open makes
     /// is `who`'s whatever its mode, and its directory must let `who`
     /// change it. A writer the open takes ([`Vfs::open_file`]) goes as it
     /// returns: this is for an open that writes nothing after it.
@@ -1120,9 +1122,17 @@ impl Vfs {
         if kind == Kind::Socket {
             return Err(Error::NoDevice);
         }
+        // An open that asks for nothing names a file or a directory, whose
+        // every later use has a check of its own. What an open alone does
+        // something to, as it takes an end of a pipe or a terminal's side,
+        // it does not get unasked (ADR 1346).
+        if asked == 0 && !matches!(kind, Kind::File | Kind::Directory) {
+            return Err(Error::Denied);
+        }
         // Its filesystem's say before it is cut, which a refusal leaves
         // as it was.
-        let opened = if at.mount.quiet_opens() { None } else { at.node.open(asked)? };
+        let quiet = asked == 0 || at.mount.quiet_opens();
+        let opened = if quiet { None } else { at.node.open(asked)? };
         if let (Some(node), Some(inside)) = (&opened, &who.inside)
             && node.made_by_open()
             && !inside.is_maker()

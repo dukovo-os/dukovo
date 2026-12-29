@@ -137,6 +137,39 @@ fn number_formats_and_selects_as_fluent_defines_it() {
 }
 
 #[test]
+fn a_plural_is_found_for_a_number_with_more_digits_than_fit_in_64_bits() {
+    let text = Text::message_in(
+        "size",
+        "size = { NUMBER($n, minimumFractionDigits: 60) ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .endless = { NUMBER($n, minimumFractionDigits: 99999999999999999999) ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .written = { 1.00000000000000000000000000000000 ->\n    \
+         [one] one\n   *[other] other\n}\n",
+    );
+    let english = Translations::english();
+    for value in [1.0, 0.5] {
+        let text = text.clone().arg("n", value);
+        // English has its form for one of a whole 1 with no digit after it.
+        assert_eq!(english.format(&text), "other");
+        assert_eq!(english.attribute(&text, "endless").as_deref(), Some("other"));
+        assert_eq!(english.attribute(&text, "written").as_deref(), Some("other"));
+    }
+}
+
+#[test]
+fn a_message_with_too_many_parts_in_a_choice_by_a_literal_gives_way_to_english() {
+    let parts = "{ $n }".repeat(101);
+    for literal in ["1", "\"one\"", "{ 1 }", "{ \"one\" }"] {
+        let mut catalog = Catalog::new();
+        catalog.add("de", format!("m = {{ {literal} ->\n   *[other] {parts}\n}}\n"));
+        let translations = Translations::new(&["de"], &catalog);
+        let text = Text::message_in("m", "m = English\n").arg("n", 1);
+        assert_eq!(translations.format(&text), "English", "{literal}");
+    }
+}
+
+#[test]
 fn a_number_has_no_more_digits_than_a_hundred_after_the_separator() {
     let shown = |options: &str, value: f64| {
         let mut catalog = Catalog::new();

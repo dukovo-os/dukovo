@@ -18,7 +18,7 @@ members = ["accounts", "acl", "actions", "actionsd", "aids", "app-icon", "atlas"
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 edition = "2024"
 # The release that /rust-toolchain.toml pins. DukUI's crates name it, so that
 # an app built with an older Rust is told so before anything is compiled.
@@ -88,6 +88,7 @@ used_underscore_binding = "warn"
 # patch there, before any Cargo command it runs on the programs; run
 # `./ob crates` before Cargo commands of your own.
 [patch.crates-io]
+fluent-bundle = { path = "patched/fluent-bundle-0.16.0" }
 fluent-syntax = { path = "patched/fluent-syntax-0.12.0" }
 image-webp = { path = "patched/image-webp-0.2.5" }
 krilla = { path = "patched/krilla-0.8.2" }

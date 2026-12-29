@@ -5,7 +5,7 @@
 //!
 //! The pictures that DukUI and the apps are compared with are files of the
 //! repository, and every version of each stays in its history for good. So
-//! a picture is no larger than [`LARGEST`], but for the few in [`ALLOWED`],
+//! a picture is no larger than [`LARGEST`], but for those in [`ALLOWED`],
 //! and all of them together are no larger than [`BUDGET`]. A test of this
 //! module holds the tree to that.
 //!
@@ -23,9 +23,8 @@ use crate::{Context, Result};
 const LARGEST: u64 = 500_000;
 
 /// The pictures allowed to be larger, below `userspace/programs`, and why.
-const ALLOWED: &[(&str, &str)] = &[
-    ("dukui/dukui/tests/golden/figures@1x.png", "figures, their tiles and a table in 12 looks"),
-];
+/// None is now.
+const ALLOWED: &[(&str, &str)] = &[];
 
 /// The most bytes all pictures have together. Raise it with the pull request
 /// that needs it, once what it adds cannot be cut or kept as checksums.

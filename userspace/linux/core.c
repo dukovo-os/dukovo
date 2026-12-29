@@ -47,7 +47,8 @@
 // need under a profile that refuses mkdir. `--exit N`, `--cwd` and
 // `--runs-as=USER:EFFECTIVE:SECURE` are what the program runs itself with:
 // exit with N at once, print the working directory, and exit with 0 if it
-// was started as those users and AT_SECURE.
+// was started as those users and AT_SECURE; `--unread` has it exit with 0
+// if it may not read the file it runs from.
 
 #include <errno.h>
 #include <dirent.h>
@@ -3031,6 +3032,7 @@ static void posix_timers(void) {
 #define LINUX_PR_SET_MM 35
 #define LINUX_PR_SET_CHILD_SUBREAPER 36
 #define LINUX_PR_GET_CHILD_SUBREAPER 37
+#define LINUX_PR_SET_NO_NEW_PRIVS 38
 #define LINUX_PR_GET_NO_NEW_PRIVS 39
 
 // prctl, made without the C library's wrapper, whose arguments differ
@@ -4130,12 +4132,18 @@ static void make_script(const char *path, const char *interpreter, const char *u
 	close(fd);
 }
 
+// Whether a set-user-ID bit counts in this run's directory, which Linux may
+// have mounted nosuid.
+static int set_user_ids_count(void) {
+	struct statvfs held;
+	return statvfs(scratch, &held) == 0 && (on_dukovo || !(held.f_flag & ST_NOSUID));
+}
+
 // A set-user-ID program runs as its owner and is told so (AT_SECURE); a
 // program without the bit runs as its runner; a script's own bit gives
 // nothing, and its interpreter's does.
 static void set_user_id_programs(void) {
-	struct statvfs held;
-	if(statvfs(scratch, &held) != 0 || (!on_dukovo && held.f_flag & ST_NOSUID)) {
+	if(!set_user_ids_count()) {
 		note("set-user-ID programs are not tried in a file system mounted nosuid");
 		return;
 	}
@@ -4152,12 +4160,75 @@ static void set_user_id_programs(void) {
 	CHECK(unlink(plain) == 0 && unlink(set) == 0 && unlink(script) == 0);
 }
 
+// Exits with 0 if the program may not read its own file.
+static int unread(void) {
+	int fd = open("/proc/self/exe", O_RDONLY);
+	return fd < 0 && errno == EACCES ? 0 : 7;
+}
+
+// The program that no user but root may read, and each may run.
+static char run_only[PATH_MAX];
+
+// It stays closed to a user who may not read it.
+static void no_read_of_run_only(void) {
+	CHECK(access(run_only, X_OK) == 0);
+	CHECK_ERROR(access(run_only, R_OK), EACCES);
+	CHECK_ERROR(open(run_only, O_RDONLY), EACCES);
+	CHECK_ERROR(open(run_only, O_RDWR), EACCES);
+}
+
+// On Dukovo a program that its user may not read is refused to a process
+// with no_new_privs, and to one in a user namespace made inside the
+// container (ADR 1346); on Linux both run it.
+static void run_only_without_new_privileges(void) {
+	CHECK(raw_prctl(LINUX_PR_SET_NO_NEW_PRIVS, 1, 0) == 0);
+	if(on_dukovo)
+		CHECK_ERROR(execl(run_only, run_only, "--unread", (char *)NULL), EACCES);
+}
+static void run_only_in_a_namespace_of_its_own(void) {
+	CHECK(syscall(SYS_unshare, CLONE_NEWUSER) == 0);
+	if(on_dukovo)
+		CHECK_ERROR(execl(run_only, run_only, "--unread", (char *)NULL), EACCES);
+}
+
+// A user runs a program that they may not read, as a distribution's sudo
+// is, with the set-user-ID bit and without, as a program, as a script and as
+// a script's interpreter, and still cannot read it. What is no program is
+// refused with EACCES, at once for a pipe that nobody writes.
+static void run_only_programs(void) {
+	char plain[PATH_MAX], script[PATH_MAX], fifo[PATH_MAX];
+	copy_self(in_scratch(plain, sizeof(plain), "plain"), OTHER_USER, 0755);
+	in_scratch(script, sizeof(script), "script");
+	copy_self(in_scratch(run_only, sizeof(run_only), "run-only"), OTHER_USER, 0111);
+	CHECK(run_as_one_user(run_only, "--runs-as=1000:1000:0") == 0);
+	CHECK(run_as_one_user(run_only, "--unread") == 0);
+	as_user(ONE_USER, no_read_of_run_only);
+	as_user(ONE_USER, run_only_without_new_privileges);
+	as_user(ONE_USER, run_only_in_a_namespace_of_its_own);
+	make_script(script, run_only, "1000:1000:0");
+	CHECK(run_as_one_user(script, NULL) == 0);
+	make_script(script, plain, "1000:1000:0");
+	CHECK(chmod(script, 0111) == 0);
+	CHECK(run_as_one_user(script, NULL) == 0);
+	if(set_user_ids_count()) {
+		CHECK(chmod(run_only, 04111) == 0);
+		CHECK(run_as_one_user(run_only, "--runs-as=1000:33:1") == 0);
+		CHECK(run_as_one_user(run_only, "--unread") == 0);
+	}
+	CHECK(chmod(run_only, 0) == 0);
+	CHECK(run_as_one_user(run_only, "--unread") == 21);
+	CHECK(mkfifo(in_scratch(fifo, sizeof(fifo), "fifo"), 0111) == 0);
+	CHECK(run_as_one_user(fifo, NULL) == 21);
+	CHECK(unlink(plain) == 0 && unlink(run_only) == 0 && unlink(script) == 0 && unlink(fifo) == 0);
+}
+
 // Two users of a container, whom its user namespace maps, keep apart as two
 // users of a Linux machine do, though each process of the container acts
 // for the one person who runs it: what a process may do to another's and
 // see of it in /proc, whom `access` asks for, what a set-user-ID program is
-// told, and what root may do with a map file it opened as a user. Run
-// outside a container it has nothing to run on.
+// told, that a program they may not read runs, and what root may do with a
+// map file it opened as a user. Run outside a container it has nothing to
+// run on.
 static void users(void) {
 	if(!in_container() || map_holds(ONE_USER) != 1 || map_holds(OTHER_USER) != 1) {
 		skip("not in a container's user namespace with users of its own");
@@ -4176,6 +4247,7 @@ static void users(void) {
 	in_child(another_user_leaves_its_parent);
 	in_child(map_opened_by_another_user);
 	set_user_id_programs();
+	run_only_programs();
 }
 
 // In a user namespace a program made inside a container it is privileged
@@ -5889,6 +5961,8 @@ int main(int argc, char **argv) {
 		_exit(atoi(argv[2]));
 	if(argc >= 2 && !strncmp(argv[1], "--runs-as=", 10))
 		return runs_as(argv[1] + 10);
+	if(argc == 2 && !strcmp(argv[1], "--unread"))
+		return unread();
 	if(argc == 2 && !strcmp(argv[1], "--cwd")) {
 		char directory[PATH_MAX];
 		if(!getcwd(directory, sizeof(directory)))

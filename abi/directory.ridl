@@ -639,7 +639,11 @@ interface directory = 0x000b version 24 {
     /// (radix-process(2)'s `file_mask`), and belongs to the caller's user
     /// and group, or to the directory's group if it has the set-group-ID
     /// bit; `mode` is not looked at otherwise. Needs the read right, and
-    /// the write right to create or truncate or to ask for it. Beneath a
+    /// the write right to create or truncate or to ask for it. With neither
+    /// the read nor the write right in `rights`, it opens a plain file or a
+    /// directory alone (denied otherwise), and does nothing to it: the
+    /// capability says what it is and may be passed to radix-process(2)'s
+    /// `exec` (ADR 1346). Beneath a
     /// view, the capability it makes never has the control right.
     method open = 1 (path: in bytes, flags: OpenFlags, rights: Rights, to: slot, mode: u32)
         -> (kind: FileKind)
@@ -845,15 +849,16 @@ interface directory = 0x000b version 24 {
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory, bad_address,
                 not_found, exists, not_directory, read_only, no_space, quota_exceeded,
                 name_too_long, bad_name, outside, io, corrupt, too_many_links, denied];
-    /// Makes `to` beneath the directory in slot `to_dir` a snapshot of
-    /// the Btrfs subvolume that holds `path`, read-only if `read_only`, as
-    /// btrfs-subvolume(8)'s `snapshot` makes one: what the subvolume holds
-    /// now, what was written but not yet synced included, in blocks the
-    /// two share until either changes them. A subvolume in the source is
-    /// an empty directory in the snapshot, as on Linux. On the same
+    /// Makes `to` beneath the directory in slot `to_dir` a snapshot of the
+    /// Btrfs subvolume whose top directory is at `path`, read-only if
+    /// `read_only`, as btrfs-subvolume(8)'s `snapshot` makes one: what the
+    /// subvolume holds now, what was written but not yet synced included, in
+    /// blocks the two share until either changes them. A subvolume in the
+    /// source is an empty directory in the snapshot, as on Linux. On the same
     /// filesystem, or cross_mount; other filesystems fail with
-    /// invalid_argument. Needs the write right on `to_dir`, and the
-    /// subvolume's owner or the bypass right (not_permitted).
+    /// invalid_argument, as does a `path` that is no subvolume's top, on Linux
+    /// too. Needs the write right on `to_dir`, and the subvolume's owner or
+    /// the bypass right (not_permitted).
     method snapshot = 20 (path: in bytes, to_dir: slot, to: in bytes, read_only: bool) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, no_memory,
                 bad_address, not_found, exists, not_directory, read_only, no_space, quota_exceeded,
@@ -1260,27 +1265,26 @@ interface directory = 0x000b version 24 {
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
                 bad_address, not_found, not_directory, name_too_long, bad_name, outside,
                 too_many_links, denied, not_supported, io, corrupt];
-    /// Compares the Btrfs subvolume that holds `path` with the one that
-    /// holds the directory in slot `parent`, item by item, as Linux's
-    /// `btrfs send` compares a snapshot with its parent (ADR 0462); with
-    /// `parent` NO_SLOT, compares it with nothing. Writes into `buffer` a
-    /// TreeItem record for each item of the two subvolumes' trees, whose
-    /// key is in `range` (a TreeRange), that one has and the other has
-    /// not, or has with other data, in key order, as many as fit: with no
-    /// parent, every item of the subvolume in the range, as added. The
-    /// walk goes past every block the two trees share, so it reads only
-    /// what changed between two snapshots of one subvolume. `count`
-    /// records take the first `used` bytes; `done` says nothing in the
-    /// range is left, and otherwise the next call goes on from the key
-    /// after the last record's. A buffer that cannot hold the first
-    /// record, its header and up to two items of the filesystem's node
-    /// size, fails with invalid_argument, as does a `range` that is not a
-    /// TreeRange. Both subvolumes must be read-only, so that neither
-    /// changes between calls (not_permitted), and of one filesystem
-    /// (cross_mount); other filesystems fail with not_supported. The
-    /// items hold every file's names, owner and data, so it needs the
-    /// bypass right on both capabilities, as Linux's needs CAP_SYS_ADMIN
-    /// (not_permitted), and the read right.
+    /// Compares the Btrfs subvolume whose top directory is at `path` with the
+    /// one whose top is the directory in slot `parent`, item by item, as
+    /// Linux's `btrfs send` compares a snapshot with its parent (ADR 0462);
+    /// with `parent` NO_SLOT, compares it with nothing. Writes into `buffer` a
+    /// TreeItem record for each item of the two subvolumes' trees, whose key
+    /// is in `range` (a TreeRange), that one has and the other has not, or has
+    /// with other data, in key order, as many as fit: with no parent, every
+    /// item of the subvolume in the range, as added. The walk goes past every
+    /// block the two trees share, so it reads only what changed between two
+    /// snapshots of one subvolume. `count` records take the first `used`
+    /// bytes; `done` says nothing in the range is left, and otherwise the next
+    /// call goes on from the key after the last record's. A buffer that cannot
+    /// hold the first record, its header and up to two items of the
+    /// filesystem's node size, fails with invalid_argument, as do a `range`
+    /// that is not a TreeRange and a directory that is no subvolume's top.
+    /// Both subvolumes must be read-only, so that neither changes between
+    /// calls (not_permitted), and of one filesystem (cross_mount); other
+    /// filesystems fail with not_supported. The items hold every file's names,
+    /// owner and data, so it needs the bypass right on both capabilities, as
+    /// Linux's needs CAP_SYS_ADMIN (not_permitted), and the read right.
     method compare = 52 (path: in bytes, parent: slot, range: in bytes, buffer: out bytes)
         -> (count: u32, used: u64, done: bool)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,

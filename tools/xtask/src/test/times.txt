@@ -20,7 +20,9 @@
 # 9f3bc804, c74d7dbf, b602a1f6 and 35aefc32 (2026-12-22), then of
 # e22e2989, 84145c9e, d80eae51, da71ca20 and d0f56d21 (2026-12-23). A line
 # that main's run of 4e57c317 (2026-12-26) outgrew by 15 percent and 5
-# seconds has what that run took.
+# seconds has what that run took, and one that main's runs of 1fe0e108,
+# a4d3ddad and b0aa8526 (2026-12-28) outgrew by 20 seconds and 15 percent
+# has the middle of the three.
 #
 # What a run makes once for several tests, the catalog's bundles and the
 # programs of DukUI's windows, is in no test's line: test.rs counts it
@@ -57,13 +59,14 @@ admin-websites 497
 aer 112
 aml-off 30
 ansible 121
+apei 62
 app-data 559
 atlas-apps 720
 atlas-client 300
 atlas-desktop 390
-atlas-drives 260
+atlas-drives 319
 atlas-files 694
-atlas-find 160
+atlas-find 188
 atlas-inside 360
 atlas-network 700
 atlas-phone 300
@@ -71,7 +74,7 @@ atlas-settings 572
 atlas-sharing 560
 atlas-small 351
 atlas-troubles 362
-atlas-unlock 220
+atlas-unlock 258
 audio-cd 60
 audio-usb 66
 audio-virtio 64
@@ -79,7 +82,7 @@ backup 200
 bios-cdrom 38
 bios-usb 30
 bisect 420
-bitlocker 39
+bitlocker 61
 blocking 82
 boot-manager-fallback 65
 boot-manager-move 175
@@ -97,7 +100,7 @@ btrfs-tools 53
 btrfs-write 60
 bundle-feed 266
 bundle-folder-move 115
-bundle-folder-names 141
+bundle-folder-names 165
 bundle-grants 100
 bundle-keyring 63
 bundle-leaves-nothing 207
@@ -107,7 +110,7 @@ bundle-update 85
 bundles 140
 caddy 115
 caps 29
-card-reader 70
+card-reader 91
 catalog-bundles 91
 catalog-install 145
 catalog-waves 104
@@ -146,6 +149,7 @@ crash-log-bios 44
 crash-log-uefi 37
 crontab 480
 desktop-apps 76
+desktop-braille 65
 desktop-files 178
 desktop-glance 360
 desktop-notify 300
@@ -169,24 +173,23 @@ disk-check 79
 disk-errors 34
 disk-grow 108
 disk-health 38
-disk-hotplug 130
+disk-hotplug 161
 disk-raw 25
 disk-raw-4k 29
 disk-readers 139
 disk-writers 62
 dukovo-check 240
-dukui-actions 700
-dukui-documents 240
+dukui-actions 860
+dukui-documents 435
 dukui-frames 82
-dukui-gallery 155
-# An estimate, not measured.
-dukui-game-canvas 155
+dukui-gallery 149
+dukui-game-canvas 142
 dukui-input 55
 dukui-reconnect 52
 dukui-text 46
 dukui-time 73
-dukui-widgets 108
-dukui-window 215
+dukui-widgets 173
+dukui-window 307
 efi-boot-entries 87
 elevate 124
 essentials 94
@@ -223,15 +226,15 @@ idle-reader-lock 78
 input-ps2-pads 232
 inputd 59
 install-beside 283
-install-bios 163
+install-bios 199
 install-dvd 280
 install-free 218
-install-iso-usb 186
+install-iso-usb 227
 install-manual 217
 install-mirror 247
 install-screens 156
 install-serial 100
-install-speech 80
+install-speech 120
 install-uefi 180
 install-web 79
 installed-bios 61
@@ -282,7 +285,7 @@ network-discovery 57
 network-pair 117
 network-serve 90
 network-services 50
-network-tools 82
+network-tools 109
 network-trace 52
 network-wireguard 58
 nfs 29
@@ -313,17 +316,17 @@ power-sleep 142
 principals 23
 problem-report 158
 problem-report-access 135
-python 183
+python 218
 python-wheels 900
 rcu 21
 rdisk 57
 reboot-into 138
 repair-startup 286
-rescue 257
+rescue 301
 rescue-ssh 188
 restic-backup 165
-rgrub-setup 69
-root 61
+rgrub-setup 93
+root 83
 runbook-security-advisory 39
 runbook-update-server-move 720
 sched-balance 28
@@ -338,7 +341,7 @@ sdk-develop 290
 sdk-machine 360
 sdk-mark 360
 sdk-publish 100
-sdk-trace 110
+sdk-trace 200
 sdk-watch 140
 secure-boot 107
 secure-boot-own-keys 158
@@ -360,13 +363,14 @@ session-sign-in 332
 session-sleep 389
 session-switching 330
 signin 146
+slot-switch 62
 smap 28
 smb 26
 smbd 32
 smbios 34
 smbus 48
 smep 29
-snapshots 138
+snapshots 168
 sockets 34
 spark 24
 spark-network 28
@@ -382,14 +386,15 @@ startup-trouble 39
 storage 54
 storage-4k 57
 storage-ide 59
+storage-megaraid 62
 storage-nvme 61
 storage-sata 57
-storage-scsi 48
+storage-scsi 72
 storage-sd 55
 storage-tools 63
 storage-uas 72
 storage-usb 62
-swap 70
+swap 93
 timers 240
 tlb 30
 tls 29
@@ -404,7 +409,7 @@ update-clock-behind 86
 update-disk-full 95
 update-fallback 76
 update-first-start-kills 175
-update-first-start-kills-bios 150
+update-first-start-kills-bios 197
 update-from-0.15.0 2400
 update-from-0.15.0-bios 2400
 update-from-1.0.0-alpha.1 2400

@@ -187,15 +187,30 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ];
     // A TIFF page of 2 by 1 pixels of gray, turned a quarter clockwise, and
     // a BMP, an ICO and a QOI file.
-    let mut tiff = b"II*\0\x0a\0\0\0\x07\x09\x08\0".to_vec();
-    for (tag, value) in
-        [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)]
-    {
-        let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
-        tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
-    }
-    tiff.extend([0; 4]);
-    seeds.push(("tiff", tiff));
+    let page = |entries: &[(u16, u16)]| {
+        let mut tiff = b"II*\0\x0a\0\0\0\x07\x09".to_vec();
+        tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+        for &(tag, value) in entries {
+            let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
+            tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
+        }
+        tiff.extend([0; 4]);
+        tiff
+    };
+    let gray = [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)];
+    seeds.push(("tiff", page(&gray)));
+    // A page whose pixels say they have 32,769 samples each: 1 GiB in all.
+    let samples = [
+        (256, 16_400),
+        (257, 16),
+        (258, 1),
+        (262, 1),
+        (273, 8),
+        (277, 32_769),
+        (278, 16),
+        (279, 2),
+    ];
+    seeds.push(("tiff-samples", page(&samples)));
     // An info header for 2 by `height` pixels of 24 bits.
     let dib = |height: u8| {
         let mut dib = vec![40, 0, 0, 0, 2, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
@@ -937,6 +952,13 @@ fn main() {
     // An escape cut off by a letter of two bytes, and one of three.
     let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
     put("fluent-args", "cut-escape", cut.as_bytes());
+    // Plural forms of numbers with more digits than fit in 64 bits.
+    let digits = "m = { NUMBER($n, minimumFractionDigits: 60) ->\n    [one] one\n   *[other] other\n}\n    .a = { 1.0000000000000000000000000 ->\n    [one] one\n   *[other] other\n}\n";
+    put("fluent-args", "many-digits", &seed(&[digits, "n=f0.5"]));
+    // More placeables than are written, in a choice by a literal.
+    let parts = "{ $n }".repeat(101);
+    let choice = format!("m = {{ 1 ->\n   *[other] {parts}\n}}\n");
+    put("fluent-args", "many-parts", &seed(&[&choice, "n=i1"]));
     let endless = "m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }\n    .a = { NUMBER($n, minimumFractionDigits: 99999999999999999999, minimumSignificantDigits: 1) }\n";
     put("fluent-args", "endless-digits", &seed(&[endless, "n=i1"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");

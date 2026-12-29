@@ -36,7 +36,7 @@ use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, Stashed};
 use crate::render::Painter;
 use crate::standard::Standard;
-use crate::style::ControlSize;
+use crate::style::{ControlSize, Outline};
 use crate::widget::Constraints;
 use crate::window_tree::drawings::{Stamp, paint_or_repeat};
 use crate::window_tree::env::{Direction, Env, Inherited, Under};
@@ -658,6 +658,12 @@ impl PaintCx<'_> {
     pub(crate) fn child_place(&self, index: usize) -> Option<Rect> {
         let child = self.children.get(index)?;
         child.laid.placed.then_some(child.place)
+    }
+
+    /// The outline that child `index` is clipped to, as a card is to its round
+    /// corners, if it has one.
+    pub(crate) fn child_outline(&self, index: usize) -> Option<Outline> {
+        self.children.get(index)?.modifiers.clip
     }
 
     /// Paints every child placed in the last layout, in order, so later

@@ -17,12 +17,13 @@ use reading::tree::State;
 use super::{choice, choices};
 use crate::access::{Action, Role};
 use crate::command::SetsValue;
-use crate::controls::tests::{Cmd, shown_in};
+use crate::controls::tests::{Cmd, pixel, pixels, shown_in};
 use crate::element::{Element, IntoElement};
 use crate::i18n::Catalog;
-use crate::layout::{Align, Length, Size, Vector, spacer};
-use crate::style::Scheme;
+use crate::layout::{Align, Length, Point, Size, Vector, spacer};
+use crate::style::{Outline, Scheme};
 use crate::testing::TestApp;
+use crate::widget::{PointerPhase, pointer};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Env, Shared};
 use crate::{Attributes, CommandArg, CommandState, Commands, Component, Cx, Text, button, col};
@@ -1153,6 +1154,26 @@ fn drawn_items_in_a_row_are_equally_high_and_as_far_apart_as_the_app_says() {
     let [left, top, width, height] = at(&mut app, Role::RadioButton, "High");
     let low = at(&mut app, Role::RadioButton, "Low");
     assert_eq!(low, [left + width + 14, top, width, height]);
+}
+
+#[test]
+fn the_ground_under_a_card_the_pointer_is_over_is_as_round_as_the_card() {
+    let drawn = |outline: Option<Outline>| {
+        let item = move |_: &bool| {
+            let item = col![].width(Length::Fixed(40.0)).height(Length::Fixed(40.0));
+            outline.map_or_else(|| item.clone(), |outline| item.clone().clip(outline))
+        };
+        let one = choice(true, Cmd::Pin).of([true]).label(|_| Text::verbatim("High"));
+        let view = col![one.drawn(item)].padding(10.0);
+        let mut window = shown_in(Env::for_tests(), &view, 60.0, 60.0);
+        let ground = pixel(&pixels(&mut window, 60, 60), 60, 7, 30);
+        window.event(&pointer(PointerPhase::Move, Point::new(30.0, 30.0)));
+        let data = pixels(&mut window, 60, 60);
+        // Three past the item, in the middle of its side and at its corner.
+        [(7, 30), (9, 9)].map(|(x, y)| pixel(&data, 60, x, y) != ground)
+    };
+    assert_eq!(drawn(None), [true, true]);
+    assert_eq!(drawn(Some(Outline::Circle)), [true, false]);
 }
 
 #[derive(Default)]

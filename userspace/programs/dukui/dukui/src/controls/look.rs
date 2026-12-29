@@ -20,7 +20,7 @@ use dukui_tokens::Resolved;
 use crate::access::Action;
 use crate::element::Act;
 use crate::render::Painter;
-use crate::style::{ControlSize, Scheme, token_size};
+use crate::style::{ControlSize, Outline, Scheme, token_size};
 use crate::widget::{
     Event, KeyPhase, LayoutCx, PaintCx, PointerButton, PointerEvent, PointerPhase,
 };
@@ -738,6 +738,25 @@ impl PaintCx<'_> {
         }
         if state.focused {
             self.focus_ring(painter, &shape(0.0));
+        }
+    }
+
+    /// Draws the hover ground of an item that shows an element of the app in
+    /// `rect`. The ground has the `outline` that the element has, so that it is
+    /// seen as an even edge around a round card; without one it is a list
+    /// item's.
+    pub(crate) fn item_around(
+        &self,
+        painter: &mut Painter<'_>,
+        rect: Rect,
+        outline: Option<Outline>,
+    ) {
+        let tokens = self.inherited.tokens;
+        match outline {
+            Some(outline) => item_ground(painter, self.inherited, &rect, false, |inset| {
+                outline.path(rect.inset(inset), tokens)
+            }),
+            None => self.item(painter, LookState { hovered: true, ..LookState::default() }, rect),
         }
     }
 

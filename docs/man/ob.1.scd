@@ -1876,8 +1876,9 @@ _target/userspace/_).
 		Tests that install the catalog's bundles are in one share, as the
 		first of them in a run packs the bundles, and so are those of
 		DukUI's windows, whose programs the first of them builds; tests
-		that together take longer than a share are split. CI
-		runs the boot tests in up to thirty-two jobs this way. It needs
+		that together take longer than a share are in as few shares as
+		hold them. CI
+		runs the boot tests in up to thirty-six jobs this way. It needs
 		*boot*.
 
 	*--affected* _commit_
@@ -1898,7 +1899,7 @@ _target/userspace/_).
 	*--plan*
 		With *--affected*, run nothing: print how many of CI's machines
 		the chosen tests need, one for each ten minutes of them by
-		_times.txt_ and at most thirty-two, as _parts=_ and _shards=_
+		_times.txt_ and at most thirty-six, as _parts=_ and _shards=_
 		lines for _$GITHUB_OUTPUT_.
 
 	*--list*
@@ -4254,7 +4255,7 @@ Build the image and write it to a USB stick. Check the device name with
 ```
 ./ob image
 lsblk -d -o NAME,SIZE,MODEL,TRAN
-sudo dd if=out/dukovo-1.0.0-alpha.1-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/dukovo-1.0.0-alpha.2-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Graphical alternatives that write the same image are balenaEtcher, GNOME

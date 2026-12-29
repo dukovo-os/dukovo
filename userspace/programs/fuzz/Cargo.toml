@@ -379,6 +379,7 @@ bench = false
 # DukUI builds against the programs' patched copies of these, which
 # `./ob crates` unpacks.
 [patch.crates-io]
+fluent-bundle = { path = "../patched/fluent-bundle-0.16.0" }
 fluent-syntax = { path = "../patched/fluent-syntax-0.12.0" }
 image-webp = { path = "../patched/image-webp-0.2.5" }
 krilla = { path = "../patched/krilla-0.8.2" }
@@ -397,4 +398,4 @@ debug = 1
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"

@@ -50,10 +50,9 @@ use radix_linux::credentials::{
 use radix_linux::errno::{EINVAL, ENOMEM, ENOSPC, EPERM};
 use radix_linux::idmap::{self, Extent, Writer};
 use radix_sync::{Once, SpinLock};
-use radix_vfs::NodeRef;
 use radix_vfs::mem::{self, KArc, KVec};
-use radix_vfs::mode;
 use radix_vfs::owners::{IdMap, IdRange, InsideWho, OVERFLOW_ID, RANGES_MAX, UNMAPPED};
+use radix_vfs::{NodeRef, Who, mode, want};
 
 use super::credentials::{self, CredentialsRef};
 use super::methods::{Answer, answer};
@@ -260,7 +259,8 @@ impl Inside {
 
 /// The calling process, as the mapped gate takes it ([`Caller::inside`]):
 /// its credentials, copied the first time a mapped capability asks for
-/// them and kept for the rest of the call. Making one costs nothing.
+/// them and kept for the rest of the call. Making one costs nothing, but
+/// for one of another process ([`Caller::of`]).
 #[derive(Default)]
 pub struct Caller {
     held: OnceCell<Option<CredentialsRef>>,
@@ -272,6 +272,12 @@ impl Caller {
     /// A caller whose credentials are not read yet.
     pub const fn new() -> Caller {
         Caller { held: OnceCell::new(), real: false }
+    }
+
+    /// `process` in the caller's place, with its credentials as they are:
+    /// a process the caller made and is about to have run a program.
+    pub fn of(process: &ProcessObject) -> Caller {
+        Caller { held: OnceCell::from(Some(process.credentials())), real: false }
     }
 
     /// The calling process as its real user and group, for Linux's `access`
@@ -409,6 +415,36 @@ pub fn exec_credentials(
     let inside = Inside { map: inside.map.clone(), credentials };
     let credentials = credentials::Credentials::record(now.identity.clone(), Some(inside))?;
     Ok(Some(ExecCredentials { credentials, secure, leaves_parent }))
+}
+
+/// Whether `target` may run `node`, a program that `who` may run but has
+/// no right to read, for the calling thread `user`, which runs it itself or
+/// has `target`, a process it made, run it (ADR 1346). `through` is the
+/// user map the program was reached through.
+///
+/// Whoever holds the control right on a process reads its memory, and so
+/// the program it runs. So a program is run unread only where nobody who
+/// holds that right gains by it: in the map it was reached through, where
+/// the person the map is of could read it all along, as the real gate has
+/// it. That leaves what is in the map itself. A Linux program has no call
+/// that gives or takes a capability to a process; a Dukovo program there
+/// has `no_new_privs`, and so has all that it makes, forks and runs
+/// ([`super::linux::deny_in_user_map`]): a thread with it, whichever way it
+/// came by it, runs only what it may read.
+#[inline(never)]
+pub fn runs_unread(
+    user: &UserRef,
+    target: &ProcessObject,
+    who: &Who<'_>,
+    through: Option<&UserMapRef>,
+    node: &NodeRef,
+) -> bool {
+    let now = target.credentials();
+    let (Some(inside), Some(map)) = (&now.inside, through) else { return false };
+    let persons = Who { inside: None, ..*who };
+    KArc::ptr_eq(&inside.map, map)
+        && !user.linux.seccomp.no_new_privs()
+        && persons.check(&**node, want::READ).is_ok()
 }
 
 /// Copies the caller's `buffer` of ranges into kernel memory, as

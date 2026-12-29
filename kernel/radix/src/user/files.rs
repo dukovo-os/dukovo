@@ -1298,14 +1298,10 @@ fn answer_directory(
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
-            let removing = if notify::watched() {
-                notices::before_remove(vfs()?, &who, &dir.at, path.as_str()?)
+            if notify::watched() {
+                notices::remove(vfs()?, &who, &dir.at, path.as_str()?).map_err(fs::status)?;
             } else {
-                None
-            };
-            vfs()?.remove(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
-            if let Some(removing) = removing {
-                notices::removed(&removing);
+                vfs()?.remove(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
             }
             answer(label, 0, [0; 8])
         }
@@ -4657,7 +4653,9 @@ fn lock_method(
         LockKind::Exclusive => Some(locks::Kind::Exclusive),
     };
     // A range lock needs the right to do what it guards, as POSIX's need
-    // the descriptor open for reading or writing.
+    // the descriptor open for reading or writing. One on the whole file
+    // needs either, so that who may do nothing to a file keeps nobody else
+    // from it.
     let needs = match (space, wanted) {
         (locks::Space::Range, Some(locks::Kind::Shared)) if label == file::LOCK => Rights::READ,
         (locks::Space::Range, Some(locks::Kind::Exclusive)) if label == file::LOCK => Rights::WRITE,
@@ -4667,6 +4665,11 @@ fn lock_method(
         ObjectKind::File => file_of(found, needs)?,
         _ => directory_of(found, needs)?,
     };
+    let either = Rights::READ.union(Rights::WRITE);
+    if label == file::LOCK && wanted.is_some() && found.cap.rights().intersection(either).is_empty()
+    {
+        return Err(cap_error(CapError::MissingRights(Rights::READ)));
+    }
     let (start, end) = match space {
         locks::Space::Whole => (0, u64::MAX),
         locks::Space::Range if length == 0 => (start, u64::MAX),
@@ -5251,6 +5254,25 @@ pub(super) fn link_given(found: &Found, path: &[u8]) -> Result<Option<radix_vfs:
         })
         .and_then(|target| target)
         .map_err(fs::status)
+}
+
+/// The file `path` names beneath the directory `found` holds, through a
+/// link at its end if `follow`, with no right to it and in no slot: the
+/// program of the Linux table's `execve` that its caller may not read,
+/// which exec checks (ADR 1346). As an open that asks for no right, it
+/// finds plain files and directories alone.
+pub(super) fn program_given(found: &Found, path: &[u8], follow: bool) -> Result<FileRef> {
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::READ)?;
+    let mut taken = Path::Empty;
+    let path =
+        taken.take(UserBuffer { address: 0, len: path.len() as u64 }, Paths::Given(&[path]))?;
+    let flags = VfsOpen { no_follow: !follow, ..VfsOpen::default() };
+    let who = who(&me, found.cap.rights(), dir)?;
+    let at = vfs()?.open(&who, &dir.at, path.as_str()?, flags).map_err(fs::status)?;
+    let from = Some((&dir.opened, path.bytes()));
+    FileObject::opened(at, Description::default(), from, dir.name.clone())
+        .ok_or(error(Kernel::NoMemory))
 }
 
 /// What `node`, on `mount`, is, as a FileStatus, as a capability with
