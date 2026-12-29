@@ -834,11 +834,9 @@ waiting for each other's locks fails with EDEADLK instead.
 the first time the program touches them, and charged to its process's
 resource domain. After a *fork* private pages are shared copy-on-write
 and *MAP_SHARED* ones stay shared, including those first touched after
-the *fork*. *mmap* of a file gives the process its
-own copy of the file's pages, filled as they are touched; a shared
-writable mapping of a file fails with ENODEV, and a read-only one cannot
-be made writable (EACCES). *mprotect* and *munmap*
-work as on Linux, *msync* has nothing to write back, and
+the *fork*. A private *mmap* of a file gives the process its own copy of
+the file's pages, filled as they are touched; a shared one is described
+below. *mprotect* and *munmap* work as on Linux, and
 *posix_madvise* takes advice. Linux's *madvise* takes Linux's: with
 *MADV_DONTNEED* or *MADV_FREE* the pages go, and a page of private
 anonymous memory reads as zeros when touched again (*radix-address-space*(2)'s
@@ -854,6 +852,32 @@ does not give their memory back at once. There are no huge pages, and
 <sys/mman.h> has no *MAP_HUGETLB*; *mmap* given Linux's number for it
 fails with ENOMEM, or EINVAL for a file, as on Linux when none is
 reserved.
+
+## SHARED MAPPINGS OF FILES
+
+A *MAP_SHARED* mapping of a file is the file's own pages in memory, which
+*read*, *write* and every other shared mapping of the file, in any
+process, use too: each sees at once what another stored. Writing needs a
+descriptor open for writing, and *mprotect* cannot add it later (EACCES).
+What a program stores goes to the disk by itself within seconds, in no
+order between pages, and is safe from a power failure once *msync* with
+*MS_SYNC*, or *fsync* of the file, has returned 0; *MS_ASYNC* and
+*MS_INVALIDATE* have nothing to do, as on Linux. If a page could not be
+written, it is kept, and each *msync* and *fsync* fails until it could.
+
+The first store to a page since the page was last written to the disk
+sets the file's modification time and takes the room the page needs, as
+*write* does, so a store can get SIGBUS where *write* would fail with
+ENOSPC, EDQUOT or EROFS. A page past the file's end gets SIGBUS too, and
+the rest of its last page reads as zeros and never reaches the disk. A
+mapping keeps the file, and its filesystem mounted, after the descriptor
+is closed and the name removed. Its pages are not charged to the
+process's resource domain, as they can go from memory at any time and
+come back from the file.
+
+A file of a filesystem that a program serves (FUSE) has no such pages: a
+shared mapping that may be written fails with ENODEV, and another is a
+private copy.
 
 ## SHARED MEMORY
 
@@ -1154,8 +1178,10 @@ passed*; the boot test fails on any failure.
 - An ICMP error keeps at most 128 bytes of what it quotes. TCP sockets
   do not hear ICMP errors yet, and redirects and source quenches are
   the stack's, never a socket's.
-- A shared writable mapping of a file fails with ENODEV, but for one in
-  */dev/shm*.
+- A shared writable mapping of a file that a program serves (FUSE) fails
+  with ENODEV.
+- On ext4 and FAT a store into a hole of a file takes no room for the page
+  at once, so a full disk shows at the next *msync* or *fsync* (ENOSPC).
 - A *poll* waits for a change anywhere, so many pollers on a busy system
   wake for each other's changes. An event queue does not: a change
   reaches only the queues that watch it.
