@@ -109,3 +109,24 @@ test('Keep it takes the edit out of Health at once, though the parts kept the li
   assert.equal(asked.includes('POST /api/1/changes/12/keep'), true);
   assert.match(health().querySelector('.look').textContent, /^Nothing to look at$/);
 });
+
+test('a change that is kept leaves the focus with who has gone on to something else', async (context) => {
+  const { main, health } = await overview(context);
+  document.body.append(main);
+  const elsewhere = health().querySelector('h2');
+  elsewhere.focus();
+  main.querySelector('#ov-change-12-keep-it').click();
+  await until(() => health().querySelector('ul.need') === null);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(document.activeElement === elsewhere, true, 'the focus was taken');
+});
+
+test('the focus that was on a change\'s button goes to the card\'s heading once the change is kept', async (context) => {
+  const { main, health } = await overview(context);
+  document.body.append(main);
+  const button = main.querySelector('#ov-change-12-keep-it');
+  button.focus();
+  button.click();
+  await until(() => health().querySelector('ul.need') === null);
+  await until(() => document.activeElement === main.querySelector('#ov-changed h2'));
+});
