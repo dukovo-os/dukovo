@@ -33,6 +33,12 @@
 //! (`-C extra-filename`) stay, so Cargo finds what it built where it
 //! expects it.
 //!
+//! Cargo knows nothing of this identity, so it would keep the crates that
+//! an earlier format of it named, and a build in a folder that was built in
+//! before would differ from one in an empty folder. The format is therefore
+//! part of what Cargo is told the compiler is ([`version`]), and Cargo
+//! builds everything again when that changes.
+//!
 //! rustc is also told to write a build script's output folder, `OUT_DIR`,
 //! under a name of its own. Code that includes what a build script
 //! generated names that folder in its panics and debug information, and
@@ -42,8 +48,9 @@
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Output, Stdio};
 
 use sha2::{Digest, Sha256};
 
@@ -149,6 +156,7 @@ pub fn run(
         return None;
     }
     let mut args = args.to_vec();
+    let asks_version = args.last().is_some_and(|last| last == "-vV");
     let sources = |args: &[String]| sources_of(compiler, args);
     if let Err(err) = rewrite(&mut args, maps, named, &|key| std::env::var(key).ok(), &sources) {
         eprintln!("{me}: rustc wrapper: {err}");
@@ -162,14 +170,36 @@ pub fn run(
         }
         None => Command::new(compiler),
     };
-    let err = become_command(cmd.args(&args));
-    match err {
+    cmd.args(&args);
+    let ended = if asks_version {
+        version(&mut cmd).and_then(|(code, said)| {
+            std::io::stdout().write_all(&said)?;
+            Ok(code)
+        })
+    } else {
+        become_command(&mut cmd)
+    };
+    match ended {
         Ok(code) => Some(code),
         Err(err) => {
             eprintln!("{me}: rustc wrapper: cannot run {compiler}: {err}");
             Some(ExitCode::from(127))
         }
     }
+}
+
+/// How `cmd` ends, a compiler that Cargo asks what it is (`-vV`), and what
+/// it says, with [`FORMAT`] on a line of its own.
+fn version(cmd: &mut Command) -> std::io::Result<(ExitCode, Vec<u8>)> {
+    let Output { status, mut stdout, .. } = cmd.stderr(Stdio::inherit()).output()?;
+    stdout.extend_from_slice(format!("identity: {FORMAT}\n").as_bytes());
+    Ok((exit_code(status), stdout))
+}
+
+/// `status` as this program's own.
+fn exit_code(status: ExitStatus) -> ExitCode {
+    let code = status.code().and_then(|code| u8::try_from(code).ok());
+    code.map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 /// Runs `cmd` in this program's place, which gives back only why it could
@@ -184,9 +214,7 @@ fn become_command(cmd: &mut Command) -> std::io::Result<ExitCode> {
 /// place.
 #[cfg(not(unix))]
 fn become_command(cmd: &mut Command) -> std::io::Result<ExitCode> {
-    let status = cmd.status()?;
-    let code = status.code().and_then(|code| u8::try_from(code).ok());
-    Ok(code.map_or(ExitCode::FAILURE, ExitCode::from))
+    cmd.status().map(exit_code)
 }
 
 /// Whether `path` is what Cargo runs as rustc: rustc itself, or Clippy's
@@ -587,6 +615,17 @@ mod tests {
     /// maps have them.
     fn maps(root: &str, home: &str) -> Maps {
         Maps::decode(&format!("{root}\t/dukovo\n{root}/target\t/dukovo-target\n{home}\t/cargo\n"))
+    }
+
+    #[test]
+    fn what_the_compiler_says_it_is_names_the_format() {
+        let compiler = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+        let mut asked = Command::new(compiler);
+        asked.arg("-vV");
+        let plain = String::from_utf8(asked.output().unwrap().stdout).unwrap();
+        assert!(plain.contains("\nhost: "), "{plain}");
+        let (_, said) = version(&mut asked).unwrap();
+        assert_eq!(String::from_utf8(said).unwrap(), format!("{plain}identity: {FORMAT}\n"));
     }
 
     fn strings(list: &[&str]) -> Vec<String> {
