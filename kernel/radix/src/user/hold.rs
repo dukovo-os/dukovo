@@ -39,9 +39,11 @@
 //! restart its call asks for, and a wait it would start fails at once;
 //! nothing is delivered. Each then parks with nothing half done: its
 //! registers and the call it runs again are all of its state, as after
-//! SIGSTOP and SIGCONT on Linux. A thaw takes the marks away. `Settle.tla`
-//! checks that a frozen domain settles while its server answers, and that
-//! no thread sleeps on once marked.
+//! SIGSTOP and SIGCONT on Linux. A signal sent to it then wakes it to look
+//! whether it may go on, and it stays marked PARKED, so it still counts as
+//! settled. A thaw takes the marks away. `Settle.tla` checks that a frozen
+//! domain settles while its server answers, and that no thread sleeps on
+//! once marked.
 //!
 //! A machine that goes to sleep freezes every domain at once
 //! ([`freeze_all`], ADR 1180), and thaws them as it wakes; a domain frozen
@@ -59,7 +61,6 @@ use radix_sync::barrier;
 use crate::domains::{Domain, DomainRef};
 use crate::sched::{self, Run, Thread, ThreadRef, wait};
 use crate::user::linux::VFORK;
-use crate::user::posix::signal::STOPPED;
 
 /// The wait a parked thread shows.
 const HELD: &str = "held";
@@ -81,6 +82,7 @@ pub(super) fn park(me: &ThreadRef) {
     let domain = me.domain();
     loop {
         if me.should_stop() {
+            me.set_parked(false);
             return;
         }
         // Looked at each time: a process made the server while its
@@ -101,6 +103,7 @@ pub(super) fn park(me: &ThreadRef) {
             me.set_held();
             continue;
         }
+        me.set_parked(true);
         // A wait's condition may only read, so it looks at the marks; the
         // loop's `holds_thread` refills a quota whose period has ended.
         match domain.hold_deadline(frozen_too) {
@@ -124,14 +127,14 @@ pub(super) fn park(me: &ThreadRef) {
 }
 
 /// Why a freeze or a settle did not wait to its end.
-pub(super) struct Interrupted;
+pub(crate) struct Interrupted;
 
 /// Freezes `domain` and the domains below it, and waits up to `wait_ns`
 /// until each of their threads is frozen ([`all_frozen`]). Returns
 /// whether they all are; the domain stays frozen either way, and also
 /// when the caller is interrupted by a signal meanwhile. Servers' threads
 /// run on.
-pub(super) fn freeze(domain: &DomainRef, wait_ns: u64) -> Result<bool, Interrupted> {
+pub(crate) fn freeze(domain: &DomainRef, wait_ns: u64) -> Result<bool, Interrupted> {
     domain.set_frozen(true);
     sched::for_each_thread(|thread| {
         if thread.domain().is_within(domain) && !is_server(thread) {
@@ -206,7 +209,7 @@ fn still_running() -> Option<ProcessName> {
 /// for job control, not yet started or exited, servers aside. Returns
 /// whether they all are, and how many are not. The marks stay until a
 /// thaw; the caller, outside the domain, looks that it is frozen.
-pub(super) fn settle(domain: &DomainRef, wait_ns: u64) -> Result<(bool, u32), Interrupted> {
+pub(crate) fn settle(domain: &DomainRef, wait_ns: u64) -> Result<(bool, u32), Interrupted> {
     sched::for_each_thread(|thread| {
         if thread.is_held() && thread.domain().is_within(domain) && !is_server(thread) {
             thread.set_settle(true);
@@ -238,7 +241,7 @@ fn poll<T>(wait_ns: u64, mut look: impl FnMut() -> (bool, T)) -> Result<(bool, T
 
 /// Thaws `domain`: its threads, and those of the domains below it, run
 /// on unless a domain above it is still frozen.
-pub(super) fn thaw(domain: &DomainRef) {
+pub(crate) fn thaw(domain: &DomainRef) {
     domain.set_frozen(false);
     release(domain);
 }
@@ -284,7 +287,7 @@ pub(super) fn set_server(domain: &DomainRef, number: u64) -> bool {
 /// call runs no user code, and parks if the call ends while the domain is
 /// frozen. The caller counts as frozen if it is within: it parks on its
 /// way out.
-pub(super) fn all_frozen(domain: &Domain) -> bool {
+pub(crate) fn all_frozen(domain: &Domain) -> bool {
     let me = sched::running().map(|me| me.token());
     let mut frozen = true;
     sched::for_each_thread(|thread| {
@@ -292,7 +295,7 @@ pub(super) fn all_frozen(domain: &Domain) -> bool {
             return;
         }
         let waits = matches!(thread.run(), Run::New | Run::Blocked(_) | Run::Dead);
-        frozen = waits || me == Some(thread.token());
+        frozen = waits || thread.is_parked() || me == Some(thread.token());
     });
     frozen
 }
@@ -317,15 +320,15 @@ fn unsettled(domain: &Domain) -> (bool, u32) {
 }
 
 /// Whether `thread` of a frozen domain has settled: parked on its way
-/// back to user mode, stopped for job control, not yet started or ended;
-/// or a vfork parent's, which waits for a child the freeze holds before
+/// back to user mode, held or stopped for job control, not yet started or
+/// ended; or a vfork parent's, which waits for a child the freeze holds before
 /// its `exec`, so that no settle would end. That one is halfway through
 /// its call, and radix-process(2)'s `save` refuses its process by name
 /// (`VforkParent`), which a settle that never ended would hide.
+///
+/// A signal wakes a parked thread, which looks whether it may go on and
+/// sleeps again. It has settled all the while, so its mark says that it is
+/// parked and not its state: a save that came at such a moment would fail.
 pub(crate) fn has_settled(thread: &Thread) -> bool {
-    match thread.run() {
-        Run::New | Run::Dead => true,
-        Run::Blocked(reason) => reason == HELD || reason == STOPPED || reason == VFORK,
-        _ => false,
-    }
+    thread.is_parked() || matches!(thread.run(), Run::New | Run::Dead | Run::Blocked(VFORK))
 }

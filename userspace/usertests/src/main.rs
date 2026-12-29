@@ -12,6 +12,7 @@
 //! - `probe`: every system call and method, with good and bad arguments;
 //! - `fault`: one fault of the kind its argument names, which must end it;
 //! - `mapped`: files mapped shared, by a program alone and by two at once;
+//! - `spin`: nothing, in user mode, until it is stopped;
 //! - pairs that ping-pong over an endpoint, pass capabilities, signal
 //!   notifications, share a channel, and post to each other's rings;
 //! - `syscall-bench`: the cost of the cheapest system calls;
@@ -71,6 +72,7 @@ mod role {
     pub const MAPPED_STORE: u64 = 25;
     pub const MAPPED_SYNC: u64 = 26;
     pub const TABLES: u64 = 27;
+    pub const SPIN: u64 = 28;
 }
 
 /// The flag in the argument that asks for timings.
@@ -134,6 +136,9 @@ fn main(start: &Startup) -> u64 {
         role::MAPPED_STORE => mapped::store(argument),
         role::MAPPED_SYNC => mapped::write_back(),
         role::TABLES => mapped::tables(argument),
+        role::SPIN => loop {
+            core::hint::spin_loop();
+        },
         other => {
             println!("no role {other}");
             1

@@ -12,8 +12,9 @@
 //!   into the kernel's half, an undefined instruction, a breakpoint and a
 //!   division by zero), each of which must end that program and nothing
 //!   else; programs map files shared, store to them, write them back and
-//!   cut them; and one whose page tables fill its domain's memory limit
-//!   gets no more of them.
+//!   cut them; one whose page tables fill its domain's memory limit gets
+//!   no more of them; and one that is frozen stays settled while signals
+//!   wake it.
 //! - `ipc`: user-mode programs ping-pong over an endpoint (on one CPU and
 //!   across two), pass capabilities in messages, signal notifications,
 //!   talk through a shared-memory channel, and ping-pong over two rings.
@@ -39,6 +40,7 @@ use radix_klog::{error, info, warn};
 use crate::domains::{self, OomClass, Settings};
 use crate::sched;
 use crate::schedtest::wait_for;
+use crate::user::hold;
 use crate::user::launch::{self, Group, Spec};
 use crate::user::{EXIT_FAULT, EXIT_STOPPED};
 use crate::{caps, user};
@@ -73,6 +75,7 @@ mod role {
     pub const MAPPED_STORE: u32 = 25;
     pub const MAPPED_SYNC: u32 = 26;
     pub const TABLES: u32 = 27;
+    pub const SPIN: u32 = 28;
 }
 
 /// The faults the fault program makes, by its argument.
@@ -246,6 +249,7 @@ pub fn user() {
         }
     }
     mapped(&mut outcome);
+    settled(&mut outcome);
     outcome.nothing_left(before.as_ref());
     outcome.end(format_args!(
         "the probe passed every check, {} kinds of fault each ended only their program, and \
@@ -325,6 +329,51 @@ fn tables(outcome: &mut Outcome, tree: &radix_vfs::mount::Location) {
     }
     domains::remove(&domain);
 }
+
+/// A program in a domain that is frozen and settled, as for a checkpoint,
+/// which is woken as a signal wakes it: at no moment may it count as not
+/// settled, or a save of it then would fail (ADR 0953).
+fn settled(outcome: &mut Outcome) {
+    let Ok(domain) =
+        domains::create("settled", &domains::root(), Settings::new(OomClass::App), None)
+    else {
+        return outcome.fail(format_args!("settled: no domain"));
+    };
+    let start_one = || -> Result<Group, ()> {
+        let mut group = Group::within(domain.clone()).map_err(|_| ())?;
+        let cpu = cpus(true).map_or(0, |(_, other)| other);
+        start(&mut group, Spec { name: "spin", role: role::SPIN, argument: 0, cpu, extra: &[] })?;
+        Ok(group)
+    };
+    if let Ok(group) = start_one() {
+        let frozen = hold::freeze(&domain, SETTLE_NS).is_ok_and(|frozen| frozen);
+        let settled = hold::settle(&domain, SETTLE_NS).is_ok_and(|(settled, _)| settled);
+        let mut missed = 0;
+        for _ in 0..SETTLED_ROUNDS {
+            sched::for_each_thread(|thread| {
+                if thread.domain().is_within(&domain) {
+                    sched::interrupt(thread);
+                }
+            });
+            missed += u32::from(!hold::settled(&domain) || !hold::all_frozen(&domain));
+        }
+        if !frozen || !settled || missed != 0 {
+            outcome.fail(format_args!(
+                "settled: frozen {frozen}, settled {settled}, and not so at {missed} of \
+                 {SETTLED_ROUNDS} wake-ups"
+            ));
+        }
+        hold::thaw(&domain);
+        group.stop();
+    } else {
+        outcome.fail(format_args!("settled: could not start the program"));
+    }
+    domains::remove(&domain);
+}
+
+/// How long the frozen program gets to settle, and how often it is woken.
+const SETTLE_NS: u64 = 2_000_000_000;
+const SETTLED_ROUNDS: u32 = 500;
 
 /// The memory limit of the domain of the program that fills it with page
 /// tables, in pages: room for the program itself, and as many again.
