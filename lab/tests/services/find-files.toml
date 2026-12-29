@@ -17,7 +17,7 @@ expect = ["Everything is in the index", "In it: /users/lab"]
 # Every step signs in by itself, and docd ends findd once its person has
 # signed out everywhere: so a step that needs it running asks it something.
 [[step]]
-run = "sh -c 'search --status > /dev/null; ps -C findd -o user=,comm='"
+run = "sh -c 'search --status > /dev/null; ps -C findd -o user= -o comm='"
 expect = ["lab", "findd"]
 [[step]]
 run = "search zeppelin"
