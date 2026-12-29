@@ -263,6 +263,7 @@ fn what_a_program_stores_to_a_mapped_file_reaches_the_disk() {
         let root = volume.root();
         let bytes = fake::check_stores(&*volume.fs, &root, "mapped.db");
         fake::check_stores_without_a_name(&*volume.fs, &root);
+        fake::check_holes_are_read_in_runs(&*volume.fs, &root);
         drop(root);
         let expected = BTreeMap::from([(String::from("mapped.db"), bytes)]);
         check(&volume.image(), sector, &expected);

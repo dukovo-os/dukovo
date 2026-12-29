@@ -3014,8 +3014,17 @@ impl Backing for FileBacking<'_> {
             }
         };
         let Some((lcn, n, initialized)) = found else { return single(pages, more) };
-        // Whole pages in a row on the disk, all written, all in the file.
         let in_row = (n * cs - pos % cs) / PAGE;
+        // Zeros in a row: a hole, or past what was ever written.
+        let zeros = if lcn == HOLE || pos >= initialized { in_row } else { 0 };
+        if zeros > 1 {
+            let count = zeros.min(pages.len() as u64) as usize;
+            for page in &mut pages[..count] {
+                page.bytes_mut().fill(0);
+            }
+            return Ok(count);
+        }
+        // Whole pages in a row on the disk, all written, all in the file.
         let written = initialized.min(size).saturating_sub(pos) / PAGE;
         let device = vol.cache.device();
         let max = device.info().max_segments.clamp(1, READ_RUN) as u64;

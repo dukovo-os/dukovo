@@ -599,7 +599,14 @@ impl Backing for FileBacking<'_> {
             pages.len().min(node.fs.cache.device().info().max_segments.clamp(1, MAX_SEGMENTS));
         let (byte, n) = match node.run_at(pos, max)? {
             Ok((byte, n)) if n > 1 => (byte, n),
-            _ => {
+            // Past the data written, all the rest is zeros.
+            Err(_) => {
+                for page in pages.iter_mut() {
+                    page.bytes_mut().fill(0);
+                }
+                return Ok(pages.len());
+            }
+            Ok(_) => {
                 let page = pages.first_mut().ok_or(Error::Io)?;
                 self.read_page(index, page, page_len(index, size))?;
                 return Ok(1);

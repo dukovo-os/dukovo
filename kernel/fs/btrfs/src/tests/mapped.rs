@@ -29,6 +29,7 @@ fn what_a_program_stores_to_a_mapped_file_reaches_the_disk() {
         let root = fs.root();
         let bytes = fake::check_stores(&*fs, &root, "mapped.db");
         fake::check_stores_without_a_name(&*fs, &root);
+        fake::check_holes_are_read_in_runs(&*fs, &root);
         let model = Model::from([("/mapped.db".into(), Thing::File(bytes))]);
         synced(&fs, &disk, &model, "stores to a mapped file");
     }

@@ -11,10 +11,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::vec::Vec;
 
+use radix_block::mem::CachePage;
 use radix_hw::{fake_memory, fake_memory_write};
 
 use super::{AROUND, Ask, Entries, FrameOf, MapFile, Mapped, PAGE, Window};
-use crate::{Access, FileSystem, KArc, Kind, NodeRef, Result, Slice, SliceMut, mem};
+use crate::{Access, Error, FileSystem, KArc, Kind, NodeRef, Result, Slice, SliceMut, mem};
 
 /// An entry of a program's page table, or what a CPU keeps of one.
 #[derive(Clone, Copy, Debug)]
@@ -345,6 +346,49 @@ pub fn check_stores_without_a_name(fs: &dyn FileSystem, dir: &NodeRef) {
     fs.sync().expect("a sync");
     fs.sync().expect("a sync");
     assert_eq!(fs.info().free, free, "a file without a name keeps room");
+}
+
+/// Checks that a file of `fs` with holes, made in the directory `dir` and
+/// removed again, is read a run of pages at a time also where it reads as
+/// zeros, as a program that stores to a file it only gave a size does, and
+/// that each page of a run is what the file holds there.
+///
+/// # Panics
+///
+/// When something of that is not so.
+pub fn check_holes_are_read_in_runs(fs: &dyn FileSystem, dir: &NodeRef) {
+    const PAGES: u64 = 100;
+    let node = made(dir, "holes", b"start");
+    node.set_size(PAGES * PAGE).expect("a size");
+    let mut bytes = std::vec![0; (PAGES * PAGE) as usize];
+    bytes[..5].copy_from_slice(b"start");
+    let data = std::vec![7; 2 * PAGE as usize];
+    assert_eq!(node.write(40 * PAGE, &Slice(&data)), Ok(data.len()));
+    bytes[40 * PAGE as usize..42 * PAGE as usize].copy_from_slice(&data);
+    synced(fs, &node);
+    let file = node.map_file().expect("a file's data can be mapped");
+    for index in 0..PAGES {
+        let mut pages: Vec<_> = (index..PAGES.min(index + 16))
+            .map(|_| {
+                let mut page = CachePage::new().expect("a page");
+                page.bytes_mut().fill(1);
+                page
+            })
+            .collect();
+        let mut filled = Err(Error::Io);
+        file.node.backing(&mut |backing| {
+            filled = backing.read_run(index, &mut pages, PAGES * PAGE, &mut |_, _| true);
+        });
+        let filled = filled.expect("a read");
+        let is_edge = [0, 39, 41, PAGES - 1].contains(&index);
+        assert!(filled > 1 || is_edge, "page {index} is read alone");
+        for (at, page) in (index as usize..).zip(&pages[..filled]) {
+            let from = at * PAGE as usize;
+            assert!(page.bytes()[..] == bytes[from..from + PAGE as usize], "page {at}");
+        }
+    }
+    drop(node);
+    dir.remove("holes").expect("a removal");
 }
 
 /// A file of `bytes` made in `dir`.
