@@ -1388,6 +1388,18 @@ fn uses_waiting(device: &radix_block::DeviceRef, wait: bool) -> Option<u32> {
     Some(uses)
 }
 
+/// The device IDs of the disks a Btrfs is missing, as `2` or `2, 3`.
+struct MissingDisks<'a>(&'a radix_btrfs::BtrfsFs);
+
+impl core::fmt::Display for MissingDisks<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        for (n, devid) in self.0.missing_disks().enumerate() {
+            write!(f, "{}{devid}", if n > 0 { ", " } else { "" })?;
+        }
+        Ok(())
+    }
+}
+
 /// Warns when the Btrfs `fs`, mounted from `name`, mounted with disks
 /// missing, or with disks that missed changes: in a frame of its own, off
 /// the mount's deep reads.
@@ -1397,7 +1409,8 @@ fn warn_missing(name: &str, fs: &radix_btrfs::BtrfsFs) {
     if missing > 0 {
         warn!(
             "Btrfs: {name}: {missing} of its {disks} disks missing; mounted from the copies on \
-             the others. Replace the missing, or a disk more lost may lose data"
+             the others. Replace the missing (device ID {}), or a disk more lost may lose data",
+            MissingDisks(fs)
         );
     }
     let behind = fs.behind();
@@ -1414,30 +1427,34 @@ fn warn_missing(name: &str, fs: &radix_btrfs::BtrfsFs) {
 /// The writeback thread asks after each of its rounds, so the log says
 /// within seconds of the failure, holding no lock.
 pub fn warn_failed_disks() {
-    let mut failed: mem::KVec<(radix_block::DeviceRef, usize, usize)> = mem::vec();
+    let mut failed = mem::vec();
     let mut held = mem::vec();
     {
         let mut mounted = BTRFS.lock();
         for m in mounted.iter_mut().flatten() {
             let Some(fs) = m.fs.upgrade() else { continue };
-            let (disks, missing) = fs.disks();
-            if missing > m.missing {
-                let _ = mem::push(&mut failed, (m.first.clone(), disks, missing));
-            }
+            let missing = fs.disks().1;
+            let more = missing > m.missing;
             m.missing = missing;
             // Dropped once the lock is let go: the last reference
             // unmounts.
-            let _ = mem::push(&mut held, fs);
+            let _ = if more {
+                mem::push(&mut failed, (m.first.clone(), fs))
+            } else {
+                mem::push(&mut held, (m.first.clone(), fs))
+            };
         }
     }
     drop(held);
-    for (device, disks, missing) in &failed {
+    for (device, fs) in &failed {
+        let (disks, missing) = fs.disks();
         let name = disk::name_of(device);
         let name = name.as_ref().map_or("?", |n| n.as_str());
         warn!(
             "Btrfs: {name}: a disk failed and was left out; {missing} of its {disks} disks \
-             missing now, read from the copies on the others. Replace the missing, or a disk \
-             more lost may lose data"
+             missing now, read from the copies on the others. Replace the missing (device ID \
+             {}), or a disk more lost may lose data",
+            MissingDisks(fs)
         );
     }
 }

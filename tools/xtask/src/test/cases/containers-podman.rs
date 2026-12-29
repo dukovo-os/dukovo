@@ -328,8 +328,11 @@ if printf '%s\n' "$memory" | grep -Eq '^[0-9.]*[1-9][0-9.]* ?[kKMG]?i?B '; then
 else
 	fail stats-memory "memory in use is '$memory', not above 0"
 fi
+# Its process, a shell, ignores the stop's signal, so Podman looks for five
+# seconds whether it is still there, which is no error.
 run stop podman stop -t 5 web1
 exits stop 0
+lacks stop-quiet 'Pinging|level=error' "$out/stop.out"
 run rm podman rm web1
 exits rm 0
 run ps-after podman ps -a --format '{{.Names}}'

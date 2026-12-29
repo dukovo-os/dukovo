@@ -225,6 +225,15 @@ fn crowd(vm: &mut Vm, console: &Console) -> Result<(), String> {
     if health.json()? != json!({"ok": true}) {
         return Err(format!("health after the crowd said {}", health.body));
     }
+    // Its longest answer to anyone, twice, with the memory that it has.
+    for _ in 0..2 {
+        let described = console
+            .send("GET", "/api/1/openapi.json", &[], None)?
+            .must("the description of the API", 200)?;
+        if described.json()?["openapi"].as_str() != Some("3.1.0") {
+            return Err("the description of the API is not one of OpenAPI 3.1".into());
+        }
+    }
     if vm.log().contains("starting admind again") {
         return Err("Spark started admind again: the crowd ended it".into());
     }

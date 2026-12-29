@@ -269,8 +269,8 @@ out/sysroot/system/include/radix, builds the ports that changed (see
 (userspace/, for userspace/targets/), places their test image in
 out/sysroot/boot/usertests, and writes the boot archive.
 
-  --debug      Build without optimisation
-  --release    Build with optimisation (the default from dukovo.toml)"
+  --debug      Build with assertions, overflow checks and the lock checker on
+  --release    Build with optimization (the default from dukovo.toml)"
         }
         "wheels" => {
             "Usage: ./ob wheels [<project>]...

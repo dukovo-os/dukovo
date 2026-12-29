@@ -1,0 +1,111 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0
+
+A process Podman may not signal is alive
+
+Podman asks with kill(pid, 0) whether a container's process, or its
+monitor, is still there, and took EPERM for a failure. On Radix a person's
+processes signal one another in one session or one resource domain (ADRs
+0214 and 0526), and a container's are in their own, so while a container
+took its time to stop, every look at it, a hundred a second, printed
+"Pinging PID N with signal 0: operation not permitted".
+
+pidExists asks in one place for all of libpod: EPERM says that the process
+is there, as kill(2) has it. So a container that lost its monitor is seen
+to run and is stopped, too, where it was taken for ended, and a wait for a
+monitor out of reach goes on until it ends.
+
+diff --git a/libpod/container_api.go b/libpod/container_api.go
+index 968b935..7b35ad5 100644
+--- a/libpod/container_api.go
++++ b/libpod/container_api.go
+@@ -718,12 +718,13 @@ func waitForConmonExit(ctx context.Context, conmonPID, conmonPidFd int, pollInte
+ 	}
+ 	// no pidfd support, we must poll the pid
+ 	for {
+-		if err := unix.Kill(conmonPID, 0); err != nil {
+-			if err == unix.ESRCH {
+-				break
+-			}
++		alive, err := pidExists(conmonPID)
++		if err != nil {
+ 			return err
+ 		}
++		if !alive {
++			break
++		}
+ 		select {
+ 		case <-ctx.Done():
+ 			return define.ErrCanceled
+diff --git a/libpod/container_internal.go b/libpod/container_internal.go
+index 8bc89b6..18a36a8 100644
+--- a/libpod/container_internal.go
++++ b/libpod/container_internal.go
+@@ -1559,7 +1559,7 @@ func (c *Container) waitForConmonToExitAndSave() error {
+ 		// creating an exit file. Let's try and handle that here.
+ 		if c.state.State == define.ContainerStateStopping {
+ 			// Is container PID1 still alive?
+-			if err := unix.Kill(c.state.PID, 0); err == nil {
++			if alive, err := pidExists(c.state.PID); err == nil && alive {
+ 				// We have a runaway container, unmanaged by
+ 				// Conmon. Invoke OCI runtime stop.
+ 				// Use 0 timeout for immediate SIGKILL as things
+diff --git a/libpod/oci_conmon_common.go b/libpod/oci_conmon_common.go
+index ce7b303..3ba7f44 100644
+--- a/libpod/oci_conmon_common.go
++++ b/libpod/oci_conmon_common.go
+@@ -821,13 +821,11 @@ func (r *ConmonOCIRuntime) CheckConmonRunning(ctr *Container) (bool, error) {
+ 	}
+ 
+ 	// We have a conmon PID. Ping it with signal 0.
+-	if err := unix.Kill(ctr.state.ConmonPID, 0); err != nil {
+-		if err == unix.ESRCH {
+-			return false, nil
+-		}
++	alive, err := pidExists(ctr.state.ConmonPID)
++	if err != nil {
+ 		return false, fmt.Errorf("pinging container %s conmon with signal 0: %w", ctr.ID(), err)
+ 	}
+-	return true, nil
++	return alive, nil
+ }
+ 
+ // SupportsCheckpoint checks if the OCI runtime supports checkpointing
+@@ -915,6 +913,21 @@ func waitContainerStop(ctr *Container, timeout time.Duration) error {
+ 	return waitPidStop(ctr.state.PID, timeout)
+ }
+ 
++// pidExists says whether there is a process with the given PID. One this
++// process may not signal is there too: kill(2) answers EPERM for it. On Radix
++// that is so of every process of a container, which is in a session and a
++// resource domain of its own.
++func pidExists(pid int) (bool, error) {
++	switch err := unix.Kill(pid, 0); err {
++	case nil, unix.EPERM:
++		return true, nil
++	case unix.ESRCH:
++		return false, nil
++	default:
++		return false, err
++	}
++}
++
+ // Wait for a given PID to stop
+ func waitPidStop(pid int, timeout time.Duration) error {
+ 	timer := time.NewTimer(timeout)
+@@ -924,11 +937,11 @@ func waitPidStop(pid int, timeout time.Duration) error {
+ 		case <-timer.C:
+ 			return fmt.Errorf("given PID did not die within timeout")
+ 		default:
+-			if err := unix.Kill(pid, 0); err != nil {
+-				if err == unix.ESRCH {
+-					return nil
+-				}
++			alive, err := pidExists(pid)
++			if err != nil {
+ 				logrus.Errorf("Pinging PID %d with signal 0: %v", pid, err)
++			} else if !alive {
++				return nil
+ 			}
+ 			time.Sleep(10 * time.Millisecond)
+ 		}

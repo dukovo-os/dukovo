@@ -43,9 +43,9 @@ type = "{password}\n"
 [[step]]
 serial = " of lab opened"
 [[step]]
-serial = "authd: lab signed in at the screen: session "
-[[step]]
 serial = "desktopd drew the desktop within "
+[[step]]
+serial = "authd: lab signed in at the screen: session "
 [[step]]
 run = "session list --json"
 root = true

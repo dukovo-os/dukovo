@@ -241,7 +241,18 @@ async function sources(t, page, scope) {
     return;
   }
   await reading(page, () => field(page, "From").selectOption({ label: service }));
-  const lines = await sameAsApi(page, argsFor(week, { service }), `From ${service}`);
+  // The range ends by this computer's clock, and the machine's may be behind
+  // it: the service can then log a line between the page's read and the
+  // API's. The page reads again, and must be the same one of three times.
+  let lines;
+  for (let tries = 1; lines === undefined; tries += 1) {
+    try {
+      lines = await sameAsApi(page, argsFor(week, { service }), `From ${service}`);
+    } catch (err) {
+      if (tries === 3) throw err;
+      await reading(page, () => page.reload());
+    }
+  }
   ensure(lines.length > 0, `From ${service} shows no line`);
   ensure(addressOf(page).get("service") === service, `the address does not name ${service} after it is chosen under From`);
 }

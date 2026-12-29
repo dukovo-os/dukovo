@@ -364,10 +364,12 @@ NO_CONTROLLER = {
 }
 # The light and the removal of a disk in a bay: their example names vdb, which a lab machine has not.
 NO_BAY = {"storage.disk-blink", "storage.disk-remove"}
+# The log of a management controller, which only a server has; web-console/server reads it there.
+NO_BMC = {"hardware.bmc-events"}
 LEFT_ALONE = {
     "certificate.renew", "checks.last", "checks.run", "lab.missing", "metrics.usage", "metrics.around", "service.usage",
     "storage.usage",
-} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY | LINKS
+} | TRIED | UNDER | SET_UP | ON_A_SECOND_DISK | NO_CONTROLLER | NO_BAY | NO_BMC | LINKS
 # The reads whose example names a disk of the boot tests, vda, which ask after this machine's own disk instead.
 ON_THIS_MACHINE = {"storage.health"}
 

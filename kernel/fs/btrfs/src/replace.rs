@@ -18,7 +18,7 @@ use crate::fs::Inner;
 use crate::scrub::SUPERS;
 use crate::superblock;
 use crate::tree::Cursor;
-use crate::volume::{DEV_ITEMS, Volume};
+use crate::volume::{DEV_ITEMS, Disk, Volume};
 
 /// Replaces the disk of device ID `devid` with `device` and rebuilds onto
 /// it, returning what the rebuild's scrub read and found. The disk it
@@ -32,8 +32,8 @@ use crate::volume::{DEV_ITEMS, Volume};
 /// [`Error::NoSpace`] when `device` is smaller than the disk's device
 /// item says, and [`Error::NotSupported`] when the other disks lack a
 /// copy of a chunk on it (Linux copies those from the disk itself, which
-/// may be missing) or `device`'s blocks are larger than the
-/// filesystem's sectors.
+/// may be missing), or have one that missed commits while the disk itself
+/// is there, or `device`'s blocks are larger than the filesystem's sectors.
 pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<Scrub> {
     let volume = &*inner.volume;
     if !inner.writable() {
@@ -50,9 +50,12 @@ pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<S
     if info.sectors * radix_block::SECTOR < total_bytes(volume, devid)? {
         return Err(Error::NoSpace);
     }
-    let present = |other: u64| {
-        other != devid && volume.disks().iter().any(|d| d.devid == other && d.present())
-    };
+    // A disk that is there goes only for copies on others that missed
+    // nothing; a missing one takes what there is.
+    let there = volume.disk(index)?.present();
+    let holds = |d: &Disk| d.present() && !(there && d.behind());
+    let present =
+        |other: u64| other != devid && volume.disks().iter().any(|d| d.devid == other && holds(d));
     if !volume.with_chunks(|map| map.chunks().iter().all(|c| c.readable(present))) {
         return Err(Error::NotSupported);
     }
@@ -64,9 +67,6 @@ pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<S
         // commit comes first, and changes from then on reach the new disk.
         let mut txn = inner.reading().ok_or(Error::ReadOnly)?;
         inner.commit_locked(&mut txn)?;
-        if !volume.disk(index)?.present() {
-            txn.writer.keep_chunks_off(volume, devid, true)?;
-        }
         volume.replace(index, device)?;
     }
     let disk = volume.disk(index)?;
@@ -83,9 +83,6 @@ pub(crate) fn replace(inner: &Inner, devid: u64, device: &DeviceRef) -> Result<S
         }
     };
     if disk.present() && !disk.behind() {
-        if let Some(mut txn) = inner.reading() {
-            txn.writer.keep_chunks_off(volume, devid, false)?;
-        }
         // Wiped once the new disk has it all, as Linux's replace does; a
         // disk failing may refuse it.
         if let Some(old) = disk.replaced() {

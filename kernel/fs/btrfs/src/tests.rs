@@ -577,6 +577,8 @@ mod balance;
 mod check;
 mod clones;
 mod compressed;
+mod degraded;
+mod failures;
 mod files;
 mod fsync;
 mod full;
