@@ -1024,16 +1024,19 @@ password, as nobody would be asked, and from a program that authd did not start,
 as whatever did may have it say so.
 
 authd keeps the plan and writes the words of the prompt from it; nothing the
-program says stands there. Of each setting the prompt says what it is and what it
-becomes, as in "Keyboard layout: English (US) to German". authd reads the first
-itself, where the setting is kept, and leaves it out where it cannot. On the yes it gives that plan, in a memory file that
-nobody can change, to a child, *authd --do-plan*, which runs the system's own
-commands for it one after another, up to the first that fails. The program is
-answered when it is done, with _{"came": "done"}_ or with how many parts were done
-and why the next was not. The work goes on when that program ends, and a window
-that is opened again finds it by _"look"_, for 10 minutes after its end. A person
-has one prompt and at most 4 such plans at once. The audit log has the words of
-the prompt, and what came of it:
+program says stands there. Of each setting the prompt says what it is and what
+it becomes, as in "Keyboard layout: English (US) to German". authd reads the
+first itself, where the setting is kept, and leaves it out where it cannot. On
+the yes it gives that plan, in a memory file that nobody can change, to a
+child, *authd --do-plan*, which runs the system's own commands for it one after
+another, up to the first that fails. The program is answered when it is done,
+with _{"came": "done"}_ or with how many parts were done and why the next was
+not. If authd ends meanwhile, the child of a plan that an AI client asked for
+begins no further part, since the authd that is started next does not know it
+and could not stop it for the person; the log says so. The work goes on when
+that program ends, and a window that is opened again finds it by _"look"_, for
+10 minutes after its end. A person has one prompt and at most 4 such plans at
+once. The audit log has the words of the prompt, and what came of it:
 
 ```
 alice allowed a change of settings (password typed): process 815 does "Change a setting of this computer?" (Time zone: UTC to Europe/Berlin; “Settings” asks for it; This changes how Dukovo works for everyone here.), for process 640

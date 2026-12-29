@@ -6,8 +6,8 @@
 //!
 //! desktopd and the client say which windows and desktops an act is for, and
 //! windowd says what those are: [`Shell::said`] looks up a window's title,
-//! its app and a desktop's name as the card is made. They stay as they are
-//! while the card shows, though a program gives its window another title: the
+//! its app and a desktop's name as the card is made, and again when one of
+//! them changed, so that what a card says is so when the person reads it. The
 //! act is for the window. A title is its program's to choose, so the app
 //! stands beside it, from the system's own records, and a program that is no
 //! app is named as one that calls itself something.
@@ -173,6 +173,30 @@ fn places(layout: Layout) -> &'static [&'static str] {
     }
 }
 
+/// `count` characters, with a comma between thousands.
+fn characters(count: usize) -> String {
+    let digits = count.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.char_indices() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    format!("{grouped} characters")
+}
+
+/// How many line breaks `text` has, if any, which the card shows as spaces: in
+/// a terminal each may run what stands before it.
+fn line_breaks(text: &str) -> Option<String> {
+    let count = text.matches(['\n', '\r']).count() - text.matches("\r\n").count();
+    match count {
+        0 => None,
+        1 => Some("with 1 line break".to_owned()),
+        _ => Some(format!("with {count} line breaks")),
+    }
+}
+
 /// `count` windows.
 fn windows(count: usize) -> String {
     if count == 1 { "1 window".to_owned() } else { format!("{count} windows") }
@@ -275,8 +299,19 @@ impl Writes {
         };
         parts.extend(more.map(|more| Part::Text(Words::new().say(more))));
         if let Said::Clipboard(text) = one {
+            let folded = self.whole.len();
             let words = self.short("The text", text);
-            parts.push(Part::Quote { whose: Words::new().say("The text:"), words });
+            // How much there is beside what shows, before anybody opens
+            // Details: a text that is pasted can run.
+            let breaks = line_breaks(text);
+            let whose = if self.whole.len() > folded {
+                let breaks = breaks.map_or_default(|breaks| format!(" {breaks}"));
+                let characters = characters(text.chars().count());
+                format!("The text, {characters}{breaks}, all under Details:")
+            } else {
+                breaks.map_or_else(|| "The text:".into(), |breaks| format!("The text, {breaks}:"))
+            };
+            parts.push(Part::Quote { whose: Words::new().say(whose), words });
         }
         parts
     }

@@ -2118,7 +2118,7 @@ pub(crate) mod sandbox {
             let under = folder.path == plan.home || !folder.shown.is_empty();
             lay(s, &folder.path, &folder.path, under, folder.write)?;
             for shown in &folder.shown {
-                lay(s, &shown.at, &shown.from, shown.way, shown.way)?;
+                lay(s, &shown.at, &shown.from, shown.how.is_under(), shown.how.is_way())?;
             }
         }
         // A port the person cannot open is not theirs to give.
@@ -2145,8 +2145,7 @@ pub(crate) mod sandbox {
         for (folder, write) in std::iter::once((&plan.data.own, true)).chain(others) {
             match &folder.handed {
                 Some(fd) => attach_handed(s, &folder.path, fd, write)?,
-                // In the home, if that is attached.
-                None if plan.given.home => {}
+                // On top of the home too, whose `app-data` is read alone.
                 None => attach(&folder.path, write)?,
             }
         }

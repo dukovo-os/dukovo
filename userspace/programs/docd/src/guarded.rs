@@ -4,8 +4,9 @@
 //! What an app does not change in a folder that it was handed, whatever the
 //! person thought of when they chose it: what the desktop runs or goes by
 //! ([`launchers::trusted`], ADR 1214), the notes of who changed a setting,
-//! which Put back goes by, and docd's own folder, which says what each app
-//! has.
+//! which Put back goes by, the folder that bundled(8) takes an app's data
+//! from as it first runs (ADR 1099), and docd's own folder, which says what
+//! each app has.
 //!
 //! A person who keeps their settings elsewhere has links on the way to them,
 //! so the names that the desktop goes by are followed to where the files are,
@@ -63,6 +64,7 @@ impl Guarded {
                 }
             }
         }
+        follow(&join(home, trusted::APP_DATA));
         let notes = Lately::file(Path::new(home));
         if let Some(folder) = notes.parent().and_then(Path::to_str) {
             follow(folder);

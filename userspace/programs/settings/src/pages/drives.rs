@@ -55,8 +55,8 @@ fn rows() -> Vec<Row> {
         choice(Files("drives.disc"), t!("plugged-disc"), drive()).ai(Ai::Change),
         note(t!("plugged-or")),
         own("drives", [], Shown::new)
-            .words(t!("drives-never"))
             .words(t!("drives-everyone"))
+            .words(t!("drives-never"))
             .ai(Ai::Read),
     ]
 }

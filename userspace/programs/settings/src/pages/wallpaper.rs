@@ -79,8 +79,8 @@ fn rows() -> Vec<Row> {
             .dimmed(one_sided)
             .ai(Ai::Change),
         own("screens", [SPAN, SCREENS], Screens::new)
-            .words(t!("screens-words"))
             .words(t!("span"))
+            .words(t!("screens-words"))
             .ai(Ai::Read),
         heading(t!("slide-show")),
         own("slides", [MINUTES, FOLDER], SlideShow::new)

@@ -313,6 +313,9 @@ pub struct Shell {
     pub drives: Drives,
     /// The cards the person is asked with (ADR 1048).
     pub cards: Cards,
+    /// Whether the person went to a window or another desktop, until the
+    /// desktop takes the keyboard off a card for it.
+    pub went_elsewhere: bool,
     /// The shortcuts that work from anywhere.
     pub shortcuts: Shortcuts,
     /// What apps may while they run, and the questions for it.
@@ -412,6 +415,7 @@ impl Shell {
             desktopd: Desktopd::new(display),
             drives: Drives::default(),
             cards: Cards::new(0),
+            went_elsewhere: false,
             shortcuts: Shortcuts::new(display, keys::typing(keymap::DEFAULT)),
             permissions: Permissions::new(display),
             captures: Captures::new(display),
@@ -978,6 +982,7 @@ impl Shell {
     /// another screen.
     pub fn change_desks(&mut self, screen: &str, change: Desk, along: Option<&Window>) {
         if self.turn_desks(screen, change, along) {
+            self.went_elsewhere = true;
             let last = self.windows.last_used_on(screen);
             let still = self.active.clone().filter(|window| self.windows.showing(window));
             self.focus(last.or(still).as_ref());
@@ -1091,9 +1096,11 @@ impl Shell {
         // that is kept above while the person works in another. One that no
         // input of theirs asked for shows behind theirs, and so does the
         // first of a program that is not to come up, unless the person asked
-        // for it since.
+        // for it since. While a card has the keyboard every other does: the
+        // window that had it has it back.
         let asked = self.first_shows(&window);
         let behind = match (self.waits_there(&window), asked) {
+            _ if self.cards.takes_keys() && self.active.is_some() => true,
             (Some(waits), _) => waits,
             (None, Some(asked)) => asked == Forward::Behind,
             (None, None) => self.is_of_quiet(&window) && !self.windows.is_of_used(&window),

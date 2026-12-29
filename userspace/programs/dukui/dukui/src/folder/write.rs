@@ -394,8 +394,8 @@ fn string(text: &str) -> String {
 pub(crate) mod tests {
     use super::{Bind, OtherFile, render, string};
     use crate::folder::{
-        ArgSchema, Card, CommandSchema, Field, GroupSchema, Owner, PromptSchema, QuerySchema,
-        Shape, TypeRef, Types, Variant,
+        ArgSchema, Card, CommandSchema, Entry, Field, GroupSchema, Owner, PromptSchema,
+        QuerySchema, Shape, TypeRef, Types, Variant,
     };
 
     pub(crate) fn command(name: &str) -> CommandSchema {
@@ -488,6 +488,7 @@ pub(crate) mod tests {
                     returns: TypeRef::of("list", summary),
                     uses: Vec::new(),
                     flags: Vec::new(),
+                    message: Entry::of("note-query-notes"),
                 },
                 QuerySchema {
                     name: "text".into(),
@@ -496,6 +497,7 @@ pub(crate) mod tests {
                     returns: TypeRef::Builtin("string"),
                     uses: Vec::new(),
                     flags: vec!["sensitive"],
+                    message: Entry::of("note-query-text"),
                 },
             ],
             stored: None,
@@ -503,6 +505,7 @@ pub(crate) mod tests {
                 name: "summarize-note".into(),
                 description: "Asks for a short summary of one note and the tasks it holds.".into(),
                 args: vec![arg("note", id)],
+                message: Entry::of("note-prompt-summarize-note"),
             }],
             types,
             undeclared: Vec::new(),
@@ -611,11 +614,11 @@ fields = [{ name = "id", type = "note-id" }, { name = "title", type = "string" }
     fn a_card_leaves_out_what_its_text_does_not_place() {
         let mut group = note_group();
         let order = group.types.declare::<u8>("order", |_| {
-            Shape::Variants(vec![Variant { name: "title".into(), fields: vec![] }])
+            Shape::Variants(vec![Variant { name: "title".into(), fields: vec![], label: None }])
         });
         let due = group.types.declare::<u16>("due", |_| {
             let on = Field { name: "value".into(), ty: TypeRef::Builtin("date") };
-            Shape::Variants(vec![Variant { name: "on".into(), fields: vec![on] }])
+            Shape::Variants(vec![Variant { name: "on".into(), fields: vec![on], label: None }])
         });
         let sort = CommandSchema {
             args: vec![

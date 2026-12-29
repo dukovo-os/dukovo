@@ -13,6 +13,7 @@ use crate::look::{link, small_heading};
 use crate::pictures::Own;
 use crate::run::Wanted;
 use crate::search::Hit;
+use crate::settings_pages::page_and_row;
 use crate::super_menu::{Heading, Row};
 
 /// How wide the list is beside the result that shows large.
@@ -140,7 +141,7 @@ impl SuperMenu {
                 let window = matches!(desk.wanted(line), Wanted::Command(_, false));
                 (!window).then(|| t!("in-a-terminal"))
             }
-            Target::Setting(id) => desk.page(id).map(|page| Text::data(&page.group)),
+            Target::Setting(id) => desk.place_in_settings(id).map(Text::data),
             Target::File(path) => self.file(path).map(|(item, _)| self.file_line(&item, is_best)),
             Target::AllFiles(_) => Some(t!("in-atlas")),
             Target::Sum(_) => Some(t!("sum-hint")),
@@ -150,13 +151,15 @@ impl SuperMenu {
     /// What the reader calls `row`.
     pub(super) fn result_name(&self, row: &Row) -> Text {
         let name = words_of(&row.hit);
-        // Its group alone does not say that it is a page.
-        if let Target::Setting(_) = row.hit.target {
-            return t!("result-setting", name = name);
-        }
-        match self.kind(&row.hit, row.best) {
-            Some(kind) => t!("result", name = name, kind = kind),
-            None => name,
+        let kind = self.kind(&row.hit, row.best);
+        match (&row.hit.target, kind) {
+            // The group of a page alone does not say that it is one.
+            (Target::Setting(id), Some(page)) if page_and_row(id).1.is_some() => {
+                t!("result-setting-on", name = name, page = page)
+            }
+            (Target::Setting(_), _) => t!("result-setting", name = name),
+            (_, Some(kind)) => t!("result", name = name, kind = kind),
+            (_, None) => name,
         }
     }
 

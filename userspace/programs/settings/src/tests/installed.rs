@@ -7,7 +7,9 @@
 use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 
+use accounts::request::Request;
 use launchers::adds::{Values, document};
+use launchers::clear::Clear;
 use launchers::permitted::{App, Give, Permission, Permitted, Stands, Take, When};
 use manifest::bundle::settings::value::SettingValue;
 
@@ -78,6 +80,8 @@ pub(super) struct Holds {
     /// Whether it answers nothing about it, and whom it tells.
     pub(super) is_silent: bool,
     pub(super) follow: Vec<UnixStream>,
+    /// The file with what bundle(1) says of how an app came here.
+    pub(super) facts: PathBuf,
 }
 
 impl Holds {
@@ -127,12 +131,22 @@ impl Holds {
     }
 }
 
+/// Has bundle(1) say, by the file `facts`, that an app keeps `files` files of
+/// `bytes` bytes.
+fn keeps(facts: &Path, bytes: u64, files: u64) {
+    let says = json!({
+        "publisher": "Example Works", "installed": "2026-01-03T09:00:00Z",
+        "data_size": {"bytes": bytes, "files": files, "complete": true},
+    });
+    fs::write(facts, says.to_string()).unwrap();
+}
+
 /// bundled with the app of [`water`] and one that adds nothing, and what
 /// bundle(1) says of how an app came here.
-pub(super) fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
-    let facts = r#"{"publisher": "Example Works", "installed": "2026-01-03T09:00:00Z",
-        "data_size": {"bytes": 1400000000, "files": 1204, "complete": true}}"#;
-    program(&folder.files().computer.bundle, &format!("echo '{facts}'"));
+pub(super) fn plays(folder: &Folder, mut holds: Holds) -> Arc<Mutex<Holds>> {
+    holds.facts = folder.path().join("facts.json");
+    keeps(&holds.facts, 1_400_000_000, 1204);
+    program(&folder.files().computer.bundle, &format!("cat '{}'", holds.facts.display()));
     let holds = Arc::new(Mutex::new(holds));
     let socket = UnixListener::bind(folder.files().bundled).unwrap();
     let its = Arc::clone(&holds);
@@ -199,6 +213,15 @@ fn answer(asked: &str, holds: &mut Holds) -> String {
         ["press-button", WATER, words @ ..] => {
             holds.pressed.push(words.join(" "));
             holds.refuses.map_or("ok\n".into(), |why| format!("error {why}\n"))
+        }
+        ["clear-app-data", its @ ..] => {
+            holds.asked.push(words.join(" "));
+            if let Some(why) = holds.refuses {
+                return format!("error {why}\n");
+            }
+            assert_eq!(Clear::read(its).unwrap().id, WATER);
+            keeps(&holds.facts, 0, 0);
+            "ok\n".into()
         }
         ["app-permissions", ..] if holds.is_silent => String::new(),
         ["app-permissions"] => holds.permitted() + "ok\n",
@@ -704,6 +727,133 @@ fn an_app_s_page_has_what_it_may_use_and_what_it_keeps() {
     stage.app.snapshot("installed-may-use-narrow");
 }
 
+/// The window on the page of Water, with the question before what it keeps is
+/// deleted.
+fn on_clear(holds: Holds) -> (Stage, Arc<Mutex<Holds>>) {
+    let (mut stage, holds) = on_water(holds);
+    stage.until(|app| app.names(Role::Button).iter().any(|name| name == "Clear…"));
+    stage.app.click(Role::Button, "Clear…");
+    stage.app.settle();
+    (stage, holds)
+}
+
+#[test]
+fn what_an_app_keeps_is_deleted_once_the_person_knows_how_much_it_is() {
+    let (mut stage, holds) = on_clear(Holds::default());
+    stage.app.expect(Role::Heading, "Delete what Water keeps?");
+    let _ = stage.app.find_containing(Role::Label, "1,204 files, 1.4 GB, are deleted");
+    assert!(
+        !stage.app.find(Role::CheckBox, "Delete its passwords in your keyring too").is_checked()
+    );
+    stage.app.check_accessibility();
+    stage.app.snapshot("installed-clear");
+    stage.app.click(Role::Button, "Cancel");
+    stage.app.settle();
+    stage.app.expect_none(Role::Heading, "Delete what Water keeps?");
+    assert!(holds.lock().unwrap().asked.is_empty());
+
+    stage.app.click(Role::Button, "Clear…");
+    stage.app.settle();
+    // bundled does not answer before this lock is let go.
+    let goes_on = holds.lock().unwrap();
+    stage.app.click(Role::Button, "Delete");
+    let has =
+        |app: &mut TestApp, words: &str| app.names(Role::Label).iter().any(|name| name == words);
+    stage.while_it_waits(|app| has(app, "They are being deleted"));
+    stage.app.expect(Role::Label, "1.4 GB");
+    assert!(!stage.app.find(Role::Button, "Clear…").is_enabled());
+    drop(goes_on);
+    stage.until(|app| has(app, "0 files"));
+    assert!(!stage.app.find(Role::Button, "Clear…").is_enabled());
+    // The last word is the number of the press. No authd was asked: the folder
+    // of the test has none, and that would be said.
+    assert_eq!(holds.lock().unwrap().asked, ["clear-app-data org.example.water 0"]);
+    assert!(stage.app.names(Role::Alert).is_empty());
+}
+
+#[test]
+fn what_an_app_keeps_in_the_keyring_goes_only_with_the_box_ticked_and_only_its_own() {
+    let (mut stage, holds) = on_clear(Holds::default());
+    let authd = UnixListener::bind(stage.folder.files().computer.authd).unwrap();
+    let asked = thread::spawn(move || {
+        let mut asked = Vec::new();
+        for answer in ["ok app org.example.water key\tmine\tapp org.example.notes key\n", "ok\n"] {
+            let (mut stream, _) = authd.accept().unwrap();
+            let mut request = Vec::new();
+            stream.read_to_end(&mut request).unwrap();
+            stream.write_all(answer.as_bytes()).unwrap();
+            asked.push(request);
+        }
+        asked
+    });
+    stage.app.click(Role::CheckBox, "Delete its passwords in your keyring too");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Delete");
+    let removes = Request::KeyringRemove { name: "app org.example.water key".into() };
+    assert_eq!(asked.join().unwrap(), [Request::KeyringList.encode(), removes.encode()]);
+    stage.until(|app| app.names(Role::Label).iter().any(|name| name == "0 files"));
+    assert_eq!(holds.lock().unwrap().asked.len(), 1);
+}
+
+#[test]
+fn passwords_that_stay_in_the_keyring_can_be_deleted_though_the_files_are_gone() {
+    let (mut stage, holds) = on_clear(Holds::default());
+    let authd = UnixListener::bind(stage.folder.files().computer.authd).unwrap();
+    let answers = thread::spawn(move || {
+        for answer in ["no the keyring is locked\n", "ok app org.example.water key\n", "ok\n"] {
+            let (mut stream, _) = authd.accept().unwrap();
+            stream.read_to_end(&mut Vec::new()).unwrap();
+            stream.write_all(answer.as_bytes()).unwrap();
+        }
+    });
+    let deletes = |stage: &mut Stage| {
+        stage.app.click(Role::CheckBox, "Delete its passwords in your keyring too");
+        stage.app.settle();
+        stage.app.click(Role::Button, "Delete");
+    };
+    deletes(&mut stage);
+    stage.until(|app| app.names(Role::Label).iter().any(|name| name == "0 files"));
+    let stays = "Its passwords stay in your keyring: the keyring is locked";
+    let _ = stage.app.find_containing(Role::Alert, stays);
+    stage.app.click(Role::Button, "Clear…");
+    stage.app.settle();
+    deletes(&mut stage);
+    stage.until(|app| app.names(Role::Alert).is_empty());
+    answers.join().unwrap();
+    stage.until(|app| !app.find(Role::Button, "Clear…").is_enabled());
+    assert_eq!(holds.lock().unwrap().asked.len(), 2);
+}
+
+#[test]
+fn what_stays_of_what_an_app_keeps_is_said_and_nothing_shows_as_deleted() {
+    let refuses = Some("org.example.water still runs");
+    let (mut stage, _) = on_clear(Holds { refuses, ..Holds::default() });
+    stage.app.click(Role::CheckBox, "Delete its passwords in your keyring too");
+    stage.app.settle();
+    stage.app.click(Role::Button, "Delete");
+    stage.app.settle();
+    // Of the keyring, whose authd is not there, nothing is said: it was not
+    // come to.
+    let said = "Not all that it keeps is deleted: org.example.water still runs";
+    let _ = stage.app.find_containing(Role::Alert, said);
+    stage.app.expect(Role::Label, "1,204 files");
+    assert!(stage.app.find(Role::Button, "Clear…").is_enabled());
+}
+
+#[test]
+fn what_the_services_of_an_app_keep_for_everyone_is_not_for_one_person_to_delete() {
+    let (mut stage, holds) = on_installed(Holds::default());
+    let facts = holds.lock().unwrap().facts.clone();
+    let says = json!({
+        "for_everyone": true, "service_list": [{"name": "main"}],
+        "data_size": {"bytes": 5000, "files": 7, "complete": true},
+    });
+    fs::write(facts, says.to_string()).unwrap();
+    stage.app.click(Role::Link, "Water");
+    stage.until(|app| app.names(Role::Label).iter().any(|name| name == "7 files"));
+    stage.app.expect_none(Role::Button, "Clear…");
+}
+
 #[test]
 fn a_box_on_an_app_s_page_gives_and_takes_as_on_the_page_of_permissions() {
     let (mut stage, holds) = on_what_water_may();
@@ -772,7 +922,8 @@ fn no_client_has_an_app_s_page_or_a_box_of_it() {
     let (mut stage, holds) = on_what_water_may();
     let of_page = crate::ai::settings().into_iter().filter(|its| its.page == "installed-apps");
     assert!(of_page.map(|its| its.ai).all(|ai| ai == crate::ai::Ai::Never));
-    for command in ["permissions.allow", "permissions.answer", "installed.press"] {
+    let own = ["installed.press", "installed.clear", "installed.clear-so"];
+    for command in ["permissions.allow", "permissions.answer"].into_iter().chain(own) {
         let call = stage.app.mcp_call(command, json!({"id": WATER, "on": false}));
         stage.app.settle();
         assert!(!call.result().is_ok(), "{command}");

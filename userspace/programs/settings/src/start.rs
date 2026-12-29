@@ -30,8 +30,9 @@ use sysapi::deadline::Deadline;
 /// a command of the person's.
 const SAYS_IN: Duration = Duration::from_secs(30);
 
-/// The most bytes of its answer that are read.
-const ANSWER_MOST: u64 = 4096;
+/// The most bytes of its answer that are read: more than the names of a full
+/// keyring take.
+const ANSWER_MOST: u64 = 512 * 1024;
 
 /// The ID of Atlas's launcher.
 const ATLAS: &str = "atlas";
@@ -208,6 +209,15 @@ fn atlas_task(number: u64, task: &str, folder: Option<&str>) -> Request {
 
 /// Has the authd at `socket` do `request`.
 fn asks(socket: &Path, request: &Request) -> Result<(), String> {
+    says(socket, request).map(drop)
+}
+
+/// What the authd at `socket` answers to `request`, once it is done.
+///
+/// # Errors
+///
+/// Why it is not done, in words.
+pub(crate) fn says(socket: &Path, request: &Request) -> Result<String, String> {
     let ask = || -> io::Result<String> {
         let link = UnixStream::connect(socket)?;
         let mut stream = Deadline::new(&link, SAYS_IN)?;
@@ -218,7 +228,7 @@ fn asks(socket: &Path, request: &Request) -> Result<(), String> {
         Ok(said)
     };
     match Answer::decode(&ask().map_err(|why| why.to_string())?) {
-        Answer::Done(_) => Ok(()),
+        Answer::Done(said) => Ok(said),
         Answer::Refused(why) => match ScreenRefusal::decode(&why) {
             ScreenRefusal::Failed(why) => Err(why),
             _ => Err(why),

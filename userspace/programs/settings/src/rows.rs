@@ -110,6 +110,20 @@ struct Lets {
     ai: Ai,
 }
 
+/// A setting of a row by itself, as the desktop's search lists it.
+pub(crate) struct Single {
+    /// The name of its key, or the row's own.
+    pub(crate) name: &'static str,
+    /// What it is called.
+    pub(crate) title: Text,
+    /// What else finds it.
+    pub(crate) words: Vec<Text>,
+    /// Whether it is there, if the computer or another setting says so.
+    pub(crate) there: Option<fn(&Store) -> bool>,
+    /// Whether it is a box of the row, which has the name of its key.
+    pub(crate) is_box: bool,
+}
+
 /// Why a row is dimmed, by the settings as they are.
 type Why = fn(&Store) -> Option<Text>;
 
@@ -746,6 +760,44 @@ impl Row {
         };
         let shown = self.label.iter().chain(&self.spoken).cloned();
         shown.chain(its).chain(self.words.iter().cloned()).chain(self.also.clone()).collect()
+    }
+
+    /// Its settings, each called what it is called where nothing stands around
+    /// it. An element of a page's own is one, and so is each thing that it
+    /// changes by a name of its own.
+    pub(crate) fn singles(&self) -> Vec<Single> {
+        let Some(name) = self.name() else { return Vec::new() };
+        let one =
+            |name, title, words| Single { name, title, words, there: self.there, is_box: false };
+        // What else is said of the whole row finds each of its settings.
+        let of_all: Vec<Text> = self.words.iter().chain(&self.also).cloned().collect();
+        let flag = |key: &Key, words: &Text| {
+            let title = match &self.label {
+                Some(label) => t!("found-headed", heading = label.clone(), row = words.clone()),
+                None => words.clone(),
+            };
+            Single { is_box: true, ..one(key.name(), title, of_all.clone()) }
+        };
+        match &self.kind {
+            Kind::Flags { flags, .. } if flags.len() > 1 || self.spoken.is_none() => {
+                flags.iter().map(|(key, words)| flag(key, words)).collect()
+            }
+            Kind::Words(flags) => flags.iter().map(|(key, words, ..)| flag(key, words)).collect(),
+            kind => {
+                let own = match kind {
+                    Kind::Slider(slide) => Some(slide.label.clone()),
+                    _ => self.spoken.clone().or_else(|| self.title()),
+                };
+                let own = own.map(|title| one(name, title, self.found_by()));
+                let lets = self.lets.iter().map(|its| (its.key.name(), &its.title, None));
+                let whole = self.whole.iter().map(|its| (its.key, &its.title, its.there));
+                let its = lets.chain(whole).map(|(name, title, there)| Single {
+                    there: there.or(self.there),
+                    ..one(name, title.clone(), Vec::new())
+                });
+                own.into_iter().chain(its).collect()
+            }
+        }
     }
 
     /// What else people call it.

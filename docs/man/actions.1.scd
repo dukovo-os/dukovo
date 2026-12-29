@@ -148,7 +148,9 @@ password there. What it writes to a file or a pipe is not looked at.
 
 What decides what starts is not written from a box, also where a folder that
 you picked holds it: the settings of the desktop and launchers, what shells
-read as they start, and git's own settings in your home. Keys are not there.
+read as they start, and git's own settings in your home. Nor is a folder put in
+_~/app-data_, which an app that you install later could take for its data. Keys
+are not there.
 *What a program writes in your folders is run by you, if you build or start
 it later*, and git runs what a repository's own settings and hooks name: look
 at the changes first, as at those of anybody else.
@@ -158,7 +160,11 @@ _name_ starts it again as it was made. With the options for a box that is
 there, the box is changed. A folder cannot be a link, your home folder or a
 folder that holds it, one of the system's, or one in another folder of the
 box. One that was moved or became a link is said as the box starts, and it
-does not start.
+does not start. Nor does it where a folder has another name (*ln*(1)) of one of
+your keys, or of a file that decides what starts: both names are said, and you
+delete one of them. The same goes for a folder that a link in _~/.ssh_,
+_~/.config/git_ or another such folder leads into, as where you keep your
+settings in a folder of their own.
 
 What you allow a client in a box is kept for the box, with its folders, its
 program and whether it has the internet, and holds the next time it starts.
@@ -167,7 +173,8 @@ a client by its program and the box: *agent in the box Code*. That is so for a
 box which you start by a line you type. The clients in one that a script
 starts are asked about as programs of the terminal.
 
-The box ends with its program, and whatever that left running. *remove* takes
+The box ends with its program, and whatever that left running, and so it does if
+*actions box* itself is killed. *remove* takes
 the box and its home folder away. Your folders stay, and what you allowed
 stays in the list until you take it back.
 

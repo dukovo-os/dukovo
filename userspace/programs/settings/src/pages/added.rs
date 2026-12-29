@@ -85,7 +85,10 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         note(t!("own-programs-note")),
-        own("own-programs", [], List::new).words(t!("own-programs-words")).ai(Ai::Never),
+        own("own-programs", [], List::new)
+            .words(t!("own-programs"))
+            .words(t!("own-programs-words"))
+            .ai(Ai::Never),
     ]
 }
 

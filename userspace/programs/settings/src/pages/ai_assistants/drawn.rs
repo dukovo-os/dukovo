@@ -74,11 +74,17 @@ impl Assistants {
     fn seen(&self, seen: &Seen) -> Element<AssistantsCommand> {
         let stopped = seen.all.stopped.then(|| info_bar(InfoKind::Warning, t!("ai-stopped")));
         let stopped = stopped.map(|bar| bar.into_element().key("stopped"));
+        let not_kept = (!seen.all.not_kept.is_empty()).then(|| {
+            let what = words::names(seen.all.not_kept.iter().map(String::as_str));
+            info_bar(InfoKind::Warning, t!("ai-not-kept", what = what)).into_element()
+        });
+        let not_kept = not_kept.map(|bar| bar.key("not-kept"));
         let Some(client) = self.chosen(seen) else {
             let none = status_page("starred", t!("ai-none"))
                 .description(t!("ai-about"))
                 .command(AssistantsCommand::How);
-            let parts = stopped.into_iter().chain([none.into_element().key("none")]);
+            let none = none.into_element().key("none");
+            let parts = stopped.into_iter().chain(not_kept).chain([none]);
             return col(parts).spacing(14.0).width(Length::Fill);
         };
         let clients = seen.clients.iter().map(|client| self.client(client, seen));
@@ -87,6 +93,7 @@ impl Assistants {
         let parts = [
             stopped.is_none().then(|| about().key("about")),
             stopped,
+            not_kept,
             Some(clients),
             matches!(client.kind, Kind::Program).then(|| outside(client).key("outside")),
             self.app_of(client).map(|app| self.may(client, app, seen).key("may")),
@@ -236,6 +243,12 @@ impl Assistants {
     }
 
     fn did(&self, done: &Done, note: Option<&Line>) -> BoxLine<AssistantsCommand> {
+        let when = text(words::when(done.at, self.now)).caption();
+        if done.more > 0 {
+            return box_line(text(t!("ai-more-done", count = done.more)))
+                .before(when)
+                .icon(self.picture(&done.app));
+        }
         let what = match note {
             Some(line) => home::said_whole(line),
             None if done.ran => Text::data(&done.title),
@@ -250,7 +263,7 @@ impl Assistants {
             press(Face::Link, t!("ai-put-back"), back).spoken(of)
         });
         box_line(text(what))
-            .before(text(words::when(done.at, self.now)).caption())
+            .before(when)
             .icon(self.picture(&done.app))
             .beside(text(words::answer(done)).caption())
             .at_end(back.map_or_else(Element::empty, IntoElement::into_element))
@@ -369,7 +382,7 @@ mod tests {
 
     fn done(at: u64, app: &str) -> Done {
         let [app, name, action, title] = [app, "App", "a.b", "Do it"].map(str::to_owned);
-        Done { at, app, name, action, title, answer: Answer::Yes, ran: true }
+        Done { at, app, name, action, title, answer: Answer::Yes, ran: true, more: 0 }
     }
 
     fn line(number: u64, at: u64, client: Option<&str>) -> Line {

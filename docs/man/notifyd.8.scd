@@ -252,7 +252,8 @@ notifyd keeps who turned do not disturb on or off by hand last: *turned* in
 the settings says when, whether it was on before, and which AI client asked
 for it, if one did, for as long as that holds. The change
 *"do-not-disturb-back"* gives back what was chosen before. The desktop names
-the client, with *"do-not-disturb-for"*.
+the client, with *"do-not-disturb-for"*: that is its word, and any program of
+the person's could say it, so Settings shows the name as what a program said.
 
 The settings name 256 senders at most, with 7 KiB of names. One that the
 person chose nothing about, and of which nothing is kept, makes room.

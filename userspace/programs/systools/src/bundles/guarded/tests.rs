@@ -57,7 +57,11 @@ impl Users {
         let shown = Guarded::of(&self.home()).within(root, given);
         let line = |shown: &Shown| {
             let at = shown.at.strip_prefix(&format!("{root}/")).unwrap_or(&shown.at);
-            let way = if shown.way { "way " } else { "" };
+            let way = match shown.how {
+                How::Way => "way ",
+                How::Under => "under ",
+                How::Alone => "",
+            };
             format!("{at} = {way}{}", short(&shown.from))
         };
         shown.iter().map(line).collect()
@@ -106,6 +110,39 @@ fn every_place_that_docd_keeps_as_it_is_is_kept_here_too() {
     assert_eq!(of(true), launchers::trusted::SETTINGS);
     let folders: Vec<_> = launchers::trusted::FOLDERS.into_iter().chain([NOTES]).collect();
     assert_eq!(of(false), folders);
+}
+
+#[test]
+fn the_folder_that_apps_data_comes_from_is_read_alone_under_the_apps_own() {
+    let users = plain("app-data");
+    let home = users.home();
+    // Where there is none the name is the view's own, as the app's own data is
+    // attached in it.
+    assert_eq!(users.within(&home), PLAIN);
+    users.folder("app-data/linux");
+    let shown = users.within(&home);
+    assert_eq!(shown.len(), PLAIN.len() + 1);
+    assert!(shown.contains(&"app-data = under app-data".into()), "{shown:#?}");
+    assert!(Guarded::of(&home).reads_alone(&home, &users.path("ana/app-data/notes")));
+    // The folder given by itself, and one in it.
+    for name in ["app-data", "app-data/linux"] {
+        let root = users.path(&format!("ana/{name}"));
+        assert_eq!(users.within(&root), [format!("{root} = {name}")]);
+    }
+}
+
+#[test]
+fn a_box_with_the_home_puts_nothing_where_apps_data_comes_from() {
+    let users = plain("app-data-box");
+    let home = users.home();
+    let data = |users: &Users| {
+        let shown = Guarded::of_box(&home).within(&home, &[(home.clone(), true)]);
+        let found = shown.into_iter().filter(|shown| shown.at == users.path("ana/app-data"));
+        found.map(|shown| (shown.from, shown.how)).collect::<Vec<_>>()
+    };
+    assert_eq!(data(&users), [(NOTHING.into(), How::Alone)]);
+    users.folder("app-data");
+    assert_eq!(data(&users), [(users.path("ana/app-data"), How::Alone)]);
 }
 
 #[test]

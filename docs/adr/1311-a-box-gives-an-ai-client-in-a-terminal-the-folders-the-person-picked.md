@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1311. A box gives an AI client in a terminal the folders the person picked, and nothing else of theirs
 
-- Status: Accepted
+- Status: Accepted; a folder with another name of a key or of a file that decides what starts is refused, and a box ends with a runner that is killed (2026-12-29; see Decision)
 - Date: 2026-12-29
 
 ## Context
@@ -111,6 +111,17 @@ that is such a place or that a link of one leads to, the home, a folder that
 holds the home, one of the system's and a link are refused with the reason. At
 each start the folders are checked again, and the runner opens each a step at a
 time and through no link.
+
+**A folder with another name of such a file is refused.** A hard link to
+`~/.ssh/id_ed25519` in a picked folder is the key, whatever the view does with
+the name in `~/.ssh`. So where a guarded file has more than one name, the picked
+folders are looked through for it, up to 400,000 names, and past that the box
+does not start either. The person hears both names, and chooses which goes.
+
+**A box ends with its runner, however that ends.** A process beside the runner
+holds the run's domain and one end of a pipe, whose other end is the runner's
+alone. When the pipe closes it ends the domain. So `kill -9` on `actions box`
+leaves nothing running that the person does not see.
 
 **`.git/hooks` in a picked folder is written.** A repository's own `config`
 names programs too (`core.fsmonitor`, `core.hooksPath`, aliases), and so do a

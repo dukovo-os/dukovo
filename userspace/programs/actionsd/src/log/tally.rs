@@ -6,9 +6,10 @@
 //!
 //! The log is read for it once, a part at a time, when a page first asks
 //! ([`Log::counts`]), and each record is counted as it is written from then
-//! on. Records from before the log had a client's key count for nobody. A
-//! count that is too low after the service started anew says that a file of the
-//! log does not read.
+//! on, also one that is counted in place of being written. Records from before
+//! the log had a client's key count for nobody. A count that is too low after
+//! the service started anew says that a file of the log does not read, or that
+//! the day's was full.
 
 use std::collections::{BTreeMap, VecDeque};
 
@@ -97,6 +98,7 @@ impl Log {
             // At once, so that no record is written in between.
             if reading.is_over() {
                 self.counted = Counted::All(std::mem::take(tally));
+                self.count_waiting();
             }
         }
         Ok(match &self.counted {
@@ -120,7 +122,26 @@ impl Tally {
 
     fn take(&mut self, record: &Record) {
         let By::Client { key, .. } = &record.by else { return };
-        let Some(did) = did(record).filter(|_| !key.is_empty()) else { return };
+        if key.is_empty() {
+            return;
+        }
+        // Of calls that were only counted it is not known what they were.
+        if let What::More { ran, .. } = record.what {
+            return self.of(key).ran(record.at, ran);
+        }
+        let Some(did) = did(record) else { return };
+        let of = self.of(key);
+        if did.ran {
+            of.ran(did.at, 1);
+        }
+        if of.last.len() >= LAST_MOST {
+            of.last.pop_front();
+        }
+        of.last.push_back(did);
+    }
+
+    /// What it has of the client with this `key`, which may be new.
+    fn of(&mut self, key: &str) -> &mut Of {
         if !self.clients.contains_key(key) && self.clients.len() >= CLIENTS_MOST {
             let last =
                 |of: &Of| (of.last.iter().any(|did| did.ran), of.last.back().map(|did| did.at));
@@ -129,18 +150,18 @@ impl Tally {
                 self.clients.remove(&oldest);
             }
         }
-        let of = self.clients.entry(key.clone()).or_default();
-        if did.ran {
-            let day = day(did.at);
-            if of.day != day {
-                (of.day, of.ran) = (day, 0);
-            }
-            of.ran = of.ran.saturating_add(1);
+        self.clients.entry(key.to_owned()).or_default()
+    }
+}
+
+impl Of {
+    /// `count` of its actions ran at `at`.
+    fn ran(&mut self, at: u64, count: u32) {
+        let day = day(at);
+        if self.day != day {
+            (self.day, self.ran) = (day, 0);
         }
-        if of.last.len() >= LAST_MOST {
-            of.last.pop_front();
-        }
-        of.last.push_back(did);
+        self.ran = self.ran.saturating_add(count);
     }
 }
 

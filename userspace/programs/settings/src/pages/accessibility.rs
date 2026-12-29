@@ -120,7 +120,7 @@ fn seeing() -> Vec<Row> {
             .ai(Ai::Change)
             .reads(),
         own("magnifier", [FOLLOW], Magnifier::new)
-            .words(t!("magnifier"))
+            .words(t!("found-headed", heading = t!("magnifier"), row = t!("follows")))
             .words(t!("follow-focus"))
             .words(t!("follow-caret"))
             .ai(Ai::Read)

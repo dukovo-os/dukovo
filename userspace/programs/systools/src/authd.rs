@@ -565,7 +565,7 @@ mod pictures;
 mod plans;
 pub(crate) mod proofs;
 mod rescue_mode;
-mod run_notes;
+pub(crate) mod run_notes;
 mod runs;
 mod screens;
 mod served;

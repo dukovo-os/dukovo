@@ -185,7 +185,7 @@ fn a_chain_that_two_clients_of_one_name_may_have_begun_is_logged_as_neither_s() 
 }
 
 #[test]
-fn an_app_has_so_many_notes_a_minute_and_one_that_says_there_were_more() {
+fn an_app_has_so_many_notes_a_minute_a_count_of_the_rest_and_one_that_says_there_were_more() {
     let mut world = World::new("noted-most");
     let client = world.person_with(5, &[&notes()]);
     world.call(client, &notes(), "note.show", &note("7"));
@@ -203,11 +203,15 @@ fn an_app_has_so_many_notes_a_minute_and_one_that_says_there_were_more() {
         world.app_says(link, noted());
     }
     let log = world.log();
-    assert_eq!(log.len() - before, 1001);
+    // A chain that was not copied changed nothing, so a hundred are written.
+    assert_eq!(log.len() - before, 101);
     assert!(matches!(log.last().unwrap().what, What::Lost { .. }));
     world.wait(MINUTE);
     world.app_says(link, noted());
-    assert!(matches!(world.log().last().unwrap().what, What::Chain { .. }));
+    let log = world.log();
+    let counts = |record: &Record| matches!(record.what, What::More { calls: 900, ran: 0 });
+    assert_eq!(log.iter().filter(|record| counts(record)).count(), 1, "{:?}", log.last());
+    assert!(matches!(log.last().unwrap().what, What::Chain { .. }));
 }
 
 #[test]

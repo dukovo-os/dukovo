@@ -390,6 +390,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	version, after *new:*, when its publisher said: the first 300 characters
 	of it.
 
+	*--unasked* is for *updated*(8), which asks each day by itself: root
+	says with it that no person did, and *bundled*(8) notes the servers it
+	asks for Settings' Overview.
+
 *update* [_id_...] *--for-everyone* *--tonight* [*--yes*]
 	Asks, through *elevate*(8), that the update of each _id_ given, or of
 	every app everyone has that has one, is installed in tonight's
@@ -953,7 +957,10 @@ real path:
   The two files are those of the program's start, whatever *settings*(1)
   writes since. A name there that has nothing yet is an empty device, as
   are the names beside the two files that their writers use: the lock's,
-  such as _.windowd.json.lock_, and the new version's. A link on the way
+  such as _.windowd.json.lock_, and the new version's. _~/app-data_ is there to
+  read alone too, but for the app's own folder in it: a folder that the app
+  put there could become the data of an app that you install later. A link on
+  the way
   that leads to a folder the program is not given, as from _~/.config_ to
   one in _/shared_, is an empty device too.
   One of these files that has a second name elsewhere in your home (*ln*(1))
@@ -1540,15 +1547,16 @@ sign such apps of yours, this computer's own first:
 	Where it is, and where its data is, in words.
 
 *data_size*
-	What the data of its services takes, as *bundled* measured it, or
-	*null* where nothing was measured: for a bundle installed for you
-	alone, and until the first measure after it was installed. An object:
+	What the data of its services takes, as *bundled* measured it last, or,
+	for a bundle that has no services or that you alone have, what it keeps
+	for you, measured as you ask. *null* where nothing was measured. An
+	object:
 	*bytes*, the space the files take on the disk, counted by the blocks
 	they use, a file with two names once, a link as itself; *files*, how
 	many files; *complete*, *false* when the walk was ended by its limits
 	and the count is no more than that (the sheet says "at least"); and
-	*measured_ms*, when, in milliseconds since 1970. It is as old as the
-	last measure, a day at most; *info* measures nothing.
+	*measured_ms*, when, in milliseconds since 1970: for the data of
+	services a day ago at most.
 
 *developed*
 	As in *list*. *installed* is then when the app last ran.

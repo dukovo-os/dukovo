@@ -20,6 +20,13 @@
 //! elevated dialog. A card, a panel, the lock screen and the secure screen
 //! are no windows here and have no number.
 //!
+//! **A hand on the pointer comes first.** An act nobody was asked about
+//! ([`Yes::Before`]) comes at a moment the client chose, so it does nothing to
+//! windows while a button is held, and nothing that puts another window under
+//! the pointer until the hand has rested ([`Shell::meets_a_hand`]): the click
+//! that is on its way would land there. The client hears that the person is
+//! busy, and may try again.
+//!
 //! **How a call gets there.** desktopd offers commands as any app does.
 //! windowd started both it and actionsd, so it makes the two ends of the
 //! connection between them itself ([`Shell::join_the_desktop`]): neither has
@@ -45,6 +52,7 @@ use window_protocols::consent::object;
 use window_protocols::shell::{Acted, manager};
 
 use crate::manager::close;
+use crate::presses::uppermost;
 use crate::shell::Shell;
 use crate::shell_protocol::serials::STARTS_MOST;
 use crate::windows::Windows;
@@ -244,6 +252,9 @@ impl Shell {
             None => Err("its serial is not good, or no longer"),
             Some(_) if self.desktopd.may_start().is_err() => Err("the session is not in use"),
             Some(given) if !self.allows(&given.acts) => Err("it cannot be done any more"),
+            Some(given) if given.yes == Yes::Before && self.meets_a_hand(&given.acts) => {
+                return self.desktopd.say_acted(serial, Acted::Busy);
+            }
             Some(given) => Ok(given),
         };
         let Given { acts, yes, name, client, .. } = match outcome {
@@ -349,12 +360,60 @@ impl Shell {
     /// Whether an act to which the person said `yes` may take the keyboard
     /// from where they work: not while they type and were not asked, or what
     /// they type would go where they do not look for it. A card that has the
-    /// keyboard keeps it however long they read: the Enter that is to answer it
-    /// would go to a window.
+    /// keyboard keeps it however long they read, and whatever they said yes to
+    /// before: the Enter that is to answer it would go to a window.
     fn may_take_keys(&self, yes: Yes) -> bool {
         let since = monotonic_ns().saturating_sub(PAUSES_NS);
-        let is_at_work = self.cards.takes_keys() || self.clipboard.inputs.is_at_work_since(since);
-        yes == Yes::OnCard || !is_at_work
+        let is_at_work = self.clipboard.inputs.is_at_work_since(since);
+        !self.cards.takes_keys() && (yes == Yes::OnCard || !is_at_work)
+    }
+
+    /// Whether one of `acts`, which nobody was asked about, has to wait for the
+    /// person's hand: any that is for windows while a button is held, since a
+    /// press under way is for what was there as it began; and, until the hand
+    /// has rested for [`PAUSES_NS`], one that has another window lie under the
+    /// pointer, where the next click would land.
+    fn meets_a_hand(&self, acts: &[Act]) -> bool {
+        let hand = &self.clipboard.inputs.hand;
+        if hand.holds || self.clipboard.drags() {
+            return acts.iter().any(is_for_windows);
+        }
+        let since = monotonic_ns().saturating_sub(PAUSES_NS);
+        hand.last.is_some_and(|at| at > since) && acts.iter().any(|act| self.swaps_pointed(act))
+    }
+
+    /// Whether `act` can have another window lie under the pointer.
+    fn swaps_pointed(&self, act: &Act) -> bool {
+        let windows = &self.windows;
+        let at = self.pointer_at();
+        let under = uppermost(windows, at);
+        let is_pointed_at = |window: &Window| {
+            under.as_ref().is_some_and(|under| windows.root(under) == windows.root(window))
+        };
+        let points_on = |screen: &str| windows.screen_name_at(at).is_none_or(|on| on == screen);
+        let comes = |desktop: &Desktop| {
+            let shown = windows.shown_desk(&desktop.screen);
+            points_on(&desktop.screen) && place_of(windows, desktop) != Some(shown)
+        };
+        match act {
+            Act::Show { window } => windows.for_client(*window).is_some_and(|framed| {
+                let shows = windows.shown_desk(framed.screen()) == framed.desk();
+                let covers = || windows.family_covers(&framed.window, at);
+                !is_pointed_at(&framed.window)
+                    && ((!shows && points_on(framed.screen())) || covers())
+            }),
+            Act::Minimize { window } | Act::Close { window } => {
+                windows.for_client(*window).is_some_and(|framed| is_pointed_at(&framed.window))
+            }
+            Act::MoveToDesktop { window, .. } => {
+                windows.for_client(*window).is_some_and(|framed| {
+                    is_pointed_at(&framed.window) || windows.family_covers(&framed.window, at)
+                })
+            }
+            Act::Arrange { screen, .. } => points_on(screen),
+            Act::SwitchDesktop { to } => comes(to),
+            _ => false,
+        }
     }
 
     /// Gives the keyboard to the next window if the one that has it shows no
@@ -377,6 +436,28 @@ impl Shell {
         self.show_desk(&screen, desk);
         self.windows.unminimize(window);
         self.windows.raise_family(window);
+    }
+}
+
+/// Whether `act` is one for windows and desktops, which a hand that holds a
+/// button may be moving.
+const fn is_for_windows(act: &Act) -> bool {
+    match act {
+        Act::Show { .. }
+        | Act::Minimize { .. }
+        | Act::MoveToDesktop { .. }
+        | Act::Arrange { .. }
+        | Act::NewDesktop { .. }
+        | Act::SwitchDesktop { .. }
+        | Act::OpenApp { .. }
+        | Act::Close { .. } => true,
+        Act::NameDesktop { .. }
+        | Act::PutOnClipboard { .. }
+        | Act::ChoosePicture { .. }
+        | Act::Lock
+        | Act::SignOut
+        | Act::Restart
+        | Act::ShutDown => false,
     }
 }
 

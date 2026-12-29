@@ -213,6 +213,8 @@ pub struct Cards {
     last: u64,
     /// Every screen the desktop shows on, for a card that shows on all.
     every: Vec<On>,
+    /// Whether a card that had the keyboard went without the person's answer.
+    fell: bool,
 }
 
 impl Cards {
@@ -236,6 +238,7 @@ impl Cards {
             read: false,
             last: 0,
             every: Vec::new(),
+            fell: false,
         }
     }
 
@@ -360,6 +363,7 @@ impl Cards {
         if let Some(shown) = self.shown.as_mut().filter(|shown| shown.held.id == id) {
             shown.withdrawn = true;
             shown.until = now_ns.saturating_add(WITHDRAWN_NS);
+            self.fell |= shown.showing.keyed().is_some();
             shown.showing.set_keyed(None);
             self.pressed = None;
             self.look(now_ns);
@@ -439,6 +443,7 @@ impl Cards {
 
     /// Takes the card that shows off the screen.
     fn gone(&mut self, now_ns: u64) -> Option<Shown> {
+        self.fell |= self.takes_keys();
         (self.pressed, self.read) = (None, false);
         self.went = Some(now_ns);
         self.shown.take()
@@ -723,6 +728,7 @@ impl Cards {
                     let answer = Answer { button, picked: made.picked, ticked: made.ticked };
                     self.told.push((shown.held.id, Told::Answered(answer)));
                     if !shown.held.sheet.buttons[button].stays {
+                        shown.showing.set_keyed(None);
                         self.gone(now_ns);
                     }
                 }
@@ -778,6 +784,13 @@ impl Cards {
         shown.showing.set_keyed(None);
         self.redraw(dress);
         true
+    }
+
+    /// Whether a card that had the keyboard went without the person's answer
+    /// since this was last asked: whoever asked took it back, or its time was
+    /// over. The key that was to answer it is still on its way.
+    pub fn take_fell(&mut self) -> bool {
+        std::mem::take(&mut self.fell)
     }
 
     /// Whether the card has the keyboard.

@@ -757,7 +757,10 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	it, where *power-mode* of *session.toml*(5) lets them. A profile an
 	administrator chose that is no mode's stays, and the request is
 	refused in words that name it. *by* says that an AI client asked for
-	it, with the key that *actionsd*(8) knows it by and its name. Who
+	it, with the key that *actionsd*(8) knows it by and its name. It is
+	the word of the program that asks, which any program of the person's
+	may say, so nothing is allowed by it, and Settings shows the name as
+	what a program said. Who
 	set it last hears that again as *changed* while the mode is still
 	the one they chose: *at* in seconds since 1970, *from*, *to* and
 	*client*. sessiond keeps it in memory alone.

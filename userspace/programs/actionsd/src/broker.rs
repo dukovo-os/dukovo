@@ -17,6 +17,7 @@
 //! writes before it has a name is not read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::sync::Arc;
@@ -88,6 +89,10 @@ const REMOTES_ARE_OFF: &str = "Only programs in the desktop session may use this
 /// once: more than the apps a person has open. One more is passed over, and
 /// the app asks again.
 const WANTING_MOST: usize = 64;
+
+/// How many things that the person took back are told as not on the disk yet:
+/// more than anybody takes back while it is full.
+const NOT_KEPT_MOST: usize = 100;
 
 /// How often what is old is looked for, in the log and among the grants.
 const TIDIES_EVERY: Duration = Duration::from_hours(1);
@@ -393,7 +398,9 @@ pub struct Broker {
     installed: bool,
     store: Store,
     /// Whether the last save of the grants failed, which is said once.
-    unsaved: bool,
+    unsaved: Option<String>,
+    /// What the person took back since the disk took it last, in words.
+    not_kept: Vec<String>,
     stop: stop::Stop,
     /// When the marks are to be written, if they changed.
     saves_marks: Option<Duration>,
@@ -442,7 +449,8 @@ impl Broker {
             terminals: Vec::new(),
             installed: false,
             store,
-            unsaved: false,
+            unsaved: None,
+            not_kept: Vec::new(),
             stop: stop::Stop::default(),
             saves_marks: None,
             tidies: now.tick,
@@ -472,7 +480,8 @@ impl Broker {
             Stage::Follows(follows) => follows.next_tick(),
             _ => None,
         });
-        conns.chain(self.calls.next_tick()).chain(self.saves_marks).fold(self.tidies, Duration::min)
+        let others = [self.saves_marks, self.state.log.next_tick()].into_iter().flatten();
+        conns.chain(self.calls.next_tick()).chain(others).fold(self.tidies, Duration::min)
     }
 
     /// Takes in what came from outside.
@@ -921,6 +930,14 @@ impl Broker {
     pub fn ends(&mut self) {
         self.save_grants();
         self.save_marks();
+        self.settles_log();
+    }
+
+    /// Has the log hold all that happened, as somebody reads it or the
+    /// service ends.
+    fn settles_log(&mut self) {
+        let settled = self.state.log.settle();
+        reports(&mut self.state, settled);
     }
 
     /// Does `work` with the desk of `conn`, if it has one, and what it wants
@@ -972,14 +989,35 @@ impl Broker {
     /// only until the service ends.
     fn save_grants(&mut self) {
         match self.state.grants.save(&self.store) {
-            Ok(()) => self.unsaved = false,
-            Err(error) if !self.unsaved => {
-                self.unsaved = true;
+            Ok(()) => (self.unsaved, self.not_kept) = (None, Vec::new()),
+            Err(error) => {
                 let why = format!("what the person decided cannot be saved: {error}");
-                self.state.does.push(Does::Report { why });
+                if self.unsaved.replace(error.to_string()).is_none() {
+                    self.state.does.push(Does::Report { why });
+                }
             }
-            Err(_) => {}
         }
+    }
+
+    /// Saves at once that the person took back `what`, each in words: a
+    /// client has all of it again after the next start until it is saved, so
+    /// the list and the page say it for as long.
+    ///
+    /// # Errors
+    ///
+    /// Why the disk did not take it, in words for the person.
+    fn keeps_taken(&mut self, what: impl IntoIterator<Item = String>) -> Result<(), String> {
+        self.save_grants();
+        let Some(why) = &self.unsaved else { return Ok(()) };
+        for one in what {
+            if !self.not_kept.contains(&one) && self.not_kept.len() < NOT_KEPT_MOST {
+                self.not_kept.push(one);
+            }
+        }
+        Err(format!(
+            "this holds, but only until the desktop starts again, as it cannot be kept on the \
+             disk: {why}. The disk is tried again"
+        ))
     }
 
     fn save_marks(&mut self) {
@@ -1084,6 +1122,8 @@ impl Broker {
             self.state.does.push(Does::Close { conn });
         }
         self.read_on();
+        let written = self.state.log.tick(now);
+        reports(&mut self.state, written);
         self.calls.tick(&mut self.state, now);
         self.tells_pages(now);
         for conn in self.serving(None) {
@@ -1138,7 +1178,21 @@ fn part<'a>(catalog: &'a Catalog, granted: &[AppKey], prefixes: &'a Prefixes) ->
 /// Writes a record that no call waits for. One that cannot be written is
 /// counted by the log, which says so in its next.
 fn note(state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
-    if let Err(error) = state.log.write(Record { at: now.wall, by, app, what }) {
+    let written = state.log.write(Record { at: now.wall, by, app, what });
+    reports(state, written);
+}
+
+/// The same of what changed nothing and that nobody was asked about, which is
+/// only counted where there is too much of it.
+fn note_quiet(state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
+    let written = state.log.write_quiet(Record { at: now.wall, by, app, what }, now);
+    reports(state, written);
+}
+
+/// Says in the system's log why the log of clients was not `written`, if it
+/// was not.
+fn reports(state: &mut State, written: io::Result<()>) {
+    if let Err(error) = written {
         state.does.push(Does::Report { why: format!("the log cannot be written: {error}") });
     }
 }

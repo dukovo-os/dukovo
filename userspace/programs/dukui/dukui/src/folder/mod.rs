@@ -86,6 +86,9 @@ pub struct Variant {
     pub name: String,
     /// The fields it carries, none for a plain variant.
     pub fields: Vec<Field>,
+    /// What a person reads for it, with its English entry, where a person
+    /// picks it: none in a type that only a query answers with.
+    pub label: Option<Entry>,
 }
 
 /// One field of a record or of a variant, or one argument.
@@ -329,6 +332,8 @@ pub struct QuerySchema {
     pub uses: Vec<&'static str>,
     /// `sensitive`, `private` or `local`.
     pub flags: Vec<&'static str>,
+    /// What its card is worded with, `<prefix>-query-<name>`.
+    pub message: Entry,
 }
 
 /// One prompt of a group's file.
@@ -340,6 +345,41 @@ pub struct PromptSchema {
     pub description: String,
     /// Its arguments, in order.
     pub args: Vec<ArgSchema>,
+    /// What it says, `<prefix>-prompt-<name>`.
+    pub message: Entry,
+}
+
+/// A message by its ID, with the English entry that a macro wrote beside
+/// it. A program of the system has no folder of messages, so that entry is
+/// all it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The message's ID.
+    pub id: String,
+    /// Its lines in the English file, and those it refers to.
+    pub english: Option<&'static str>,
+}
+
+impl Entry {
+    /// The message `id` alone, for the app's folder of messages to have.
+    pub(crate) fn of(id: impl Into<String>) -> Entry {
+        Entry { id: id.into(), english: None }
+    }
+
+    /// The message `<prefix>-<kind>-<name>` of a query or a prompt, whose
+    /// English is in `written`: the macro does not know a model's prefix, so
+    /// it writes each message whose ID ends so.
+    #[must_use]
+    pub fn among(
+        written: &[(&'static str, &'static str)],
+        prefix: &str,
+        kind: &str,
+        name: &str,
+    ) -> Entry {
+        let id = format!("{prefix}-{kind}-{name}");
+        let english = written.iter().find(|(of, _)| *of == id).map(|(_, english)| *english);
+        Entry { id, english }
+    }
 }
 
 /// A type the folder can name: every [`CommandArg`](crate::CommandArg),

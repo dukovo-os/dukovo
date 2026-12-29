@@ -67,7 +67,7 @@ impl Calls {
             return self.tell(state, number, Told::Away, now);
         }
         let Some(open) = self.open.get_mut(&number) else { return };
-        let logs = |(app, action)| !changes(app, action) || state.log.takes();
+        let logs = |(app, action)| !changes(app, action) || state.log.takes(now);
         if !open.action(&state.catalog).is_some_and(logs) {
             return self.tell(state, number, Told::NotNow, now);
         }

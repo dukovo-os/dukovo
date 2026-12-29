@@ -35,7 +35,7 @@ use dukui::prelude::*;
 use dukui::{ActsOn, AdministratorPlan, Arguments, NotAdministered, Origin, Stricter};
 use file_work::administrator::SETTINGS_MAX;
 use serde_json::{Value, json};
-use settings_file::lately::{self, Note, Who};
+use settings_file::lately::{self, Lately, Note, Who};
 
 use crate::ai::{Ai, Can, Setting, settings};
 use crate::change::{self, NotSet, Sets};
@@ -108,7 +108,10 @@ pub struct ClientValue {
 /// What came of a change.
 #[derive(Clone, Debug, PartialEq, QueryValue)]
 pub struct ClientChange {
-    /// The numbers of the change, by which settings.undo takes it back.
+    /// The number of the change, by which settings.undo takes it back. It is
+    /// that of the call and not of its notes: those are counted one after the
+    /// other, whoever makes them, and would tell a client how much the person
+    /// and other clients change.
     pub changes: Vec<u64>,
 }
 
@@ -301,16 +304,11 @@ impl Clients {
         }
     }
 
-    /// The notes `changes`, if each is a client's: whose it is comes out as it
-    /// is taken back.
+    /// The notes of the calls `changes`, if there are any of each: whose they
+    /// are comes out as they are taken back.
     fn notes(&self, changes: &[u64]) -> Option<Vec<Note>> {
         let store = self.store.get();
-        let notes = store.lately().notes();
-        let of = |number: &u64| {
-            let note = notes.iter().find(|note| note.number == *number)?;
-            matches!(note.who, Who::Client { .. }).then(|| note.clone())
-        };
-        changes.iter().map(of).collect()
+        of_calls(store.lately(), changes, |_| true)
     }
 
     /// What taking `notes` back changes: each setting with what it is and what
@@ -347,9 +345,35 @@ impl Clients {
     }
 }
 
+/// The notes of the calls `calls` of clients whose key is one that `is_of`
+/// finds, or none if a call has no note.
+fn of_calls(lately: &Lately, calls: &[u64], is_of: impl Fn(&str) -> bool) -> Option<Vec<Note>> {
+    let mut all = Vec::new();
+    for asked in calls {
+        let is_its = |note: &&Note| match &note.who {
+            Who::Client { key, .. } => call_of(&note.who) == Some(*asked) && is_of(key),
+            _ => false,
+        };
+        let before = all.len();
+        all.extend(lately.notes().iter().filter(is_its).cloned());
+        if all.len() == before {
+            return None;
+        }
+    }
+    Some(all)
+}
+
 /// Whether only the person sets `its`, on its page.
 fn by_hand(its: &Setting) -> bool {
     its.ai == Ai::Read || matches!(its.can, Can::ByHand)
+}
+
+/// The number of the call that `who` made a change with.
+const fn call_of(who: &Who) -> Option<u64> {
+    match who {
+        Who::Client { call, .. } => *call,
+        _ => None,
+    }
 }
 
 /// Why nothing was changed, for the client.
@@ -468,7 +492,11 @@ impl Model for Clients {
                     sets.push(Sets { key: FILTERS_ON, from, to: json!(true) });
                 }
                 let (files, built, who) = (store.at().clone(), store.as_built(), Clients::who(cx));
-                let work = move || change::set_all(&files, &built, &sets, &who).map_err(not_set);
+                let work = move || {
+                    let noted = change::set_all(&files, &built, &sets, &who).map_err(not_set)?;
+                    // Nothing is noted where all of it was so before.
+                    Ok(call_of(&who).filter(|_| !noted.is_empty()).into_iter().collect())
+                };
                 cx.spawn_blocking(work, SettingsCommand::Wrote);
             }
             SettingsCommand::SetForEveryone { settings } => {
@@ -495,11 +523,22 @@ impl Model for Clients {
             SettingsCommand::Noted => {}
             SettingsCommand::Undo { changes } => {
                 let (home, who) = (self.store.get().home().to_owned(), Clients::who(cx));
-                let work = move || match lately::put_back(&home, &changes, &who, change::now()) {
-                    Ok(done) if done.back.is_empty() => Err(t!("client-changed-since")),
-                    Ok(_) => Ok(Vec::new()),
+                let work = move || {
+                    let notes = Lately::read(&home).ok().and_then(|lately| {
+                        let is_of = |key: &str| match &who {
+                            Who::Client { key: its, .. } => key == its,
+                            _ => true,
+                        };
+                        of_calls(&lately, &changes, is_of)
+                    });
                     // With the same words for one that is another's.
-                    Err(_) => Err(t!("client-no-change")),
+                    let notes = notes.ok_or_else(|| t!("client-no-change"))?;
+                    let numbers: Vec<u64> = notes.iter().map(|note| note.number).collect();
+                    match lately::put_back(&home, &numbers, &who, change::now()) {
+                        Ok(done) if done.back.is_empty() => Err(t!("client-changed-since")),
+                        Ok(_) => Ok(Vec::new()),
+                        Err(_) => Err(t!("client-no-change")),
+                    }
                 };
                 cx.spawn_blocking(work, SettingsCommand::Wrote);
             }

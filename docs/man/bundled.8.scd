@@ -627,10 +627,13 @@ app runs on. *bundle grant* of what is never given for good, as
 *input.control*, takes back a no, so that the app may ask again.
 
 bundled notes the hour in which each app was last opened by the person,
-and in which it last used each of these, and nothing else of it. As an app
+and in which it last used each of these, and nothing else of it. An app that
+is open is opened anew each day. As an app
 starts, each app that nobody has opened for 90 days loses what it was
 allowed in this way, which is in the audit log, and keeps each no. A person
-can keep that from happening to their apps, in Settings.
+can keep that from happening to their apps, in Settings. Until a server gave
+the time since the computer started (*timed*(8)), nothing is taken back: by a
+clock that is wrong, any date is old.
 
 bundled says *did* with a number, a process of Settings and the serial of an
 event where Settings says that the person did something in its window, and
@@ -687,7 +690,17 @@ on. It needs no press.
 *take-back-idle* *on*|*off* _SERIAL_ says whether an app that nobody opens for
 90 days loses what it was allowed at use. *off* needs the person's press.
 
-Each of the three is answered with *ok*, or *error* and why, and is a security
+*clear-app-data* _ID_ _SERIAL_ closes an app and deletes what it keeps for the
+person: the files in its folder, the copies that its earlier versions left there
+and its _/tmp_. It needs their press, as *give-permission* does. No run of the
+app gets its folder until all is gone, and where the app does not close in 5
+seconds nothing is deleted. The answer comes once it is done. What the app may
+use stays, and so do its entries in the keyring, which Settings has *authd*(8)
+remove where the person ticks that, and what its services keep for everyone. An
+app that ran as bundled itself was started again cannot be told to close: the
+person closes it first, and until then nothing is deleted.
+
+Each of the four is answered with *ok*, or *error* and why, and is a security
 event of the audit log.
 
 # CATALOGS
@@ -835,7 +848,8 @@ holds the bundle there.
 
 A held bundle, in _held_, is left as it is by every update. Each place
 may update by itself (_automatic_): bundled's updater does so ten
-minutes after it starts, then daily, and at once when it is turned on.
+minutes after it starts, then daily, and at once when it is turned on,
+unless *check = "off"* in *updates.toml*(5) says otherwise (below).
 An update by itself that asks for more than the version it replaces is
 not installed; it waits for a person, and bundled writes so once for
 that version in the history and each time in its log.
@@ -849,6 +863,19 @@ sign-in in _/system/live/sign-in/bundled_, which the sign-in screens show
 under the issue text (*consoled*(8), ADR 0504), and when that list
 changes, the consoles are told at once (*notifyd*(8)). A catalog that
 could not be read leaves the list as it was.
+
+*Off.* *check = "off"* in *updates.toml*(5) is the switch of all that looks
+for updates by itself, *updated*(8)'s and bundled's alike: bundled then reads
+no catalog and no feed by itself, and no place updates by itself. The daily
+check goes by the lists of flaws that were read before, a version that was
+withdrawn since is not known of, and an index of Python packages goes as its
+metadata expires. A person's own *bundle search*, *install* and *update* ask
+the servers as ever, and so do the updates that they asked for tonight. While
+the file cannot be read, it is as if it said *off*, and the log says why.
+
+Before bundled asks a server by itself, for the daily check, an update by
+itself or *updated*(8)'s look at the apps, it notes that in
+_/system/state/went-out/apps_, by the server's name.
 
 Once a day, after the check, bundled measures what the data of the apps
 installed for everyone takes, so that *bundle info* can say it. It
@@ -1132,6 +1159,17 @@ _/system/state/bundled/tonight.json_
 	The apps asked to update tonight: for each, the version asked
 	for, whether *--yes* was said, who asked and when, and when a
 	window first passed without it; mode 0600.
+
+_/system/state/went-out/apps_
+	The servers that bundled asked by itself for the apps: a line for each
+	day and server, with the time when it was last asked in seconds since
+	1970, the word _apps_, how often, and the server's name. 90 days are
+	kept, in at most 450 lines. Everyone can read it, and Settings shows it
+	(*settings*(1), *overview*).
+
+_/system/state/went-out/apps-UID_
+	The same, of the makers' servers for the apps that this person alone
+	has. It is theirs, mode 0600, and goes with their account.
 
 _/system/state/bundled/history_
 	What bundled did to bundles, a line of tab-separated fields each,

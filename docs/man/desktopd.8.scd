@@ -149,9 +149,11 @@ _/system/resources/launchers/_
 	The system's launchers and their icons (*launchers*(5)).
 
 _/system/resources/settings/search.json_
-	The pages of *settings*(1), which the Super menu's search finds. Read
-	once at the start; without it the search finds no page, which the
-	system log says.
+	The pages of *settings*(1) and the settings on them, which the Super
+	menu's search finds. Read once at the start; without it the search finds
+	neither, which the system log says. At most 256 KiB, 64 pages, 64 settings
+	of one page and 1024 of all are read, and what is after them is left out,
+	but for a file that is longer, which counts as none.
 
 _~/.local/share/launchers/_
 	The launchers of the person's own (*launchers*(5)), followed while it

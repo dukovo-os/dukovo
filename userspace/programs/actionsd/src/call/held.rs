@@ -153,7 +153,7 @@ impl Calls {
             return self.answer_app(state, number, Err(Told::Changed));
         }
         // What nobody could look up later does not go.
-        if !state.log.takes() {
+        if !state.log.takes(now) {
             return self.answer_app(state, number, Err(Told::NotNow));
         }
         match &work.held {

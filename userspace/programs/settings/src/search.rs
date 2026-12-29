@@ -15,8 +15,10 @@
 //! prints it, a test holds the file to that, and it is installed as
 //! `/system/resources/settings/search.json`. It is one JSON list, in the
 //! order of the tree, of a page's `id`, which `settings` takes, its `title`
-//! and `group` to show, and the `words` of the page, its headings and its rows,
-//! with one space between them.
+//! and `group` to show, the `words` that find it, and its `rows`. Each is a
+//! setting, from the top of the page, with the `id` that `settings` takes after
+//! the page's, its `title` and its own `words` ([`listed`]). The `words` are
+//! sentences, none of which stands twice there.
 
 use dukui::text::contains;
 use dukui::{Text, t};
@@ -26,7 +28,7 @@ use serde_json::json;
 
 use crate::ai::{Can, Setting};
 use crate::pages::{Group, PAGES, Page, installed};
-use crate::rows::Row;
+use crate::rows::Single;
 use crate::store::Store;
 use crate::window::WindowCommand;
 
@@ -218,21 +220,98 @@ fn found_in(page: &Page, title: &Text) -> Found {
     Found { page: page.id, row: None, its: None, title: read(title), icon: page.group.icon() }
 }
 
+/// A setting of a page, as the desktop's search lists it.
+pub(crate) struct Listed {
+    /// What `settings PAGE` takes after the page to go to it: the name of its
+    /// key, or that of the element that has it, in the letters that the name
+    /// of a launcher's task has (launchers(5)).
+    pub(crate) id: String,
+    /// The row that it is on.
+    pub(crate) row: &'static str,
+    /// The name of its box there, if it is one.
+    pub(crate) in_box: Option<&'static str>,
+    /// What it is called.
+    pub(crate) title: Text,
+    /// What else finds it.
+    words: Vec<Text>,
+    /// Whether it is there, if the computer or another setting says so.
+    there: Option<fn(&Store) -> bool>,
+}
+
+impl Listed {
+    /// Whether it shows.
+    pub(crate) fn is_there(&self, store: &Store) -> bool {
+        self.there.is_none_or(|there| there(store))
+    }
+}
+
+/// The settings of `page`, from the top, and what else finds the page.
+///
+/// The words of a heading go to the first setting under it, to which it leads
+/// here too. What is called what the page is called is the page, and its
+/// words are the page's. Of two that are called the same the first is listed,
+/// with the words of both: the second is the same thing with more to set.
+pub(crate) fn listed(page: &Page) -> (Vec<Listed>, Vec<Text>) {
+    let (mut all, mut of_page) = (Vec::<Listed>::new(), vec![(page.words)()]);
+    let called = read(&(page.title)());
+    let mut heading: Option<Text> = None;
+    for row in (page.rows)() {
+        if let Some(words) = row.heading() {
+            of_page.extend(heading.replace(words.clone()));
+            continue;
+        }
+        let Some(its_row) = row.name() else { continue };
+        for Single { name, title, mut words, there, is_box } in row.singles() {
+            words.extend(heading.take());
+            let its = read(&title);
+            if its == called {
+                of_page.append(&mut words);
+            } else if let Some(had) = all.iter_mut().find(|had| read(&had.title) == its) {
+                had.words.append(&mut words);
+            } else {
+                let id = name.replace(['.', '_'], "-");
+                let in_box = is_box.then_some(name);
+                all.push(Listed { id, row: its_row, in_box, title, words, there });
+            }
+        }
+    }
+    of_page.extend(heading);
+    (all, of_page)
+}
+
+/// `text` as the list has it: without the marks around what is filled in.
+fn plain(text: &Text) -> String {
+    read(text).replace(['\u{2068}', '\u{2069}'], "")
+}
+
 /// The list for the desktop's search, as `search.json` has it.
 #[must_use]
 pub fn list() -> String {
+    // What is called `title` is found by that already.
+    let said = |title: &str, words: &[Text]| {
+        let mut had: Vec<String> = Vec::new();
+        for words in words.iter().map(plain) {
+            if words != title && !had.contains(&words) {
+                had.push(words);
+            }
+        }
+        had
+    };
+    let row = |its: &Listed| {
+        let title = plain(&its.title);
+        json!({ "id": its.id, "words": said(&title, &its.words), "title": title })
+    };
     let page = |page: &Page| {
-        let rows = (page.rows)();
-        let its = |row: &Row| row.heading().cloned().into_iter().chain(row.found_by());
-        let words = joined([(page.words)()].into_iter().chain(rows.iter().flat_map(its)));
-        let (title, group) = (read(&(page.title)()), read(&page.group.title()));
+        let (rows, words) = listed(page);
+        let (title, group) = (plain(&(page.title)()), plain(&page.group.title()));
         // A page that is a group by itself is one of Settings'.
-        let group = if group == title { read(&t!("app-name")) } else { group };
+        let group = if group == title { plain(&t!("app-name")) } else { group };
         json!({
             "id": page.id,
+            "words": said(&title, &words),
             "title": title,
             "group": group,
-            "words": words.split_whitespace().collect::<Vec<_>>().join(" "),
+            "rows": rows.iter().map(row).collect::<Vec<_>>(),
         })
     };
     format!("{:#}\n", serde_json::Value::from_iter(PAGES.iter().map(page)))

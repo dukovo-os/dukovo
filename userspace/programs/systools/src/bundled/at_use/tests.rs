@@ -3,6 +3,7 @@
 
 use std::io::Write as _;
 
+use super::super::grants_file;
 use super::super::runs::tests::run_that_asks;
 use super::*;
 use crate::bundles::minisign::SecretKey;
@@ -21,10 +22,24 @@ fn meeting(shared: &Shared) -> UnixStream {
 }
 
 fn app(shared: &Shared, id: &str, process: u64) -> UnixStream {
+    app_started(shared, id, process, Started::Launched)
+}
+
+fn app_started(shared: &Shared, id: &str, process: u64, how: Started) -> UnixStream {
     let asks = [Kind::ScreenCapture, Kind::InputControl];
-    let mut runner = run_that_asks(shared, UID, id, Started::Launched, &asks);
+    let mut runner = run_that_asks(shared, UID, id, how, &asks);
     runner.write_all(started_line(process).as_bytes()).unwrap();
     runner
+}
+
+/// timed(8) says whether a server gave the time.
+fn clock(is_set: bool) {
+    let word = if is_set { "yes, at 10:00" } else { "no" };
+    fs::write(
+        format!("{}/timed", super::super::tests::state_folder()),
+        format!("Synchronized: {word}\n"),
+    )
+    .unwrap();
 }
 
 /// A window server's end of a link, which reads what bundled says.
@@ -303,7 +318,8 @@ fn an_app_in_the_making_keeps_no_answer_beyond_its_run() {
 #[test]
 fn an_app_that_nobody_opened_for_ninety_days_loses_its_yes_and_keeps_its_no() {
     let shared = Shared::empty();
-    let _runner = meeting(&shared);
+    clock(true);
+    let _runner = app_started(&shared, MEETING, PROCESS, Started::Asked);
     let key = runs::held(&shared, UID, PROCESS).unwrap().key;
     let grant = |permission: &str, said, days| Grant {
         permission: permission.into(),
@@ -330,7 +346,7 @@ fn an_app_that_nobody_opened_for_ninety_days_loses_its_yes_and_keeps_its_no() {
     assert_eq!((left(MEETING), left("org.example.notes")), (2, 1));
     // One that was opened in between keeps it.
     record(&shared, UID, MEETING, key, grant("screen.capture", Said::Allow, 91)).unwrap();
-    shared.uses.change(UID, |uses| uses.opened(MEETING, now() - DAY));
+    shared.uses.change(UID, |uses| uses.opened(MEETING, now() - DAY, true));
     opened(&shared, UID, MEETING, Started::Launched);
     assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::Granted));
 }
@@ -338,7 +354,8 @@ fn an_app_that_nobody_opened_for_ninety_days_loses_its_yes_and_keeps_its_no() {
 #[test]
 fn an_app_that_nobody_opens_keeps_its_yes_where_the_person_wants_that() {
     let shared = Shared::empty();
-    let _runner = meeting(&shared);
+    clock(true);
+    let _runner = app_started(&shared, MEETING, PROCESS, Started::Asked);
     let key = runs::held(&shared, UID, PROCESS).unwrap().key;
     let grant = Grant {
         permission: "screen.capture".into(),
@@ -355,6 +372,69 @@ fn an_app_that_nobody_opens_keeps_its_yes_where_the_person_wants_that() {
     // Once they want it taken back, it goes at once.
     set_takes_back_idle(&shared, UID, true);
     assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::NotAsked));
+}
+
+/// A yes to the screen for [`MEETING`], given 91 days ago.
+fn old_yes(shared: &Shared) {
+    let key = runs::held(shared, UID, PROCESS).unwrap().key;
+    let (permission, since) = ("screen.capture".into(), now() - 91 * DAY);
+    let grant =
+        Grant { permission, said: Said::Allow, since, given: Vec::new(), asked: Vec::new() };
+    record(shared, UID, MEETING, key, grant).unwrap();
+}
+
+#[test]
+fn an_app_that_is_open_for_months_keeps_its_yes() {
+    let shared = Shared::empty();
+    clock(true);
+    let runner = meeting(&shared);
+    old_yes(&shared);
+    opened(&shared, UID, "org.example.notes", Started::Launched);
+    assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::Granted));
+    // And so it does once it is closed: that day counts, not the one on which
+    // it was opened.
+    shared.uses.change(UID, |uses| uses.opened(MEETING, now() - 91 * DAY, true));
+    note_open(&shared);
+    drop(runner);
+    let _next = app_started(&shared, MEETING, PROCESS, Started::Asked);
+    opened(&shared, UID, "org.example.notes", Started::Launched);
+    assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::Granted));
+}
+
+#[test]
+fn by_a_clock_that_no_server_set_nothing_is_taken_back() {
+    let shared = Shared::empty();
+    let _runner = app_started(&shared, MEETING, PROCESS, Started::Asked);
+    old_yes(&shared);
+    for is_there in [false, true] {
+        if is_there {
+            clock(false);
+        }
+        opened(&shared, UID, "org.example.notes", Started::Launched);
+        assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::Granted));
+    }
+    clock(true);
+    opened(&shared, UID, "org.example.notes", Started::Launched);
+    assert_eq!(state(&shared, Kind::ScreenCapture), Some(State::NotAsked));
+}
+
+#[test]
+fn an_app_whose_no_cannot_be_forgotten_may_not_ask() {
+    let shared = Shared::empty();
+    let _runner = meeting(&shared);
+    let key = runs::held(&shared, UID, PROCESS).unwrap().key;
+    let (permission, said) = ("input.control".into(), Said::Never);
+    let grant = Grant { permission, said, since: now(), given: Vec::new(), asked: Vec::new() };
+    record(&shared, UID, MEETING, key, grant).unwrap();
+    // A folder that is not empty stands where the file goes.
+    let file = grants_file(UID);
+    fs::remove_file(&file).unwrap();
+    fs::create_dir_all(format!("{file}/in-the-way")).unwrap();
+    assert!(may_ask_again(&shared, UID, MEETING, "input.control").is_err());
+    assert_eq!(state(&shared, Kind::InputControl), Some(State::Denied));
+    fs::remove_dir_all(&file).unwrap();
+    assert_eq!(may_ask_again(&shared, UID, MEETING, "input.control"), Ok(true));
+    assert_eq!(state(&shared, Kind::InputControl), Some(State::NotAsked));
 }
 
 #[test]

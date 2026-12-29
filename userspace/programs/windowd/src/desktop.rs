@@ -130,6 +130,14 @@ use window_frame::level::{self, Icon, Level, Shows};
 /// How far one notch of a wheel scrolls, as the programs reckon it.
 const NOTCH: f64 = 15.0;
 
+/// The Linux codes of a pointer's buttons.
+const BUTTONS: std::ops::Range<u16> = BTN_LEFT..BTN_LEFT + 8;
+
+/// For how long after a card that had the keyboard no key reaches a window
+/// that did not have it before: as long as a card is held itself, since the
+/// key was on its way to the card.
+const KEYS_REST_NS: u64 = 500_000_000;
+
 /// How many frames in a row may fail to be drawn before the desktop
 /// ends. One fails when a program's pixels cannot be read, and that
 /// program is gone before the next is drawn; frames that go on failing
@@ -229,8 +237,10 @@ struct Looked {
 /// What a card took the keyboard from.
 #[derive(Debug)]
 struct KeysFrom {
-    /// The window the person worked in.
+    /// The window the person worked in, which has it back.
     window: Option<Window>,
+    /// The one that came after it by itself.
+    now: Option<Window>,
     /// Whether a panel of the window manager's had the keys.
     panel: bool,
 }
@@ -314,6 +324,9 @@ where
     /// What had the keys as the person sent them to the card, while the
     /// card has them.
     keys_from: Option<KeysFrom>,
+    /// Until when the keys are nobody's, after a card had them and the window
+    /// that had them before is gone.
+    keys_rest: u64,
     /// windowd's own marks of the AI clients that act, one for each screen
     /// that is to have one while one does.
     status: Vec<Status>,
@@ -523,6 +536,7 @@ where
             almost_empty: None,
             help: None,
             keys_from: None,
+            keys_rest: 0,
             status: Vec::new(),
             signs: Vec::new(),
             looked_card: None,
@@ -1167,7 +1181,9 @@ where
                 let dress = self.shell.windows.dress().clone();
                 if self.shell.cards.take_keyboard(&dress) {
                     let window = self.shell.active().cloned();
-                    self.keys_from = Some(KeysFrom { window, panel: self.manager.takes_keys() });
+                    let panel = self.manager.takes_keys();
+                    self.shell.went_elsewhere = false;
+                    self.keys_from = Some(KeysFrom { now: window.clone(), window, panel });
                     self.shell.changed.windows = true;
                 } else if !self.locked {
                     match self.shell.turn_keys_to_shot() {
@@ -2388,6 +2404,7 @@ where
         let left_shift = is_down(KEY_LEFTSHIFT);
         let dress = self.shell.windows.dress().clone();
         let lists = self.manager.lists();
+        let rests = !keys::modifier(code) && monotonic_ns() < self.keys_rest;
         // A program that asked has the desktop's keys too, while its window
         // has the keyboard and nothing of windowd's own does.
         let focus = keyboard.current_focus().filter(|_| !self.locked && !takes);
@@ -2437,7 +2454,7 @@ where
                     Kept::PutBack
                 } else if code == KEY_ESC && shell.clipboard.drags() {
                     Kept::Drag
-                } else if whole || keys::modifier(code) {
+                } else if (whole && !rests) || keys::modifier(code) {
                     return FilterResult::Forward;
                 } else if let Some(of) = shell.shortcuts.own.picture(held, code) {
                     Kept::Picture(of)
@@ -2477,6 +2494,8 @@ where
                         shell.clipboard.inputs.brought(&program, monotonic_ns());
                     }
                     Kept::Shortcut
+                } else if rests {
+                    Kept::Nobody
                 } else {
                     return FilterResult::Forward;
                 };
@@ -2587,15 +2606,28 @@ where
         self.settle();
     }
 
-    /// Takes the keyboard off the card once the person works elsewhere:
-    /// another window has it than when they sent it to the card, or a panel
-    /// of the window manager's opened.
+    /// Takes the keyboard off the card once the person works elsewhere: they
+    /// went to a window or another desktop, or a panel of the window
+    /// manager's opened. A window that comes in front because the one before
+    /// it closed does not have it: the Enter meant for the card would go where
+    /// an app led it. It has it a moment after the card went, and so has the
+    /// window the person works in where the card went without their answer:
+    /// whoever asked can choose that moment.
     fn settle_card_keys(&mut self) {
-        let from = self.keys_from.take().filter(|_| self.shell.cards.takes_keys());
-        let Some(from) = from else { return };
+        let went = core::mem::take(&mut self.shell.went_elsewhere);
+        let fell = self.shell.cards.take_fell();
+        let Some(from) = self.keys_from.take() else { return };
+        let active = self.shell.active();
+        if !self.shell.cards.takes_keys() {
+            if fell || active != from.window.as_ref() {
+                self.keys_rest = monotonic_ns().saturating_add(KEYS_REST_NS);
+            }
+            return;
+        }
         let panel = self.manager.takes_keys();
-        if self.shell.active() == from.window.as_ref() && (from.panel || !panel) {
-            self.keys_from = Some(KeysFrom { panel, ..from });
+        let stays = active == from.now.as_ref() || !went;
+        if stays && (from.panel || !panel) {
+            self.keys_from = Some(KeysFrom { now: active.cloned(), panel, ..from });
             return;
         }
         let dress = self.shell.windows.dress().clone();
@@ -2937,6 +2969,7 @@ where
     /// curve, and what mouse keys move it by (ADR 0893).
     fn carry(&mut self, time_ns: u64, by: Point<f64, Logical>, counts: (f64, f64)) {
         self.points_at_places = false;
+        self.hand_did();
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         if self.picturing.marks() {
             return self.put(time_ns, pointer.current_location() + by);
@@ -2973,6 +3006,7 @@ where
             return;
         };
         self.points_at_places = true;
+        self.hand_did();
         let mut at = pointer.current_location();
         if let Some(x) = x {
             at.x = first.loc.x + x.clamp(0.0, 1.0) * (first.size.w - 1.0);
@@ -3060,6 +3094,7 @@ where
     /// A mouse's wheels turned, in 120ths of a notch: `vertical` away
     /// from the person, `horizontal` to the right.
     pub fn wheel(&mut self, time_ns: u64, vertical: i32, horizontal: i32) {
+        self.hand_did();
         let Some(pointer) = self.shell.seat.get_pointer() else { return };
         let held = self.shell.seat.get_keyboard().map(|keyboard| keyboard.modifier_state());
         // Ctrl held for the wheel is held to zoom, and shows nothing.
@@ -3143,6 +3178,7 @@ where
     /// under the pointer `dx` logical pixels right and `dy` down. No
     /// notches are counted, which would have a program scroll in steps.
     pub fn scrolled(&mut self, time_ns: u64, source: AxisSource, dx: f64, dy: f64) {
+        self.hand_did();
         self.ctrl_tap.spoil();
         if self.picturing.marks() || self.own_scrolls(dy) {
             return;
@@ -3372,6 +3408,21 @@ where
             self.down.push((code, time_ns));
             self.shell.clipboard.inputs.went_down(monotonic_ns());
         }
+        if BUTTONS.contains(&code) {
+            self.hand_did();
+        }
+        self.hand_holds();
+    }
+
+    /// The person moved the pointer, turned a wheel or used a button.
+    fn hand_did(&mut self) {
+        self.shell.clipboard.inputs.hand.last = Some(monotonic_ns());
+    }
+
+    /// Notes whether a button of a pointer is down.
+    fn hand_holds(&mut self) {
+        let holds = self.down.iter().any(|(code, _)| BUTTONS.contains(code));
+        self.shell.clipboard.inputs.hand.holds = holds;
     }
 
     /// Every key and button that went down by `time_ns` counts as let
@@ -3385,6 +3436,7 @@ where
         let time = ms(time_ns);
         self.drop_marking();
         self.down.retain(|(_, since)| *since > time_ns);
+        self.hand_holds();
         let since: Vec<u16> = self.down.iter().map(|(code, _)| *code).collect();
         if let Some(keyboard) = self.shell.seat.get_keyboard() {
             self.shell.stamps.keys(keyboard.current_focus().as_ref(), time_ns);

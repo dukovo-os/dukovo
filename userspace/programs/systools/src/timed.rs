@@ -55,7 +55,7 @@ use rustls::crypto::ring as provider;
 use rustls::pki_types::UnixTime;
 use rustls::time_provider::TimeProvider;
 use rustls::{CertificateError, ClientConfig, RootCertStore};
-use settings_file::went_out::{self, What};
+use settings_file::went_out::{self, Clock, What};
 use sysapi::signal::{self, Caught};
 
 use crate::args::Args;
@@ -250,6 +250,19 @@ fn now_ns() -> i128 {
 /// boot.
 pub(crate) fn last_synced() -> Option<u64> {
     fs::read_to_string(LAST).ok().and_then(|t| t.trim().parse::<u64>().ok())
+}
+
+/// Whether a server gave the time since the computer started, by the text of
+/// [`STATUS`], which is in a folder that each start empties.
+pub fn is_synchronized(status: &str) -> bool {
+    status.starts_with("Synchronized: yes")
+}
+
+/// The time for a note of where the system went.
+pub fn clock_of_notes() -> Clock {
+    let now = u64::try_from(now_ns() / 1_000_000_000).unwrap_or(0);
+    let status = fs::read_to_string(STATUS);
+    Clock { now, is_set: status.is_ok_and(|status| is_synchronized(&status)) }
 }
 
 /// Whether `err` is a certificate's time check failing.
@@ -680,7 +693,8 @@ fn write_file(path: &str, text: &str) -> bool {
 fn note_went_out(from: &str) {
     let (server, _) = host_port(from.split(' ').next().unwrap_or_default(), ntp::NTP_PORT);
     let now = u64::try_from(now_ns() / 1_000_000_000).unwrap_or(0);
-    if let Err(err) = went_out::note(Path::new(went_out::TIME), What::Time, &server, now) {
+    let clock = Clock { now, is_set: true };
+    if let Err(err) = went_out::note(Path::new(went_out::TIME), What::Time, &server, clock) {
         eprintln!("timed: cannot write {}: {}", went_out::TIME, util::strip_os_error(&err));
     }
 }

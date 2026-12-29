@@ -1253,7 +1253,18 @@ as it is answered and right before the act. A card for a window that closes
 goes, and the client is told that the system does not allow it. The log says
 *an AI client's act was not done*, and why, once a minute at the most. An act
 that was not asked about just now leaves the keyboard where the person pressed
-something within the last 2 seconds, and opens an app behind the others.
+something within the last 2 seconds, and opens an app behind the others. While
+a button of the mouse is held it does nothing to windows, and until the pointer
+has rested for 2 seconds nothing that has another window lie under it: the
+client is told that the person is busy.
+
+The title of a window and the name of a desktop on a card are those of now, also
+when they change while the card waits; one that shows takes up to 3 changes. A
+window that the person keeps out of recordings and sharing has no title for a
+client, and one on the card. While a card has the keyboard (Super+A) no window
+that comes up takes it. Where the window behind it closed, or the card went
+without the person's answer, as one that its client takes back, no key reaches a
+window for half a second: the Enter meant for the card would go there.
 
 *A picture for a client.* A client can ask the person for one. After the yes the
 screens stand still, and the person marks a part, a window or a screen, within a
@@ -1271,7 +1282,8 @@ A text that a client puts on the clipboard is offered as text and as
 _application/x-dukovo-ai-client_, which holds the client's name, so that a
 program can say whose it is before it pastes it. No program can offer that kind
 itself: windowd leaves it out of what it tells the others. The history of copies
-does not have such a text.
+does not have such a text. The card shows a line break as a space and says how
+many there are: in a terminal each may run what stands before it.
 
 *Stop.* Super+Shift+Esc, and *Stop all AI clients* in the list, end what
 windowd does for clients: each card is answered with a no, what was said yes to

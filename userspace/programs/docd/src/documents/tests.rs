@@ -406,6 +406,19 @@ fn what_the_desktop_runs_stays_as_it_is_wherever_the_person_keeps_it() {
     assert!(world.tree.open(file, true).is_ok());
 }
 
+/// bundled(8) takes what is there for the data of the app of its name.
+#[test]
+fn an_app_with_the_home_puts_no_folder_where_apps_data_comes_from() {
+    let mut world = World::new("app-data");
+    let number = world.hand("home", true);
+    let home = world.walk(number, "home").unwrap();
+    assert_eq!(refused(world.tree.make_folder(home, "app-data", 0o700)), libc::EACCES);
+    fs::create_dir_all(world.path("home/app-data")).unwrap();
+    let data = world.walk(home, "app-data").unwrap();
+    assert_eq!(refused(world.tree.make_folder(data, "notes", 0o700)), libc::EACCES);
+    assert!(world.tree.make_folder(home, "other", 0o700).is_ok());
+}
+
 #[test]
 fn a_folder_around_docd_s_own_cannot_be_moved_away() {
     let mut world = World::new("state");

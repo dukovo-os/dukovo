@@ -18,21 +18,42 @@ use sysapi::memory::is_sealed;
 use super::super::file_service::clean;
 use super::kinds::{self, COMMANDS};
 use super::stopped;
-use crate::args::Args;
+use crate::args::{Arg, Args};
 use crate::util::{self, Fail};
 
 /// The option of authd that is the child's.
 pub(in super::super) const OPTION: &str = "do-plan";
 
+/// The word after it for a plan that an AI client began.
+const CLIENTS: &str = "client";
+
 /// The most characters of why a part was not done.
 const WHY_MAX: usize = 300;
 
-/// `authd --do-plan`: does the plan on its standard input, which authd
-/// sealed, and says on its standard output what came of it.
-pub(in super::super) fn does(args: &mut Args) -> Result<i32, Fail> {
-    if let Some(arg) = args.next()? {
-        return Err(args.unknown(&arg));
+/// How authd starts the child, for a plan that an AI client began or not.
+pub(super) fn argv(by_client: bool) -> Vec<Vec<u8>> {
+    let mut argv = vec![b"authd".to_vec(), format!("--{OPTION}").into_bytes()];
+    argv.extend(by_client.then(|| CLIENTS.into()));
+    argv
+}
+
+/// Whether an AI client began the plan, by what follows [`OPTION`].
+pub(super) fn by_client(args: &mut Args) -> Result<bool, Fail> {
+    let mut by_client = false;
+    while let Some(arg) = args.next()? {
+        match arg {
+            Arg::Operand(word) if word == CLIENTS => by_client = true,
+            arg => return Err(args.unknown(&arg)),
+        }
     }
+    Ok(by_client)
+}
+
+/// `authd --do-plan [client]`: does the plan on its standard input, which
+/// authd sealed, and says on its standard output what came of it. With
+/// `client`, an AI client began it, and it ends with authd ([`stopped`]).
+pub(in super::super) fn does(args: &mut Args) -> Result<i32, Fail> {
+    let by_client = by_client(args)?;
     let given = fd::take_standard(Standard::Input);
     let given = given.map_err(|err| util::failed(&"the plan", err))?;
     if !is_sealed(given.as_fd()) {
@@ -46,7 +67,7 @@ pub(in super::super) fn does(args: &mut Args) -> Result<i32, Fail> {
     let plan: Plan = serde_json::from_str(&text).map_err(|err| util::fail(err.to_string()))?;
     let link = fd::take_standard(Standard::Output);
     let mut link = UnixStream::from(link.map_err(|err| util::failed(&"the connection", err))?);
-    let came = parts(&plan, || stopped::goes_on(&mut link), run);
+    let came = parts(&plan, || stopped::goes_on(&mut link, by_client), run);
     let line = serde_json::to_string(&came).unwrap_or_default();
     // authd may have been started again meanwhile, and then nobody hears it.
     let _ = writeln!(link, "{line}");

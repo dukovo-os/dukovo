@@ -83,6 +83,12 @@ args = [{ name = "reason", type = "string", description = "What it is for, in a 
 returns = "string"
 card-leaves-out = ["reason"]
 
+[commands.put-on-clipboard]
+flags = ["local", "long"]
+description = "Puts a text on the person's clipboard, in place of what is there, for them to paste."
+args = [{ name = "text", type = "string", description = "The text." }]
+returns = "string"
+
 [commands.set-volume]
 flags = ["local"]
 description = "Sets the volume."

@@ -28,7 +28,8 @@
 //! with `~/.config` it tries to write what her shell reads as it starts
 //! ([`STARTS`]), also by renaming the folders on the way. A folder that is a
 //! link, that was moved, that is her home or that holds her keys is refused
-//! with the reason. The box starts again by its name, is listed, and is
+//! with the reason, and so is one with another name of her key. What runs in a
+//! box ends with a runner that is killed. The box starts again by its name, is listed, and is
 //! removed with its own home folder, and her files stay.
 //!
 //! The catalog has no bundle with cargo, so no step runs it. What the box
@@ -71,7 +72,7 @@ const DISKS: &[Disk] = &[
 /// The test.
 pub const CASE: Case = Case {
     name: "box-programs",
-    about: "a box for an AI client in a terminal (ADR 1311) runs git, Python and node from their bundles in the folder the person picked, with a loopback of its own; a program in it does not leave by a link in the folder, sees no other file, socket or process of the person's, signals and traces none, also not the shell that started the box, is not root by a program that is root's, reaches nothing at the computer's 127.0.0.1, and with the internet nothing at the computer's own address or its gateway but the resolver, and has no elevate, no bundle but to run one and no box of its own; the box has a terminal of its own, where Ctrl+Z, fg, the end of the input and Ctrl+C do what they do in a shell; what decides what starts is not written in a picked folder, also not after a rename; a link, a moved folder, the home and a folder of keys are refused with the reason; a box starts again by its name, is listed and is removed",
+    about: "a box for an AI client in a terminal (ADR 1311) runs git, Python and node from their bundles in the folder the person picked, with a loopback of its own; a program in it does not leave by a link in the folder, sees no other file, socket or process of the person's, signals and traces none, also not the shell that started the box, is not root by a program that is root's, reaches nothing at the computer's 127.0.0.1, and with the internet nothing at the computer's own address or its gateway but the resolver, and has no elevate, no bundle but to run one and no box of its own; the box has a terminal of its own, where Ctrl+Z, fg, the end of the input and Ctrl+C do what they do in a shell; what decides what starts is not written in a picked folder, also not after a rename; a link, a moved folder, the home, a folder of keys and one with another name of a key are refused with the reason; a runner that is killed takes with it what runs in its box; a box starts again by its name, is listed and is removed",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -254,6 +255,7 @@ fn box_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
     )?;
     vm.expect_screen(&["made", "mine", "Code/repository/.git", "planted 0"])?;
     refuses(vm)?;
+    ends_with_its_runner(vm)?;
     by_name(vm)?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
@@ -347,6 +349,27 @@ fn refuses(vm: &mut Vm) -> Result<(), String> {
         vm.expect_screen(&[why, "refused 1"])?;
     }
     Ok(())
+}
+
+/// A runner that is killed takes with it what runs in its box, also what is in
+/// the background there. A folder with another name of her key is refused.
+fn ends_with_its_runner(vm: &mut Vm) -> Result<(), String> {
+    answer_prompt(
+        vm,
+        "$",
+        "clear; actions box --folder Code sh -c 'sleep 54321 & sleep 54321' < /devices/null > \
+         /devices/null 2>&1 & runner=$!; until pgrep -f 'sleep 5432[1]' > /devices/null; do sleep \
+         1; done; kill -9 $runner; while pgrep -f 'sleep 5432[1]' > /devices/null; do sleep 1; \
+         done; echo \"none is left\"",
+    )?;
+    vm.expect_screen(&["none is left"])?;
+    answer_prompt(
+        vm,
+        "$",
+        "clear; ln .ssh/key Code/other; actions box --folder Code true; echo \"other $?\"; rm \
+         Code/other",
+    )?;
+    vm.expect_screen(&["is another name of ~/.ssh/key", "other 1"])
 }
 
 /// A box starts by its name while its folder is where it was, is listed, and

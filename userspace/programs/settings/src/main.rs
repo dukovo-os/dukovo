@@ -11,7 +11,8 @@ use std::process::ExitCode;
 use settings::key::Files;
 use settings::pages::Page;
 
-const USAGE: &str = "usage: settings [PAGE [ID|new|APP [ITS-PAGE]]]\n       settings --list";
+const USAGE: &str =
+    "usage: settings [PAGE [SETTING|ID|new|APP [ITS-PAGE]]]\n       settings --list";
 
 /// What the command line asks for.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,13 +25,10 @@ enum Asks {
     SearchList,
 }
 
-/// The pages that have things of their own, one of which can be named.
-const NAMING: [&str; 2] = ["added-by-you", "wallpaper"];
-
 /// The page that can be opened at an app.
 const OF_APPS: &str = "installed-apps";
 
-/// Whether `word` can name such a thing: it is formed as the name of a
+/// Whether `word` can name something on a page: it is formed as the name of a
 /// launcher's file.
 fn names_one(word: &str) -> bool {
     launchers::check_id(&format!("own/{word}")).is_ok()
@@ -58,9 +56,10 @@ fn asks(words: &[String]) -> Result<Asks, String> {
         // app may ask for a page of a later release.
         [page] if Page::named(page).is_some() || names_a_page(page) => Ok(Asks::Window),
         [page] => Err(format!("there is no page {page:?}: settings --list has them")),
-        // A launcher of the person's own, by the name of its file, or `new`
-        // for an empty row; or a desktop, by its screen and its number.
-        [page, its] if NAMING.contains(&&**page) && names_one(its) => Ok(Asks::Window),
+        // A setting of the page, a launcher of the person's own by the name of
+        // its file, a desktop by its screen and its number, or a kind of
+        // permission. The page says so where it has no such thing.
+        [page, its] if names_a_page(page) && names_one(its) => Ok(Asks::Window),
         [page, app, its @ ..]
             if page == OF_APPS
                 && manifest::bundle::check_full_id(app).is_ok()
@@ -117,6 +116,8 @@ mod tests {
         assert_eq!(given(&["taskbar"]), Some(Asks::Window));
         assert_eq!(given(&["--list"]), Some(Asks::List));
         assert_eq!(given(&["--search-list"]), Some(Asks::SearchList));
+        assert_eq!(given(&["taskbar", "taskbar-date"]), Some(Asks::Window));
+        assert_eq!(given(&["permissions", "microphone"]), Some(Asks::Window));
         assert_eq!(given(&["added-by-you", "backup-photos"]), Some(Asks::Window));
         assert_eq!(given(&["added-by-you", "new"]), Some(Asks::Window));
         assert_eq!(given(&["wallpaper", "virtio0-0-2"]), Some(Asks::Window));
@@ -128,7 +129,9 @@ mod tests {
         for wrong in [
             &["--page"][..],
             &["No Page"],
-            &["taskbar", "super-menu"],
+            &["taskbar", "taskbar.date"],
+            &["taskbar", "--list"],
+            &["taskbar", "taskbar-date", "taskbar-size"],
             &[""],
             &["apps/"],
             &["apps/a/b"],

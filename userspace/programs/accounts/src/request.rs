@@ -1959,6 +1959,12 @@ pub fn keyring_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= KEYRING_NAME_MAX && !name.chars().any(char::is_control)
 }
 
+/// What the names of the entries begin with that the app `id` keeps in its
+/// person's keyring (ADR 0396).
+pub fn keyring_of_app(id: &str) -> String {
+    format!("app {id} ")
+}
+
 /// How a person signed in over SSH, which authd checks again for each
 /// session (ADRs 0347 and 0348).
 #[derive(Clone, PartialEq, Eq)]

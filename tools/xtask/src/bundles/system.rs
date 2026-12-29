@@ -299,6 +299,7 @@ mod tests {
             "desktop.notifications Reads",
             "desktop.open-app Changes",
             "desktop.press-notification-button AlwaysAsked",
+            "desktop.put-on-clipboard Changes",
             "desktop.quick-settings Looks",
             "desktop.restart AlwaysAsked",
             "desktop.set-brightness Changes",

@@ -58,7 +58,12 @@ const OFTEN: Duration = Duration::from_secs(3);
 
 /// No AI client is offered what apps may do.
 fn rows() -> Vec<Row> {
-    vec![own_placed(ID, Permissions::by_kind).words(t!("permissions-words")).ai(Ai::Never)]
+    vec![
+        own_placed(ID, Permissions::by_kind)
+            .words(t!("permissions"))
+            .words(t!("permissions-words"))
+            .ai(Ai::Never),
+    ]
 }
 
 /// What is done on the page.

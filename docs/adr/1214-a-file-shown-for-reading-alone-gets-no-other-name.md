@@ -41,8 +41,9 @@ write it:** `.config/desktop.json` and `.config/windowd.json`, the folder
 `.local/state/desktopd` and `.local/state/windowd`. The last holds the screens
 that the window server's next start goes back to (ADR 1219). The folder
 `.local/state/settings-file` is such a place too: Put back writes into the first
-two files what its notes say was there (ADR 1271). The rest of the home is as it
-is. Each of these places is held by the app's view (ADR 0640), in every folder
+two files what its notes say was there (ADR 1271), and so is `~/app-data`, whose
+folders bundled takes for the data of apps that first run (ADR 1099). The rest of
+the home is as it is. Each of these places is held by the app's view (ADR 0640), in every folder
 through which the app reaches it:
 
 - The names are the view's, so the app removes, renames and replaces none of

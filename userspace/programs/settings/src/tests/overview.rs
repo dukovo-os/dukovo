@@ -4,7 +4,7 @@
 //! The page Overview, whose every sentence is measured: with the records of
 //! the services, an actions(1) and a docd(8) that the test plays.
 
-use settings_file::went_out::{What, note};
+use settings_file::went_out::{Clock, What, note};
 
 use super::ai_assistants::{NOON, Service, as_drawn};
 use super::security_check::{MORNING, checked, found, looks, point};
@@ -19,13 +19,13 @@ fn lived_in(points: &[Value]) -> (Folder, Service) {
     let folder = Folder::with("", "");
     let computer = folder.files().computer;
     checked(&folder, MORNING, points);
-    let [time, updates] = &computer.went_out;
+    let [time, updates, ..] = &computer.went_out;
     for day in (0..14).rev() {
         for hour in 0..2 {
             let at = NOON - day * DAY - hour * 3600;
-            note(time, What::Time, "ptbtime1.ptb.de", at).unwrap();
+            note(time, What::Time, "ptbtime1.ptb.de", by(at)).unwrap();
         }
-        note(updates, What::Updates, "updates.dukovo.org", NOON - day * DAY - 7200).unwrap();
+        note(updates, What::Updates, "updates.dukovo.org", by(NOON - day * DAY - 7200)).unwrap();
     }
     let me = sysapi::process::uid();
     let people = format!("alex:x:{me}:{me}::/users/alex:/s\n");
@@ -34,6 +34,11 @@ fn lived_in(points: &[Value]) -> (Folder, Service) {
     page["clients"].as_array_mut().unwrap().truncate(1);
     let service = Service::on(&folder, &page);
     (folder, service)
+}
+
+/// The clock at `now`, which a server set.
+fn by(now: u64) -> Clock {
+    Clock { now, is_set: true }
 }
 
 /// The window on the page.
@@ -80,12 +85,30 @@ fn each_time_the_system_went_out_is_counted_and_listed() {
     stage.app.settle();
     stage.app.expect(Role::Heading, "When Dukovo itself went to the internet");
     assert!(said(&mut stage.app, "updates.dukovo.org") && said(&mut stage.app, "ptbtime1.ptb.de"));
-    assert!(said(&mut stage.app, "a try that nobody answered"));
+    assert!(said(&mut stage.app, "a time or update server that did not answer"));
     stage.app.snapshot("overview-each");
     stage.app.check_accessibility();
     stage.app.press("Escape");
     stage.app.settle();
     stage.app.expect_none(Role::Heading, "When Dukovo itself went to the internet");
+}
+
+#[test]
+fn the_servers_asked_for_apps_are_counted_and_listed_with_this_person_s_own() {
+    let (folder, _service) = lived_in(&found(0));
+    let [.., apps, own] = folder.files().computer.went_out;
+    note(&apps, What::Apps, "catalog.dukovo.org", by(NOON - 600)).unwrap();
+    note(&own, What::Apps, "feed.lantern.example", by(NOON - 600)).unwrap();
+    let mut stage = at_overview(folder);
+    let words = "38 times, for the time, for updates and for apps.";
+    assert!(said(&mut stage.app, words), "{:?}", stage.app.names(Role::Label));
+    stage.app.click(Role::Link, "See each time that Dukovo went to the internet");
+    stage.app.settle();
+    for server in ["catalog.dukovo.org", "feed.lantern.example"] {
+        assert!(said(&mut stage.app, server), "{server}");
+    }
+    let lines = stage.app.names(Role::Group);
+    assert_eq!(lines.iter().filter(|line| line.starts_with("For apps")).count(), 2, "{lines:?}");
 }
 
 #[test]

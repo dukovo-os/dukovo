@@ -5,6 +5,10 @@
 //! desktop's: the power mode, which sessiond(8) keeps, and do not disturb,
 //! which notifyd(8) does. Each says who changed it last, for as long as that
 //! holds, and "Changed lately" lists them among the others.
+//!
+//! That an AI client asked is what the program said that made the change, and
+//! any program of the person's could say it ([`Asker`]). So its name stands
+//! there as what was said, and not as who did it.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -50,12 +54,17 @@ pub(crate) fn put_back(computer: &Computer, service: Service) -> Result<(), Text
     }
 }
 
+/// Who made a change that a program said `client` asked for.
+fn said_to_be(client: &Asker) -> Text {
+    t!("lately-said", name = Text::data(client.name()))
+}
+
 fn line(at: u64, client: Option<&Asker>, what: What, service: Service) -> Line {
     Line {
         number: 0,
         others: Vec::new(),
         at,
-        who: client.map_or_else(|| t!("lately-person"), |client| Text::data(client.name())),
+        who: client.map_or_else(|| t!("lately-person"), said_to_be),
         client: client.map(|client| client.key().to_owned()),
         icon: if client.is_some() { "starred" } else { "avatar-default" },
         what: vec![what],

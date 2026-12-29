@@ -45,7 +45,11 @@ serials of ADR 1202 or a serial that somebody made up.
   as a request, `loosened`. To close a window, to sign out, to restart, to shut
   down and to give a picture of the screen are always asked for, whatever
   actionsd says. An act that nobody was asked about just now does not take the
-  keyboard from a person who types, and opens an app behind the others.
+  keyboard from a person who types, and opens an app behind the others. It does
+  nothing to windows under a hand that moves the pointer or holds a button, and
+  the client hears that the person is busy, or it would try again at once. That
+  tells it that a hand moved within two seconds and nothing more, in the thirty
+  changes of a minute that need no card.
 - **Stop is a key that nothing takes away**, Super+Shift+Escape, and a row of
   the corner's list. It empties the table, answers each card with a no and tells
   actionsd, and holds until the person lets the clients go on. The person's word

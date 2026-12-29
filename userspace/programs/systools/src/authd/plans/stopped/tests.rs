@@ -8,6 +8,7 @@ use file_work::administrator::{Came, Plan, Setting, Work};
 
 use super::super::{Job, job};
 use super::*;
+use crate::args::{Arg, Args};
 
 fn plan() -> Plan {
     let setting = |key: &str, value: &str| Setting { key: key.into(), value: value.into() };
@@ -24,8 +25,9 @@ fn job_in(client_in: Option<u64>) -> (Job, UnixStream) {
 }
 
 /// What came of the plan where the person says `words` before its second
-/// part, and the first of which come once it waits.
-fn came(words: &'static [ClientsWork]) -> Came {
+/// part, and all but the first of which come once it waits. authd goes with
+/// the last word, unless it `stays`.
+fn came(words: &'static [ClientsWork], stays: bool) -> Came {
     let mut plans = Plans::default();
     let (job, mut link) = job_in(Some(4));
     plans.jobs.push(job);
@@ -33,20 +35,25 @@ fn came(words: &'static [ClientsWork]) -> Came {
     let mut says = None;
     let came = job::parts(
         &plan(),
-        || goes_on(&mut link),
+        || goes_on(&mut link, true),
         |_| {
             let Some(mut plans) = plans.take() else { return Ok(()) };
             plans.hears(4, words[0]);
+            if words.len() == 1 && !stays {
+                return Ok(());
+            }
             says = Some(std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(30));
                 for word in &words[1..] {
                     plans.hears(4, *word);
                 }
+                stays.then_some(plans)
             }));
             Ok(())
         },
     );
-    says.unwrap().join().unwrap();
+    // authd is there until the job ended, if it stays.
+    drop(says.map(|says| says.join().unwrap()));
     came
 }
 
@@ -54,13 +61,29 @@ fn came(words: &'static [ClientsWork]) -> Came {
 fn a_job_waits_before_its_next_part_and_goes_on_or_ends_as_the_person_says() {
     use ClientsWork::{Ends, GoesOn, Waits};
     let ended = Came::Failed { after: 1, why: WHY.into() };
-    assert_eq!(came(&[Waits, GoesOn]), Came::Done);
-    assert_eq!(came(&[Waits, Ends]), ended);
-    assert_eq!(came(&[Ends]), ended, "a job that did not wait yet");
-    assert_eq!(came(&[Waits, GoesOn, Waits, Ends]), ended);
+    assert_eq!(came(&[Waits, GoesOn], true), Came::Done);
+    assert_eq!(came(&[Waits, Ends], true), ended);
+    assert_eq!(came(&[Ends], true), ended, "a job that did not wait yet");
+    assert_eq!(came(&[Waits, GoesOn, Waits, Ends], true), ended);
+    assert_eq!(came(&[GoesOn], true), Came::Done);
     // authd goes, and nobody can let it go on.
-    assert_eq!(came(&[Waits]), ended);
-    assert_eq!(came(&[GoesOn]), Came::Done);
+    assert_eq!(came(&[Waits], false), ended);
+}
+
+#[test]
+fn a_client_s_job_ends_with_the_authd_that_began_it_and_the_person_s_goes_on() {
+    let ended = Came::Failed { after: 1, why: WHY.into() };
+    assert_eq!(came(&[ClientsWork::GoesOn], false), ended);
+    let (theirs, mut link) = job_in(None);
+    drop(theirs);
+    assert!(goes_on(&mut link, false));
+    for by_client in [true, false] {
+        let argv = job::argv(by_client).into_iter().skip(1);
+        let argv = argv.map(|word| String::from_utf8(word).unwrap().into()).collect();
+        let mut args = Args::new("authd", argv);
+        assert_eq!(args.next().unwrap(), Some(Arg::Long(super::super::OPTION.into())));
+        assert_eq!(job::by_client(&mut args).unwrap(), by_client);
+    }
 }
 
 #[test]
@@ -72,7 +95,7 @@ fn a_job_that_the_person_began_or_of_another_session_hears_nothing() {
     for work in [ClientsWork::Waits, ClientsWork::Ends] {
         assert_eq!(plans.hears(4, work), 0);
     }
-    assert!(goes_on(&mut one) && goes_on(&mut other));
+    assert!(goes_on(&mut one, false) && goes_on(&mut other, true));
 }
 
 #[test]

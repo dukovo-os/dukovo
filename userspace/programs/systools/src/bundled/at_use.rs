@@ -261,6 +261,11 @@ pub(super) fn end_here(shared: &Shared, uid: u32, id: &str, permission: &str) {
 /// The person `uid` gives the app `id` `permission` again. One that nobody
 /// can give for good is not given: what they refused is forgotten, so that
 /// the app may ask. Returns whether it is one of those.
+///
+/// # Errors
+///
+/// When that is not kept: the app may not ask then, as it could not after the
+/// next start.
 pub(super) fn may_ask_again(
     shared: &Shared,
     uid: u32,
@@ -272,10 +277,14 @@ pub(super) fn may_ask_again(
         return Ok(false);
     }
     let mut grants = shared.grants();
+    let before = grants.0.get(&uid).cloned();
     if let Some(records) = grants.0.get_mut(&uid) {
         records.retain(|record| record.id != id || record.grant.permission != permission);
     }
-    save_grants(&grants, uid)?;
+    if let Err(why) = save_grants(&grants, uid) {
+        grants.0.extend(before.map(|before| (uid, before)));
+        return Err(why);
+    }
     drop(grants);
     runs::forget_here(shared, uid, |of, (other, given)| of == id && other == kind && !given);
     changed(shared, uid, Some(id));
@@ -480,6 +489,16 @@ pub(super) fn used(shared: &Shared, uid: u32, id: &str, kind: Kind) {
 #[derive(Default)]
 pub(super) struct AllUses(Mutex<std::collections::BTreeMap<u32, Uses>>);
 
+/// Whether a server gave the time since the computer started, as timed(8) says.
+/// Until then the clock may be years off, and no date is old by it.
+fn is_clock_set() -> bool {
+    #[cfg(not(test))]
+    let file = crate::timed::STATUS;
+    #[cfg(test)]
+    let file = format!("{}/timed", super::tests::state_folder());
+    fs::read_to_string(file).is_ok_and(|text| crate::timed::is_synchronized(&text))
+}
+
 /// The file of `uid`'s.
 fn uses_file(uid: u32) -> String {
     #[cfg(not(test))]
@@ -549,7 +568,20 @@ pub(super) fn make_folder() -> Result<(), String> {
 pub(super) fn opened(shared: &Shared, uid: u32, id: &str, how: Started) {
     take_back_idle(shared, uid);
     if how == Started::Launched {
-        shared.uses.change(uid, |uses| uses.opened(id, now()));
+        shared.uses.change(uid, |uses| uses.opened(id, now(), is_clock_set()));
+    }
+}
+
+/// Notes that each app which a person opened and has open still is in use, so
+/// that one which is open for months keeps what it was allowed. bundled does
+/// so each day.
+pub(super) fn note_open(shared: &Shared) {
+    for (uid, ids) in runs::opened(shared) {
+        shared.uses.change(uid, |uses| {
+            let is_set = is_clock_set();
+            // Each of them, whatever is news.
+            ids.iter().fold(false, |news, id| uses.opened(id, now(), is_set) | news)
+        });
     }
 }
 
@@ -563,8 +595,13 @@ pub(super) fn set_takes_back_idle(shared: &Shared, uid: u32, on: bool) {
 
 /// Takes back what each app of `uid`'s was allowed while it ran, if nobody
 /// opened it for [`uses::IDLE`], unless the person does not want that. They are
-/// asked again when the app wants it.
+/// asked again when the app wants it. While no server gave the time since the
+/// computer started, nothing is taken back.
 fn take_back_idle(shared: &Shared, uid: u32) {
+    if !is_clock_set() {
+        return;
+    }
+    note_open(shared);
     let now = now();
     let at_use = |name: &str| permissions::find(name).is_some_and(|p| p.tier == Tier::AtUse);
     let mut lost: Vec<String> = Vec::new();

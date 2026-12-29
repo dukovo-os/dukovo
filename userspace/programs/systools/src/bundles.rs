@@ -208,9 +208,11 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
     let mut why = None;
     let mut tonight = false;
     let mut not_tonight = false;
+    let mut unasked = false;
     while let Some(arg) = args.next()? {
         match arg {
             Arg::Long(l) if l == "check" => check_only = true,
+            Arg::Long(l) if l == "unasked" => unasked = true,
             Arg::Long(l) if l == "tonight" => tonight = true,
             Arg::Long(l) if l == "not-tonight" => not_tonight = true,
             Arg::Long(l) if l == "json" => json = true,
@@ -388,7 +390,7 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         (Some("update"), []) if let Some(on) = automatic => {
             simple(&Request::Automatic { everyone, on }, "bundle")
         }
-        (Some("update"), ids) => update(ids, everyone, check_only, yes),
+        (Some("update"), ids) => update(ids, everyone, check_only, yes, unasked),
         (Some("rollback"), [id]) => simple(&Request::Rollback { id: checked(id)?, everyone }, id),
         (Some("forget"), [id]) => simple(&Request::Forget { id: checked(id)?, everyone }, id),
         (Some("hold"), [id]) => simple(
@@ -1161,10 +1163,17 @@ fn simple(request: &Request, what: &str) -> Result<i32, Fail> {
 
 /// `bundle update`: with `--check`, the bundles whose catalogs list a
 /// newer version; otherwise each updated, shown and asked about only
-/// when it asks for more than the version it replaces.
-fn update(ids: &[String], everyone: bool, check: bool, yes: bool) -> Result<i32, Fail> {
+/// when it asks for more than the version it replaces. With `unasked`, it is
+/// updated(8) that does it, and no person.
+fn update(
+    ids: &[String],
+    everyone: bool,
+    check: bool,
+    yes: bool,
+    unasked: bool,
+) -> Result<i32, Fail> {
     let ids = ids.iter().map(|id| checked(id)).collect::<Result<Vec<_>, _>>()?;
-    let request = Request::Update { ids, everyone, check, yes };
+    let request = Request::Update { ids, everyone, check, yes, unasked };
     let (stream, mut input) = ask(&request, None).map_err(fail)?;
     let mut rows: Vec<Available> = Vec::new();
     let mut notes = Vec::new();
@@ -1265,7 +1274,13 @@ pub(crate) struct Pending {
 /// The updates waiting for this person's bundles, as `bundle update
 /// --check` finds them, for `update --json`.
 pub(crate) fn pending_updates() -> Result<Pending, Fail> {
-    let request = Request::Update { ids: Vec::new(), everyone: false, check: true, yes: false };
+    let request = Request::Update {
+        ids: Vec::new(),
+        everyone: false,
+        check: true,
+        yes: false,
+        unasked: false,
+    };
     let (_stream, mut input) = ask(&request, None).map_err(fail)?;
     let mut found = Pending { rows: Vec::new(), notes: Vec::new() };
     loop {

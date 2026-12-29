@@ -31,6 +31,10 @@ use super::OUTSIDE;
 /// bundled looks a bundle up in its own state.
 const WITHIN: Duration = Duration::from_secs(10);
 
+/// How long the relay leaves the socket alone after a connection that it could
+/// not take, so that one failure after another costs no processor.
+const PAUSE: Duration = Duration::from_millis(100);
+
 /// The most bytes of the answers to one question: a bundle, or a few
 /// lines of one, and what the person said of it.
 const ANSWERS_MOST: u64 = 1 << 20;
@@ -63,18 +67,32 @@ pub(super) fn serve(folder: &str) -> Result<Served, String> {
         if opened.recv().is_err() {
             return;
         }
-        // One at a time: a question takes a moment, and a program that asks
-        // many holds up no one but its box.
-        for stream in listener.incoming().map_while(Result::ok) {
+        takes(listener.incoming(), |stream| {
             // Who asked hears nothing, as when bundled is away.
             let _ = answer(&stream, SOCKET);
-        }
+        });
     };
     std::thread::Builder::new()
         .name("relay".into())
         .spawn(serves)
         .map_err(|err| format!("the box's relay: {err}"))?;
     Ok(Served { open })
+}
+
+/// Has `answers` answer each of `connections`, one at a time: a question takes
+/// a moment, and a program that asks many holds up no one but its box. One
+/// that cannot be taken, as when a program in the box went away or the runner
+/// has no file to spare, costs that one alone.
+fn takes(
+    connections: impl Iterator<Item = std::io::Result<UnixStream>>,
+    mut answers: impl FnMut(UnixStream),
+) {
+    for connection in connections {
+        match connection {
+            Ok(stream) => answers(stream),
+            Err(_) => std::thread::sleep(PAUSE),
+        }
+    }
 }
 
 /// Answers one connection, from the bundled that listens at `socket`.
@@ -119,6 +137,14 @@ mod tests {
         }
         assert_eq!(passed(b"run"), None);
         assert_eq!(passed(b"\xff\n"), None);
+    }
+
+    #[test]
+    fn a_connection_that_cannot_be_taken_ends_nothing_for_the_next() {
+        let (stream, _other) = UnixStream::pair().unwrap();
+        let mut answered = 0;
+        takes([Err(std::io::ErrorKind::Other.into()), Ok(stream)].into_iter(), |_| answered += 1);
+        assert_eq!(answered, 1);
     }
 
     #[test]

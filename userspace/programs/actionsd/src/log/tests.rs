@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
+use super::quiet::{DAY_MOST, QUIET_DAY_MOST, REFUSED_DAY_MOST};
 use super::*;
 use crate::samples::{NOW, Scratch, action, app, key};
 
@@ -110,6 +111,8 @@ fn every_kind_of_record_is_read_as_it_was_written() {
         What::Card { asked: text(), answer: Answered::Allowed },
         What::TakenBack { what: text() },
         What::Lost { what: text() },
+        What::More { calls: 7, ran: 5 },
+        What::Full { changes: true },
     ]);
     for what in [
         Chain::NotScriptable,
@@ -438,10 +441,10 @@ fn what_there_is_no_room_for_waits_and_is_written_first() {
     std::fs::create_dir(&in_the_way).unwrap();
     assert!(log.write(call(NOW.wall, "notes", vec![note("1", "One")])).is_err());
     assert!(log.write(call(NOW.wall + 1, "notes", vec![])).is_err());
-    assert!(!log.takes());
+    assert!(!log.takes(NOW));
     assert!(is_changed(&log, "1"), "it happened all the same");
     std::fs::remove_dir(&in_the_way).unwrap();
-    assert!(log.takes());
+    assert!(log.takes(NOW));
     log.write(call(NOW.wall + 2, "notes", vec![])).unwrap();
     let times: Vec<u64> = all(&log).iter().map(|record| record.at - NOW.wall).collect();
     assert_eq!(times, [0, 1, 2]);
@@ -464,13 +467,13 @@ fn what_waits_has_a_bound_and_the_log_says_what_was_lost() {
     assert!(log.waiting_bytes <= WAITING_MOST);
     let waited = log.waiting.len();
     std::fs::remove_dir(&in_the_way).unwrap();
-    assert!(log.takes());
+    assert!(log.takes(NOW));
     let records = all(&log);
     assert_eq!(records.len(), waited + 1);
     let last = records.last().unwrap();
     let what = format!("{} records, as there was no room to write them", 200 - waited);
     assert_eq!((last.at, &last.what), (NOW.wall + 199, &What::Lost { what }));
-    assert!(log.takes());
+    assert!(log.takes(NOW));
     assert_eq!(all(&log).len(), waited + 1, "it is said once");
 }
 
@@ -569,4 +572,152 @@ fn each_day_has_its_name_whatever_the_clock_says() {
     assert_eq!(day_of(NOW.wall), "2026-12-22");
     assert_eq!(day_of(u64::MAX), "9999-12-31");
     assert!(is_day("2026-12-22") && !is_day("2026-12-2x") && !is_day("../../etc/x"));
+}
+
+/// [`NOW`], and `seconds` later.
+fn later(seconds: u64) -> Now {
+    Now { tick: NOW.tick + Duration::from_secs(seconds), wall: NOW.wall + seconds }
+}
+
+/// A call at `now` that only read, of the client known as `who`.
+fn look(who: &str, now: Now) -> Record {
+    let by = By::Client { name: who.into(), owner: Owner::Terminal, key: who.into() };
+    Record { by, ..call(now.wall, "notes", vec![]) }
+}
+
+/// What the counts among `records` stand for: calls, and those that ran.
+fn counted(records: &[Record]) -> Vec<(u32, u32)> {
+    let counted = |record: &Record| match record.what {
+        What::More { calls, ran } => Some((calls, ran)),
+        _ => None,
+    };
+    records.iter().filter_map(counted).collect()
+}
+
+/// Whether the log says that the file is full, and for what changes too.
+fn full(records: &[Record]) -> Vec<bool> {
+    let full = |record: &Record| match record.what {
+        What::Full { changes } => Some(changes),
+        _ => None,
+    };
+    records.iter().filter_map(full).collect()
+}
+
+#[test]
+fn past_a_hundred_in_a_minute_one_record_counts_what_changed_nothing() {
+    let scratch = Scratch::new("log-quiet");
+    let mut log = open(&scratch);
+    for _ in 0..250 {
+        log.write_quiet(look("one", NOW), NOW).unwrap();
+    }
+    log.write_quiet(look("other", NOW), NOW).unwrap();
+    log.write(Record { by: look("one", NOW).by, ..rename("one", 0, "Plan", "Trip") }).unwrap();
+    assert_eq!(all(&log).len(), 102, "another client's, and what changed something");
+    assert_eq!(log.next_tick(), Some(later(60).tick));
+    log.tick(later(59)).unwrap();
+    assert_eq!(all(&log).len(), 102);
+    log.tick(later(60)).unwrap();
+    assert_eq!((all(&log).len(), counted(&all(&log))), (103, vec![(150, 150)]));
+    assert_eq!(log.next_tick(), None);
+    log.write_quiet(look("one", later(60)), later(60)).unwrap();
+    assert_eq!(all(&log).len(), 104, "its next minute");
+}
+
+/// The same call, which was refused.
+fn refused(who: &str, now: Now) -> Record {
+    let mut record = look(who, now);
+    if let What::Call { end, .. } = &mut record.what {
+        *end = End::Not { why: "It is not let in.".into() };
+    }
+    record
+}
+
+#[test]
+fn no_flood_of_calls_hides_which_app_a_client_read() {
+    let scratch = Scratch::new("log-quiet-first");
+    let mut log = open(&scratch);
+    for _ in 0..150 {
+        log.write_quiet(refused("one", NOW), NOW).unwrap();
+    }
+    let mail = InApp { key: key("mail"), name: "Mail".into() };
+    for _ in 0..2 {
+        log.write_quiet(Record { app: Some(mail.clone()), ..look("one", NOW) }, NOW).unwrap();
+        log.write_quiet(look("one", NOW), NOW).unwrap();
+    }
+    let apps = all(&log).into_iter().skip(100).filter_map(|record| record.app);
+    let apps: Vec<String> = apps.map(|app| app.key.id).collect();
+    let expected = ["org.example.mail", "org.example.notes"];
+    assert_eq!(apps, expected, "the first of each, and the rest is counted");
+    log.settle().unwrap();
+    assert_eq!(counted(&all(&log)), [(52, 2)]);
+}
+
+#[test]
+fn calls_that_were_refused_leave_half_of_the_day_to_what_a_client_read() {
+    let scratch = Scratch::new("log-refused");
+    let mut log = open(&scratch);
+    log.write_quiet(refused("one", NOW), NOW).unwrap();
+    log.today.as_mut().unwrap().length = REFUSED_DAY_MOST;
+    log.write_quiet(refused("one", NOW), NOW).unwrap();
+    assert_eq!((all(&log).len(), full(&all(&log))), (1, vec![]));
+    log.write_quiet(look("two", NOW), NOW).unwrap();
+    assert_eq!(all(&log).len(), 2);
+    log.settle().unwrap();
+    assert_eq!(counted(&all(&log)), [(1, 0)]);
+}
+
+#[test]
+fn the_page_counts_every_call_whether_it_has_its_own_record_or_not() {
+    let scratch = Scratch::new("log-quiet-page");
+    let mut log = open(&scratch);
+    for _ in 0..250 {
+        log.write_quiet(look("one", NOW), NOW).unwrap();
+    }
+    let ran = |log: &mut Log| {
+        while log.counts().unwrap().is_none() {}
+        log.counts().unwrap().unwrap().ran_on("one", NOW.wall)
+    };
+    assert_eq!(ran(&mut log), 250, "while the count waits");
+    log.settle().unwrap();
+    assert_eq!((ran(&mut log), counted(&all(&log))), (250, vec![(150, 150)]));
+    drop(log);
+    assert_eq!(ran(&mut open(&scratch)), 250, "and as the files have it");
+}
+
+#[test]
+fn no_more_clients_are_counted_at_once_than_a_thousand() {
+    let scratch = Scratch::new("log-quiet-clients");
+    let mut log = open(&scratch);
+    for _ in 0..101 {
+        log.write_quiet(look("first", NOW), NOW).unwrap();
+    }
+    for at in 0..1000 {
+        log.write_quiet(look(&at.to_string(), later(1)), later(1)).unwrap();
+    }
+    assert_eq!(counted(&all(&log)), [(1, 1)], "the first's minute ends for the last");
+}
+
+#[test]
+fn the_file_of_a_day_has_a_bound_and_the_log_says_when_it_was_reached() {
+    let scratch = Scratch::new("log-day");
+    let mut log = open(&scratch);
+    log.write_quiet(look("one", NOW), NOW).unwrap();
+    log.today.as_mut().unwrap().length = QUIET_DAY_MOST;
+    for who in ["one", "two", "three"] {
+        log.write_quiet(look(who, NOW), NOW).unwrap();
+    }
+    let records = all(&log);
+    assert_eq!((records.len(), full(&records)), (2, vec![false]), "it is said once");
+    assert!(log.takes(NOW));
+    log.write(rename("one", 0, "Plan", "Trip")).unwrap();
+    assert_eq!(all(&log).len(), 3, "what changed something is written");
+    log.today.as_mut().unwrap().length = DAY_MOST;
+    assert!(!log.takes(NOW) && !log.takes(NOW), "nothing that changes anything begins");
+    assert_eq!(full(&all(&log)), [false, true]);
+    log.write(rename("one", 0, "Trip", "Plan")).unwrap();
+    assert_eq!(all(&log).len(), 5, "what the person does is written all the same");
+    let next = later(DAY);
+    assert!(log.takes(next), "the next day has a file of its own");
+    log.tick(next).unwrap();
+    assert_eq!(counted(&all(&log)), [(3, 3)]);
 }

@@ -6,13 +6,11 @@
 //! changes how the words around it read.
 
 use dukui::format::{self, DateStyle};
-use dukui::icon::decorative;
 use dukui::prelude::*;
 use dukui::{TextAlign, Weight};
 use manifest::bundle::settings::value::{SettingValue, shown};
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
 
-use super::asks::Keeps;
 use super::{
     At, ButtonOf, Facts, Installed, InstalledCommand, Place, Typing, app_id, called, launcher_of,
     pages_of, title_of,
@@ -62,12 +60,12 @@ impl Installed {
             At::App(id) => self.app(id, None),
             At::Page(id, page) => self.app(id, Some(page)),
         };
-        col![why, what].spacing(10.0).max_width(WIDE)
+        col![why, what].spacing(10.0).max_width(WIDE).dialog(self.question())
     }
 
     /// The app's own picture, or the plain one until it is there, with the
     /// wrench on that of an app in the making.
-    fn picture(&self, id: &str, size: f64) -> Element<InstalledCommand> {
+    pub(super) fn picture(&self, id: &str, size: f64) -> Element<InstalledCommand> {
         super::picture(self.pictures.get(id).and_then(Option::as_ref), id, size)
     }
 
@@ -161,7 +159,7 @@ impl Installed {
                 match pages.iter().find(|its| page.is_some_and(|page| its.id == *page)) {
                     Some(page) => self.page(page, &name),
                     None => {
-                        let keeps = self.facts.keeps.map(files);
+                        let keeps = self.facts.keeps.map(|keeps| self.files(keeps));
                         col![self.also(app), keeps, Self::pages(&pages, &name)].spacing(12.0)
                     }
                 }
@@ -290,20 +288,6 @@ impl Installed {
         let control = control.accessible_name(label.clone()).min_height(TARGET);
         with_detail(Some(&label), detail.as_ref().map(|detail| &*detail.0), control)
     }
-}
-
-/// The files that an app keeps for itself, and the room they take.
-fn files(keeps: Keeps) -> Element<InstalledCommand> {
-    let Keeps { bytes, files, complete } = keeps;
-    let size = format::file_size(bytes);
-    // What is not all counted is more than this.
-    let size = if complete { size } else { t!("installed-at-least", size = size) };
-    let words = col![
-        text(t!("installed-own-files")),
-        text(t!("installed-files-count", count = files)).caption()
-    ];
-    let line = box_line(words.spacing(2.0)).icon(decorative("folder")).at_end(text(size));
-    col![heading(t!("installed-keeps"), false), line_box([line])].spacing(8.0)
 }
 
 /// `control` beside its `label`, with the line `detail` under it.

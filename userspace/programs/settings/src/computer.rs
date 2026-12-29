@@ -58,8 +58,10 @@ pub struct Computer {
     pub disk_health: PathBuf,
     /// What dukovo-check(8) found last, which administrators can read.
     pub checked: PathBuf,
-    /// Where the services keep how often they went to the internet.
-    pub went_out: [PathBuf; 2],
+    /// Where the services keep how often they went to the internet: for the
+    /// time, for updates, for apps, and for the apps that this person alone
+    /// has.
+    pub went_out: [PathBuf; 4],
     /// bundle(1).
     pub bundle: PathBuf,
     /// actions(1).
@@ -177,7 +179,12 @@ impl Computer {
             updates: "/system/state/sysupdate/updates-told".into(),
             disk_health: "/system/live/diskhealth".into(),
             checked: "/system/state/dukovo-check/last.json".into(),
-            went_out: [went_out::TIME.into(), went_out::UPDATES.into()],
+            went_out: [
+                went_out::TIME.into(),
+                went_out::UPDATES.into(),
+                went_out::APPS.into(),
+                went_out::apps_of(sysapi::process::uid()),
+            ],
         }
     }
 
@@ -247,7 +254,7 @@ impl Computer {
             updates: at("updates-told"),
             disk_health: at("diskhealth"),
             checked: at("last.json"),
-            went_out: [at("went-out-time"), at("went-out-updates")],
+            went_out: ["time", "updates", "apps", "own"].map(|of| at(&format!("went-out-{of}"))),
         }
     }
 }

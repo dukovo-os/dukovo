@@ -36,6 +36,7 @@ use sha2::{Digest as _, Sha256};
 pub(crate) use tree::{Node, Treed};
 
 use crate::command::{AnyCommand, label_message};
+use crate::folder::Entry;
 use crate::format;
 use crate::i18n::Translations;
 use crate::i18n::pieces::{self, Pieced, Raw, Var};
@@ -510,12 +511,6 @@ fn costs(fields: &[(String, Node)]) -> Vec<usize> {
     fields.iter().map(|(_, value)| cost(value)).collect()
 }
 
-/// The message a card's words come from.
-pub(crate) struct Source {
-    pub(crate) id: String,
-    pub(crate) english: Option<&'static str>,
-}
-
 /// What reads the arguments of one card or log entry.
 pub(crate) struct Reader<'r> {
     runtime: &'r mut Runtime,
@@ -537,13 +532,13 @@ impl<'r> Reader<'r> {
     /// The arguments `given`, by name: the label of each on its line is the
     /// attribute `.arg-<name>` of `source`, or else the name in sentence
     /// case.
-    pub(crate) fn arguments(&mut self, source: &Source, given: &[(String, Node)]) -> Vec<Argument> {
+    pub(crate) fn arguments(&mut self, source: &Entry, given: &[(String, Node)]) -> Vec<Argument> {
         let rooms = shared(&costs(given), READING_MOST);
         let read = given.iter().zip(rooms);
         read.map(|((name, value), room)| self.argument(source, name, value, room)).collect()
     }
 
-    fn argument(&mut self, source: &Source, name: &str, value: &Node, room: usize) -> Argument {
+    fn argument(&mut self, source: &Entry, name: &str, value: &Node, room: usize) -> Argument {
         let label = self.label(source, name);
         let mut said = Said::default();
         let shown = self.lines(source, &label, value, room, &mut said);
@@ -557,7 +552,7 @@ impl<'r> Reader<'r> {
         Argument { name: name.to_owned(), vars, said, chooses }
     }
 
-    fn label(&self, source: &Source, name: &str) -> String {
+    fn label(&self, source: &Entry, name: &str) -> String {
         let attribute = format!("arg-{name}");
         let given = self.words.pieces(&source.id, source.english, Some(&attribute), &[]);
         given.map_or_else(|| sentence_case(name), |pieced| pieced.text())
@@ -567,7 +562,7 @@ impl<'r> Reader<'r> {
     /// that places it shows: as much of it as reading for `room` gives.
     fn lines(
         &mut self,
-        source: &Source,
+        source: &Entry,
         label: &str,
         value: &Node,
         room: usize,
@@ -610,9 +605,10 @@ impl<'r> Reader<'r> {
                 .map_or_else(|_| digits.clone(), |number| self.words.number(Arg::Integer(number))),
             Node::Float(number) => self.words.number(Arg::Number(*number)),
             Node::Str(text) => text.clone(),
-            Node::Choice(of, variant) => {
-                let message = Text::message(format!("{of}-{variant}"));
-                self.words.found(&message).unwrap_or_else(|| sentence_case(variant))
+            Node::Choice { of, variant, label } => {
+                let label = label.clone().unwrap_or_else(|| Entry::of(format!("{of}-{variant}")));
+                let read = self.words.pieces(&label.id, label.english, None, &[]);
+                read.map_or_else(|| sentence_case(variant), |pieced| pieced.text())
             }
             Node::Named(kind, inner) => self.named(kind, inner, room),
             Node::List(items) => self.list(items, room, Reader::shown),
@@ -719,7 +715,7 @@ impl<'r> Reader<'r> {
         match value {
             Node::None => (Raw::Text("none".to_owned()), true),
             Node::Bool(value) => (Raw::Text(value.to_string()), true),
-            Node::Choice(_, variant) => (Raw::Text(variant.clone()), true),
+            Node::Choice { variant, .. } => (Raw::Text(variant.clone()), true),
             Node::Int(digits) | Node::Wide(digits) => {
                 digits.parse().map_or_else(|_| shows(), |number| (Raw::Integer(number), false))
             }
@@ -750,7 +746,7 @@ impl<'r> Reader<'r> {
     /// label of each argument.
     pub(crate) fn card(
         self,
-        source: &Source,
+        source: &Entry,
         describe: Option<Text>,
         arguments: Vec<Argument>,
         acts: Option<ActsOn>,
@@ -874,20 +870,32 @@ fn date_raw(date: Date) -> Raw {
 }
 
 /// The message `command`'s words come from.
-fn source_of(command: &dyn AnyCommand) -> Source {
+fn source_of(command: &dyn AnyCommand) -> Entry {
     let message = command.message().unwrap_or_else(|| label_message(command));
     match message.parts() {
-        Parts::Message { id, english, .. } => Source { id: id.to_owned(), english },
-        Parts::Words(words) => Source { id: words.to_owned(), english: None },
+        Parts::Message { id, english, .. } => Entry { id: id.to_owned(), english },
+        Parts::Words(words) => Entry::of(words),
     }
 }
 
-/// The arguments of `command`, by name, in its order.
+/// The arguments of `command`, by name, in its order. A choice has the
+/// message that the command's own words place for it.
 fn arguments_of(command: &dyn AnyCommand) -> Vec<(String, Node)> {
-    match command.args_tree() {
-        Some(Node::Record(fields)) => fields,
-        _ => Vec::new(),
+    let Some(Node::Record(mut arguments)) = command.args_tree() else { return Vec::new() };
+    let message = command.message();
+    let Some(Parts::Message { args: placed, .. }) = message.as_ref().map(Text::parts) else {
+        return arguments;
+    };
+    for (name, value) in &mut arguments {
+        let Node::Choice { label, .. } = value else { continue };
+        let read = placed.iter().find(|(of, _)| of == name);
+        if let Some((_, Arg::Text(text))) = read
+            && let Parts::Message { id, english, .. } = text.parts()
+        {
+            *label = Some(Entry { id: id.to_owned(), english });
+        }
     }
+    arguments
 }
 
 impl Runtime {

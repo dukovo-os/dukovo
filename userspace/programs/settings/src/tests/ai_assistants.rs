@@ -44,6 +44,9 @@ esac"#;
             "say": "page", "stopped": page["stopped"] == true,
             "asks_each": page["asks_each"] == true, "clients": clients.len(),
         })];
+        if let Some(not_kept) = page.get("not_kept") {
+            lines[0]["not_kept"] = not_kept.clone();
+        }
         for client in clients {
             let mut line = client.clone();
             line["say"] = "client".into();
@@ -311,6 +314,37 @@ fn the_whole_log_shows_the_last_first_and_goes_away_again() {
     stage.app.click(Role::Link, "Only the last");
     stage.app.settle();
     stage.app.expect_none(Role::Label, "Command 4");
+}
+
+#[test]
+fn calls_that_the_log_only_counted_are_one_line_with_their_number() {
+    let (mut stage, service) = on_assistants(&as_drawn());
+    let mut counted = did(NOON - 900, ATLAS, "", "yes");
+    (counted["say"], counted["more"]) = ("did".into(), 150.into());
+    let mut named = did(NOON - 1000, ATLAS, "Find files", "yes");
+    named["say"] = "did".into();
+    fs::write(service.0.join("log"), format!("{named}\n{counted}\n")).unwrap();
+    stage.app.resize(1040, 860);
+    stage.app.settle();
+    stage.app.click(Role::Link, "The whole log");
+    stage.until(|app| app.has(Role::Label, "150 more things that changed nothing"));
+    stage.app.expect(Role::Label, "Find files");
+}
+
+#[test]
+fn what_was_taken_back_and_is_not_on_the_disk_is_said_until_it_is() {
+    let mut page = as_drawn();
+    page["not_kept"] = json!(["Terminal’s client", "Editor’s assistant"]);
+    let (mut stage, service) = on_assistants(&page);
+    let says = "If the desktop starts again before it does, it may be done again";
+    let bars = |app: &mut TestApp| {
+        let bars = app.names(Role::Status).into_iter();
+        bars.filter(|bar| bar.contains(says)).collect::<Vec<_>>()
+    };
+    let bar = bars(&mut stage.app).pop().unwrap();
+    assert!(bar.contains("Terminal’s client") && bar.contains("Editor’s assistant"), "{bar}");
+    service.tells(&as_drawn());
+    stage.until(|app| bars(app).is_empty());
 }
 
 #[test]

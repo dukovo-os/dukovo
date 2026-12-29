@@ -744,7 +744,8 @@ impl Authd {
                 (process, (Answer::Done(String::new()), now))
             }
             Held::Here(plan, id) => {
-                let (process, link) = match starts(&plan, files, person, &words.heading) {
+                let begun = starts(&plan, client_in.is_some(), files, person, &words.heading);
+                let (process, link) = match begun {
                     Ok(started) => started,
                     Err(why) => {
                         eprintln!("authd: {why}");
@@ -816,12 +817,14 @@ fn bare(what: &str) -> &str {
 
 /// Starts the child that does `plan`, which `person` allowed, with what an
 /// administrator's command has: its number, and the connection on which it
-/// says what came of it. `shown` is the question they said yes to.
+/// says what came of it. `shown` is the question they said yes to. One that an
+/// AI client began (`by_client`) ends with authd.
 ///
 /// It is in no resource domain of the person's: a full one would end it
 /// between two parts.
 fn starts(
     plan: &Plan,
+    by_client: bool,
     files: &Files,
     person: &User,
     shown: &str,
@@ -832,10 +835,9 @@ fn starts(
     let (link, childs) = UnixStream::pair().map_err(failed)?;
     let log = io::stderr().as_fd().try_clone_to_owned().map_err(failed)?;
     let fds = [sealed, OwnedFd::from(childs), log];
-    let argv = vec![b"authd".to_vec(), format!("--{OPTION}").into_bytes()];
     let run = elevate::Plan {
         program: AUTHD.as_bytes().to_vec(),
-        argv,
+        argv: job::argv(by_client),
         directory: b"/".to_vec(),
         shown: shown.to_owned(),
     };

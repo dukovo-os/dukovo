@@ -9,7 +9,8 @@
 //! the box's processes alone, and all of them end with the program. It leads
 //! a session on the box's own terminal ([`super::terminal`]), so that a
 //! signal from the box, which reaches the processes of its domain and of its
-//! session (ADR 0526), reaches none outside. It is in a network space with a
+//! session (ADR 0526), reaches none outside. A process of the runner's own
+//! ([`Keeper`]) ends the domain if the runner is killed. The program is in a network space with a
 //! loopback of its own (ADR 0638), and on a segment that leads to the
 //! internet only if the box has it, and never to this computer. It is given
 //! no capability of the runner's but the view, its streams that are no
@@ -20,11 +21,15 @@
 //! The sentence names the step, and the kernel's word for why.
 
 use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::fd::OwnedFd;
 
 use radix_abi::capability::{self, ObjectKind, Rights};
 use radix_abi::directory::{self, OpenFlags};
 use radix_abi::resource_domain::{self, NO_LIMIT, OomClass, WEIGHT_DEFAULT};
 use radix_abi::{Status, network, network_space, process, startup};
+use sysapi::Pid;
+use sysapi::process::Fork;
 
 use super::relay::Served;
 use super::terminal::Terminal;
@@ -70,24 +75,77 @@ fn failed(what: &str) -> impl Fn(Status) -> String {
     move |status| format!("{what}: {}", sys::status_name(status.0))
 }
 
-/// Runs the box, and serves its relay with `served` meanwhile: the exit
-/// status of its program, as a shell gives it.
+/// A copy of the runner that ends whatever is in the box's domain once the
+/// runner is gone, however it ended: a runner that is killed ends nothing
+/// itself, and what runs in the box would go on with nobody to see it. It is in
+/// a session of its own, so that what is sent to the runner's group or comes
+/// from its terminal does not reach it.
+struct Keeper {
+    /// The runner's end of a pipe that nothing is written to. It closes with
+    /// the runner.
+    alive: Option<OwnedFd>,
+    process: Pid,
+}
+
+impl Keeper {
+    /// Starts it, for the domain in slot `domain`. The runner has one thread
+    /// until then, and holds nothing but its lock and its own streams.
+    fn start(domain: u32) -> io::Result<Keeper> {
+        let (gone, alive) = sysapi::fd::pipe()?;
+        let process = match sysapi::process::fork()? {
+            Fork::Parent(process) => process,
+            Fork::Child => {
+                drop(alive);
+                // It leads no group yet, so this cannot be refused.
+                let _ = sysapi::process::new_session();
+                // The end of the pipe, or no way to wait for it: both end the
+                // box.
+                let _ = File::from(gone).read(&mut [0]);
+                let _ = resource_domain::stop(&SYS, domain);
+                sysapi::process::exit_now(0)
+            }
+        };
+        Ok(Keeper { alive: Some(alive), process })
+    }
+}
+
+impl Drop for Keeper {
+    /// Has it end, and waits: it has the lock of the box's name too, which the
+    /// next run takes.
+    fn drop(&mut self) {
+        drop(self.alive.take());
+        // One that somebody killed is gone as well.
+        let _ = sysapi::process::wait(self.process);
+    }
+}
+
+/// Runs the box, with the relay that `serves` starts: the exit status of its
+/// program, as a shell gives it.
 ///
 /// # Errors
 ///
 /// Which step of making it failed, and why.
-pub(super) fn run(start: &Start<'_>, served: &Served) -> Result<i32, String> {
+pub(super) fn run(
+    start: &Start<'_>,
+    serves: impl FnOnce() -> Result<Served, String>,
+) -> Result<i32, String> {
+    let no_slots = |err: io::Error| format!("no slots: {err}");
+    let own = Spares::new(1).map_err(no_slots)?;
+    let domain = own.slot(0);
+    make_domain(domain)?;
+    let _keeper = Keeper::start(domain).map_err(|err| format!("what ends it: {err}"))?;
+    // The relay has a thread, and a process with two makes no copy of itself.
+    let served = serves()?;
     // Opened before the slots are taken: an empty one is a free descriptor
     // to the C library.
     let shell = File::open(SHELL).map_err(|err| format!("{SHELL}: {err}"))?;
     let terminal =
         Terminal::open(elevate::standard()).map_err(|err| format!("its terminal: {err}"))?;
     let links = root_links();
-    let spares = Spares::new(8).map_err(|err| format!("no slots: {err}"))?;
-    let [base, view, given, scratch, domain, child, network, space] =
-        [0, 1, 2, 3, 4, 5, 6, 7].map(|index| spares.slot(index));
+    let spares = Spares::new(7).map_err(no_slots)?;
+    let [base, view, given, scratch, child, network, space] =
+        [0, 1, 2, 3, 4, 5, 6].map(|index| spares.slot(index));
     let s = Slots { base, view, given, scratch, domain, child, network, space };
-    make_domain(&s)?;
     let made = lay_out(start, &links, &s)
         .and_then(|()| make_network(start.internet, &s))
         .and_then(|()| start_program(start, &shell, &terminal, &s));
@@ -104,8 +162,8 @@ pub(super) fn run(start: &Start<'_>, served: &Served) -> Result<i32, String> {
     code
 }
 
-/// The run's domain, below the session's.
-fn make_domain(s: &Slots) -> Result<(), String> {
+/// The run's domain, below the session's, in the slot `domain`.
+fn make_domain(domain: u32) -> Result<(), String> {
     let name = format!("box-{}", std::process::id());
     resource_domain::create(
         &SYS,
@@ -114,7 +172,7 @@ fn make_domain(s: &Slots) -> Result<(), String> {
         WEIGHT_DEFAULT,
         NO_LIMIT,
         OomClass::App,
-        s.domain,
+        domain,
     )
     .map_err(failed("a box starts only in a session: making its domain"))
 }

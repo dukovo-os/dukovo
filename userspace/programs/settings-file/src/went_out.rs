@@ -5,15 +5,22 @@
 //! behind "Nothing about you is sent" in Settings' Overview, which a person
 //! can go through line by line.
 //!
-//! Two services go out without being asked, and each writes a file of its own:
-//! timed(8) for the time, in [`TIME`], and updated(8) for updates, in
-//! [`UPDATES`]. A line has the last time of a day in seconds since 1970, what
-//! for, how often that day, and the server: never what was said. What nobody
-//! answered is not in it, as most often there was no network then.
+//! Three services go out without being asked, and each writes files of its own:
+//! timed(8) for the time, in [`TIME`], updated(8) for updates, in
+//! [`UPDATES`], and bundled(8) for the apps, in [`APPS`]. What bundled asks for
+//! an app that one person installed for themself is in a file that only they
+//! read ([`apps_of`]): the name of a maker's server says which app it is.
+//!
+//! A line has the last time of a day in seconds since 1970, what for, how often
+//! that day, and the server: never what was said. What nobody answered is not
+//! in the first two files, as most often there was no network then; bundled
+//! notes each server as it asks it.
 //! `cat /system/state/timed/went-out` shows all that Settings has to go by.
 
 use std::fmt::Write as _;
-use std::path::Path;
+use std::io::Write as _;
+use std::os::unix::fs::{OpenOptionsExt, fchown};
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use crate::file::read_within;
@@ -23,6 +30,17 @@ pub const TIME: &str = "/system/state/timed/went-out";
 
 /// updated(8)'s file.
 pub const UPDATES: &str = "/system/state/sysupdate/went-out";
+
+/// bundled(8)'s file: the servers of the catalogs, and those of the makers whose
+/// apps are installed for everyone.
+pub const APPS: &str = "/system/state/went-out/apps";
+
+/// bundled(8)'s file of the makers' servers that it asks for the apps which the
+/// person `uid` alone has.
+#[must_use]
+pub fn apps_of(uid: u32) -> PathBuf {
+    PathBuf::from(format!("{APPS}-{uid}"))
+}
 
 /// How long a line is kept, in seconds.
 pub const KEPT: u64 = 90 * DAY;
@@ -47,15 +65,19 @@ pub enum What {
     Time,
     /// Whether there are updates, and the updates.
     Updates,
+    /// Whether apps have updates or known flaws, and their updates.
+    Apps,
 }
 
 impl What {
-    const WORDS: [(What, &str); 2] = [(What::Time, "time"), (What::Updates, "updates")];
+    const WORDS: [(What, &str); 3] =
+        [(What::Time, "time"), (What::Updates, "updates"), (What::Apps, "apps")];
 
     fn word(self) -> &'static str {
         match self {
             What::Time => "time",
             What::Updates => "updates",
+            What::Apps => "apps",
         }
     }
 }
@@ -101,14 +123,39 @@ pub fn read(file: &Path) -> io::Result<Vec<Went>> {
     Ok(text.lines().filter_map(Went::read).take(LINES_MOST).collect())
 }
 
+/// The time of a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clock {
+    /// In seconds since 1970.
+    pub now: u64,
+    /// Whether a server gave the time since the computer started. By a clock
+    /// that may be years ahead, every line would be too old to be kept.
+    pub is_set: bool,
+}
+
 /// Notes in `file`, which one program alone writes, that the system went to
-/// the server `to` for `what` at `now`, in seconds since 1970, and lets go of
-/// what is older than [`KEPT`]. Everybody on the computer can read the file.
+/// the server `to` for `what` at `clock`, and lets go of what is older than
+/// [`KEPT`] if that is sure. Everybody on the computer can read the file.
 ///
 /// # Errors
 ///
 /// Why it was not written. The old file is whole.
-pub fn note(file: &Path, what: What, to: &str, now: u64) -> io::Result<()> {
+pub fn note(file: &Path, what: What, to: &str, clock: Clock) -> io::Result<()> {
+    put(file, &noted(file, what, to, clock)?, None)
+}
+
+/// As [`note`], in a file that the person `uid` alone can read.
+///
+/// # Errors
+///
+/// As [`note`].
+pub fn note_for(uid: u32, file: &Path, what: What, to: &str, clock: Clock) -> io::Result<()> {
+    put(file, &noted(file, what, to, clock)?, Some(uid))
+}
+
+/// The text of `file` with the note in it.
+fn noted(file: &Path, what: What, to: &str, clock: Clock) -> io::Result<String> {
+    let now = clock.now;
     // A server's name comes from a settings file, and is one word there.
     let to: String = to.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect();
     if to.is_empty() || to.len() > NAME_MOST {
@@ -116,7 +163,7 @@ pub fn note(file: &Path, what: What, to: &str, now: u64) -> io::Result<()> {
     }
     // One that cannot be read is begun anew, or nothing were noted again.
     let mut all = read(file).unwrap_or_default();
-    all.retain(|went| went.is_kept(now));
+    all.retain(|went| !clock.is_set || went.is_kept(now));
     let same =
         |went: &&mut Went| went.last / DAY == now / DAY && went.what == what && went.to == to;
     if let Some(went) = all.iter_mut().find(same) {
@@ -130,11 +177,27 @@ pub fn note(file: &Path, what: What, to: &str, now: u64) -> io::Result<()> {
         // Writing to a string does not fail.
         let _ = writeln!(text, "{last} {} {times} {to}", what.word());
     }
+    Ok(text)
+}
+
+/// Writes `text` to `file`, whole or not at all, for everybody to read, or for
+/// the person `owner` alone.
+fn put(file: &Path, text: &str, owner: Option<u32>) -> io::Result<()> {
     let new = file.with_extension("new");
     if let Some(folder) = file.parent() {
         fs::create_dir_all(folder)?;
     }
-    fs::write(&new, text)?;
+    // One left behind would keep its mode.
+    match fs::remove_file(&new) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mode = if owner.is_some() { 0o600 } else { 0o644 };
+    let mut written = fs::OpenOptions::new().write(true).create_new(true).mode(mode).open(&new)?;
+    if owner.is_some() {
+        fchown(&written, owner, None)?;
+    }
+    written.write_all(text.as_bytes())?;
     fs::rename(new, file)
 }
 
@@ -143,6 +206,10 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    fn at(now: u64) -> Clock {
+        Clock { now, is_set: true }
+    }
 
     /// Noon of a day.
     const NOON: u64 = 20_800 * DAY + DAY / 2;
@@ -157,17 +224,20 @@ mod tests {
     fn a_day_has_one_line_for_each_server_with_how_often_and_the_last_time() {
         let file = file("days");
         assert_eq!(read(&file).unwrap(), [], "nothing went out yet");
-        for (at, to) in [(0, "a.example"), (60, "a.example"), (90, "b.example"), (DAY, "a.example")]
+        for (after, to) in
+            [(0, "a.example"), (60, "a.example"), (90, "b.example"), (DAY, "a.example")]
         {
-            note(&file, What::Time, to, NOON + at).unwrap();
+            note(&file, What::Time, to, at(NOON + after)).unwrap();
         }
-        note(&file, What::Updates, "a.example", NOON + DAY).unwrap();
+        note(&file, What::Updates, "a.example", at(NOON + DAY)).unwrap();
+        note(&file, What::Apps, "c.example", at(NOON + DAY)).unwrap();
         let went = |last, what, times, to: &str| Went { last, what, times, to: to.into() };
         let expected = [
             went(NOON + 60, What::Time, 2, "a.example"),
             went(NOON + 90, What::Time, 1, "b.example"),
             went(NOON + DAY, What::Time, 1, "a.example"),
             went(NOON + DAY, What::Updates, 1, "a.example"),
+            went(NOON + DAY, What::Apps, 1, "c.example"),
         ];
         assert_eq!(read(&file).unwrap(), expected);
         let first = fs::read_to_string(&file).unwrap();
@@ -178,17 +248,49 @@ mod tests {
     #[test]
     fn a_line_goes_after_90_days_and_with_a_clock_that_was_wrong() {
         let file = file("old");
-        for at in [NOON, NOON + 400 * DAY, NOON + DAY] {
-            note(&file, What::Time, "a.example", at).unwrap();
+        for now in [NOON, NOON + 400 * DAY, NOON + DAY] {
+            note(&file, What::Time, "a.example", at(now)).unwrap();
         }
         let days = |file: &Path| -> Vec<u64> {
             read(file).unwrap().iter().map(|went| (went.last - NOON) / DAY).collect()
         };
         assert_eq!(days(&file), [1], "the clock was a year ahead, and older than that is old");
-        note(&file, What::Time, "a.example", NOON + 90 * DAY).unwrap();
+        note(&file, What::Time, "a.example", at(NOON + 90 * DAY)).unwrap();
         assert_eq!(days(&file), [1, 90]);
-        note(&file, What::Time, "a.example", NOON + 91 * DAY).unwrap();
+        note(&file, What::Time, "a.example", at(NOON + 91 * DAY)).unwrap();
         assert_eq!(days(&file), [90, 91]);
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn by_a_clock_that_nobody_set_no_line_is_too_old() {
+        let file = file("unset");
+        note(&file, What::Updates, "a.example", at(NOON)).unwrap();
+        for now in [NOON + 400 * DAY, DAY] {
+            note(&file, What::Updates, "a.example", Clock { now, is_set: false }).unwrap();
+        }
+        assert_eq!(read(&file).unwrap().len(), 3);
+        note(&file, What::Updates, "a.example", at(NOON + DAY)).unwrap();
+        let days: Vec<u64> = read(&file).unwrap().iter().map(|went| went.last).collect();
+        assert_eq!(days, [NOON, NOON + DAY], "the clock is right again");
+        fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_person_s_file_is_for_them_alone_and_everybody_s_for_everybody() {
+        use std::os::unix::fs::MetadataExt;
+        let file = file("own");
+        let theirs = file.with_file_name("apps-of-one");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(theirs.with_extension("new"), "left behind").unwrap();
+        let uid = fs::metadata(file.parent().unwrap()).unwrap().uid();
+        note_for(uid, &theirs, What::Apps, "a.example", at(NOON)).unwrap();
+        note(&file, What::Apps, "b.example", at(NOON)).unwrap();
+        let mode = |file: &Path| fs::metadata(file).unwrap().mode() & 0o777;
+        assert_eq!(mode(&theirs), 0o600);
+        assert_eq!(mode(&file) & 0o644, 0o644);
+        assert_eq!(read(&theirs).unwrap()[0].to, "a.example");
+        assert_eq!(apps_of(1000), Path::new("/system/state/went-out/apps-1000"));
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
@@ -200,13 +302,81 @@ mod tests {
         fs::write(&file, format!("{odd}{NOON} time 3 a.example\n")).unwrap();
         assert_eq!(read(&file).unwrap().len(), 1);
         for number in 0..=LINES_MOST {
-            note(&file, What::Time, &format!("{number}.example"), NOON).unwrap();
+            note(&file, What::Time, &format!("{number}.example"), at(NOON)).unwrap();
         }
         let all = read(&file).unwrap();
         assert_eq!((all.len(), all[0].to.as_str()), (LINES_MOST, "1.example"));
-        assert!(note(&file, What::Time, " \n", NOON).is_err());
-        note(&file, What::Time, "a b\nc", NOON).unwrap();
+        assert!(note(&file, What::Time, " \n", at(NOON)).is_err());
+        note(&file, What::Time, "a b\nc", at(NOON)).unwrap();
         assert_eq!(read(&file).unwrap().last().unwrap().to, "abc", "a name is one word");
         fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+    /// Where what a service sends without being asked is seen.
+    #[derive(Debug, PartialEq)]
+    enum Seen {
+        /// In this file.
+        Noted(&'static str),
+        /// In no file, as Settings and dukovo-privacy(7) say, for this reason.
+        NotNoted(&'static str),
+    }
+
+    /// Every service of the system that may reach the network, and where what it
+    /// sends by itself is seen. A service that joins them is noted, or named
+    /// here and in dukovo-privacy(7) with why it is not, and then the words
+    /// under "See each" are looked at again (`promise-each-not`).
+    const SERVICES: [(&str, Seen); 20] = {
+        const HERE: Seen = Seen::NotNoted("it stays in the person's own network");
+        const SET_UP: Seen = Seen::NotNoted("an administrator set it up to go there");
+        const ASKED: Seen = Seen::NotNoted("a person or their program asks for it");
+        [
+            ("alertd", SET_UP),
+            ("authd", ASKED),
+            ("backup", SET_UP),
+            ("bundled", Seen::Noted(APPS)),
+            ("certd", SET_UP),
+            ("cloud-setup", HERE),
+            ("consoled", ASKED),
+            ("discoverd", HERE),
+            ("dukovo-canary-report", SET_UP),
+            ("logforward", SET_UP),
+            ("netd", HERE),
+            ("netlog", SET_UP),
+            ("reportd", ASKED),
+            ("resolved", ASKED),
+            ("serial-console", ASKED),
+            ("sysupdate-stage", ASKED),
+            ("timed", Seen::Noted(TIME)),
+            ("timerd", ASKED),
+            ("updated", Seen::Noted(UPDATES)),
+            ("wgd", SET_UP),
+        ]
+    };
+
+    #[test]
+    fn every_service_that_reaches_the_network_is_noted_or_named_as_not_noted() {
+        let tree = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut reach = Vec::new();
+        for entry in fs::read_dir(tree.join("userspace/defaults/spark/services")).unwrap() {
+            let path = entry.unwrap().path();
+            let text = fs::read_to_string(&path).unwrap();
+            // What only listens answers, and sends nothing by itself.
+            let goes = |line: &str| {
+                let key = line.split('=').next().unwrap_or_default().trim();
+                key.starts_with("network.") && key != "network.listen"
+            };
+            if text.lines().any(goes) {
+                reach.push(path.file_stem().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+        reach.sort();
+        assert_eq!(reach, SERVICES.map(|(name, _)| name));
+        let privacy = fs::read_to_string(tree.join("docs/man/dukovo-privacy.7.scd")).unwrap();
+        let sent = privacy.split("# SENT ON ITS OWN").nth(1).unwrap();
+        for (name, seen) in SERVICES {
+            assert!(sent.contains(&format!("*{name}*")), "dukovo-privacy(7) has no {name}");
+            if let Seen::Noted(file) = seen {
+                assert!(privacy.contains(&format!("_{file}_")), "it does not name {file}");
+            }
+        }
     }
 }

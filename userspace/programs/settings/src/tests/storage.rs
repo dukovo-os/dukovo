@@ -294,7 +294,7 @@ impl Stage {
 
     /// Draws what comes until `done` holds, while the page waits for the end
     /// of something it asked for, which a window that settles does not have.
-    fn while_it_waits(&mut self, mut done: impl FnMut(&mut TestApp) -> bool) {
+    pub(super) fn while_it_waits(&mut self, mut done: impl FnMut(&mut TestApp) -> bool) {
         let end = Instant::now() + Duration::from_secs(20);
         while !done(&mut self.app) {
             assert!(Instant::now() < end, "it did not come to be");

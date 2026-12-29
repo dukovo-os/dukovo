@@ -27,7 +27,7 @@ use window_protocols::shell::{Acted, CopyState, How, state};
 use window_protocols::title_bar::{Kind as WindowKind, bar};
 use window_test::Heard;
 
-use super::consent::Actionsd;
+use super::consent::{Actionsd, HOLD_NS};
 use super::desks::{active, chord};
 use super::desktopd::{Desktopd, shows, titled};
 use super::{PATIENCE, Program, World, middle};
@@ -443,22 +443,42 @@ fn a_card_whose_window_closes_goes_and_says_so() {
     assert!(!world.desktop.cards().takes_answers());
 }
 
+impl Stage {
+    /// A pixel at the left of the window `number`, inside its frame.
+    fn place_in(&mut self, number: u64) -> (i32, i32) {
+        let shell = self.world.desktop.shell_mut();
+        let frame = shell.windows.for_client(number).unwrap().frame();
+        (frame.loc.x + 12, frame.loc.y + frame.size.h / 2)
+    }
+
+    /// Every word of the card that shows.
+    fn said(&self) -> String {
+        let read = self.world.desktop.cards().reads().unwrap();
+        read.pieces.into_iter().map(|piece| piece.words).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The two windows have each other's title.
+    fn titles_change_places(&mut self) {
+        self.world.ask(&self.numbers, |client| client.title("Letter").unwrap());
+        self.world.ask(&self.letter, |client| client.title("Numbers").unwrap());
+        self.actionsd.catches_up(&mut self.world);
+        self.world.settle();
+    }
+}
+
+/// A person who reads "Numbers" and finds no such window, or another one, was
+/// asked about something that is not so.
 #[test]
-fn a_new_title_changes_neither_the_card_nor_which_window_it_is_for() {
+fn a_card_that_shows_says_the_title_that_its_window_has_now_and_stays_for_that_window() {
     let mut stage = Stage::new();
     let window = stage.number(1);
     let card = stage.asks(vec![Act::Close { window }]);
-    let said = |stage: &Stage| -> Vec<String> {
-        let read = stage.world.desktop.cards().reads().unwrap();
-        read.pieces.into_iter().map(|piece| piece.words).collect()
-    };
-    let before = said(&stage);
-    assert!(before.iter().any(|words| words.contains("close Numbers in a program")), "{before:?}");
+    assert!(stage.said().contains("close Numbers in a program"), "{}", stage.said());
     let place = stage.world.spot(Spot::Button(0));
-    stage.world.ask(&stage.numbers, |client| client.title("Letter").unwrap());
-    stage.world.ask(&stage.letter, |client| client.title("Numbers").unwrap());
-    stage.actionsd.catches_up(&mut stage.world);
-    assert_eq!((said(&stage), stage.world.spot(Spot::Button(0))), (before, place));
+    stage.titles_change_places();
+    assert!(stage.said().contains("close Letter in a program"), "{}", stage.said());
+    assert!(!stage.said().contains("Numbers"), "{}", stage.said());
+    assert_eq!(stage.world.spot(Spot::Button(0)), place);
     stage.world.answers(Spot::Button(0));
     let told = stage.told(&card);
     let [CardTold::Shown, CardTold::MayAct(serial), _] = told[..] else { panic!("{told:?}") };
@@ -466,6 +486,46 @@ fn a_new_title_changes_neither_the_card_nor_which_window_it_is_for() {
     let Stage { world, letter, numbers, .. } = &mut stage;
     let closes = |world: &mut World, of: &Program| world.told(of).contains(&Heard::Close);
     assert!(closes(world, numbers) && !closes(world, letter));
+}
+
+#[test]
+fn a_card_that_waited_says_the_title_that_its_window_has_as_it_comes_up() {
+    let mut stage = Stage::new();
+    let window = stage.number(1);
+    let _first = stage.asks(vec![Act::Lock]);
+    let _second = stage.asks(vec![Act::Close { window }]);
+    stage.titles_change_places();
+    assert!(!stage.said().contains("Letter"), "the first shows still: {}", stage.said());
+    stage.world.answers(Spot::Button(1));
+    stage.world.settle();
+    assert!(stage.said().contains("close Letter in a program"), "{}", stage.said());
+}
+
+/// A card whose buttons move is held once more, which a program could go on
+/// with by one title after the other.
+#[test]
+fn a_title_that_changes_all_the_time_does_not_keep_a_card_from_its_answer() {
+    let mut stage = Stage::new();
+    let window = stage.number(1);
+    let card = stage.asks(vec![Act::Minimize { window }]);
+    for title in ["Sums", "Sums and other things", "Sum"] {
+        stage.world.ask(&stage.numbers, move |client| client.title(title).unwrap());
+        stage.world.settle();
+        assert!(stage.said().contains(&format!("{title} in")), "{}", stage.said());
+    }
+    let at = stage.world.spot(Spot::Button(0));
+    stage.world.point(0, 0);
+    stage.world.point(at.0, at.1);
+    stage.world.kernel.borrow_mut().pass(HOLD_NS);
+    stage.world.settle();
+    let last = "Sums and very many other things that go on";
+    stage.world.ask(&stage.numbers, move |client| client.title(last).unwrap());
+    stage.world.settle();
+    stage.world.button(BTN_LEFT, true);
+    stage.world.button(BTN_LEFT, false);
+    stage.world.settle();
+    let told = stage.told(&card);
+    assert!(matches!(told[..], [CardTold::Shown, CardTold::MayAct(_), _]), "{told:?}");
 }
 
 #[test]
@@ -811,4 +871,75 @@ fn no_more_acts_wait_to_be_done_than_the_table_holds() {
     assert!(stage.refused_after_yes(show.to_vec()), "nor does a yes on a card make room");
     assert_eq!(stage.acted(held[0].unwrap()), Acted::Done);
     assert!(stage.loosened(CLIENT, &show).is_some(), "one that was done makes room");
+}
+
+/// The acts that nobody was asked about, each of which does something to the
+/// windows `letter` and `numbers`, or to the desktops.
+fn for_windows(world: &World, letter: u64, numbers: u64) -> Vec<Act> {
+    let screen = screen_of(world);
+    vec![
+        Act::Show { window: letter },
+        Act::Minimize { window: numbers },
+        Act::MoveToDesktop { window: numbers, to: desk(world, 1) },
+        Act::Arrange {
+            screen: screen.clone(),
+            layout: Layout::Halves,
+            windows: vec![letter, numbers],
+        },
+        Act::NewDesktop { screen },
+        Act::SwitchDesktop { to: desk(world, 1) },
+    ]
+}
+
+/// A hand that has rested on the pointer for longer than a click takes.
+fn rests() {
+    std::thread::sleep(Duration::from_millis(2_050));
+}
+
+#[test]
+fn an_act_nobody_was_asked_about_does_nothing_to_windows_while_a_button_is_held() {
+    let mut stage = Stage::new();
+    let [letter, numbers] = [stage.number(0), stage.number(1)];
+    let at = stage.place_in(numbers);
+    stage.world.click(at.0, at.1);
+    let acts = for_windows(&stage.world, letter, numbers);
+    stage.world.button(BTN_LEFT, true);
+    rests();
+    let before = stage.list();
+    for act in &acts {
+        let serial = stage.loosened(CLIENT, std::slice::from_ref(act)).unwrap();
+        assert_eq!(stage.acted(serial), Acted::Busy, "{act:?}");
+        assert_eq!(stage.list().windows, before.windows, "{act:?}");
+        assert_eq!(stage.acted(serial), Acted::Refused, "its serial is spent");
+    }
+    // What the person said yes to is done, whatever their hand does.
+    stage.world.button(BTN_LEFT, false);
+    let serial = stage.allowed(vec![Act::Minimize { window: numbers }]);
+    stage.world.button(BTN_LEFT, true);
+    assert_eq!(stage.acted(serial), Acted::Done);
+    stage.world.button(BTN_LEFT, false);
+}
+
+#[test]
+fn a_window_does_not_come_under_a_pointer_that_the_person_has_just_moved() {
+    let mut stage = Stage::new();
+    let letter = stage.number(0);
+    let at = stage.place_in(letter);
+    let show = [Act::Show { window: letter }];
+    stage.world.click(at.0, at.1);
+    let behind = [Act::Minimize { window: letter }];
+    let serial = stage.loosened(CLIENT, &behind).unwrap();
+    assert_eq!(stage.acted(serial), Acted::Busy, "what lies behind it would be there");
+    let serial = stage.loosened(CLIENT, &show).unwrap();
+    assert_eq!(stage.acted(serial), Acted::Done, "it is there already");
+    rests();
+    let serial = stage.loosened(CLIENT, &behind).unwrap();
+    assert_eq!(stage.acted(serial), Acted::Done, "the hand has rested");
+    stage.world.point(at.0 + 1, at.1);
+    let serial = stage.loosened(CLIENT, &show).unwrap();
+    assert_eq!(stage.acted(serial), Acted::Busy, "it would come under the pointer");
+    assert!(stage.is(0, state::MINIMIZED));
+    stage.world.point(0, 0);
+    let serial = stage.loosened(CLIENT, &show).unwrap();
+    assert_eq!(stage.acted(serial), Acted::Done, "the pointer is nowhere near it");
 }

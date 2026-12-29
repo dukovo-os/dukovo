@@ -11,7 +11,8 @@
 //! space and a terminal, and starts the program in them ([`kernel`]); relays
 //! that terminal to the person's ([`terminal`]), but for what a terminal
 //! would do beyond showing text ([`written`]); and ends all that is left in
-//! the box when the program ends. A socket of the runner's
+//! the box when the program ends, as a process of its own does if the runner
+//! is killed. A socket of the runner's
 //! ([`relay`]) finds bundles for programs in the box and does nothing else.
 //!
 //! A program in a box finds [`MARK`] ([`inside`]). There a bundle's program
@@ -24,6 +25,7 @@
 //! test `box-programs` has a try for each way out.
 
 mod kernel;
+mod other_names;
 mod relay;
 mod terminal;
 mod written;
@@ -177,8 +179,8 @@ fn layout(
         });
         for place in shown.iter().filter(|_| !whole) {
             view.push(Laid {
-                under: place.way,
-                ..laid(&place.at, &place.from, place.way && *write)
+                under: place.how.is_under(),
+                ..laid(&place.at, &place.from, place.how.is_way() && *write)
             });
         }
     }
@@ -373,13 +375,13 @@ fn run(boxed: &Boxed) -> Result<i32, String> {
     }
     let guarded = Guarded::of_box(home);
     check_hidden(boxed, &guarded, home)?;
+    other_names::check(boxed, home)?;
     let private = Private::make(boxed, uid)?;
     let caller = caller_environment();
     let screen = screen_of(&caller);
     let places = Places { home, own_home, private: &private.0, screen: screen.as_deref() };
     let there = |path: &str| std::fs::symlink_metadata(path).is_ok();
     let view = layout(boxed, &places, &guarded, there);
-    let served = relay::serve(&private.at("bundled"))?;
     let here = std::env::current_dir().ok();
     let start = kernel::Start {
         view: &view,
@@ -388,7 +390,7 @@ fn run(boxed: &Boxed) -> Result<i32, String> {
         folder: &starts_in(boxed, here.as_deref().and_then(Path::to_str)),
         internet: boxed.internet,
     };
-    kernel::run(&start, &served)
+    kernel::run(&start, || relay::serve(&private.at("bundled")))
 }
 
 #[cfg(test)]

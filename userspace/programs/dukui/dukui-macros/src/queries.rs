@@ -22,6 +22,7 @@ use syn::{Attribute, FnArg, ImplItem, ImplItemFn, ItemImpl, LitStr, Pat, ReturnT
 
 use crate::common::{Context, doc_text, is_kebab, kebab, parse_uses, upper_snake};
 use crate::facts;
+use crate::fluent::Messages;
 
 pub(crate) fn queries(attr: TokenStream, item: TokenStream) -> syn::Result<TokenStream> {
     with_record(Kind::Query, attr, item)
@@ -177,7 +178,8 @@ fn expand(
         TokenStream::new()
     };
     let by_name = (!is_document).then(|| by_name(kind, &prefix, &methods));
-    let schemas = schema_impl(kind, &owner, &methods, is_document, by_name.as_ref());
+    let words = Words { kind, prefix: &prefix, messages: ctx.messages.as_ref().ok() };
+    let schemas = schema_impl(&words, &owner, &methods, is_document, by_name.as_ref());
     // A `uses` constant is named, so the compiler checks it exists.
     let constants: Vec<&syn::Path> = methods.iter().flat_map(|method| &method.constants).collect();
     let constants = (!constants.is_empty()).then(|| {
@@ -654,8 +656,37 @@ fn by_name(kind: Kind, prefix: &TokenStream, methods: &[Method]) -> TokenStream 
     }
 }
 
-fn schema_impl(
+/// What the messages of a block's queries or prompts are written from.
+struct Words<'a> {
     kind: Kind,
+    /// The owner's prefix, as the tokens that give it.
+    prefix: &'a TokenStream,
+    messages: Option<&'a Messages>,
+}
+
+impl Words<'_> {
+    /// The message of the method `name` with its English entry. A model's
+    /// prefix is not known here, so each message goes in whose ID ends as
+    /// the method's does, and the program takes the one of its prefix.
+    fn entry(&self, name: &str) -> TokenStream {
+        let (kind, prefix) = (self.kind.word(), self.prefix);
+        let ending = format!("-{kind}-{name}");
+        let written = self.messages.into_iter().flat_map(|messages| messages.ending(&ending));
+        let written = written.map(|(id, message)| {
+            let english = &message.source;
+            quote!((#id, #english))
+        });
+        quote! { ::dukui::__private::folder::Entry::among(&[#(#written),*], #prefix, #kind, #name) }
+    }
+
+    /// Has the compiler watch the files the messages are in.
+    fn tracking(&self) -> TokenStream {
+        self.messages.map_or_else(TokenStream::new, Messages::tracking)
+    }
+}
+
+fn schema_impl(
+    words: &Words<'_>,
     owner: &Type,
     methods: &[Method],
     document: bool,
@@ -664,6 +695,7 @@ fn schema_impl(
     let folder = quote!(::dukui::__private::folder);
     let schemas = methods.iter().map(|method| {
         let name = &method.folder_name;
+        let message = words.entry(name);
         let description = &method.description;
         let mut arguments = Vec::new();
         if document {
@@ -697,6 +729,7 @@ fn schema_impl(
                         returns: <#returns as #folder::FolderType>::folder_type(types),
                         uses: ::std::vec![#(#uses),*],
                         flags: ::std::vec![#(#flags),*],
+                        message: #message,
                     }
                 }}
             }
@@ -706,11 +739,12 @@ fn schema_impl(
                     name: #name.to_owned(),
                     description: #description.to_owned(),
                     args: ::std::vec![#(#arguments),*],
+                    message: #message,
                 }
             }},
         }
     });
-    let (tr, function, schema) = match (kind, document) {
+    let (tr, function, schema) = match (words.kind, document) {
         (Kind::Query, false) => (quote!(Queries), quote!(query_schemas), quote!(QuerySchema)),
         (Kind::Query, true) => {
             (quote!(DocumentQueries), quote!(query_schemas), quote!(QuerySchema))
@@ -720,7 +754,9 @@ fn schema_impl(
             (quote!(DocumentPrompts), quote!(prompt_schemas), quote!(PromptSchema))
         }
     };
+    let tracking = words.tracking();
     quote! {
+        #tracking
         impl ::dukui::__private::#tr for #owner {
             fn #function(types: &mut #folder::Types) -> ::std::vec::Vec<#folder::#schema> {
                 ::std::vec![#(#schemas),*]

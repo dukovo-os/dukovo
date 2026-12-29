@@ -71,7 +71,7 @@ impl Broker {
                 match manage::matching(&self.state.grants, &client, app.as_deref()) {
                     Ok(found) => {
                         let said = self.takes_back(&found, (&By::Person, Canceler::Person), now);
-                        self.replies(conn, &said);
+                        self.took_back(conn, said);
                     }
                     Err(why) => self.fails(conn, &why),
                 }
@@ -123,13 +123,15 @@ impl Broker {
 
     /// Answers with what each client may do.
     pub(super) fn lists(&mut self, conn: Conn) {
-        let list = manage::list(&self.state.grants, &self.state.catalog);
+        let mut list = manage::list(&self.state.grants, &self.state.catalog);
+        list.extend(self.not_kept.iter().map(|what| Reply::NotKept { what: what.clone() }));
         self.replies(conn, &list);
     }
 
     /// Answers with what `tells` makes of the records that `filter` lets
     /// through.
     pub(super) fn logs(&mut self, conn: Conn, filter: Filter, tells: Tells) {
+        self.settles_log();
         match self.state.log.read(filter) {
             Ok(reading) => self.stage(conn, Stage::Reads(reading, true, tells)),
             Err(error) => self.fails(conn, &format!("the log cannot be read: {error}")),
@@ -196,7 +198,7 @@ impl Broker {
         found: &[Listed],
         (by, cancels): (&By, Canceler),
         now: Now,
-    ) -> Vec<Reply> {
+    ) -> Vec<String> {
         let mut said = Vec::new();
         for listed in found {
             if !self.state.grants.take_back(&listed.which) {
@@ -216,9 +218,21 @@ impl Broker {
             }
             let what = manage::said(listed);
             note(&mut self.state, by.clone(), None, What::TakenBack { what: what.clone() }, now);
-            said.push(Reply::Done { said: what });
+            said.push(what);
         }
         said
+    }
+
+    /// Answers the person who typed that something goes with what was taken
+    /// back, `said`, and with an error where it is not on the disk.
+    fn took_back(&mut self, conn: Conn, said: Vec<String>) {
+        let kept = self.keeps_taken(said.iter().cloned());
+        let done = said.into_iter().map(|said| manage::line(&Reply::Done { said }));
+        self.state.does.extend(done.map(|line| Does::Write { conn, line }));
+        match kept {
+            Ok(()) => self.replies(conn, &[]),
+            Err(why) => self.fails(conn, &why),
+        }
     }
 
     /// Clients of other login sessions may ask no more, and those there are
@@ -231,9 +245,13 @@ impl Broker {
         for client in far {
             self.drop_client(client, Canceler::Person, now);
         }
-        let what = "programs outside the desktop session".into();
+        let what = "programs outside the desktop session".to_owned();
+        let kept = self.keeps_taken([what.clone()]);
         note(&mut self.state, By::Person, None, What::TakenBack { what }, now);
-        self.replies(conn, &[Reply::Remote { on: false }]);
+        match kept {
+            Ok(()) => self.replies(conn, &[Reply::Remote { on: false }]),
+            Err(why) => self.fails(conn, &why),
+        }
     }
 
     /// Whether `card` was the one about clients of other login sessions, and

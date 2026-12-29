@@ -47,6 +47,12 @@ fn hidden(store: &Store) -> Option<Text> {
     (!store.is_on(SHOW)).then(|| t!("icons-hidden"))
 }
 
+/// What the box is called that has `what` on the desktop: beside the page's
+/// other boxes its name does, and by itself that would be the thing.
+fn shows(what: Text) -> Text {
+    t!("found-headed", heading = t!("show"), row = what)
+}
+
 fn rows() -> Vec<Row> {
     vec![
         heading(t!("desktop-icons")),
@@ -60,12 +66,13 @@ fn rows() -> Vec<Row> {
         .dimmed(hidden)
         .ai(Ai::Change),
         own("desktop-shown", PLACES.into_iter().chain([ITEMS]), Boxes::new)
+            .words(t!("desktop-apps"))
             .words(t!("desktop-apps-words"))
             .beside()
             .ai(Ai::Read)
-            .lets(PLACES[0], places::computer(), Can::OnOff(None), Ai::Change)
-            .lets(PLACES[1], Place::Home.words(), Can::OnOff(None), Ai::Change)
-            .lets(PLACES[2], places::trash(), Can::OnOff(None), Ai::Change),
+            .lets(PLACES[0], shows(places::computer()), Can::OnOff(None), Ai::Change)
+            .lets(PLACES[1], shows(Place::Home.words()), Can::OnOff(None), Ai::Change)
+            .lets(PLACES[2], shows(places::trash()), Can::OnOff(None), Ai::Change),
         slider(Desktop("icons.size"), t!("bar-size"))
             .whole(ICON_SIZES, 1)
             .ends(t!("small"), t!("large"))

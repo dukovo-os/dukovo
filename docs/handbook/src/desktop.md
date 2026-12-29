@@ -309,6 +309,12 @@ notifications are under **Personalize** and **System**. **Put this page
 back as it was built**, at the foot of a page, undoes all that you chose
 there.
 
+You need not know which page has a setting. Open the Super menu and type what
+you want to change, such as *show seconds* or *night light*: under **Settings** it
+lists the settings that are called that, each with its page. Enter opens the
+page with the setting lit. The search box of Settings itself finds the same, and
+there you can change it in the list.
+
 | To | Do this |
 | --- | --- |
 | Run a command | Press Super+R and type it. **Add to Super menu** in the same box keeps it as an app, whose name, icon and keys are on the page **Added by you**. |
@@ -1123,7 +1129,9 @@ and files is not put back.
 A client can ask to have windows shown, moved, laid side by side or closed, a
 desktop made, or an app opened. The card says which windows and names their
 apps, and has a small picture of how they will lie. A window that is private or
-an administrator's is never touched.
+an administrator's is never touched. While you hold a mouse button, or have just
+moved the pointer to where a window would come up, a client that need not ask
+has to wait.
 
 A client can also ask to put a text on the clipboard. When you paste such a text
 in the terminal, it first says **Copied by an AI client** and which one, since

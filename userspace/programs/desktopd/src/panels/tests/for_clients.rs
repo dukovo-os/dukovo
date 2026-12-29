@@ -69,7 +69,7 @@ fn screen_name(stage: &mut Stage) -> Value {
 }
 
 /// Every command that the window server does, with arguments for it.
-fn commands() -> [(&'static str, Value); 14] {
+fn commands() -> [(&'static str, Value); 15] {
     [
         ("open-app", json!({ "app": "web" })),
         ("show-window", json!({ "window": 1 })),
@@ -85,6 +85,7 @@ fn commands() -> [(&'static str, Value); 14] {
         ("shut-down", json!({})),
         ("sign-out", json!({})),
         ("ask-for-picture", json!({ "reason": "To see the error" })),
+        ("put-on-clipboard", json!({ "text": "Milk, eggs, bread" })),
     ]
 }
 
@@ -140,6 +141,21 @@ fn a_picture_is_asked_for_with_a_reason_that_fits_the_card() {
         assert!(asking.result().is_error(), "{reason}");
         assert!(stage.asked().is_empty(), "{reason}");
     }
+}
+
+#[test]
+fn a_text_for_the_clipboard_is_one_that_the_card_can_show() {
+    for text in [String::new(), "a".repeat((64 << 10) + 1)] {
+        let mut stage = stage();
+        let asking = stage.app.mcp_call("desktop.put-on-clipboard", json!({ "text": text }));
+        assert!(stage.app.card().is_none(), "{} bytes", text.len());
+        assert!(asking.result().is_error(), "{} bytes", text.len());
+        assert!(stage.asked().is_empty(), "{} bytes", text.len());
+    }
+    let mut stage = stage();
+    let text = "a".repeat(64 << 10);
+    let _call = stage.app.mcp_call("desktop.put-on-clipboard", json!({ "text": text }));
+    assert_eq!(stage.app.card().unwrap().acts, [DesktopAct::PutOnClipboard { text }]);
 }
 
 #[test]
@@ -318,6 +334,31 @@ fn a_look_says_no_title_and_a_private_window_is_not_named() {
     let titles = call(&mut stage, "window-titles", json!({})).structured().unwrap().to_string();
     assert!(titles.contains("News") && titles.contains("A private window"), "{titles}");
     assert!(!titles.contains("Secret"), "{titles}");
+}
+
+/// A title says what a window holds, as its picture does.
+#[test]
+fn a_window_that_the_person_keeps_out_of_recordings_has_no_title_for_a_client() {
+    let mut stage = stage();
+    let kept = ShellWindow { state: state::KEPT_OUT, ..window(1, "Bank", 0) };
+    let list = ShellList { windows: vec![kept, window(2, "News", 0)], ..ShellList::default() };
+    stage.app.tell_shell(ShellEvent::Windows(Arc::new(list)));
+    stage.app.settle();
+    for query in ["windows", "window-titles"] {
+        let said = call(&mut stage, query, json!({})).structured().unwrap().to_string();
+        assert!(!said.contains("Bank"), "{query}: {said}");
+    }
+    let titles = call(&mut stage, "window-titles", json!({})).structured().unwrap().to_string();
+    assert!(titles.contains("A private window") && titles.contains("News"), "{titles}");
+}
+
+#[test]
+fn a_client_hears_that_the_person_is_busy_and_may_try_again() {
+    let mut stage = stage();
+    stage.app.acts_come_to(Acted::Busy);
+    let result = call(&mut stage, "minimize-window", json!({ "window": 1 }));
+    assert!(result.is_error() && result.text().contains("Busy"), "{result:?}");
+    assert!(result.text().contains("Try again"), "{result:?}");
 }
 
 #[test]

@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use dukui::prelude::{Date, DateTime, Image};
 use launchers::adds::{self, Adds, Pressed};
+use launchers::clear::Clear;
 use manifest::bundle::settings::value::SettingValue;
 use serde_json::Value;
 use sysapi::deadline::Deadline;
@@ -23,6 +24,10 @@ use crate::store::Store;
 /// How long bundled has to answer. A write waits for the app to end one of
 /// its own, for two seconds at the most.
 const SAYS_IN: Duration = Duration::from_secs(10);
+
+/// How long it has to delete what an app keeps, which it answers once it is
+/// done: some apps keep a million files.
+const CLEARS_IN: Duration = Duration::from_secs(600);
 
 /// The pixels across that a picture is drawn at: the head's on a screen of
 /// three pixels to the point.
@@ -58,6 +63,9 @@ pub(super) struct Keeps {
     pub files: u64,
     /// Whether all were counted.
     pub complete: bool,
+    /// Whether they are the person's alone, and not what the services of an app
+    /// for everyone keep.
+    pub is_own: bool,
 }
 
 /// What the document of `bundle info --json` says of that.
@@ -67,10 +75,13 @@ fn facts_of(said: &Value) -> Facts {
         maker.chars().filter(|letter| !letter.is_control()).take(MAKER_MOST).collect();
     let since = said["installed"].as_str().and_then(|time| time.parse::<DateTime>().ok());
     let kept = &said["data_size"];
+    let has_services = said["service_list"].as_array().is_some_and(|list| !list.is_empty());
+    let serves_everyone = has_services && said["for_everyone"] == true;
     let keeps = kept["bytes"].as_u64().map(|bytes| Keeps {
         bytes,
         files: kept["files"].as_u64().unwrap_or_default(),
         complete: kept["complete"].as_bool().unwrap_or(true),
+        is_own: !serves_everyone,
     });
     let maker = Some(maker).filter(|maker| !maker.is_empty());
     Facts { maker, since: since.map(DateTime::date), keeps }
@@ -140,9 +151,19 @@ impl Asked {
         request: &str,
         read: impl Fn(&mut BufReader<Deadline<'_>>) -> io::Result<T>,
     ) -> Result<T, String> {
+        self.says_within(SAYS_IN, request, read)
+    }
+
+    /// As [`Asked::says`], of a request whose answer may take until `most`.
+    fn says_within<T>(
+        &self,
+        most: Duration,
+        request: &str,
+        read: impl Fn(&mut BufReader<Deadline<'_>>) -> io::Result<T>,
+    ) -> Result<T, String> {
         let ask = || -> io::Result<T> {
             let stream = said(&self.socket, request)?;
-            read(&mut BufReader::new(Deadline::new(&stream, SAYS_IN)?))
+            read(&mut BufReader::new(Deadline::new(&stream, most)?))
         };
         ask().map_err(|why| why.to_string())
     }
@@ -171,6 +192,16 @@ impl Asked {
     /// Why it did not.
     pub(in crate::pages) fn has_done(&self, request: &str) -> Result<(), String> {
         self.says(request, |answer| adds::read_set(answer))
+    }
+
+    /// Has bundled close an app and delete what it keeps, and is back once that
+    /// is done.
+    ///
+    /// # Errors
+    ///
+    /// Why some of it stays.
+    pub(super) fn clear(&self, clear: &Clear) -> Result<(), String> {
+        self.says_within(CLEARS_IN, &clear.request(), |answer| adds::read_set(answer))
     }
 
     /// The pictures of `apps`, each the app's ID with the launcher that has

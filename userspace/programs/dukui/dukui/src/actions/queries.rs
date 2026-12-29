@@ -15,9 +15,9 @@ mod tests;
 use dukui_actions_protocol::{Arguments, Message, NAMES_MOST, Shown, Stricter};
 use serde_json::{Map, Value};
 
-use super::words::{ActsOn, Node, Reader, Source, Words};
+use super::words::{ActsOn, Node, Reader, Words};
 use crate::Text;
-use crate::folder::{ArgSchema, QuerySchema, Shape, TypeRef, Types};
+use crate::folder::{ArgSchema, Entry, PromptSchema, QuerySchema, Shape, TypeRef, Types};
 use crate::i18n::pieces::{Raw, Var};
 use crate::ids::Address;
 use crate::query::{OfferedPrompts, OfferedQueries, PromptPart};
@@ -58,6 +58,7 @@ struct FoundPrompt {
     offered: OfferedPrompts,
     name: String,
     args: Vec<ArgSchema>,
+    message: Entry,
     types: Types,
 }
 
@@ -82,7 +83,8 @@ impl Runtime {
         let mut types = Types::default();
         let schema =
             (offered.schemas)(&mut types).into_iter().find(|prompt| prompt.name == name)?;
-        Some(FoundPrompt { offered, name: schema.name, args: schema.args, types })
+        let PromptSchema { name, args, message, .. } = schema;
+        Some(FoundPrompt { offered, name, args, message, types })
     }
 
     /// The first owner that has the query `id`.
@@ -125,9 +127,8 @@ impl Runtime {
     ) -> Result<Shown, String> {
         let found =
             self.query_of(owner, id).ok_or_else(|| format!("the app has no query `{id}`"))?;
-        let message = format!("{}-query-{}", found.offered.prefix, found.schema.name);
         let words = Words::current();
-        let mut source = Source { id: message, english: None };
+        let mut source = found.schema.message;
         let nodes = nodes_of(&found.schema.args, &found.types, arguments);
         let mut acts = ActsOn::new();
         self.reads_of(owner, id, arguments, &mut acts);
@@ -135,8 +136,8 @@ impl Runtime {
         let read = reader.arguments(&source, &nodes);
         // Without its message a card names the query alone.
         let vars: Vec<Var> = read.iter().flat_map(|argument| argument.vars.clone()).collect();
-        if words.pieces(&source.id, None, Some("card"), &vars).is_none() {
-            id.clone_into(&mut source.id);
+        if words.pieces(&source.id, source.english, Some("card"), &vars).is_none() {
+            source = Entry::of(id);
         }
         reader.card(&source, None, read, Some(acts), false).map_err(|why| why.in_english())
     }
@@ -219,7 +220,12 @@ impl Runtime {
                 variants
                     .iter()
                     .map(|variant| {
-                        let message = Text::message(format!("{kind}-{}", variant.name));
+                        let message = match &variant.label {
+                            Some(Entry { id, english: Some(english) }) => {
+                                Text::message_in(id.clone(), english)
+                            }
+                            _ => Text::message(format!("{kind}-{}", variant.name)),
+                        };
                         (variant.name.clone(), words.format(&message))
                     })
                     .collect()
@@ -348,9 +354,8 @@ impl Runtime {
             .with_owner(owner, |state| build(state, name, arguments))
             .flatten()
             .ok_or_else(|| format!("the app has no prompt `{id}`"))??;
-        let message = format!("{}-prompt-{}", found.offered.prefix, found.name);
         let nodes = nodes_of(&found.args, &found.types, arguments);
-        let mut messages = self.prompt_text(owner, &message, &nodes);
+        let mut messages = self.prompt_text(owner, &found.message, &nodes);
         for part in prompt.parts() {
             messages.push(match part {
                 PromptPart::Query { id, arguments, write } => {
@@ -369,15 +374,14 @@ impl Runtime {
     fn prompt_text(
         &mut self,
         owner: Address,
-        message: &str,
+        source: &Entry,
         nodes: &[(String, Node)],
     ) -> Vec<Message> {
         let words = Words::current();
-        let source = Source { id: message.to_owned(), english: None };
         let mut reader = Reader::new(self, owner);
         let mut quoted = Vec::new();
         let mut vars: Vec<Var> = Vec::new();
-        for ((name, value), argument) in nodes.iter().zip(reader.arguments(&source, nodes)) {
+        for ((name, value), argument) in nodes.iter().zip(reader.arguments(source, nodes)) {
             for mut var in argument.vars {
                 if var.name == *name && is_data(value) {
                     let clean = cleaned(&var.shown);
@@ -389,8 +393,8 @@ impl Runtime {
                 vars.push(var);
             }
         }
-        let Some(pieced) = words.pieces(message, None, None, &vars) else {
-            crate::log::bug(format_args!("the prompt's message {message} is missing"));
+        let Some(pieced) = words.pieces(&source.id, source.english, None, &vars) else {
+            crate::log::bug(format_args!("the prompt's message {} is missing", source.id));
             return Vec::new();
         };
         let mut messages = vec![text_message(false, pieced.text())];
@@ -518,7 +522,12 @@ fn node_of(ty: &TypeRef, types: &Types, value: &Value, depth: u8) -> Node {
         (TypeRef::Declared(id), _) => {
             match types.iter().find(|(name, _)| name == id).map(|(_, shape)| shape) {
                 Some(Shape::Newtype(of)) => Node::Named(id.clone(), Box::new(inner(of, value))),
-                Some(Shape::Variants(_)) => Node::Choice(id.clone(), written(value)),
+                Some(Shape::Variants(variants)) => {
+                    let variant = written(value);
+                    let label = variants.iter().find(|found| found.name == variant);
+                    let label = label.and_then(|found| found.label.clone());
+                    Node::Choice { of: id.clone(), variant, label }
+                }
                 Some(Shape::Fields(fields)) => Node::Record(
                     fields
                         .iter()

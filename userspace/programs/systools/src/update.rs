@@ -582,7 +582,7 @@ fn apply(yes: bool, only: Option<&str>, then: Then) -> Result<i32, Fail> {
     if only != Only::All {
         return Ok(0);
     }
-    let mut words = vec!["update", "--for-everyone"];
+    let mut words = vec!["update", "--for-everyone", "--unasked"];
     if then == Then::Tonight {
         words.push("--tonight");
     }
@@ -1208,9 +1208,9 @@ fn round(settings: &Settings) -> bool {
 /// Notes that the update server was asked by itself, for Settings' Overview:
 /// once for a round, whatever it read there.
 fn note_went_out(settings: &Settings) {
-    let now = util::now_ns() / 1_000_000_000;
+    let clock = crate::timed::clock_of_notes();
     let noted = tuf::Url::parse(&settings.server).map_err(|why| why.to_string()).and_then(|url| {
-        went_out::note(Path::new(went_out::UPDATES), What::Updates, url.host(), now)
+        went_out::note(Path::new(went_out::UPDATES), What::Updates, url.host(), clock)
             .map_err(|why| util::strip_os_error(&why))
     });
     if let Err(why) = noted {
@@ -1453,10 +1453,11 @@ fn apps_to_tell(text: &str, put_off: &PutOff<'_>) -> Option<(String, Vec<String>
     }
 }
 
-/// The apps part of a check: updated for everyone, or told of.
+/// The apps part of a check: updated for everyone, or told of. bundled(8) reads
+/// the catalogs for it, and notes their servers for Settings' Overview.
 fn apps_round(settings: &Settings, metered: bool, put_off: &PutOff<'_>, waiting: &mut Waiting) {
     let takes = takes_apps(settings, metered);
-    let mut words = vec!["update", "--for-everyone"];
+    let mut words = vec!["update", "--for-everyone", "--unasked"];
     words.push(if takes { "--yes" } else { "--check" });
     let ran = Command::new(Path::new("/system/commands/bundle")).args(&words).output();
     let Ok(output) = ran else { return };

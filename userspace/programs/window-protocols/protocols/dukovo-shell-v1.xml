@@ -170,6 +170,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="an app did not open; what came before it was done"/>
       <entry name="declined" value="4"
              summary="the person was to choose a picture, and gave none"/>
+      <entry name="busy" value="5"
+             summary="the person has a hand on the pointer and was not asked: none was done, and in a moment they may be"/>
     </enum>
 
     <request name="destroy" type="destructor">
@@ -1038,6 +1040,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
              summary="another tab of its frame shows in its place"/>
       <entry name="paused" value="4096"
              summary="it is stuck because the person paused its program"/>
+      <entry name="kept_out" value="8192"
+             summary="the person keeps it out of recordings and of what is shared"/>
     </enum>
 
     <request name="destroy" type="destructor">

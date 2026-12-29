@@ -351,13 +351,26 @@ impl Store {
     /// # Errors
     ///
     /// Why some of it stays, in words.
-    pub(super) fn purge(
+    pub(super) fn purge(&self, user: &User, app: (&str, &str)) -> Result<Vec<String>, String> {
+        self.purge_after(user, app, || Ok(()))
+    }
+
+    /// As [`Store::purge`], once `closes` ended what runs of the app. No run of
+    /// it is given its data from before that until all is removed, so that one
+    /// which starts meanwhile finds a folder of nothing.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::purge`], and what `closes` fails with: then all stays.
+    pub(super) fn purge_after(
         &self,
         user: &User,
         (id, folder): (&str, &str),
+        closes: impl FnOnce() -> Result<(), String>,
     ) -> Result<Vec<String>, String> {
         let lock = self.busy(user.uid, folder);
         let _held = lock.lock().unwrap_or_else(PoisonError::into_inner);
+        closes()?;
         let home = open_app_data(user)?.map(|(dir, path)| Place { dir, path, owner: user.uid });
         let out = if self.is_out(user.uid) { self.open(user)? } else { None };
         let mut gone = Vec::new();

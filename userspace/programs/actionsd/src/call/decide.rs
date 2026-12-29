@@ -150,13 +150,15 @@ impl Open {
     /// Whether it is a command that may have changed any item of its app:
     /// it runs, or ended, and the app has not said what it touched.
     pub(super) fn is_untold(&self, catalog: &Catalog) -> bool {
-        // An update may have taken the action away while it ran.
-        let may = || {
-            self.action(catalog).is_none_or(|(app, action)| {
-                changes_items(app, self.as_strict(action).as_ref().unwrap_or(action))
-            })
-        };
-        self.untold.is_some() && may()
+        self.untold.is_some() && self.may_change(catalog)
+    }
+
+    /// Whether its action may change something the app keeps. An update may
+    /// have taken the action away while it ran, and then it may.
+    pub(super) fn may_change(&self, catalog: &Catalog) -> bool {
+        self.action(catalog).is_none_or(|(app, action)| {
+            changes_items(app, self.as_strict(action).as_ref().unwrap_or(action))
+        })
     }
 }
 
@@ -193,7 +195,7 @@ impl Calls {
         if let Some(why) = self.is_behind(open) {
             return self.wait_behind(state, number, why, now);
         }
-        if let Some(told) = self.cannot(state, number) {
+        if let Some(told) = self.cannot(state, number, now) {
             return self.tell(state, number, told, now);
         }
         let before = self.before(state, number, Judges::Call, now);
@@ -329,7 +331,7 @@ impl Calls {
     }
 
     /// Why the call `number` cannot go to its app, which is there.
-    fn cannot(&self, state: &mut State, number: Number) -> Option<Told> {
+    fn cannot(&self, state: &mut State, number: Number, now: Now) -> Option<Told> {
         let open = self.open.get(&number)?;
         let peer = self.apps.get(open.app.as_ref()?)?;
         let (app, action) = open.action(&state.catalog)?;
@@ -344,7 +346,7 @@ impl Calls {
         if let Some(told) = self.cannot_watch(open) {
             return Some(told);
         }
-        (changes(app, action) && !state.log.takes()).then_some(Told::NotNow)
+        (changes(app, action) && !state.log.takes(now)).then_some(Told::NotNow)
     }
 
     /// Whether `open` is about a document that is not open in its app.

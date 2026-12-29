@@ -21,7 +21,7 @@ use crate::pages::{Group, PAGES, Page, PutBack, Undoes, home, installed, service
 use crate::place::{Go, Place};
 use crate::results;
 use crate::rows::{Owns, Row};
-use crate::search::found;
+use crate::search::{Listed, found, listed};
 use crate::store::{Store, StoreCommand};
 
 /// The window's size as it opens, high enough that the tree of the pages
@@ -292,6 +292,37 @@ impl Spot {
     }
 }
 
+/// What the window was opened at and does not have. A line over the page says
+/// it, which the screen reader hears as it comes.
+enum Missing {
+    /// A page of this name.
+    Page(String),
+    /// A setting of this name, on the page that shows.
+    Setting(String),
+    /// A setting that the page has on other computers, or by another setting.
+    NotHere(Listed),
+}
+
+impl Missing {
+    /// The line that says so, while it is so.
+    fn line(&self, store: &Store) -> Option<Text> {
+        match self {
+            Missing::Page(name) => Some(t!("no-such-page", page = Text::data(name))),
+            Missing::Setting(name) => Some(t!("no-such-setting", setting = Text::data(name))),
+            Missing::NotHere(its) => {
+                (!its.is_there(store)).then(|| t!("setting-not-here", setting = its.title.clone()))
+            }
+        }
+    }
+}
+
+/// The pages that have things of their own, one of which can be named: a
+/// program of the person's, and a desktop.
+const NAMING: [&str; 2] = ["added-by-you", "wallpaper"];
+
+/// The most characters of a name in such a line.
+const NAME_MOST: usize = 64;
+
 /// The window's content, around whichever page it is on.
 pub struct Frame {
     store: Shared<Store>,
@@ -320,8 +351,8 @@ pub struct Frame {
     undoes: Option<Undoes>,
     /// Why another program did not put back all of what it keeps.
     refused: Option<Text>,
-    /// The name of a page that was asked for and that there is not.
-    missing: Option<String>,
+    /// What was asked for and is not there.
+    missing: Option<Missing>,
     /// How many resets the reader was told of.
     said: u64,
     owns: Owns,
@@ -589,6 +620,20 @@ impl Frame {
         }
     }
 
+    /// Goes to `setting` of the page `id`, or to the page alone, which then says
+    /// that it is not there: the desktop's search has the settings of every
+    /// computer. Where the row has several boxes the keyboard goes to the one
+    /// that is meant, since Space ticks it.
+    fn open_at(&mut self, id: &'static str, setting: Listed, cx: &mut Cx<Frame>) {
+        let there = setting.is_there(&self.store.get());
+        self.find(id, there.then_some(setting.row), cx);
+        if !there {
+            self.missing = Some(Missing::NotHere(setting));
+        } else if let Some(name) = setting.in_box {
+            cx.focus(name);
+        }
+    }
+
     /// `command`, with the theme that high contrast takes the place of
     /// remembered, and given back when its box is taken off.
     fn keeping_theme(&self, command: StoreCommand) -> StoreCommand {
@@ -747,10 +792,8 @@ impl Frame {
                 .command(WindowCommand::Store(StoreCommand::Dismiss))
         });
         let put_back = !self.page.keys().is_empty() || self.page.elsewhere.is_some();
-        let missing = self
-            .missing
-            .as_ref()
-            .map(|name| info_bar(InfoKind::Info, t!("no-such-page", page = Text::data(name))));
+        let missing = self.missing.as_ref().and_then(|missing| missing.line(&store));
+        let missing = missing.map(|line| info_bar(InfoKind::Info, line));
         // What was found is no page to put back.
         let foot = if searches { Element::empty() } else { self.foot(&store, put_back) };
         col![missing, trouble, page, foot].spacing(0.0)
@@ -1028,22 +1071,27 @@ impl Component for Frame {
             }
             WindowCommand::NoPage(name) => {
                 self.go(Spot::of(FIRST), cx);
-                let name: String = name.chars().take(64).collect();
-                cx.announce(t!("no-such-page", page = Text::data(&name)));
-                self.missing = Some(name);
+                self.missing = Some(Missing::Page(name.chars().take(NAME_MOST).collect()));
             }
             WindowCommand::Opened(id, its) => {
-                if let Some(page) = id.and_then(Page::named) {
-                    match &its {
-                        Some(its) => self.go_to_its(page, its.clone(), cx),
-                        None => self.go(Spot::of(page.id), cx),
-                    }
+                let Some(page) = id.and_then(Page::named) else { return };
+                let Some(its) = its else {
+                    self.go(Spot::of(page.id), cx);
+                    return self.say_page(cx);
+                };
+                let setting = listed(page).0.into_iter().find(|setting| setting.id == its);
+                if let Some(setting) = setting {
+                    self.open_at(page.id, setting, cx);
+                } else if NAMING.contains(&page.id) || (page.spot)(&its).is_some() {
+                    self.go_to_its(page, its.clone(), cx);
                     self.say_page(cx);
-                }
-                // The row of a launcher, or a desktop's picture, which the
-                // element that has it looks for in the store.
-                if its.is_some() {
-                    cx.send(&self.store, StoreCommand::Point(its));
+                    // The row of a launcher, or a desktop's picture, which the
+                    // element that has it looks for in the store.
+                    cx.send(&self.store, StoreCommand::Point(Some(its)));
+                } else {
+                    self.go(Spot::of(page.id), cx);
+                    self.say_page(cx);
+                    self.missing = Some(Missing::Setting(its.chars().take(NAME_MOST).collect()));
                 }
             }
         }

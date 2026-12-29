@@ -8,8 +8,9 @@
 //! The store's folder `log` has one file for each day (of UTC), such as
 //! `2026-12-22.jsonl`, with one JSON object on each line. A file goes 30
 //! days after its day, but for the records a mark that still stands on an
-//! app's state points to. Nothing else bounds the log: were there a most
-//! that it holds, a client could push out what it did by reading a lot.
+//! app's state points to. No record pushes out another, or a client could
+//! have what it did forgotten by reading a lot: a client that does a lot is
+//! counted instead, and a day's file has a most ([`quiet`]).
 //!
 //! A record that cannot be written, as on a full disk, waits in memory and
 //! goes in first once there is room. Until then [`Log::takes`] says so, and
@@ -41,11 +42,13 @@ use crate::who::{AppKey, Owner};
 
 mod clock;
 mod items;
+mod quiet;
 mod tally;
 #[cfg(test)]
 mod tests;
 
 pub use items::{Item, Items, Known, Renamed};
+use tally::Counted;
 pub use tally::{Did, Tally, did};
 
 /// How long a record is kept.
@@ -218,6 +221,21 @@ pub enum What {
         /// Whether they are stopped.
         on: bool,
     },
+    /// More calls and reads of a client, or of all of them once the file of
+    /// the day is full, that changed nothing and that nobody was asked about,
+    /// for which there is no record each ([`Log::write_quiet`]).
+    More {
+        /// How many.
+        calls: u32,
+        /// How many of those were answered.
+        ran: u32,
+    },
+    /// The file of the day holds as much as it may.
+    Full {
+        /// Whether no client may change anything until the next day either,
+        /// and not only that what changes nothing is counted from here on.
+        changes: bool,
+    },
     /// Something was lost: a file of the store that does not read, or
     /// records there was no room for.
     Lost {
@@ -386,7 +404,8 @@ pub struct Log {
     /// of them was.
     lost: Option<(u64, u64)>,
     items: Items,
-    counted: tally::Counted,
+    counted: Counted,
+    quiet: quiet::Quiet,
     /// The day the old files were last gone through.
     tidied: String,
 }
@@ -422,7 +441,8 @@ impl Log {
             waiting_bytes: 0,
             lost: None,
             items,
-            counted: tally::Counted::default(),
+            counted: Counted::default(),
+            quiet: quiet::Quiet::default(),
             tidied: String::new(),
         })
     }
@@ -439,12 +459,6 @@ impl Log {
         self.counted.take(&record);
         self.queue(&record)?;
         self.catch_up()
-    }
-
-    /// Whether what happens can be written down. After a write that failed
-    /// this tries again.
-    pub fn takes(&mut self) -> bool {
-        self.catch_up().is_ok()
     }
 
     fn queue(&mut self, record: &Record) -> io::Result<()> {
@@ -827,7 +841,7 @@ fn shorten(record: &mut Record) {
         | What::TakenBack { what: text }
         | What::Loosened { what: text }
         | What::Lost { what: text } => short(text),
-        What::Stopped { .. } => {}
+        What::Stopped { .. } | What::More { .. } | What::Full { .. } => {}
         What::Chain { first, action, what } => {
             short(first);
             action.iter_mut().for_each(short);

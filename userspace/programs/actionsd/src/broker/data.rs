@@ -28,7 +28,7 @@ use actions::manage::Reply;
 use consent::{Asks, Data, Reach};
 use window_protocols::consent::Answer;
 
-use super::{Broker, CONNS_OF_ONE, Connected, Stage, TOO_MANY, note};
+use super::{Broker, CONNS_OF_ONE, Connected, Stage, TOO_MANY, note, note_quiet};
 use crate::call::made;
 use crate::links::bundled::Waits;
 use crate::log::{Answered, Canceler, End, InApp, What};
@@ -301,7 +301,7 @@ impl Broker {
         answer: Option<Answered>,
         now: Now,
     ) {
-        if !self.state.log.takes() {
+        if !self.state.log.takes(now) {
             return self.refuses_data(conn, &asking, waits, (answer, NOT_LOGGED), now);
         }
         self.notes_data(&asking, waits, answer, End::Done { undo: None }, now);
@@ -385,7 +385,14 @@ impl Broker {
             args => format!("{} {args}", waits.program),
         };
         let (reach, folder) = (waits.reach.clone(), waits.folder.clone());
+        // Nobody answered, and nothing ran or it only read.
+        let is_quiet = answer.is_none()
+            && (!matches!(end, End::Done { .. })
+                || matches!(reach, Reach::Read | Reach::Snapshot(_)));
         let what = What::Data { reach, command, folder, answer, end };
+        if is_quiet {
+            return note_quiet(&mut self.state, by, Some(app), what, now);
+        }
         note(&mut self.state, by, Some(app), what, now);
     }
 }

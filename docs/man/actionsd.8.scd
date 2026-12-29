@@ -267,7 +267,9 @@ An update that changes what an action is asks again for what was relaxed
 for it, and one that adds a way to send data out asks again for the app.
 After one that adds other actions, the next card names them. A client whose
 app is to be asked for again still sees what the app offers, and none of
-its documents or windows.
+its documents or windows. One that you gave the app is told the names of
+the documents that are open in it, also of one in a window that you keep out
+of recordings and sharing. Of a private window no client hears.
 
 *actions*(1) lists what clients may do and takes any of it back, which
 ends the calls of that client that are open there, and its marks on what it
@@ -278,6 +280,10 @@ which program it was.
 Where the person has every change asked about, what is relaxed counts for
 nothing until they end that, and no card offers to relax anything. It is
 kept with the grants.
+
+What cannot be taken back on the disk, as on a full one, is taken back until
+actionsd starts again. *actions remove*, the list of *actions* and the page AI
+assistants say so until it is written.
 
 # THE PAGE OF SETTINGS
 
@@ -360,10 +366,17 @@ actionsd writes down what clients did: each call with the person's answer
 and how it ended, each read of a sensitive resource or an open document,
 what was asked, refused and taken back. No record holds what a query
 answered, nor a secret, and a long argument is cut to 64 characters. A
-record is kept 30 days, and longer while a mark in an app points to it;
-nothing else bounds the log. When the machine's clock moves by more than a
-day at once, no record counts as too old by it before it has stood for ten
-minutes. While a record cannot be written, as on a full
+record is kept 30 days, and longer while a mark in an app points to it. Of
+what changed nothing and had no card a client has 100 records in a minute,
+and one with a count stands for the rest; the first in a minute that read
+something with one action of one app always has its own. Once the file of a
+day holds 32 MiB these are only counted, in one record for the day, and from
+16 MiB on those that read nothing, as a refused call; at 64 MiB no client can
+change anything until the next day of UTC. The log says once when 32 or 64 MiB
+are reached. What a client changed, what the person was asked about or refused
+and what they did themselves is always written. When the machine's clock moves
+by more than a day at once, no record counts as too old by it before it has
+stood for ten minutes. While a record cannot be written, as on a full
 disk, a call that would change something is refused. *actions log* shows
 it.
 
@@ -371,8 +384,10 @@ The log is a folder of one file for each day of UTC, such as
 _2026-12-22.jsonl_, with one JSON object on each line: _at_, seconds since
 1970; _by_, whose doing it was (_client_, _app_, _person_ or _service_);
 _app_, the app it was about, if any; and _what_, whose _did_ is _call_,
-_read_, _access_, _card_, _data_, _chain_, _taken-back_, _loosened_ or
-_lost_. A _client_ has a _key_, by which Settings finds what one client did,
+_read_, _access_, _card_, _data_, _chain_, _taken-back_, _loosened_, _lost_,
+_more_ or _full_. _more_ stands for as many _calls_, of which so many _ran_,
+and _full_ says that the file of the day is, with _changes_ if that ends what
+changes something too. A _client_ has a _key_, by which Settings finds what one client did,
 also where another has its name. A _data_
 is a run that reaches an app's data: its _reach_, its _command_ and _folder_
 as the card had them, the _answer_, which is left out where no card was

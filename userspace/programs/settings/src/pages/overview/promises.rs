@@ -3,10 +3,11 @@
 
 //! What Dukovo keeps to, each with what shows it.
 //!
-//! Two services go to the internet by themselves, timed(8) and updated(8), and
-//! each notes when it got an answer and from where
+//! Three services go to the internet by themselves, timed(8), updated(8) and
+//! bundled(8), and each notes when, and to which server
 //! ([`went_out`](settings_file::went_out)). The page counts those lines and
-//! lists them. Alerts, logs and backups go to where an administrator sends
+//! lists them. What bundled asked for an app that another person alone has is
+//! in their list, and in nobody else's. Alerts, logs and backups go to where an administrator sends
 //! them, a report of a problem only when the person sends it, and what an app
 //! does is the app's: the list says that none of these are in it.
 //!
@@ -165,12 +166,17 @@ impl Promises {
         let month = self.this_month(went);
         let count: u64 = month.iter().map(|went| u64::from(went.times)).sum();
         let is_for = |what: What| month.iter().any(|went| went.what == what);
-        let what = match (is_for(What::Time), is_for(What::Updates)) {
-            (true, true) => "both",
-            (true, false) => "time",
-            (false, true) => "updates",
-            (false, false) => return t!("promise-went-none"),
+        let what = match [What::Time, What::Updates, What::Apps].map(is_for) {
+            [true, true, true] => "all",
+            [true, true, false] => "time-updates",
+            [true, false, true] => "time-apps",
+            [false, true, true] => "updates-apps",
+            [true, false, false] => "time",
+            [false, true, false] => "updates",
+            [false, false, true] => "apps",
+            [false, false, false] => return t!("promise-went-none"),
         };
+        let what = t!("promise-what", what = what);
         // A record that began in this month counts from its first day.
         let first: Option<Date> = went.last().map(|went| time(went.last).date());
         match first.filter(|first| *first > self.now.date().first_of_month()) {
@@ -225,6 +231,7 @@ impl Promises {
             let what = match went.what {
                 What::Time => t!("promise-for-time"),
                 What::Updates => t!("promise-for-updates"),
+                What::Apps => t!("promise-for-apps"),
             };
             let (at, times) = (time(went.last), went.times);
             let said = col![
@@ -238,6 +245,7 @@ impl Promises {
         let content = col![
             title(t!("promise-each-title"), TextStyle::heading(), 1),
             text(t!("promise-each-says")),
+            text(t!("promise-each-apps")).caption(),
             scroll(line_box(lines)).max_height(LIST),
             text(t!("promise-each-not")).caption(),
         ];

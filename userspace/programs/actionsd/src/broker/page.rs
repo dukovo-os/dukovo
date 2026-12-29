@@ -89,8 +89,9 @@ impl Broker {
             }
             Ok(Request::Did { client }) => {
                 let its = Filter { key: Some(client), ..Filter::default() };
-                self.logs(conn, its, |record, catalog| {
-                    did(record).map(|did| Reply::Did(done_of(&did, catalog)))
+                self.logs(conn, its, |record, catalog| match record.what {
+                    What::More { calls, .. } => Some(Reply::Did(Done::more(record.at, calls))),
+                    _ => did(record).map(|did| Reply::Did(done_of(&did, catalog))),
                 });
             }
             Ok(Request::Page) => {
@@ -154,7 +155,7 @@ impl Broker {
                 let found = self.keyed(client).map(|who| self.found(&who, app.as_deref()));
                 let found = found.unwrap_or_default();
                 let said = self.takes_back(&found, (&By::Person, Canceler::Person), now);
-                return self.replies(conn, &said);
+                return self.took(conn, said);
             }
             Act::AskAgain { client, app, class } => self.asked_in(client, app).map(|(who, app)| {
                 let state = &mut self.state;
@@ -177,9 +178,19 @@ impl Broker {
                 None
             }
         };
-        if let Some(what) = what {
-            note(&mut self.state, By::Person, None, What::TakenBack { what }, now);
+        if let Some(what) = &what {
+            let what = What::TakenBack { what: what.clone() };
+            note(&mut self.state, By::Person, None, what, now);
         }
+        self.took(conn, what);
+    }
+
+    /// Answers the page about what the person took back. That it is not on
+    /// the disk is on the page itself for as long as it is so: it is done, and
+    /// an answer that it failed would say that it is not.
+    fn took(&mut self, conn: Conn, what: impl IntoIterator<Item = String>) {
+        // The words are for whoever types it.
+        let _ = self.keeps_taken(what);
         self.replies(conn, &[]);
     }
 
@@ -305,6 +316,7 @@ impl Broker {
         let page = Page {
             stopped: state.stopped,
             asks_each: state.grants.asks_each(),
+            not_kept: self.not_kept.clone(),
             clients: clients.len(),
         };
         let clients = clients.into_iter().map(|(_, client)| Reply::Client(Box::new(client)));
@@ -345,5 +357,6 @@ fn done_of(did: &Did, catalog: &Catalog) -> Done {
             Some(Answered::NotAllowed) => Answer::NotAllowed,
         },
         ran: did.ran,
+        more: 0,
     }
 }

@@ -97,6 +97,12 @@ pub enum Reply {
         /// Whether they are.
         on: bool,
     },
+    /// Something that the person took back, in words, that the disk has not
+    /// taken yet: it is back after the next start until it does.
+    NotKept {
+        /// The words.
+        what: String,
+    },
     /// What a request that changes something did, in words.
     Done {
         /// The words.

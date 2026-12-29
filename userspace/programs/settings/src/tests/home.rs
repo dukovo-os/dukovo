@@ -267,7 +267,9 @@ fn what_services_keep_is_listed_with_who_changed_it_and_goes_back_there() {
     let mut stage = at_home(folder);
     stage.until(|app| app.has(Role::Button, "Put back Power mode"));
     let _ = stage.app.find_containing(Role::Group, "Balanced to Saver");
-    stage.app.expect(Role::Label, "Helper");
+    // Any program can say that name: it is shown as what was said.
+    stage.app.expect_none(Role::Label, "Helper");
+    stage.app.expect(Role::Label, "“Helper”, as a program said");
     let _ = stage.app.find_containing(Role::Group, "off to on");
     stage.app.click(Role::Button, "Put back Power mode");
     stage.until(|_| asked.lock().unwrap().contains(&"power-mode balanced".to_owned()));

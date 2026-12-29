@@ -9,7 +9,9 @@
 //! before its next part: the one that it is at is done to its end, since half
 //! a command is worse than one. authd tells the window server how many wait,
 //! which asks the person whether they go on or end. Where no window server is
-//! left to ask in that session, they end.
+//! left to ask in that session, they end. An authd that starts anew knows
+//! none of the jobs that run, so nobody could stop them: a client's job ends
+//! with the authd that began it, before its next part.
 //!
 //! The job hears of it on its connection to authd, a byte at a time
 //! ([`Word`]). The log has a line for each word that a job is told.
@@ -27,6 +29,9 @@ use super::{Plans, called, canceled, lease};
 /// Why a job of a client's did no more, for the person and the client.
 pub(super) const WHY: &str = "every AI client was stopped";
 
+/// Why a job of a client's did no more after the authd that began it was gone.
+const UNSTOPPABLE: &str = "authd started anew, and could not have stopped it";
+
 /// What authd tells a job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -38,8 +43,9 @@ enum Word {
 
 /// Whether the next part of a job is to be done, by what authd said on
 /// `link`: one that is to wait comes back once it goes on or ends. A job that
-/// waits ends with authd, as nobody can let it go on then.
-pub(super) fn goes_on(link: &mut UnixStream) -> bool {
+/// waits ends with authd, as nobody can let it go on then, and so does one
+/// that an AI client began (`by_client`), as nobody can stop it then.
+pub(super) fn goes_on(link: &mut UnixStream, by_client: bool) -> bool {
     let mut waits = false;
     loop {
         if link.set_nonblocking(!waits).is_err() {
@@ -51,8 +57,15 @@ pub(super) fn goes_on(link: &mut UnixStream) -> bool {
             Ok(1) if word[0] == Word::GoOn as u8 => waits = false,
             Ok(1) => return false,
             Err(err) if err.kind() == ErrorKind::Interrupted => {}
-            // Nothing was said, or authd is gone.
-            Ok(_) | Err(_) => return !waits,
+            // Nothing was said.
+            Err(err) if err.kind() == ErrorKind::WouldBlock => return true,
+            // authd is gone.
+            Ok(_) | Err(_) => {
+                if by_client {
+                    eprintln!("authd: work that an AI client began does no more: {UNSTOPPABLE}");
+                }
+                return !waits && !by_client;
+            }
         }
     }
 }

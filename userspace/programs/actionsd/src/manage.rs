@@ -246,6 +246,19 @@ pub fn record(record: &log::Record) -> Reply {
         What::Loosened { what } => (String::new(), format!("said: {}", plain(what))),
         What::Stopped { on: true } => (String::new(), "stopped every client".into()),
         What::Stopped { on: false } => (String::new(), "let clients go on".into()),
+        What::More { calls, ran } => (String::new(), more(*calls, *ran, &record.by)),
+        What::Full { changes: false } => (
+            String::new(),
+            "the log of this day (UTC) is full: calls that change nothing are only counted from \
+             here on"
+                .into(),
+        ),
+        What::Full { changes: true } => (
+            String::new(),
+            "the log of this day (UTC) is full: no client can change anything until the next \
+             day begins"
+                .into(),
+        ),
         What::Lost { what } => (String::new(), format!("lost {}", plain(what))),
     };
     Reply::Record(Record {
@@ -256,6 +269,15 @@ pub fn record(record: &log::Record) -> Reply {
         result,
         record: serde_json::to_value(record).unwrap_or_default(),
     })
+}
+
+/// What a count stands for.
+fn more(calls: u32, ran: u32, by: &By) -> String {
+    let when = if *by == By::Service { "that day" } else { "within the same minute" };
+    format!(
+        "{calls} more calls and reads {when}, which changed nothing and nobody was asked about: \
+         {ran} answered"
+    )
 }
 
 fn ended(end: &End, said: Said) -> String {

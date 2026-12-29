@@ -167,6 +167,26 @@ fn a_title_shows_every_character_that_would_hide_or_turn_the_words_and_a_long_on
 }
 
 #[test]
+fn a_text_for_the_clipboard_says_its_line_breaks_and_a_folded_one_how_long_it_is() {
+    let says = |text: &str| lines(&card(&[Said::Clipboard(text.to_owned())], true));
+    for (text, label) in [
+        ("Milk", "The text: "),
+        ("rm -r Notes\n", "The text, with 1 line break: "),
+        ("a\r\nb\rc\n", "The text, with 3 line breaks: "),
+    ] {
+        assert!(says(text)[1].starts_with(label), "{:?}", says(text));
+    }
+    let long = format!("echo {}; rm -r Notes", "a".repeat(1482));
+    let folded = "The text, 1,500 characters, all under Details: ";
+    let all = says(&long);
+    let at = all.iter().position(|line| line.starts_with(folded)).unwrap();
+    let whole = all.iter().position(|line| line.ends_with("; rm -r Notes")).unwrap();
+    assert!(whole > at && all[whole].starts_with("> The text"), "{all:?}");
+    let folded = "The text, 1,501 characters with 1 line break, all under Details: ";
+    assert!(says(&format!("{long}\n"))[1].starts_with(folded));
+}
+
+#[test]
 fn the_card_of_each_act_is_as_its_picture() {
     let sheets: Vec<_> = every()
         .into_iter()

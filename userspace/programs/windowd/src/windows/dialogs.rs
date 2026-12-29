@@ -354,6 +354,14 @@ impl Windows {
         }
     }
 
+    /// Whether `window`, or one that comes to the front with it, has the place
+    /// `at` once it shows.
+    pub fn family_covers(&self, window: &Window, at: Point<f64, Logical>) -> bool {
+        let covers = |framed: &Framed| framed.frame().to_f64().contains(at);
+        let family = self.family_of(&self.holder(window));
+        family.iter().filter_map(|window| self.framed(window)).any(covers)
+    }
+
     /// Brings to the front the window `window` is fastened to, and its
     /// dialogs in front of it.
     pub fn raise_family(&mut self, window: &Window) {

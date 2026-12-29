@@ -397,7 +397,7 @@ and on a low one the menu takes the whole height and its panel scrolls.
 
 Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
-windows, at files by their names and by what is in them (*findd*(8)), at the pages of *settings*(1) by their titles and the words on
+windows, at files by their names and by what is in them (*findd*(8)), at the pages of *settings*(1) and the settings on
 them, and at what the session does, which is *Lock*, *Switch user*,
 *Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme*, *Do not
 disturb* and *Run*. A text such as _18\*24_ is also worked out, with
@@ -419,9 +419,18 @@ they are in. *All files with* what was typed opens the search in Atlas, which
 goes on through every place. Words such as _kind:picture_ narrow the files
 here as they do there (*atlas*(1)).
 
+Of Settings, what is called by the words comes first, then what has all of
+them in one sentence, and last what has them here and there; in each the pages
+come before the settings. A setting has the name of its page under it, and
+*Enter* opens Settings there, with the setting lit. Settings are looked for once
+a word of three letters is typed that does not begin _settings_, which asks for
+the app. Five of these results show beside others, and all under the button
+*Settings* or when nothing else matches. A setting that this computer does not
+have is found too: its page then says that it is not there.
+
 The best match comes first and larger, and the others stand under *Apps*,
-*Open windows*, *Files*, *Settings* and *Actions*. A page of Settings or a
-file is never the best match while an app matches as well. Buttons over the
+*Open windows*, *Files*, *Settings* and *Actions*. A page of Settings, a
+setting or a file is never the best match while an app matches as well. Buttons over the
 results show one group alone when there is more than one. Where there is
 room, the chosen app or file is shown large beside the list, with what its
 right press offers, and a folder with how much it holds. When nothing

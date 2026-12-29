@@ -9,7 +9,7 @@ settings - set how the desktop looks and works
 
 # SYNOPSIS
 
-*settings* [_page_]
+*settings* [_page_ [_setting_]]
 
 *settings* *added-by-you* _program_ | *new*
 
@@ -35,6 +35,13 @@ in one window shows in the others.
 A _page_ of small letters, digits and *-* that there is not opens the first
 page, *home*, with a line that says there is no such page. Before you
 used any page it opens on *home* too.
+
+With a _setting_ after the page it opens there, with the setting's row lit for
+a moment and the keyboard on it, as from the search below. *--search-list* has
+their names: that of the clock's seconds is _taskbar-seconds_, on the page
+*taskbar*. Where the page does not have the setting it opens all the same, and a
+line says so: this computer may lack what the setting is for, as a touchpad, or
+another setting may turn it off.
 
 It is a program of the system, _/system/commands/settings_, and is
 updated with it. The desktop knows its window as the app
@@ -198,10 +205,13 @@ with no row.
 	Print the ID and the title of each page, a line each, and exit.
 
 *--search-list*
-	Print what the search finds, as JSON, and exit. The desktop's own
-	search reads it from _/system/resources/settings/search.json_: a
-	list with an object for each page: its _id_, its _title_, the _group_
-	it is in, and the _words_ that find it or one of its rows.
+	Print what the desktop's search finds of settings, as JSON, and exit. It
+	reads that from _/system/resources/settings/search.json_: a list with an
+	object for each page: its _id_, its _title_, the _group_ it is in, the
+	_words_ that find it, as a list of sentences, and its _rows_. Each of those
+	is a setting, from the top of the page, with the _id_ that *settings* takes
+	after the page, its _title_ and its _words_. The settings of every computer
+	are there, with those that this one does not have.
 
 # PAGES
 
@@ -393,7 +403,13 @@ with no row.
 	"May use" has every permission that the app asks for, with the app's
 	reason in its own words, when it used it last, and a check box, as on
 	*permissions*. "What it keeps" says how much room the app's own files
-	take, where *bundled*(8) measured it. No AI client is offered the page.
+	take, where *bundled*(8) measured it. "Clear..." beside it deletes them,
+	once you were told how many they are and how large: the app closes
+	first, and what it may use stays as it is. What it keeps in your
+	keyring stays too, unless you tick that it goes. The numbers change
+	once *bundled* says that the files are gone. What the services of an
+	app keep for everyone is an administrator's to delete. No AI client is
+	offered the page.
 
 	"Also" has what else the app adds to the system, as far as you have a
 	say in it: how its notifications show, with a tick for each kind of
@@ -488,9 +504,11 @@ with no row.
 	city, a country or its name, with or without accents.
 
 *overview*
-	What Dukovo keeps to, each with what shows it: how often the clock and
-	the updater went to the internet this month, with each day and server
-	under "See each" (*timed*(8), *updated*(8)); that the search has no
+	What Dukovo keeps to, each with what shows it: how often the clock, the
+	updater and what looks after the apps went to the internet by themselves
+	this month, with each day and server under "See each" (*timed*(8),
+	*updated*(8), *bundled*(8)); the makers' servers of the apps that you
+	alone have are shown to you alone; that the search has no
 	connection; that your account is one of this computer's; and how many
 	AI clients you let in. "kept" stands beside what was looked at just now
 	or holds by how Dukovo is built, and says which of them it is. Then the

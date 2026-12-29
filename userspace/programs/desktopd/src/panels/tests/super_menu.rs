@@ -399,6 +399,41 @@ fn a_search_finds_a_page_of_settings_and_a_press_opens_it() {
     );
 }
 
+#[test]
+fn a_search_finds_one_setting_with_its_page_and_enter_opens_settings_at_it() {
+    let search = |stage: &mut Stage| {
+        stage.app.type_text("clock");
+        stage.app.settle();
+    };
+    pictures(
+        "search-setting",
+        || Stage::with(PINNED),
+        |stage| {
+            stage.menu();
+            search(stage);
+        },
+    );
+    let mut stage = opened();
+    search(&mut stage);
+    let setting = "Clock: Show seconds, on the page Taskbar of Settings";
+    stage.app.expect(Role::ListItem, setting);
+    while !chosen(&mut stage, setting) {
+        stage.app.press("Down");
+    }
+    assert_eq!(stage.said(), setting);
+    stage.asked();
+    stage.app.press("Enter");
+    let asked = stage.asked();
+    let [ShellRequest::Launch { launcher, task: Some(task), .. }] = &asked[..] else {
+        panic!("{asked:?}");
+    };
+    assert_eq!((launcher.as_str(), task.as_str()), ("settings", "taskbar/taskbar-seconds"));
+    // authd starts what the launcher of Settings says for that.
+    let launchers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let command = launchers::system_launcher(&launchers, launcher).unwrap().command(Some(task));
+    assert_eq!(command.unwrap()[1..], ["taskbar", "taskbar-seconds"]);
+}
+
 /// The list that "Edit this menu" makes of the menu of the taskbar.
 fn edit_taskbar_menu(stage: &mut Stage) {
     stage.app.set_screen(0, 760, 1280, 760);

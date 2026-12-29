@@ -65,7 +65,7 @@ pub const ID: &str = "org.dukovo.settings";
 
 /// The app, on the settings of `files`, which it follows if `follows`. Its
 /// windows share one store, so a change in one shows in the others; started
-/// again with a page, a window of it goes there.
+/// again with a page, or with a setting of one, a window of it goes there.
 #[must_use]
 pub fn app(files: Files, follows: bool) -> App {
     App::new(ID)

@@ -182,13 +182,18 @@ impl Act {
     }
 
     /// Whether it is asked for alone: what ends the session leaves no time
-    /// for another act, and what the person chooses on the card itself has
-    /// no room for one.
+    /// for another act, and a card that the person chooses something on or
+    /// reads a text on has no room for one.
     #[must_use]
     pub const fn stands_alone(&self) -> bool {
         matches!(
             self,
-            Act::SignOut | Act::Restart | Act::ShutDown | Act::Lock | Act::ChoosePicture { .. }
+            Act::SignOut
+                | Act::Restart
+                | Act::ShutDown
+                | Act::Lock
+                | Act::ChoosePicture { .. }
+                | Act::PutOnClipboard { .. }
         )
     }
 

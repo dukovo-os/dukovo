@@ -200,6 +200,7 @@ fn state_of(shell: &Shell, framed: &Framed) -> u32 {
         (framed.stuck(), state::STUCK),
         (framed.paused(), state::PAUSED),
         (shell.windows.private(&framed.window), state::PRIVATE),
+        (shell.windows.kept_out(&framed.window), state::KEPT_OUT),
         (hints.edited, state::EDITED),
         (framed.everywhere(), state::EVERYWHERE),
         (framed.fixed(), state::FIXED),

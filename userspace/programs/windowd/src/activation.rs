@@ -309,8 +309,9 @@ impl Shell {
     }
 
     /// Brings `window`, which shows, where `to` says.
+    /// While a card has the keyboard none takes it from there.
     fn bring(&mut self, window: &Window, to: Forward) {
-        if to == Forward::First {
+        if to == Forward::First && !self.cards.takes_keys() {
             self.focus(Some(window));
         } else if self.active() != Some(window) {
             self.windows.unminimize(window);

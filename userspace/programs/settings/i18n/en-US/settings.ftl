@@ -282,6 +282,8 @@ home-forget = Forget what I did
 lately-administrator = An administrator
 lately-as-administrator = You, as administrator
 lately-unknown = Not known
+# Of a change that a program made and said to be the wish of this AI client.
+lately-said = “{ $name }”, as a program said
 lately-put-back = Put back
 # Of a change whose values are too long or of a kind that only its page shows.
 lately-something = changed
@@ -873,6 +875,7 @@ icons-hidden = Icons do not show
 icons-files = What is in the Desktop folder
 icons-files-words = files shortcuts usb stick drive
 icons-drives = Drives plugged in
+desktop-apps = Which icons the desktop has
 desktop-apps-words = this pc my computer home recycle bin trash settings help terminal icon
 desktop-terminal = Terminal
 icon-order = Order
@@ -1165,6 +1168,20 @@ installed-files-count = { $count ->
    *[other] { $count } files
 }
 installed-at-least = at least { $size }
+installed-clear = Clear…
+installed-clearing = They are being deleted
+installed-keeps-nothing = It keeps no files here
+installed-clear-asks = Delete what { $app } keeps?
+# $size is with its unit, and may say "at least".
+installed-clear-says = { $count ->
+    [one] 1 file, { $size }, is deleted: all that { $app } keeps for you, such as its settings and what you made in it and saved nowhere else. If { $app } is open, it closes first. What it may use stays as it is.
+   *[other] { $count } files, { $size }, are deleted: all that { $app } keeps for you, such as its settings and what you made in it and saved nowhere else. If { $app } is open, it closes first. What it may use stays as it is.
+}
+installed-keyring-too = Delete its passwords in your keyring too
+installed-clear-so = Delete
+installed-cleared = What { $app } kept is deleted
+installed-not-cleared = Not all that it keeps is deleted: { $why }
+installed-keyring-stays = Its files are deleted. Its passwords stay in your keyring: { $why }
 # What an app adds to the system, on its page. The person has a say in each.
 installed-also = Also
 installed-notices-banner = With a banner
@@ -1474,6 +1491,8 @@ ai-how = How to connect one
 ai-none = No AI assistant uses your apps
 ai-stop-all = Stop all AI clients
 ai-stopped = All AI clients are stopped, and nothing is taken from any of them. To let them go on, press the mark “AI clients are stopped” on the screen and choose “Let AI clients go on”.
+# $what names one thing or more, such as "what Notes Helper may do in Mail".
+ai-not-kept = Taken back, but this computer’s disk did not take that yet: { $what }. If the desktop starts again before it does, it may be done again. Freeing some room helps.
 ai-asking = Asking what AI clients may do…
 ai-silent = the service for AI clients does not answer
 ai-clients = Clients
@@ -1557,6 +1576,10 @@ ai-until-locks = until you lock the screen, or { $time }
 ai-each-holds = You have AI clients ask about every change. That holds until you turn it off below.
 ai-done = What was done
 ai-not-done = Asked for: { $what }
+ai-more-done = { $count ->
+    [one] 1 more thing that changed nothing
+   *[other] { $count } more things that changed nothing
+}
 ai-said-yes = you said yes
 ai-said-no = you said no
 ai-not-answered = nobody answered
@@ -1604,28 +1627,31 @@ promise-sent = Nothing about you is sent
 promise-went = This month Dukovo itself went to the internet { $count ->
     [one] once
    *[other] { $count } times
-}, { $what ->
-    [time] for the time
-    [updates] for updates
-   *[both] for the time and for updates
-}.
+}, { $what }.
 promise-went-since = Since { $day } Dukovo itself went to the internet { $count ->
     [one] once
    *[other] { $count } times
-}, { $what ->
+}, { $what }.
+promise-what = { $what ->
     [time] for the time
     [updates] for updates
-   *[both] for the time and for updates
-}.
+    [apps] for apps
+    [time-updates] for the time and for updates
+    [time-apps] for the time and for apps
+    [updates-apps] for updates and for apps
+   *[all] for the time, for updates and for apps
+}
 promise-went-none = No time is noted this month at which Dukovo itself went to the internet.
 promise-went-unknown = How often Dukovo itself went to the internet is not known: { $why }
 promise-each = See each
 promise-each-spoken = See each time that Dukovo went to the internet
 promise-each-title = When Dukovo itself went to the internet
-promise-each-says = The clock asks a time server, and the updater asks the update server. Neither says anything about you. A line stays for 90 days.
-promise-each-not = Not in this list: a try that nobody answered, what your apps do, a report of a problem that you send, and alerts, logs and backups that an administrator sends elsewhere.
+promise-each-says = The clock asks a time server, and the updater asks the update server. For updates and known flaws of your apps, their catalogs and makers are asked. None is told anything about you. A line stays for 90 days.
+promise-each-apps = A maker’s server sees that somebody at your address has the app. Only you see which makers were asked for the apps that you alone have.
+promise-each-not = Not in this list: a time or update server that did not answer, what your apps do, what you ask for yourself, a report of a problem that you send, the names of servers that are looked up, what stays in your own network, and alerts, logs, backups and certificates that an administrator set up.
 promise-for-time = For the time
 promise-for-updates = For updates
+promise-for-apps = For apps
 promise-times = { $count ->
     [one] once, at { $time }
    *[other] { $count } times, the last at { $time }
@@ -1944,3 +1970,7 @@ dates = Dates
 week-starts = The week starts on
 follow-country = These follow the country of your time zone until you change them. Every app uses them.
 no-such-page = Settings has no page “{ $page }”.
+# Settings was opened at one of its settings, which the page does not have.
+no-such-setting = This page has no setting “{ $setting }”.
+# As above, and the page has it on another computer or while another setting is on.
+setting-not-here = “{ $setting }” is not here: this computer does not have it, or another setting turns it off.

@@ -668,6 +668,8 @@ choose-places = Choose places...
 settings-heading = SETTINGS
 # What the screen reader calls a page of Settings that a search found.
 result-setting = { $name }, in Settings
+# And one setting on a page of Settings, such as "Screen edge, on the page Taskbar of Settings".
+result-setting-on = { $name }, on the page { $page } of Settings
 
 ## Edit this menu
 
@@ -699,6 +701,7 @@ desktop-shut-down = Shut down
 desktop-sign-out = Sign out
 desktop-ask-for-picture = Ask for a picture
     .card = Ask you for a picture of the screen
+desktop-put-on-clipboard = Put a text on the clipboard
 desktop-set-volume = Set the volume
     .card = Set the volume to { $percent } percent
 desktop-set-brightness = Set the brightness
@@ -750,7 +753,9 @@ for-clients-locked = The screen is locked.
 for-clients-refused = The system does not allow this.
 for-clients-not-opened = It did not open.
 for-clients-no-picture = The person gave no picture.
+for-clients-busy = Busy: the person is using the mouse or touchpad, and nothing was done. Try again in a few seconds.
 for-clients-reason = A picture is asked for with a reason that the person reads, of { $most } bytes at the most.
+for-clients-clipboard = A text for the clipboard has 1 to { $most } bytes.
 for-clients-percent = The volume is from 0 to 100 percent.
 for-clients-brightness = The brightness is from { $least } to 100 percent.
 for-clients-no-note = There is no such notification.

@@ -163,6 +163,62 @@ fn the_list_for_the_desktop_s_search_is_what_the_program_prints() {
 }
 
 #[test]
+fn every_setting_of_a_page_has_a_title_of_its_own_and_an_id_that_a_launcher_takes() {
+    let launchers = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../launchers");
+    let launcher = launchers::system_launcher(&launchers, "settings").unwrap();
+    let mut called_alike = Vec::new();
+    for page in PAGES {
+        let (listed, _) = search::listed(page);
+        for (at, its) in listed.iter().enumerate() {
+            let (id, title) = (format!("{}/{}", page.id, its.id), its.title.in_english());
+            let command = launcher.command(Some(&id)).unwrap_or_else(|| panic!("{id}"));
+            assert_eq!(command[1..], [page.id, &its.id]);
+            assert!(listed[..at].iter().all(|before| before.id != its.id), "{id}");
+            // A list of words that find it is no title.
+            assert!(!title.starts_with(|c: char| c.is_lowercase()), "{id}: {title}");
+        }
+        let mut had = Vec::new();
+        for title in (page.rows)().iter().flat_map(Row::singles).map(|its| its.title.in_english()) {
+            if had.contains(&title) {
+                called_alike.push(title.clone());
+            }
+            had.push(title);
+        }
+    }
+    // Each is one thing: what a page's own element changes besides more.
+    let one_thing = [
+        "Night light",
+        "Lock the screen",
+        "Light from",
+        "Time zone",
+        "Move the pointer with the number pad",
+    ];
+    assert_eq!(called_alike, one_thing);
+}
+
+#[test]
+fn a_heading_s_words_go_to_the_first_setting_under_it_and_those_of_the_page_s_own_to_it() {
+    let list: Value = serde_json::from_str(&search::list()).unwrap();
+    let page = |id: &str| list.as_array().unwrap().iter().find(|page| page["id"] == id).unwrap();
+    let words = |of: &Value| of["words"].to_string();
+    let row = |page: &Value, id: &str| {
+        let rows = page["rows"].as_array().unwrap();
+        rows.iter().find(|row| row["id"] == id).unwrap_or_else(|| panic!("{id}")).clone()
+    };
+    let (mouse, shortcuts) = (page("mouse"), page("shortcuts"));
+    assert!(words(&row(mouse, "touchpad-enabled")).contains("\"Touchpad\""));
+    assert!(!words(&row(mouse, "touchpad-speed")).contains("\"Touchpad\""));
+    // Shortcuts has one row, which is called that.
+    assert_eq!(shortcuts["rows"], serde_json::json!([]));
+    assert!(words(shortcuts).contains("Switch windows"));
+    // One under which there is only a note.
+    assert!(words(page("clipboard")).contains("What never gets into it"));
+    // What stands twice is written once.
+    let night = row(page("display"), "night-light");
+    assert!(!words(&night).contains("\"Night light\""), "{night}");
+}
+
+#[test]
 fn the_manual_lists_every_page() {
     let manual = text_of("../../../docs/man/settings.1.scd");
     let pages = manual.split("# PAGES").nth(1).and_then(|rest| rest.split("\n# ").next());

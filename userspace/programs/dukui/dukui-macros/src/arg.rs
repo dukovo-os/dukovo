@@ -64,7 +64,10 @@ fn command_arg(context: &Context, input: &syn::DeriveInput) -> syn::Result<Deriv
         syn::Data::Enum(data) => {
             require_choices(name, data)?;
             let (tracking, messages) = words_of_choices(context, name, data, &mut faults);
-            let plain = data.variants.iter().map(|variant| (&variant.ident, TokenStream::new()));
+            let plain = data.variants.iter().zip(&messages).map(|(variant, (id, english))| {
+                let label = quote!(#folder::Entry { id: #id.to_owned(), english: ::std::option::Option::Some(#english) });
+                (&variant.ident, TokenStream::new(), Some(label))
+            });
             let choices = choices_impl(name, data, &messages);
             (variants_shape(plain), quote! { #tracking #choices })
         }
@@ -170,7 +173,7 @@ fn query_value(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
                         ));
                     }
                 };
-                variants.push((&variant.ident, quote! { #(#fields),* }));
+                variants.push((&variant.ident, quote! { #(#fields),* }, None));
             }
             variants_shape(variants.into_iter())
         }
@@ -308,15 +311,25 @@ fn in_words(kebab_name: &str) -> String {
     }
 }
 
-/// `Shape::Variants` of the variants, each its identifier and the tokens
-/// of its fields.
+/// `Shape::Variants` of the variants, each its identifier, the tokens of
+/// its fields, and those of its message if a person picks it.
 fn variants_shape<'a>(
-    variants: impl Iterator<Item = (&'a syn::Ident, TokenStream)>,
+    variants: impl Iterator<Item = (&'a syn::Ident, TokenStream, Option<TokenStream>)>,
 ) -> TokenStream {
     let folder = folder();
-    let variants = variants.map(|(ident, fields)| {
+    let variants = variants.map(|(ident, fields, label)| {
         let name = kebab(&ident.to_string());
-        quote! { #folder::Variant { name: #name.to_owned(), fields: ::std::vec![#fields] } }
+        let label = match label {
+            Some(label) => quote!(::std::option::Option::Some(#label)),
+            None => quote!(::std::option::Option::None),
+        };
+        quote! {
+            #folder::Variant {
+                name: #name.to_owned(),
+                fields: ::std::vec![#fields],
+                label: #label,
+            }
+        }
     });
     quote! { #folder::Shape::Variants(::std::vec![#(#variants),*]) }
 }

@@ -83,6 +83,7 @@ fn rows() -> Vec<Row> {
         .ai(Ai::Change),
         heading(t!("earlier")),
         own("copies", [], |store| copies::Copies::new(&store))
+            .words(t!("earlier"))
             .words(t!("earlier-words"))
             .ai(Ai::Read)
             .for_everyone("copies.daily", t!("whole-copies-daily"), COPIES, None)

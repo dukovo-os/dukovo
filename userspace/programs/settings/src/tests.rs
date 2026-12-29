@@ -510,6 +510,76 @@ fn started_again_with_a_page_the_one_window_goes_to_it() {
     stage.app.expect_none(Role::Status, "Settings has no page “backups”.");
 }
 
+/// The line that the window has of what it was opened at and does not have.
+fn lacking(app: &mut TestApp) -> Option<String> {
+    app.settle();
+    let of_us = |text: &String| text.contains("not here") || text.contains("has no");
+    app.names(Role::Status).into_iter().find(of_us)
+}
+
+#[test]
+fn it_opens_at_a_setting_lit_and_with_the_keyboard_also_in_the_window_that_is_there() {
+    let folder = Folder::with("", "");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 420);
+    // The first start of the program.
+    app.launch_with(["taskbar", "taskbar-seconds"]);
+    app.settle();
+    // The keyboard's place, and whether all of it is in the window.
+    let focused = |app: &mut TestApp| {
+        let found = app.focused().unwrap();
+        let (name, [_, top, _, height]) = (found.text(), found.place().unwrap());
+        (name, top > 0 && top + height <= 420)
+    };
+    assert_eq!(focused(&mut app), ("Show seconds".to_owned(), true));
+    assert_eq!(lacking(&mut app), None);
+    app.snapshot_in(
+        "opened-at-a-setting",
+        Variants::one(Scheme::Light, 100, Direction::LeftToRight),
+    );
+    // The next one, while its window is there.
+    app.launch_with(["mouse", "pointer-main-button"]);
+    app.settle();
+    assert_eq!(app.windows(), 1);
+    assert_eq!(focused(&mut app), ("Left".to_owned(), true));
+    // An element that the page draws itself, and one of its settings that has
+    // no name on the page.
+    app.launch_with(["accessibility", "reader-rate"]);
+    app.settle();
+    assert!(app.find_containing(Role::Group, "Settings, ").text().ends_with("Accessibility"));
+    assert_eq!(lacking(&mut app), None);
+}
+
+#[test]
+fn a_setting_that_is_not_there_opens_its_page_which_says_so_while_it_is_not() {
+    let folder = Folder::with("", "");
+    let mut app = TestApp::new(app(folder.files(), false));
+    app.resize(1040, 690);
+    app.launch_with(["display", "brightness"]);
+    let line = "“Brightness” is not here: this computer does not have it, or another setting \
+                turns it off.";
+    assert_eq!(lacking(&mut app).as_deref(), Some(line));
+    app.expect(Role::Heading, "Display");
+    let said: Vec<String> = app.announcements().into_iter().map(|said| said.text).collect();
+    assert_eq!(said, ["Display", line]);
+    app.check_accessibility();
+    // One that another setting brings.
+    app.launch_with(["colors", "theme-hours"]);
+    assert!(lacking(&mut app).is_some_and(|line| line.contains("“Light from” is not here")));
+    app.click(Role::RadioButton, "By the time of day");
+    assert_eq!(lacking(&mut app), None);
+    // A name of none, as a later release may have it.
+    app.launch_with(["taskbar", "taskbar-color"]);
+    let none = "This page has no setting “taskbar-color”.";
+    assert_eq!(lacking(&mut app).as_deref(), Some(none));
+    app.expect(Role::Heading, "Taskbar");
+    // It goes with the page, and what a page itself names is no setting.
+    app.launch_with(["added-by-you", "backup-photos"]);
+    assert_eq!(lacking(&mut app), None);
+    app.launch_with(["wallpaper", "virtio0-0-2"]);
+    assert_eq!(lacking(&mut app), None);
+}
+
 #[test]
 fn a_page_is_put_back_without_its_pins_until_they_are_ticked() {
     let own = r#"{"taskbar": {"size": 60, "pinned": ["help"]}, "wallpaper": {"fit": "tile"}}"#;

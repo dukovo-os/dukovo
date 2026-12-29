@@ -19,6 +19,7 @@ shelf-set-mood = Set the mood
             [busy] Be busy
            *[calm] Be calm
         }
+shelf-cheer = Cheer up
 shelf-due = Set the day
     .card =
         { $day ->
@@ -62,10 +63,14 @@ shelf-record = Record
 shelf-described = Forget { $book }
 
 mood-calm = Calm
-mood-busy = Busy
+mood-busy = Very busy
 
 shelf-query-title =
     .card = Read the title of { $book }
+
+shelf-query-tagged =
+    .card = Count the books of a tag
+    .arg-tag = Written on them
 
 shelf-query-address =
     .card = Read where the books are

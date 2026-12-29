@@ -802,6 +802,30 @@ fn taking_an_app_back_ends_what_the_client_does_there() {
 }
 
 #[test]
+fn an_app_taken_back_on_a_full_disk_says_that_it_holds_until_a_restart_and_the_list_does_too() {
+    let mut world = World::new("back-full");
+    let conn = world.client(agent(310));
+    world.is_granted(conn, "notes");
+    let in_the_way = world.folder.path.join("grants.json");
+    let _ = std::fs::remove_file(&in_the_way);
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    let client = world.managed(&json!({"ask": "list"}))[0]["client"].clone();
+    let done = world.managed(&json!({"ask": "remove", "client": client}));
+    let said = Value::from(done).to_string();
+    assert!(said.contains("only until the desktop starts again"), "{said}");
+    let tools = world.asks(conn, "tools/list", &json!({}));
+    assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 3, "it holds all the same");
+    let not_kept = |world: &mut World| {
+        let list = world.managed(&json!({"ask": "list"}));
+        list.iter().any(|line| line["say"] == "not-kept")
+    };
+    assert!(not_kept(&mut world));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    world.passes(Duration::from_secs(120));
+    assert!(!not_kept(&mut world), "it is written once the disk has room");
+}
+
+#[test]
 fn a_program_that_ended_takes_its_grants_and_connections_with_it() {
     let mut world = World::new("ended");
     let conn = world.client(agent(310));

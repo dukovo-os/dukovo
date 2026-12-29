@@ -699,6 +699,9 @@ pub mod state {
     /// It does not answer because the person paused its program: `STUCK` is
     /// set too.
     pub const PAUSED: u32 = 4096;
+    /// The person keeps it out of recordings and of what is shared: it may
+    /// show to them, and to nobody else.
+    pub const KEPT_OUT: u32 = 8192;
 }
 
 /// What a surface lies over.
@@ -964,6 +967,9 @@ pub enum Acted {
     NotOpened = 3,
     /// The person said yes to the card, and gave no picture after all.
     Declined = 4,
+    /// The person has a hand on the pointer, and nobody asked them: none was
+    /// done, and in a moment they may be.
+    Busy = 5,
 }
 
 impl Acted {
@@ -975,6 +981,7 @@ impl Acted {
             2 => Acted::Yours,
             3 => Acted::NotOpened,
             4 => Acted::Declined,
+            5 => Acted::Busy,
             _ => Acted::Refused,
         }
     }
@@ -1206,6 +1213,7 @@ mod tests {
             ("outcome.yours", Acted::Yours as u32),
             ("outcome.not_opened", Acted::NotOpened as u32),
             ("outcome.declined", Acted::Declined as u32),
+            ("outcome.busy", Acted::Busy as u32),
         ];
         let surface_entries = [
             ("error.bad_size", surface::BAD_SIZE),
@@ -1251,6 +1259,7 @@ mod tests {
             ("state.fixed", state::FIXED),
             ("state.behind", state::BEHIND),
             ("state.paused", state::PAUSED),
+            ("state.kept_out", state::KEPT_OUT),
         ];
         let area_entries = [
             ("sees.window", area::SEES_WINDOW),
@@ -1457,10 +1466,10 @@ mod tests {
             assert_eq!(Pasted::of(number).map(|pasted| pasted as u32), Some(number));
         }
         assert_eq!((CopyState::of(4), Pasted::of(4)), (None, None));
-        for number in 0..4 {
+        for number in 0..6 {
             assert_eq!(Acted::of(number) as u32, number);
         }
-        assert_eq!(Acted::of(5), Acted::Refused);
+        assert_eq!(Acted::of(6), Acted::Refused);
         for number in 0..3 {
             assert_eq!(When::of(number).map(|when| when as u32), Some(number));
         }

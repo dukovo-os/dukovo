@@ -9,7 +9,7 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use dukui::testing::{AdministratorQuestion, Answer as Says, TestApp, TestCall, json};
-use settings_file::lately::Lately;
+use settings_file::lately::{Lately, Note};
 
 use super::*;
 use crate::app;
@@ -266,11 +266,15 @@ fn a_change_is_noted_as_the_client_s_and_goes_back_by_its_number() {
     let changes = stage.sets(&[("taskbar.size", "48"), ("look.motion", "reduced")]);
     let notes = stage.lately().notes().to_vec();
     assert_eq!(notes.len(), 2, "one for each file: {notes:?}");
-    for note in &notes {
-        let is_client =
-            matches!(&note.who, Who::Client { key, name, .. } if key == "7f" && name == "Test");
-        assert!(is_client, "{note:?}");
-    }
+    // The notes are counted, so their numbers would tell a client how much
+    // others change. It has that of its call.
+    let [number] = &changes.as_array().unwrap()[..] else { panic!("{changes}") };
+    let told = |note: &Note| super::call_of(&note.who).map(|call| json!(call.to_string()));
+    assert!(notes.iter().all(|note| told(note).as_ref() == Some(number)), "{number}, {notes:?}");
+    assert!(
+        notes.iter().all(|note| json!(note.number.to_string()) != *number),
+        "{number}, {notes:?}"
+    );
     let call = stage.app.mcp_call("settings.undo", json!({ "changes": changes }));
     let card = stage.app.card().unwrap();
     // Motion comes back, which was an aid to have less of.
@@ -288,7 +292,7 @@ fn a_change_is_noted_as_the_client_s_and_goes_back_by_its_number() {
 #[test]
 fn a_client_takes_back_nothing_that_another_or_the_person_changed() {
     let mut stage = Stage::new();
-    let other = Who::Client { key: "other".into(), name: "Test".into(), call: None };
+    let other = Who::Client { key: "other".into(), name: "Test".into(), call: Some(77) };
     let sets = |key: Key, to: Value| {
         let from = crate::key::Held::default().value(key);
         [Sets { key, from, to }]
@@ -296,10 +300,11 @@ fn a_client_takes_back_nothing_that_another_or_the_person_changed() {
     let (files, built) = (stage.folder.files(), crate::key::Held::default());
     let by_other = sets(Desktop("taskbar.size"), json!(48));
     let by_person = sets(Files("hidden"), json!(true));
-    let theirs = change::set_all(&files, &built, &by_other, &other).unwrap();
+    let notes = change::set_all(&files, &built, &by_other, &other).unwrap();
+    let theirs = [77];
     let person = change::set_all(&files, &built, &by_person, &Who::Person).unwrap();
     stage.reads_again();
-    for number in [person[0], 999] {
+    for number in [person[0], notes[0], 999] {
         assert_eq!(stage.refused("settings.undo", json!({ "changes": [number] })), NO_CHANGE);
     }
     let call = stage.app.mcp_call("settings.undo", json!({ "changes": theirs }));

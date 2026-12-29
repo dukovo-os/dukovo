@@ -87,11 +87,20 @@ struct Asked {
     means: Vec<Answer>,
     /// Whether the person picks an app of a list on it.
     picks: bool,
-    /// What the client is called.
-    name: String,
-    /// What the desktop does once the person says yes.
-    acts: Vec<Act>,
+    /// What it asks, with what the desktop does once the person says yes.
+    card: Card,
+    /// What those acts are for, in the words that stand on it.
+    said: Vec<Said>,
+    /// Whether it says that it follows one the person said yes to.
+    follows: bool,
+    /// How often its words were changed while it showed.
+    anew: u8,
 }
+
+/// How often the words of a card that shows are changed for what its acts are
+/// for. A card whose buttons lie elsewhere for that is held once more, so a
+/// program that never leaves its title alone could keep it from its answer.
+const ANEW_MOST: u8 = 3;
 
 /// A question actionsd asked that sessiond answers.
 #[derive(Debug)]
@@ -321,19 +330,18 @@ impl Consents {
         now_ns: u64,
         object: ObjectId,
         (client, follows): (u32, bool),
-        (card, said): (Card, &[Said]),
+        (card, said): (Card, Vec<Said>),
     ) {
         let follows = follows
             && self
                 .allowed
                 .take_if(|(whose, _)| *whose == client)
                 .is_some_and(|(_, at)| now_ns.saturating_sub(at) < FOLLOWS_NS);
-        let Worded { sheet, means } = words::worded(&card, said, follows);
+        let Worded { sheet, means } = words::worded(&card, &said, follows);
         let picks = sheet.picks();
         let place = if follows { Place::Next } else { Place::InLine };
         let id = cards.ask(now_ns, Owner::Client(client), place, sheet);
-        let acts = acts_of(&card).to_vec();
-        self.asked.push(Asked { object, id, client, means, picks, name: card.name, acts });
+        self.asked.push(Asked { object, id, client, means, picks, card, said, follows, anew: 0 });
     }
 
     /// Answers the card of `object` with `answer`.
@@ -374,10 +382,11 @@ impl Consents {
         };
         let asked = self.asked.remove(at);
         let is_yes = matches!(answer, Answer::Allowed | Answer::Relaxed | Answer::Always);
-        if is_yes && !asked.acts.is_empty() {
-            let whose = (asked.client, &*asked.name);
+        let acts = acts_of(&asked.card);
+        if is_yes && !acts.is_empty() {
+            let whose = (asked.client, &*asked.card.name);
             let give = |acts| self.for_clients.give(whose, acts, Yes::OnCard, since_start());
-            let Some(serial) = allowed.then_some(asked.acts).and_then(give) else {
+            let Some(serial) = allowed.then(|| acts.to_vec()).and_then(give) else {
                 return self.say_answered(&asked.object, Answer::NotAllowed, 0);
             };
             self.send(&asked.object, card::MAY_ACT, [Argument::Uint(serial)]);
@@ -386,7 +395,7 @@ impl Consents {
             Answer::Allowed | Answer::Relaxed | Answer::Always => {
                 self.allowed = Some((asked.client, now_ns));
             }
-            Answer::AskManager => sessions.ask_manager(&asked.name),
+            Answer::AskManager => sessions.ask_manager(&asked.card.name),
             _ => {}
         }
         self.say_answered(&asked.object, answer, choice);
@@ -648,7 +657,7 @@ impl Shell {
         } else {
             let said: Vec<Said> = acts_of(&card).iter().map(|act| self.said(act)).collect();
             let Shell { consents, cards, .. } = self;
-            consents.ask(cards, monotonic_ns(), object, whose, (card, &said));
+            consents.ask(cards, monotonic_ns(), object, whose, (card, said));
         }
         Ok(())
     }
@@ -656,14 +665,17 @@ impl Shell {
     /// `told` became of the card `id`, at `now_ns`, if it is a client's.
     pub fn client_told(&mut self, now_ns: u64, id: Id, told: Told) {
         let asked = self.consents.asked.iter().find(|asked| asked.id == id);
-        let allowed = asked.is_some_and(|asked| self.allows(&asked.acts));
+        let allowed = asked.is_some_and(|asked| self.allows(acts_of(&asked.card)));
         self.consents.told(&mut self.sessions, now_ns, (id, told), allowed);
     }
 
     /// Takes back every card that waits or shows whose acts cannot be done
     /// any more, such as one for a window that has closed.
     pub fn settle_client_cards(&mut self) {
-        let allows = |asked: &Asked| asked.acts.is_empty() || self.allows(&asked.acts);
+        let allows = |asked: &Asked| {
+            let acts = acts_of(&asked.card);
+            acts.is_empty() || self.allows(acts)
+        };
         let gone: Vec<ObjectId> = self
             .consents
             .asked
@@ -675,6 +687,33 @@ impl Shell {
             let asked = self.consents.take_back(&object);
             self.consents.say_answered(&object, Answer::NotAllowed, 0);
             self.withdraw(asked);
+        }
+        self.word_client_cards_anew();
+    }
+
+    /// Has each client's card say what its acts are for as that is called
+    /// now: a program can give its window another title, and a desktop another
+    /// name, while the card waits for its turn or for its answer. The act is
+    /// for the same window all the while, so the person goes on with the card,
+    /// which keeps its words after [`ANEW_MOST`] changes in their sight.
+    fn word_client_cards_anew(&mut self) {
+        let shown = self.cards.on_screen().map(|(id, _)| id);
+        for at in 0..self.consents.asked.len() {
+            let asked = &self.consents.asked[at];
+            let shows = shown == Some(asked.id);
+            if shows && asked.anew >= ANEW_MOST {
+                continue;
+            }
+            let said: Vec<Said> = acts_of(&asked.card).iter().map(|act| self.said(act)).collect();
+            if said == asked.said {
+                continue;
+            }
+            let Worded { sheet, .. } = words::worded(&asked.card, &said, asked.follows);
+            let id = asked.id;
+            self.consents.asked[at].said = said;
+            self.consents.asked[at].anew += u8::from(shows);
+            self.cards.count(self.windows.dress(), id, sheet, false);
+            self.changed.windows = true;
         }
     }
 

@@ -119,11 +119,14 @@ impl Uses {
         std::mem::replace(&mut self.keeps_idle, !on) == on
     }
 
-    /// The person opened the app `id` at `now`. Returns whether that is
-    /// another hour than what is kept.
-    pub fn opened(&mut self, id: &str, now: u64) -> bool {
+    /// The person opened the app `id` at `now`, or has it open still. Returns
+    /// whether that is another hour than what is kept. By a clock that no server
+    /// set (`is_set`), it is never earlier than what is kept.
+    pub fn opened(&mut self, id: &str, now: u64, is_set: bool) -> bool {
+        let app = self.app(id);
         let at = now / HOUR * HOUR;
-        std::mem::replace(&mut self.app(id).opened, at) != at
+        let at = if is_set { at } else { at.max(app.opened) };
+        std::mem::replace(&mut app.opened, at) != at
     }
 
     /// The app `id` used `kind` at `now`. Returns whether that is another
@@ -156,7 +159,7 @@ mod tests {
     #[test]
     fn a_file_reads_as_it_was_written_and_a_line_that_does_not_read_is_passed_over() {
         let mut uses = Uses::default();
-        assert!(uses.opened(MEETING, 5 * DAY + 59));
+        assert!(uses.opened(MEETING, 5 * DAY + 59, true));
         assert!(uses.used(MEETING, Kind::ScreenCapture, 5 * DAY + HOUR));
         let text = uses.text();
         assert_eq!(
@@ -178,7 +181,7 @@ mod tests {
         assert!(uses.takes_back_idle() && Uses::read("").takes_back_idle());
         assert!(!uses.set_takes_back_idle(true), "no news");
         assert!(uses.set_takes_back_idle(false));
-        uses.opened(MEETING, DAY);
+        uses.opened(MEETING, DAY, true);
         let read = Uses::read(&uses.text());
         assert!(!read.takes_back_idle() && read == uses);
         assert!(uses.set_takes_back_idle(true) && !uses.text().contains(KEEP_IDLE));
@@ -190,8 +193,8 @@ mod tests {
         assert!(uses.used(MEETING, Kind::ScreenCapture, DAY));
         assert!(!uses.used(MEETING, Kind::ScreenCapture, DAY + HOUR - 1));
         assert!(uses.used(MEETING, Kind::ScreenCapture, DAY + HOUR));
-        assert!(uses.opened(MEETING, DAY));
-        assert!(!uses.opened(MEETING, DAY + 1));
+        assert!(uses.opened(MEETING, DAY, true));
+        assert!(!uses.opened(MEETING, DAY + 1, true));
     }
 
     #[test]
@@ -199,7 +202,7 @@ mod tests {
         let mut uses = Uses::default();
         assert!(!uses.is_idle(MEETING, 10 * DAY, 100 * DAY));
         assert!(uses.is_idle(MEETING, 10 * DAY, 101 * DAY));
-        uses.opened(MEETING, 50 * DAY);
+        uses.opened(MEETING, 50 * DAY, true);
         assert!(!uses.is_idle(MEETING, 10 * DAY, 140 * DAY));
         assert!(uses.is_idle(MEETING, 10 * DAY, 141 * DAY));
         // A clock that was set back makes none idle.
@@ -207,10 +210,20 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_that_nobody_set_moves_no_date_back_and_one_that_is_set_mends_it() {
+        let mut uses = Uses::default();
+        uses.opened(MEETING, 100 * DAY, true);
+        assert!(!uses.opened(MEETING, DAY, false), "a clock without a battery");
+        assert!(uses.opened(MEETING, 9000 * DAY, false), "a clock far ahead");
+        assert!(uses.opened(MEETING, 101 * DAY, true));
+        assert!(uses.is_idle(MEETING, 0, 192 * DAY));
+    }
+
+    #[test]
     fn a_file_holds_so_many_apps_and_the_one_opened_longest_ago_makes_room() {
         let mut uses = Uses::default();
         for number in 0..=APPS_MAX as u64 {
-            uses.opened(&format!("org.example.n{number}"), (number + 1) * HOUR);
+            uses.opened(&format!("org.example.n{number}"), (number + 1) * HOUR, true);
         }
         assert_eq!(uses.apps.len(), APPS_MAX);
         assert!(uses.app_of("org.example.n0").is_none() && uses.app_of("org.example.n1").is_some());

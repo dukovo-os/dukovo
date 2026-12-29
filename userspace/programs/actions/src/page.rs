@@ -84,13 +84,18 @@ impl Act {
 }
 
 /// What the page says of all clients.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Page {
     /// Whether the person stopped every client.
     pub stopped: bool,
     /// Whether each change is asked about, also a loosened one.
     pub asks_each: bool,
+    /// What the person took back that the disk has not taken yet, each in
+    /// words: clients have it again once the desktop starts anew before it
+    /// does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_kept: Vec<String>,
     /// How many clients come after it.
     pub clients: usize,
 }
@@ -250,6 +255,25 @@ pub struct Done {
     pub answer: Answer,
     /// Whether it ran.
     pub ran: bool,
+    /// How many more things that changed nothing it did within the same minute
+    /// where this stands for those, of which nothing else is known; 0 for a
+    /// thing of its own.
+    #[serde(default, skip_serializing_if = "is_none")]
+    pub more: u32,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "serde calls it with a reference")]
+fn is_none(more: &u32) -> bool {
+    *more == 0
+}
+
+impl Done {
+    /// What stands for `count` things at `at` that are not listed one by one.
+    #[must_use]
+    pub fn more(at: u64, count: u32) -> Done {
+        let [app, name, action, title] = [const { String::new() }; 4];
+        Done { at, app, name, action, title, answer: Answer::NotAsked, ran: true, more: count }
+    }
 }
 
 /// Who decided about an action of a client's.

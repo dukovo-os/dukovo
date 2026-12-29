@@ -69,6 +69,9 @@ const TITLE_MOST: usize = 200;
 /// The most bytes of the reason why a client asks for a picture: as many as the
 /// person's card takes.
 const REASON_MOST: usize = 400;
+/// The most bytes of a text for the clipboard: as many as the person's card
+/// takes, which shows its beginning and has all of it under Details.
+const CLIPBOARD_MOST: usize = 64 << 10;
 /// The most characters of a notification's text.
 const BODY_MOST: usize = 2000;
 /// The most notifications of one answer, the newest.
@@ -345,6 +348,13 @@ pub enum ClientCommand {
         /// What it is for, in a sentence that they read.
         reason: String,
     },
+    /// Puts a text on the person's clipboard, in place of what is there, for
+    /// them to paste.
+    #[command(local, long, returns = String)]
+    PutOnClipboard {
+        /// The text.
+        text: String,
+    },
     /// Sets the volume.
     #[command(local, returns = String)]
     SetVolume {
@@ -462,9 +472,10 @@ impl ForClients {
         DesktopPlace { screen, number }
     }
 
-    /// Whether what a window holds is not for a client.
+    /// Whether what a window holds is not for a client: a title says it too,
+    /// so one that the person keeps out of recordings has none either.
     fn kept_from_clients(window: &ShellWindow) -> bool {
-        window.elevated || window.is(state::PRIVATE)
+        window.elevated || window.is(state::PRIVATE) || window.is(state::KEPT_OUT)
     }
 
     fn app_of(desk: &Desk, window: &ShellWindow) -> String {
@@ -522,6 +533,9 @@ impl ForClients {
             ClientCommand::AskForPicture { reason } => {
                 done(DesktopAct::ChoosePicture { reason: reason.clone() })
             }
+            ClientCommand::PutOnClipboard { text } => {
+                done(DesktopAct::PutOnClipboard { text: text.clone() })
+            }
             _ => None,
         }
     }
@@ -545,6 +559,11 @@ impl ForClients {
                 if reason.trim().is_empty() || reason.len() > REASON_MOST =>
             {
                 Err(t!("for-clients-reason", most = REASON_MOST))
+            }
+            ClientCommand::PutOnClipboard { text }
+                if text.is_empty() || text.len() > CLIPBOARD_MOST =>
+            {
+                Err(t!("for-clients-clipboard", most = CLIPBOARD_MOST))
             }
             ClientCommand::SetVolume { percent } if *percent > 100 => {
                 Err(t!("for-clients-percent"))
@@ -600,6 +619,7 @@ impl ForClients {
             (Acted::Refused, _) => return cx.fail(t!("for-clients-refused")),
             (Acted::NotOpened, _) => return cx.fail(t!("for-clients-not-opened")),
             (Acted::Declined, _) => return cx.fail(t!("for-clients-no-picture")),
+            (Acted::Busy, _) => return cx.fail(t!("for-clients-busy")),
             (Acted::Done, _) | (Acted::Yours, Own::Nothing) => {}
             (Acted::Yours, Own::Name(screen, number, name)) => {
                 cx.send(&self.desk, DeskCommand::NameDesktop(screen, number, name));

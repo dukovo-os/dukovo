@@ -12,10 +12,10 @@ use crate::bundles::guarded::NOTHING;
 use crate::linux::view::Mount;
 
 /// A home for one test, which goes with it.
-struct Home(PathBuf);
+pub(super) struct Home(pub(super) PathBuf);
 
 impl Home {
-    fn new(name: &str) -> Home {
+    pub(super) fn new(name: &str) -> Home {
         let path = std::env::temp_dir().join(format!("boxed-{}-{name}", std::process::id()));
         // It is there only after a run that was stopped.
         let _ = fs::remove_dir_all(&path);
@@ -23,16 +23,16 @@ impl Home {
         Home(fs::canonicalize(path).unwrap())
     }
 
-    fn at(&self, name: &str) -> String {
+    pub(super) fn at(&self, name: &str) -> String {
         format!("{}/{name}", self.0.display())
     }
 
-    fn folder(&self, name: &str) -> String {
+    pub(super) fn folder(&self, name: &str) -> String {
         fs::create_dir_all(self.at(name)).unwrap();
         self.at(name)
     }
 
-    fn file(&self, name: &str) -> String {
+    pub(super) fn file(&self, name: &str) -> String {
         let (folder, _) = name.rsplit_once('/').unwrap_or(("", name));
         self.folder(folder);
         fs::write(self.at(name), "").unwrap();
@@ -59,7 +59,7 @@ impl Drop for Home {
     }
 }
 
-fn boxed(folders: &[(&str, bool)], internet: bool) -> Boxed {
+pub(super) fn boxed(folders: &[(&str, bool)], internet: bool) -> Boxed {
     let folders =
         folders.iter().map(|(path, write)| Folder { path: (*path).into(), write: *write });
     Boxed { name: "Code".into(), folders: folders.collect(), program: vec![], internet }

@@ -32,7 +32,7 @@
 //! is then no app to `run-of`, which refuses it, and is one again when it
 //! is next started. Nothing is taken from a program's own word instead.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
 use std::net::Shutdown;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -803,6 +803,18 @@ pub(super) fn is_running(shared: &Shared, uid: u32, id: &str) -> bool {
     watchers.iter().any(|w| w.uid == uid && w.id == id)
 }
 
+/// The apps that people opened and have open still, by the person's number.
+pub(super) fn opened(shared: &Shared) -> BTreeMap<u32, BTreeSet<String>> {
+    let mut watchers = shared.watchers();
+    watchers.retain_mut(Watcher::goes_on);
+    let is_opened = |app: &App| app.how == Started::Launched;
+    let mut open: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    for run in watchers.iter().filter(|w| w.app.as_ref().is_some_and(is_opened)) {
+        open.entry(run.uid).or_default().insert(run.id.clone());
+    }
+    open
+}
+
 /// The first process of each app that authd started and that runs, whoever
 /// runs it.
 pub(super) fn app_processes(shared: &Shared) -> Vec<u64> {
@@ -831,11 +843,44 @@ pub(super) fn end_from_folder(
     why: &str,
 ) -> Result<(), String> {
     let told = end_from_folders(shared, uid, |of, _| of == id, why);
+    all_gone(id, &told, "run this again")
+}
+
+/// Ends every run of `uid`'s app `id` that bundled follows, and says `why`, and
+/// waits until each has ended. One that does not is followed on: it is told what
+/// the person takes back later. The caller holds no lock of bundled's lists.
+///
+/// # Errors
+///
+/// When one does not end in time.
+pub(super) fn end(shared: &Shared, uid: u32, id: &str, why: &str) -> Result<(), String> {
+    let line = Answer::Withdrawn(why.into()).bytes();
+    let mut runs: Vec<Watcher> =
+        shared.watchers().extract_if(.., |w| w.uid == uid && w.id == id).collect();
+    for run in &runs {
+        // One that cannot be told may run all the same: its end alone counts.
+        let _ = (&run.stream).write_all(&line);
+    }
+    let until = Instant::now() + ENDS_WITHIN;
+    runs.retain(|run| !has_gone(&run.stream, until));
+    if runs.is_empty() {
+        return Ok(());
+    }
+    shared.watchers().extend(runs);
+    Err(still_runs(id, "try again"))
+}
+
+/// Waits for the runners of `id` at the other ends of `told` to go.
+fn all_gone(id: &str, told: &[UnixStream], then: &str) -> Result<(), String> {
     let until = Instant::now() + ENDS_WITHIN;
     if told.iter().all(|runner| has_gone(runner, until)) {
         return Ok(());
     }
-    Err(format!("{id} still runs, and does not end: end it, and run this again"))
+    Err(still_runs(id, then))
+}
+
+fn still_runs(id: &str, then: &str) -> String {
+    format!("{id} still runs, and does not end: end it, and {then}")
 }
 
 /// Waits for the runner at the other end of `stream` to go, up to `until`:

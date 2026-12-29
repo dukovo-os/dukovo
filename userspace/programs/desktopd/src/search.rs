@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The Super menu's search: over the apps and their tasks, the open
-//! windows, the pages of Settings, the session's actions and sums. The files
+//! windows, the pages of Settings and the rows on them, the session's actions
+//! and sums. The files
 //! come from elsewhere, a moment later
 //! ([`found`](crate::files::found)), and join what is found here
 //! ([`Results::with_files`]).
@@ -14,9 +15,15 @@
 //! then by how often the person opened them after typing that text, what is
 //! called just that before the rest, by how often and how lately at all, apps
 //! before windows before actions, by name and by ID, so that the order is the
-//! same each time. A page of Settings is
-//! never the best match while an app matches as well as it does, and one that
-//! has the words in its title comes before one that has them on it.
+//! same each time.
+//!
+//! What is found of Settings is in the order that its own search has: first
+//! what is called by the words, then what has all of them in one of its
+//! sentences, and last what has them here and there; in each the pages before
+//! the rows, and the rows from the first page to the last. A row is looked for
+//! once a word of three letters is typed that does not begin "settings", which
+//! asks for the app. None of it is the best match while an app matches as well
+//! as it does.
 //!
 //! [`Index`] folds each app's words once, when the list of apps changes, so
 //! that a typed letter costs little.
@@ -24,11 +31,12 @@
 mod sum;
 
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::apps::Apps;
 use crate::files::{self, ATLAS};
-use crate::settings_pages::Page;
+use crate::settings_pages::{Page, Row, page_and_row, row_id};
 use crate::text::Language;
 use crate::usage::{Score, Usage};
 
@@ -48,6 +56,14 @@ const WINDOWS_MOST: usize = 256;
 /// The shortest word that may have a letter missing or swapped; one that is
 /// longer may also have a letter wrong.
 const NEAR_LEAST: usize = 4;
+
+/// The fewest letters of a word that finds a row of Settings: fewer begin a
+/// word of nearly every row.
+const ROW_LEAST: usize = 3;
+
+/// The word that asks for the app of that name, on its way there too, and not
+/// for the rows that have it on them.
+const SETTINGS: &str = "settings";
 
 /// What the session can be asked to do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,7 +178,8 @@ pub enum Target {
     Window(u64),
     /// Something the session does.
     Action(Action),
-    /// The page of Settings with this ID.
+    /// The page of Settings with this ID, or a row of one
+    /// ([`row_id`]).
     Setting(String),
     /// The file or folder at this path.
     File(String),
@@ -183,6 +200,11 @@ pub enum Kind {
     Inside,
     /// A word has a letter wrong, missing or swapped.
     Near,
+}
+
+impl Kind {
+    /// Every kind, the best first.
+    const ALL: [Kind; 3] = [Kind::Start, Kind::Inside, Kind::Near];
 }
 
 /// One result.
@@ -213,7 +235,7 @@ pub struct Results {
     pub files: Vec<Hit>,
     /// The way to all the files that were found.
     pub all_files: Option<Hit>,
-    /// Pages of Settings.
+    /// Pages of Settings and their rows.
     pub settings: Vec<Hit>,
     /// What the text comes to, when it is a sum: a view shows it first.
     pub sum: Option<Hit>,
@@ -228,7 +250,8 @@ impl Results {
     pub fn with_files(mut self, mut files: Vec<Hit>, everywhere: Option<&str>) -> Results {
         let leads = |file: &Hit| {
             let is_better = |best: &Hit| {
-                // A page that only has the words on it is not what is typed.
+                // A page that only has the words on it is not what is typed, nor
+                // is a row.
                 let is_on_a_page =
                     matches!(best.target, Target::Setting(_)) && best.matched.is_empty();
                 file.kind < best.kind || is_on_a_page && file.kind == best.kind
@@ -275,11 +298,13 @@ struct Phrase {
     from: Vec<Range<usize>>,
     /// The words, as ranges of `letters`.
     words: Vec<Range<usize>>,
+    /// Whether the first letters of its words are found as initials.
+    has_initials: bool,
 }
 
 impl Phrase {
     fn new(text: &str, language: &Language) -> Phrase {
-        let mut phrase = Phrase::default();
+        let mut phrase = Phrase { has_initials: true, ..Phrase::default() };
         for (at, letter) in text.char_indices() {
             let source = at..at + letter.len_utf8();
             let before = phrase.letters.len();
@@ -309,6 +334,12 @@ impl Phrase {
         phrase
     }
 
+    /// A sentence that finds a page or a row of Settings: words that happen to
+    /// stand in a row there are no initials.
+    fn sentence(text: &str, language: &Language) -> Phrase {
+        Phrase { has_initials: false, ..Phrase::new(text, language) }
+    }
+
     fn word(&self, word: &Range<usize>) -> &[char] {
         &self.letters[word.clone()]
     }
@@ -322,7 +353,7 @@ impl Phrase {
                     return Some((word.start..word.start + n).collect());
                 }
                 // As initials: "sm" is System monitor.
-                if n < 2 {
+                if n < 2 || !self.has_initials {
                     return None;
                 }
                 let run = self.words.windows(n).find(|run| {
@@ -366,6 +397,18 @@ fn near(typed: &[char], word: &[char]) -> Option<usize> {
     (word.len() > n && typed[at..] == word[at + 1..=n]).then_some(n + 1)
 }
 
+/// Where the words are of what was found of Settings, the nearest first.
+/// Everything else is as near as can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Where {
+    /// It is called by them.
+    Name,
+    /// One of its sentences has all of them.
+    Sentence,
+    /// They are here and there, or on the rows of a page.
+    Apart,
+}
+
 /// Something that can be found, with its words.
 #[derive(Debug)]
 struct Entry {
@@ -373,10 +416,14 @@ struct Entry {
     /// The ID its use is counted by; a task counts as its app.
     id: String,
     name: String,
+    /// Its place among those of its group that match alike.
     sort_key: Vec<u8>,
     phrase: Phrase,
-    /// Its keywords, and for a task or a window its app's name.
+    /// Its keywords, for a task or a window its app's name, and for what is of
+    /// Settings its sentences.
     more: Vec<Phrase>,
+    /// For a page of Settings, every word of its rows.
+    on_rows: Phrase,
 }
 
 impl Entry {
@@ -394,20 +441,48 @@ impl Entry {
             sort_key: language.sort_key(&name),
             phrase: Phrase::new(&name, language),
             more: more.into_iter().map(|text| Phrase::new(text, language)).collect(),
+            on_rows: Phrase::default(),
             name,
         }
     }
 
-    /// The place of its group: apps, then windows, then actions.
+    /// The page of Settings `page`, or its row `row`, which stands as number
+    /// `at` of all.
+    fn of_settings(page: &Page, row: Option<(usize, &Row)>, language: &Language) -> Entry {
+        let sentences = |words: &[String]| -> Vec<Phrase> {
+            words.iter().map(|words| Phrase::sentence(words, language)).collect()
+        };
+        let (id, name, words) = match row {
+            Some((_, row)) => (row_id(&page.id, &row.id), &row.title, &row.words),
+            None => (page.id.clone(), &page.title, &page.words),
+        };
+        let counted_by = format!("setting:{id}");
+        let mut entry = Entry::new(Target::Setting(id), &counted_by, name, [], language);
+        entry.more = sentences(words);
+        match row {
+            Some((at, _)) => entry.sort_key = at.to_be_bytes().to_vec(),
+            None => entry.on_rows = words_on(page, language),
+        }
+        entry
+    }
+
+    /// The place of its group: apps, then windows, then actions, then the
+    /// pages of Settings and their rows.
     fn group(&self) -> u8 {
         match self.target {
             Target::App(_) | Target::Task { .. } | Target::Sum(_) | Target::Run(_) => 0,
             Target::Window(_) => 1,
             Target::Action(_) => 2,
+            Target::Setting(_) if self.is_a_row() => 4,
             Target::Setting(_) => 3,
             // Files are found and put in order elsewhere.
-            Target::File(_) | Target::AllFiles(_) => 4,
+            Target::File(_) | Target::AllFiles(_) => 5,
         }
+    }
+
+    /// Whether it is a row of a page of Settings.
+    fn is_a_row(&self) -> bool {
+        matches!(&self.target, Target::Setting(id) if page_and_row(id).1.is_some())
     }
 
     /// Whether its name is `typed` and no more.
@@ -418,17 +493,17 @@ impl Entry {
     /// How well every word of `typed` matches, and which letters of the
     /// name.
     fn matched(&self, typed: &[Vec<char>]) -> Option<(Kind, Vec<usize>)> {
+        let more = || self.more.iter().chain([&self.on_rows]);
         let mut worst = Kind::Start;
         let mut letters = Vec::new();
         let mut named = false;
         for word in typed {
-            let (kind, found) =
-                [Kind::Start, Kind::Inside, Kind::Near].into_iter().find_map(|kind| {
-                    if let Some(found) = self.phrase.find(word, kind) {
-                        return Some((kind, Some(found)));
-                    }
-                    self.more.iter().any(|p| p.find(word, kind).is_some()).then_some((kind, None))
-                })?;
+            let (kind, found) = Kind::ALL.into_iter().find_map(|kind| {
+                if let Some(found) = self.phrase.find(word, kind) {
+                    return Some((kind, Some(found)));
+                }
+                more().any(|p| p.find(word, kind).is_some()).then_some((kind, None))
+            })?;
             worst = worst.max(kind);
             named |= found.is_some();
             letters.extend(found.into_iter().flatten());
@@ -438,6 +513,21 @@ impl Entry {
             return None;
         }
         Some((worst, letters))
+    }
+
+    /// Where every word of `typed` is, which match as `kind` or better.
+    fn place(&self, typed: &[Vec<char>], kind: Kind) -> Where {
+        let has = |phrase: &Phrase| {
+            let kinds = || Kind::ALL.into_iter().filter(|its| *its <= kind);
+            typed.iter().all(|word| kinds().any(|its| phrase.find(word, its).is_some()))
+        };
+        if !matches!(self.target, Target::Setting(_)) || has(&self.phrase) {
+            Where::Name
+        } else if self.more.iter().any(has) {
+            Where::Sentence
+        } else {
+            Where::Apart
+        }
     }
 
     /// The bytes of the name that `letters` came from.
@@ -462,23 +552,19 @@ struct Found<'a> {
     score: Score,
     /// Whether its name is what was typed and no more.
     whole: bool,
+    place: Where,
     entry: &'a Entry,
     letters: Vec<usize>,
 }
 
 impl Found<'_> {
-    /// Whether it is a page of Settings that has the words on it and not in
-    /// its title. A page that names what others are for has many of theirs.
-    fn is_on_a_page(&self) -> bool {
-        matches!(self.entry.target, Target::Setting(_)) && self.letters.is_empty()
-    }
-
     fn order(&self, other: &Self) -> Ordering {
         self.kind
             .cmp(&other.kind)
             .then_with(|| other.score.typed.cmp(&self.score.typed))
             .then_with(|| other.whole.cmp(&self.whole))
-            .then_with(|| self.is_on_a_page().cmp(&other.is_on_a_page()))
+            // A page that names what others are for has many of their words.
+            .then_with(|| self.place.cmp(&other.place))
             .then_with(|| other.score.weight.total_cmp(&self.score.weight))
             // A window is often found by its app's name alone, where the
             // app is what was asked for.
@@ -505,6 +591,7 @@ pub struct Index {
     apps: Vec<Entry>,
     actions: Vec<Entry>,
     pages: Vec<Entry>,
+    rows: Vec<Entry>,
 }
 
 impl Index {
@@ -519,7 +606,8 @@ impl Index {
             })
             .collect();
         let language = language.clone();
-        let mut index = Index { language, apps: Vec::new(), actions, pages: Vec::new() };
+        let (pages, rows) = (Vec::new(), Vec::new());
+        let mut index = Index { language, apps: Vec::new(), actions, pages, rows };
         index.set_apps(apps);
         index
     }
@@ -542,17 +630,14 @@ impl Index {
         }
     }
 
-    /// The pages of Settings are `pages`. Each word of a page stands alone,
-    /// so that no run of them reads as initials.
+    /// The pages of Settings are `pages`, each with its rows.
     pub fn set_pages(&mut self, pages: &[Page]) {
-        self.pages = pages
-            .iter()
-            .map(|page| {
-                let id = format!("setting:{}", page.id);
-                let words = page.words.iter().map(String::as_str);
-                let target = Target::Setting(page.id.clone());
-                Entry::new(target, &id, &page.title, words, &self.language)
-            })
+        let language = &self.language;
+        self.pages = pages.iter().map(|page| Entry::of_settings(page, None, language)).collect();
+        let rows = pages.iter().flat_map(|page| page.rows.iter().map(move |row| (page, row)));
+        self.rows = rows
+            .enumerate()
+            .map(|(at, (page, row))| Entry::of_settings(page, Some((at, row)), language))
             .collect();
     }
 
@@ -591,9 +676,11 @@ impl Index {
                 Entry::new(Target::Window(w.id), "", &w.title, app, &self.language)
             })
             .collect();
-        let found = |entries| Self::found(entries, &typed, &text, usage, now);
-        let (apps, windows, actions) = (found(&self.apps), found(&windows), found(&self.actions));
-        let pages = found(&self.pages);
+        let found = |entries, more| Self::found(entries, more, &typed, &text, usage, now);
+        let (apps, windows) = (found(&self.apps, &[]), found(&windows, &[]));
+        let actions = found(&self.actions, &[]);
+        let rows = if finds_rows(&typed) { &self.rows[..] } else { &[] };
+        let settings = found(&self.pages, rows);
         let sum = sum(query, decimal).map(|value| Hit {
             target: Target::Sum(value.clone()),
             name: value,
@@ -605,11 +692,11 @@ impl Index {
             .into_iter()
             .filter_map(|group| group.first())
             .min_by(|a, b| a.order(b));
-        let page = pages.first().filter(|page| {
-            apps.first().is_none_or(|app| app.kind > page.kind)
-                && best.is_none_or(|best| page.order(best).is_lt())
+        let setting = settings.first().filter(|setting| {
+            apps.first().is_none_or(|app| app.kind > setting.kind)
+                && best.is_none_or(|best| setting.order(best).is_lt())
         });
-        let best = page.or(best);
+        let best = setting.or(best);
         let rest = |group: &[Found<'_>]| {
             group
                 .iter()
@@ -621,13 +708,14 @@ impl Index {
         results.apps = rest(&apps);
         results.windows = rest(&windows);
         results.actions = rest(&actions);
-        results.settings = rest(&pages);
+        results.settings = rest(&settings);
         results
     }
 
-    /// The entries that match, in order.
+    /// Those of `entries` and `more` that match, in order.
     fn found<'a>(
         entries: &'a [Entry],
+        more: &'a [Entry],
         typed: &[Vec<char>],
         text: &str,
         usage: &Usage,
@@ -638,15 +726,36 @@ impl Index {
         }
         let mut found: Vec<Found<'a>> = entries
             .iter()
+            .chain(more)
             .filter_map(|entry| {
                 let (kind, letters) = entry.matched(typed)?;
                 let score = usage.score(&entry.id, text, now);
-                Some(Found { kind, score, whole: entry.is_called(typed), entry, letters })
+                let (whole, place) = (entry.is_called(typed), entry.place(typed, kind));
+                Some(Found { kind, score, whole, place, entry, letters })
             })
             .collect();
         found.sort_by(Found::order);
         found
     }
+}
+
+/// Whether rows of Settings are looked for by the words `typed`: by those of
+/// which one has [`ROW_LEAST`] letters and does not begin [`SETTINGS`].
+fn finds_rows(typed: &[Vec<char>]) -> bool {
+    let asks_for_the_app = |word: &[char]| {
+        word.len() <= SETTINGS.len() && SETTINGS.chars().zip(word).all(|(a, b)| a == *b)
+    };
+    typed.iter().any(|word| word.len() >= ROW_LEAST && !asks_for_the_app(word))
+}
+
+/// The words of the rows of `page`, each once, since what is said there has
+/// many in common.
+fn words_on(page: &Page, language: &Language) -> Phrase {
+    let said = page.rows.iter().flat_map(|row| [&row.title].into_iter().chain(&row.words));
+    let mut had = HashSet::new();
+    let words = said.flat_map(|said| said.split_whitespace());
+    let words: Vec<&str> = words.filter(|word| had.insert(word.to_lowercase())).collect();
+    Phrase::sentence(&words.join(" "), language)
 }
 
 #[cfg(test)]

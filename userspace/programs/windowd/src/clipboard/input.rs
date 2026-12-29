@@ -73,9 +73,19 @@ struct Sent {
     driven: Vec<u32>,
 }
 
+/// The hand that the person has on a mouse or a touchpad.
+#[derive(Debug, Default)]
+pub struct Hand {
+    /// Whether it holds a button down, whoever heard of the press.
+    pub holds: bool,
+    /// When it last moved the pointer, pressed, let go or scrolled.
+    pub last: Option<u64>,
+}
+
 /// The key and button events the programs were sent.
 #[derive(Debug, Default)]
 pub struct Inputs {
+    pub hand: Hand,
     /// Whether the input that is being dealt with is that of a program that
     /// drives the desktop, and not of a device in the person's hands.
     pub driven: bool,

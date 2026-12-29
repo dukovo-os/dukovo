@@ -8,6 +8,7 @@
 //! judgment of later calls go by it.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::time::Duration;
 
 use consent::NAME_MOST;
@@ -138,9 +139,33 @@ impl Open {
     }
 }
 
+/// Whether nobody was asked about `what`, which came of `open`, and it changed
+/// nothing: a client may have as many of those as it likes.
+fn is_quiet(open: &Open, catalog: &Catalog, what: &What) -> bool {
+    match what {
+        What::Read { .. } | What::Access { answer: None, .. } => true,
+        What::Call { answer: None, targets, end, said: Said::AtEnd, .. } => {
+            let ran = matches!(end, End::Done { .. });
+            !(targets.iter().any(|item| item.changed) || ran && open.may_change(catalog))
+        }
+        _ => false,
+    }
+}
+
 impl Calls {
     fn write(&mut self, state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
-        match state.log.write(Record { at: now.wall, by, app, what }) {
+        let written = state.log.write(Record { at: now.wall, by, app, what });
+        self.wrote(state, written);
+    }
+
+    /// The same of what [`is_quiet`].
+    fn write_quiet(&mut self, state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
+        let written = state.log.write_quiet(Record { at: now.wall, by, app, what }, now);
+        self.wrote(state, written);
+    }
+
+    fn wrote(&mut self, state: &mut State, written: io::Result<()>) {
+        match written {
             Ok(()) => self.unlogged = false,
             Err(error) => {
                 // It is written once it can be. A disk that is full stays
@@ -165,6 +190,9 @@ impl Calls {
         self.keep_untold(open, &by, &what);
         let app = open.chose.as_ref().or(open.app.as_ref());
         let app = app.map(|app| in_app(&state.catalog, app));
+        if is_quiet(open, &state.catalog, &what) {
+            return self.write_quiet(state, by, app, what, now);
+        }
         self.write(state, by, app, what, now);
     }
 
@@ -215,13 +243,15 @@ impl Calls {
         if open.stood && open.answer.is_none() {
             return;
         }
-        let what = open.record(state, End::Gave, now);
+        let Some(what) = open.record(state, End::Gave, now) else { return };
+        let is_quiet = is_quiet(open, &state.catalog, &what);
         open.answer = None;
         let (by, app) = (state.by(&open.who), open.app.as_ref());
         let app = app.map(|app| in_app(&state.catalog, app));
-        if let Some(what) = what {
-            self.write(state, by, app, what, now);
+        if is_quiet {
+            return self.write_quiet(state, by, app, what, now);
         }
+        self.write(state, by, app, what, now);
     }
 
     /// The client of the subscription `number` hears of a change, which is a
@@ -232,7 +262,7 @@ impl Calls {
         if open.is_personal(&state.catalog) {
             let what = What::Read { what: format!("that {address} changed") };
             let (by, app) = (state.by(&open.who), in_app(&state.catalog, app));
-            self.write(state, by, Some(app), what, now);
+            self.write_quiet(state, by, Some(app), what, now);
         }
     }
 
@@ -337,7 +367,12 @@ impl Calls {
             What::Chain { first: noted.first, action: noted.action, what: noted.what }
         };
         let app = in_app(&state.catalog, app);
-        self.write(state, by.unwrap_or(By::App), Some(app), what, now);
+        let by = by.unwrap_or(By::App);
+        // That there were more is said once in a minute, whatever was counted.
+        if let What::Lost { .. } = what {
+            return self.write(state, by, Some(app), what, now);
+        }
+        self.write_quiet(state, by, Some(app), what, now);
     }
 }
 

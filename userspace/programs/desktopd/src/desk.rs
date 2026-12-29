@@ -55,7 +55,7 @@ use crate::previews::{Previews, Strip};
 use crate::run::Runs;
 use crate::search::{self, Index, Results};
 use crate::session::{self, Ask};
-use crate::settings_pages::{self, Page};
+use crate::settings_pages::{self, Page, page_and_row};
 use crate::startup::{APPS_MOST, EVERY, RETURNS_WITHIN, Startup};
 use crate::steady::Steady;
 use crate::super_menu::UsedFile;
@@ -701,17 +701,20 @@ impl Desk {
         self.apps.get(crate::menus::SETTINGS).is_some()
     }
 
-    /// Prepares the search of the pages of Settings, which are found only
-    /// where Settings is there to open them.
+    /// Prepares the search of the pages of Settings and their rows, which are
+    /// found only where Settings is there to open them.
     fn index_pages(&mut self) {
         let pages = if self.opens_settings() { &self.pages[..] } else { &[] };
         self.index.set_pages(pages);
     }
 
-    /// The page of Settings with the ID `id`.
+    /// Where the page or the row of Settings is that `id` opens: the group of
+    /// a page, and the page of a row.
     #[must_use]
-    pub fn page(&self, id: &str) -> Option<&Page> {
-        self.pages.iter().find(|page| page.id == id)
+    pub fn place_in_settings(&self, id: &str) -> Option<&str> {
+        let (id, row) = page_and_row(id);
+        let page = self.pages.iter().find(|page| page.id == id)?;
+        Some(if row.is_some() { &page.title } else { &page.group })
     }
 
     /// The connection to docd(8).

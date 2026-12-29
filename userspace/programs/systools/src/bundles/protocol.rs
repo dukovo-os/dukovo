@@ -24,6 +24,7 @@ use super::minisign::PublicKey;
 use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
 use dkv::flaws::Severity;
+use launchers::clear::{self, Clear};
 use launchers::openers::{self, At};
 use launchers::{adds, permitted};
 
@@ -109,8 +110,10 @@ pub enum Request {
     CatalogRemove { name: String },
     /// Updates the bundles `ids`, or every one, of the asker's or
     /// everyone's (ADR 0384); with `check`, only says which would update;
-    /// with `yes`, without asking about one that asks for more.
-    Update { ids: Vec<String>, everyone: bool, check: bool, yes: bool },
+    /// with `yes`, without asking about one that asks for more. `unasked` is
+    /// updated(8)'s, which does it each day by itself: the servers that are
+    /// read for it are noted for the person.
+    Update { ids: Vec<String>, everyone: bool, check: bool, yes: bool, unasked: bool },
     /// Goes back to the version bundle `id` replaced.
     Rollback { id: String, everyone: bool },
     /// Forgets the publisher's key and the catalog the ID `id` is bound to,
@@ -267,6 +270,9 @@ pub enum Request {
     /// Gives an app back what the person had refused it, after a press that the
     /// window server knows of.
     GivePermission(permitted::Give),
+    /// Closes an app and deletes the files that it keeps for the asker, for
+    /// Settings alone.
+    ClearData(Clear),
     /// Takes a permission back from an app, or from each that has it.
     TakePermission(permitted::Take),
     /// Whether an app that nobody opens loses what it was allowed, with the
@@ -565,12 +571,13 @@ impl Request {
             Request::Catalogs => "catalogs\n".into(),
             Request::CatalogAdd { name, url } => format!("catalog-add\t{name}\t{url}\n"),
             Request::CatalogRemove { name } => format!("catalog-remove\t{name}\n"),
-            Request::Update { ids, everyone, check, yes } => {
+            Request::Update { ids, everyone, check, yes, unasked } => {
                 let mut line = format!(
-                    "update\t{}\t{}\t{}",
+                    "update\t{}\t{}\t{}\t{}",
                     whose(*everyone),
                     if *check { "check" } else { "apply" },
-                    if *yes { "yes" } else { "ask" }
+                    if *yes { "yes" } else { "ask" },
+                    if *unasked { "unasked" } else { "asked" }
                 );
                 for id in ids {
                     line += &format!("\t{id}");
@@ -659,6 +666,7 @@ impl Request {
             Request::Adds { id } => adds::request(id.as_deref()),
             Request::AddsFollowed { id } => adds::follow_request(id),
             Request::PressButton(pressed) => adds::press_request(pressed),
+            Request::ClearData(clear) => clear.request(),
             Request::Permitted { follow } => permitted::request(*follow),
             Request::GivePermission(give) => give.request(),
             Request::TakePermission(take) => take.request(),
@@ -738,6 +746,7 @@ impl Request {
             [adds::PRESS, words @ ..] => Ok(Request::PressButton(adds::press_words(words)?)),
             [permitted::ASK] => Ok(Request::Permitted { follow: false }),
             [permitted::ASK, "follow"] => Ok(Request::Permitted { follow: true }),
+            [clear::CLEAR, words @ ..] => Ok(Request::ClearData(Clear::read(words)?)),
             [permitted::GIVE, words @ ..] => {
                 Ok(Request::GivePermission(permitted::Give::read(words)?))
             }
@@ -759,7 +768,7 @@ impl Request {
                 url: super::catalogs::check_url(url)?,
             }),
             ["catalog-remove", name] => Ok(Request::CatalogRemove { name: checked_catalog(name)? }),
-            ["update", place, mode, answer, ids @ ..] => Ok(Request::Update {
+            ["update", place, mode, answer, by, ids @ ..] => Ok(Request::Update {
                 ids: ids.iter().map(|id| checked_bundle(id)).collect::<Result<_, _>>()?,
                 everyone: everyone(place)?,
                 check: match *mode {
@@ -768,6 +777,11 @@ impl Request {
                     _ => return Err(format!("{mode:?} is neither check nor apply")),
                 },
                 yes: yes(answer)?,
+                unasked: match *by {
+                    "unasked" => true,
+                    "asked" => false,
+                    _ => return Err(format!("{by:?} is neither asked nor unasked")),
+                },
             }),
             ["rollback", id, place] => {
                 Ok(Request::Rollback { id: checked_bundle(id)?, everyone: everyone(place)? })
@@ -1945,12 +1959,19 @@ mod tests {
             Request::Catalogs,
             Request::CatalogAdd { name: "feed".into(), url: "https://example.org/catalog/".into() },
             Request::CatalogRemove { name: "dukovo".into() },
-            Request::Update { ids: Vec::new(), everyone: false, check: true, yes: false },
+            Request::Update {
+                ids: Vec::new(),
+                everyone: false,
+                check: true,
+                yes: false,
+                unasked: true,
+            },
             Request::Update {
                 ids: vec!["org.example.notes".into(), "org.example.tea".into()],
                 everyone: true,
                 check: false,
                 yes: true,
+                unasked: false,
             },
             Request::Rollback { id: "org.example.notes".into(), everyone: false },
             Request::Adds { id: None },
@@ -1971,6 +1992,7 @@ mod tests {
             }),
             Request::Permitted { follow: false },
             Request::Permitted { follow: true },
+            Request::ClearData(Clear { id: "org.lantern.meeting".into(), serial: 3 }),
             Request::GivePermission(permitted::Give {
                 id: "org.example.notes".into(),
                 permission: "files.folder".into(),

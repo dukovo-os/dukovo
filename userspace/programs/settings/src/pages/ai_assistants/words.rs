@@ -27,7 +27,7 @@ fn is_today(at: u64, now: DateTime) -> bool {
     time(at).date() == now.date()
 }
 
-fn names<'a>(names: impl Iterator<Item = &'a str>) -> Text {
+pub(super) fn names<'a>(names: impl Iterator<Item = &'a str>) -> Text {
     Text::data(&names.take(NAMES_MOST).collect::<Vec<_>>().join(", "))
 }
 

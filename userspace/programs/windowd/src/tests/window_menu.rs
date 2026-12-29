@@ -599,9 +599,12 @@ fn the_contents_of_an_app_s_windows_are_hidden_in_previews_and_that_is_kept() {
 fn an_app_s_windows_are_kept_out_of_captures_and_that_is_kept() {
     let mut world = World::one_screen();
     let _program = titled(&mut world, "Letter");
+    let desktopd = Desktopd::on(&mut world);
     let line = "Keep out of recordings and sharing";
     for on in [true, false] {
         world.has_menu_do(line);
+        // desktopd hears it, which says no title of such a window to a client.
+        assert_eq!(desktopd.window(&mut world, 0).state & state::KEPT_OUT != 0, on);
         let kept = world.desktop.chose();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].name(), "capture.kept_out.org.dukovo.window-test");

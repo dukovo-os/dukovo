@@ -38,7 +38,8 @@ canary, it checks for a newer system, firmware set and apps, as
   Just before that restart it asks the update server once more: while
   the release's waves are held it waits, and a withdrawn one is
   unstaged instead.
-- *check = "off"* turns the checks off.
+- *check = "off"* turns the checks off, and with them all that *bundled*(8)
+  asks the catalogs and the apps' makers by itself.
 - While the connection is metered (*netd*(8) says so in
   _/system/live/netd/metered_), it still fetches the channel's small
   signed files, as *check = "notify"* does, but downloads and stages
@@ -128,8 +129,11 @@ _/system/state/sysupdate/went-out_
 	How often it went to the internet: a line for each day and server
 	that answered, with the time of the last answer in seconds since 1970,
 	the word _updates_, how many there were, and the server's name. 90 days
-	are kept, in at most 450 lines. Everyone can read it, and Settings
-	shows it (*settings*(1), *overview*).
+	are kept, in at most 450 lines. While no server gave the time since
+	the computer started (*timed*(8)), none goes for its age. Everyone can
+	read it, and Settings shows it (*settings*(1), *overview*). The servers
+	of the app catalogs, which *bundled*(8) reads for updated, are in
+	_/system/state/went-out/apps_.
 
 _/system/state/sysupdate/later.json_
 	The updates put off, which *update later* writes and each daily

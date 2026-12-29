@@ -23,6 +23,7 @@
 
 mod also;
 mod asks;
+mod clear;
 mod drawn;
 
 use std::collections::{BTreeMap, HashMap};
@@ -50,6 +51,7 @@ pub(super) use also::{KeyOf, keys_asked};
 pub(super) use asks::Asked;
 use asks::Facts;
 pub(crate) use asks::all;
+use clear::{Clearing, Stays};
 use drawn::counted;
 
 /// The page's ID, by which a search leads to an app's.
@@ -155,6 +157,18 @@ enum InstalledCommand {
     Pressed(ButtonOf, Option<u32>),
     /// Why the app does not run it.
     Ran(Result<(), String>),
+    /// Asks whether what the app that shows keeps is to be deleted.
+    Clear,
+    /// What it keeps in the person's keyring is deleted too, or not.
+    KeyringToo(bool),
+    /// It is to be deleted.
+    ClearSo,
+    /// It stays.
+    NotClear,
+    /// The window server's number of the press of that, if the person made it.
+    ClearPressed(Option<u32>),
+    /// What the app of this ID kept is gone, or what stays.
+    Cleared(String, Result<(), Stays>),
 }
 
 /// A button on a page of the app that shows.
@@ -197,6 +211,12 @@ impl Commands for InstalledCommand {
             InstalledCommand::Press(_) => "installed.press",
             InstalledCommand::Pressed(..) => "installed.pressed",
             InstalledCommand::Ran(_) => "installed.ran",
+            InstalledCommand::Clear => "installed.clear",
+            InstalledCommand::KeyringToo(_) => "installed.keyring-too",
+            InstalledCommand::ClearSo => "installed.clear-so",
+            InstalledCommand::NotClear => "installed.not-clear",
+            InstalledCommand::ClearPressed(_) => "installed.clear-pressed",
+            InstalledCommand::Cleared(..) => "installed.cleared",
         }
     }
 
@@ -211,8 +231,12 @@ impl Commands for InstalledCommand {
             | InstalledCommand::Key(..)
             | InstalledCommand::Show(_)
             | InstalledCommand::Kind(..) => Attributes::new(),
-            // Nobody but the person's own press has an app run anything.
-            InstalledCommand::Press(_) => Attributes::new().not_scriptable(),
+            // Nobody but the person's own press has an app run anything, or
+            // deletes what one keeps.
+            InstalledCommand::Press(_)
+            | InstalledCommand::Clear
+            | InstalledCommand::KeyringToo(_) => Attributes::new().not_scriptable(),
+            InstalledCommand::ClearSo => Attributes::new().not_scriptable().destructive(),
             _ => Attributes::new().internal(),
         }
     }
@@ -230,6 +254,9 @@ impl Commands for InstalledCommand {
                 t!("installed-key", keys = Text::data(shows), does = Text::data(does))
             }
             InstalledCommand::Press(button) => Text::data(&button.label),
+            InstalledCommand::Clear => t!("installed-clear"),
+            InstalledCommand::KeyringToo(_) => t!("installed-keyring-too"),
+            InstalledCommand::ClearSo => t!("installed-clear-so"),
             _ => return None,
         })
     }
@@ -244,6 +271,7 @@ impl SetsValue<bool> for InstalledCommand {
             InstalledCommand::Starts(id, _) => InstalledCommand::Starts(id, on),
             InstalledCommand::Key(key, _) => InstalledCommand::Key(key, on),
             InstalledCommand::Kind(kind, _) => InstalledCommand::Kind(kind, on),
+            InstalledCommand::KeyringToo(_) => InstalledCommand::KeyringToo(on),
             other => other,
         }
     }
@@ -309,6 +337,11 @@ struct Installed {
     again: Option<DateTime>,
     /// Who made it, since when it is here, and what it keeps.
     facts: Facts,
+    /// What becomes of what it keeps, from "Clear…" until it is gone.
+    clearing: Option<Clearing>,
+    /// Whether its files are gone and what it has in the keyring is not, which
+    /// can be tried again.
+    secrets_stay: bool,
     /// What it may do, while it shows.
     may_use: Option<Part<Permissions>>,
     /// What notifyd keeps, as it said last.
@@ -456,6 +489,8 @@ impl Installed {
             followed: 0,
             again: None,
             facts: Facts::default(),
+            clearing: None,
+            secrets_stay: false,
             may_use: None,
             notices: None,
             changed: BTreeMap::new(),
@@ -494,7 +529,7 @@ impl Installed {
         };
         if other {
             (self.app, self.facts, self.why) = (None, Facts::default(), None);
-            self.app_told = None;
+            (self.app_told, self.clearing, self.secrets_stay) = (None, None, false);
         }
         self.at = to;
         // A page of its settings has no room for it, and nobody follows there.
@@ -507,13 +542,19 @@ impl Installed {
         };
         self.ask(cx);
         self.follow(cx);
-        if let Some(id) = self.open().map(str::to_owned).filter(|_| other) {
-            let (asked, of) = (self.asked.clone(), id.clone());
-            cx.spawn_blocking(
-                move || asked.facts(&of),
-                move |facts| InstalledCommand::Facts(id, facts),
-            );
+        if other {
+            self.ask_facts(cx);
         }
+    }
+
+    /// Asks how the app that shows came here, and what it keeps.
+    fn ask_facts(&self, cx: &mut Cx<Installed>) {
+        let Some(id) = self.open().map(str::to_owned) else { return };
+        let (asked, of) = (self.asked.clone(), id.clone());
+        cx.spawn_blocking(
+            move || asked.facts(&of),
+            move |facts| InstalledCommand::Facts(id, facts),
+        );
     }
 
     /// Has bundled tell what the app that shows becomes, and notifyd what the
@@ -771,6 +812,9 @@ impl Component for Installed {
         if matches!(command, InstalledCommand::Key(..)) && shortcuts::is_fixed(&self.store.get()) {
             return CommandState::unavailable(t!("fixed")).managed();
         }
+        if *command == InstalledCommand::Clear {
+            return self.clear_state();
+        }
         let fixed = self.app.as_ref().and_then(|app| app.fixed.as_ref());
         let changes = matches!(
             command,
@@ -918,6 +962,19 @@ impl Component for Installed {
                     self.ask(cx);
                 }
             }
+            InstalledCommand::Clear => {
+                self.why = None;
+                self.clearing = Some(Clearing::Asks { keyring: false });
+            }
+            InstalledCommand::KeyringToo(keyring) => {
+                self.clearing = Some(Clearing::Asks { keyring });
+            }
+            InstalledCommand::ClearSo => {
+                cx.last_press(InstalledCommand::ClearPressed);
+            }
+            InstalledCommand::NotClear => self.clearing = None,
+            InstalledCommand::ClearPressed(serial) => self.clear(serial, cx),
+            InstalledCommand::Cleared(id, done) => self.cleared(&id, &done, cx),
         }
     }
 }

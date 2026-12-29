@@ -75,6 +75,7 @@ fn rows() -> Vec<Row> {
             .dimmed_as_above(keeps_none)
             .ai(Ai::Change),
         own("documents-kept", [], Kept::new)
+            .words(t!("documents-versions"))
             .words(t!("documents-room-now"))
             .words(t!("documents-never-saved"))
             .ai(Ai::Read),

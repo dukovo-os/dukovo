@@ -98,6 +98,7 @@ impl Shell {
         // A switch between the windows has come to this one.
         self.drives.switch.over();
         self.desktopd.keys.take_shows();
+        self.went_elsewhere = true;
         self.show_desk(&screen, desk);
         self.focus(Some(window));
         self.went_to(window);

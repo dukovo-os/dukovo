@@ -211,7 +211,7 @@ mod tests {
     use std::ops::RangeInclusive;
 
     use crate::encoding::{In, Out, Value};
-    use crate::folder::{FolderType, Probe, TypeRef, Typed as _, Types, Untyped as _};
+    use crate::folder::{Entry, FolderType, Probe, TypeRef, Typed as _, Types, Untyped as _};
     use crate::time::Date;
     use crate::{Changed, Keys, Text};
 
@@ -277,7 +277,7 @@ mod tests {
 
 #[cfg(test)]
 mod derive_tests {
-    use crate::folder::{Field, FolderType, Shape, TypeRef, Types, Variant};
+    use crate::folder::{Entry, Field, FolderType, Shape, TypeRef, Types, Variant};
     use crate::{Choices, CommandArg, DocumentId, Keys, NewId, QueryValue, Reason, Text, Url};
     use std::error::Error as _;
 
@@ -319,10 +319,18 @@ mod derive_tests {
         let mut types = Types::default();
         assert_eq!(ArgOrder::folder_type(&mut types), TypeRef::Declared("arg-order".into()));
         let declared: Vec<_> = types.iter().collect();
-        let plain = |name: &str| Variant { name: name.into(), fields: Vec::new() };
+        const TITLE: &str = "arg-order-title = Title\n";
+        const CHANGED: &str = "arg-order-date-changed = Date changed\n";
+        let plain = |name: &str, english: &'static str| {
+            let label = Entry { id: format!("arg-order-{name}"), english: Some(english) };
+            Variant { name: name.into(), fields: Vec::new(), label: Some(label) }
+        };
         assert_eq!(
             declared,
-            [("arg-order", &Shape::Variants(vec![plain("title"), plain("date-changed")]))]
+            [(
+                "arg-order",
+                &Shape::Variants(vec![plain("title", TITLE), plain("date-changed", CHANGED)])
+            )]
         );
     }
 
@@ -414,13 +422,14 @@ mod derive_tests {
         assert_eq!(
             found,
             &Shape::Variants(vec![
-                Variant { name: "nothing".into(), fields: Vec::new() },
+                Variant { name: "nothing".into(), fields: Vec::new(), label: None },
                 Variant {
                     name: "note".into(),
                     fields: vec![Field {
                         name: "id".into(),
                         ty: TypeRef::Declared("arg-id".into()),
                     }],
+                    label: None,
                 },
             ])
         );
