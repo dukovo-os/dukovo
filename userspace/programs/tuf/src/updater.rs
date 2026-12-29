@@ -8,11 +8,11 @@
 //! its length and hashes.
 
 use std::fmt;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::fetch;
-use crate::metadata::{self, Signed, TargetFile, Targets};
+use crate::metadata::{self, FileCheck, Signed, TargetFile, Targets};
 use crate::time;
 use crate::trusted::Trusted;
 use crate::url::Url;
@@ -124,14 +124,46 @@ pub fn escape_path(path: &str) -> String {
 
 /// Writes `data` to `path` whole: to a file beside it first.
 fn write_whole(path: &Path, data: &[u8]) -> Result<(), Error> {
-    let io = |err| Error::Io(path.to_path_buf(), err);
+    write_beside(path, |partial| {
+        std::fs::write(partial, data).map_err(|err| Error::Io(path.to_path_buf(), err))
+    })
+}
+
+/// Has `write` write the file at the path it is given, beside `path`, and
+/// puts that in `path`'s place; what a failure leaves of it goes.
+fn write_beside(path: &Path, write: impl FnOnce(&Path) -> Result<(), Error>) -> Result<(), Error> {
     let name = path.file_name().map_or_default(|n| n.to_string_lossy().into_owned());
     let partial = path.with_file_name(format!(".{name}.partial"));
-    std::fs::write(&partial, data).map_err(io)?;
-    std::fs::rename(&partial, path).map_err(|err| {
-        let _ = std::fs::remove_file(&partial);
-        io(err)
-    })
+    write(&partial)
+        .and_then(|()| {
+            std::fs::rename(&partial, path).map_err(|err| Error::Io(path.to_path_buf(), err))
+        })
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&partial);
+        })
+}
+
+/// How much of a target is in memory at a time.
+const PIECE: usize = 64 << 10;
+
+/// Reads `from` to its end, or to one byte more than `most`, giving each
+/// piece to `take`.
+fn read_pieces<E>(
+    from: impl Read,
+    most: u64,
+    failed: impl Fn(io::Error) -> E,
+    mut take: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
+    let mut from = from.take(most.saturating_add(1));
+    let mut piece = vec![0; PIECE];
+    loop {
+        match from.read(&mut piece) {
+            Ok(0) => return Ok(()),
+            Ok(count) => take(&piece[..count])?,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(failed(err)),
+        }
+    }
 }
 
 /// A repository's client: its trusted metadata, kept in a directory.
@@ -395,14 +427,22 @@ impl Updater {
     /// Whether `file` is already `target`.
     #[must_use]
     pub fn cached(file: &Path, target: &TargetFile) -> bool {
-        std::fs::read(file).is_ok_and(|data| {
-            metadata::check_file(&data, Some(target.length), Some(&target.hashes)).is_ok()
-        })
+        let mut check = FileCheck::new(Some(target.length), Some(&target.hashes));
+        std::fs::File::open(file)
+            .and_then(|file| {
+                let mut take = |piece: &[u8]| {
+                    check.take(piece);
+                    Ok(())
+                };
+                read_pieces(file, target.length, |err| err, &mut take)
+            })
+            .is_ok_and(|()| check.end().is_ok())
     }
 
     /// Fetches `target`, by the path `path`, into `file`: by its hash in
-    /// a consistent snapshot (TUF 5.7.3), checked against its length and
-    /// hashes before it is written.
+    /// a consistent snapshot (TUF 5.7.3). It goes to a file beside `file` as
+    /// it comes, however long it is, and is `file` once it has been checked
+    /// against its length and hashes.
     ///
     /// # Errors
     ///
@@ -424,12 +464,26 @@ impl Updater {
         };
         let url = Url::parse(&format!("{base}{}", escape_path(&name)))
             .map_err(|err| Error::Url(err.to_string()))?;
-        let data = fetch::fetch(&url, target.length).map_err(|err| Error::Fetch(url, err))?;
-        metadata::check_file(&data, Some(target.length), Some(&target.hashes))?;
+        let from = fetch::open(&url, 0).map_err(|err| Error::Fetch(url.clone(), err))?.reader;
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent).map_err(|err| Error::Io(parent.to_path_buf(), err))?;
         }
-        write_whole(file, &data)
+        write_beside(file, |partial| {
+            let io = |err| Error::Io(file.to_path_buf(), err);
+            let mut to = std::fs::File::create(partial).map_err(io)?;
+            let mut check = FileCheck::new(Some(target.length), Some(&target.hashes));
+            let mut left = target.length;
+            let failed =
+                |err: io::Error| Error::Fetch(url.clone(), fetch::Error::Failed(err.to_string()));
+            read_pieces(from, target.length, failed, |piece| {
+                left = left.checked_sub(piece.len() as u64).ok_or_else(|| {
+                    Error::Fetch(url.clone(), fetch::Error::TooLong(target.length))
+                })?;
+                check.take(piece);
+                to.write_all(piece).map_err(io)
+            })?;
+            Ok(check.end()?)
+        })
     }
 }
 
@@ -450,6 +504,20 @@ mod tests {
         assert_eq!(escape_path("a/b-c_d.tar.gz"), "a/b-c_d.tar.gz");
         assert_eq!(escape_path("a b?c#d%e"), "a%20b%3Fc%23d%25e");
         assert_eq!(escape_path("é"), "%C3%A9");
+    }
+
+    /// A download as long as memory is none in memory (a bundle of 227 MB
+    /// ended bundled, which may use 256).
+    #[test]
+    fn a_file_is_read_in_pieces_to_a_byte_past_its_length() {
+        let (mut longest, mut all) = (0, 0);
+        let take = |piece: &[u8]| {
+            longest = longest.max(piece.len());
+            all += piece.len();
+            Ok(())
+        };
+        read_pieces(io::repeat(b'x'), 1_000_000, |err| err, take).unwrap();
+        assert_eq!((longest, all), (PIECE, 1_000_001));
     }
 
     #[test]

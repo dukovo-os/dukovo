@@ -71,7 +71,7 @@ mod scan;
 pub(crate) mod screens;
 mod seen;
 mod sensors;
-mod server;
+pub(crate) mod server;
 mod share;
 pub(crate) mod show;
 pub(crate) mod topology;

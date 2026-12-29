@@ -271,8 +271,8 @@ out/sysroot/system/include/radix, builds the ports that changed (see
 (userspace/, for userspace/targets/), places their test image in
 out/sysroot/boot/usertests, and writes the boot archive.
 
-  --debug      Build without optimisation
-  --release    Build with optimisation (the default from dukovo.toml)"
+  --debug      Build with assertions, overflow checks and the lock checker on
+  --release    Build with optimization (the default from dukovo.toml)"
         }
         "wheels" => {
             "Usage: ./ob wheels [<project>]...
@@ -986,10 +986,11 @@ the code of every page and takes the pages' pictures from it.
         "earlier-settings" => {
             "Usage: ./ob earlier-settings [--check]
 
-Writes the default settings that each release from 0.15.0 on shipped, from its
-tag, to userspace/earlier-settings/VERSION. They go with the image, so that an
-update knows a setting that nobody edited from one that the administrator did
-(ADR 1362). Run it after a release is tagged, and commit what it writes.
+Writes the default settings that each release from 0.15.0 to 1.0.0-alpha.1
+shipped, from its tag, to userspace/earlier-settings/VERSION. They go with the
+image, so that an update knows a setting that nobody edited from one that the
+administrator did (ADR 1362). A system of a later release keeps a record of what
+it was shipped, so a new release adds none.
 
 Options:
     --check    Write nothing, and fail if a tag's are missing"

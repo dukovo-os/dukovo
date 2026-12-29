@@ -48,6 +48,7 @@ use radix_block::cache::BlockCache;
 use radix_block::mem::CachePage;
 use radix_block::{DeviceRef, PAGE_SIZE, SECTOR, Segment};
 use radix_sync::Mutex;
+pub(crate) use radix_vfs::mem::zeroed;
 use radix_vfs::mem::{self, KArc, KBox, KVec};
 use radix_vfs::nodes::Nodes;
 use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Kind, Node, NodeRef, Result, Wanted};
@@ -116,15 +117,6 @@ const NT_EPOCH: u64 = 116_444_736_000_000_000;
 /// earlier).
 pub fn nt_time(t: u64) -> u64 {
     t.saturating_sub(NT_EPOCH).saturating_mul(100)
-}
-
-/// A zeroed buffer of `len` bytes.
-pub(crate) fn zeroed(len: usize) -> Result<KVec<u8>> {
-    let mut v = mem::vec_with_capacity(len)?;
-    for _ in 0..len {
-        let _ = v.push_within_capacity(0u8);
-    }
-    Ok(v)
 }
 
 /// A non-resident attribute: its clusters and sizes.

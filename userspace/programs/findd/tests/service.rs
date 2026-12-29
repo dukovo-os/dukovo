@@ -432,6 +432,20 @@ fn it_ends_with_the_one_who_started_it_and_goes_on_where_it_was() {
 }
 
 #[test]
+fn the_question_that_starts_it_is_answered_with_the_index() {
+    let mut trial = Trial::new("first");
+    trial.write("notes.txt", "a zeppelin over the lake");
+    trial.start();
+    trial.connect().wait_for(|status| status.does == Does::Keeps);
+    for start in 0..20 {
+        trial.stop();
+        trial.start();
+        let found = trial.connect().names("zeppelin", Inside::Index);
+        assert_eq!(found, ["notes.txt"], "after start {start}");
+    }
+}
+
+#[test]
 fn what_makes_no_sense_ends_the_connection_and_nothing_else() {
     let mut trial = Trial::new("sense");
     trial.write("a.txt", "one");

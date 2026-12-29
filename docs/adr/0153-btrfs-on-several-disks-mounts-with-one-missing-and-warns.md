@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0153. Btrfs on several disks mounts with one missing, and warns
 
-- Status: Accepted
+- Status: Accepted; what it says of too few disks left for a profile is replaced by [1344](1344-a-mirrored-chunk-may-take-its-place-on-a-missing-disk.md)
 - Date: 2026-10-28
 
 ## Context

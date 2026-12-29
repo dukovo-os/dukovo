@@ -160,7 +160,6 @@ desktop-restart 55
 desktop-usb 330
 desktop-session 109
 desktop-start 300
-desktop-tour-games 900
 desktop-terminal 75
 # An estimate, not measured: two boots, the second with two sign-ins.
 desktop-yours 170

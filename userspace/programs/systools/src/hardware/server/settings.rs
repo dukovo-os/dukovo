@@ -45,6 +45,11 @@ pub(crate) struct Rate {
 }
 
 impl File {
+    /// What `text` says.
+    fn parse(text: &str) -> Result<File, String> {
+        toml::from_str(text).map_err(|error| error.message().to_string())
+    }
+
     /// The rack location, if the file gives one.
     pub(crate) fn rack(&self) -> Option<&str> {
         self.rack.as_deref().filter(|rack| !rack.is_empty())
@@ -70,7 +75,7 @@ pub(crate) fn read_at(path: &Path) -> Result<File, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(File::default()),
         Err(error) => return Err(format!("{}: {}", path.display(), util::strip_os_error(&error))),
     };
-    toml::from_str(&text).map_err(|error| format!("{}: {}", path.display(), error.message()))
+    File::parse(&text).map_err(|why| format!("{}: {why}", path.display()))
 }
 
 /// Whether `text` is a currency code of ISO 4217: three capital letters.
@@ -135,6 +140,21 @@ pub(crate) enum Change {
 }
 
 impl File {
+    /// Takes `change`, and keeps what else it says.
+    fn take(&mut self, change: &Change) {
+        match change {
+            Change::Rack(rack) => self.rack.clone_from(rack),
+            Change::Rate(Some((price, currency))) => {
+                self.rate = Some(*price);
+                self.currency = Some(currency.clone());
+            }
+            Change::Rate(None) => {
+                self.rate = None;
+                self.currency = None;
+            }
+        }
+    }
+
     /// The text of the file: its keys, as TOML.
     fn text(&self) -> String {
         let mut text = String::new();
@@ -154,7 +174,18 @@ impl File {
     }
 }
 
-/// Makes the file at `path` say `change`, and keeps what else it says.
+/// Whether a file that says `text` says `change` already, so that
+/// [`apply`] leaves it as it is; None when it does not read.
+pub(crate) fn says(text: &str, change: &Change) -> Option<bool> {
+    let file = File::parse(text).ok()?;
+    let mut changed = file.clone();
+    changed.take(change);
+    Some(changed == file)
+}
+
+/// Makes the file at `path` say `change`, and keeps what else it says. A
+/// file that says it already is left as it is, and none is made to say
+/// nothing.
 ///
 /// # Errors
 ///
@@ -163,16 +194,10 @@ impl File {
 pub(crate) fn apply(path: &Path, change: &Change) -> Result<(), Fail> {
     let mut file = read_at(path)
         .map_err(|why| fail(format!("{why}; mend it or remove it, then set it again")))?;
-    match change {
-        Change::Rack(rack) => file.rack.clone_from(rack),
-        Change::Rate(Some((price, currency))) => {
-            file.rate = Some(*price);
-            file.currency = Some(currency.clone());
-        }
-        Change::Rate(None) => {
-            file.rate = None;
-            file.currency = None;
-        }
+    let before = file.clone();
+    file.take(change);
+    if file == before {
+        return Ok(());
     }
     util::replace_whole(path, &file.text(), MODE)
         .map_err(|error| util::failed(&path.display(), error))
@@ -310,6 +335,19 @@ mod tests {
         assert_eq!(read_at(&path).unwrap().rate().unwrap().per_kwh, 0.25);
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o7777, 0o644);
         assert!(!dir.join("server.toml.partial").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn what_the_file_says_already_is_not_written_again() {
+        let dir = folder("same");
+        let path = dir.join("server.toml");
+        apply(&path, &Change::Rack(None)).unwrap();
+        assert!(!path.exists());
+        let text = "# Second floor\nrack = \"B4\"\n";
+        fs::write(&path, text).unwrap();
+        apply(&path, &Change::Rack(Some("B4".into()))).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
         let _ = fs::remove_dir_all(dir);
     }
 

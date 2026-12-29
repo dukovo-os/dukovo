@@ -45,6 +45,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value, json};
 use spark_api::trial;
 
@@ -56,51 +57,111 @@ use super::routes::{Access, Entry, Route, TABLE, Verb};
 use super::scopes::Needed;
 use super::serve::{HEAD_MAX, HEADERS_MAX};
 
-/// The description of [`TABLE`]'s routes and of `actions`.
-pub fn document(actions: &[&dyn Registered]) -> Value {
-    let mut paths = Map::new();
+/// The description of [`TABLE`]'s routes and of `actions`, in JSON.
+///
+/// It is written one path at a time: all of it as one [`Value`] takes some
+/// seventy times the memory of its text.
+///
+/// # Errors
+///
+/// None that it is known to give: serde's, for what is not JSON.
+pub fn text(actions: &[&dyn Registered]) -> serde_json::Result<Vec<u8>> {
+    let mut paths = Paths { of: BTreeMap::new(), actions };
     for entry in TABLE {
-        add(&mut paths, entry.path, method(entry.verb), route_operation(entry, actions));
+        paths.of.entry(entry.path).or_default().push(Operation::Route(entry));
     }
     for action in actions {
-        let method = if action.posts() { "post" } else { "get" };
-        add(&mut paths, action.path(), method, action_operation(*action));
+        paths.of.entry(action.path()).or_default().push(Operation::Action(*action));
     }
-    json!({
-        "openapi": "3.1.0",
-        "info": {
-            "title": "Dukovo Admin API",
-            "version": "1",
-            "description": "The API of the web console, admind(8). A request names this machine \
-                in its Host header, or it is not answered (421). A request that changes \
-                anything from a session must also come from the console's own origin, in its \
-                Origin header, and carry the session's token in x-dukovo-csrf; one that brings \
-                an API token needs neither, since a browser never sends a token by itself. A \
-                request's line and headers come to at most 16 KiB and 64 headers, or it is \
-                answered 431 with no body. A body is JSON, at most 64 KiB before sign-in and \
-                1 MiB after. POST /mcp is the console's MCP server, for the clients an \
-                administrator has let in: it takes a client's own token and nothing else.",
-        },
-        "tags": [
-            { "name": "open", "description": "Answered to anyone." },
-            { "name": "sign-in", "description": "Signs a browser in: at most ten requests a \
-                minute from an address." },
-            { "name": "session", "description": "For a signed-in session; a token is refused." },
-            { "name": "api", "description": "For a signed-in session or an API token." },
-            { "name": "mcp", "description": "The MCP server: for an AI client's token alone." },
-        ],
-        "paths": paths,
-        "components": {
-            "securitySchemes": security_schemes(),
-            "schemas": schemas(),
-        },
+    serde_json::to_vec(&Document {
+        openapi: "3.1.0",
+        info: info(),
+        tags: tags(),
+        paths,
+        components: json!({ "securitySchemes": security_schemes(), "schemas": schemas() }),
     })
 }
 
-/// Puts `operation` in the item of `path` under `method`.
-fn add(paths: &mut Map<String, Value>, path: &str, method: &str, operation: Value) {
-    let item = paths.entry(path).or_insert_with(|| Value::Object(Map::new()));
-    item[method] = operation;
+/// The same, read.
+#[cfg(test)]
+pub fn document(actions: &[&dyn Registered]) -> Value {
+    serde_json::from_slice(&text(actions).unwrap()).unwrap()
+}
+
+/// The document, as it is written.
+#[derive(Serialize)]
+struct Document<'a> {
+    openapi: &'static str,
+    info: Value,
+    tags: Value,
+    paths: Paths<'a>,
+    components: Value,
+}
+
+/// The operations by their paths, each path's made as it is written and
+/// gone once it is.
+struct Paths<'a> {
+    of: BTreeMap<&'a str, Vec<Operation<'a>>>,
+    /// Every action, which some routes' operations name.
+    actions: &'a [&'a dyn Registered],
+}
+
+impl Serialize for Paths<'_> {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.collect_map(self.of.iter().map(|(path, operations)| {
+            let item: Map<String, Value> =
+                operations.iter().map(|operation| operation.described(self.actions)).collect();
+            (path, item)
+        }))
+    }
+}
+
+/// What a path answers to one method.
+enum Operation<'a> {
+    Route(&'a Entry),
+    Action(&'a dyn Registered),
+}
+
+impl Operation<'_> {
+    /// Its key in the item of its path, and what it is.
+    fn described(&self, actions: &[&dyn Registered]) -> (String, Value) {
+        match self {
+            Operation::Route(entry) => (method(entry.verb).into(), route_operation(entry, actions)),
+            Operation::Action(action) => {
+                let method = if action.posts() { "post" } else { "get" };
+                (method.into(), action_operation(*action))
+            }
+        }
+    }
+}
+
+/// What it is a description of.
+fn info() -> Value {
+    json!({
+        "title": "Dukovo Admin API",
+        "version": "1",
+        "description": "The API of the web console, admind(8). A request names this machine \
+            in its Host header, or it is not answered (421). A request that changes \
+            anything from a session must also come from the console's own origin, in its \
+            Origin header, and carry the session's token in x-dukovo-csrf; one that brings \
+            an API token needs neither, since a browser never sends a token by itself. A \
+            request's line and headers come to at most 16 KiB and 64 headers, or it is \
+            answered 431 with no body. A body is JSON, at most 64 KiB before sign-in and \
+            1 MiB after. POST /mcp is the console's MCP server, for the clients an \
+            administrator has let in: it takes a client's own token and nothing else.",
+    })
+}
+
+/// The groups that its operations are in, by who is answered.
+fn tags() -> Value {
+    json!([
+        { "name": "open", "description": "Answered to anyone." },
+        { "name": "sign-in", "description": "Signs a browser in: at most ten requests a \
+            minute from an address." },
+        { "name": "session", "description": "For a signed-in session; a token is refused." },
+        { "name": "api", "description": "For a signed-in session or an API token." },
+        { "name": "mcp", "description": "The MCP server: for an AI client's token alone." },
+    ])
 }
 
 /// The key of `verb` in a path item.

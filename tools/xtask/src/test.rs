@@ -669,10 +669,6 @@ const DUKUI_WIDGETS_FILES: u8 = 70;
 /// `dukui-game-canvas` test ([`cases::dukui_game_canvas::make_disk`]).
 const DUKUI_GAME_FILES: u8 = 85;
 
-/// [`Disk::fat`] for the games' bundles with the script of the
-/// `desktop-tour-games` tour ([`cases::desktop_tour_games::make_disk`]).
-const GAMES_TOUR_FILES: u8 = 88;
-
 /// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
 const DUKUI_RECONNECT_FILES: u8 = 71;
@@ -2284,7 +2280,6 @@ fn needs_packing(case: &Case) -> bool {
                 | CATALOG_SITE
                 | DEV_TOOLS_FILES
                 | GAMES_FILES
-                | GAMES_TOUR_FILES
                 | GO_APPS_FILES
                 | GO_SUITE_FILES
                 | GO_TOOLCHAIN_FILES
@@ -2320,7 +2315,6 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
                 | DUKUI_GAME_FILES
-                | GAMES_TOUR_FILES
                 | DUKUI_INPUT_FILES
                 | DUKUI_RECONNECT_FILES
                 | DUKUI_TEXT_FILES
@@ -3827,7 +3821,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "btrfs-raid",
-        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
+        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, writes 128 MiB more than its chunks have room for, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
         firmware: Firmware::Uefi,
         media: Media::Usb,
         cmdline: "lockdep -- /system/tests/storage write",
@@ -3840,8 +3834,8 @@ pub const CASES: &[Case] = &[
         script: raid_write,
         disks: RAID_DISKS,
         second: Some(SecondBoot {
-            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --replace 2 \
-                      vdc --add vdd --balance --remove 1",
+            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --more 128 \
+                      --replace 2 vdc --add vdd --balance --remove 1",
             before: raid_pull,
             script: raid_check,
         }),
@@ -6528,11 +6522,6 @@ fn make_disks(
             made.push(image);
             continue;
         }
-        if disk.fat == GAMES_TOUR_FILES {
-            cases::desktop_tour_games::make_disk(ctx, disk, &image.path)?;
-            made.push(image);
-            continue;
-        }
         if disk.fat == DUKUI_DOCUMENTS_FILES {
             cases::dukui_documents::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -7681,6 +7670,8 @@ fn mtools_image(disk: &DiskImage) -> String {
 struct Watchdog {
     /// Set when the case finishes in time, so the thread kills nothing.
     disarmed: Arc<AtomicBool>,
+    /// When it kills QEMU.
+    fire: Arc<Mutex<Instant>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -7691,9 +7682,11 @@ impl Watchdog {
     fn arm(pid: u32, fire: Instant) -> Watchdog {
         let disarmed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&disarmed);
+        let fire = Arc::new(Mutex::new(fire));
+        let when = Arc::clone(&fire);
         let thread = std::thread::spawn(move || {
             while !watched.load(Ordering::Relaxed) {
-                if Instant::now() >= fire {
+                if Instant::now() >= *when.lock().unwrap() {
                     // `kill(1)`, not `Child::kill`: the main thread owns the
                     // child and may be blocked, so this thread ends it by id.
                     let _ = std::process::Command::new("kill")
@@ -7704,7 +7697,12 @@ impl Watchdog {
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        Watchdog { disarmed, thread: Some(thread) }
+        Watchdog { disarmed, fire, thread: Some(thread) }
+    }
+
+    /// Kills QEMU `time` later than it would have.
+    fn put_off(&self, time: Duration) {
+        *self.fire.lock().unwrap() += time;
     }
 
     /// Stops watching: the case ended in time. Joins the thread first, so
@@ -8237,6 +8235,17 @@ impl Vm {
     pub fn press_power_button(&mut self) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         Qmp::connect(&socket)?.execute(r#"{"execute":"system_powerdown"}"#)
+    }
+
+    /// Leaves the machine to itself for `time`, which does not count
+    /// towards what the case may take: for a wait whose length the case
+    /// draws or is told, which its line in test/times.txt cannot know.
+    pub fn leave_for(&mut self, time: Duration) {
+        self.deadline += time;
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.put_off(time);
+        }
+        std::thread::sleep(time);
     }
 
     /// Runs a command of QEMU's human monitor. QEMU prints nothing for
@@ -12522,7 +12531,8 @@ fn raid_boot(vm: &mut Vm, case: &Case, pulled: bool, behind: bool) -> Result<(),
     let (first, second) = (&names[0], &names[1]);
     if pulled {
         vm.expect(&format!(
-            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others"
+            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others. \
+             Replace the missing (device ID 2), or a disk more lost may lose data"
         ))?;
     }
     if behind {
@@ -12562,11 +12572,12 @@ fn raid_write(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// The `btrfs-raid` test's second boot, with the second disk pulled out:
-/// the program reads every file back from the first, puts the third disk
-/// in the place of the second (device 2), which the kernel rebuilds from
-/// the first's copies, adds the fourth (device 3), moves every chunk,
-/// and takes the first out (device 1), its chunks moved to the others,
-/// reading every file back after each.
+/// the program reads every file back from the first, writes more than the
+/// chunks there have room for (ADR 1344), puts the third disk in the place
+/// of the second (device 2), which the kernel rebuilds from the first's
+/// copies, adds the fourth (device 3), moves every chunk, and takes the
+/// first out (device 1), its chunks moved to the others, reading every file
+/// back after each.
 fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     raid_boot(vm, case, true, false)?;
     let names = disk_names(case.disks);
@@ -12577,6 +12588,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     };
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: simple quotas on"))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more written", 128 << 20))?;
     vm.expect(&format!(
         "Btrfs: disk 2 replaced by {third}, and rebuilt from the other disks' copies; 0 errors \
          no copy mends"
@@ -12591,6 +12603,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect(&format!("storage: /volumes/{first}: disk 1 removed"))?;
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: quota group 0/5 counts "))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more read back", 128 << 20))?;
     storage_end(vm, "check")
 }
 
@@ -13984,6 +13997,12 @@ mod tests {
         let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_secs(30));
         watchdog.disarm();
         assert!(spared.try_wait().unwrap().is_none(), "a disarmed watchdog spares the process");
+
+        // Put off, it lets the process run as much longer.
+        let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_millis(50));
+        watchdog.put_off(Duration::from_secs(60));
+        assert!(!exits_within(&mut spared, Duration::from_millis(500)), "a watchdog put off waits");
+        watchdog.disarm();
         let _ = spared.kill();
         let _ = spared.wait();
     }

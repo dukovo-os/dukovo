@@ -76,7 +76,7 @@ their pull requests conflicted.
 | [0055](0055-page-cache-and-writeback.md) | File data lives in per-file page caches, metadata in a block cache per device, written back every five seconds | Accepted |
 | [0056](0056-own-fat-implementation.md) | FAT is our own implementation from Microsoft's specification, checked against dosfstools and mtools | Accepted |
 | [0057](0057-hierarchy-proc-and-sys.md) | Spark builds the directory hierarchy; /proc and /sys are plain text, with Linux's layout where both have a thing | Accepted |
-| [0058](0058-kernel-stack-frame-budget.md) | Every kernel function's stack frame is held to 2 KiB, checked after every release build | Accepted; a program's threads have 32 KiB kernel stacks since [0523](0523-a-program-s-threads-have-32-kib-kernel-stacks.md) |
+| [0058](0058-kernel-stack-frame-budget.md) | Every kernel function's stack frame is held to 2 KiB, checked after every release build | Accepted; a program's threads have 32 KiB kernel stacks since [0523](0523-a-program-s-threads-have-32-kib-kernel-stacks.md); a debug kernel has a budget too since [1345](1345-the-debug-kernel-is-the-release-kernel-with-its-checks-on.md) |
 | [0059](0059-file-operations-fast-paths.md) | A path with no `..` is walked without a chain, each mount filters its mount points, and a file method looks its capability up once | Accepted |
 | [0060](0060-anonymous-memory-in-the-kernel.md) | Anonymous memory is the kernel's: made when touched, charged to the domain, and shared copy-on-write after a fork | Accepted |
 | [0061](0061-posix-process-tree-in-the-kernel.md) | The kernel keeps POSIX's process tree, groups and sessions, beside the capabilities | Accepted |
@@ -172,7 +172,7 @@ their pull requests conflicted.
 | [0151](0151-btrfs-replays-the-log-of-fsyncs-linux-leaves-at-mount.md) | Btrfs replays the log of fsyncs Linux leaves, at mount | Accepted |
 | [0152](0152-swap-to-linux-swap-areas-from-a-thread-of-its-own.md) | Swap to Linux's swap areas, from a thread of its own | Accepted |
 | [0153](0153-btrfs-on-several-disks-mounts-with-one-missing-and-warns.md) | Btrfs on several disks mounts with one missing, and warns | Accepted |
-| [0154](0154-btrfs-writes-a-log-of-fsyncs-as-linux-does.md) | Btrfs writes a log of fsyncs, as Linux does | Accepted |
+| [0154](0154-btrfs-writes-a-log-of-fsyncs-as-linux-does.md) | Btrfs writes a log of fsyncs, as Linux does | Accepted; the places of its logs since [1347](1347-logs-of-fsyncs-take-turns-in-two-places.md) |
 | [0155](0155-btrfs-replaces-a-disk-by-rebuilding-onto-it-with-a-scrub.md) | Btrfs replaces a disk by rebuilding onto it with a scrub | Accepted |
 | [0156](0156-a-disk-requests-thread-is-woken-from-its-slot.md) | A disk request's thread is woken from its slot, and a lending takes nothing from the heap | Accepted |
 | [0157](0157-a-disks-health-is-read-through-a-request-of-its-own.md) | A disk's health is read through a request of its own | Accepted |

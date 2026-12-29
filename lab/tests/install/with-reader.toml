@@ -108,16 +108,31 @@ usb = "unplug"
 keys = ["ret"]
 [[step]]
 serial = "asked to restart the machine"
+# The graphical sign-in shows its one person, before consoled says the rest.
+[[step]]
+serial = "sessiond: the screens show the panel of ada"
 [[step]]
 serial = "consoled: text size larger"
 [[step]]
 serial = "consoled: sticky keys on"
 [[step]]
 serial = "consoled: the screen reader is listening"
-[[step]]
-screen = "Name:"
+# The account opens the desktop.
 [[step]]
 screenshot = "installed-accessibility"
+[[step]]
+type = "{password}\n"
+[[step]]
+serial = "desktopd drew the desktop within "
+[[step]]
+serial = "authd: ada signed in at the screen: session "
+[[step]]
+screenshot = "installed-desktop"
+# The rest is typed at a text console.
+[[step]]
+keys = ["ctrl-alt-f2"]
+[[step]]
+screen = "Name:"
 [[step]]
 type = "ada\n"
 [[step]]

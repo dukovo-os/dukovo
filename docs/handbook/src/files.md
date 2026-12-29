@@ -676,8 +676,12 @@ A Btrfs of several disks mounts from any of them, once, at
 others hold a copy of all of it, and the kernel log warns:
 
 ```text
-Btrfs: vda: 1 of its 2 disks missing; mounted from the copies on the others. Replace the missing, or a disk more lost may lose data
+Btrfs: vda: 1 of its 2 disks missing; mounted from the copies on the others. Replace the missing (device ID 2), or a disk more lost may lose data
 ```
+
+It goes on saving files for as long as the disks left have room, and `df`
+shows that room. What it saves meanwhile has a copy fewer, on a mirror of
+two disks only one, until the missing disk is replaced or comes back.
 
 A disk that fails while the filesystem is mounted is left out, and the
 log says so within seconds. When it comes back, the mount warns that it
@@ -687,7 +691,7 @@ missed changes; it is read only after the others until `scrub start
 `replace`(8) puts a new disk in the place of a missing one, or of one
 that is failing, and rebuilds onto it from the copies on the others, as
 Linux's `btrfs replace start -B` does. A missing disk is named by its
-device ID, 2 here for the second disk:
+device ID, which the warning gives, 2 here for the second disk:
 
 ```sh
 replace start 2 /devices/vdc /volumes/vda

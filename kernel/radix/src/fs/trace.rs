@@ -20,8 +20,10 @@
 //! itself, which must not wait for its own reading) and of a signal that
 //! ends or stops it.
 //!
-//! A process leaves the trace when it ends, or when one of its records
-//! finds that no one reads the pipe. The trace goes once no process
+//! A process leaves the trace when it ends, when one of its records
+//! finds that no one reads the pipe, or when the program it runs gives it
+//! more in its user map than the trace's maker may trace ([`ran`]), as a
+//! set-user-ID one does. The trace goes once no process
 //! follows it, and the pipe's writing end with it, so the tracer reads
 //! the end of the file.
 //!
@@ -52,6 +54,7 @@ use radix_abi::trace::{
 };
 use radix_cap::{ObjectKind, Rights, SlotRef};
 use radix_hal::UserMode;
+use radix_linux::credentials::Reach;
 use radix_mm::Kmalloc;
 use radix_posix::trace::{self as rules, Told, Words};
 use radix_sync::SpinLock;
@@ -60,7 +63,9 @@ use radix_vfs::{KArc, Slice};
 use super::pipe::{self, Pipe};
 use crate::Arch;
 use crate::sched;
+use crate::user::credentials::CredentialsRef;
 use crate::user::process::{ProcessObject, ProcessRef};
+use crate::user::users;
 use crate::user::{UserRef, crash};
 
 /// The bytes a waiting record leaves free in the pipe: room for a record
@@ -95,6 +100,8 @@ pub struct Trace {
     pipe: KArc<Pipe>,
     /// What it follows.
     flags: TraceFlags,
+    /// Its maker's credentials as it began.
+    maker: CredentialsRef,
     /// Whether a record was lost since the last one written.
     lost: AtomicBool,
     /// The places a trace of refusals told of a call reaching, with
@@ -161,6 +168,11 @@ impl Trace {
     /// Whether it follows the children of the processes it follows.
     pub fn follows_children(&self) -> bool {
         self.flags.contains(TraceFlags::CHILDREN)
+    }
+
+    /// Whether the user maps let its maker trace `process` as it is now.
+    fn reaches(&self, process: &ProcessObject) -> bool {
+        users::may_reach_with(&self.maker, process, Reach::Trace)
     }
 
     /// Which calls of `process` this trace shows the callers of: some for
@@ -275,13 +287,12 @@ fn begin_trace(
     };
     let (pipe, reader) = pipe::for_kernel()?;
     let (lost, spent_ns) = (AtomicBool::new(false), AtomicU64::new(0));
-    let trace = Trace { pipe, flags, lost, reached, callers, spent_ns };
+    let maker = user.process.credentials();
+    let trace = Trace { pipe, flags, maker, lost, reached, callers, spent_ns };
     let trace =
         alloc::sync::Arc::try_new_in(trace, heap()).map_err(|_| Kernel::NoMemory.status(0))?;
-    // Another tracer may have come first meanwhile.
-    if !follow(target, &trace) {
-        return Err(Kernel::Busy.status(0));
-    }
+    // Another tracer may have come first meanwhile, or a new program.
+    follow(target, &trace).map_err(|why| why.status(0))?;
     // Another thread of its maker's may have started it meanwhile, and
     // others given it what its stack would show. Nobody can read the trace
     // yet.
@@ -298,9 +309,9 @@ fn begin_trace(
     Ok(())
 }
 
-/// Has `process` follow `trace`; `false` if it follows another that
-/// someone reads.
-fn follow(process: &ProcessObject, trace: &TraceRef) -> bool {
+/// Has `process` follow `trace`: busy if it follows another that someone
+/// reads, not_permitted if the trace's maker may not trace it.
+fn follow(process: &ProcessObject, trace: &TraceRef) -> Result<(), Kernel> {
     let old = process.with_trace(|current| {
         if current.as_ref().is_some_and(|trace| trace.live()) {
             Err(())
@@ -309,7 +320,27 @@ fn follow(process: &ProcessObject, trace: &TraceRef) -> bool {
         }
     });
     // A trace it leaves goes here, with the lock let go.
-    old.is_ok()
+    drop(old.map_err(|()| Kernel::Busy)?);
+    // Looked at last: a program that gives it more meanwhile finds the
+    // trace ([`ran`]), or has given it before this looks.
+    if !trace.reaches(process) {
+        leave(process, trace);
+        return Err(Kernel::NotPermitted);
+    }
+    Ok(())
+}
+
+/// `process` runs a program with the credentials it has now: it leaves a
+/// trace whose maker may not trace it with them, before the program does
+/// anything.
+pub fn ran(process: &ProcessObject) {
+    // With the lock and not by the flag alone, for a trace that begins
+    // meanwhile ([`follow`]).
+    if let Some(trace) = process.with_trace(|trace| trace.clone())
+        && !trace.reaches(process)
+    {
+        leave(process, &trace);
+    }
 }
 
 /// The trace that follows `process`, if one does.
@@ -842,10 +873,11 @@ fn event(
 /// `parent`'s running thread made `child` (`fork`, or `exec` of a process
 /// `create` made), which has not started: if a trace follows `parent`,
 /// it hears of the child, and if it follows children, the child follows
-/// it too, unless its maker traces it already ([`start_new`]).
+/// it too, unless its maker traces it already ([`start_new`]) or the
+/// trace's may not.
 pub fn forked(parent: &ProcessObject, child: &ProcessObject) {
     let Some(trace) = trace_of(parent) else { return };
-    if trace.follows_children() && follow(child, &trace) {
+    if trace.follows_children() && follow(child, &trace).is_ok() {
         event(child, &trace, child.number(), TraceEvent::Attach, 0, 0, &[], true);
     }
     let thread = running_id();

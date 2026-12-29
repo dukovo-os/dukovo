@@ -80,7 +80,7 @@ pub fn kill_the_first_start(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     stage(vm, "good")?;
     restart(vm)?;
     for (kill, seconds) in run_times(seed, kills).into_iter().enumerate() {
-        std::thread::sleep(Duration::from_secs(seconds));
+        vm.leave_for(Duration::from_secs(seconds));
         eprintln!("    kill {} of {kills}, after {seconds} s", kill + 1);
         vm.monitor("system_reset")?;
     }

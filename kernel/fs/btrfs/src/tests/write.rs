@@ -20,7 +20,9 @@ use radix_vfs::mem::{self, KArc, KBox};
 use super::{XorShift, listing, scratch, tool};
 use crate::Volume;
 use crate::cow::Writer;
+use crate::csum::CsumType;
 use crate::format::{Key, item, name_hash, tree};
+use crate::tree::Block;
 
 /// The top directory's inode number.
 const TOP: u64 = 256;
@@ -421,7 +423,7 @@ fn inserting_a_key_already_in_a_full_leaf_fails_and_splits_nothing() {
     let volume = open(&disk);
     let mut w = Writer::new(&volume).unwrap();
     // An item that fills a leaf, as a file's names in one directory can.
-    let max = crate::tree::Block::max_item(volume.superblock().nodesize);
+    let max = Block::max_item(volume.superblock().nodesize);
     let key = Key::new(1000, item::INODE_REF, 256);
     w.insert(&volume, tree::FS, &key, &vec![7; max]).unwrap();
     let items = super::count(&volume, &volume.tree(tree::FS).unwrap().unwrap()).unwrap();
@@ -441,7 +443,7 @@ fn a_root_left_one_older_child_gives_way_to_a_copy_of_it() {
     let disk = writable(&image);
     let volume = open(&disk);
     let mut w = Writer::new(&volume).unwrap();
-    let half = crate::tree::Block::max_item(volume.superblock().nodesize) / 2;
+    let half = Block::max_item(volume.superblock().nodesize) / 2;
     let key = |n: u64| Key::new(tree::EXTENT_CSUM, item::EXTENT_CSUM, n << 20);
     let mut n = 0;
     while volume.tree(tree::CSUM).unwrap().unwrap().level == 0 {
@@ -623,6 +625,48 @@ impl radix_block::BlockDevice for CrashDisk {
         self.log.lock().unwrap().push(Op::Through(offset, data));
         Ok(())
     }
+}
+
+/// Linux's scrub reads the key past a leaf's last item, and believes one
+/// that an edit left there.
+#[test]
+fn a_block_on_the_disk_holds_nothing_but_what_is_in_it() {
+    let image = mkfs_empty(&[]);
+    let disk = writable(&image);
+    let volume = open(&disk);
+    let made = volume.superblock().generation;
+    let mut w = Writer::new(&volume).unwrap();
+    let mut files = Files::new();
+    let mut random = XorShift(7);
+    for n in 0..600 {
+        files.create(&mut w, &volume, &format!("file-{n}")).unwrap();
+    }
+    w.commit(&volume).unwrap();
+    for _ in 0..400 {
+        let at = random.below(files.entries.len());
+        files.remove(&mut w, &volume, at).unwrap();
+    }
+    w.commit(&volume).unwrap();
+    let written = image_of(&disk, image.len());
+    let fsid = &written[0x10020..0x10030];
+    let (mut leaves, mut nodes) = (0, 0);
+    for bytes in written.chunks_exact(volume.superblock().nodesize as usize) {
+        // Each block starts with its checksum, then the filesystem's ID.
+        if &bytes[0x20..0x30] != fsid || bytes[..0x20] != CsumType::Crc32c.sum(&bytes[0x20..]) {
+            continue;
+        }
+        let mut copy = mem::vec();
+        mem::extend(&mut copy, bytes).unwrap();
+        let block = Block::from_bytes(0, copy);
+        if block.generation() <= made {
+            continue; // mkfs.btrfs's own
+        }
+        let n = block.nritems();
+        let end = if block.is_leaf() { block.entry(n) + block.leaf_free() } else { bytes.len() };
+        assert!(bytes[block.entry(n)..end].iter().all(|&b| b == 0), "stale bytes past {n} items");
+        *if block.is_leaf() { &mut leaves } else { &mut nodes } += 1;
+    }
+    assert!(leaves > 20 && nodes > 0, "{leaves} leaves and {nodes} nodes");
 }
 
 #[test]

@@ -15,7 +15,8 @@
 # it keeping its data, installs it again, and removes it with --purge: the
 # data stays between the two, and the second install finds it again. One
 # line a bundle, ok-ID, FAIL-ID with why, or skip-ID for one installed
-# for everyone before the test, which it leaves alone; then `MODE N of M`,
+# for everyone before the test, which it leaves alone, or that the catalogs
+# keep for the release before (`before_this`); then `MODE N of M`,
 # N of M bundles having left nothing. What a failed step printed is in
 # /tmp/every-catalog-app.log.
 mode=$1
@@ -50,7 +51,8 @@ installed() {
 # of an ID to its publisher's key (ADR 0383), the versions withdrawn (ADR
 # 0593) and the history, and are empty otherwise; the folder of the
 # records of its service files, the folder of the services' data and that
-# of their live folders stay; authd's retired numbers are never given
+# of their live folders stay, and so does that of the apps' own /tmp (ADR
+# 1098); authd's retired numbers are never given
 # again (ADR 0220); the logs keep what was said while the bundle was
 # there, the console's journal what changed in the settings (ADR 0516),
 # and the other records of the system change as it runs, as timed's
@@ -60,7 +62,7 @@ installed() {
 # only the folder itself, so what is left in it still shows. The boot test
 # bundle-leaves-nothing holds the list, with the reason for each, but for
 # that folder, as its bundle's service reads none.
-outlives='/system/state/bundled/(installed|bound|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?|/system/live/timed(/.*)?|/users/\.app-data(/[0-9]+(/\.snapshots)?)?|/users/[^/]+/(applications|applications/commands)'
+outlives='/system/state/bundled/(installed|first|bound|developer-keys|developed|develop-keys|catalog-bound|previous|held|automatic|defaults|withdrawn|history|names|catalogs(/.*)?|services)|/system/state/authd/retired|/shared/services|/shared/[^/]+ d 755 0 0|/system/live/services|/system/live/bundled/tmp|/system/state/(log|sign-ins|starts|metrics|hardware|reports|crash|timed|timerd|netd|sshd|consoled|admind|notifyd)(/.*)?|/system/live/timed(/.*)?|/users/\.app-data(/[0-9]+(/\.snapshots)?)?|/users/[^/]+/(applications|applications/commands)'
 
 # What a removal that keeps the data of the bundle `$1` leaves besides:
 # its data folder in /shared/services, by its ID, and its data in each
@@ -136,6 +138,19 @@ try() {
 	esac
 }
 
+# Whether the bundle `$1` was refused as one for the release before: its
+# command is the system's own now, as the terminal's, or it is the Python
+# from before Python had lines, whose programs have no note that they are
+# Dukovo's. Another bundle without that note is a fault.
+before_this() {
+	why=$(tail -n 1 /tmp/every-catalog-app.log)
+	case "$1 $why" in
+	*" its command "*" is one of the system's") true ;;
+	"org.python.python "*" it was built for an earlier Dukovo, "*) true ;;
+	*) false ;;
+	esac
+}
+
 rm -rf "$work" /tmp/every-catalog-app.log
 mkdir -p "$work"
 ids=$(bundle search --json | grep -o '"id":"[^"]*"' | cut -d'"' -f4 | sort -u)
@@ -148,6 +163,9 @@ for id in $ids; do
 	if try "$id"; then
 		held=$((held + 1))
 		echo "ok-$id"
+	elif before_this "$id"; then
+		checked=$((checked - 1))
+		echo "skip-$id: for the release before"
 	else
 		bundle remove --for-everyone --purge "$id" >/dev/null 2>&1
 		echo "FAIL-$id: $(tail -n 1 /tmp/every-catalog-app.log | cut -c1-120)"

@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1343. A write takes room in block groups that are there
 
-- Status: Accepted; amends [0131](0131-btrfs-makes-chunks-as-it-fills-and-reserves-room-before-a-change.md) and [1262](1262-btrfs-keeps-metadata-room-for-the-data-it-took.md)
+- Status: Accepted; amends [0131](0131-btrfs-makes-chunks-as-it-fills-and-reserves-room-before-a-change.md) and [1262](1262-btrfs-keeps-metadata-room-for-the-data-it-took.md); a mirrored chunk may have a copy on a missing disk since [1344](1344-a-mirrored-chunk-may-take-its-place-on-a-missing-disk.md)
 - Date: 2026-12-28
 
 ## Context

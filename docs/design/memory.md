@@ -370,9 +370,10 @@ them and keeps every location that holds an absolute address into the
 higher-half image: 64-bit addresses (`R_X86_64_64`, and the global offset
 table) and 32-bit sign-extended ones (`R_X86_64_32S`); relative addresses
 move with their code. It writes their physical addresses, sorted, into the
-128 KiB `.krelocs` section the image reserves (format in `radix-relocs`),
-then removes the relocation sections with `llvm-objcopy`, because GRUB
-refuses to load an ELF file that has them. The Phase 2 kernel has about
+`.krelocs` section the image reserves, 384 KiB or, in a debug kernel,
+768 KiB (`KRELOCS_ROOM` in `boot.rs`, format in `radix-relocs`), then
+removes the relocation sections with `llvm-objcopy`, because GRUB refuses to
+load an ELF file that has them. The Phase 2 kernel has about
 2,600 locations, the Phase 9 kernel about 16,000 (some 64 KiB of table).
 
 At boot the trampoline, still running at the link address, calls

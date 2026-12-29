@@ -21,6 +21,10 @@
 //! framebuffer console draws on. The request is optional: if GRUB cannot set
 //! a graphics mode it passes the VGA text screen instead.
 
+/// How many bytes `.krelocs` has. A debug kernel's checks each point to the
+/// place they are at in the source, which doubles its table (ADR 1345).
+const KRELOCS_ROOM: usize = if cfg!(debug_assertions) { 768 } else { 384 } * 1024;
+
 core::arch::global_asm!(
     r#"
     /* ---- Multiboot2 header (in the first 32 KiB, 8-byte aligned) ---- */
@@ -246,7 +250,6 @@ bsp_stack_top:
     .balign 16
     .global __ksyms_start
 __ksyms_start:
-    /* Debug builds need about 1.6 MiB. */
     .skip 2 * 1024 * 1024
     .global __ksyms_end
 __ksyms_end:
@@ -255,13 +258,13 @@ __ksyms_end:
      * Written by `ob build` like the symbol table; the trampoline leaves
      * the kernel where it was linked while this is zeros. With uACPI's C
      * (Phase 11c) and the network stack (Phase 12), the release kernel
-     * needed some 130 KiB; by Phase 16 it needs 256 KiB, so this leaves
-     * half as much again for what comes. */
+     * needed some 130 KiB; by Phase 16 it needs 256 KiB, so KRELOCS_ROOM
+     * leaves half as much again for what comes. */
     .section .krelocs, "a", @progbits
     .balign 16
     .global __krelocs_start
 __krelocs_start:
-    .skip 384 * 1024
+    .skip {krelocs_room}
     .global __krelocs_end
 __krelocs_end:
 
@@ -281,5 +284,6 @@ __kthunks_end:
     .code64
     .text
 "#,
+    krelocs_room = const KRELOCS_ROOM,
     options(att_syntax)
 );
