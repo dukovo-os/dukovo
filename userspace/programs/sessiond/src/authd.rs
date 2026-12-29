@@ -63,9 +63,11 @@ pub enum For {
     Sessions(Vec<Number>),
     /// A check of an administrator's password, for the power button.
     Check(String),
-    /// The power mode or the eject asked on connection `client` of
-    /// sessiond's socket.
+    /// The eject asked on connection `client` of sessiond's socket.
     Desktop(u64),
+    /// The power mode asked on such a connection, and the note of it for when
+    /// it is set.
+    PowerMode(u64, Option<crate::power_mode::Noted>),
     /// A password changed from the secure screen.
     Passwd(String),
     /// What was typed or chosen at prompt `id`.

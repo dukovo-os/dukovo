@@ -19,6 +19,10 @@ use crate::tests::Folder;
 const NONE: &str = "There is no such setting.";
 const FOR_EVERYONE: &str = "settings.set-for-everyone";
 
+/// What a client hears that takes back what it cannot.
+const NO_CHANGE: &str = "There is no such change of yours that can be taken back, or somebody \
+                         changed it since.";
+
 struct Stage {
     app: TestApp,
     folder: Folder,
@@ -278,7 +282,7 @@ fn a_change_is_noted_as_the_client_s_and_goes_back_by_its_number() {
     assert_eq!(stage.folder.has(Desktop("taskbar.size")), None);
     assert_eq!(stage.folder.has(Windows("look.motion")), None);
     let again = stage.refused("settings.undo", json!({ "changes": changes }));
-    assert_eq!(again, "Somebody changed that since, so it stays.");
+    assert_eq!(again, NO_CHANGE);
 }
 
 #[test]
@@ -295,15 +299,17 @@ fn a_client_takes_back_nothing_that_another_or_the_person_changed() {
     let theirs = change::set_all(&files, &built, &by_other, &other).unwrap();
     let person = change::set_all(&files, &built, &by_person, &Who::Person).unwrap();
     stage.reads_again();
-    let none = "There is no such change of yours that can be taken back.";
     for number in [person[0], 999] {
-        assert_eq!(stage.refused("settings.undo", json!({ "changes": [number] })), none);
+        assert_eq!(stage.refused("settings.undo", json!({ "changes": [number] })), NO_CHANGE);
     }
     let call = stage.app.mcp_call("settings.undo", json!({ "changes": theirs }));
     stage.app.answer_card(Says::Allow);
     stage.app.settle();
-    assert_eq!(call.result().text(), none);
+    assert_eq!(call.result().text(), NO_CHANGE);
     assert_eq!(stage.folder.has(Desktop("taskbar.size")), Some(json!(48)));
+    // Nor does it hear that there was one, once the person changed it too.
+    stage.elsewhere(Desktop("taskbar.size"), &json!(52));
+    assert_eq!(stage.refused("settings.undo", json!({ "changes": theirs })), NO_CHANGE);
 }
 
 #[test]
@@ -312,7 +318,7 @@ fn a_value_that_somebody_changed_since_is_not_taken_back() {
     let changes = stage.sets(&[("taskbar.size", "48")]);
     stage.elsewhere(Desktop("taskbar.size"), &json!(52));
     let why = stage.refused("settings.undo", json!({ "changes": changes }));
-    assert_eq!(why, "Somebody changed that since, so it stays.");
+    assert_eq!(why, NO_CHANGE);
     assert_eq!(stage.folder.has(Desktop("taskbar.size")), Some(json!(52)));
 }
 

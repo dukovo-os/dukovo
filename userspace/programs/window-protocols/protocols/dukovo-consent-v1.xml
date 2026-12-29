@@ -251,6 +251,23 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="key" type="string"/>
     </request>
 
+    <request name="person_did">
+      <description summary="did the person press that in this program">
+        Asks whether the person did what this process was told of by the event
+        press, within the last second, in a window of its that lay open to them
+        while the session was not locked. The event did answers with the same
+        serial. It is for what lets a client do more, which the person alone
+        chooses, on the page of Settings about AI assistants: input of a program
+        that drives the desktop is no such press, though it is as good as a
+        device's for everything else. A press is told of once: the answer to a
+        second question for the same one is no.
+      </description>
+      <arg name="serial" type="uint"/>
+      <arg name="process_high" type="uint"/>
+      <arg name="process_low" type="uint"/>
+      <arg name="press" type="uint"/>
+    </request>
+
     <event name="session">
       <description summary="the session the window server serves">
         Sent once, first. A client of another login session than this is
@@ -375,6 +392,12 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
       <arg name="file" type="fd"/>
       <arg name="size" type="uint"/>
+    </event>
+
+    <event name="did">
+      <description summary="whether the person pressed that"/>
+      <arg name="serial" type="uint"/>
+      <arg name="did" type="uint"/>
     </event>
   </interface>
 

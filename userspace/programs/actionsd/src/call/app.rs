@@ -192,15 +192,20 @@ impl Peer {
         self.untaken += bytes + AROUND;
     }
 
-    /// The client that left `mark`, if one whose calls the app ran has the
-    /// name it says and called the command, and no other does: programs of
-    /// one terminal have the same name.
+    /// The client that left `mark`, if the app knows of one.
     fn left_by(&self, mark: &Mark) -> Option<Named> {
         let dukui_actions_protocol::By::Client { name } = &mark.by else { return None };
-        let is = |began: &&Began| began.who.name == *name && began.action == mark.action;
-        let mut left = self.began.values().filter(is);
-        let first = left.next()?;
-        left.all(|other| other.client == first.client).then(|| first.who.clone())
+        self.caller(name, &mark.action).cloned()
+    }
+
+    /// The client called `name` whose call of `action` the app ran, if no
+    /// other client is meant as well: programs of one terminal have the same
+    /// name.
+    pub(super) fn caller(&self, name: &str, action: &str) -> Option<&Named> {
+        let is = |began: &&Began| began.who.name == name && began.action == action;
+        let mut called = self.began.values().filter(is);
+        let first = called.next()?;
+        called.all(|other| other.client == first.client).then_some(&first.who)
     }
 }
 

@@ -761,6 +761,7 @@ for-clients-card-note-text = Its text
 for-clients-card-button = Button
 for-clients-card-notes = Removed
 for-clients-card-back = To put it back
+for-clients-card-ends = Is turned off by this
 for-clients-card-by-hand = You change it yourself. “Changed lately” does not list it.
 for-clients-left-out-label = Left out
 for-clients-left-out = { $count ->

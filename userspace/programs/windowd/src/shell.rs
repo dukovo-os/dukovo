@@ -909,10 +909,11 @@ impl Shell {
     /// Where `popup`, which its positioner places as `positioner` has
     /// it, goes: as the positioner asks, flipped, slid or resized as
     /// it lets, to lie in the work area of the screen most of its window
-    /// is on, or of its panel's. The place is from its parent's corner, as the program reckons it. A
-    /// popup of a window that has not shown yet goes as asked. One of the
-    /// window the person works in is clear of the keyboard on the screen; that
-    /// of another would tell its program where the keyboard is.
+    /// is on, or of its panel's. The place is from its parent's corner, as the
+    /// program reckons it. A popup of a window that has not shown yet goes as
+    /// asked. One of the window the person works in is clear of the keyboard on
+    /// the screen; that of another would tell its program where the keyboard
+    /// is.
     fn place_popup(
         &self,
         popup: &PopupSurface,

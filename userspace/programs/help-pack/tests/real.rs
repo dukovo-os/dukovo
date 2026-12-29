@@ -69,7 +69,13 @@ const ASKED: &[(&str, &str)] = &[
     ("how do I take a picture of the screen", "take-a-picture-of-the-screen"),
     ("print screen", "take-a-picture-of-the-screen"),
     ("turn off notifications", "quiet-an-app"),
+    ("take back a permission", "change-what-an-app-may-do"),
+    ("is my computer safe", "check-how-safe-this-computer-is"),
+    ("security check", "check-how-safe-this-computer-is"),
     ("keybord layout", "add-a-keyboard-layout"),
+    ("connect an ai assistant", "connect-an-ai-assistant"),
+    ("how do i set up an mcp server", "connect-an-ai-assistant"),
+    ("keep an ai agent out of my files", "run-an-ai-assistant-in-a-box"),
     ("backup(8)", "backup(8)"),
     ("screen reader", "screen-reader"),
 ];

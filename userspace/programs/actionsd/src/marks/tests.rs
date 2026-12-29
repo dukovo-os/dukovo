@@ -32,7 +32,11 @@ fn numbers(marks: &Marks, asked: &[u64]) -> Option<Vec<u64>> {
 fn record(action: &str, at: u64) -> Record {
     Record {
         at,
-        by: By::Client { name: "Terminal's client".into(), owner: Owner::Terminal },
+        by: By::Client {
+            name: "Terminal's client".into(),
+            owner: Owner::Terminal,
+            key: String::new(),
+        },
         app: Some(InApp { key: key("notes"), name: "Notes".into() }),
         what: What::Call {
             action: action.into(),

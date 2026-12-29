@@ -45,6 +45,7 @@ mod access;
 mod list;
 mod noes;
 pub mod pace;
+mod page;
 mod refusals;
 #[cfg(test)]
 mod tests;
@@ -94,6 +95,9 @@ pub struct Request<'a> {
     pub own: Option<&'a App>,
     /// What it asks.
     pub asks: Asks<'a>,
+    /// The number of the call, which no other has. One that is asked about
+    /// again, as when its app says what it does, is still one.
+    pub number: u64,
 }
 
 /// What a client asks.
@@ -254,6 +258,8 @@ pub struct Grants {
     refusals: Refusals,
     /// Whether clients of other login sessions may ask.
     remotes: bool,
+    /// Whether each change is asked about, also a relaxed one.
+    asks_each: bool,
     /// The clients a manager said yes to.
     managed: Vec<Against>,
     /// The account's rule, and when it was told.
@@ -270,6 +276,8 @@ pub struct Grants {
 struct Stored {
     version: Version<VERSION>,
     remotes: bool,
+    #[serde(default)]
+    asks_each: bool,
     clients: Vec<StoredClient>,
     #[serde(default)]
     boxes: Vec<StoredBox>,
@@ -356,6 +364,7 @@ impl Grants {
             clients: clients.collect(),
             noes: Noes(stored.noes),
             remotes: stored.remotes,
+            asks_each: stored.asks_each,
             managed: stored.managed,
             ..Grants::default()
         };
@@ -388,6 +397,7 @@ impl Grants {
         let stored = Stored {
             version: Version,
             remotes: self.remotes,
+            asks_each: self.asks_each,
             clients: clients.collect(),
             boxes: boxes.collect(),
             noes: self.noes.lasting(),
@@ -538,7 +548,8 @@ impl Grants {
         if self.noes.cover(against, &covers) {
             return Err(Told::NotAllowed);
         }
-        let asked = match goes(access, app, action, carries, keeps, now) {
+        let when = (now, request.number);
+        let asked = match goes(access, app, action, carries, keeps, self.asks_each, when) {
             Ok(()) => {
                 if let Some(granted) = access.app(&app.key) {
                     granted.used = now.wall;
@@ -602,8 +613,10 @@ impl Grants {
             // The person did not see these, so they refused nothing.
             Answer::Waited => return Some(Told::NotAnswered),
             Answer::Away => return Some(Told::Away),
-            // The system refused, and no card showed.
-            Answer::NotAllowed => return Some(Told::TheSystemDoesNot),
+            // The system refused, and no card showed. A client that asks on
+            // tries which windows or apps there are, of which it is to hear
+            // only what the person lets it.
+            Answer::NotAllowed => Told::TheSystemDoesNot,
             Answer::Refused | Answer::Closed => Told::Declined,
             Answer::Unanswered => Told::NotAnswered,
             Answer::Never | Answer::AskManager => Told::NotAllowed,
@@ -807,8 +820,12 @@ impl Grants {
     }
 
     /// Whether the person always says yes to the card about `left`. It
-    /// ends with the client's grant, and once the client reads anything.
+    /// ends with the client's grant, and once the client reads anything, and
+    /// counts for nothing while each change is asked about.
     pub fn always(&mut self, left: &Left<'_>, now: Now) -> bool {
+        if self.asks_each {
+            return false;
+        }
         let Some(access) = self.clients.get_mut(left.who) else { return false };
         if left.who.lasts() {
             self.unsaved |= access.lapses(now);
@@ -972,20 +989,22 @@ fn offer(apps: &[Granted], app: &App, own: Option<&App>, now: Now) -> Offered {
 }
 
 /// Whether a call of `action` of `app`, which the client may use, goes with
-/// no card, and what a card would ask.
+/// no card, and what a card would ask. With `asks_each` no change does.
 fn goes(
     access: &mut Access,
     app: &App,
     action: &Action,
     carries: &Carries,
     keeps: Keeps<'_>,
-    now: Now,
+    asks_each: bool,
+    (now, number): (Now, u64),
 ) -> Result<(), Asked> {
     let sends_out = app.actions.sends_out;
     let has_read = !access.reads.is_empty();
     let class = action.class_at(risk(app, action));
     let is_over = keeps == Keeps::InConversation { conversation: None };
-    let relaxes = class != Class::AlwaysAsked && !is_over;
+    let relaxes =
+        class != Class::AlwaysAsked && !is_over && !(asks_each && class == Class::Changes);
     let asks = match class {
         // What reads or shows needs no card, unless the ID it names is one
         // the client made up or changed, in an app that could send it on.
@@ -1017,13 +1036,13 @@ fn goes(
             Some(read_since) if carries.data => !read_since,
             // One too many a minute is asked about as one that carries.
             Some(_) => {
-                may_carry = has_read && !access.goes_quietly(now.tick);
+                may_carry = has_read && !access.goes_quietly(now.tick, number);
                 !may_carry
             }
         };
         if goes {
             // Nobody looks at each change of a client that was let go on.
-            often = class == Class::Changes && !access.changes_on(now.tick);
+            often = class == Class::Changes && !access.changes_on(now.tick, number);
             if !often {
                 return Ok(());
             }

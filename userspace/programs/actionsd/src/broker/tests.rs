@@ -18,6 +18,7 @@ use crate::told::Told;
 
 mod boxes;
 mod data;
+mod page;
 mod stopped;
 
 const ME: u32 = 1000;
@@ -343,10 +344,15 @@ impl World {
 
     /// What the request `ask` is answered that Settings makes.
     fn shown(&mut self, ask: &Value) -> Vec<Value> {
+        let conn = self.settings();
+        self.answers(conn, ask)
+    }
+
+    /// A connection of Settings', which runs as the process 210.
+    fn settings(&mut self) -> Conn {
         let settings = process(210, "/system/commands/settings", SETTINGS);
         let authd = Process { user: 0, login: 0, ..process(5, "/system/commands/authd", AUTHD) };
-        let conn = self.greets(actions(211, vec![settings, authd]), Greeting::Manage);
-        self.answers(conn, ask)
+        self.greets(actions(211, vec![settings, authd]), Greeting::Manage)
     }
 
     /// All that `ask` on the connection `conn` is answered.

@@ -23,6 +23,9 @@
 //! a soft red ground. `.hold(..)` runs the command only after a press that
 //! long (`hold`).
 //!
+//! `.warns()` has a border and words in the color of a warning, for a button
+//! that ends at once what others do and destroys nothing.
+//!
 //! `.pill(..)` is a button with round ends and small words, one of several
 //! ways on from a page (`pill`).
 //!
@@ -225,6 +228,16 @@ impl<C, G: Commands> Button<C, G> {
     #[must_use]
     pub fn destructive(mut self) -> Button<C, G> {
         self.destructive = true;
+        self
+    }
+
+    /// Has a border and words in the color of a warning: for the one button of
+    /// a page that ends at once what others do, and that destroys nothing, such
+    /// as "Stop all AI clients". The color alone tells nobody: the label says
+    /// what it ends. What cannot be brought back is `.destructive()`.
+    #[must_use]
+    pub fn warns(mut self) -> Button<C, G> {
+        self.emphasis = Emphasis::Warning;
         self
     }
 
@@ -735,7 +748,9 @@ impl AnyWidget for ButtonWidget {
                 match self.emphasis() {
                     Emphasis::Prominent => cx.paint_children_on_highlight(painter),
                     Emphasis::Destructive => paint_on_face(cx, painter, Face::Rest),
-                    Emphasis::Plain | Emphasis::Primary => paint_on_face(cx, painter, face),
+                    Emphasis::Plain | Emphasis::Primary | Emphasis::Warning => {
+                        paint_on_face(cx, painter, face);
+                    }
                 }
                 return;
             }

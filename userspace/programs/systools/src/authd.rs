@@ -259,6 +259,9 @@ struct Client {
     /// The screen session whose window server it is the connection of, to be
     /// asked about what the person did (ADR 1272).
     presses: Option<u64>,
+    /// Whether the person stopped the AI clients of that session, as this
+    /// window server last said (ADR 1271).
+    clients_stopped: bool,
     /// The lease of a page, which lives as long as this connection (ADR
     /// 1272).
     lease: Option<plans::Lease>,
@@ -4383,6 +4386,7 @@ impl Client {
             answer_fds: Vec::new(),
             screen_events: false,
             presses: None,
+            clients_stopped: false,
             lease: None,
             plan: None,
             unlocking: None,

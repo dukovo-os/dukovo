@@ -168,15 +168,49 @@ pub enum Step {
     AtUse,
 }
 
+/// Why this Dukovo gives a permission to no app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fixed {
+    /// What would give it is not made yet.
+    NotYet,
+    /// It is an administrator's to give, for which there is no way yet.
+    Administrators,
+}
+
+impl Fixed {
+    /// Why, for the error of a program, which names the permission before it.
+    fn after_the_name(self) -> &'static str {
+        match self {
+            Fixed::NotYet => "which this version of Dukovo cannot give yet",
+            Fixed::Administrators => "which only an administrator gives, and not yet to apps",
+        }
+    }
+
+    /// Why, as a sentence for the person. It stands under what the permission
+    /// lets an app do, so it has no name of a permission.
+    #[must_use]
+    pub fn said(self) -> &'static str {
+        match self {
+            Fixed::NotYet => "This version of Dukovo cannot allow this yet.",
+            Fixed::Administrators => {
+                "Only an administrator can allow this, and there is no way to do it for an app yet."
+            }
+        }
+    }
+}
+
+/// Why this Dukovo gives `permission` to no app, where that is so.
+#[must_use]
+pub fn fixed(permission: &Permission) -> Option<Fixed> {
+    if permission.reserved_until.is_some() || NOT_YET.contains(&permission.name) {
+        return Some(Fixed::NotYet);
+    }
+    (permission.tier == Tier::Admin).then_some(Fixed::Administrators)
+}
+
 /// Whether a permission can be given by this Dukovo at all, and why not.
 pub fn givable(permission: &Permission) -> Result<(), String> {
-    if permission.reserved_until.is_some() || NOT_YET.contains(&permission.name) {
-        return Err("which this version of Dukovo cannot give yet".into());
-    }
-    if permission.tier == Tier::Admin {
-        return Err("which only an administrator gives, and not yet to apps".into());
-    }
-    Ok(())
+    fixed(permission).map_or(Ok(()), |why| Err(why.after_the_name().into()))
 }
 
 /// What to do about the permission `name` that app `id` asks for with
@@ -499,6 +533,19 @@ mod tests {
             ["documents=read"],
             "a folder given to read is read, whatever was asked"
         );
+    }
+
+    #[test]
+    fn why_nobody_can_give_a_permission_is_a_sentence_without_its_name() {
+        let kept: Vec<_> =
+            permissions::LIST.iter().filter_map(|its| Some((its, fixed(its)?))).collect();
+        assert!(kept.iter().any(|(_, why)| *why == Fixed::NotYet));
+        assert!(kept.iter().any(|(_, why)| *why == Fixed::Administrators));
+        for (permission, why) in kept {
+            let said = why.said();
+            assert!(!said.contains(permission.name) && said.ends_with('.'), "{said}");
+            assert!(givable(permission).is_err(), "{}", permission.name);
+        }
     }
 
     #[test]

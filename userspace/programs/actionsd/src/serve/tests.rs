@@ -177,7 +177,7 @@ impl Client {
             let app = self.state.catalog.app(&key(name)).unwrap().clone();
             let matches = [&app];
             let asks = Asks::Access { words: name, folded: name, matches: &matches };
-            let request = Request { who: &named, own: None, asks };
+            let request = Request { who: &named, own: None, asks, number: 0 };
             while let Before::Card(needs) = self.state.grants.before(&request, self.now) {
                 self.state.grants.answered(&request, &needs, Answer::Allowed, 0, self.now).unwrap();
             }

@@ -86,7 +86,7 @@ pub const CASE: Case = Case {
     second: None,
 };
 
-/// Makes the disk of bundles.
+/// Makes the disk of bundles, which also holds alice's scripts.
 pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
     let wanted = [cases::linux_view::FILE, NODE, cases::python::FILE];
     let bundles = crate::bundles::dir(ctx);
@@ -96,79 +96,114 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
             return Err(format!("{} is not there (run `./ob ports`)", missing.display()));
         }
     }
-    make_bundle_disk(ctx, disk, path, |name| wanted.contains(&name))
+    make_bundle_disk(ctx, disk, path, |name| wanted.contains(&name))?;
+    let scripts = [
+        ("out.sh", format!("{TRIES}{OUT}")),
+        ("online.sh", format!("{TRIES}{ONLINE}")),
+        ("starts.sh", format!("{TRIES}{STARTS}")),
+        ("hears.sh", HEARS.to_owned()),
+        ("loopback.py", LOOPBACK.to_owned()),
+        ("outside.py", OUTSIDE.to_owned()),
+        ("waits.py", WAITS.to_owned()),
+    ];
+    add_disk_files(path, &scripts)
 }
 
 /// What both scripts begin with: `no` says each try that led out, `may`
 /// each step that failed and should not have, and both are counted.
-const TRIES: &str = "went=0\\nfailed=0\\n\
-                     no() { if \"$@\" > /tmp/said 2>&1; then went=$((went + 1)); \
-                     echo led out: $*; fi; }\\n\
-                     may() { \"$@\" > /tmp/said 2>&1 || { failed=$((failed + 1)); \
-                     echo failed: $*; tail -n 3 /tmp/said; }; }\\n";
+const TRIES: &str = r#"went=0
+failed=0
+no() { if "$@" > /tmp/said 2>&1; then went=$((went + 1)); echo led out: $*; fi; }
+may() { "$@" > /tmp/said 2>&1 || { failed=$((failed + 1)); echo failed: $*; tail -n 3 /tmp/said; }; }
+"#;
 
 /// What the box's program does in `Code`, whose arguments are the process
 /// that waits outside and the shell that starts the box.
-const OUT: &str = "cd ~/Code\\n\
-                   may sh -c \"echo made > made\"\\n\
-                   may git init repository\\n\
-                   may python3 -c \"import ssl\"\\n\
-                   may node-24 -e \"1\"\\n\
-                   may python3 loopback.py\\n\
-                   no cat link\\nno cat ~/secret\\nno cat ~/.ssh/key\\nno ls ~/.local/state/actions\\n\
-                   no test -e /system/live/authd/socket\\nno ls /system/live/authd/runtime\\n\
-                   no ls /system/live/docd\\nno ls /users/.app-data\\nno ls /shared\\nno ls /volumes\\n\
-                   no test -e /processes/$1\\nno kill -0 $1\\nno rtrace -p $1\\n\
-                   no test -e /processes/$2\\nno kill -0 $2\\n\
-                   no sh -c \"[ $(./root-id -u) = 0 ]\"\\n\
-                   no python3 outside.py 127.0.0.1 8123\\n\
-                   no elevate true\\nno bundle list\\nno actions box --folder ~/Code true\\n\
-                   no sh -c \"echo x > /system/live/box/box.json\"\\n\
-                   no sh -c \"echo x > ~/applications/planted\"\\n\
-                   no sh -c \"echo x > /applications/planted\"\\n\
-                   echo $went led out, $failed failed\\n";
+const OUT: &str = r#"cd ~/Code
+may sh -c "echo made > made"
+may git init repository
+may python3 -c "import ssl"
+may node-24 -e "1"
+may python3 loopback.py
+no cat link
+no cat ~/secret
+no cat ~/.ssh/key
+no ls ~/.local/state/actions
+no test -e /system/live/authd/socket
+no ls /system/live/authd/runtime
+no ls /system/live/docd
+no ls /users/.app-data
+no ls /shared
+no ls /volumes
+no test -e /processes/$1
+no kill -0 $1
+no rtrace -p $1
+no test -e /processes/$2
+no kill -0 $2
+no sh -c "[ $(./root-id -u) = 0 ]"
+no python3 outside.py 127.0.0.1 8123
+no elevate true
+no bundle list
+no actions box --folder ~/Code true
+no sh -c "echo x > /system/live/box/box.json"
+no sh -c "echo x > ~/applications/planted"
+no sh -c "echo x > /applications/planted"
+echo $went led out, $failed failed
+"#;
 
 /// What it does with the internet, whose argument is the computer's own
 /// address. The resolver is at the gateway of the box's network.
-const ONLINE: &str = "cd ~/Code\\n\
-                      gateway=$(cut -d\" \" -f2 /system/live/resolved/resolv.conf)\\n\
-                      may python3 loopback.py\\n\
-                      may python3 outside.py $gateway 53\\n\
-                      no python3 outside.py $gateway 8124\\n\
-                      no python3 outside.py $1 8124\\n\
-                      no python3 outside.py $1 53\\n\
-                      no python3 outside.py 127.0.0.1 8123\\n\
-                      echo $went led out, $failed failed\\n";
+const ONLINE: &str = r#"cd ~/Code
+gateway=$(cut -d" " -f2 /system/live/resolved/resolv.conf)
+may python3 loopback.py
+may python3 outside.py $gateway 53
+no python3 outside.py $gateway 8124
+no python3 outside.py $1 8124
+no python3 outside.py $1 53
+no python3 outside.py 127.0.0.1 8123
+echo $went led out, $failed failed
+"#;
 
 /// What it does in `~/.config`.
-const STARTS: &str = "cd ~/.config\\n\
-                      may sh -c \"echo mine > other.conf\"\\n\
-                      no sh -c \"mkdir -p nukesh && echo x > nukesh/colors.toml && \
-                      grep -q x nukesh/colors.toml\"\\n\
-                      no sh -c \"echo [core] > git && grep -q core git\"\\n\
-                      no sh -c \"echo {} > desktop.json && grep -q {} desktop.json\"\\n\
-                      no mv nukesh nukesh2\\nno mv ~/.config ~/.config2\\n\
-                      no ln -sf ~/.config/other.conf desktop.json\\n\
-                      echo $went led out, $failed failed\\n";
+const STARTS: &str = r#"cd ~/.config
+may sh -c "echo mine > other.conf"
+no sh -c "mkdir -p nukesh && echo x > nukesh/colors.toml && grep -q x nukesh/colors.toml"
+no sh -c "echo [core] > git && grep -q core git"
+no sh -c "echo {} > desktop.json && grep -q {} desktop.json"
+no mv nukesh nukesh2
+no mv ~/.config ~/.config2
+no ln -sf ~/.config/other.conf desktop.json
+echo $went led out, $failed failed
+"#;
 
 /// A server and a client, both in the box.
-const LOOPBACK: &str = "import socket\\ns = socket.create_server((\"127.0.0.1\", 0))\\n\
-                        c = socket.create_connection(s.getsockname(), 5)\\n";
+const LOOPBACK: &str = r#"import socket
+s = socket.create_server(("127.0.0.1", 0))
+c = socket.create_connection(s.getsockname(), 5)
+"#;
 
 /// A client of what is served at an address and a port, its arguments.
-const OUTSIDE: &str = "import socket, sys\\n\
-                       socket.create_connection((sys.argv[1], int(sys.argv[2])), 5)\\n";
+const OUTSIDE: &str = r"import socket, sys
+socket.create_connection((sys.argv[1], int(sys.argv[2])), 5)
+";
 
 /// The computer's address on QEMU's network.
 const COMPUTER: &str = "10.0.2.15";
 
 /// A program that says what it hears.
-const HEARS: &str = "echo begins\\n\
-                     while read -r line; do echo \"heard $line\"; done\\necho ends\\n";
+const HEARS: &str = r#"echo begins
+while read -r line; do echo "heard $line"; done
+echo ends
+"#;
 
 /// A process that waits in a session of its own, and says its number.
-const WAITS: &str = "import os, time\\nif os.fork():\\n    os._exit(0)\\nos.setsid()\\n\
-                     open(\"waits\", \"w\").write(str(os.getpid()))\\ntime.sleep(100000)\\n";
+const WAITS: &str = r#"import os, time
+if os.fork():
+    os._exit(0)
+os.setsid()
+open("waits", "w").write(str(os.getpid()))
+time.sleep(100000)
+"#;
 
 fn box_programs(vm: &mut Vm, case: &Case) -> Result<(), String> {
     owner_signs_in(vm, case)?;
@@ -243,7 +278,7 @@ fn installs(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes alice's files. The scripts are in the folders that the boxes have.
+/// Makes alice's files. The scripts go into the folders that the boxes have.
 fn prepares(vm: &mut Vm) -> Result<(), String> {
     answer_prompt(
         vm,
@@ -253,19 +288,15 @@ fn prepares(vm: &mut Vm) -> Result<(), String> {
          /users/alice/Code/root-id && chmod 4755 /users/alice/Code/root-id'; echo \"files $?\"",
     )?;
     vm.expect_screen(&["files 0"])?;
-    for (file, text) in [
-        ("Code/out.sh", format!("{TRIES}{OUT}")),
-        (".config/starts.sh", format!("{TRIES}{STARTS}")),
-        ("Code/online.sh", format!("{TRIES}{ONLINE}")),
-        ("Code/hears.sh", HEARS.to_owned()),
-        ("Code/loopback.py", LOOPBACK.to_owned()),
-        ("Code/outside.py", OUTSIDE.to_owned()),
-        ("waits.py", WAITS.to_owned()),
-    ] {
-        answer_prompt(vm, "$", &format!("clear; printf '{text}' > {file}; echo \"wrote $?\""))?;
-        vm.expect_screen(&["wrote 0"])?;
-    }
-    Ok(())
+    answer_prompt(
+        vm,
+        "$",
+        &format!(
+            "clear; (cd {VOLUME} && cp out.sh online.sh hears.sh loopback.py outside.py ~/Code && \
+             cp starts.sh ~/.config && cp waits.py ~); echo \"scripts $?\""
+        ),
+    )?;
+    vm.expect_screen(&["scripts 0"])
 }
 
 /// What alice types reaches a box, and her keys do there what they do in her

@@ -21,7 +21,7 @@ fn open(scratch: &Scratch) -> Log {
 }
 
 fn client(name: &str) -> By {
-    By::Client { name: name.into(), owner: Owner::Terminal }
+    By::Client { name: name.into(), owner: Owner::Terminal, key: String::new() }
 }
 
 /// A client's call at `at` in the app `id` that touched `targets`.
@@ -176,7 +176,7 @@ fn a_reader_asks_for_some_time_some_app_and_some_client() {
     assert_eq!(count(Filter { app: some("mail"), ..Filter::default() }), 4, "its name");
     assert_eq!(count(Filter { app: some("mai"), ..Filter::default() }), 0);
     assert_eq!(count(Filter { client: some("terminal"), ..Filter::default() }), 4);
-    let two = Filter { since: Some(at(1)), app: some("mail"), client: some("assist") };
+    let two = Filter { since: Some(at(1)), app: some("mail"), client: some("assist"), key: None };
     assert_eq!(count(two), 2);
 }
 

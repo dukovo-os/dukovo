@@ -32,7 +32,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::Clock;
-use super::quiet::{Hand, Quieting};
+use super::quiet::{Hand, Quieting, Turn};
 use super::senders::Owner;
 use super::times::{DAY, Due, Timed, take_due};
 use crate::util;
@@ -144,6 +144,7 @@ struct KeptFile {
 struct SettingsFile {
     settings: Settings,
     hand: Option<Hand>,
+    turn: Option<Turn>,
     asked: BTreeMap<Group, u8>,
     cleared: BTreeSet<u64>,
     seen: BTreeSet<u64>,
@@ -204,9 +205,10 @@ impl Store {
     /// Reads the account's store in `folder`, whose pictures are in `live`
     /// when they are not to be on the disk.
     pub fn read(folder: PathBuf, live: PathBuf, clock: Clock, zone: &TimeZone) -> Store {
-        let SettingsFile { mut settings, hand, asked, cleared, seen } =
+        let SettingsFile { mut settings, hand, turn, asked, cleared, seen } =
             read_or_set_aside(&folder, SETTINGS_FILE);
         settings.do_not_disturb.now = None;
+        settings.do_not_disturb.turned = None;
         settings.apps.entry(Group::System).or_default().may_be_critical = true;
         let mut store = Store {
             folder,
@@ -217,7 +219,7 @@ impl Store {
             timed: Vec::new(),
             soonest: None,
             settings,
-            quiet: Quieting { hand, ..Quieting::default() },
+            quiet: Quieting { hand, turn, ..Quieting::default() },
             asked,
             crowds: HashMap::new(),
             held: 0,
@@ -576,12 +578,22 @@ impl Store {
         let mut gone = Vec::new();
         let quiet = &mut self.settings.do_not_disturb;
         match change {
-            Change::DoNotDisturb(to) => self.quiet.switch(to, quiet, clock.seconds(), zone),
+            Change::DoNotDisturb(to) => {
+                self.quiet.turns(to, None, quiet, (clock.seconds(), zone));
+            }
+            Change::DoNotDisturbFor { to, client } => {
+                self.quiet.turns(to, Some(client), quiet, (clock.seconds(), zone));
+            }
+            Change::DoNotDisturbBack => {
+                if !self.quiet.turns_back() {
+                    return Err("do not disturb was not turned by hand since".into());
+                }
+            }
             Change::Schedule(mut schedule) => {
                 schedule.as_ref().map_or(Ok(()), notifications::Schedule::check)?;
                 if matches!(self.quiet.hand, Some(Hand::Off(_))) {
                     // It was off for a stretch of the old schedule.
-                    self.quiet.hand = None;
+                    (self.quiet.hand, self.quiet.turn) = (None, None);
                 }
                 if let Some(schedule) = &mut schedule {
                     // As many as were sent would be kept and told.
@@ -685,7 +697,9 @@ impl Store {
     /// The settings, with what holds at `at` by them.
     pub fn settings(&self, at: i64, zone: &TimeZone) -> Settings {
         let mut settings = self.settings.clone();
-        settings.do_not_disturb.now = self.quiet.now(&settings.do_not_disturb, at, zone);
+        let now = self.quiet.now(&settings.do_not_disturb, at, zone);
+        settings.do_not_disturb.turned = self.quiet.turned(now.is_some(), at);
+        settings.do_not_disturb.now = now;
         settings
     }
 
@@ -814,9 +828,11 @@ impl Store {
         if unwritten.settings {
             let mut settings = self.settings.clone();
             settings.do_not_disturb.now = None;
-            let (hand, asked) = (self.quiet.hand, self.asked.clone());
+            settings.do_not_disturb.turned = None;
+            let (hand, turn) = (self.quiet.hand, self.quiet.turn.clone());
+            let asked = self.asked.clone();
             let (cleared, seen) = (self.cleared.clone(), self.seen.clone());
-            let file = SettingsFile { settings, hand, asked, cleared, seen };
+            let file = SettingsFile { settings, hand, turn, asked, cleared, seen };
             written = self.write_json(SETTINGS_FILE, &file, true);
         }
         if unwritten.kept && on_the_disk {

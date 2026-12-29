@@ -419,6 +419,25 @@ fn a_folder_around_docd_s_own_cannot_be_moved_away() {
 }
 
 #[test]
+fn what_put_back_goes_by_is_not_written_by_an_app_with_the_folder_around_it() {
+    let mut world = World::new("notes");
+    let notes = ".local/state/settings-file";
+    fs::create_dir_all(world.path(&format!("home/{notes}"))).unwrap();
+    world.write(&format!("home/{notes}/changed.json"), "{}");
+    let store = world.folder.0.join("store/2");
+    world.app.run = 2;
+    world.tree = Tree::new(world.common.clone(), world.app.clone(), store, 0).unwrap();
+    let number = world.hand("home/.local/state", true);
+    let state = world.walk(number, "state").unwrap();
+    let folder = world.walk(state, "settings-file").unwrap();
+    let file = world.walk(folder, "changed.json").unwrap();
+    assert_eq!(refused(world.tree.open(file, true)), libc::EACCES);
+    assert_eq!(refused(world.tree.remove(folder, "changed.json", false)), libc::EACCES);
+    let away = world.tree.rename((state, "settings-file"), (state, "other"), false);
+    assert_eq!(refused(away), libc::EACCES);
+}
+
+#[test]
 fn what_is_taken_back_is_out_of_reach_though_it_is_open() {
     let mut world = World::new("taken-back");
     world.write("home/work/a.txt", "one");

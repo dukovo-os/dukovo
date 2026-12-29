@@ -680,7 +680,7 @@ impl Calls {
         let Call { call, client, action, arguments, .. } = &open.call;
         self.watches.see(runtime);
         let (answer, reads) = context::reads_of(|| runtime.ask(to, action, arguments));
-        self.watches.asked((action, arguments), to, &reads);
+        self.watches.asked((action, arguments), to, &reads, &answer);
         match answer {
             Err(why) => Err(Halt::ends(End::Refused { why })),
             Ok(Answer::Now(answer)) => Err(Halt::ends(answered(answer))),

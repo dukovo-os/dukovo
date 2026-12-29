@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use dukui::DesktopAct;
 use dukui::shell::{Acted, ShellDesktops};
 use dukui::testing::{Answer, CallResult, TestCall};
-use notifications::{Action, Notification, Request, Told};
+use notifications::{Action, Asker, Change, Notification, Request, Switch, Told};
 use serde_json::{Value, json};
 
 use super::notes::{came, linked, note, tell_on};
@@ -193,6 +193,18 @@ fn what_is_the_desktop_s_own_goes_the_way_of_the_person_s_press() {
 }
 
 #[test]
+fn a_lock_and_a_sign_out_that_sessiond_refuses_are_no_success() {
+    let mut stage = stage();
+    sessiond(&stage, |_| "error the screen is held\n");
+    stage.app.acts_come_to(Acted::Yours);
+    for command in ["lock", "sign-out"] {
+        let result = call(&mut stage, command, json!({}));
+        assert!(result.is_error(), "{command}: {result:?}");
+        assert!(result.text().contains("the screen is held"), "{command}: {result:?}");
+    }
+}
+
+#[test]
 fn a_desktop_s_name_is_kept_by_the_desktop() {
     let mut stage = stage();
     stage.app.acts_come_to(Acted::Yours);
@@ -237,14 +249,25 @@ fn the_screen_gets_no_darker_than_ten_percent() {
 }
 
 #[test]
-fn a_low_volume_is_always_asked_while_the_screen_reader_speaks() {
-    for (reader, asked) in [("ok on\n", true), ("ok off\n", false)] {
+fn a_low_volume_is_always_asked_unless_the_screen_reader_is_known_to_be_off() {
+    for (reader, asked) in [("ok on\n", true), ("ok off\n", false), ("error busy\n", true)] {
         let mut stage = stage();
         sessiond(&stage, move |line| if line == "reader" { reader } else { "ok\n" });
         stage.app.relax_for_client("Test", "desktop.set-volume");
         let _call = stage.app.mcp_call("desktop.set-volume", json!({ "percent": 5 }));
         assert_eq!(stage.app.card().is_some(), asked, "{reader}");
     }
+}
+
+#[test]
+fn what_takes_high_contrast_away_is_always_asked_and_says_so() {
+    let mut stage = stage();
+    stage.app.relax_for_client("Test", "desktop.set-dark");
+    let look = ShellLook { scheme: Scheme::HighContrast, text_size: 100 };
+    stage.app.tell_shell(ShellEvent::Look(look));
+    let _call = stage.app.mcp_call("desktop.set-dark", json!({ "on": true }));
+    let card = stage.app.card().expect("the person is asked");
+    assert!(card.text.contains("High contrast"), "{}", card.text);
 }
 
 #[test]
@@ -256,6 +279,33 @@ fn the_dark_theme_a_client_turns_is_noted_for_putting_back() {
         noted.notes().last().map(|note| &note.who),
         Some(settings_file::lately::Who::Client { name, .. }) if name == "Test"
     ));
+}
+
+#[test]
+fn what_the_person_changes_beside_a_client_is_not_noted_as_the_clients() {
+    let mut stage = stage();
+    let file = stage.home.join(settings_file::windows::PERSONAL);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    // The person's own program holds the file as the client's call comes, and
+    // writes another setting before it lets go.
+    let (holds, held) = std::sync::mpsc::channel();
+    let theirs = std::thread::spawn({
+        let file = file.clone();
+        move || {
+            settings_file::change(&file, |_| {
+                holds.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(400));
+                Ok(Some(r#"{ "windows": { "gaps": false } }"#.to_owned()))
+            })
+        }
+    });
+    held.recv().unwrap();
+    assert!(call(&mut stage, "set-dark", json!({ "on": false })).is_ok());
+    theirs.join().unwrap().unwrap();
+    let noted = settings_file::lately::Lately::read(&stage.home).unwrap();
+    let keys: Vec<_> = noted.notes().iter().flat_map(|note| &note.keys).collect();
+    let [only] = keys[..] else { panic!("{keys:?}") };
+    assert_eq!(only.key, ["look", "theme"]);
 }
 
 #[test]
@@ -271,7 +321,7 @@ fn a_look_says_no_title_and_a_private_window_is_not_named() {
 }
 
 #[test]
-fn notifications_with_codes_are_left_out_and_counted() {
+fn notifications_with_codes_are_left_out_and_counted_on_the_card_alone() {
     let mut stage = stage();
     came(&mut stage, note(1, "mail", "Ana", "See you on Thursday"));
     came(&mut stage, note(2, "mail", "Bank", "Your code is 482913"));
@@ -281,8 +331,8 @@ fn notifications_with_codes_are_left_out_and_counted() {
     stage.app.answer_card(Answer::Allow);
     stage.app.settle();
     let said = call_.result().structured().unwrap().clone();
-    assert_eq!(said["left-out"], 1, "{said}");
-    assert!(!said.to_string().contains("482913"), "{said}");
+    let told: Vec<_> = said.as_array().unwrap().iter().map(|note| &note["id"]).collect();
+    assert_eq!(told, [&json!("1")], "nothing says that there is another: {said}");
     let gone = stage.app.mcp_call("desktop.clear-notifications", json!({ "ids": [2] }));
     assert!(stage.app.card().is_none());
     assert!(gone.result().is_error());
@@ -494,13 +544,35 @@ fn sets(word: &str) -> Value {
     }
 }
 
+/// The services that keep the power mode and do not disturb say in Settings who
+/// changed them.
+#[test]
+fn a_service_that_keeps_who_changed_its_setting_is_told_which_client_did() {
+    let mut stage = stage();
+    let asked = sessiond(&stage, |_| "ok\n");
+    let result = call(&mut stage, "set-power-mode", sets("power-mode"));
+    assert!(!result.is_error(), "{}", result.text());
+    let line = lines(&asked).pop().unwrap();
+    let client = Asker::of(line.strip_prefix("power-mode saver by ").unwrap()).unwrap();
+    assert_eq!(client.name(), "Test");
+
+    let notifyd = linked(&mut stage);
+    let heard = answers(notifyd, |_| Some(Told::Done));
+    let turns = stage.app.mcp_call("desktop.set-do-not-disturb", sets("do-not-disturb"));
+    stage.app.answer_card(Answer::Allow);
+    until_done(&mut stage, &turns);
+    let change = Change::DoNotDisturbFor { to: Switch::On, client };
+    assert!(heard.lock().unwrap().contains(&Request::Set { change }));
+}
+
 #[test]
 fn a_change_that_no_note_can_put_back_says_so_on_its_card() {
     for (word, _) in crate::for_clients::QUICK {
         let mut stage = stage();
         let _call = stage.app.mcp_call(&format!("desktop.set-{word}"), sets(word));
         let text = stage.app.card().unwrap().text;
-        assert_eq!(text.contains("does not list it"), word != "dark", "{word}: {text}");
+        let has_none = ["volume", "brightness"].contains(&word);
+        assert_eq!(text.contains("does not list it"), has_none, "{word}: {text}");
     }
 }
 

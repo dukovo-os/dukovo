@@ -33,3 +33,41 @@ fn every_page_of_help_that_f1_opens_is_there() {
         assert!(file.is_file(), "{}: {named}", page.id);
     }
 }
+
+/// A search in Settings has the answers that Help itself finds, read from the
+/// very pages of Help.
+#[test]
+fn a_search_has_the_answers_of_help_under_it_and_opens_help_at_one() {
+    let folder = Folder::with("", "");
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs");
+    let from = help_pack::make::Sources {
+        handbook: &docs.join("handbook/src"),
+        man: &docs.join("man"),
+        answers: &docs.join("help/answers"),
+        programs: None,
+    };
+    fs::create_dir_all(folder.files().computer.help.parent().unwrap()).unwrap();
+    fs::write(folder.files().computer.help, help_pack::make::pack(&from).unwrap()).unwrap();
+    let mut stage = Stage::opened(folder);
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("wallpaper");
+    stage.until(|app| app.names(Role::Heading).iter().any(|name| name == "Answers in Help"));
+    stage.app.resize(1040, 1000);
+    stage.app.check_accessibility();
+    stage.app.snapshot("results-help");
+    stage.app.click(Role::Link, "Open Change the wallpaper");
+    stage.app.settle();
+    let opened = stage.app.opened_links();
+    assert_eq!(opened.last().unwrap().url().as_str(), "manual://help/change-the-wallpaper");
+}
+
+/// Without its pages the search has the settings alone.
+#[test]
+fn a_search_without_the_pages_of_help_has_the_settings_alone() {
+    let mut stage = Stage::new();
+    stage.app.press("Ctrl+F");
+    stage.app.type_text("wallpaper");
+    stage.app.settle();
+    stage.app.expect_none(Role::Heading, "Answers in Help");
+    let _ = stage.app.find_containing(Role::Heading, "Results for");
+}

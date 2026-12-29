@@ -129,6 +129,13 @@ _/system/settings/timed_
 _/system/state/timed/last_
 	When it last synced, in seconds since 1970.
 
+_/system/state/timed/went-out_
+	How often it went to the internet: a line for each day and server
+	that answered, with the time of the last answer in seconds since 1970,
+	the word _time_, how many there were, and the server's name. 90 days
+	are kept, in at most 450 lines. Everyone can read it, and Settings
+	shows it (*settings*(1), *overview*).
+
 _/system/live/timed/status_
 	What *timedatectl timesync-status* shows.
 

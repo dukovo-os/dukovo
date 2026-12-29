@@ -111,6 +111,9 @@ impl Desktop {
             Does::Typed { serial, process, terminal } => {
                 consent.typed(*serial, *process, *terminal)
             }
+            Does::DidPress { serial, process, press } => {
+                consent.person_did(*serial, *process, *press)
+            }
             Does::AskRule { serial, client } => consent.ask_rule(*serial, client),
             Does::Withdraw { card } => {
                 // Its end takes it back.
@@ -263,6 +266,7 @@ fn told(told: ConsentTold) -> Option<Heard> {
             Heard::Started { serial, started: Ok(process) }
         }
         ConsentTold::WasTyped { serial, typed } => Heard::WasTyped { serial, typed },
+        ConsentTold::Did { serial, did } => Heard::DidPress { serial, did },
         ConsentTold::Rule { serial, rule } => Heard::Ruled { serial, rule },
         ConsentTold::WhoAsks { serial, app } => Heard::WhoAsks { serial, app },
         ConsentTold::AppWants(process) => Heard::AppWants { process },

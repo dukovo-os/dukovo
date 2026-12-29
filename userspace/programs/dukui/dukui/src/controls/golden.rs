@@ -31,7 +31,7 @@ use dukui_tokens::Resolved;
 use toml::Table;
 
 use super::tests::{Cmd, E, locked};
-use super::{Mark, button, card, facts, image, progress, swatch, text, toggle};
+use super::{Mark, box_line, button, card, facts, image, line_box, progress, swatch, text, toggle};
 use crate::element::{Element, Node};
 use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
@@ -371,6 +371,31 @@ fn toggles_in_their_variants() {
     .padding(8.0)
     .spacing(7.0);
     sheets("toggle", Size::new(210.0, 250.0), &view);
+}
+
+#[test]
+fn toggles_without_their_labels() {
+    let line = |name, toggle: E| box_line(text(Text::verbatim(name))).at_end(toggle);
+    let view = line_box([
+        line("Browser", toggle(true, Cmd::Pin).bare().into_element()),
+        line("Meeting", toggle(false, Cmd::Pin).bare().into_element()),
+        line("Terminal", toggle(true, Cmd::Locked).bare().into_element()),
+        line("Mail", toggle(true, Cmd::Pin).switch().bare().into_element()),
+    ]);
+    let view: E = col![view].padding(8.0);
+    sheets("toggle_bare", Size::new(210.0, 162.0), &view);
+}
+
+#[test]
+fn a_toggle_whose_label_takes_several_lines() {
+    let view: E = col![
+        toggle(true, Cmd::Pin).wrapped().width(Length::Fixed(60.0)),
+        toggle(false, Cmd::Pin).switch().wrapped().width(Length::Fixed(78.0)),
+        toggle(true, Cmd::Pin).width(Length::Fixed(60.0)),
+    ]
+    .spacing(8.0)
+    .padding(8.0);
+    sheets("toggle_wrapped", Size::new(110.0, 130.0), &view);
 }
 
 #[test]

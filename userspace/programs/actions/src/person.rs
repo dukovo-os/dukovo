@@ -59,6 +59,10 @@ pub fn ask(
             }
             Reply::Stopped { on: false } => writeln!(out, "AI clients may go on."),
             Reply::Done { said } => writeln!(out, "{}", printable(&said)),
+            // Settings reads these, which asks for JSON.
+            reply @ (Reply::Page(_) | Reply::Client(_) | Reply::Did(_)) => {
+                print_json(out, &reply, terminal)
+            }
         };
         if !wrote(written)? {
             return Ok(());

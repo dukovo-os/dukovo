@@ -671,7 +671,8 @@ impl Desk {
     }
 
     /// This desk without the pictures of others, the icons of bundles, the
-    /// person's own picture and their wallpaper: one of them may have ended the desktop.
+    /// person's own picture and their wallpaper: one of them may have ended the
+    /// desktop.
     #[must_use]
     pub fn plain(mut self) -> Desk {
         log::say(
@@ -793,6 +794,12 @@ impl Desk {
     #[must_use]
     pub fn dark(&self) -> bool {
         self.look.scheme == Scheme::Dark
+    }
+
+    /// Whether high contrast is on, which the dark and the light theme end.
+    #[must_use]
+    pub fn high_contrast(&self) -> bool {
+        self.look.scheme == Scheme::HighContrast
     }
 
     /// The screens.
@@ -1998,7 +2005,7 @@ impl Model for Desk {
                     return;
                 }
                 cx.spawn_blocking(
-                    move || set_dark(&home, dark).map_err(Text::from),
+                    move || set_dark(&home, dark).map(drop).map_err(Text::from),
                     DeskCommand::Done,
                 );
             }

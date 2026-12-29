@@ -29,7 +29,7 @@ use accounts::request::Answer;
 use radix_abi::file;
 use radix_abi::process::LoginKind;
 use session_screens::view::PowerItem;
-use supplies::mode::Mode;
+use supplies::mode::{Asker, Mode};
 use sysapi::{kernel, net};
 
 use crate::sessions::Number;
@@ -151,8 +151,9 @@ pub enum Request {
     /// NAME`.
     Volume(Option<String>),
     /// Read the power mode (anyone in a screen session), or set it (the
-    /// person in front): `power-mode`, `power-mode saver`.
-    PowerMode(Option<Mode>),
+    /// person in front): `power-mode`, `power-mode saver`, and `power-mode
+    /// saver by KEY NAME` for an AI client.
+    PowerMode(Option<(Mode, Option<Asker>)>),
     /// Make a volume safe to pull out (the person in front): `eject
     /// NAME`.
     Eject(String),
@@ -212,8 +213,15 @@ impl Request {
             ("volume", "") => Request::Volume(None),
             ("volume", rest) => Request::Volume(Some(sound_line(rest)?)),
             ("power-mode", "") => Request::PowerMode(None),
-            ("power-mode", name) => {
-                Request::PowerMode(Some(Mode::of(name).ok_or("no such power mode")?))
+            ("power-mode", rest) => {
+                let (name, client) = match rest.split_once(" by ") {
+                    Some((name, client)) => {
+                        let client = Asker::of(client).ok_or("a client is a key and a name")?;
+                        (name, Some(client))
+                    }
+                    None => (rest, None),
+                };
+                Request::PowerMode(Some((Mode::of(name).ok_or("no such power mode")?, client)))
             }
             ("eject", name) if !name.is_empty() && !name.contains(['/', '\0']) => {
                 Request::Eject(name.to_owned())
@@ -574,7 +582,14 @@ mod tests {
             ("volume mute", Request::Volume(Some("mute".into()))),
             ("volume output usb0", Request::Volume(Some("output usb0".into()))),
             ("power-mode", Request::PowerMode(None)),
-            ("power-mode saver", Request::PowerMode(Some(Mode::Saver))),
+            ("power-mode saver", Request::PowerMode(Some((Mode::Saver, None)))),
+            (
+                "power-mode full by 0f The one by the door",
+                Request::PowerMode(Some((
+                    Mode::Full,
+                    Some(Asker::new("0f", "The one by the door")),
+                ))),
+            ),
             ("eject My Stick", Request::Eject("My Stick".into())),
             ("brightness 0", Request::Brightness(Some(Brighten::To(0)))),
             ("brightness 060", Request::Brightness(Some(Brighten::To(60)))),
@@ -590,6 +605,8 @@ mod tests {
             "lock now",
             "LOCK",
             "reader loud",
+            "power-mode saver by 0f",
+            "power-mode by 0f a",
             "power off",
             "start",
             "start ../root",

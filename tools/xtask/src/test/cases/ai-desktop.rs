@@ -45,7 +45,7 @@ pub const CASE: Case = Case {
     cpu_model: None,
     qemu: MACHINE,
     script: set_up,
-    disks: super::session_sign_in::DISKS,
+    disks: DISKS,
     second: Some(SecondBoot {
         cmdline: "lockdep reader-log",
         before: nothing_between,
@@ -60,7 +60,7 @@ pub const CASE: Case = Case {
 /// and `says WORD TOOL JSON` has the log say it. The service writes the members
 /// of an object in the order of their names, so an answer begins with its number
 /// and ends with its value.
-pub(super) const HOLDS: &str = r#"mkfifo asks answers
+const HOLDS: &str = r#"mkfifo asks answers
 actions mcp < asks > answers &
 exec 3> asks 4< answers
 number=0
@@ -119,12 +119,33 @@ const PUT_BACK: &str = "Stop and put back, button";
 /// some more, as the reader says a card just before it is on the screen.
 const HELD: Duration = Duration::from_secs(2);
 
-/// Writes `text` to `file` in alice's home, at her console's prompt.
-pub(super) fn writes(vm: &mut Vm, file: &str, text: &str) -> Result<(), String> {
-    let text = text.replace('\\', "\\\\").replace('%', "%%").replace('\n', "\\n");
-    let text = text.replace('\'', "'\\''");
-    answer_prompt(vm, "$", &format!("clear; printf '{text}' > {file}; echo \"wrote $?\""))?;
-    vm.expect_screen(&["wrote 0"])
+/// Dukovo's root, as every test with accounts has it, and the disk of the
+/// clients' scripts, which nobody types: a key that was lost in two thousand
+/// would show only as a client that says nothing.
+pub(super) const DISKS: &[Disk] = &[
+    Disk { label: image::ROOT_LABEL, ..btrfs_disk(Bus::Virtio, 512, ROOT, root_checked) },
+    Disk { fat: AI_CLIENT_FILES, ..fat_disk(64 * 1024, 32, "CLIENTS", Table::None, Bus::Virtio) },
+];
+
+/// The files on that disk: the client of this test, and that of ai-settings.
+const DESKTOP: &str = "desktop.sh";
+pub(super) const SETTINGS: &str = "settings.sh";
+
+/// Makes the disk of the clients' scripts.
+pub fn make_disk(disk: &Disk, path: &Path) -> Result<(), String> {
+    make_empty_fat(disk, path)?;
+    let scripts = [
+        (DESKTOP, format!("{HOLDS}{CLIENT}")),
+        (SETTINGS, format!("{HOLDS}{}", super::ai_settings::CLIENT)),
+    ];
+    add_disk_files(path, &scripts)
+}
+
+/// Has alice, at her console's prompt, take `script` home as `client.sh`.
+pub(super) fn takes_home(vm: &mut Vm, script: &str) -> Result<(), String> {
+    vm.expect_anywhere("spark: mounted the FAT filesystem of vdb at /volumes/vdb")?;
+    answer_prompt(vm, "$", &format!("clear; cp /volumes/vdb/{script} client.sh; echo \"took $?\""))?;
+    vm.expect_screen(&["took 0"])
 }
 
 /// Waits until the reader says a card with all of `words`, gives it the
@@ -188,7 +209,7 @@ pub(super) fn may_use(vm: &mut Vm, app: &str) -> Result<(), String> {
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    writes(vm, "client.sh", &format!("{HOLDS}{CLIENT}"))?;
+    takes_home(vm, DESKTOP)?;
     powers_off(vm)
 }
 

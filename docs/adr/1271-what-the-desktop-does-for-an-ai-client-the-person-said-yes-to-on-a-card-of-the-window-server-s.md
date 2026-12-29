@@ -59,7 +59,9 @@ serials of ADR 1202 or a serial that somebody made up.
   the client. The notes also say which clients worked before the window server was
   started again. No program that drives the desktop answers the question. A job of
   authd's stops between two of its parts, never within one:
-  half a part would leave the system as nobody had asked for it.
+  half a part would leave the system as nobody had asked for it. What a client
+  asks of an administrator while the clients are stopped is refused with no
+  prompt.
 - **A text that a client puts on the clipboard says so.** It is a copy of the
   window server's own with one kind of data more, `application/x-dukovo-ai-client`,
   which holds the client's name. A program that offers that kind is not heard
@@ -90,14 +92,18 @@ serials of ADR 1202 or a serial that somebody made up.
   Settings notes a change of the whole computer as well, with the administrator
   who allowed it. That one goes back on its page alone, where the system asks an
   administrator again (ADR 1272).
-- **Four quick settings have no such note, and their cards say so.** The volume,
-  the brightness, the power mode and do not disturb stand in no file of the
-  person's: sessiond and notifyd hold how they are at the moment. The person
-  changes the volume and the brightness many times a day with keys that write no
-  note, so a value "from before" would soon be nobody's choice. The power mode
-  and do not disturb last longer, and can have a note once the service that
-  holds each keeps who changed it. Until then the card of all four says that the
-  person puts them back themselves, and that "Changed lately" does not list them.
+- **Four quick settings stand in no file of the person's, so none of them has
+  such a note.** sessiond and notifyd hold how they are at the moment. For the
+  power mode and do not disturb, which last, the service itself keeps who changed
+  it last and from what: sessiond until it ends, notifyd on the disk with the
+  setting. desktopd tells it which client asked. "Changed lately" asks both and
+  lists the two among the notes, for as long as the change holds, and Put back
+  has the service undo it. What desktopd says there is a name for the person to
+  read: nothing is allowed by it, since any program of theirs could say one.
+  The person changes the volume and the brightness many times a day with keys, so
+  a value "from before" would soon be nobody's choice. The card of these two says
+  that the person puts them back themselves, and that "Changed lately" does not
+  list them.
 - **A client asks for a picture, and the person makes it.** Its yes only starts
   the marking of ADR 1211, with a part, a window or a screen and nothing that
   copies or opens. The picture is then on a second card, as it would go, with

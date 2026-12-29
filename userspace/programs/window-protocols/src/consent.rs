@@ -173,6 +173,19 @@ pub static CONSENT: Interface = Interface {
             child_interface: None,
             arg_interfaces: &[],
         },
+        MessageDesc {
+            name: "person_did",
+            signature: &[
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+                ArgumentType::Uint,
+            ],
+            since: 1,
+            is_destructor: false,
+            child_interface: None,
+            arg_interfaces: &[],
+        },
     ],
     events: &[
         event("session", &[ArgumentType::Uint, ArgumentType::Uint]),
@@ -195,6 +208,7 @@ pub static CONSENT: Interface = Interface {
         event("stopped", &[ArgumentType::Uint, ArgumentType::Uint]),
         event("app_connection", &[ArgumentType::Str(AllowNull::No), ArgumentType::Fd]),
         event("picture", &[ArgumentType::Uint, ArgumentType::Fd, ArgumentType::Uint]),
+        event("did", &[ArgumentType::Uint, ArgumentType::Uint]),
     ],
     c_ptr: None,
 };
@@ -393,6 +407,8 @@ pub mod object {
     pub const IS_STOPPED: u16 = 11;
     /// The request `client_key`: the client, what its changes are noted by.
     pub const CLIENT_KEY: u16 = 12;
+    /// The request `person_did`: the serial, the process (high, low), the press.
+    pub const PERSON_DID: u16 = 13;
     /// The event `session`: the login session (high, low).
     pub const SESSION: u16 = 0;
     /// The event `terminal`: the process (high, low).
@@ -417,6 +433,8 @@ pub mod object {
     pub const APP_CONNECTION: u16 = 10;
     /// The event `picture`: the serial, the file, its size.
     pub const PICTURE: u16 = 11;
+    /// The event `did`: the serial, whether they did.
+    pub const DID: u16 = 12;
     /// The error `bad_text`.
     pub const BAD_TEXT: u32 = 0;
     /// The error `bad_card`.
@@ -506,6 +524,7 @@ mod tests {
             (object::LOOSENED, "loosened"),
             (object::IS_STOPPED, "is_stopped"),
             (object::CLIENT_KEY, "client_key"),
+            (object::PERSON_DID, "person_did"),
         ];
         assert_eq!(requests.len(), CONSENT.requests.len());
         for (place, name) in requests {
@@ -524,6 +543,7 @@ mod tests {
             (object::STOPPED, "stopped"),
             (object::APP_CONNECTION, "app_connection"),
             (object::PICTURE, "picture"),
+            (object::DID, "did"),
         ];
         assert_eq!(events.len(), CONSENT.events.len());
         for (place, name) in events {

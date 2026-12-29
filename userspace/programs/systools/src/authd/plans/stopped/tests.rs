@@ -91,3 +91,44 @@ fn a_job_is_counted_while_it_waits_and_not_told_twice() {
     plans.jobs[0].came = Some((Came::Done, Instant::now()));
     assert_eq!(plans.hears(4, ClientsWork::Waits), 0, "it is over");
 }
+
+/// A connection of the process `process` of the person 1000, in the login
+/// session 4.
+fn connected(process: u64) -> (Client, UnixStream) {
+    let (stream, other) = UnixStream::pair().unwrap();
+    (Client::new(stream, Peer { process, user: 1000, login: 4 }, Instant::now()), other)
+}
+
+#[test]
+fn the_clients_of_a_session_are_stopped_while_its_window_server_says_so() {
+    let ((mut server, _one), (mut other, _two)) = (connected(500), connected(501));
+    (server.presses, other.presses) = (Some(4), Some(5));
+    let mut clients = vec![connected(640).0, server, other];
+    assert!(!are_stopped(&clients, 4));
+    assert_eq!(says(&mut clients, 640, ClientsWork::Waits), None, "it is no window server");
+    assert!(!are_stopped(&clients, 4));
+    for (work, stopped) in [
+        (ClientsWork::Waits, true),
+        (ClientsWork::Ends, true),
+        (ClientsWork::GoesOn, false),
+        (ClientsWork::Waits, true),
+    ] {
+        assert_eq!(says(&mut clients, 500, work), Some(4));
+        assert_eq!(are_stopped(&clients, 4), stopped, "{work:?}");
+        assert!(!are_stopped(&clients, 5));
+    }
+    // A window server that went says nothing about the clients of the next.
+    clients[1].done = true;
+    assert!(!are_stopped(&clients, 4));
+}
+
+#[test]
+fn a_job_that_did_its_last_part_waits_no_more() {
+    let mut plans = Plans::default();
+    let ((first, _one), (mut second, _two)) = (job_in(Some(4)), job_in(Some(4)));
+    second.process = 8;
+    plans.jobs.extend([first, second]);
+    assert_eq!(plans.hears(4, ClientsWork::Waits), 2);
+    assert!(plans.ended(7, Instant::now()).is_some());
+    assert_eq!((plans.waiting(4), plans.waiting(5)), (1, 0));
+}

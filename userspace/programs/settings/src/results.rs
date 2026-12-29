@@ -6,14 +6,16 @@
 //! there. The first is lit, and Enter in the search box goes to it.
 //!
 //! What is found, and in which order, is [`search`](crate::search)'s. A
-//! setting whose control only its page can hold has a link to there.
+//! setting whose control only its page can hold has a link to there. Under
+//! them stand the answers of Help to the same words ([`Answers`]).
 
 use std::ops::Range;
 
-use dukui::Mark;
 use dukui::icon::decorative;
 use dukui::prelude::*;
+use dukui::{Mark, Weight};
 
+use crate::answers::Answers;
 use crate::look::{Face, press, title};
 use crate::pages::{PAGES, Page};
 use crate::rows::{Owns, Row};
@@ -27,48 +29,6 @@ const SHOWN_MOST: usize = 20;
 
 /// How wide the column of the controls is.
 const CONTROL: f64 = 260.0;
-
-/// The room between two parts, beside or under each other.
-const INSIDE: f64 = 14.0;
-
-/// A list and what it is about: side by side where the room is `beside` wide,
-/// the list as wide as `list` there, else the second under the first.
-pub(crate) struct Split {
-    pub(crate) beside: f64,
-    pub(crate) list: f64,
-}
-
-impl Split {
-    /// Where the second part is and how large both are, in a room this `wide`.
-    fn parts(&self, wide: f64, children: &mut Children<'_>) -> ([Size; 2], Point) {
-        let free = |wide: f64| Constraints::loose(Size::new(wide, f64::INFINITY));
-        if wide < self.beside {
-            let list = children.measure(0, free(wide));
-            let about = children.measure(1, free(wide));
-            return ([list, about], Point::new(0.0, list.height + INSIDE));
-        }
-        let rest = wide - self.list - INSIDE;
-        let about = children.measure(1, free(rest));
-        // The list's box reaches as far down as what is beside it.
-        let high = children.measure(0, free(self.list)).height.max(about.height);
-        let list = children.measure(0, Constraints::tight(Size::new(self.list, high)));
-        ([list, about], Point::new(self.list + INSIDE, 0.0))
-    }
-}
-
-impl Layout for Split {
-    fn size(&self, room: Constraints, children: &mut Children<'_>) -> Size {
-        let wide = room.max_width();
-        let ([list, about], at) = self.parts(wide, children);
-        room.fit(Size::new(wide, list.height.max(at.y + about.height)))
-    }
-
-    fn place(&self, bounds: Rect, children: &mut Children<'_>) {
-        let ([list, about], at) = self.parts(bounds.width(), children);
-        children.place(0, bounds.origin, list);
-        children.place(1, Point::new(bounds.left() + at.x, bounds.top() + at.y), about);
-    }
-}
 
 /// The bytes of `name` that the words of `asked` are, without regard to case.
 fn marks(name: &str, asked: &str) -> Vec<Range<usize>> {
@@ -187,13 +147,36 @@ fn result(
     Some(box_line(words).icon(decorative(found.icon)).beside(control).chosen(first))
 }
 
+/// What Help answers to `asked`, a line each that opens Help there.
+fn answers(asked: &str, answers: &Answers) -> Option<Element<WindowCommand>> {
+    let lines = answers.to(asked).into_iter().map(|page| {
+        let (name, id) = (Text::data(&page.title), page.id.clone());
+        let named = t!("found-open", name = name.clone());
+        let open = press(Face::Link, t!("found-open-short"), WindowCommand::Answer(id.clone()));
+        box_line(text(name))
+            .icon(decorative("help-browser"))
+            .at_end(open.into_element().accessible_name(named))
+            .key(id)
+    });
+    let lines: Vec<_> = lines.collect();
+    let style = TextStyle::body().weight(Weight::Semibold);
+    let heading = title(t!("search-in-help"), style, 2);
+    (!lines.is_empty()).then(|| col![heading, line_box(lines)].spacing(8.0).key("answers"))
+}
+
 /// What `asked` finds, under a heading that says what was asked for.
-pub(crate) fn view(asked: &str, store: &Store) -> Vec<Element<WindowCommand>> {
+pub(crate) fn view(
+    asked: &str,
+    store: &Store,
+    help: Option<&Answers>,
+) -> Vec<Element<WindowCommand>> {
     let heading = t!("search-results", asked = Text::data(asked.trim()));
     let heading = title(heading, TextStyle::heading().size(18.0), 1).into_element().key("title");
+    let answers = help.and_then(|help| answers(asked, help));
     let all = found(asked, store);
     if all.is_empty() {
-        return vec![heading, text(t!("search-none")).into_element().key("none")];
+        let none = text(t!("search-none")).into_element().key("none");
+        return [heading, none].into_iter().chain(answers).collect();
     }
     let (mut shown, mut named) = (Vec::new(), Vec::new());
     let rows = all.into_iter().enumerate().filter_map(|(at, found)| {
@@ -201,7 +184,8 @@ pub(crate) fn view(asked: &str, store: &Store) -> Vec<Element<WindowCommand>> {
     });
     let rows: Vec<_> = rows.take(SHOWN_MOST).collect();
     let how = text(t!("search-how")).caption().into_element().key("how");
-    std::iter::once(heading).chain([line_box(rows).into_element().key("results"), how]).collect()
+    let rows = line_box(rows).into_element().key("results");
+    [heading, rows, how].into_iter().chain(answers).collect()
 }
 
 #[cfg(test)]

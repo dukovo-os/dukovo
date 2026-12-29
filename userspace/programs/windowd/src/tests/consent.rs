@@ -803,3 +803,96 @@ fn a_part_of_a_card_counts_as_shown_once_a_frame_with_it_was_drawn() {
     actionsd.catches_up(&mut world);
     assert_eq!(card.told(), [CardTold::Shown, answered(Answer::Allowed, 0)]);
 }
+
+/// Whether windowd says to actionsd, whose question has the number `serial`,
+/// that the person did in the program `process` what it was told of by `press`.
+fn did(world: &mut World, actionsd: &Actionsd, process: u64, press: u32) -> bool {
+    actionsd.consent.person_did(5, process, press).unwrap();
+    match actionsd.told(world)[..] {
+        [Told::Did { serial: 5, did }] => did,
+        ref told => panic!("no answer: {told:?}"),
+    }
+}
+
+/// Settings in front, and the serial of a key that `presses` there.
+fn pressed(world: &mut World, process: u64, presses: impl FnOnce(&mut World)) -> (Program, u32) {
+    let settings = super::typed::program(world, process, Kind::Own);
+    super::desktopd::shows(world, &settings, "Settings");
+    super::presses::waits();
+    presses(world);
+    let serial = world.ask(&settings, |client| client.key_press().unwrap().unwrap());
+    (settings, serial)
+}
+
+#[test]
+fn actionsd_hears_once_of_a_press_of_the_persons_in_an_open_window() {
+    const SETTINGS: u64 = 0x1_0000_0014;
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let (_settings, serial) = pressed(&mut world, SETTINGS, |world| world.tap(KEY_ENTER));
+    assert!(!did(&mut world, &actionsd, SETTINGS + 1, serial), "another program");
+    assert!(!did(&mut world, &actionsd, SETTINGS, serial + 1_000), "a made up event");
+    assert!(did(&mut world, &actionsd, SETTINGS, serial));
+    assert!(!did(&mut world, &actionsd, SETTINGS, serial), "a press used twice");
+}
+
+#[test]
+fn a_press_counts_for_nothing_once_the_session_locked() {
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    let (_settings, serial) = pressed(&mut world, 20, |world| world.tap(KEY_ENTER));
+    world.desktop.lock(true, monotonic_ns());
+    actionsd.told(&mut world);
+    assert!(!did(&mut world, &actionsd, 20, serial));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn no_program_that_drives_the_desktop_presses_what_lets_clients_do_more() {
+    use super::screen_pictures::drives_keys;
+
+    let mut world = World::one_screen();
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let tester = super::test_input::start(&mut world);
+    let (settings, driven) =
+        pressed(&mut world, 20, |world| drives_keys(world, &tester, &[KEY_ENTER]));
+    assert!(!did(&mut world, &actionsd, 20, driven));
+    // The person's own key right after it is one.
+    world.tap(KEY_ENTER);
+    world.settle();
+    let theirs = world.ask(&settings, |client| client.key_press().unwrap().unwrap());
+    assert!(did(&mut world, &actionsd, 20, theirs));
+}
+
+#[cfg(feature = "test-input")]
+#[test]
+fn a_key_that_such_a_program_holds_for_slow_keys_delay_is_none_of_the_persons_either() {
+    use super::test_input;
+
+    let mut world = World::one_screen();
+    super::screens::set(
+        &mut world,
+        r#"{"keyboard": {"slow_keys": true, "slow_keys_delay_ms": 100}}"#,
+    );
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    let tester = test_input::start(&mut world);
+    let (_settings, driven) = pressed(&mut world, 20, |world| {
+        for down in [true, false] {
+            let key = u32::from(KEY_ENTER);
+            let done = test_input::send(world, &tester, move |driver| {
+                driver.input().key(key, down).unwrap();
+            });
+            done.unwrap();
+            // The program's keys have the time of this machine, which the
+            // desktop of the test is behind.
+            let late = (monotonic_ns() + 150_000_000).saturating_sub(world.now());
+            world.kernel.borrow_mut().pass(late);
+            world.turn();
+        }
+        world.settle();
+    });
+    assert!(!did(&mut world, &actionsd, 20, driven));
+}

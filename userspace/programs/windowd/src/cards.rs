@@ -16,8 +16,8 @@
 //! turns. A card shows for [`ASK_WITHIN_NS`] at the most, or for longer if
 //! the person asked for more time to read, and never while the session is
 //! locked or another is in front: a card that shows then is put back, shows
-//! first once the person is there again, and has its whole time anew. One that whoever asked takes back says so in its place for
-//! [`WITHDRAWN_NS`].
+//! first once the person is there again, and has its whole time anew. One
+//! that whoever asked takes back says so in its place for [`WITHDRAWN_NS`].
 //!
 //! **What answers it.** A press that counts ([`press`]) on a button, let
 //! go on that button of the card as it was; or a key, once the person sent
@@ -28,8 +28,8 @@
 //! the pointer does not ([`Cards::put_pointer`]). A button that says yes is
 //! off until every part of the card has been on a screen, from the first to
 //! the last: of a card with windows and screens to pick one of, every part
-//! above those, and until one is picked. Every other press on the card is the card's and does nothing,
-//! and no window hears of it.
+//! above those, and until one is picked. Every other press on the card is
+//! the card's and does nothing, and no window hears of it.
 
 use input::abi::{
     BTN_LEFT, KEY_DOWN, KEY_END, KEY_ENTER, KEY_ESC, KEY_HOME, KEY_KPENTER, KEY_LEFT, KEY_PAGEDOWN,

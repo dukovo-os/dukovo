@@ -76,8 +76,7 @@ pub struct Facts<'a> {
     /// line whose process is the first of the report
     /// ([`crate::typed`]).
     pub typed: bool,
-    /// Whether the connection is for the person's own requests
-    /// (`manage`, and `box`, which starts nothing by itself).
+    /// Whether the connection is for the person's own requests (`manage`).
     pub manage: bool,
     /// The file of Settings in the sealed image, and that of authd(8), where
     /// the image has them.
@@ -280,8 +279,9 @@ fn in_terminal(
         && client.programs == 1
         && above.get(1).is_some_and(|parent| facts.terminals.contains(&parent.number));
     // The window that shows the actions log runs `actions` itself, with no
-    // shell and no line to vouch for. Only for the person's own requests:
-    // a connection that speaks MCP from there is no line of theirs.
+    // shell and no line to vouch for, and so does a launcher that says so.
+    // `person` lets it read the log alone, and a connection that speaks MCP
+    // from there is no line of the person's.
     let own_command =
         facts.manage && facts.terminals.contains(&client.number) && command.programs == 1;
     if own_shell && facts.typed || own_command {

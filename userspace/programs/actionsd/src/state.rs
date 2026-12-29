@@ -26,7 +26,7 @@ use crate::catalog::Catalog;
 use crate::catalog::prefix::Prefixes;
 use crate::grants::Grants;
 use crate::grants::pace::Pace;
-use crate::log::Log;
+use crate::log::{By, Log};
 use crate::told::Told;
 use crate::who::{AppKey, Identity, Named};
 
@@ -122,6 +122,16 @@ pub enum Does {
         process: u64,
         /// The pseudo-terminal.
         terminal: u64,
+    },
+    /// Ask the window server whether the person pressed that themselves, a
+    /// moment ago.
+    DidPress {
+        /// The number its answer brings back.
+        serial: u32,
+        /// The process of the program they pressed it in.
+        process: u64,
+        /// The serial of the event that the program was told of it by.
+        press: u32,
     },
     /// Ask the window server what the person's managers allow.
     AskRule {
@@ -457,6 +467,12 @@ impl State {
     pub fn new_serial(&mut self) -> u32 {
         self.last_serial = self.last_serial.wrapping_add(1);
         self.last_serial
+    }
+
+    /// The client `named`, as the log names whose doing something was.
+    pub fn by(&self, named: &Named) -> By {
+        let key = self.clients.key(&named.identity);
+        By::Client { name: named.name.clone(), owner: named.owner.clone(), key }
     }
 
     /// The names a client's tools have for the apps it may use now.

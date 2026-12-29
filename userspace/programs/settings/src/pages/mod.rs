@@ -21,9 +21,11 @@ use serde_json::Value;
 use crate::ai::Setting;
 use crate::key::{Files, Key};
 use crate::rows::Row;
+use crate::store::Store;
 
 pub(crate) mod accessibility;
 mod added;
+pub(crate) mod ai_assistants;
 mod atlas;
 mod clipboard;
 mod colors;
@@ -42,10 +44,13 @@ mod layouts;
 mod lock;
 mod mouse;
 mod notifications;
+mod overview;
 mod permissions;
 mod power;
 mod screen_capture;
 mod search;
+mod security_check;
+pub(crate) mod services;
 mod shared;
 mod shortcuts;
 mod startup;
@@ -83,7 +88,10 @@ pub const PAGES: &[Page] = &[
     screen_capture::PAGE,
     search::PAGE,
     date_time::PAGE,
+    overview::PAGE,
     permissions::PAGE,
+    ai_assistants::PAGE,
+    security_check::PAGE,
     accessibility::PAGE,
 ];
 
@@ -198,6 +206,16 @@ pub struct Page {
     /// What of the page no settings file holds, which putting it back puts
     /// back too.
     pub elsewhere: Option<Elsewhere>,
+    /// Which place of its own some words name, as the window goes back to it:
+    /// an app of Installed apps. None for words that name none.
+    pub spot: fn(&str) -> Option<String>,
+    /// What the steps to one of these places are called, below the page.
+    pub steps: fn(&Store, &str) -> Vec<Text>,
+    /// Whether its first row is the whole page, from edge to edge, with its
+    /// title and what scrolls in it.
+    pub whole: bool,
+    /// Whether a line under it says that changes show at once.
+    pub footed: bool,
 }
 
 /// What undoes what another program put back, and why it did not do all.
@@ -259,6 +277,10 @@ impl Page {
         pins: &[],
         stays: |_, _, _, _| None,
         elsewhere: None,
+        spot: |_| None,
+        steps: |_, _| Vec::new(),
+        whole: false,
+        footed: true,
     };
 
     /// The page that `settings id` opens.

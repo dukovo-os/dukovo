@@ -3,6 +3,7 @@
 
 //! The Bars page.
 
+use dukui::icon::decorative;
 use dukui::menu;
 use dukui::prelude::*;
 use dukui::sheet;
@@ -73,6 +74,9 @@ impl Bars {
     fn question(&self) -> Option<Dialog<BarsCommand>> {
         self.asking.then(|| {
             task_dialog(t!("bars-question"))
+                .picture(decorative("image-x-generic"))
+                .content(t!("bars-question-says", item = t!("bars-item")))
+                .filled_in_strong()
                 .button(BarsCommand::Delete)
                 .on_cancel(BarsCommand::Cancel)
         })

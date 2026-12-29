@@ -25,6 +25,7 @@ use std::time::Duration;
 use actions::Greeting;
 use actions::boxes::Boxed;
 use actions::manage::Reply;
+use actions::page::Act;
 use consent::App as Shown;
 use dukui_actions_protocol::FromApp;
 use manifest::bundle::actions::Actions;
@@ -47,6 +48,7 @@ use crate::typed::TypedLines;
 use crate::who::{AppKey, Identity, Named};
 
 mod data;
+mod page;
 mod person;
 mod stop;
 #[cfg(test)]
@@ -66,11 +68,11 @@ const CONNS_OF_ONE: usize = 16;
 /// words of MCP, which most of them speak, and is not kept.
 const REFUSED_MOST: usize = 8;
 
-/// What a connection past those is told.
 /// What `actions box` hears when no line of the person's started it.
 const NOT_TYPED: &str = "this box was not started by a line typed in a terminal window of this \
                          desktop";
 
+/// What a connection past [`CONNS_MOST`] or [`CONNS_OF_ONE`] is told.
 const TOO_MANY: &str = "Too many connections to this person's apps are open. Try again when some \
      are closed.";
 
@@ -212,6 +214,13 @@ pub enum Heard {
         /// Whether they did.
         typed: bool,
     },
+    /// Whether the person pressed that themselves.
+    DidPress {
+        /// The number of [`Does::DidPress`].
+        serial: u32,
+        /// Whether they did.
+        did: bool,
+    },
     /// What the person's managers allow.
     Ruled {
         /// The number of [`Does::AskRule`].
@@ -336,11 +345,17 @@ enum Stage {
     Serves(ClientNumber, Box<Desk>),
     /// It is to ask one thing of the person's own.
     Manages(Named),
-    /// It is Settings', and is to ask for one thing that a page shows.
-    Shows,
+    /// It is that of Settings, which runs as this process, and is to ask for
+    /// one thing that a page shows or that was pressed there.
+    Shows(u64),
+    /// Its page is told what it shows, as that changes.
+    Follows(Box<page::Follows>),
+    /// This was pressed on the page, and waits under this number to hear
+    /// whether it was the person.
+    Pressed(u32, Box<Act>),
     /// It gets the log, a part whenever the part before is out, which it is
-    /// if the next one is due.
-    Reads(log::Reading, bool),
+    /// if the next one is due: of each record what this makes of it.
+    Reads(log::Reading, bool, person::Tells),
     /// It waits for the person's answer to this card, about clients of
     /// other login sessions.
     Remotes(CardNumber),
@@ -453,7 +468,8 @@ impl Broker {
         let conns = self.conns.values().filter_map(|connected| match &connected.stage {
             Stage::Greets(until) | Stage::Refuses(_, until) => Some(*until),
             Stage::Serves(_, desk) => desk.next_tick(),
-            Stage::Reads(_, true) => Some(Duration::ZERO),
+            Stage::Reads(_, true, _) => Some(Duration::ZERO),
+            Stage::Follows(follows) => follows.next_tick(),
             _ => None,
         });
         conns.chain(self.calls.next_tick()).chain(self.saves_marks).fold(self.tidies, Duration::min)
@@ -461,6 +477,8 @@ impl Broker {
 
     /// Takes in what came from outside.
     pub fn hears(&mut self, heard: Heard, now: Now) {
+        // Neither changes what a page shows by itself.
+        let is_quiet = matches!(heard, Heard::Ticked | Heard::Written { .. });
         let (state, calls) = (&mut self.state, &mut self.calls);
         match heard {
             Heard::Connected { conn, lineage } => self.connected(conn, lineage, now),
@@ -505,6 +523,7 @@ impl Broker {
             Heard::Stopped { number, stopped } => self.stopped_at_desktop(number, stopped, now),
             Heard::Started { serial, started } => calls.started(state, serial, started, now),
             Heard::WasTyped { serial, typed } => self.was_typed(serial, typed, now),
+            Heard::DidPress { serial, did } => self.did_press(serial, did, now),
             Heard::Ruled { serial, rule } => calls.rule(state, serial, rule, now),
             Heard::DesktopCame { link } => calls.desktop_came(state, link, now),
             Heard::MayActLoosened { request, serial } => {
@@ -536,6 +555,22 @@ impl Broker {
             Heard::Ticked => self.ticked(now),
         }
         self.settle(now);
+        self.turns_pages(is_quiet);
+    }
+
+    /// Has the pages that are open looked at again, unless what came `is_quiet`
+    /// and no client began or ended anything.
+    fn turns_pages(&mut self, is_quiet: bool) {
+        let is_of_a_client =
+            |does: &Does| matches!(does, Does::Client { .. } | Does::ClientGone { .. });
+        if is_quiet && !self.state.does.iter().any(is_of_a_client) {
+            return;
+        }
+        for one in self.conns.values_mut() {
+            if let Stage::Follows(follows) = &mut one.stage {
+                follows.turns();
+            }
+        }
     }
 
     /// Names the client that had the app `app` ask for an administrator's
@@ -690,13 +725,14 @@ impl Broker {
                 _ => None,
             },
             typed: connected.typed,
-            manage: matches!(greeting, Greeting::Manage | Greeting::Box(_)),
+            manage: *greeting == Greeting::Manage,
             settings: self.here.settings,
             authd: self.here.authd,
             boxes: &self.boxes,
         };
         if *greeting == Greeting::Manage && naming::is_settings(&connected.lineage, &facts) {
-            connected.stage = Stage::Shows;
+            let settings = connected.lineage.processes.get(1).map(|process| process.number);
+            connected.stage = settings.map_or(Stage::Over, Stage::Shows);
             return;
         }
         match naming::name(&connected.lineage, &facts) {
@@ -790,12 +826,17 @@ impl Broker {
                 let named = named.clone();
                 self.managed(conn, &named, line, now);
             }
-            Stage::Shows => self.shows(conn, line),
+            Stage::Shows(process) => {
+                let process = *process;
+                self.shows(conn, process, line, now);
+            }
             // The program reads no line of a connection in these.
             Stage::Greets(_)
             | Stage::Unnamed(_)
             | Stage::Vouches(_)
             | Stage::Reads(..)
+            | Stage::Follows(_)
+            | Stage::Pressed(..)
             | Stage::Remotes(_)
             | Stage::Data(_)
             | Stage::Over => {}
@@ -830,7 +871,7 @@ impl Broker {
         for (kind, id) in &showed.ids {
             state.carried.handed(identity, &app.key, kind, id);
         }
-        let by = By::Client { name: client.named.name.clone(), owner: client.named.owner.clone() };
+        let by = state.by(&client.named);
         let app = InApp { key: app.key.clone(), name: app.name.clone() };
         note(state, by, Some(app), What::Read { what: showed.what }, now);
     }
@@ -859,7 +900,9 @@ impl Broker {
                     }
                     desk.is_busy()
                 }
-                Stage::Greets(_) | Stage::Refuses(..) | Stage::Manages(_) | Stage::Shows => false,
+                Stage::Greets(_) | Stage::Refuses(..) | Stage::Manages(_) | Stage::Shows(_) => {
+                    false
+                }
                 _ => true,
             };
             if holds != connected.held {
@@ -1042,6 +1085,7 @@ impl Broker {
         }
         self.read_on();
         self.calls.tick(&mut self.state, now);
+        self.tells_pages(now);
         for conn in self.serving(None) {
             self.with_desk(conn, now, Desk::tick);
         }

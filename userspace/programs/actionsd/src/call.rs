@@ -780,6 +780,11 @@ impl Calls {
         self.settle(state, now);
     }
 
+    /// The app that `client` works in now, if it does.
+    pub fn works_in(&self, client: ClientNumber) -> Option<&AppKey> {
+        self.acting.works_in(client)
+    }
+
     /// The person stopped every client: each call ends, and each card that
     /// waits closes as a no. What runs in an app holds still if it can, and
     /// the app may say for a while what it changed.

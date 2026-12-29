@@ -8,11 +8,13 @@
 //! first, for the page that lists them. [`Line::put_back`] is the command of
 //! its button. The notes are `settings_file::lately`'s: whoever writes a file
 //! notes it. A line without a name is a change that nobody noted, such as one
-//! made in an editor, and says so.
+//! made in an editor, and says so. Two settings stand in no file: the services
+//! that keep them say who changed them last (`pages::services`).
 
 use dukui::{Text, t};
 use serde_json::Value;
 use settings_file::lately::{COMPUTER, Changed, Note, Who};
+use supplies::mode::Mode;
 
 use crate::ai::{Can, Setting, settings};
 use crate::key::Key;
@@ -30,14 +32,27 @@ pub struct Line {
     pub at: u64,
     /// Who made it, in words.
     pub who: Text,
-    /// Whether an AI client did.
-    pub by_client: bool,
+    /// The key of the AI client that did, if one did (`actions::page`).
+    pub client: Option<String>,
     /// The icon that says who did it, or else which page it is of.
     pub icon: &'static str,
     /// What was changed.
     pub what: Vec<What>,
     /// Whether [`Line::put_back`] would put any of it back.
     pub can_go_back: bool,
+    /// The service that keeps the setting and puts it back itself, for one
+    /// that stands in no file. Such a line has no number.
+    pub service: Option<Service>,
+}
+
+/// A service that keeps who changed a setting of its own last, and what puts
+/// that back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    /// sessiond(8), the power mode: the one before.
+    PowerMode(Mode),
+    /// notifyd(8), do not disturb, which knows what was before.
+    DoNotDisturb,
 }
 
 /// One setting that was changed.
@@ -56,7 +71,12 @@ impl Line {
     /// Puts it back: each setting that nobody changed since gets what it had.
     #[must_use]
     pub fn put_back(&self) -> StoreCommand {
-        StoreCommand::PutBack(std::iter::once(self.number).chain(self.others.clone()).collect())
+        StoreCommand::PutBack(self.numbers())
+    }
+
+    /// The numbers of all that it is made of, the newest first.
+    pub(crate) fn numbers(&self) -> Vec<u64> {
+        std::iter::once(self.number).chain(self.others.clone()).collect()
     }
 }
 
@@ -135,6 +155,10 @@ fn what(store: &Store, all: &[Setting], file: &str, changed: &Changed) -> What {
     What { title, page, words: t!("lately-something") }
 }
 
+fn client(who: &Who) -> Option<String> {
+    if let Who::Client { key, .. } = who { Some(key.clone()) } else { None }
+}
+
 fn who(store: &Store, who: &Who) -> Text {
     match who {
         Who::Person => t!("lately-person"),
@@ -180,10 +204,11 @@ pub fn lines(store: &Store) -> Vec<Line> {
             others: Vec::new(),
             at: note.at,
             who: who(store, &note.who),
-            by_client: matches!(note.who, Who::Client { .. }),
+            client: client(&note.who),
             icon: icon_of(&note.who, what.first().and_then(|what| what.page)),
             what,
             can_go_back: can_go_back(store, note),
+            service: None,
         }
     };
     let mut all: Vec<Line> = Vec::new();

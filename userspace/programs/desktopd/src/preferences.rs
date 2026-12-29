@@ -163,15 +163,14 @@ pub fn banner_seconds(files: &[PathBuf]) -> Option<u32> {
 
 /// Has the window server at the home folder `home` draw in the `dark`
 /// scheme, or in the light one. It waits for a moment if another program
-/// is writing the file.
+/// is writing the file. Gives what it changed, or none if the file has it so.
 ///
 /// # Errors
 ///
 /// Why the file was not written, in words for the person.
-pub fn set_dark(home: &Path, dark: bool) -> Result<(), String> {
+pub fn set_dark(home: &Path, dark: bool) -> Result<Option<Change>, String> {
     let theme = if dark { "dark" } else { "light" };
     change(&home.join(WINDOWS), |before| with(before, &["look"], "theme", &theme.into()).map(Some))
-        .map(|_| ())
 }
 
 /// What a key is to be, of the settings the files have and of what the

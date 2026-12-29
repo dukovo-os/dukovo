@@ -165,12 +165,14 @@ person's answer begins a new chain of commands. `input.control` has no name in
 
 `cx.open_settings(SettingsPage::Permissions)` opens Settings where the person
 changes their mind. It takes the name of another page too, as Settings lists
-it. `cx.open_manual` opens a page of the manual, and `cx.open_tool` one of the
-system's tools by its launcher's name, as System monitor:
+it. `cx.open_manual` opens a page of the manual, `cx.open_help` a topic of Help
+by its name, and `cx.open_tool` one of the system's tools by its launcher's
+name, as System monitor:
 
 ```rust
 cx.open_settings("date-and-time");
 cx.open_manual("service.toml(5)");
+cx.open_help("backups");
 cx.open_tool("monitor");
 ```
 

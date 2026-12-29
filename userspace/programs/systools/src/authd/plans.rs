@@ -542,6 +542,10 @@ impl Authd {
             return Err(Refused::Busy);
         }
         let screen = self.screens.of_login(peer.login, peer.user).ok_or(Refused::NoScreen)?;
+        let by_client = matches!(led, Led::Client(_));
+        if by_client && stopped::are_stopped(&self.clients, screen) {
+            return Err(Refused::Canceled);
+        }
         let mut words = kinds::look(&plan, &asker.name, kinds::now)?.words;
         let silent = accounts::elevates_without_password(person, &files.groups);
         let press = match led_by(led, asker, silent, &mut words)? {
@@ -558,7 +562,7 @@ impl Authd {
             press,
             window: None,
             is_left: false,
-            by_client: matches!(led, Led::Client(_)),
+            by_client,
         });
         Ok(())
     }
@@ -692,6 +696,11 @@ impl Authd {
     ) -> Option<(Answer, Instant)> {
         let plan = self.clients[i].plan.as_ref()?;
         let (words, screen) = (plan.words.clone()?, plan.screen);
+        // The yes and the person's Stop can come in one turn.
+        let is_stopped = |screen| stopped::are_stopped(&self.clients, screen);
+        if plan.by_client && screen.is_some_and(is_stopped) {
+            return Some((canceled(), now));
+        }
         match self.yes_of(i, files, person, password, now) {
             Ok(how) => Some(self.allowed(i, (files, person), &words, how, peer, now)),
             Err(NotYet::Ask { again }) => {
@@ -778,6 +787,7 @@ impl Authd {
         let Some((job, came)) = self.plans.ended(process, now) else { return false };
         let what = called(job.plan.kind());
         let person = shown(&job.person);
+        let waited_in = job.client_in.filter(|_| job.waits);
         match &came {
             Came::Done => audit!("{person}'s {}, process {process}, is done", bare(what)),
             Came::Failed { after, why } => audit!(
@@ -789,6 +799,10 @@ impl Authd {
         let answer = yes(&Reply::Came(came));
         for client in self.clients.iter_mut().filter(|client| client.doing == Some(process)) {
             client.answer(&answer, now, now);
+        }
+        // It did its last part though it was told to wait.
+        if let Some(screen) = waited_in {
+            self.says_what_waits(screen, self.plans.waiting(screen), now);
         }
         self.plans.forget(now);
         true

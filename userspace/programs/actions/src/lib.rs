@@ -14,6 +14,7 @@
 
 pub mod boxes;
 pub mod manage;
+pub mod page;
 
 use boxes::{BOX_MOST, Boxed};
 

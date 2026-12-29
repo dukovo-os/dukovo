@@ -365,7 +365,8 @@ pub enum FromApp {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ended: Vec<u64>,
     },
-    /// The answers of these queries may differ from what they were.
+    /// The answers of these queries differ from what they were, or may where
+    /// a query answers later.
     Changed {
         /// The queries, by [`Watched::number`].
         queries: Vec<u32>,

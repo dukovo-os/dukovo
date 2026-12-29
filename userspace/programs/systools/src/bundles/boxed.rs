@@ -102,6 +102,17 @@ struct Laid {
     under: bool,
 }
 
+/// Refuses a box with a folder of which a box finds nothing. By its name in
+/// the home [`boxes::usable`] refuses such a one already, but `~/.ssh` may be
+/// a link to the folder that was picked.
+fn check_hidden(boxed: &Boxed, guarded: &Guarded, home: &str) -> Result<(), String> {
+    let hidden = boxed.folders.iter().find(|folder| guarded.hides(&folder.path));
+    hidden.map_or(Ok(()), |folder| {
+        let folder = shortened(&folder.path, home);
+        Err(format!("{folder} is where your keys or your boxes are: no box has it"))
+    })
+}
+
 /// What the runner makes for one run, below a folder of its own.
 struct Places<'a> {
     /// The person's home, by its real path.
@@ -360,12 +371,14 @@ fn run(boxed: &Boxed) -> Result<i32, String> {
     for why in super::guarded::leave_one_name(home) {
         eprintln!("bundle: a program in the box may change this file by its other name: {why}");
     }
+    let guarded = Guarded::of_box(home);
+    check_hidden(boxed, &guarded, home)?;
     let private = Private::make(boxed, uid)?;
     let caller = caller_environment();
     let screen = screen_of(&caller);
     let places = Places { home, own_home, private: &private.0, screen: screen.as_deref() };
     let there = |path: &str| std::fs::symlink_metadata(path).is_ok();
-    let view = layout(boxed, &places, &Guarded::of_box(home), there);
+    let view = layout(boxed, &places, &guarded, there);
     let served = relay::serve(&private.at("bundled"))?;
     let here = std::env::current_dir().ok();
     let start = kernel::Start {

@@ -178,7 +178,7 @@ returns = { type = "list", of = "client-desktop" }
 [queries.notifications]
 flags = ["sensitive", "local"]
 description = "The notifications that are kept, but for those with codes and those of passwords and permissions."
-returns = "client-notes"
+returns = { type = "list", of = "client-note" }
 
 [types.client-app]
 fields = [{ name = "id", type = "string" }, { name = "name", type = "quoted" }]
@@ -197,9 +197,6 @@ variants = ["saver", "balanced", "full"]
 
 [types.client-note]
 fields = [{ name = "id", type = "u64" }, { name = "from", type = "quoted" }, { name = "title", type = "quoted" }, { name = "text", type = "quoted" }, { name = "buttons", type = "list", of = "client-button" }, { name = "can-reply", type = "bool" }]
-
-[types.client-notes]
-fields = [{ name = "notifications", type = "list", of = "client-note" }, { name = "left-out", type = "u32" }]
 
 [types.client-quick]
 fields = [{ name = "volume", type = "option", of = "u8" }, { name = "muted", type = "bool" }, { name = "brightness", type = "option", of = "u8" }, { name = "power-mode", type = "option", of = "string" }, { name = "dark", type = "bool" }, { name = "do-not-disturb", type = "bool" }, { name = "desktops", type = "u32" }, { name = "layouts", type = "list", of = "string" }]

@@ -1185,7 +1185,10 @@ Through that protocol actionsd has windowd ask the person (*CARDS*), start
 an app of the person's, whose windows open behind the one in front, or that
 opens none until the person opens it or a client calls for what one shows,
 and say whether the person pressed Enter in a terminal (*THE PERSON'S
-TYPING*). It also says what the person's
+TYPING*). It also has windowd say whether a press in a window of Settings was
+the person's own, for what lets a client do more there (*actionsd*(8)): one
+made with a device within the last second, on no locked screen, by no program
+that drives the desktop, and counted once. It asks as well what the person's
 managers allow a client, which windowd asks *sessiond*(8).
 
 When an app asks for an administrator's rights in a screen session,

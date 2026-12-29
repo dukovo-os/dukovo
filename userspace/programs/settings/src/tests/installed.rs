@@ -8,12 +8,13 @@ use std::collections::BTreeMap;
 use std::os::unix::net::UnixStream;
 
 use launchers::adds::{Values, document};
+use launchers::permitted::{App, Give, Permission, Permitted, Stands, Take, When};
 use manifest::bundle::settings::value::SettingValue;
 
 use super::*;
 
-const WATER: &str = "org.example.water";
-const NOTES: &str = "org.example.notes";
+pub(super) const WATER: &str = "org.example.water";
+pub(super) const NOTES: &str = "org.example.notes";
 
 /// An app with a page of every kind of row, and one that is called as a page
 /// of the system.
@@ -54,21 +55,29 @@ fn water() -> Value {
 
 /// What the bundled of a test holds.
 #[derive(Default)]
-struct Holds {
-    values: Values,
+pub(super) struct Holds {
+    pub(super) values: Values,
     /// The settings that were written, as they were asked for.
-    written: Vec<String>,
+    pub(super) written: Vec<String>,
     /// The buttons that were pressed.
-    pressed: Vec<String>,
+    pub(super) pressed: Vec<String>,
     /// Why nothing is written, if nothing is.
-    refuses: Option<&'static str>,
+    pub(super) refuses: Option<&'static str>,
     /// Why the settings cannot be changed.
-    fixed: Option<&'static str>,
+    pub(super) fixed: Option<&'static str>,
     /// The number of Water's maker among those that its ID had.
-    maker: u32,
+    pub(super) maker: u32,
     /// Whether it tells of each change, and whom.
-    tells: bool,
-    told: Vec<UnixStream>,
+    pub(super) tells: bool,
+    pub(super) told: Vec<UnixStream>,
+    /// What the apps may do, and whether what idle ones have stays.
+    pub(super) apps: Vec<App>,
+    pub(super) keeps_idle: bool,
+    /// What was asked of that, without the words that say who asks.
+    pub(super) asked: Vec<String>,
+    /// Whether it answers nothing about it, and whom it tells.
+    pub(super) is_silent: bool,
+    pub(super) follow: Vec<UnixStream>,
 }
 
 impl Holds {
@@ -77,6 +86,38 @@ impl Holds {
         let water = water().to_string();
         let text = document(water.as_bytes(), (WATER, self.maker), values, fixed).unwrap();
         format!("document {}\n{text}{end}", text.len())
+    }
+
+    /// What it says of what the apps may do.
+    fn permitted(&self) -> String {
+        let apps = Permitted { apps: self.apps.clone(), takes_back_idle: !self.keeps_idle };
+        let (document, _) = apps.document();
+        format!("document {}\n{document}", document.len())
+    }
+
+    /// Tells whoever follows what the apps may do now.
+    pub(super) fn tells_all(&mut self) {
+        let says = self.permitted();
+        self.follow.retain_mut(|stream| stream.write_all(says.as_bytes()).is_ok());
+    }
+
+    /// The permission `name` of the app `id`.
+    fn its(&mut self, id: &str, name: &str) -> Option<&mut Permission> {
+        let app = self.apps.iter_mut().find(|app| app.id == id)?;
+        app.permissions.iter_mut().find(|its| its.name == name)
+    }
+
+    /// Takes `take` from the apps that have it.
+    fn takes(&mut self, take: &Take) {
+        let of = |id: &str| take.id.as_ref().is_none_or(|its| its == id);
+        for app in self.apps.iter_mut().filter(|app| of(&app.id)) {
+            let its = app.permissions.iter_mut().filter(|its| its.name == take.permission);
+            for its in its.filter(|its| its.stands.gives()) {
+                its.stands = Stands::Refused;
+                its.keeps = its.closes && take.when == When::AsItCloses;
+                its.closes = false;
+            }
+        }
     }
 
     /// Tells whoever follows Water what it is.
@@ -88,8 +129,9 @@ impl Holds {
 
 /// bundled with the app of [`water`] and one that adds nothing, and what
 /// bundle(1) says of how an app came here.
-fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
-    let facts = r#"{"publisher": "Example Works", "installed": "2026-01-03T09:00:00Z"}"#;
+pub(super) fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
+    let facts = r#"{"publisher": "Example Works", "installed": "2026-01-03T09:00:00Z",
+        "data_size": {"bytes": 1400000000, "files": 1204, "complete": true}}"#;
     program(&folder.files().computer.bundle, &format!("echo '{facts}'"));
     let holds = Arc::new(Mutex::new(holds));
     let socket = UnixListener::bind(folder.files().bundled).unwrap();
@@ -107,7 +149,14 @@ fn plays(folder: &Folder, holds: Holds) -> Arc<Mutex<Holds>> {
                 holds.tells();
                 continue;
             }
+            if !holds.is_silent && asked == "app-permissions\tfollow\n" {
+                if stream.write_all(holds.permitted().as_bytes()).is_ok() {
+                    holds.follow.push(stream);
+                }
+                continue;
+            }
             let _ = stream.write_all(answer(&asked, holds).as_bytes());
+            holds.tells_all();
         }
     });
     holds
@@ -150,6 +199,30 @@ fn answer(asked: &str, holds: &mut Holds) -> String {
         ["press-button", WATER, words @ ..] => {
             holds.pressed.push(words.join(" "));
             holds.refuses.map_or("ok\n".into(), |why| format!("error {why}\n"))
+        }
+        ["app-permissions", ..] if holds.is_silent => String::new(),
+        ["app-permissions"] => holds.permitted() + "ok\n",
+        ["give-permission" | "take-permission" | "take-back-idle", ..]
+            if holds.refuses.is_some() =>
+        {
+            format!("error {}\n", holds.refuses.unwrap_or_default())
+        }
+        ["give-permission", its @ ..] => {
+            holds.asked.push(words.join(" "));
+            let Give { id, permission, .. } = Give::read(its).unwrap();
+            holds.its(&id, &permission).unwrap().stands = Stands::Allowed;
+            "ok\n".into()
+        }
+        ["take-permission", its @ ..] => {
+            holds.asked.push(words.join(" "));
+            let take = Take::read(its).unwrap();
+            holds.takes(&take);
+            "ok\n".into()
+        }
+        ["take-back-idle", word, _] => {
+            holds.asked.push(words.join(" "));
+            holds.keeps_idle = *word == "off";
+            "ok\n".into()
         }
         _ => "error no such request\n".into(),
     }
@@ -556,4 +629,156 @@ fn settings_opens_on_the_app_or_the_page_of_it_that_it_is_started_with() {
     stage.app.settle();
     assert!(stage.is_on("Installed apps, Water, General"));
     stage.app.expect(Role::Switch, "Remind me");
+}
+
+/// Water, with something of each way to stand.
+fn water_may() -> App {
+    let of = |name: &str, stands| Permission {
+        name: name.into(),
+        stands,
+        words: Vec::new(),
+        why: None,
+        since: None,
+        used: None,
+        closes: false,
+        keeps: false,
+        fixed: None,
+    };
+    let pictures = Permission {
+        words: vec!["pictures=read-write".into()],
+        why: Some("To put your photos in order by day.".into()),
+        closes: true,
+        ..of("files.folder", Stands::Allowed)
+    };
+    let screen =
+        Permission { since: Some("2026-12-03".into()), ..of("screen.capture", Stands::Refused) };
+    let debug = Permission {
+        fixed: Some("This version of Dukovo cannot allow this yet.".into()),
+        ..of("processes.debug", Stands::NotAsked)
+    };
+    App {
+        id: WATER.into(),
+        name: "Water".into(),
+        runs: true,
+        opened: Some("2026-12-12".into()),
+        permissions: vec![
+            pictures,
+            of("network.outbound", Stands::Installed),
+            of("network.local", Stands::NotAsked),
+            screen,
+            debug,
+        ],
+    }
+}
+
+/// The window on the page of Water, which may do some things.
+fn on_what_water_may() -> (Stage, Arc<Mutex<Holds>>) {
+    let (mut stage, holds) = on_water(Holds { apps: vec![water_may()], ..Holds::default() });
+    stage.until(|app| app.names(Role::CheckBox).iter().any(|name| name == "The internet"));
+    (stage, holds)
+}
+
+#[test]
+fn an_app_s_page_has_what_it_may_use_and_what_it_keeps() {
+    let (mut stage, _) = on_what_water_may();
+    stage.app.resize(1040, 1000);
+    stage.app.settle();
+    let heading = "Example Works · installed January 3 · opened today";
+    stage.until(|app| app.names(Role::Label).iter().any(|name| name == heading));
+    stage.app.expect(Role::Label, "“To put your photos in order by day.”");
+    stage.app.expect(Role::Label, "you said no");
+    assert!(stage.app.find(Role::CheckBox, "Pictures and what is in it").is_checked());
+    let screen = stage.app.find(Role::CheckBox, "Your screen, what you pick each time");
+    assert!(!screen.is_checked() && screen.is_enabled());
+    // What it was not asked for yet is the app's to ask.
+    assert!(!stage.app.find(Role::CheckBox, "Your home network").is_enabled());
+    // What nobody can give has no box.
+    stage.app.expect_none(Role::CheckBox, "Looking into your other programs");
+    let _ = stage.app.find_containing(Role::Label, "cannot allow this yet");
+    stage.app.expect(Role::Label, "1,204 files");
+    stage.app.expect(Role::Label, "1.4 GB");
+    stage.app.check_accessibility();
+    stage.app.snapshot_in("installed-may-use", looks());
+    stage.app.resize(400, 1100);
+    stage.app.settle();
+    stage.app.snapshot("installed-may-use-narrow");
+}
+
+#[test]
+fn a_box_on_an_app_s_page_gives_and_takes_as_on_the_page_of_permissions() {
+    let (mut stage, holds) = on_what_water_may();
+    stage.app.click(Role::CheckBox, "Your screen, what you pick each time");
+    stage.until(|_| !holds.lock().unwrap().asked.is_empty());
+    stage.app.click(Role::CheckBox, "The internet");
+    stage.until(|_| holds.lock().unwrap().asked.len() == 2);
+    let asked = [
+        "give-permission org.example.water screen.capture - 0",
+        "take-permission network.outbound now org.example.water",
+    ];
+    assert_eq!(holds.lock().unwrap().asked, asked);
+    stage.until(|app| !app.find(Role::CheckBox, "The internet").is_checked());
+    // For its folders it has to close, which is asked.
+    stage.app.click(Role::CheckBox, "Pictures and what is in it");
+    stage.app.settle();
+    stage.app.expect(Role::Button, "Close it now");
+    stage.app.click(Role::Button, "When it closes");
+    stage.until(|app| app.names(Role::Label).iter().any(|name| name == "has it until it closes"));
+    let holds = holds.lock().unwrap();
+    assert_eq!(holds.asked[2], "take-permission files.folder closes org.example.water");
+}
+
+/// What an app may do is followed for as long as its page shows, and no
+/// longer: bundled takes only so many who follow.
+#[test]
+fn an_app_is_followed_only_while_its_page_shows() {
+    let (mut stage, holds) = on_what_water_may();
+    let is_alone = |_: &mut TestApp| {
+        let holds = &mut holds.lock().unwrap();
+        holds.tells_all();
+        holds.follow.is_empty()
+    };
+    assert!(!is_alone(&mut stage.app));
+    stage.go("Taskbar");
+    stage.until(is_alone);
+    stage.app.press("Alt+Left");
+    stage.until(|app| app.names(Role::CheckBox).iter().any(|name| name == "The internet"));
+}
+
+#[test]
+fn two_windows_on_installed_apps_show_each_its_own_app() {
+    let (mut stage, _) = on_water(Holds::default());
+    stage.app.run(WindowCommand::Another("installed-apps"));
+    stage.app.settle();
+    assert_eq!(stage.app.windows(), 2);
+    let _ = stage.app.window(1);
+    assert!(stage.is_on("Apps, Installed apps"));
+    stage.app.click(Role::Link, "Notes");
+    stage.app.settle();
+    assert!(stage.is_on("Installed apps, Notes"));
+    let _ = stage.app.window(0);
+    stage.app.settle();
+    assert!(stage.is_on("Installed apps, Water"));
+    stage.app.expect(Role::Button, "General");
+    // Back leads each through its own way.
+    stage.app.press("Alt+Left");
+    stage.app.settle();
+    assert!(stage.is_on("Apps, Installed apps"));
+    let _ = stage.app.window(1);
+    assert!(stage.is_on("Installed apps, Notes"));
+}
+
+#[test]
+fn no_client_has_an_app_s_page_or_a_box_of_it() {
+    let (mut stage, holds) = on_what_water_may();
+    let of_page = crate::ai::settings().into_iter().filter(|its| its.page == "installed-apps");
+    assert!(of_page.map(|its| its.ai).all(|ai| ai == crate::ai::Ai::Never));
+    for command in ["permissions.allow", "permissions.answer", "installed.press"] {
+        let call = stage.app.mcp_call(command, json!({"id": WATER, "on": false}));
+        stage.app.settle();
+        assert!(!call.result().is_ok(), "{command}");
+    }
+    let found = stage.app.mcp_call("settings.find", json!({ "words": "installed apps" }));
+    stage.app.settle();
+    assert!(!found.result().text().contains("installed-apps"), "{}", found.result().text());
+    assert!(holds.lock().unwrap().asked.is_empty());
 }

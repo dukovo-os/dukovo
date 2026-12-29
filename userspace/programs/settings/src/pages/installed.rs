@@ -38,15 +38,18 @@ use manifest::bundle::settings::value::SettingValue;
 use manifest::bundle::settings::{SettingsPage, SettingsRow};
 use notifications::{Change, Group as Sender, Settings as Noticed};
 
+use super::permissions::Permissions;
 use super::{Group, PAGES, Page, notifications as notices, shortcuts, startup};
 use crate::ai::Ai;
 use crate::followed::Followed;
-use crate::rows::{Leaves, Row, own_that_leaves};
-use crate::store::{Store, StoreCommand};
-use also::KeyOf;
+use crate::place::{Go, Place as Placed};
+use crate::rows::{Leaves, Row, own_placed};
+use crate::store::Store;
 pub(crate) use also::starter;
+pub(super) use also::{KeyOf, keys_asked};
+pub(super) use asks::Asked;
+use asks::Facts;
 pub(crate) use asks::all;
-use asks::{Asked, Facts};
 use drawn::counted;
 
 /// The page's ID, by which a search leads to an app's.
@@ -58,11 +61,16 @@ pub(super) const PAGE: Page = Page {
     title: || t!("installed-apps"),
     words: || t!("installed-apps-words"),
     rows,
+    spot,
+    steps,
+    footed: false,
     ..Page::PLAIN
 };
 
+/// No AI client is offered an app's page: what the app may do is on it.
 fn rows() -> Vec<Row> {
-    vec![own_that_leaves(ID, [], Installed::new).words(t!("installed-apps")).ai(Ai::Read)]
+    let row = own_placed(ID, Installed::new).leaving::<Installed>();
+    vec![row.words(t!("installed-apps")).ai(Ai::Never)]
 }
 
 /// How long after bundled or notifyd told no more it is asked again, while an
@@ -110,6 +118,8 @@ enum InstalledCommand {
     Told(Box<Adds>),
     /// bundled or notifyd tells no more what was followed with this number.
     Untold(u64),
+    /// bundled said what the app that shows may do, which its head reads too.
+    Looked,
     /// How the app of this ID came to the computer.
     Facts(String, Facts),
     /// It is time to ask again.
@@ -167,6 +177,7 @@ impl Commands for InstalledCommand {
             InstalledCommand::Open(_) => "installed.open",
             InstalledCommand::Page(_) => "installed.page",
             InstalledCommand::Heard(..) => "installed.heard",
+            InstalledCommand::Looked => "installed.looked",
             InstalledCommand::Facts(..) => "installed.facts",
             InstalledCommand::Again => "installed.again",
             InstalledCommand::Told(..) => "installed.told",
@@ -281,6 +292,8 @@ struct Typing {
 
 struct Installed {
     store: Shared<Store>,
+    /// Where the window is.
+    place: Shared<Placed>,
     asked: Asked,
     at: At,
     /// The app that shows, as bundled said last, with its values.
@@ -294,8 +307,10 @@ struct Installed {
     /// When one that does not tell is asked again. A time, since a timer that
     /// began anew each time that one ends would ask it without a pause.
     again: Option<DateTime>,
-    /// Who made it, and since when it is here.
+    /// Who made it, since when it is here, and what it keeps.
     facts: Facts,
+    /// What it may do, while it shows.
+    may_use: Option<Part<Permissions>>,
     /// What notifyd keeps, as it said last.
     notices: Option<Result<Noticed, Text>>,
     /// What the person changed and is not written yet, which shows already.
@@ -312,15 +327,14 @@ struct Installed {
     pictures: HashMap<String, Option<Image>>,
     /// The row that the keyboard goes to once the page shows.
     row: Option<String>,
-    /// How often something was pointed at when this looked last: a search
-    /// leads somewhere once.
+    /// How often the window had gone anywhere when this looked last.
     led: u64,
 }
 
 /// Where on the page `its`, words that lead to an app, leads the window: the
 /// app, or a page of its settings, as `APP` or `APP/PAGE`. `None` for words
 /// that lead to neither.
-pub(crate) fn spot(its: &str) -> Option<String> {
+fn spot(its: &str) -> Option<String> {
     let (id, rest) = its.split_once('/').unwrap_or((its, ""));
     manifest::bundle::check_full_id(id).ok()?;
     let page = rest.split('/').next().filter(|page| !page.is_empty());
@@ -329,7 +343,7 @@ pub(crate) fn spot(its: &str) -> Option<String> {
 
 /// What the spots on the way to `spot`, one of [`spot`]'s, are called, below
 /// "Installed apps": the app and, if that is known, the page of its settings.
-pub(crate) fn steps(store: &Store, spot: &str) -> Vec<String> {
+fn steps(store: &Store, spot: &str) -> Vec<Text> {
     let (id, page) = spot.split_once('/').map_or((spot, None), |(id, page)| (id, Some(page)));
     let name = called(store, id);
     let adds = page.and_then(|page| Some((page, store.adds().iter().find(|adds| adds.id == id)?)));
@@ -337,7 +351,7 @@ pub(crate) fn steps(store: &Store, spot: &str) -> Vec<String> {
         let pages = pages_of(adds);
         pages.iter().find(|its| its.id == *page).map(|its| title_of(its, &name))
     });
-    [Some(name), page].into_iter().flatten().collect()
+    [Some(name), page].into_iter().flatten().map(|name| Text::data(&name)).collect()
 }
 
 /// What the app `id` is called, with what says that it is in the making, or
@@ -384,13 +398,17 @@ pub(crate) fn pages_of(adds: &Adds) -> Vec<SettingsPage> {
     adds.pages(&languages.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-/// What reads the pictures of the apps that `store` has launchers of, for a
-/// thread that may wait.
-pub(super) fn pictures(store: &Store) -> impl FnOnce() -> Pictures + Send + 'static {
+/// What reads the pictures of the apps that `store` has launchers of, or of
+/// the app `only` alone, for a thread that may wait.
+pub(super) fn pictures(
+    store: &Store,
+    only: Option<&str>,
+) -> impl FnOnce() -> Pictures + Send + 'static {
     let mut asks: Vec<(String, String, String)> = Vec::new();
     for launcher in store.bundles().iter().filter(|launcher| launcher.listed) {
         let id = app_id(launcher);
-        if asks.len() < PICTURES_MOST && !asks.iter().any(|(its, ..)| its == id) {
+        let is_asked = only.is_none_or(|only| only == id);
+        if is_asked && asks.len() < PICTURES_MOST && !asks.iter().any(|(its, ..)| its == id) {
             asks.push((id.to_owned(), launcher.id.clone(), launcher.icon.clone()));
         }
     }
@@ -425,10 +443,11 @@ fn does(asked: &Asked, id: &str, doing: &Doing) -> Result<(), String> {
 }
 
 impl Installed {
-    fn new(store: Shared<Store>) -> Installed {
+    fn new(store: Shared<Store>, place: Shared<Placed>) -> Installed {
         let asked = Asked::of(&store.get());
         Installed {
             store,
+            place,
             asked,
             at: At::List,
             app: None,
@@ -437,6 +456,7 @@ impl Installed {
             followed: 0,
             again: None,
             facts: Facts::default(),
+            may_use: None,
             notices: None,
             changed: BTreeMap::new(),
             writing: false,
@@ -477,6 +497,14 @@ impl Installed {
             self.app_told = None;
         }
         self.at = to;
+        // A page of its settings has no room for it, and nobody follows there.
+        self.may_use = match &self.at {
+            At::App(id) if other || self.may_use.is_none() => {
+                Some(Part::new(Permissions::of_app(self.store.clone(), id.clone())))
+            }
+            At::App(_) => self.may_use.take(),
+            At::List | At::Page(..) => None,
+        };
         self.ask(cx);
         self.follow(cx);
         if let Some(id) = self.open().map(str::to_owned).filter(|_| other) {
@@ -700,12 +728,10 @@ impl Installed {
     /// Goes where the person, a search or the command line leads: `APP`,
     /// `APP/PAGE`, or `APP/PAGE/ROW`, whose control the keyboard goes to.
     fn lead(&mut self, cx: &mut Cx<Installed>) {
-        let store = self.store.get();
-        let (to, led) = (store.show().map(str::to_owned), store.pointed());
-        drop(store);
-        if led == self.led {
-            return;
-        }
+        let place = self.place.get();
+        let (to, led) = (place.on(ID).map(|its| its.map(str::to_owned)), place.goes());
+        drop(place);
+        let Some(to) = to.filter(|_| led != self.led) else { return };
         self.led = led;
         let Some(to) = to else { return self.go(At::List, cx) };
         let mut parts = to.splitn(3, '/');
@@ -760,6 +786,7 @@ impl Component for Installed {
     fn subscriptions(&self) -> Subscriptions<InstalledCommand> {
         subscriptions![
             changes(&self.store, InstalledCommand::Look),
+            changes(&self.place, InstalledCommand::Look),
             self.again.map(|then| at(then, |_| InstalledCommand::Again)),
             self.typing.as_ref().map(|typing| at(typing.until, |_| InstalledCommand::Rests)),
         ]
@@ -774,12 +801,12 @@ impl Component for Installed {
             InstalledCommand::Pictures(Pictures(its)) => self.pictures.extend(its),
             // The window hears of it too, whose way Back leads here.
             InstalledCommand::Open(id) => {
-                cx.send(&self.store, StoreCommand::Point(Some(id)));
+                cx.send(&self.place, Go::Its(Some(id)));
             }
             InstalledCommand::Page(page) => {
                 if let Some(id) = self.open() {
                     let to = Some(format!("{id}/{page}"));
-                    cx.send(&self.store, StoreCommand::Point(to));
+                    cx.send(&self.place, Go::Its(to));
                 }
             }
             InstalledCommand::Facts(id, facts) => {
@@ -787,6 +814,7 @@ impl Component for Installed {
                     self.facts = facts;
                 }
             }
+            InstalledCommand::Looked => {}
             InstalledCommand::Heard(changes, heard) => {
                 // One that was asked before a change says what was before it.
                 if changes != self.changes || self.writing {
@@ -898,6 +926,7 @@ impl Leaves for Installed {
     fn leaves(&mut self) {
         // The thread ends by itself.
         drop(self.flush());
+        self.may_use = None;
     }
 }
 

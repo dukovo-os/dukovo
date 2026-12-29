@@ -32,6 +32,7 @@ use std::os::fd::{OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
 use std::sync::Arc;
 
+use accounts::request::PressAsked;
 use consent::{Act, Asks, Card, read_loosened};
 use display::screen_link::{AiRule, Behind, Launches, Opens};
 use smithay::reexports::wayland_server::backend::protocol::{Argument, Message};
@@ -806,6 +807,21 @@ impl Shell {
                 let typed = self.typed.take(process, terminal, now_ns);
                 let args = [Argument::Uint(*serial), Argument::Uint(typed.into())];
                 self.consents.tell(object::WAS_TYPED, args);
+            }
+            (
+                object::PERSON_DID,
+                &[
+                    Argument::Uint(serial),
+                    Argument::Uint(high),
+                    Argument::Uint(low),
+                    Argument::Uint(press),
+                ],
+            ) => {
+                let asked =
+                    PressAsked { id: serial.into(), process: long(high, low), serial: press };
+                let did = self.person_themselves_did(asked, now_ns);
+                self.consents
+                    .tell(object::DID, [Argument::Uint(serial), Argument::Uint(did.into())]);
             }
             (object::IS_STOPPED, &[Argument::Uint(heard), Argument::Uint(stopped)]) => {
                 self.heard_stopped(heard, stopped != 0);

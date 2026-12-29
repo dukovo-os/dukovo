@@ -31,6 +31,7 @@ mod text;
 
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub use client::{Client, Heard, send};
+pub use consent::Asker;
 pub use lines::{Item, Lines};
 pub use note::{Group, Notification};
 pub use request::{
@@ -38,7 +39,8 @@ pub use request::{
     When, check_kind,
 };
 pub use settings::{
-    App, Change, DoNotDisturb, History, Minute, Quiet, Schedule, Settings, Show, Switch, Why,
+    App, Change, DoNotDisturb, History, Minute, Quiet, Schedule, Settings, Show, Switch, Turned,
+    Why,
 };
 pub use text::clean;
 

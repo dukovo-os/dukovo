@@ -137,6 +137,24 @@ fn what_settings_does_itself_takes_a_press_of_its_own_too_and_no_app_hears_of_it
     assert_eq!(starts(&mut world), Vec::<String>::new());
 }
 
+#[cfg(feature = "test-input")]
+#[test]
+fn no_program_that_drives_the_desktop_gives_a_permission_back_in_settings() {
+    use super::screen_pictures::drives_keys;
+
+    let (mut world, settings) = with_settings();
+    let tester = super::test_input::start(&mut world);
+    let did = |world: &mut World, serial| {
+        says(world, Asked::Did { number: 7, process: SETTINGS, serial }, monotonic_ns())
+    };
+    drives_keys(&mut world, &tester, &[KEY_A]);
+    let driven = world.ask(&settings, |client| client.key_press().unwrap().unwrap());
+    assert!(!did(&mut world, driven));
+    // The person's own key right after it is one.
+    let theirs = press(&mut world, &settings);
+    assert!(did(&mut world, theirs));
+}
+
 #[test]
 fn a_thousand_askings_for_one_press_run_the_command_once() {
     let (mut world, settings) = with_settings();

@@ -49,7 +49,7 @@ fn a_change_that_nobody_noted_has_no_name() {
     running.app.advance(LATER);
     assert_eq!(said(&running), ["Not known: Size: 40 to 48", person]);
     let line = lines(&running.store.get()).remove(0);
-    assert!(!line.by_client && line.can_go_back);
+    assert!(line.client.is_none() && line.can_go_back);
     assert_eq!(line.what[0].page, Some("taskbar"));
 }
 

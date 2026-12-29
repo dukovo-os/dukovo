@@ -20,6 +20,7 @@ found-also = { $at } · also called { $also }
 found-open = Open { $name }
 found-open-short = Open
 found-headed = { $heading }: { $row }
+search-in-help = Answers in Help
 search-results = Results for “{ $asked }”
 search-count =
     { $count ->
@@ -41,48 +42,115 @@ group-privacy = Privacy and security
 permissions = Permissions
 permissions-words = privacy apps allowed access rights camera screen files internet network take back revoke
 permissions-what = What each app may do, by kind. Apps ask when they need something, and you can change your mind here.
-kind-files-folder = Your folders
-kind-files-volumes = Drives you plug in
-kind-files-shared = Shared folders
-kind-files-home = All your files
-kind-files-app-data = Other apps' data
-kind-keyring-shared = Your keyring
-kind-network-outbound = Internet
-kind-network-listen = Being reached by others
-kind-network-local = Your home network
-kind-devices-serial = Serial devices
-kind-memory-jit = Making code as it runs
-kind-start-at-login = Starting when you sign in
+kind-files = Files and folders
+kind-files-says = An app reaches its own files. With this it reaches some of yours too, as each line says.
+kind-screen = Your screen
+kind-screen-says = An app with this may ask you to share a window or the screen. { $pick }, and a sign shows while it looks.
+kind-screen-pick = You pick what it sees each time
+kind-screen-never = Windows you mark “Keep out of recordings and sharing”, passwords, and Dukovo’s own questions are never in a picture, whatever is allowed here.
+kind-input = Mouse and keys
+kind-input-says = An app with this may ask to press and type for you. { $ask }, and Super+Shift+Esc ends it.
+kind-input-ask = You are asked each time
+kind-input-never = Nothing that presses and types for you can answer Dukovo’s own questions or unlock this computer, whatever is allowed here.
+kind-internet = Internet
+kind-internet-says = An app with this may reach any computer on the internet and send there what it knows.
+kind-home-network = Your home network
+kind-home-network-says = An app with this may find printers, speakers and other computers near you, and talk to them.
 kind-notifications = Notifications
-kind-notifications-critical = Urgent notifications
-kind-display = Windows
-kind-clipboard-read = Reading what you copy
-kind-screen-capture = Your screen
-kind-input-control = Mouse and keys
-kind-processes-debug = Other programs
-kind-shortcuts-global = Keys from anywhere
+kind-notifications-says = Every app may show notifications. Urgent ones come through while you are not to be disturbed.
+kind-fonts = List of your fonts
+kind-fonts-says = An app with this may see which fonts you installed. That alone can be enough to tell you from others.
+kind-shortcuts = Keys from anywhere
+kind-shortcuts-says = An app with this has keys of its own that work while another app is in front.
+kind-shortcuts-after = The page Shortcuts gives an app other keys than it asks for.
+kind-serial = Serial devices
+kind-serial-says = An app with this may use what is plugged in at a serial port, such as a board or a measuring device.
+kind-programs = Other programs
+kind-programs-says = What has this can look into your other programs while they run, and change them.
+kind-clipboard = What you copy
+kind-clipboard-says = Every app gets what you paste into it. With this it may read what you copied at any time.
+kind-keyring = Your keyring
+kind-keyring-says = An app with this may read every password and key that you keep, those of other apps too.
+kind-sign-in = Starting by itself
+kind-sign-in-says = An app with this may start when you sign in. Whether it does is on the page Startup apps.
+kind-your-access = Less protection
+kind-your-access-says = Most apps run in a box of their own. These run without it, or make code as they run.
+kind-windows = Showing windows
+kind-windows-says = An app without this can only do its work unseen.
+# The folders of a person's home, as Atlas calls them.
+folder-documents = Documents
+folder-downloads = Downloads
+folder-desktop = Desktop
+folder-development = Development
+folder-music = Music
+folder-pictures = Pictures
+folder-videos = Videos
+# What an app may use, on its page. $folders are folders: "Music and Pictures".
+may-use-folders = { $folders } and what is in it
+may-use-read = { $folders }, only to read
+may-use-your-folders = Folders of yours
+may-use-shared = Shared folders
+may-use-volumes = Drives you plug in
+may-use-home = All your files, and what starts with your terminal
+may-use-app-data = The files of other apps
+may-use-screen = Your screen, what you pick each time
+may-use-input = Your mouse and keys, asked each time
+may-use-internet = The internet
+may-use-listen = Being reached by other computers
+may-use-home-network = Your home network
+may-use-notifications = Notifications
+may-use-critical = Urgent notifications
+may-use-clipboard = What you copy, at any time
+may-use-keyring = Every password and key in your keyring
+may-use-serial = Serial devices
+may-use-sign-in = Starting when you sign in
+may-use-jit = Making code as it runs
+may-use-windows = Showing windows
+may-use-programs = Looking into your other programs
+may-use-your-access = Everything you can reach, without a box around it
 permissions-kind = Kind of permission
 permissions-counted = { $count ->
     [0] nobody
     [one] 1 app
    *[other] { $count } apps
 }
+permissions-system-only = System only
+permissions-system-only-says = Only parts of Dukovo have this. No app can be given it yet.
+permissions-nobody-asks = No app asks for this.
 permissions-asking = Asking what the apps may do…
-permissions-none = No installed app asks for a permission.
+permissions-silent = What your apps may do is not known now
+# $why says what is wrong.
+permissions-silent-why = What the app may do is not known now: { $why }
+permissions-again = Try again
+permissions-allowed = Allowed
+# What the screen reader calls a box in a list of apps.
 permissions-allowed-to = { $app }: allowed
-permissions-asks-itself = The app asks again when it needs this.
-permissions-screen = An app with this may ask you to share a window or the screen. { $pick }, and a sign shows while it looks.
-permissions-screen-pick = You pick what it sees each time
-permissions-screen-never = Windows you mark “Keep out of recordings and sharing”, passwords, and Dukovo’s own questions are never in a picture, whatever is allowed here.
+permissions-allowed-what = { $app }, { $what }: allowed
+permissions-locked = Cannot be changed here
+permissions-asks-itself = The app asks when it needs this.
 permissions-take-all = Take all of these back
 permissions-nobody-has = No app has it.
-permissions-ends = What you take back ends at once: an app that holds it is closed, but one that sees the screen or uses your mouse and keys goes on without that. An app asks again when it needs something.
-permissions-unused = What an app asked for while it ran is taken back when you did not open it for 90 days.
-permissions-given = Allowed since it was installed
-permissions-allowed = Allowed
-permissions-allowed-since = Allowed on { $day }
-permissions-never = Not allowed
-permissions-not-asked = Not asked yet
+permissions-closes-first = What you take back ends at once. An app that runs has to close for it first, and you say when.
+permissions-all-apps = All apps
+permissions-idle = Take back what an app asked for when it was not opened for 90 days
+# Where an app stands with a permission. $day is "today", "Dec 20" or
+# "December 20, 2025".
+permissions-today = today
+permissions-used = used { $day }
+permissions-not-used = not used yet
+permissions-opened = opened { $day }
+permissions-asked = asked { $day }
+permissions-said-no = you said no
+permissions-not-asked = not asked yet
+permissions-once = only this time
+permissions-keeps = has it until it closes
+# The question before something is taken back that an app has from its start.
+permissions-app-closes = { $app } has to close for this
+permissions-app-closes-says = It was given { $what } when it started. It can close now, or lose it the next time it closes.
+permissions-apps-close = { $count } apps have to close for this
+permissions-apps-close-says = They were given { $what } when they started. They can close now, or each loses it the next time it closes.
+permissions-close-now = Close it now
+permissions-as-it-closes = When it closes
 open-another = Open in a new window
 search-how = Change it right here, or press Enter to open the page with the setting lit.
 # A setting with the page and the heading it is under, where the page has two
@@ -162,7 +230,7 @@ client-takes = { $setting } takes one of these: { $takes }.
 client-is-so = That is what it is.
 client-since = Somebody changed one of these since the person was asked. Nothing was changed.
 client-failed = Nothing was changed: { $why }
-client-no-change = There is no such change of yours that can be taken back.
+client-no-change = There is no such change of yours that can be taken back, or somebody changed it since.
 client-changed-since = Somebody changed that since, so it stays.
 client-no-words = Say what to look for, such as "text size".
 # { $setting } is the name that a client gives a setting, such as power.sleep.
@@ -1084,6 +1152,19 @@ installed-version = Version { $version }
 installed-of = { $name } { $version }
 installed-by-since = { $maker } · installed { $day }
 installed-since = Installed { $day }
+installed-and-opened = { $said } · { $opened }
+installed-may-use = May use
+# Why the app asks, in its own words.
+installed-why = “{ $why }”
+installed-asks-nothing = This app asks for nothing.
+installed-ends = What you take back ends at once. For the internet and folders the app closes first.
+installed-keeps = What it keeps
+installed-own-files = Its own files
+installed-files-count = { $count ->
+    [one] 1 file
+   *[other] { $count } files
+}
+installed-at-least = at least { $size }
 # What an app adds to the system, on its page. The person has a say in each.
 installed-also = Also
 installed-notices-banner = With a banner
@@ -1382,6 +1463,341 @@ does-louder = Louder
 does-quieter = Quieter
 does-mute = Sound off or on
 does-reader = The screen reader, while it is on
+
+## AI assistants
+
+ai-assistants = AI assistants
+ai-assistants-words = ai clients agents chatbot stop take back allow box log model context protocol mcp what was done
+ai-about = An AI assistant of your choice can use this computer’s apps through their own commands. You say yes to each one.
+ai-none-built-in = None is built in.
+ai-how = How to connect one
+ai-none = No AI assistant uses your apps
+ai-stop-all = Stop all AI clients
+ai-stopped = All AI clients are stopped, and nothing is taken from any of them. To let them go on, press the mark “AI clients are stopped” on the screen and choose “Let AI clients go on”.
+ai-asking = Asking what AI clients may do…
+ai-silent = the service for AI clients does not answer
+ai-clients = Clients
+# The name of a line of the list for the screen reader.
+ai-choose = What { $name } may do
+ai-works-in = works now, in { $app }
+ai-is-app = an app
+ai-is-plugin = plug-in of { $app }
+ai-is-terminal = what you type in a terminal
+ai-is-program = a program outside any box
+ai-is-box = { $count ->
+    [one] a box with { $folder }
+   *[other] a box with { $folder } and { $more } more
+}
+ai-may-use-more = { $apps }, and { $count } more
+ai-may-use-none = No app yet
+ai-today = { $count ->
+    [one] 1 action today
+   *[other] { $count } actions today
+}
+ai-used-today = last used today
+ai-used = last used { $day }
+ai-not-used = not used yet
+ai-stop = Stop
+ai-stop-of = Stop { $name }
+ai-take-back = Take back...
+ai-take-back-of = Take back what { $name } may do
+ai-take-back-question = Take back what { $name } may do?
+ai-take-back-note = What it does now ends. It may use no app of yours until it asks again and you say yes.
+ai-take-back-all = Take it all back
+ai-take-back-in = Only in { $app }
+ai-outside = { $name } runs outside a box: it can reach all your files without asking.
+ai-start-in-box = Start it in a box...
+ai-box-title = Start { $name } in a box
+ai-box-note = In a box it has the folders you pick and nothing else of yours. For everything more it asks you. A program that runs already cannot be put into one: end it, and type this in a terminal, with your folder in place of ~/Code and the program’s own name at the end.
+ai-box-writes = What it writes in these folders is run by you, if you build or start it later.
+ai-box-copy = Copy the command
+ai-box-copied = The command is copied
+ai-box-help = More about boxes
+ai-in = { $name } in { $app }
+ai-app = The app
+ai-offers-nothing = { $app } offers AI clients nothing now.
+ai-looks = Looks: no question
+ai-asks = Asks each time
+ai-not-again = Don’t ask again
+ai-never = Never
+ai-why = Why
+ai-fixed = cannot be loosened
+ai-conversation = Asks in each conversation
+ai-administrator = An administrator’s yes, each time
+ai-class-looks = Show or look something up
+ai-class-reads = Read what is yours in it
+ai-class-changes = Change something in it
+ai-class-conversation = Read what says most about you
+ai-class-asked = What cannot be undone, or what others see
+ai-class-never = What only you do
+ai-settings-looks = Look a setting up
+ai-settings-reads = Read what you set
+ai-settings-changes = Change how things look and move
+ai-settings-asked = Change what is for everyone here
+ai-settings-never = Permissions, accounts, passwords, this page
+ai-desktop-looks = See which apps and windows are open
+ai-desktop-reads = Read window titles and desktop names
+ai-desktop-conversation = Read your notifications
+ai-desktop-changes = Open apps, arrange windows, turn quick settings
+ai-desktop-asked = Close windows, shut down, answer notifications
+ai-desktop-never = Press and type anywhere, unlock the screen
+# $what is one of the lines above; what the screen reader calls the choice.
+ai-choice-of = { $what }, for { $name }
+# What of an app is asked about, by the titles of its commands.
+ai-titles-more = { $titles }, and { $count } more
+# $since is one of ai-since-*, and $until one of ai-until-*.
+ai-loosened = { $since }, { $until }
+ai-loosened-some = { $some } of { $all }, { $since }, { $until }
+ai-since-today = since today
+ai-since-day = since { $day }
+ai-until-back = until you take it back
+ai-until-ends = until it ends
+ai-until-conversation = until its conversation ends
+ai-until-locks = until you lock the screen, or { $time }
+ai-each-holds = You have AI clients ask about every change. That holds until you turn it off below.
+ai-done = What was done
+ai-not-done = Asked for: { $what }
+ai-said-yes = you said yes
+ai-said-no = you said no
+ai-not-answered = nobody answered
+ai-not-asked = no question
+ai-failed = it did not work
+ai-not-allowed = not offered to AI clients
+ai-put-back = Put back
+ai-log = The whole log
+ai-log-less = Only the last
+ai-log-reading = Reading the log…
+ai-log-most = These are the last { $most }. “actions log” in a terminal has every one.
+ai-ask-each = Ask about every change, also those I loosened
+ai-why-title = What no AI client may ever do
+ai-why-lock = Sign-in, lock and secure screen
+ai-why-lock-is = They prove that you are there.
+ai-why-questions = Dukovo’s own questions
+ai-why-questions-is = A client that answers its own question has no question.
+ai-why-clients = What clients may do, and Stop
+ai-why-clients-is = It could give itself more.
+ai-why-permissions = Permissions and startup apps
+ai-why-permissions-is = They would stay after the conversation.
+ai-why-accounts = Accounts and managers
+ai-why-accounts-is = They decide who you are.
+ai-why-passwords = Passwords, keys and codes
+ai-why-passwords-is = What was read cannot be taken back. It can have one filled in without seeing it.
+ai-why-capture = Starting a capture
+ai-why-capture-is = A picture of the screen holds everything at once.
+ai-why-pressing = Pressing and typing anywhere
+ai-why-pressing-is = No question could say what such a press will do. Clients use named commands.
+ai-why-windows = Private and administrator windows
+ai-why-windows-is = They are marked as not for others.
+ai-why-clipboard = Clipboard history
+ai-why-clipboard-is = It holds what you copied long ago.
+
+## Overview and Security check
+overview = Overview
+overview-words = privacy kept promises internet tracking telemetry sent spying account ai remembers history clear
+overview-says = What Dukovo keeps to, and where you can see that it does.
+promise-kept = kept
+promise-kept-spoken = Kept. { $says }
+promise-is-built = Dukovo is built so.
+promise-is-looked-at = Looked at just now.
+promise-reading = Reading…
+promise-sent = Nothing about you is sent
+promise-went = This month Dukovo itself went to the internet { $count ->
+    [one] once
+   *[other] { $count } times
+}, { $what ->
+    [time] for the time
+    [updates] for updates
+   *[both] for the time and for updates
+}.
+promise-went-since = Since { $day } Dukovo itself went to the internet { $count ->
+    [one] once
+   *[other] { $count } times
+}, { $what ->
+    [time] for the time
+    [updates] for updates
+   *[both] for the time and for updates
+}.
+promise-went-none = No time is noted this month at which Dukovo itself went to the internet.
+promise-went-unknown = How often Dukovo itself went to the internet is not known: { $why }
+promise-each = See each
+promise-each-spoken = See each time that Dukovo went to the internet
+promise-each-title = When Dukovo itself went to the internet
+promise-each-says = The clock asks a time server, and the updater asks the update server. Neither says anything about you. A line stays for 90 days.
+promise-each-not = Not in this list: a try that nobody answered, what your apps do, a report of a problem that you send, and alerts, logs and backups that an administrator sends elsewhere.
+promise-for-time = For the time
+promise-for-updates = For updates
+promise-times = { $count ->
+    [one] once, at { $time }
+   *[other] { $count } times, the last at { $time }
+}
+promise-search = What you search here stays here
+promise-search-why = The search has no connection of its own.
+promise-search-rules = See its rules
+promise-account = No account with anybody is needed
+promise-account-here = Yours, { $name }, is on this computer only.
+promise-account-not-here = Yours is not in this computer’s list of accounts.
+promise-account-unknown = Where yours is could not be read: { $why }
+promise-ai = No AI is on unless you connected one
+promise-ai-count = { $count ->
+    [0] No AI client was let in.
+    [one] 1 AI client was let in by you.
+   *[other] { $count } AI clients were let in by you.
+}
+promise-ai-asking = Asking which AI clients were let in…
+promise-ai-unknown = Which AI clients were let in is not known: { $why }
+remembers = What this computer remembers
+remembers-files = Files you opened
+remembers-copies = What you copied
+remembers-copies-gone = Gone when you sign out
+remembers-searches = What you looked for in Atlas
+remembers-30-days = For 30 days
+remembers-last = The last { $count }
+remembers-hours = { $count ->
+    [one] For 1 hour
+   *[other] For { $count } hours
+}
+remembers-not = Not at all
+remembers-clear = Clear
+remembers-clear-files = Clear the files you opened
+remembers-clear-searches = Clear what you looked for in Atlas
+remembers-cleared = It is empty
+remembers-none = Nothing is remembered
+remembers-files-cleared = The list of files you opened is empty. The files are where they were.
+remembers-searches-cleared = What you looked for in Atlas is forgotten.
+remembers-not-cleared = It was not cleared: { $why }
+remembers-docd-silent = the service for files did not answer
+security-check = Security check
+security-check-words = safe safety firewall updates password virus hacked points check fix ssh accounts clock snapshots alerts
+points-says = Dukovo looks at these points each morning. Nothing of it leaves this computer.
+points-all = All points
+points-heading = { $count ->
+    [0] Security check, nothing open
+    [one] Security check, 1 point open
+   *[other] Security check, { $count } points open
+}
+points-open = { $count ->
+    [0] No point is open
+    [one] 1 point is open
+   *[other] { $count } points are open
+}
+points-more = { $count ->
+    [one] 1 more point is open
+   *[other] { $count } more points are open
+}
+points-in-order = { $count ->
+    [0] No point is in order
+    [one] 1 point is in order
+   *[other] { $count } points are in order
+}
+points-among = Among them { $names }. { $checked }
+points-of-network = the firewall
+points-of-updates = updates
+points-of-accounts = accounts
+points-of-time = the clock
+points-of-services = services
+points-of-backups = copies of earlier files
+# $day is one of the three words.
+points-checked = { $day ->
+    [today] Checked today at { $time }.
+    [yesterday] Checked yesterday at { $time }.
+   *[other] Checked { $date }.
+}
+points-kept = { $count ->
+    [one] You keep 1 as it is.
+   *[other] You keep { $count } as they are.
+}
+points-skipped = { $count ->
+    [one] 1 could not be looked at.
+   *[other] { $count } could not be looked at.
+}
+points-are-open = Open
+points-are-kept = You keep these as they are
+points-are-in-order = In order
+points-are-skipped = Could not be looked at
+points-again = Check again
+points-now = Check now
+points-looking = Dukovo is looking now
+points-looked = This computer was checked just now.
+points-not-looked = This computer was not checked: { $why }
+points-never = This computer was not checked yet
+points-never-more = Dukovo looks each morning, about five, or after the computer starts.
+points-administrators = Only an administrator of this computer can see what the check found
+points-administrators-more = What is open would show others where the computer is weak.
+points-unread = What the check found cannot be read
+points-odd = Its file is not one that this version of Settings reads.
+points-keep = Keep it
+points-keep-of = Keep it: { $point }
+points-take-up = Take it up again
+points-take-up-of = Take it up again: { $point }
+points-what = What to do
+points-what-of = What to do: { $point }
+points-turn-on = Turn it on
+points-turned-on = The firewall is on. Check again to see it here.
+points-help = More in Help
+points-found = Found: { $found }
+points-in-a-terminal = With commands, in a terminal:
+point-reachable = What other computers reach
+point-reachable-why = Each open port is a way in, so it should be one you know of.
+point-rules = The firewall’s rules
+point-rules-why = A rule that lets everything in opens what no service asked to open, such as a program you run yourself.
+point-firewall = The firewall
+point-firewall-why = Without it, every computer in the network reaches what listens on this one.
+point-ssh-passwords = Passwords over SSH
+point-ssh-passwords-why = Machines on the internet guess passwords all day. A key cannot be guessed.
+point-ssh-who = Who may sign in over SSH
+point-ssh-who-why = Each account that may is one more password to guess, a forgotten account’s too.
+point-blocking = Blocking of those who guess passwords
+point-blocking-why = Who guesses passwords may otherwise go on for as long as they like.
+point-passwords = The accounts’ passwords
+point-passwords-why = Anyone at the keyboard can sign in to an account without one.
+point-administrators = The administrators
+point-administrators-why = Without one, nobody can repair, update or set up this computer.
+point-updates = Updates
+point-updates-why = An update mends flaws that others know of.
+point-update-check = The look for updates
+point-update-check-why = While nobody looks, nobody hears of an update that mends a flaw.
+point-clock = The clock
+point-clock-why = With a wrong clock, websites, mail and updates are refused, and files have wrong times.
+point-services = Services
+point-services-why = What a service did before it gave up, such as a backup, is not being done.
+point-warnings = Early signs of trouble
+point-warnings-why = What runs full or hot is easier to mend before it fails.
+point-hardware = The last test of the hardware
+point-hardware-why = A part that fails can take your files with it.
+point-processor = Flaws of the processor
+point-processor-why = Through one, a program may read what another has in memory.
+point-alerts = Alerts
+point-alerts-why = An alert that reaches nobody warns nobody.
+point-snapshots = Copies of earlier files
+point-snapshots-why = They bring back a file that was deleted or overwritten by mistake.
+sec-101 = The firewall lets everything in from everywhere
+sec-101-do = Remove the rule that lets everything in, and open only what others have to reach.
+sec-102 = The firewall is off
+sec-102-do = Turn it on. If it goes off again, its service says why.
+sec-110 = Passwords sign in over SSH
+sec-110-do = Put your key on this computer, see that it signs in, and then turn passwords off in the settings of SSH.
+sec-111 = Any account may sign in over SSH with its password
+sec-111-do = Name the people who may in the settings of SSH, or let only keys sign in.
+sec-112 = Those who guess passwords are not blocked
+sec-112-do = Turn blocking on again. A network that you trust can be left out of it.
+sec-120 = An account has no password
+sec-120-do = Have its person sign in and set one. If nobody uses the account, disable it.
+sec-121 = No account is an administrator
+sec-121-do = Make an account an administrator. While there is none, that goes only from the computer’s boot menu.
+sec-130 = An update is waiting
+sec-130-do = Install it and restart when it suits you. If it does not start well, the computer goes back to the version before.
+sec-131 = Nobody looked for updates in a long time
+sec-131-do = See that this computer is connected to the internet, and look for updates. The answer says what is in the way.
+sec-140 = The clock was not set by a time server
+sec-140-do = See that this computer is connected to the internet, and that “Date and time” takes the time from there.
+sec-150 = A service gave up
+sec-150-do = Have it explain why, mend the cause, and start it again.
+sec-160 = No copies of earlier files are made
+sec-160-do = Turn on the service that makes them, for the home folders and the shared ones.
+sec-170 = No alert reached anybody for a day
+sec-170-do = See why each way out failed, mend it, and send a test.
+sec-180 = The processor has a flaw that is not closed
+sec-180-do = Install the firmware that waits, or the newest one of the computer’s maker. Until then, run only programs you trust.
 
 ## Accessibility
 

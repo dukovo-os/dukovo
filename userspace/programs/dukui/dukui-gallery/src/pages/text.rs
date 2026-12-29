@@ -53,7 +53,10 @@ impl Component for Text {
                 t!("caption-link"),
                 col![
                     link(TextCommand::Follow),
-                    text(t!("text-followed", count = self.followed)).caption(),
+                    row![
+                        text(t!("text-followed", count = self.followed)).caption(),
+                        link(TextCommand::Follow).caption(),
+                    ],
                 ],
                 link(TextCommand::Locked),
             ),

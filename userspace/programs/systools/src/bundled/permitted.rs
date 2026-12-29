@@ -159,7 +159,7 @@ fn app(id: &str, asks: &Asks, said: &[Grant], runs: &[Running], used: Option<&us
             closes: !runs.is_empty() && kind.is_none() && stands.gives(),
             keeps: stands == Stands::Refused
                 && runs.iter().any(|run| run.keeps.iter().any(|kept| kept == name)),
-            fixed: grants::givable(listed).err().map(|why| format!("{name}, {why}")),
+            fixed: grants::fixed(listed).map(|why| why.said().to_owned()),
         }
     };
     App {

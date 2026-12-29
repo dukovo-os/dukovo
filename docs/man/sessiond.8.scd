@@ -751,12 +751,16 @@ Who asks is what the kernel says of the connection (*socket_peer*).
 	Root, or the person in front. Reads the volume, or changes it as
 	*audiod*(8)'s socket does. The answer is _N_*%*, or _N_*% muted*.
 
-*power-mode*, *power-mode saver*|*balanced*|*full*
+*power-mode*, *power-mode saver*|*balanced*|*full* [*by* _KEY_ _NAME_]
 	Anyone in a screen session reads it: the answer is a line of JSON,
-	with the mode, the profile and *may_change*. Root or the person in
-	front sets it, where *power-mode* of *session.toml*(5) lets them. A
-	profile an administrator chose that is no mode's stays, and the
-	request is refused in words that name it.
+	with the profile and *may_change*. Root or the person in front sets
+	it, where *power-mode* of *session.toml*(5) lets them. A profile an
+	administrator chose that is no mode's stays, and the request is
+	refused in words that name it. *by* says that an AI client asked for
+	it, with the key that *actionsd*(8) knows it by and its name. Who
+	set it last hears that again as *changed* while the mode is still
+	the one they chose: *at* in seconds since 1970, *from*, *to* and
+	*client*. sessiond keeps it in memory alone.
 
 *eject* _NAME_
 	A program in the screen session in front. Unmounts the volume

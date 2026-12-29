@@ -308,14 +308,14 @@ fn has_read(world: &mut World, client: ClientNumber) -> bool {
     let grants = &mut world.state.grants;
     if !grants.granted(&who).contains(&app.key) {
         let asks = Asks::Access { words: "mail", folded: "mail", matches: &[&app] };
-        let request = Request { who: &who, own: None, asks };
+        let request = Request { who: &who, own: None, asks, number: 0 };
         let Before::Card(needs) = grants.before(&request, world.now) else { panic!() };
         grants.answered(&request, &needs, Answer::Allowed, 0, world.now).unwrap();
     }
     let action = app.action("message.list").unwrap();
     let carries = Carries { data: true, notes: Vec::new() };
     let asks = Asks::Call { app: &app, action, carries: &carries, keeps: Keeps::Once };
-    grants.before(&Request { who: &who, own: None, asks }, world.now) != Before::Go
+    grants.before(&Request { who: &who, own: None, asks, number: 0 }, world.now) != Before::Go
 }
 
 #[test]

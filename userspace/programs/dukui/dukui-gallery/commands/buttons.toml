@@ -32,6 +32,9 @@ description = "Counts one press of the button that destroys."
 [commands.erase]
 description = "Counts one hold of the button that erases."
 
+[commands.halt]
+description = "Counts one press of the button that warns."
+
 [commands.install]
 description = "Starts an install, shown as under way."
 

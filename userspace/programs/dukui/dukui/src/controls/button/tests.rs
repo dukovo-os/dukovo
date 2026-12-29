@@ -246,6 +246,35 @@ fn held_and_destructive_buttons_in_their_variants() {
     sheets_with("button_destructive", Size::new(130.0, 120.0), &view, false);
 }
 
+/// The words of a button that warns keep 4.5:1 in the warning's color at rest,
+/// and in the text's while it is pointed at or pressed.
+#[test]
+fn the_words_of_a_button_that_warns_stay_readable() {
+    for scheme in [Scheme::Dark, Scheme::Light] {
+        let tokens = tokens(scheme);
+        let solid = |color: dukui_tokens::Color| Color::rgb8(color.red, color.green, color.blue);
+        let [text, warn, pane] =
+            [Token::Text, Token::Warn, Token::Pane].map(|token| solid(tokens.color(token)));
+        for (face, ink) in [("fill", warn), ("hover", text), ("pressed", text)] {
+            for stop in 1..=4 {
+                let name = format!("button.{face}.{stop}");
+                let fill = tokens.color_named(&name).unwrap();
+                let over = Color::mix(pane, solid(fill), f32::from(fill.alpha) / 255.0);
+                assert!(ink.contrast(over) >= 4.5, "{scheme:?} {name}: {}", ink.contrast(over));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_button_that_warns_beside_a_plain_and_a_red_one() {
+    let view: Element<Disk> =
+        col![button(Disk::Erase), button(Disk::Erase).warns(), button(Disk::Delete),]
+            .padding(8.0)
+            .spacing(7.0);
+    sheets_with("button_warns", Size::new(130.0, 120.0), &view, false);
+}
+
 /// A command with the standard one it handles, and the same with the icon
 /// written out.
 #[derive(Clone, Debug, PartialEq)]

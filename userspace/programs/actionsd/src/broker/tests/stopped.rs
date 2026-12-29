@@ -137,6 +137,36 @@ fn any_program_stops_clients_and_only_the_person_lets_them_go_on() {
 }
 
 #[test]
+fn a_terminal_started_with_a_command_shows_the_log_and_lets_nothing_go_on() {
+    let mut world = World::new("stop-launcher");
+    let conn = world.client(agent(310));
+    world.is_granted(conn, "notes");
+    let listed = world.managed(&json!({"ask": "list"}));
+    // As a launcher and a startup app start one, with no line typed.
+    let asks = |world: &mut World, ask: &Value| {
+        let terminal = shell().split_off(1);
+        let conn = world.greets(actions(6000, terminal), Greeting::Manage);
+        world.answers(conn, ask)
+    };
+    let log = asks(&mut world, &json!({"ask": "log"}));
+    assert_eq!(log, world.managed(&json!({"ask": "log"})));
+    assert!(log.len() > 1, "{log:?}");
+    world.stops(1, true);
+    for ask in [
+        json!({"ask": "stop", "on": false}),
+        json!({"ask": "remote", "on": true}),
+        json!({"ask": "list"}),
+    ] {
+        assert_eq!(asks(&mut world, &ask)[0]["why"], TYPE_IT, "{ask}");
+    }
+    assert_eq!(world.managed(&json!({"ask": "stop"}))[0]["on"], true);
+    // What it takes back it hears nothing of, as any other program.
+    let taken = asks(&mut world, &json!({"ask": "remove", "client": "nobody"}));
+    assert_eq!(taken[0]["say"], "done", "{taken:?}");
+    assert_eq!(world.managed(&json!({"ask": "list"})), listed);
+}
+
+#[test]
 fn a_card_of_the_persons_own_request_closes_with_a_stop() {
     let mut world = World::new("stop-remote-card");
     let conn = world.typed(Greeting::Manage);

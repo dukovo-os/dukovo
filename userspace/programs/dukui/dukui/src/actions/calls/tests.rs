@@ -821,6 +821,28 @@ fn a_watched_query_tells_a_change_once_until_it_is_asked_again() {
 }
 
 #[test]
+fn a_change_that_the_answer_does_not_show_is_not_told() {
+    let mut test = Test::new(0);
+    test.hear(ToApp::Watch { queries: vec![watched(4, "memo.titles")] });
+    let says = test.call(1, "memo.titles", json!({}));
+    assert!(matches!(end_in(&says), End::Value { .. }));
+    let retitle = |title: &str| MemoCommand::Rename { memo: MemoId(1), title: title.to_owned() };
+    for _ in 0..2 {
+        test.run(retitle("Plans"));
+        assert_eq!(test.turn(), [], "it was called so before");
+        assert_eq!(test.calls.due(), None);
+    }
+    test.run(retitle("Trip"));
+    assert_eq!(test.turn(), changed(&[4]));
+
+    // What another client's call found is told the one that watches.
+    test.call(2, "memo.titles", json!({}));
+    test.run(retitle("Tour"));
+    let says = test.call(3, "memo.titles", json!({}));
+    assert!(says.contains(&FromApp::Changed { queries: vec![4] }), "{says:?}");
+}
+
+#[test]
 fn a_query_watched_before_it_can_be_answered_tells_once_it_can() {
     let mut test = Test::of(started(false));
     test.hear(ToApp::Watch { queries: vec![watched(4, "memo.titles"), watched(5, "no.query")] });

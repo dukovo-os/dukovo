@@ -386,12 +386,14 @@ impl Model for Clients {
                     let why = t!("client-how-many", most = MOST as u32);
                     return CommandState::unavailable(why);
                 }
-                match self.notes(changes) {
-                    None => CommandState::gone(t!("client-no-change")),
-                    Some(notes) if self.backs(&notes).is_empty() => {
-                        CommandState::gone(t!("client-changed-since"))
-                    }
-                    Some(_) => CommandState::available(),
+                // Whose a change is is not known here, so one of another's
+                // that somebody changed since has the words of one that never
+                // was: a client could count them else.
+                let goes = self.notes(changes).is_some_and(|notes| !self.backs(&notes).is_empty());
+                if goes {
+                    CommandState::available()
+                } else {
+                    CommandState::gone(t!("client-no-change"))
                 }
             }
             SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {

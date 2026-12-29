@@ -31,7 +31,7 @@ use window_protocols::consent::Answer;
 use super::{Broker, CONNS_OF_ONE, Connected, Stage, TOO_MANY, note};
 use crate::call::made;
 use crate::links::bundled::Waits;
-use crate::log::{Answered, By, Canceler, End, InApp, What};
+use crate::log::{Answered, Canceler, End, InApp, What};
 use crate::now::Now;
 use crate::state::{CardNumber, Conn, Does};
 use crate::told::Told;
@@ -231,11 +231,15 @@ impl Broker {
     }
 
     /// Whether the person said already, by a line they typed or by a yes
-    /// that is kept, that the app may run with arguments.
+    /// that is kept, that the app may run with arguments. What it changes by
+    /// them nobody knows, so the yes counts for nothing while each change is
+    /// asked about.
     fn needs_no_card(&self, asking: &Asking, waits: &Waits) -> bool {
         let Reach::Arguments { .. } = waits.reach else { return false };
         matches!(asking.named.identity, Identity::Typed { .. })
-            || asking.fresh && self.kept.0.contains(&(asking.client, waits.app.clone()))
+            || asking.fresh
+                && !self.state.grants.asks_each()
+                && self.kept.0.contains(&(asking.client, waits.app.clone()))
     }
 
     fn card_of(&self, asking: &Asking, waits: &Waits) -> Asks {
@@ -374,8 +378,7 @@ impl Broker {
         end: End,
         now: Now,
     ) {
-        let Named { name, owner, .. } = &asking.named;
-        let by = By::Client { name: name.clone(), owner: owner.clone() };
+        let by = self.state.by(&asking.named);
         let app = InApp { key: waits.app.clone(), name: self.name_of(&waits.app) };
         let command = match waits.args.as_str() {
             "" => waits.program.clone(),

@@ -402,9 +402,6 @@ pub struct Store {
     times: Vec<(String, u64)>,
     /// What the page that opened is to go to, until it did.
     show: Option<String>,
-    /// How often it was said what is to show, for one that is asked for
-    /// again.
-    pointed: u64,
     /// Lets the thread that waits on the files wait again.
     looked: Option<mpsc::Sender<Waited>>,
     /// What the computer has to point with, as it was when the window
@@ -474,7 +471,6 @@ impl Store {
             answered: None,
             times: Vec::new(),
             show: None,
-            pointed: 0,
             looked: None,
             machine: Machine::of(&files.computer.inputs).with_backlight(&files.computer.backlight),
             area_icons: files.computer.area_icons(),
@@ -648,11 +644,6 @@ impl Store {
     #[must_use]
     pub fn show(&self) -> Option<&str> {
         self.show.as_deref()
-    }
-
-    /// How often it was said what is to show.
-    pub(crate) fn pointed(&self) -> u64 {
-        self.pointed
     }
 
     /// The launchers of the installed apps.
@@ -1210,10 +1201,7 @@ impl Model for Store {
                 let done = own::remove(&self.files.launchers.0, &file);
                 self.change_own(done);
             }
-            StoreCommand::Point(to) => {
-                self.show = to;
-                self.pointed += 1;
-            }
+            StoreCommand::Point(to) => self.show = to,
             StoreCommand::Listed(bundles) => {
                 self.answered = Some(bundles.is_some());
                 self.bundles = bundles.unwrap_or_default();

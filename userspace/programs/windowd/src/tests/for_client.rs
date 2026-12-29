@@ -8,10 +8,15 @@
 use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use ::consent::{Act, App, Asks, Change, DESKTOP, Desktop as Desk, Layout, Piece, write_loosened};
-use input::abi::{BTN_LEFT, KEY_A, KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE};
+use input::abi::{
+    BTN_LEFT, KEY_A, KEY_ESC, KEY_LEFTALT, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_SPACE, KEY_SYSRQ,
+    KEY_TAB,
+};
 use launchers::Launcher;
+use sysapi::time::monotonic_ns;
 use window_frame::consent::Spot;
 use window_protocols::client::{
     CardTold, ConsentCard, ConsentTold, ShellCopy, ShellList, ShellTold as Told,
@@ -320,6 +325,26 @@ fn a_stop_outlasts_either_program() {
 }
 
 #[test]
+fn a_stop_is_brought_to_another_actionsd_until_one_says_that_it_keeps_it() {
+    let mut stage = Stage::new();
+    stage.stops();
+    stage.actionsd.told(&mut stage.world);
+    let Stage { mut world, actionsd, .. } = stage;
+    // It ends with the word unread, or before the disk has it.
+    drop(actionsd);
+    world.settle();
+    assert!(world.desktop.wants_actionsd(monotonic_ns()));
+    let actionsd = Actionsd::on(&mut world);
+    actionsd.told(&mut world);
+    actionsd.consent.is_stopped(1, true).unwrap();
+    actionsd.catches_up(&mut world);
+    assert!(!world.desktop.wants_actionsd(monotonic_ns()));
+    drop(actionsd);
+    world.settle();
+    assert!(!world.desktop.wants_actionsd(monotonic_ns()), "the disk has it");
+}
+
+#[test]
 fn an_act_that_ends_or_shows_something_is_always_asked_about() {
     let stage = Stage::new();
     let window = 1;
@@ -571,6 +596,52 @@ fn a_client_does_not_take_the_keyboard_from_a_person_who_types_unless_they_said_
     stage.world.tap(KEY_A);
     assert_eq!(stage.acted(serial), Acted::Done);
     assert!(active(&mut stage.world, &stage.letter), "the card named it");
+}
+
+#[test]
+fn a_window_put_away_for_a_client_keeps_the_keyboard_while_the_person_types_in_it() {
+    for moves in [false, true] {
+        let mut stage = Stage::new();
+        let window = stage.number(1);
+        let act = if moves {
+            let screen = screen_of(&stage.world);
+            let serial = stage.allowed(vec![Act::NewDesktop { screen }]);
+            assert_eq!(stage.acted(serial), Acted::Done);
+            let second = stage.list().desktops[0].row[1];
+            Act::MoveToDesktop { window, to: desk(&stage.world, second) }
+        } else {
+            Act::Minimize { window }
+        };
+        let serial = stage.loosened(CLIENT, std::slice::from_ref(&act)).unwrap();
+        stage.world.tap(KEY_A);
+        assert_eq!(stage.acted(serial), Acted::Done);
+        assert_eq!(stage.world.desktop.titles_shown(), ["Letter"]);
+        assert!(!active(&mut stage.world, &stage.letter), "they never looked there: {act:?}");
+        assert!(active(&mut stage.world, &stage.numbers));
+    }
+}
+
+#[test]
+fn a_client_does_not_take_the_keyboard_from_a_card_or_a_marking_that_the_person_works_with() {
+    for marks in [false, true] {
+        let mut stage = Stage::new();
+        let letter = stage.number(0);
+        let card = stage.asks(vec![Act::Minimize { window: letter }]);
+        let serial = stage.loosened(CLIENT, &[Act::Show { window: letter }]).unwrap();
+        if marks {
+            stage.world.tap(KEY_SYSRQ);
+        } else {
+            stage.world.super_a();
+            stage.world.tap(KEY_TAB);
+            // They read it for longer than a pause is.
+            std::thread::sleep(Duration::from_millis(2_050));
+        }
+        assert_eq!(stage.acted(serial), Acted::Done);
+        assert_eq!(stage.world.desktop.cards().takes_keys(), !marks);
+        stage.world.tap(KEY_ESC);
+        assert!(active(&mut stage.world, &stage.numbers), "it has the keyboard after: {marks}");
+        drop(card);
+    }
 }
 
 #[test]

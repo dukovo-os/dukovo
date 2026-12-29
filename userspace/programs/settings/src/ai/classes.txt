@@ -140,7 +140,7 @@ atlas: check_boxes: Change
 atlas: units: Change
 atlas: atlas/views: Read
 atlas: atlas/lists: Read
-installed-apps: installed-apps/installed-apps: Read
+installed-apps: installed-apps/installed-apps: Never
 default-apps: default-apps/default-apps: Read
 documents: saving.how: Change
 documents: saving.when_leaving: Change
@@ -169,7 +169,12 @@ date-and-time: time.zone: Ask, for everyone, read when asked
 date-and-time: time.automatic: Ask, for everyone, read when asked
 date-and-time: taskbar.date: Change
 date-and-time: taskbar.seconds: Change
+overview: overview/promises: Never
+overview: overview/open-points: Never
+overview: overview/remembers: Never
 permissions: permissions/permissions: Never
+ai-assistants: ai-assistants/ai-assistants: Never
+security-check: security-check/points: Never
 accessibility: look.size: Change, read when asked
 accessibility: look.theme: Change, read when asked
 accessibility: look.transparency: Change, read when asked

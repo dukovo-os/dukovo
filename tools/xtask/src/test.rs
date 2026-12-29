@@ -738,6 +738,10 @@ const BUNDLE_FONTS_FILES: u8 = 89;
 /// ([`cases::box_programs::make_disk`]).
 const BOX_FILES: u8 = 90;
 
+/// [`Disk::fat`] for a FAT32 disk that holds the scripts of the AI clients of
+/// the `ai-desktop` and `ai-settings` tests ([`cases::ai_desktop::make_disk`]).
+const AI_CLIENT_FILES: u8 = 91;
+
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
 /// ([`cases::developer_tools::make_disk`]).
@@ -6584,6 +6588,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == AI_CLIENT_FILES {
+            cases::ai_desktop::make_disk(disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == LINUX_NODE_FILES {
             cases::linux_node::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -7267,6 +7276,15 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
     })
 }
 
+/// Makes the file `path` an empty FAT32 disk as `disk` says.
+fn make_empty_fat(disk: &Disk, path: &Path) -> Result<(), String> {
+    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
+    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
+        .arg(path)
+        .arg(disk.kib.to_string());
+    host_tool(&mut mkfs).map(drop)
+}
+
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names
 /// `wanted` takes, copied in with mtools.
 fn make_bundle_disk(
@@ -7289,11 +7307,7 @@ fn make_bundle_disk(
             dir.display()
         ));
     }
-    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
-    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
-        .arg(path)
-        .arg(disk.kib.to_string());
-    host_tool(&mut mkfs)?;
+    make_empty_fat(disk, path)?;
     let image = path.display().to_string();
     for file in &files {
         host_tool(std::process::Command::new("mcopy").args(["-i", &image]).arg(file).arg("::/"))?;

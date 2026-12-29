@@ -22,15 +22,36 @@ use crate::store::Store;
 
 /// Keys that an app asks to have everywhere, for a command of its.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct KeyOf {
+pub(in crate::pages) struct KeyOf {
     /// The command's ID.
-    pub(super) command: String,
+    pub(in crate::pages) command: String,
     /// The keys that the manifest asks for, and those that show: what the
     /// person gave it, if they did.
-    pub(super) asks: String,
-    pub(super) shows: String,
+    pub(in crate::pages) asks: String,
+    pub(in crate::pages) shows: String,
     /// What the command does, in the app's words.
-    pub(super) does: String,
+    pub(in crate::pages) does: String,
+}
+
+/// The keys that the app of `adds` asks to have everywhere, each with whether
+/// the person gave it keys for that.
+pub(in crate::pages) fn keys_asked(store: &Store, adds: &Adds) -> Vec<(KeyOf, bool)> {
+    let (languages, id) = (languages(), &adds.said_id());
+    let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
+    let key = |its: &manifest::bundle::adds::Shortcut| {
+        let has = shortcuts::keys_of(store, id, &its.command.0);
+        let entry = format!("shortcuts.{}", its.command.0);
+        let is_given = has.is_some();
+        let key = KeyOf {
+            command: its.command.0.clone(),
+            asks: its.keys.0.clone(),
+            // The person may have given it others than it asks for.
+            shows: has.unwrap_or_else(|| its.keys.0.clone()),
+            does: adds.called(&entry, &its.name.0, &languages).to_owned(),
+        };
+        (key, is_given)
+    };
+    adds.entries.shortcuts.iter().map(key).collect()
 }
 
 /// The launcher that the app of `adds` starts with by itself, by the name that
@@ -62,27 +83,19 @@ impl Installed {
         let start = starts(&store, adds).map(|id| {
             let on = startup::starts(&store, &id);
             let tick = toggle(on, move |on| InstalledCommand::Starts(id.clone(), on))
+                .wrapped()
                 .description(t!("installed-starts"))
                 .min_height(TARGET);
             labeled(Some(&t!("installed-starts")), tick.into_element()).key("start")
         });
-        let (languages, id) = (languages(), &adds.said_id());
-        let languages: Vec<&str> = languages.iter().map(String::as_str).collect();
-        let keys = adds.entries.shortcuts.iter().enumerate().map(|(at, its)| {
-            let has = shortcuts::keys_of(&store, id, &its.command.0);
-            let entry = format!("shortcuts.{}", its.command.0);
-            let key = KeyOf {
-                command: its.command.0.clone(),
-                asks: its.keys.0.clone(),
-                // The person may have given it others than it asks for.
-                shows: has.clone().unwrap_or_else(|| its.keys.0.clone()),
-                does: adds.called(&entry, &its.name.0, &languages).to_owned(),
-            };
-            let tick = toggle(has.is_some(), move |on| InstalledCommand::Key(key.clone(), on))
+        let keys = keys_asked(&store, adds).into_iter().enumerate().map(|(at, (key, given))| {
+            let name = key.command.clone();
+            let tick = toggle(given, move |on| InstalledCommand::Key(key.clone(), on))
+                .wrapped()
                 .description(t!("installed-keys"))
                 .min_height(TARGET);
             let label = (at == 0).then(|| t!("installed-keys"));
-            labeled(label.as_ref(), tick.into_element()).key(its.command.0.clone())
+            labeled(label.as_ref(), tick.into_element()).key(name)
         });
         let rows = self.notices(adds).into_iter().chain(start).chain(keys);
         let rows = dukui::col(rows).spacing(8.0);
@@ -111,7 +124,7 @@ impl Installed {
         let kinds = kinds(adds).into_iter().filter(|_| show != Show::Off).map(|kind: Notices| {
             let (on, key) = (!chosen.kinds_off.contains(&kind.id), format!("notices.{}", kind.id));
             let tick = toggle(on, move |on| InstalledCommand::Kind(kind.clone(), on));
-            let tick = tick.description(t!("notifications")).min_height(TARGET);
+            let tick = tick.wrapped().description(t!("notifications")).min_height(TARGET);
             labeled(None, tick.into_element()).key(key)
         });
         [ways].into_iter().chain(kinds).collect()

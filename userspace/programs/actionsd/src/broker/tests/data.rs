@@ -375,3 +375,18 @@ fn few_of_these_cards_are_out_at_once() {
     world.hears(Heard::Answered { card: first.unwrap(), answer, choice: 0 });
     assert_eq!(world.cards(), 9, "the one that waited");
 }
+
+#[test]
+fn a_yes_to_an_apps_arguments_counts_for_nothing_while_each_change_is_asked_about() {
+    let mut world = World::new("data-asks-each");
+    let asks = |world: &mut World, run, process| {
+        let lineage = bundle(process, by(310));
+        world.asks_for(lineage, run, waits(process, arguments(), "mail"));
+    };
+    asks(&mut world, 1, 400);
+    world.person_answers(Answer::Allowed);
+    assert_eq!(world.allows(), [1]);
+    world.shown(&json!({"ask": "act", "act": {"does": "ask-each"}}));
+    asks(&mut world, 2, 401);
+    assert_eq!((world.allows(), world.cards()), (vec![], 1));
+}

@@ -20,24 +20,22 @@ mod hands;
 pub mod notes;
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dukui::prelude::*;
 use dukui::shell::{self, Acted, ScreenId, ShellEvent, ShellWindow, state};
 use dukui::{ActsOn, Arguments, DesktopAct, DesktopLayout, DesktopPlace, Origin, Stricter};
-use notifications::{Change, Notification, Request, Switch};
+use notifications::{Asker, Change, Notification, Request, Switch};
 use settings_file::lately::{self, Who};
 use supplies::mode::{Mode, Now};
 
 use crate::desk::{Desk, DeskCommand};
-use crate::menus::Action;
 use crate::notes::{Notes, NotesCommand};
 use crate::panels::ask_from_client;
 use crate::preferences::set_dark;
 use crate::quick::{self, Quick};
-use crate::session::Ask;
+use crate::session::{self, Ask};
 use crate::slot::Slot;
 
 /// How strictly the person is asked about a quick setting.
@@ -245,15 +243,6 @@ pub struct ClientNote {
     pub buttons: Vec<ClientButton>,
     /// Whether it can be answered with a text.
     pub can_reply: bool,
-}
-
-/// The notifications.
-#[derive(Clone, Debug, PartialEq, QueryValue)]
-pub struct ClientNotes {
-    /// Those that a client may see, the newest last.
-    pub notifications: Vec<ClientNote>,
-    /// How many are not shown, for they are not for a client.
-    pub left_out: u32,
 }
 
 /// The desktop, as AI clients can use it.
@@ -586,10 +575,11 @@ impl ForClients {
         self.notes.get().get(id).filter(|note| notes::may_tell(note)).cloned()
     }
 
-    /// Whether the screen reader speaks, as sessiond says.
-    fn reader_speaks(&self) -> bool {
+    /// Whether the screen reader may speak: unless sessiond says that it is
+    /// off.
+    fn reader_may_speak(&self) -> bool {
         let socket = self.desk.get().places().sessiond.clone();
-        quick::answer(&socket, "reader", t!("sound-volume")).is_ok_and(|said| said == "on")
+        quick::answer(&socket, "reader", t!("sound-volume")).map_or(true, |said| said != "off")
     }
 
     /// Has the window server do the acts that the person said yes to, and
@@ -621,8 +611,12 @@ impl ForClients {
                 ask_from_client(ask, screen, &self.desk, cx);
                 return cx.reply(t!("for-clients-asks-person").in_english());
             }
+            // Not done before sessiond did it: a client that heard of a lock
+            // would go on as if nobody saw the screen.
             (Acted::Yours, Own::Session(ask)) => {
-                cx.send(&self.desk, DeskCommand::Do(Action::Session(ask)));
+                let socket = self.desk.get().places().sessiond.clone();
+                cx.spawn_blocking(move || session::ask(&socket, ask), ClientCommand::Answered);
+                return;
             }
         }
         cx.reply("Done".to_owned());
@@ -656,10 +650,12 @@ impl ForClients {
         let who = Who::Client { key, name, call: Some(lately::call_number()) };
         cx.spawn_blocking(
             move || {
-                let file = home.join(settings_file::windows::PERSONAL);
-                let before = fs::read_to_string(&file).ok();
-                set_dark(&home, on).map_err(Text::from)?;
-                let after = fs::read_to_string(&file).map_err(|why| Text::from(why.to_string()))?;
+                // The texts are those of this very change, or what another
+                // program writes at the same time would be the client's too.
+                let Some(changed) = set_dark(&home, on).map_err(Text::from)? else {
+                    return Ok(());
+                };
+                let settings_file::Change { before, after } = changed;
                 let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
                 lately::note(&home, "windowd.json", &who, at, before.as_deref(), &after)
                     .map(drop)
@@ -667,6 +663,15 @@ impl ForClients {
             },
             ClientCommand::Answered,
         );
+    }
+}
+
+/// The client that has the command under way run, for a service that keeps who
+/// changed its setting last.
+fn asker(cx: &ModelCx<ForClients>) -> Option<Asker> {
+    match (cx.client_key(), cx.origin()) {
+        (Some(key), Origin::Client(client)) => Some(Asker::new(key, client.name())),
+        _ => None,
     }
 }
 
@@ -694,15 +699,18 @@ impl Model for ForClients {
         if let Some((act, _)) = self.acts(command) {
             on.act(act);
         }
-        if let ClientCommand::SetVolume { .. }
-        | ClientCommand::SetBrightness { .. }
-        | ClientCommand::SetPowerMode { .. }
-        | ClientCommand::SetDoNotDisturb { .. } = command
-        {
+        if let ClientCommand::SetVolume { .. } | ClientCommand::SetBrightness { .. } = command {
             on.text(t!("for-clients-card-back"), t!("for-clients-card-by-hand"));
         }
         match command {
-            ClientCommand::SetVolume { percent } if *percent < QUIETEST && self.reader_speaks() => {
+            ClientCommand::SetVolume { percent }
+                if *percent < QUIETEST && self.reader_may_speak() =>
+            {
+                on.stricter(Stricter::AlwaysAsked);
+            }
+            // The next question is drawn by it, as in Settings.
+            ClientCommand::SetDark { .. } if self.desk.get().high_contrast() => {
+                on.text(t!("high-contrast"), t!("for-clients-card-ends"));
                 on.stricter(Stricter::AlwaysAsked);
             }
             ClientCommand::AnswerNotification { id, .. }
@@ -738,7 +746,10 @@ impl Model for ForClients {
 
     fn reads(&self, query: &str, _: &Arguments, on: &mut ActsOn) {
         if query == "desktop.notifications" {
-            let left = self.notifications().map_or(0, |all| all.left_out);
+            // The person reads it on the card, and the client hears nothing of
+            // it: it could tell by the number when a code came.
+            let notes = self.notes.get();
+            let left = notes.kept().iter().filter(|note| !notes::may_tell(note)).count();
             if left > 0 {
                 let count = Text::message("for-clients-left-out").arg("count", left);
                 on.text(t!("for-clients-left-out-label"), count);
@@ -768,13 +779,18 @@ impl Model for ForClients {
                 self.ask_session(format!("brightness {percent}%"), t!("brightness"), cx);
             }
             ClientCommand::SetPowerMode { mode } => {
-                let line = format!("power-mode {}", Mode::from(mode).name());
+                let by = asker(cx).map_or_else(String::new, |by| format!(" by {}", by.words()));
+                let line = format!("power-mode {}{by}", Mode::from(mode).name());
                 self.ask_session(line, t!("power-mode"), cx);
             }
             ClientCommand::SetDark { on } => self.dark(on, cx),
             ClientCommand::SetDoNotDisturb { on } => {
-                let switch = if on { Switch::On } else { Switch::Off };
-                self.ask_notes(Request::Set { change: Change::DoNotDisturb(switch) }, cx);
+                let to = if on { Switch::On } else { Switch::Off };
+                let change = match asker(cx) {
+                    Some(client) => Change::DoNotDisturbFor { to, client },
+                    None => Change::DoNotDisturb(to),
+                };
+                self.ask_notes(Request::Set { change }, cx);
             }
             ClientCommand::AnswerNotification { id, text } => {
                 self.ask_notes(Request::Reply { id, text }, cx);
@@ -908,12 +924,11 @@ impl ForClients {
     /// The notifications that are kept, but for those with codes and those
     /// of passwords and permissions.
     #[query(sensitive, local)]
-    fn notifications(&self) -> Result<ClientNotes, Text> {
+    fn notifications(&self) -> Result<Vec<ClientNote>, Text> {
         self.not_locked()?;
         let desk = self.desk.get();
         let notes = self.notes.get();
-        let (told, left): (Vec<_>, Vec<_>) =
-            notes.kept().iter().partition(|note| notes::may_tell(note));
+        let told: Vec<_> = notes.kept().iter().filter(|note| notes::may_tell(note)).collect();
         let newest = &told[told.len().saturating_sub(NOTES_MOST)..];
         let notifications = newest.iter().map(|note| ClientNote {
             id: note.id,
@@ -931,9 +946,6 @@ impl ForClients {
                 .collect(),
             can_reply: note.reply.is_some(),
         });
-        Ok(ClientNotes {
-            notifications: notifications.collect(),
-            left_out: u32::try_from(left.len()).unwrap_or(u32::MAX),
-        })
+        Ok(notifications.collect())
     }
 }

@@ -78,7 +78,8 @@ pub struct Taken {
 ///
 /// The still pictures are of all screens at their own pixels: 33,177,600
 /// bytes, about 33 MB, for each screen of 3840 by 2160, and twice those of one
-/// window that something covers. They live as long as this does, which is until the picture is taken or the person leaves.
+/// window that something covers. They live as long as this does, which is
+/// until the picture is taken or the person leaves.
 #[derive(Debug)]
 pub struct Shown {
     /// What is marked.

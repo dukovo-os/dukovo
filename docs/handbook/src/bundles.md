@@ -228,7 +228,9 @@ $ bundle grant org.example.notes files.folder documents=read
 `bundle revoke` takes a permission away at once, stopping the app if it
 holds it now. `bundle grant` gives one back, or gives less than the app
 asks, such as your documents to read only; it asks you on the console
-first, so no program can give itself anything.
+first, so no program can give itself anything. Settings does both with a
+check box: under Privacy and security > Permissions for all apps by kind,
+and on the page of each app.
 
 Command-line tools such as ripgrep run with your own access, as on
 Linux, because searching your files is their job. The sheet says so

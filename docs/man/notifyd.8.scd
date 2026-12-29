@@ -248,6 +248,12 @@ and while a window fills a screen. No banner shows meanwhile but of what is
 critical, and at its end the desktop says how many came. What the person chose
 until a time is over as well once the clock is set back by more than a day.
 
+notifyd keeps who turned do not disturb on or off by hand last: *turned* in
+the settings says when, whether it was on before, and which AI client asked
+for it, if one did, for as long as that holds. The change
+*"do-not-disturb-back"* gives back what was chosen before. The desktop names
+the client, with *"do-not-disturb-for"*.
+
 The settings name 256 senders at most, with 7 KiB of names. One that the
 person chose nothing about, and of which nothing is kept, makes room.
 

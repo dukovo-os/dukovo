@@ -3,8 +3,9 @@
 
 //! What an app does not change in a folder that it was handed, whatever the
 //! person thought of when they chose it: what the desktop runs or goes by
-//! ([`launchers::trusted`], ADR 1214), and docd's own folder, which says what
-//! each app has.
+//! ([`launchers::trusted`], ADR 1214), the notes of who changed a setting,
+//! which Put back goes by, and docd's own folder, which says what each app
+//! has.
 //!
 //! A person who keeps their settings elsewhere has links on the way to them,
 //! so the names that the desktop goes by are followed to where the files are,
@@ -17,10 +18,12 @@
 //! runs is found with the next one.
 
 use std::fs;
+use std::path::Path;
 
 use file_work::{is_in, join, split};
 use launchers::own::NAMES_MAX;
 use launchers::trusted;
+use settings_file::lately::Lately;
 use settings_file::{locked_by, written_in};
 
 use crate::way::{Way, way};
@@ -59,6 +62,10 @@ impl Guarded {
                     follow(&join(&folder, name));
                 }
             }
+        }
+        let notes = Lately::file(Path::new(home));
+        if let Some(folder) = notes.parent().and_then(Path::to_str) {
+            follow(folder);
         }
         kept.sort_unstable();
         kept.dedup();

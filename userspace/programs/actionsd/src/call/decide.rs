@@ -44,7 +44,7 @@ pub(super) enum Judges {
 /// not offer that to clients now.
 fn with_request<R>(
     state: &mut State,
-    open: &Open,
+    (number, open): (Number, &Open),
     (judges, in_doubt): (Judges, bool),
     now: Now,
     asks: impl FnOnce(&mut Grants, &Request<'_>) -> R,
@@ -58,7 +58,7 @@ fn with_request<R>(
     if let Kind::Access { words } = &open.kind {
         let (folded, matches) = (folded(words), catalog.matching(words));
         let access = Asks::Access { words, folded: &folded, matches: &matches };
-        return Some(asks(grants, &Request { who, own, asks: access }));
+        return Some(asks(grants, &Request { who, own, asks: access, number }));
     }
     let (app, action) = open.action(catalog)?;
     let named = (app.key.id.clone(), action.id.0.clone());
@@ -98,7 +98,7 @@ fn with_request<R>(
         }
     };
     let call = Asks::Call { app, action, carries: &carries, keeps };
-    Some(asks(grants, &Request { who, own, asks: call }))
+    Some(asks(grants, &Request { who, own, asks: call, number }))
 }
 
 /// `action` as one that does nothing but read, which every client that may
@@ -120,13 +120,13 @@ fn only_reads(action: &Action) -> Action {
 /// which `asks` does.
 pub(super) fn keeps_answer<R>(
     state: &mut State,
-    open: &Open,
+    (number, open): (Number, &Open),
     now: Now,
     asks: impl FnOnce(&mut Grants, &Request<'_>) -> R,
 ) -> Option<R> {
     let had = state.grants.granted(&open.who);
     // What the call carries was judged for the card.
-    let kept = with_request(state, open, (Judges::Call, false), now, asks);
+    let kept = with_request(state, (number, open), (Judges::Call, false), now, asks);
     if state.grants.granted(&open.who) != had {
         state.happened.push(Happened::Apps(open.client));
     }
@@ -219,8 +219,8 @@ impl Calls {
         };
         let judges = (judges, judges == Judges::Call && self.is_in_doubt(state, open, now));
         let had = state.grants.granted(&open.who).len();
-        let judged =
-            with_request(state, open, judges, now, |grants, request| grants.before(request, now));
+        let asks = |grants: &mut Grants, request: &Request<'_>| grants.before(request, now);
+        let judged = with_request(state, (number, open), judges, now, asks);
         // An app that is refused for good goes with the call that met it.
         if state.grants.granted(&open.who).len() < had {
             state.happened.push(Happened::Apps(open.client));

@@ -49,6 +49,12 @@ struct Acts {
 }
 
 impl Acting {
+    /// The app that `client` works in now, if it does: one that it calls
+    /// before one that it only follows.
+    pub(super) fn works_in(&self, client: ClientNumber) -> Option<&AppKey> {
+        self.clients.get(&client)?.doing.keys().next().map(|(_, app)| app)
+    }
+
     /// `client`, whose name is `name`, does one of `does` more and one of
     /// `did` less.
     pub(super) fn turn(

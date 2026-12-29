@@ -163,9 +163,27 @@
   },
   {
     "group": "Privacy and security",
+    "id": "overview",
+    "title": "Overview",
+    "words": "privacy kept promises internet tracking telemetry sent spying account ai remembers history clear Nothing about you is sent What you search here stays here No account with anybody is needed No AI is on unless you connected one Security check What this computer remembers Files you opened What you copied What you looked for in Atlas"
+  },
+  {
+    "group": "Privacy and security",
     "id": "permissions",
     "title": "Permissions",
     "words": "privacy apps allowed access rights camera screen files internet network take back revoke privacy apps allowed access rights camera screen files internet network take back revoke"
+  },
+  {
+    "group": "Privacy and security",
+    "id": "ai-assistants",
+    "title": "AI assistants",
+    "words": "ai clients agents chatbot stop take back allow box log model context protocol mcp what was done AI assistants"
+  },
+  {
+    "group": "Privacy and security",
+    "id": "security-check",
+    "title": "Security check",
+    "words": "safe safety firewall updates password virus hacked points check fix ssh accounts clock snapshots alerts All points"
   },
   {
     "group": "Settings",

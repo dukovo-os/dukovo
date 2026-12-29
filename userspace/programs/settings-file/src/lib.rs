@@ -31,6 +31,8 @@
 //!   screens on the desktop.
 //! - [`hours`] says when hours of the day that a file names begin and end,
 //!   by the clock on the wall.
+//! - [`updates`] and [`went_out`] are no settings, but what the system's
+//!   services write down and Settings and the desktop show.
 //!
 //! The crate prints nothing: what goes wrong is returned in words for the
 //! person, with the file's name, and the program says it (`log windowd`
@@ -53,6 +55,7 @@ pub mod region;
 pub mod screens;
 pub mod updates;
 mod watched;
+pub mod went_out;
 pub mod windows;
 
 pub use edit::{with, without};

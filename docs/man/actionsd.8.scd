@@ -61,10 +61,11 @@ started it, never for the file it runs.
 	A line that the person typed at the prompt of *nukesh*(1) in a
 	terminal that the system started, which the shell vouches for and
 	the Enter in that terminal backs. An *actions* that the system's
-	terminal runs itself, as the window of the actions log does, is the
-	person too, for the person's own requests alone. One that *Settings*
-	runs, which *authd*(8) started, is answered what each client may do and
-	what the log has, for its page, and nothing else.
+	terminal runs itself, as the window of the actions log does, is shown
+	the log and nothing else of the person's: a launcher can start one too,
+	and nobody typed it. One that *Settings*
+	runs, which *authd*(8) started, is answered what its page shows, and
+	has done what is pressed there (*THE PAGE OF SETTINGS*).
 
 *A box*
 	Whatever runs in a box that the person started with *actions box*
@@ -274,6 +275,27 @@ changed there. A program that runs *actions remove* takes back grants alone,
 and no mark ends. It is told the same whatever there was, and the log says
 which program it was.
 
+Where the person has every change asked about, what is relaxed counts for
+nothing until they end that, and no card offers to relax anything. It is
+kept with the grants.
+
+# THE PAGE OF SETTINGS
+
+*settings*(1) shows on its page AI assistants what each client may do, since
+when and until when, how much it did today, and what it did last. actionsd
+answers this to Settings alone, which it knows by the kernel's report: the
+file in the sealed image, started by *authd*(8). It tells the page again as
+anything on it changes, once a second at the most.
+
+What makes a client's reach smaller is done as it is pressed: Stop for all or
+for one, which also has it ask about each change again, taking back an app or
+all, and asking again. What makes it larger is not: relaxing what a client
+reads or changes in an app, and ending that every change is asked about.
+actionsd asks *windowd*(1) whether the person made that very press with a
+device of theirs, in a window of that process and in the last second. A
+program that drives the desktop gets a no. The log has each as _taken-back_
+or _loosened_.
+
 # NOES AND PAUSES
 
 *Don't allow, and stop asking* keeps a no: against every app, against the
@@ -285,7 +307,8 @@ no to a plug-in is kept by its name, and one with a new name asks again.
 After three refusals in a row the cards of that client pause for a minute,
 then for 10 minutes, then for an hour, and then until actionsd ends. A card
 that nobody answered counts as a refusal, and so does one that its client or
-the app takes back after it showed for three seconds. The refusals and
+the app takes back after it showed for three seconds, and one that the system
+refuses before it shows, as for a window that is not there. The refusals and
 pauses of a program or a plug-in are also those of whoever answers for it.
 What the person types, and an app that is a client itself, count for
 themselves alone. One app's or terminal's clients get three first cards an
@@ -348,7 +371,9 @@ The log is a folder of one file for each day of UTC, such as
 _2026-12-22.jsonl_, with one JSON object on each line: _at_, seconds since
 1970; _by_, whose doing it was (_client_, _app_, _person_ or _service_);
 _app_, the app it was about, if any; and _what_, whose _did_ is _call_,
-_read_, _access_, _card_, _data_, _chain_, _taken-back_ or _lost_. A _data_
+_read_, _access_, _card_, _data_, _chain_, _taken-back_, _loosened_ or
+_lost_. A _client_ has a _key_, by which Settings finds what one client did,
+also where another has its name. A _data_
 is a run that reaches an app's data: its _reach_, its _command_ and _folder_
 as the card had them, the _answer_, which is left out where no card was
 needed, and its _end_. It is written before the run goes on, and while

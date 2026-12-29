@@ -212,6 +212,38 @@ fn notes_end_after_thirty_days_and_no_number_comes_again() {
 }
 
 #[test]
+fn a_client_that_changes_settings_over_and_over_has_nothing_of_the_person_s_forgotten() {
+    let home = Home::new("over-and-over");
+    let person_s = home.sets(&Who::Person, 10, "theme", "dark");
+    let mut many = home.lately();
+    let mut long = many.clone();
+    let value: Value = "x".repeat(VALUE_MOST - 2).into();
+    for _ in 0..2 * NOTES_MOST {
+        let values = Some((None, Some(1.into())));
+        let keys = vec![Changed { key: look("scale"), values }];
+        many.add(WINDOWS, &client("a", "Notes"), 20, keys);
+    }
+    for _ in 0..200 {
+        let values = Some((None, Some(value.clone())));
+        let keys = vec![Changed { key: look("scale"), values }];
+        long.add(WINDOWS, &client("a", "Notes"), 20, keys);
+    }
+    assert!(long.text().len() as u64 <= FILE_MOST);
+    for lately in [&many, &long] {
+        assert_eq!(lately.notes()[0].number, person_s);
+        assert_eq!(lately.notes().last().unwrap().number, lately.last);
+    }
+    assert_eq!(many.notes().len(), NOTES_MOST);
+
+    // Of a client's own, too, half stay however much others change.
+    for _ in 0..2 * NOTES_MOST {
+        many.add(WINDOWS, &Who::App("org.example.a".to_owned()), 30, Vec::new());
+    }
+    let its = many.notes().iter().filter(|note| note.who == client("a", "Notes")).count();
+    assert_eq!((its, many.notes().len()), (NOTES_MOST / 2, NOTES_MOST));
+}
+
+#[test]
 fn long_values_are_noted_as_changed_and_not_put_back() {
     let home = Home::new("long");
     let number = home.sets(&client("a", "Notes"), 10, "theme", "x".repeat(VALUE_MOST));

@@ -56,6 +56,9 @@ pub(crate) enum Emphasis {
     Primary,
     /// The one that goes on, over a scene, in the theme's highlight.
     Prominent,
+    /// The one that ends what others do, with a border and words in the color
+    /// of a warning.
+    Warning,
     /// The one that destroys something: a soft red ground in a red border.
     Destructive,
 }
@@ -174,8 +177,9 @@ pub(crate) fn two_stops(rect: &Rect, top: Color, bottom: Color) -> Gradient {
 /// its inner edge and, when it is held, the shade inside its top.
 /// A default button has the hover blue for its border and a glow around it;
 /// a prominent one has a fill of its own, which is lighter under the pointer
-/// and darker when it is held; a destructive one has a soft red ground in a
-/// red border. In high contrast the fill is one color and the border a line.
+/// and darker when it is held; one that warns has the border alone in the color
+/// of a warning; a destructive one has a soft red ground in a red border. In
+/// high contrast the fill is one color and the border a line.
 pub(crate) fn button_face(
     cx: &PaintCx<'_>,
     painter: &mut Painter<'_>,
@@ -188,11 +192,11 @@ pub(crate) fn button_face(
         Emphasis::Destructive => return destructive_face(cx, painter, rect, face),
         Emphasis::Prominent => (PROMINENT, "button.prominent.border"),
         Emphasis::Primary => (face.tokens().0, "button.hover.border"),
-        Emphasis::Plain => face.tokens(),
+        Emphasis::Plain | Emphasis::Warning => face.tokens(),
     };
     let outline = RoundedRect::new(rect, radius);
     let glow = match emphasis {
-        Emphasis::Plain | Emphasis::Destructive => None,
+        Emphasis::Plain | Emphasis::Warning | Emphasis::Destructive => None,
         Emphasis::Primary => Some((dukui_tokens::Token::Accent, 4.0)),
         Emphasis::Prominent => Some((dukui_tokens::Token::Highlight, 14.0)),
     };
@@ -235,7 +239,12 @@ pub(crate) fn button_face(
     }
     let line = 1.0 + f64::from(cx.high_contrast());
     let edge = RoundedRect::new(rect.inset(line / 2.0), radius);
-    painter.stroke(&edge, cx.color_named(border), &StrokeStyle::new(line));
+    let border = if emphasis == Emphasis::Warning {
+        cx.color(dukui_tokens::Token::Warn)
+    } else {
+        cx.color_named(border)
+    };
+    painter.stroke(&edge, border, &StrokeStyle::new(line));
 }
 
 /// Draws the face of an option in `rect`: flat with round ends, and in the
@@ -291,7 +300,12 @@ pub(crate) fn emphasis_ink(
         Emphasis::Prominent => cx.color_named("button.prominent.text"),
         // The red ground stays dark, or light, when it is pressed.
         Emphasis::Destructive => face_ink(cx, Face::Rest, available),
-        Emphasis::Plain | Emphasis::Primary => face_ink(cx, face, available),
+        // On the lighter face under a pointer, and on a pressed one, the
+        // warning's color would not be read.
+        Emphasis::Warning if face == Face::Rest && available && !cx.high_contrast() => {
+            cx.color(dukui_tokens::Token::Warn)
+        }
+        Emphasis::Warning | Emphasis::Plain | Emphasis::Primary => face_ink(cx, face, available),
     }
 }
 

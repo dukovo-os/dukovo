@@ -33,6 +33,8 @@ like join a standard command, with its keys and menu place. `destructive`, `conf
 message needs a `.confirm` attribute, which is the question.
 
 The button of a `destructive` command is red, and so is the answer that sends it in a dialog.
+`.warns()` gives a button the color of a warning, for the one on a page that ends at once what
+others do and destroys nothing, such as "Stop all AI clients".
 `.hold(..)` has the person keep a button pressed for a moment, and asks a question of who cannot
 hold it, as with a screen reader. `.progress(..)` shows on the button how far its work is, and
 `.on_stop(..)` lets the person stop it. `.teaching_tip(..)` points at a button that the person

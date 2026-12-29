@@ -3859,7 +3859,6 @@ fn tell_watchers(shared: &Shared, uid: u32, id: &str, permission: &str) -> usize
     told
 }
 
-/// Answers one connection.
 /// The catalogs set, and why each that is left out is.
 fn read_catalogs() -> (Vec<Catalog>, Vec<String>) {
     catalogs::read_all(Path::new(catalogs::SETTINGS), Path::new(catalogs::DEFAULTS))

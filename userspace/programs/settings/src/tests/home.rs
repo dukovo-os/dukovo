@@ -6,14 +6,17 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dukui::access::Role;
 use dukui::prelude::Scheme;
 use dukui::testing::{Direction, Variants};
+use notifications::{Change, Quiet, Settings, Turned, Why};
 use serde_json::json;
 use settings_file::lately::{Who, note};
 
-use super::{Folder, Stage};
+use super::{Folder, Stage, notifyd, served};
 use crate::computer::tests::program;
 use crate::key::Key;
 
@@ -235,4 +238,40 @@ fn what_a_client_set_in_one_call_is_one_line_and_goes_back_as_one() {
     stage.app.click(Role::Button, "Put back Colors I tell apart poorly");
     stage.app.settle();
     assert_eq!(stage.folder.has(SIZE), None, "the other file's change went back too");
+}
+
+/// The power mode and do not disturb stand in no file: the services that keep
+/// them say who changed them, and put them back.
+#[test]
+fn what_services_keep_is_listed_with_who_changed_it_and_goes_back_there() {
+    let folder = Folder::with("{}", "");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let changed = json!({
+        "at": now - 60, "from": "balanced", "to": "saver",
+        "client": {"key": "0f", "name": "Helper"},
+    });
+    let said = json!({"profile": "power-saver", "may_change": true, "changed": changed});
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&asked);
+    served(&folder.files().computer.sessiond, move |line| {
+        heard.lock().unwrap().push(line.to_owned());
+        if line == "power-mode" { format!("ok {said}") } else { "ok".to_owned() }
+    });
+    let mut settings = Settings::default();
+    let quiet = &mut settings.do_not_disturb;
+    quiet.now = Some(Quiet { why: Why::Person, until: None });
+    let at = i64::try_from(now).unwrap() - 120;
+    quiet.turned = Some(Turned { at, was_on: false, client: None });
+    let kept = notifyd(&folder, settings);
+
+    let mut stage = at_home(folder);
+    stage.until(|app| app.has(Role::Button, "Put back Power mode"));
+    let _ = stage.app.find_containing(Role::Group, "Balanced to Saver");
+    stage.app.expect(Role::Label, "Helper");
+    let _ = stage.app.find_containing(Role::Group, "off to on");
+    stage.app.click(Role::Button, "Put back Power mode");
+    stage.until(|_| asked.lock().unwrap().contains(&"power-mode balanced".to_owned()));
+    stage.app.click(Role::Button, "Put back Do not disturb");
+    stage.until(|app| !app.has(Role::Button, "Put back Do not disturb"));
+    assert_eq!(kept.lock().unwrap().1, [Change::DoNotDisturbBack]);
 }

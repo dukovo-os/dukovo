@@ -50,6 +50,13 @@ pub enum Told {
         /// Whether the person pressed Enter there.
         typed: bool,
     },
+    /// The answer to [`Consent::person_did`].
+    Did {
+        /// The serial of the request.
+        serial: u32,
+        /// Whether the person did it.
+        did: bool,
+    },
     /// The answer to [`Consent::ask_rule`].
     Rule {
         /// The serial of the request.
@@ -170,6 +177,9 @@ impl ObjectData for Hears<Told> {
             }),
             (WAS_TYPED, &[Argument::Uint(serial), Argument::Uint(typed)]) => {
                 Some(Told::WasTyped { serial, typed: typed != 0 })
+            }
+            (DID, &[Argument::Uint(serial), Argument::Uint(did)]) => {
+                Some(Told::Did { serial, did: did != 0 })
             }
             (RULE, &[Argument::Uint(serial), Argument::Uint(rule)]) => {
                 Some(Told::Rule { serial, rule: Rule::of(rule) })
@@ -407,6 +417,18 @@ impl Consent {
         self.send(TYPED, [Argument::Uint(serial), high, low, terminal_high, terminal_low])
     }
 
+    /// Asks whether the person did, a moment ago and in an open window of the
+    /// process `process`, what it was told of by the event `press`: with a
+    /// device of theirs, not by a program that drives the desktop.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn person_did(&self, serial: u32, process: u64, press: u32) -> Result<(), NotSent> {
+        let [high, low] = halves(process);
+        self.send(PERSON_DID, [Argument::Uint(serial), high, low, Argument::Uint(press)])
+    }
+
     /// Asks what the person's managers allow every client, or, with the
     /// name of a `client` that the person asked them about, whether they
     /// said yes to it.
@@ -608,6 +630,7 @@ mod tests {
             event(LOCKED, uints(&[1])),
             event(STARTED, started),
             event(WAS_TYPED, uints(&[8, 0])),
+            event(DID, uints(&[14, 1])),
             event(RULE, uints(&[9, 42])),
             event(WHO_ASKS, asks),
             event(APP_WANTS, uints(&[1, 3])),
@@ -621,7 +644,7 @@ mod tests {
             assert!(hears.clone().event(&backend, event).is_none());
         }
         let (places, told): (Vec<u64>, Vec<Told>) = hears.take().into_iter().unzip();
-        assert_eq!(places, (0..11).collect::<Vec<_>>());
+        assert_eq!(places, (0..12).collect::<Vec<_>>());
         assert_eq!(
             told,
             [
@@ -630,6 +653,7 @@ mod tests {
                 Told::Locked(true),
                 Told::Started { serial: 7, process: (1 << 32) + 2, why: "no such app".into() },
                 Told::WasTyped { serial: 8, typed: false },
+                Told::Did { serial: 14, did: true },
                 Told::Rule { serial: 9, rule: Rule::Never },
                 Told::WhoAsks { serial: 10, app: "org.example.notes".into() },
                 Told::AppWants((1 << 32) + 3),
@@ -752,6 +776,7 @@ mod tests {
             consent.done(1, 2, 3),
             consent.start(4, "org.example.notes", How::Shown),
             consent.typed(5, 6, 7),
+            consent.person_did(5, 6, 7),
             consent.ask_rule(8, "Assistant"),
             consent.who_asked(9, "Assistant", "New note", 60),
             consent.is_stopped(0, true),

@@ -423,9 +423,8 @@ impl Details {
 const ICON: f64 = 32.0;
 const BESIDE_ICON: f64 = 14.0;
 
-/// What a dialog `shown`s, beside the picture `icon`.
-pub(super) fn beside_icon<C>(icon: &'static str, shown: Vec<Element<C>>) -> Element<C> {
-    let picture = crate::icon::decorative(icon);
+/// What a dialog `shown`s, beside its `picture`.
+pub(super) fn beside_picture<C>(picture: Element<C>, shown: Vec<Element<C>>) -> Element<C> {
     let picture = picture.width(Length::Fixed(ICON)).height(Length::Fixed(ICON));
     let words = arrange(Arrangement::Col, shown).spacing(Space::Unrelated).width(Length::Fill);
     arrange(Arrangement::Row, vec![picture, words]).spacing(BESIDE_ICON).align(Align::Start)

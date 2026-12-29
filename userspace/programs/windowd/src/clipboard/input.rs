@@ -83,6 +83,9 @@ pub struct Inputs {
     /// The program that was sent the last press of all, or brought the
     /// last act, and when.
     last_press: Option<(ClientId, u64)>,
+    /// When a key or a button went down last, whoever heard of it: a program,
+    /// a card, a marking or nobody.
+    last_down: Option<u64>,
     /// The programs that were brought an act of the person's in the last
     /// [`PASTE_WINDOW`], with the time of the last.
     acts: Vec<(ClientId, u64)>,
@@ -231,6 +234,17 @@ impl Inputs {
     /// if that was after `at_ns`.
     pub fn pressed_since(&self, at_ns: u64) -> Option<&ClientId> {
         self.last_press.as_ref().filter(|(_, at)| *at > at_ns).map(|(program, _)| program)
+    }
+
+    /// A key or a button went down at `now_ns`.
+    pub fn went_down(&mut self, now_ns: u64) {
+        self.last_down = Some(now_ns);
+    }
+
+    /// Whether the person pressed or did anything after `at_ns`, whoever it
+    /// was for.
+    pub fn is_at_work_since(&self, at_ns: u64) -> bool {
+        self.last_down.is_some_and(|at| at > at_ns) || self.pressed_since(at_ns).is_some()
     }
 
     /// Whether `serial` is that of a key or button event `program` was

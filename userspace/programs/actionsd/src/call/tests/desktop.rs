@@ -238,11 +238,22 @@ fn a_change_of_the_desktop_has_a_card_until_the_person_relaxes_it() {
     world.waits(asker);
     assert_eq!(world.came_for(asker), [Came::Done { undo: None }]);
 
-    // From here on the window server is asked in the person's place.
+    // From here on the window server is asked in the person's place, for
+    // each of the thirty changes a minute that every other app has.
+    for _ in 0..30 {
+        world.do_window(client, "window.move");
+        let call = world.app_runs_call(link);
+        world.app_says(link, FromApp::Ready { call, shown: shown.clone() });
+        let [(request, _)] = world.loosened()[..] else { panic!("the person is asked") };
+        world.may_act_loosened(request, serial(2));
+        assert_eq!(world.app_hears(link).len(), 1);
+        world.app_ends(link, call, done());
+    }
     world.do_window(client, "window.move");
-    let call = world.app_runs_call(link);
-    world.app_says(link, FromApp::Ready { call, shown });
-    assert_eq!((world.loosened().len(), world.cards()), (1, Vec::new()));
+    world.app_words(link, &shown);
+    let (_, asks) = world.card();
+    let Asks::Change(often) = asks else { panic!("{asks:?}") };
+    assert_eq!(often.notes.first(), Some(&consent::Note::Often { changes: 30 }));
 }
 
 /// What the desktop answers once the person sent a picture.

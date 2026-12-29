@@ -396,12 +396,7 @@ impl Shell {
     /// The process is one of the person's own programs with a window here: an
     /// app in a sandbox, and a program of root's, ask authd for nothing.
     pub fn person_did(&mut self, asked: PressAsked, now_ns: u64) -> Option<u64> {
-        let client = self.windows.by_use().into_iter().find_map(|framed| {
-            let client = framed.window.wl_surface()?.client()?;
-            let who = &Peer::of(&client).who;
-            (who.process == asked.process && who.kind == Kind::Own).then(|| client.id())
-        });
-        let client = client?;
+        let client = self.person_s_own(asked.process)?;
         let inputs = &mut self.clipboard.inputs;
         // What the screen reader did reaches a program as no event, so its
         // serial is that of an older one.
@@ -415,6 +410,33 @@ impl Shell {
         let window = self.acts.window_of(asked.serial, act, now_ns);
         let window = window.filter(|window| is_of(window, &client));
         Some(window.map_or(0, |window| self.acts.number_of(&window)))
+    }
+
+    /// Whether the person did what `asked` names with a device of theirs, at
+    /// most a second before `now_ns` and in a window that lay open to them, for
+    /// what no program that drives the desktop may do in their name: letting a
+    /// client do more. It is spent with a yes.
+    pub fn person_themselves_did(&mut self, asked: PressAsked, now_ns: u64) -> bool {
+        let Some(client) = self.person_s_own(asked.process) else { return false };
+        let inputs = &self.clipboard.inputs;
+        // Without an event of its own the act may be the one it was brought
+        // last, by a screen reader or by such a program.
+        let brought = inputs.brought_at(&client, now_ns).is_some();
+        let is_driven = inputs.is_driven(&client, Some(asked.serial))
+            || (brought && inputs.is_driven(&client, None));
+        !is_driven
+            && !self.shortcuts.is_away()
+            && self.person_did(asked, now_ns).is_some_and(|window| window != 0)
+    }
+
+    /// The program that runs as `process`, if it is one of the person's own
+    /// with a window here.
+    fn person_s_own(&self, process: u64) -> Option<ClientId> {
+        self.windows.by_use().into_iter().find_map(|framed| {
+            let client = framed.window.wl_surface()?.client()?;
+            let who = &Peer::of(&client).who;
+            (who.process == process && who.kind == Kind::Own).then(|| client.id())
+        })
     }
 }
 

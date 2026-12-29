@@ -368,6 +368,7 @@ impl Outside {
             // The desktop did these.
             Does::Start { .. }
             | Does::Typed { .. }
+            | Does::DidPress { .. }
             | Does::AskRule { .. }
             | Does::Withdraw { .. }
             | Does::Client { .. }

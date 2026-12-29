@@ -5,9 +5,10 @@
 //!
 //! What it knows without any panel: the apps its menus show ([`apps`]) and
 //! their icons ([`icons`]), how they are used ([`usage`]), the Super menu's
-//! search ([`search`]) with the pages of Settings ([`settings_pages`]), the pictures behind the windows ([`wallpaper`]),
-//! the state the notification area shows ([`machine`]), the person
-//! ([`person`]) and their settings ([`preferences`]).
+//! search ([`search`]) with the pages of Settings ([`settings_pages`]), the
+//! pictures behind the windows ([`wallpaper`]), the state the notification area
+//! shows ([`machine`]), the person ([`person`]) and their settings
+//! ([`preferences`]).
 //!
 //! Over those are the models of the panels, which say what a panel shows
 //! and take what was pressed: the taskbar's buttons ([`taskbar`]), the

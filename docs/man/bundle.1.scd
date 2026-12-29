@@ -947,8 +947,9 @@ real path:
 - *files.home*: all of your home, which holds the data of no other app
   (APPS' DATA). What the desktop starts commands from and goes by is there
   to read alone: _~/.config/desktop.json_, _~/.config/windowd.json_,
-  _~/.local/share/launchers_, _~/.local/state/desktopd_ and
-  _~/.local/state/windowd_, by any path the program has to them (ADR 1214).
+  _~/.local/share/launchers_, _~/.local/state/desktopd_,
+  _~/.local/state/windowd_, and _~/.local/state/settings-file_, the notes
+  that Put back goes by, by any path the program has to them (ADR 1214).
   The two files are those of the program's start, whatever *settings*(1)
   writes since. A name there that has nothing yet is an empty device, as
   are the names beside the two files that their writers use: the lock's,

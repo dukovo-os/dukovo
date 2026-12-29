@@ -114,7 +114,7 @@ pub(super) fn mode_of(socket: &Path, line: &str) -> Result<Option<Now>, Text> {
     }
 }
 
-fn mode_name(mode: Mode) -> Text {
+pub(super) fn mode_name(mode: Mode) -> Text {
     match mode {
         Mode::Saver => t!("mode-saver"),
         Mode::Balanced => t!("mode-balanced"),

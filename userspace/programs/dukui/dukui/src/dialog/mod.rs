@@ -65,10 +65,11 @@ type MakesButton<C> = Rc<dyn Fn(Emphasis) -> Element<C>>;
 /// A dialog or a task dialog, as `dialog(element)` and `task_dialog(text)`
 /// make it. `C` is the commands of the component whose view holds it.
 pub struct Dialog<C> {
-    icon: Option<&'static str>,
+    picture: Option<Element<C>>,
     main: Option<Text>,
     task: bool,
     content: Option<Text>,
+    filled_in_strong: bool,
     body: Option<Element<C>>,
     buttons: Vec<Choice<C>>,
     links: Vec<Element<C>>,
@@ -104,10 +105,11 @@ pub fn task_dialog<C>(main_instruction: impl Into<Text>) -> Dialog<C> {
 impl<C> Dialog<C> {
     fn empty() -> Dialog<C> {
         Dialog {
-            icon: None,
+            picture: None,
             main: None,
             task: false,
             content: None,
+            filled_in_strong: false,
             body: None,
             buttons: Vec::new(),
             links: Vec::new(),
@@ -138,7 +140,7 @@ impl<C> Dialog<C> {
             match emphasis {
                 Emphasis::Primary => made.primary().into_element(),
                 Emphasis::Destructive => made.destructive().into_element(),
-                Emphasis::Plain | Emphasis::Prominent => made.into_element(),
+                Emphasis::Plain | Emphasis::Prominent | Emphasis::Warning => made.into_element(),
             }
         });
         self.push(held, act, make);
@@ -235,8 +237,16 @@ impl<C> Dialog<C> {
     /// by its name in the system's set of icons. The words say it too, so a
     /// screen reader passes over it.
     #[must_use]
-    pub fn icon(mut self, name: &'static str) -> Dialog<C> {
-        self.icon = Some(name);
+    pub fn icon(self, name: &'static str) -> Dialog<C> {
+        self.picture(crate::icon::decorative(name))
+    }
+
+    /// The picture at the start of the dialog where it is none of the
+    /// system's icons, such as that of the app that a question is about. It
+    /// is as large as an icon there.
+    #[must_use]
+    pub fn picture(mut self, picture: impl IntoElement<C>) -> Dialog<C> {
+        self.picture = Some(picture.into_element());
         self
     }
 
@@ -244,6 +254,14 @@ impl<C> Dialog<C> {
     #[must_use]
     pub fn content(mut self, words: impl Into<Text>) -> Dialog<C> {
         self.content = Some(words.into());
+        self
+    }
+
+    /// Draws what the content is filled in with in bold, as the names that a
+    /// person checks before they answer.
+    #[must_use]
+    pub fn filled_in_strong(mut self) -> Dialog<C> {
+        self.filled_in_strong = true;
         self
     }
 
@@ -348,7 +366,9 @@ impl<C> Dialog<C> {
             shown.push(text(main).heading().into_element());
         }
         if let Some(content) = self.content {
-            shown.push(text(content).into_element());
+            let words = text(content);
+            let words = if self.filled_in_strong { words.filled_in_strong() } else { words };
+            shown.push(words.into_element());
         }
         shown.extend(self.body);
         shown.extend(self.links);
@@ -360,8 +380,8 @@ impl<C> Dialog<C> {
                 false,
             ));
         }
-        if let Some(icon) = self.icon {
-            shown = vec![parts::beside_icon(icon, shown)];
+        if let Some(picture) = self.picture {
+            shown = vec![parts::beside_picture(picture, shown)];
         }
         let mut foot = vec![arrange(Arrangement::ButtonRow, buttons).width(Length::Fill)];
         if let Some(footer) = self.footer {

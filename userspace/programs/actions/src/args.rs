@@ -29,6 +29,7 @@ usage: actions [--json]
        actions box list [--json]
        actions box remove NAME
        actions data NUMBER
+       actions page [log CLIENT | ACT]
 
 With no command, list what AI clients may do, and what was refused for
 good.
@@ -42,6 +43,8 @@ good.
   stop              stop every client, or let them go on with off
   box               run a program, or a shell, that has these folders alone
   data NUMBER       ask for a run that reaches an app's data (for bundle)
+  page              print the page about AI clients as it changes, what one
+                    of them did, or do what was pressed on it (for Settings)
 
       --as-plugin NAME  run for a plug-in of the app that starts it
       --text            print the answer's text, not its value
@@ -190,6 +193,7 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> 
             Ok(person(Request::Stop { on: Some(on) }, false))
         }
         "box" => read_box(rest).map(Asked::Box),
+        "page" => page(rest),
         "data" => match rest {
             [run] => match actions::number(run) {
                 Some(run) => Ok(Asked::Data { run }),
@@ -199,6 +203,21 @@ pub fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> 
         },
         other => Err(format!("unknown command {other}")),
     }
+}
+
+/// Reads what follows `page`: nothing, the client whose log it is, or what was
+/// pressed there as JSON.
+fn page(rest: &[String]) -> Result<Asked, String> {
+    let request = match rest {
+        [] => Request::Page,
+        [act] => match serde_json::from_str(act) {
+            Ok(act) => Request::Act { act },
+            Err(why) => return Err(format!("this is nothing that is done on the page: {why}")),
+        },
+        [log, client] if log == "log" => Request::Did { client: client.clone() },
+        _ => return Err("page takes a client's log, or one thing to do".into()),
+    };
+    Ok(Asked::Person { request, json: true, wait: false })
 }
 
 fn mcp(rest: &[String]) -> Result<Asked, String> {
@@ -329,6 +348,7 @@ fn start_of(day: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
+    use actions::page::Act;
     use serde_json::json;
 
     use super::*;
@@ -467,6 +487,21 @@ mod tests {
         assert_eq!(of(&["box", "list", "--json"]), asked(BoxAsked::List { json: true }));
         assert_eq!(of(&["box", "remove", "Code"]), asked(BoxAsked::Remove("Code".into())));
         for words in [&["box", "Code", "git"][..], &["box", "remove"], &["box", "list", "x"]] {
+            assert!(of(words).is_err(), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn the_page_is_followed_or_has_one_thing_done() {
+        let asks = |request| Ok(Asked::Person { request, json: true, wait: false });
+        assert_eq!(of(&["page"]), asks(Request::Page));
+        assert_eq!(of(&["page", "log", "0f"]), asks(Request::Did { client: "0f".into() }));
+        let act = Act::TakeBack { client: "0f".into(), app: Some("org.example.notes".into()) };
+        let words = r#"{"does":"take-back","client":"0f","app":"org.example.notes"}"#;
+        assert_eq!(of(&["page", words]), asks(Request::Act { act }));
+        for words in
+            [&["page", "stop"][..], &["page", "{}"], &["page", words, words], &["page", "log"]]
+        {
             assert!(of(words).is_err(), "{words:?}");
         }
     }

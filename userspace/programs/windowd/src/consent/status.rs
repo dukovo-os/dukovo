@@ -10,8 +10,9 @@
 //! window's too, so that no program hides it: only a card is in front of
 //! it. A press on it, or Super+A while no card shows, opens the list of
 //! what each client does now, which shows and puts back what one changed last,
-//! leads to the log of what they did and stops them all. While they are stopped the mark says so on the first screen, and
-//! its list lets them go on and asks again what becomes of their work.
+//! leads to the log of what they did and stops them all. While they are
+//! stopped the mark says so on the first screen, and its list lets them go on
+//! and asks again what becomes of their work.
 
 use smithay::utils::{Logical, Point, Rectangle};
 use window_frame::Rect;

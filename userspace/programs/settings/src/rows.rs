@@ -41,6 +41,7 @@ use settings_file::windows::{self, Takes};
 use crate::ai::{Ai, Can, Setting};
 use crate::key::{Key, word_of};
 use crate::look::{Face, Sample, press, title};
+use crate::place::Place;
 use crate::search::Finds;
 use crate::store::{Changes, FILTER, FILTERS_ON, Store, StoreCommand, hundredths, rounded};
 use crate::window::{Frame, WindowCommand};
@@ -213,7 +214,7 @@ enum Span {
 }
 
 /// Makes the component of a row that a page draws itself.
-type Makes = Rc<dyn Fn(&Shared<Store>) -> Box<dyn Any>>;
+type Makes = Rc<dyn Fn(&Shared<Store>, &Shared<Place>) -> Box<dyn Any>>;
 
 /// An element that a page draws itself.
 struct Own {
@@ -368,11 +369,33 @@ pub fn own<P: Component>(
     keys: impl IntoIterator<Item = Key>,
     make: fn(Shared<Store>) -> P,
 ) -> Row {
+    own_made::<P>(name, keys, Rc::new(move |store, _| Box::new(Part::new(make(store.clone())))))
+}
+
+/// An [`own`] element of a page that has places of its own, which it reads and
+/// goes to by the window's [`Place`].
+#[must_use]
+pub(crate) fn own_placed<P: Component>(
+    name: &'static str,
+    make: fn(Shared<Store>, Shared<Place>) -> P,
+) -> Row {
+    let make = move |store: &Shared<Store>, place: &Shared<Place>| -> Box<dyn Any> {
+        Box::new(Part::new(make(store.clone(), place.clone())))
+    };
+    own_made::<P>(name, [], Rc::new(make))
+}
+
+/// An element of type `P` that `make` makes.
+fn own_made<P: Component>(
+    name: &'static str,
+    keys: impl IntoIterator<Item = Key>,
+    make: Makes,
+) -> Row {
     row(Kind::Own(Own {
         name,
         keys: keys.into_iter().collect(),
         part: TypeId::of::<P>(),
-        make: Rc::new(move |store| Box::new(Part::new(make(store.clone())))),
+        make,
         show: |owns| {
             let its = owns.of::<P>()?;
             Some(part(its, |frame: &mut Frame| frame.owns_mut().of_mut::<P>()).into_element())
@@ -395,18 +418,32 @@ pub fn own_that_leaves<P: Leaves>(
     keys: impl IntoIterator<Item = Key>,
     make: fn(Shared<Store>) -> P,
 ) -> Row {
-    let mut row = own(name, keys, make);
-    if let Kind::Own(own) = &mut row.kind {
-        own.leaves = Some(|owns| {
-            if let Some(its) = owns.of_mut::<P>() {
-                its.leaves();
-            }
-        });
-    }
-    row
+    own(name, keys, make).leaving::<P>()
 }
 
 impl Row {
+    /// With its element, of type `P`, told when the person leaves its page.
+    #[must_use]
+    pub(crate) fn leaving<P: Leaves>(mut self) -> Row {
+        if let Kind::Own(own) = &mut self.kind {
+            own.leaves = Some(|owns| {
+                if let Some(its) = owns.of_mut::<P>() {
+                    its.leaves();
+                }
+            });
+        }
+        self
+    }
+
+    /// What its element shows, without the row around it, for a page that is
+    /// one element from edge to edge.
+    pub(crate) fn element(&self, owns: &Owns) -> Option<Element<WindowCommand>> {
+        match &self.kind {
+            Kind::Own(own) => (own.show)(owns),
+            _ => None,
+        }
+    }
+
     /// With `label` in the column of the labels.
     #[must_use]
     pub fn label(self, label: Text) -> Row {
@@ -621,12 +658,16 @@ pub(crate) struct Owns {
 }
 
 impl Owns {
-    /// Those of `rows`, which change `store`.
-    pub(crate) fn of_rows(rows: impl IntoIterator<Item = Row>, store: &Shared<Store>) -> Owns {
+    /// Those of `rows`, which change `store`, in a window that is at `place`.
+    pub(crate) fn of_rows(
+        rows: impl IntoIterator<Item = Row>,
+        store: &Shared<Store>,
+        place: &Shared<Place>,
+    ) -> Owns {
         let mut owns = Owns::default();
         for row in rows {
             if let Kind::Own(own) = row.kind {
-                owns.each.insert(own.part, (own.make)(store));
+                owns.each.insert(own.part, (own.make)(store, place));
                 owns.leaves.extend(own.leaves);
             }
         }

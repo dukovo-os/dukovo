@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use notifications::{Kind, Schedule, Switch, When};
+use notifications::{Asker, Kind, Schedule, Switch, Turned, When};
 
 use super::super::senders::Sender;
 use super::super::senders::tests::{app, program};
@@ -257,6 +257,25 @@ fn an_app_asks_with_its_first_two_until_the_person_chose() {
     assert!(!asks(&mut store, &program(9, "backup", 1000)));
     store.write(noon().now);
     assert!(!asks(&mut read(&scratch, noon()), &chat));
+}
+
+#[test]
+fn who_turned_do_not_disturb_outlasts_the_service_and_so_does_what_was_before() {
+    let scratch = Scratch::new("turned");
+    let mut store = read(&scratch, noon());
+    let at = noon().seconds();
+    assert!(store.change(Change::DoNotDisturbBack, noon(), &UTC).is_err());
+    let client = Asker::new("0f", "Helper");
+    let change = Change::DoNotDisturbFor { to: Switch::On, client: client.clone() };
+    store.change(change, noon(), &UTC).unwrap();
+    store.write(noon().now);
+    let mut store = read(&scratch, noon());
+    let quiet = store.settings(at, &UTC).do_not_disturb;
+    assert!(quiet.now.is_some());
+    assert_eq!(quiet.turned, Some(Turned { at, was_on: false, client: Some(client) }));
+    store.change(Change::DoNotDisturbBack, noon(), &UTC).unwrap();
+    let quiet = store.settings(at, &UTC).do_not_disturb;
+    assert_eq!((quiet.now, quiet.turned), (None, None));
 }
 
 #[test]

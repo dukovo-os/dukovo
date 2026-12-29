@@ -10,14 +10,7 @@
 use notifications::Notification;
 
 /// The programs and apps whose notifications no client sees.
-const NEVER: [&str; 6] = [
-    "passwords",
-    "org.dukovo.passwords",
-    "authd",
-    "actionsd",
-    "permissiond",
-    "org.dukovo.permissions",
-];
+const NEVER: [&str; 5] = ["passwords", "org.dukovo.passwords", "authd", "actionsd", "bundled"];
 
 /// The senders' name under which managers speak.
 const FAMILY: &str = "family";
@@ -66,14 +59,22 @@ fn has_code(text: &str) -> bool {
 }
 
 /// Whether `text` has a number of four to eight digits, of any script, also
-/// one with a space or a hyphen between its digits.
+/// one with a space or a hyphen between its digits. Digits that stand together
+/// count by themselves too, as another number, such as a date, may stand beside
+/// them.
 fn has_number(text: &str) -> bool {
-    let (mut digits, mut between) = (0usize, false);
     let fits = |digits| (4..=8).contains(&digits);
-    for c in text.chars() {
+    let (mut together, mut digits, mut between) = (0usize, 0usize, false);
+    for c in text.chars().chain(['\n']) {
         if c.is_numeric() {
-            (digits, between) = (digits + 1, false);
-        } else if digits > 0 && !between && matches!(c, ' ' | '-' | '\u{a0}' | '\u{2011}') {
+            (together, digits, between) = (together + 1, digits + 1, false);
+            continue;
+        }
+        if fits(together) {
+            return true;
+        }
+        together = 0;
+        if digits > 0 && !between && matches!(c, ' ' | '-' | '\u{a0}' | '\u{2011}') {
             between = true;
         } else {
             if fits(digits) {
@@ -82,7 +83,7 @@ fn has_number(text: &str) -> bool {
             (digits, between) = (0, false);
         }
     }
-    fits(digits)
+    false
 }
 
 #[cfg(test)]
@@ -107,6 +108,10 @@ mod tests {
             "PIN ٤٨٢٩٠",
             "verification code １２３４５６",
             "TAN 5521",
+            "Your code is 4829 2026-12-29 10:00",
+            "2026-12-29 482913 is your code",
+            "Code 482913-0800 555 1234",
+            "code 12 34 56 78 90 or 4829",
         ] {
             assert!(!may_tell(&note("mail", "Bank", body)), "{body}");
         }
@@ -119,6 +124,7 @@ mod tests {
             "The code review is done",
             "Code: call +49 30 123456789",
             "Code 123 of 2",
+            "Code 12 345 678 901",
             "Spinning 4829",
         ] {
             assert!(may_tell(&note("mail", "Note", body)), "{body}");
@@ -127,7 +133,7 @@ mod tests {
 
     #[test]
     fn secrets_permissions_and_managers_are_never_told() {
-        for name in ["passwords", "authd", "actionsd", "permissiond", "Family"] {
+        for name in ["passwords", "authd", "actionsd", "bundled", "Family"] {
             assert!(!may_tell(&note(name, "Hello", "there")), "{name}");
         }
         for body in ["Your manager changed a rule", "This computer is managed", "Verwalter"] {

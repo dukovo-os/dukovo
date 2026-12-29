@@ -87,6 +87,7 @@ boot-manager-move-refused 187
 boot-manager-serial-amt 56
 boot-manager-speech 75
 boot-manager-speech-kept 79
+box-programs 200
 btrfs 39
 btrfs-log 25
 btrfs-power-cut 56

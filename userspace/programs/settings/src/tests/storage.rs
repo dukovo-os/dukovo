@@ -40,6 +40,8 @@ pub(super) struct Has {
     /// The room that versions take, and what was never saved.
     pub(super) room: VersionsUse,
     pub(super) drafts: Vec<Drafted>,
+    /// How often it was to forget every file that was opened.
+    pub(super) forgot: usize,
     /// What was asked, with its number and whom to answer.
     asked: Vec<(u32, Ask, UnixStream)>,
 }
@@ -110,6 +112,10 @@ impl Docd {
                     let bytes = cleared.next().map_or(0, |its| its.bytes);
                     drop(cleared);
                     has.room.bytes -= bytes;
+                    Some(Answer::App(apps::Answer::Ok))
+                }
+                Ask::Manage(Manage::Forget { files }) if files.is_empty() => {
+                    has.forgot += 1;
                     Some(Answer::App(apps::Answer::Ok))
                 }
                 Ask::Manage(Manage::Drafts) => {

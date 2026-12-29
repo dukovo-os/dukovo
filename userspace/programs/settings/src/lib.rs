@@ -12,6 +12,7 @@
 //! - [`ai`] is what an AI client may do with each of them.
 //! - [`clients`] are the commands with which one finds, changes and shows
 //!   them, and [`changed`] is what was changed lately, and by whom.
+//! - `checked` is what the security check found, and what the person keeps.
 //! - [`store`] has the settings, shows a change at once and writes it, and
 //!   follows the files.
 //! - [`key`] names the settings and the files they are in.
@@ -24,9 +25,11 @@
 #![forbid(unsafe_code)]
 
 pub mod ai;
+pub mod answers;
 mod arrange;
 pub mod change;
 pub mod changed;
+mod checked;
 pub mod clients;
 pub mod computer;
 mod followed;
@@ -37,6 +40,7 @@ mod look;
 pub mod machine;
 mod numbers;
 pub mod pages;
+mod place;
 mod results;
 pub mod rows;
 pub mod search;
@@ -48,6 +52,7 @@ pub mod window;
 use dukui::App;
 use dukui::prelude::{Opened, Shared};
 
+use checked::KeptPoints;
 use clients::Clients;
 use key::Files;
 use last::Last;
@@ -65,6 +70,7 @@ pub const ID: &str = "org.dukovo.settings";
 pub fn app(files: Files, follows: bool) -> App {
     App::new(ID)
         .stored::<Last>()
+        .stored::<KeptPoints>()
         .model_with(move || Store::new(files, follows))
         .model_with(|| Clients::new(Shared::of_app()))
         .window(|| Frame::window(Shared::of_app(), Shared::of_app()))

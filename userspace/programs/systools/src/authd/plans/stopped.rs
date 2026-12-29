@@ -5,10 +5,11 @@
 //! person stops every client (ADR 1271).
 //!
 //! The window server says so. What was only asked for is refused, with its
-//! prompt. A job waits before its next part: the one that it is at is done to
-//! its end, since half a command is worse than one. authd tells the window
-//! server how many wait, which asks the person whether they go on or end.
-//! Where no window server is left to ask in that session, they end.
+//! prompt, and so is what is asked for until the clients go on. A job waits
+//! before its next part: the one that it is at is done to its end, since half
+//! a command is worse than one. authd tells the window server how many wait,
+//! which asks the person whether they go on or end. Where no window server is
+//! left to ask in that session, they end.
 //!
 //! The job hears of it on its connection to authd, a byte at a time
 //! ([`Word`]). The log has a line for each word that a job is told.
@@ -20,7 +21,7 @@ use std::time::Instant;
 use accounts::request::{Answer, ClientsWork, WorkWaits};
 use accounts::shown;
 
-use super::super::{Authd, Peer};
+use super::super::{Authd, Client, Peer};
 use super::{Plans, called, canceled, lease};
 
 /// Why a job of a client's did no more, for the person and the client.
@@ -56,15 +57,34 @@ pub(super) fn goes_on(link: &mut UnixStream) -> bool {
     }
 }
 
+/// Notes among `clients` that the window server `process` said `work`: the
+/// screen session that it answers for. None for any other program.
+fn says(clients: &mut [Client], process: u64, work: ClientsWork) -> Option<u64> {
+    let mut its = clients.iter_mut().filter(|c| !c.done && c.peer.process == process);
+    let (server, screen) = its.find_map(|c| c.presses.map(|screen| (c, screen)))?;
+    server.clients_stopped = work != ClientsWork::GoesOn;
+    Some(screen)
+}
+
+/// Whether the AI clients of the screen session `screen` are stopped, as its
+/// window server among `clients` last said.
+pub(super) fn are_stopped(clients: &[Client], screen: u64) -> bool {
+    clients.iter().any(|c| c.presses == Some(screen) && !c.done && c.clients_stopped)
+}
+
 impl Plans {
+    /// How many jobs that a client began in the screen session `screen` wait.
+    pub(super) fn waiting(&self, screen: u64) -> usize {
+        let running = self.jobs.iter().filter(|job| job.came.is_none());
+        running.filter(|job| job.client_in == Some(screen) && job.waits).count()
+    }
+
     /// Has each job that a client began in the screen session `screen` hear
     /// `work`, and gives how many wait then.
     fn hears(&mut self, screen: u64, work: ClientsWork) -> usize {
         let running = self.jobs.iter_mut().filter(|job| job.came.is_none());
-        let mut waiting = 0;
         for job in running.filter(|job| job.client_in == Some(screen)) {
             let waits = work == ClientsWork::Waits;
-            waiting += usize::from(waits);
             let word = match work {
                 ClientsWork::Waits => Word::Wait,
                 ClientsWork::GoesOn => Word::GoOn,
@@ -85,7 +105,7 @@ impl Plans {
             // A job that just ended hears nothing, and its end is noted.
             let _ = (&job.link).write_all(&[word as u8]);
         }
-        waiting
+        self.waiting(screen)
     }
 }
 
@@ -98,12 +118,11 @@ impl Authd {
         peer: Peer,
         now: Instant,
     ) -> Answer {
-        let its = |c: &&super::super::Client| !c.done && c.peer.process == peer.process;
-        let Some(screen) = self.clients.iter().filter(its).find_map(|server| server.presses) else {
+        let Some(screen) = says(&mut self.clients, peer.process, work) else {
             let why = "only the window server says that the AI clients are stopped";
             return Answer::Refused(why.into());
         };
-        let asks = |c: &super::super::Client| {
+        let asks = |c: &Client| {
             c.plan.as_ref().is_some_and(|plan| plan.by_client && plan.screen == Some(screen))
         };
         if work != ClientsWork::GoesOn {

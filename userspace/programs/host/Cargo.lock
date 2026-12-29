@@ -5748,6 +5748,7 @@ dependencies = [
 name = "notifications"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "consent",
  "libc",
  "manifest",
  "serde",
@@ -8588,7 +8589,9 @@ version = "1.0.0-alpha.1"
 dependencies = [
  "accounts",
  "acl",
+ "actions",
  "app-icon",
+ "consent",
  "desktop-keys",
  "dukui",
  "file-kit",
@@ -8596,6 +8599,7 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "help-pack",
  "icu_normalizer",
  "input",
  "keymap",
@@ -9274,6 +9278,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supplies"
 version = "1.0.0-alpha.1"
 dependencies = [
+ "consent",
  "serde",
  "serde_json",
 ]

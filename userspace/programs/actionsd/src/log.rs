@@ -41,10 +41,12 @@ use crate::who::{AppKey, Owner};
 
 mod clock;
 mod items;
+mod tally;
 #[cfg(test)]
 mod tests;
 
 pub use items::{Item, Items, Known, Renamed};
+pub use tally::{Did, Tally, did};
 
 /// How long a record is kept.
 const KEPT_SECONDS: u64 = 30 * 86_400;
@@ -106,6 +108,10 @@ pub enum By {
         name: String,
         /// Who answers for it.
         owner: Owner,
+        /// What tells it from every other for good, two of one name too
+        /// ([`Clients::key`](crate::state::Clients::key)).
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        key: String,
     },
     /// The app's own, in work it did later on what clients changed.
     App,
@@ -196,6 +202,11 @@ pub enum What {
         action: Option<String>,
         /// What.
         what: Chain,
+    },
+    /// The person let clients do more without asking, on the page of Settings.
+    Loosened {
+        /// What, in words.
+        what: String,
     },
     /// Something the person had allowed or refused was taken back.
     TakenBack {
@@ -336,6 +347,8 @@ pub struct Filter {
     pub app: Option<String>,
     /// Of clients with this in their name, in whatever case.
     pub client: Option<String>,
+    /// Of the client with this key.
+    pub key: Option<String>,
 }
 
 impl Filter {
@@ -351,9 +364,12 @@ impl Filter {
             By::Client { name, .. } => name.to_lowercase().contains(&wanted.to_lowercase()),
             _ => false,
         };
+        let is_its =
+            |wanted: &String| matches!(&record.by, By::Client { key, .. } if key == wanted);
         self.since.is_none_or(|since| record.at >= since)
             && self.app.as_ref().is_none_or(of_app)
             && self.client.as_ref().is_none_or(of_client)
+            && self.key.as_ref().is_none_or(is_its)
     }
 }
 
@@ -370,6 +386,7 @@ pub struct Log {
     /// of them was.
     lost: Option<(u64, u64)>,
     items: Items,
+    counted: tally::Counted,
     /// The day the old files were last gone through.
     tidied: String,
 }
@@ -405,6 +422,7 @@ impl Log {
             waiting_bytes: 0,
             lost: None,
             items,
+            counted: tally::Counted::default(),
             tidied: String::new(),
         })
     }
@@ -418,6 +436,7 @@ impl Log {
     pub fn write(&mut self, mut record: Record) -> io::Result<()> {
         shorten(&mut record);
         self.items.take(&record);
+        self.counted.take(&record);
         self.queue(&record)?;
         self.catch_up()
     }
@@ -612,6 +631,11 @@ pub struct Reading {
 }
 
 impl Reading {
+    /// Whether nothing more comes.
+    fn is_over(&self) -> bool {
+        self.lines.is_none() && self.days.is_empty()
+    }
+
     /// The next records, which may be none yet, or nothing once the log is
     /// read.
     ///
@@ -801,6 +825,7 @@ fn shorten(record: &mut Record) {
         | What::Access { words: text, .. }
         | What::Card { asked: text, .. }
         | What::TakenBack { what: text }
+        | What::Loosened { what: text }
         | What::Lost { what: text } => short(text),
         What::Stopped { .. } => {}
         What::Chain { first, action, what } => {

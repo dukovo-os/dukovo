@@ -13,7 +13,8 @@
 //!
 //! What Settings itself may do for a press of the person's alone, such as giving
 //! an app a permission back, bundled asks about in the same way
-//! ([`Told::Did`]) and does itself: no app hears of it.
+//! ([`Told::Did`]) and does itself: no app hears of it, and a program that
+//! drives the desktop presses none of it ([`Shell::person_themselves_did`]).
 //!
 //! An app that runs is sent the event `run`, and its window comes in front. One
 //! that does not run is started in front, and hears of the command as it
@@ -50,7 +51,7 @@ pub struct Button {
 impl Shortcuts {
     /// Whether nobody can press anything: the session is locked, or this
     /// desktop is not in front.
-    fn is_away(&self) -> bool {
+    pub fn is_away(&self) -> bool {
         self.locked || !self.front
     }
 
@@ -111,11 +112,15 @@ impl Shell {
             return false;
         }
         let asked = PressAsked { id: button.number, process: *process, serial: *serial };
+        // What Settings does itself, such as giving a permission back, lets
+        // an app or a client do more, so it takes the person's own hand.
+        let Some((bundle, command)) = &button.runs else {
+            return self.person_themselves_did(asked, now_ns);
+        };
         // A number of 0 is a press that another program's window lay over.
         if self.person_did(asked, now_ns).is_none_or(|window| window == 0) {
             return false;
         }
-        let Some((bundle, command)) = &button.runs else { return true };
         match self.window_of_app(bundle) {
             Some((window, program)) => {
                 self.go_to(&window);

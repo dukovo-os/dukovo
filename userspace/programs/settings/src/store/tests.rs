@@ -16,6 +16,7 @@ use settings_file::desktop::Edge;
 use settings_file::{change, with};
 
 use super::*;
+use crate::checked::KeptPoints;
 use crate::last::Last;
 use crate::tests::Folder;
 use crate::window::{Frame, WindowCommand};
@@ -42,11 +43,12 @@ impl Running {
         let made: Rc<OnceCell<Shared<Store>>> = Rc::default();
         let (keeps, files) = (Rc::clone(&made), folder.files());
         // A model that is made as a window opens is one that runs.
-        let app = App::new("org.dukovo.settings.test").window(move || {
-            let store = Shared::new(Store::new(files.clone(), false));
-            let store = keeps.get_or_init(|| store).clone();
-            Frame::window(store, Shared::new(Last::default()))
-        });
+        let app =
+            App::new("org.dukovo.settings.test").model(KeptPoints::default()).window(move || {
+                let store = Shared::new(Store::new(files.clone(), false));
+                let store = keeps.get_or_init(|| store).clone();
+                Frame::window(store, Shared::new(Last::default()))
+            });
         let mut app = TestApp::new(app);
         app.settle();
         let store = made.get().unwrap().clone();

@@ -37,14 +37,15 @@
 // on ports 9000 to 9009 cannot connect out or bind another port. The
 // runner gets Spark's network capability, and this test gets it through
 // fork and exec. A network space in the place of the capability (ADR
-// 0638): its loopback is its own, and it reaches the machine only with the
-// local right, but for the resolver (ADR 1311). And what CPython's suite found (ADR 0496): SO_LINGER
-// with 0 seconds resets a connection on close, TCP_QUICKACK and
-// SO_OOBINLINE are kept, getpeername finds a connection made while its
-// non-blocking connect waited, a plain recvmsg receives from a network
-// socket, and a datagram cut short says MSG_TRUNC. And the family the C
-// library notes for each descriptor (ADR 0801), through reuse, dup2,
-// copies, accept and descriptors received over a Unix socket.
+// 0638): its loopback is its own, and it reaches the machine only with
+// the local right, but for the resolver (ADR 1311). And what CPython's
+// suite found (ADR 0496): SO_LINGER with 0 seconds resets a connection
+// on close, TCP_QUICKACK and SO_OOBINLINE are kept, getpeername finds a
+// connection made while its non-blocking connect waited, a plain
+// recvmsg receives from a network socket, and a datagram cut short says
+// MSG_TRUNC. And the family the C library notes for each descriptor
+// (ADR 0801), through reuse, dup2, copies, accept and descriptors
+// received over a Unix socket.
 
 #include <arpa/inet.h>
 #include <fcntl.h>

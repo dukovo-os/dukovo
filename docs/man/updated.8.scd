@@ -124,6 +124,13 @@ _/system/state/sysupdate/last-check.json_
 _/system/state/sysupdate/updates-told_
 	The updates the notification last told of, one a line.
 
+_/system/state/sysupdate/went-out_
+	How often it went to the internet: a line for each day and server
+	that answered, with the time of the last answer in seconds since 1970,
+	the word _updates_, how many there were, and the server's name. 90 days
+	are kept, in at most 450 lines. Everyone can read it, and Settings
+	shows it (*settings*(1), *overview*).
+
 _/system/state/sysupdate/later.json_
 	The updates put off, which *update later* writes and each daily
 	check reads, with the advisories it reads in the same round.

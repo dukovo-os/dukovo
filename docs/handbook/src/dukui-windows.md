@@ -32,6 +32,10 @@ buttons are commands. `task_dialog` asks a question, and `dialog(content)` holds
 DukUI orders the buttons by the desktop style. `.on_cancel(..)` names what Cancel and Escape
 send. A `destructive` command is never the default button.
 
+`.icon(..)` puts an icon of the system's set at the start of the dialog, and `.picture(..)` one
+that you draw or read, such as that of the app the question is about. `.filled_in_strong()` has
+what the content is filled in with in bold: the name that the person checks before they answer.
+
 For a plain "are you sure", mark the command `confirm`: DukUI asks before it runs, and you
 write no dialog. Where the change can be undone, offer
 [undo](dukui-commands.md#undo) in place of a question.

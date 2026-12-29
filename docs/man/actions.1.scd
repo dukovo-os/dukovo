@@ -33,6 +33,8 @@ actions - use your apps from AI clients and scripts, and see and take back what 
 
 *actions data* _number_
 
+*actions page* [*log* _client_|_act_]
+
 # DESCRIPTION
 
 AI clients and scripts use the apps of your desktop through the actions
@@ -91,6 +93,12 @@ each client may do, and what you refused for good.
 	_number_ is the run's. The card says what *bundled*(8) knows of the
 	run, and the yes goes to *bundled*. It exits with 0 once you allowed
 	it, and says why not otherwise. Run by anything else it is refused.
+
+*page* [*log* _client_|_act_]
+	For *settings*(1) alone, whose page AI assistants runs it. It prints
+	what the page shows as lines of JSON, again as that changes, or all
+	that the log has of one client, or has done what was pressed there,
+	an object of JSON. Run by anything else it is refused.
 
 *stop* [*on*|*off*]
 	Stop every AI client, as the desktop's Stop does: each call ends, each

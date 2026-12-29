@@ -24,7 +24,7 @@ use crate::computer::{Computer, has_battery};
 use crate::last::Last;
 use crate::look::{Face, press, title};
 use crate::pages::power::has_lid;
-use crate::pages::{Group, Page};
+use crate::pages::{Group, Page, services};
 use crate::store::Store;
 use crate::window::WindowCommand;
 
@@ -55,6 +55,9 @@ pub(super) const PAGE: Page = Page {
     group: Group::Home,
     title: || t!("page-home"),
     words: || t!("words-home"),
+    spot: |its| (its == ALL).then(|| ALL.to_owned()),
+    steps: |_, _| vec![t!("home-all")],
+    footed: false,
     ..Page::PLAIN
 };
 
@@ -90,6 +93,8 @@ pub struct Facts {
     portable: bool,
     /// What needs the person, the most pressing first.
     needs: Vec<Need>,
+    /// The last changes that services keep themselves.
+    by_services: Vec<Line>,
 }
 
 fn text_of(path: &Path) -> Option<String> {
@@ -133,12 +138,13 @@ impl Facts {
             room: None,
             portable: false,
             needs: Vec::new(),
+            by_services: Vec::new(),
         }
     }
 
     /// Reads them. An update's line comes from updated(8)'s list, a failing
     /// disk's from diskhealth(8) and a full one's from statvfs(3). It reads
-    /// files, so it is for a thread that does not draw.
+    /// files and asks services, so it is for a thread that does not draw.
     pub(crate) fn read(computer: &Computer) -> Facts {
         let room = (computer.drives.room)(Path::new("/"));
         let release = text_of(&computer.release).unwrap_or_default();
@@ -158,6 +164,7 @@ impl Facts {
             room,
             portable: has_battery(&computer.power_supply) || has_lid(&computer.inputs),
             needs: needs.take(NEEDS_MOST).collect(),
+            by_services: services::lines(computer),
             ..Facts::unread(computer)
         }
     }
@@ -253,6 +260,15 @@ fn said(line: &Line, at: usize) -> Text {
     }
 }
 
+/// All that a line changed in one sentence, for a list with a line for each go.
+pub(super) fn said_whole(line: &Line) -> Text {
+    match line.what.len() {
+        0 => t!("lately-something"),
+        1 => said(line, 0),
+        all => t!("home-and-more", change = said(line, 0), count = all - 1),
+    }
+}
+
 /// One change as a line of a box.
 fn change(line: &Line, now: DateTime) -> BoxLine<WindowCommand> {
     let first = text(said(line, 0)).into_element().key("first");
@@ -266,17 +282,18 @@ fn change(line: &Line, now: DateTime) -> BoxLine<WindowCommand> {
         text(words).caption().into_element().key("more")
     });
     let words = col(std::iter::once(first).chain(more)).spacing(2.0).read_as_one();
-    let who = if line.by_client {
+    let who = if line.client.is_some() {
         badge(line.who.clone()).tone(BadgeTone::Highlighted).into_element()
     } else {
         text(line.who.clone()).caption().into_element()
     };
     let name = t!("home-put-back-of", what = line.what[0].title.clone());
-    let back = if line.can_go_back {
-        button(WindowCommand::Store(line.put_back())).accessible_name(name).into_element()
-    } else {
-        button(WindowCommand::Stays).accessible_name(name).into_element()
+    let back = match line.service {
+        _ if !line.can_go_back => WindowCommand::Stays,
+        Some(service) => WindowCommand::TurnBack(service),
+        None => WindowCommand::Store(line.put_back()),
     };
+    let back = button(back).accessible_name(name).into_element();
     let when = text(when(line.at, now)).caption();
     box_line(words).icon(decorative(line.icon)).beside(who).beside(when).at_end(back)
 }
@@ -288,7 +305,7 @@ pub(crate) fn view(
     facts: &Facts,
     all: bool,
 ) -> Vec<Element<WindowCommand>> {
-    let changes = lines(store);
+    let changes = services::among(lines(store), &facts.by_services);
     let shown = if all { changes.len() } else { NEWEST };
     let listed = (!changes.is_empty())
         .then(|| line_box(changes.iter().take(shown).map(|line| change(line, facts.now))));

@@ -104,12 +104,13 @@ bundle to run, and no other.
 
 **What decides what starts is not written from a box,** also where a picked
 folder holds it or a link leads there: the places of ADR 1214, what the shells
-read as they start, and git's own settings are read alone. Keys (`.ssh`,
-`.gnupg`, age's, keyrings, `.netrc`) and the boxes' records are hidden. A
-folder that is such a place, the home, a folder that holds the home, one of
-the system's and a link are refused with the reason. At each start the
-folders are checked again, and the runner opens each a step at a time and
-through no link.
+read as they start, the folders whose settings a shell trusts, and git's own
+settings are read alone. Keys (`.ssh`, `.gnupg`, age's, keyrings, `.netrc`, the
+key that signs the person's bundles) and the boxes' records are hidden. A folder
+that is such a place or that a link of one leads to, the home, a folder that
+holds the home, one of the system's and a link are refused with the reason. At
+each start the folders are checked again, and the runner opens each a step at a
+time and through no link.
 
 **`.git/hooks` in a picked folder is written.** A repository's own `config`
 names programs too (`core.fsmonitor`, `core.hooksPath`, aliases), and so do a

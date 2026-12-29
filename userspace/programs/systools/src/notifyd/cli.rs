@@ -425,12 +425,13 @@ fn change(words: &[&str]) -> Result<Change, Fail> {
     };
     let app = |text: &str| text.parse::<Group>().map_err(|why| usage(format!("'{text}': {why}")));
     match *words {
+        ["do-not-disturb", "back"] => Ok(Change::DoNotDisturbBack),
         ["do-not-disturb", value] => Ok(Change::DoNotDisturb(match value {
             "on" => Switch::On,
             "off" => Switch::Off,
             "hour" => Switch::Hour,
             "tomorrow" => Switch::Tomorrow,
-            _ => return Err(usage(format!("'{value}' is not on, off, hour or tomorrow"))),
+            _ => return Err(usage(format!("'{value}' is not on, off, hour, tomorrow or back"))),
         })),
         ["schedule", "never"] => Ok(Change::Schedule(None)),
         ["schedule", days, from, to] => {

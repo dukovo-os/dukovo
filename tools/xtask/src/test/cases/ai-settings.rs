@@ -24,7 +24,7 @@
 
 use super::super::*;
 use super::ai_desktop::{
-    ALLOW, HOLDS, hears, may_use, no_card, on_the_card, relaxes, writes,
+    ALLOW, SETTINGS, hears, may_use, no_card, on_the_card, relaxes, takes_home,
 };
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::games_play::{MACHINE, said};
@@ -47,7 +47,7 @@ pub const CASE: Case = Case {
     cpu_model: None,
     qemu: MACHINE,
     script: set_up,
-    disks: super::session_sign_in::DISKS,
+    disks: super::ai_desktop::DISKS,
     second: Some(SecondBoot {
         cmdline: "lockdep reader-log",
         before: nothing_between,
@@ -56,7 +56,7 @@ pub const CASE: Case = Case {
 };
 
 /// What the client does.
-const CLIENT: &str = r#"sets() { word=$1; what=$2; shift 2; says "$word" "$what" "{\"settings\":[$(echo "$@" | sed 's/\([^ =]*\)=\([^ ]*\)/{"setting":"\1","value":"\2"}/g; s/ /,/g')]}"; }
+pub(super) const CLIENT: &str = r#"sets() { word=$1; what=$2; shift 2; says "$word" "$what" "{\"settings\":[$(echo "$@" | sed 's/\([^ =]*\)=\([^ ]*\)/{"setting":"\1","value":"\2"}/g; s/ /,/g')]}"; }
 is() { says "$1" settings_get "{\"settings\":[\"$2\"]}"; }
 counts() { ask settings_find "{\"words\":\"$2\"}"; logger "$1: $(echo "$answer" | grep -c "$3")"; }
 says may request_access '{"app":"settings"}'
@@ -91,7 +91,7 @@ const SLEEP: &str = "7200";
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    writes(vm, "client.sh", &format!("{HOLDS}{CLIENT}"))?;
+    takes_home(vm, SETTINGS)?;
     powers_off(vm)
 }
 
@@ -120,6 +120,23 @@ fn uses_settings(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     hears(vm, "never", NONE)?;
     hears(vm, "none", NONE)?;
     no_card(vm, from)?;
+    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
+    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
+    for (words, name) in [
+        ("ai assistants", "page-ai-assistants"),
+        ("permissions", "page-permissions"),
+        ("installed apps", "page-installed-apps"),
+        ("settings", "page-settings"),
+    ] {
+        vm.press(&["meta_l"])?;
+        std::thread::sleep(Duration::from_secs(3));
+        vm.type_text(words)?;
+        std::thread::sleep(Duration::from_secs(4));
+        vm.keep_screen(&folder.join(format!("{name}-search.ppm")))?;
+        vm.press(&["ret"])?;
+        std::thread::sleep(Duration::from_secs(9));
+        vm.keep_screen(&folder.join(format!("{name}.ppm")))?;
+    }
     powers_off(vm)
 }
 

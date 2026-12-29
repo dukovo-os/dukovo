@@ -159,8 +159,10 @@ What an app counts reads the same in every app with these:
   control `.at_end(..)`. The columns line up in all lines, each as wide as the
   widest thing in it, and go under the words where the box is narrow. A line that
   is `.chosen(true)` is on the selection, and `.on_choose(command)` lets a press
-  beside its controls, Enter and Space choose it. Give each a `.key(..)` when lines
-  come and go.
+  beside its controls, Enter and Space choose it, and the up and down arrows go to
+  the next such line. Give each a `.key(..)` when lines come and go.
+- **`link(command).caption()`** is a link in small words, for the end of a caption
+  that says something and leads to it: "36 times this month. See each".
 - **`button(command).pill(icon)`** has round ends and small words, for one of
   several ways on from a page, in a `wrap(..)`.
 

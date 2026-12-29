@@ -4,8 +4,9 @@
 //! `dukovo_shell_v1`: the desktop, desktopd(8), and the window server
 //! (ADR 1202, `protocols/dukovo-shell-v1.xml`): the desktop's panels, the
 //! windows, the keys that are the desktop's, the notification area, the bar of
-//! the pictures of the screen, the pictures behind the windows, and starting programs. The window server offers the global
-//! on the desktop's own connection alone.
+//! the pictures of the screen, the pictures behind the windows, and starting
+//! programs. The window server offers the global on the desktop's own
+//! connection alone.
 
 use wayland_backend::protocol::ArgumentType::{Array, Fd, Int, NewId, Object, Str, Uint};
 use wayland_backend::protocol::{AllowNull, ArgumentType, Interface, MessageDesc};

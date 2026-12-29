@@ -2047,9 +2047,14 @@ where
 
     /// A key of a keyboard, of Linux code `code`, went down or up at
     /// `time_ns`. With slow keys it is a key for nothing until it has
-    /// been held for their delay (ADR 0889).
+    /// been held for their delay (ADR 0889). One of a program that drives the
+    /// desktop is a key at once: no hand slips there, and once the delay is
+    /// over nothing would tell it from one of the person's.
     pub fn key(&mut self, time_ns: u64, code: u16, pressed: bool) {
         self.went(time_ns, code, pressed);
+        if self.shell.clipboard.inputs.driven {
+            return self.of_a_device(time_ns, code, pressed);
+        }
         for (code, pressed) in self.aids.waits((code, pressed), self.at(time_ns)) {
             self.of_a_device(time_ns, code, pressed);
         }
@@ -3365,6 +3370,7 @@ where
         self.down.retain(|(down, _)| *down != code);
         if pressed {
             self.down.push((code, time_ns));
+            self.shell.clipboard.inputs.went_down(monotonic_ns());
         }
     }
 

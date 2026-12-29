@@ -46,6 +46,12 @@ any program with any environment and descriptors, and draw any window.
   second. A press and its release are one act, and an act leads to one question. So a program
   that something else started cannot bring up a prompt by itself.
 
+- **The same word lets an AI client do more.** On Settings' page AI assistants the person has a
+  client not ask again, and ends "Ask about every change". actionsd does neither for Settings'
+  asking alone: it has windowd say whether a device of the person's made that press in a window
+  of that very process, and windowd says no for a program that drives the desktop. What has a
+  client do less needs no press, and no client can ask for either.
+
 - **An AI client's call is asked about once**, on the trusted prompt, which names the client.
   Two questions about one change teach people to press through the first. An app's command says
   the plan that is all it changes (`ActsOn::administrator`), and DukUI has the prompt asked

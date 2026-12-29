@@ -108,7 +108,7 @@ pub enum Known<'a> {
 impl Items {
     /// Takes in what `record` says was changed.
     pub fn take(&mut self, record: &Record) {
-        let (By::Client { name, owner }, Some(app), What::Call { targets, said, .. }) =
+        let (By::Client { name, owner, .. }, Some(app), What::Call { targets, said, .. }) =
             (&record.by, &record.app, &record.what)
         else {
             return;

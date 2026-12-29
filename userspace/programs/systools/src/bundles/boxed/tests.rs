@@ -161,6 +161,26 @@ fn keys_are_hidden_also_in_a_folder_that_is_only_read() {
 }
 
 #[test]
+fn a_folder_that_the_keys_are_in_by_a_link_is_no_folder_of_a_box() {
+    let home = Home::new("linked-keys");
+    home.file("dotfiles/ssh/id");
+    let deeper = home.folder("dotfiles/ssh/old");
+    symlink(home.at("dotfiles/ssh"), home.at(".ssh")).unwrap();
+    let of = home.0.to_str().unwrap();
+    let checked = |folder: &str, write| {
+        check_hidden(&boxed(&[(folder, write)], false), &Guarded::of_box(of), of)
+    };
+    for folder in [home.at("dotfiles/ssh"), deeper] {
+        for write in [true, false] {
+            let refused = checked(&folder, write).unwrap_err();
+            assert!(refused.contains("no box has it"), "{folder}: {refused}");
+        }
+    }
+    // The folder around them is one, without them.
+    assert_eq!(checked(&home.at("dotfiles"), true), Ok(()));
+}
+
+#[test]
 fn a_box_starts_in_the_folder_it_is_typed_in_or_its_first() {
     let of = boxed(&[("/users/ada/Code", true), ("/shared/work", true)], false);
     assert_eq!(starts_in(&of, Some("/shared/work/plans")), "/shared/work/plans");

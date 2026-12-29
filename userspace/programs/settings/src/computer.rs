@@ -21,6 +21,7 @@ use file_kit::household;
 use file_kit::network::Network;
 use settings_file::desktop::AreaIcon;
 use settings_file::region::formats_of_session;
+use settings_file::went_out;
 
 use crate::start::Starter;
 
@@ -55,8 +56,16 @@ pub struct Computer {
     pub updates: PathBuf,
     /// The folder where diskhealth(8) writes what each disk says.
     pub disk_health: PathBuf,
+    /// What dukovo-check(8) found last, which administrators can read.
+    pub checked: PathBuf,
+    /// Where the services keep how often they went to the internet.
+    pub went_out: [PathBuf; 2],
     /// bundle(1).
     pub bundle: PathBuf,
+    /// actions(1).
+    pub actions: PathBuf,
+    /// The pages of Help.
+    pub help: PathBuf,
     /// elevate(8).
     pub elevate: PathBuf,
     /// session(1).
@@ -129,6 +138,8 @@ impl Computer {
         let own = sysapi::system::host_name().unwrap_or_default();
         Computer {
             bundle: "/system/commands/bundle".into(),
+            actions: "/system/commands/actions".into(),
+            help: "/system/resources/help/pages.help".into(),
             elevate: "/system/commands/elevate".into(),
             session: "/system/commands/session".into(),
             timedatectl: "/system/commands/timedatectl".into(),
@@ -165,6 +176,8 @@ impl Computer {
             model: "/kernel/class/dmi/id/product_name".into(),
             updates: "/system/state/sysupdate/updates-told".into(),
             disk_health: "/system/live/diskhealth".into(),
+            checked: "/system/state/dukovo-check/last.json".into(),
+            went_out: [went_out::TIME.into(), went_out::UPDATES.into()],
         }
     }
 
@@ -174,6 +187,8 @@ impl Computer {
         let at = |name: &str| folder.join("machine").join(name);
         Computer {
             bundle: at("bundle"),
+            actions: at("actions"),
+            help: at("pages.help"),
             elevate: at("elevate"),
             session: at("session"),
             timedatectl: at("timedatectl"),
@@ -231,6 +246,8 @@ impl Computer {
             model: at("product_name"),
             updates: at("updates-told"),
             disk_health: at("diskhealth"),
+            checked: at("last.json"),
+            went_out: [at("went-out-time"), at("went-out-updates")],
         }
     }
 }
@@ -318,7 +335,7 @@ pub enum Outcome {
 
 /// Why `said`, a program's standard error, says that it failed: its last
 /// line, cut and without control characters.
-fn why(said: &[u8]) -> Option<String> {
+pub(crate) fn why(said: &[u8]) -> Option<String> {
     let said = String::from_utf8_lossy(said);
     let line = said.lines().map(str::trim).rfind(|line| !line.is_empty())?;
     Some(line.chars().filter(|letter| !letter.is_control()).take(WHY_MOST).collect())
@@ -415,7 +432,8 @@ pub(crate) mod tests {
         assert!(written.unwrap().success());
     }
 
-    fn folder(name: &str) -> PathBuf {
+    /// An empty folder of the test's own, called after `name`.
+    pub(crate) fn folder(name: &str) -> PathBuf {
         let folder = std::env::temp_dir().join(format!("computer-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();

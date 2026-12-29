@@ -52,6 +52,13 @@ at their ends and a little lower, so that the square button stands out. A comman
 before the option's label. An option with more than two values is a
 `menu_button(label, menu).as_option()` with `menu::radio_items` in its menu.
 
+`.bare()` leaves out the label of a check box or a switch, for a column of them in a `line_box`
+whose lines say what each is for. A screen reader still reads the label, so give each a name of its
+own with `.accessible_name(..)`, such as "Browser: allowed".
+
+A label is one line and is cut where the room ends. `.wrapped()` shows it on as many lines as it
+needs, for a box whose label is a sentence in a window that can be narrow.
+
 ## The values and their commands
 
 Each control's label comes from its command's message, so a screen reader knows which label

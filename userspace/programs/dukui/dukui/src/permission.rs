@@ -37,7 +37,7 @@ use crate::command::AnyCommand;
 use crate::ids::{Address, InstanceId};
 use crate::runtime::Runtime;
 use crate::system_event::SystemEvent;
-use crate::{Component, Cx, Model, ModelCx, Text, log};
+use crate::{Component, Cx, Model, ModelCx, Text, Url, log};
 
 mod pages;
 
@@ -339,6 +339,8 @@ pub(crate) enum PermissionCall {
     Settings(SettingsPage),
     /// The page of the manual with this name.
     Manual(String),
+    /// The page of Help with this name: a topic of its own, or of the manual.
+    Help(String),
     /// The system's tool with this name.
     Tool(String),
 }
@@ -458,14 +460,21 @@ impl Runtime {
                 Some(address) => self.open_for_control(address),
                 None => log::bug(format_args!("no app opens a tool {name:?}: none opens")),
             },
-            PermissionCall::Manual(page) => match pages::of_manual(&page) {
-                Some(address) => self.open_for_control(address),
-                None => {
-                    if let Some(window) = self.last_used() {
-                        self.show_note(window, pages::no_manual(&page));
-                    }
+            PermissionCall::Manual(page) => self.open_page(pages::of_manual(&page), &page),
+            PermissionCall::Help(page) => self.open_page(help_address(&page), &page),
+        }
+    }
+
+    /// Opens the page of Help at `address`, or says that there is none called
+    /// `page`.
+    fn open_page(&mut self, address: Option<Url>, page: &str) {
+        match address {
+            Some(address) => self.open_for_control(address),
+            None => {
+                if let Some(window) = self.last_used() {
+                    self.show_note(window, pages::no_manual(page));
                 }
-            },
+            }
         }
     }
 
@@ -776,6 +785,18 @@ macro_rules! permission_calls {
                     self.core.for_the_person("manual", "dukui-refused-open-manual");
                 } else {
                     self.core.permission_calls.push(PermissionCall::Manual(page.into()));
+                }
+            }
+
+            /// Opens Help at `page`, once the batch is done: a topic by its
+            /// name, as `"backups"`, or a page of the manual, as
+            /// [`Window::help`](crate::Window::help) takes them for F1. It
+            /// opens as [`open_manual`](Self::open_manual) does.
+            pub fn open_help(&mut self, page: impl Into<String>) {
+                if self.core.chain.is_outside() {
+                    self.core.for_the_person("manual", "dukui-refused-open-manual");
+                } else {
+                    self.core.permission_calls.push(PermissionCall::Help(page.into()));
                 }
             }
 

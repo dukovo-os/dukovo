@@ -891,6 +891,37 @@ fn a_switch_and_a_toggle_button_have_roles_of_their_own() {
 }
 
 #[test]
+fn a_wrapped_label_takes_the_lines_it_needs_and_the_box_stays_at_the_first() {
+    let long = |wrapped: bool| {
+        let one = toggle(true, Cmd::Pin);
+        if wrapped { one.wrapped() } else { one }.width(Length::Fixed(60.0))
+    };
+    let mut window = shown(&col![long(false), long(true)]);
+    let (cut, whole) = (place(&window, &[0]), place(&window, &[1]));
+    assert!(whole.height() > cut.height(), "{whole:?} {cut:?}");
+    // All of it is the label's to press, below the first line too.
+    assert_eq!(click(&mut window, &[1]), [Cmd::Pin(false)]);
+}
+
+#[test]
+fn a_bare_toggle_shows_no_label_and_keeps_it_as_its_name() {
+    let mut window = shown(&col![
+        toggle(true, Cmd::Pin).bare(),
+        toggle(false, Cmd::Pin).bare().accessible_name(Text::verbatim("Pin the letter")),
+        toggle(false, Cmd::Pin).switch().bare(),
+    ]);
+    let found = nodes(&mut window);
+    assert_eq!(found[0].node.role(), Some(Role::CheckBox));
+    assert_eq!(found[0].node.name(), Some(&Text::message("note-pin")));
+    assert_eq!(found[1].node.name(), Some(&Text::verbatim("Pin the letter")));
+    // A finger hits it beside the box too.
+    let box_ = place(&window, &[0]);
+    assert_eq!((box_.width(), box_.height()), (24.0, 24.0));
+    assert_eq!(place(&window, &[2]).width(), 31.0);
+    assert_eq!(click(&mut window, &[0]), [Cmd::Pin(false)]);
+}
+
+#[test]
 #[should_panic(expected = "does more than place its argument")]
 fn a_make_that_does_more_than_place_the_value_is_refused_in_a_debug_build() {
     let _ =

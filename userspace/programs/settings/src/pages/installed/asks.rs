@@ -30,7 +30,7 @@ const PIXELS: u16 = 120;
 
 /// Who is asked.
 #[derive(Clone, Debug)]
-pub(super) struct Asked {
+pub(in crate::pages) struct Asked {
     socket: PathBuf,
     bundle: PathBuf,
 }
@@ -45,6 +45,19 @@ pub(super) struct Facts {
     pub maker: Option<String>,
     /// The day it was installed.
     pub since: Option<Date>,
+    /// What it keeps for itself, where that was measured.
+    pub keeps: Option<Keeps>,
+}
+
+/// The files that an app keeps for itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Keeps {
+    /// The room that they take on the disk.
+    pub bytes: u64,
+    /// How many there are.
+    pub files: u64,
+    /// Whether all were counted.
+    pub complete: bool,
 }
 
 /// What the document of `bundle info --json` says of that.
@@ -53,7 +66,14 @@ fn facts_of(said: &Value) -> Facts {
     let maker: String =
         maker.chars().filter(|letter| !letter.is_control()).take(MAKER_MOST).collect();
     let since = said["installed"].as_str().and_then(|time| time.parse::<DateTime>().ok());
-    Facts { maker: Some(maker).filter(|maker| !maker.is_empty()), since: since.map(DateTime::date) }
+    let kept = &said["data_size"];
+    let keeps = kept["bytes"].as_u64().map(|bytes| Keeps {
+        bytes,
+        files: kept["files"].as_u64().unwrap_or_default(),
+        complete: kept["complete"].as_bool().unwrap_or(true),
+    });
+    let maker = Some(maker).filter(|maker| !maker.is_empty());
+    Facts { maker, since: since.map(DateTime::date), keeps }
 }
 
 /// The connection to bundled at `socket`, on which `request` was said.
@@ -74,18 +94,14 @@ pub(crate) fn all(socket: &Path) -> io::Result<Vec<Adds>> {
 }
 
 impl Asked {
-    pub(super) fn of(store: &Store) -> Asked {
+    pub(in crate::pages) fn of(store: &Store) -> Asked {
         let computer = store.computer();
         Asked { socket: store.bundled().to_owned(), bundle: computer.bundle.clone() }
     }
 
     /// The app `id`, with what its settings are.
     pub(super) fn app(&self, id: &str) -> Result<Adds, String> {
-        let ask = || -> io::Result<Vec<Adds>> {
-            let stream = said(&self.socket, &adds::request(Some(id)))?;
-            adds::read(&mut BufReader::new(Deadline::new(&stream, SAYS_IN)?))
-        };
-        let mut apps = ask().map_err(|why| why.to_string())?;
+        let mut apps = self.says(&adds::request(Some(id)), |answer| adds::read(answer))?;
         apps.pop().ok_or_else(|| "bundled said nothing of it".to_owned())
     }
 
@@ -96,13 +112,7 @@ impl Asked {
         id: &str,
         heard: impl FnMut(Option<Adds>) -> bool + Send + 'static,
     ) -> io::Result<Followed> {
-        let (socket, asks) = (self.socket.clone(), adds::follow_request(id));
-        let connect = move || {
-            let stream = said(&socket, &asks)?;
-            stream.set_nonblocking(false)?;
-            Ok((BufReader::new(stream.try_clone()?), stream))
-        };
-        follow(connect, adds::next, heard)
+        self.tells(adds::follow_request(id), adds::next, heard)
     }
 
     /// Has the setting `key` of `model` of the app `id` be `value`.
@@ -120,13 +130,47 @@ impl Asked {
         self.has_done(&adds::press_request(pressed))
     }
 
-    /// Has bundled do `request`, which it answers with no more than that.
-    fn has_done(&self, request: &str) -> Result<(), String> {
-        let ask = || -> io::Result<()> {
+    /// What bundled answers to `request`, as `read` reads it.
+    ///
+    /// # Errors
+    ///
+    /// Why it does not, in words.
+    pub(in crate::pages) fn says<T>(
+        &self,
+        request: &str,
+        read: impl Fn(&mut BufReader<Deadline<'_>>) -> io::Result<T>,
+    ) -> Result<T, String> {
+        let ask = || -> io::Result<T> {
             let stream = said(&self.socket, request)?;
-            adds::read_set(&mut BufReader::new(Deadline::new(&stream, SAYS_IN)?))
+            read(&mut BufReader::new(Deadline::new(&stream, SAYS_IN)?))
         };
         ask().map_err(|why| why.to_string())
+    }
+
+    /// Has `heard` get what `next` reads of the answer to `request`, and again
+    /// each time that it is another ([`follow`]).
+    pub(in crate::pages) fn tells<T: 'static>(
+        &self,
+        request: String,
+        next: fn(&mut BufReader<UnixStream>) -> io::Result<T>,
+        heard: impl FnMut(Option<T>) -> bool + Send + 'static,
+    ) -> io::Result<Followed> {
+        let socket = self.socket.clone();
+        let connect = move || {
+            let stream = said(&socket, &request)?;
+            stream.set_nonblocking(false)?;
+            Ok((BufReader::new(stream.try_clone()?), stream))
+        };
+        follow(connect, next, heard)
+    }
+
+    /// Has bundled do `request`, which it answers with no more than that.
+    ///
+    /// # Errors
+    ///
+    /// Why it did not.
+    pub(in crate::pages) fn has_done(&self, request: &str) -> Result<(), String> {
+        self.says(request, |answer| adds::read_set(answer))
     }
 
     /// The pictures of `apps`, each the app's ID with the launcher that has

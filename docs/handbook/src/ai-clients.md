@@ -120,6 +120,10 @@ and notifications are read only after you say yes, each on a card of its own
 kind. Closing a window, signing out, restarting and shutting down are asked
 about every time, and you still see what is not saved.
 
+**Changed lately** on Home in Settings says which client turned do not disturb,
+the dark theme or the power mode last, and puts it back. The volume and the
+brightness you change back yourself.
+
 A client cannot see your screen. It can ask you for a picture, and says why.
 Choose *Choose what to show…*, and mark a part, a window or a screen as with
 [Print](desktop.md#pictures-of-the-screen). A card then shows you the picture
@@ -160,8 +164,17 @@ changed the setting since.
 ## Seeing and taking back
 
 While a client acts, its name shows on the window it acts in and in a
-corner of the screen ([The desktop](desktop.md)). At the prompt of a
-terminal:
+corner of the screen ([The desktop](desktop.md)).
+
+**Settings**, **AI assistants** lists the clients, with what each may do in
+each app, since when and until when, and what it did last. You stop one or all
+there, take an app back or everything, and choose for each app what need not be
+asked again. **Ask about every change, also those I loosened** has every client
+ask each time for as long as it is on. No client can press there: what lets one
+do more counts only when you press it yourself, with a mouse, a touchpad or a
+keyboard of yours.
+
+At the prompt of a terminal:
 
 ```
 $ actions                      what each client may do, and what you refused

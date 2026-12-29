@@ -11,11 +11,13 @@
 //! wherever no control of its own is; the keyboard and the screen reader
 //! find it as a [`LineKind`], which lies under the line's parts and has the
 //! line's size, and the pointer's presses come to the box, as they do from
-//! words.
+//! words. The up and down arrows move from such a line to the one above or
+//! below it, past the controls of the lines, which Tab goes through.
 
 use std::any::Any;
 use std::rc::Rc;
 
+use dukui_platform::{Key, Named};
 use dukui_render::geometry::{Point, Rect, RoundedRect, Size};
 use dukui_render::stroke::StrokeStyle;
 use dukui_tokens::Token;
@@ -28,8 +30,8 @@ use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::key::ElementKey;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
-    PointerButton, PointerPhase, UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyPhase, LayoutCx,
+    PaintCx, PointerButton, PointerPhase, UpdateCx,
 };
 
 mod columns;
@@ -169,6 +171,8 @@ impl<C> IntoElement<C> for LineBox<C> {
     fn into_element(self) -> Element<C> {
         let mut children: Vec<Element<C>> = Vec::new();
         let mut lines = Vec::new();
+        let chosen: Vec<usize> = grounds(&self.lines);
+        let mut met: usize = 0;
         for (at, line) in self.lines.into_iter().enumerate() {
             let key = line.key.unwrap_or_else(|| ElementKey::new(at));
             let mut add = |part: Part, element: Element<C>| {
@@ -177,7 +181,10 @@ impl<C> IntoElement<C> for LineBox<C> {
             };
             let look = Look { chosen: line.chosen, act: line.act.clone() };
             let ground = line.act.map(|act| {
-                let kind = LineKind { act, chosen: line.chosen };
+                let above = met.checked_sub(1).map(|above| chosen[above]);
+                let below = chosen.get(met + 1).copied();
+                met += 1;
+                let kind = LineKind { act, chosen: line.chosen, above, below };
                 add(Part::Line, Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false))
             });
             let before = line.before.map(|element| add(Part::Before, element));
@@ -190,6 +197,21 @@ impl<C> IntoElement<C> for LineBox<C> {
         }
         Element::new(Kind::Widget(Rc::new(BoxKind { lines })), children, true).made(self.made)
     }
+}
+
+/// Where among the box's children the lines are that can be chosen.
+fn grounds<C>(lines: &[BoxLine<C>]) -> Vec<usize> {
+    let mut first = 0;
+    let mut grounds = Vec::new();
+    for line in lines {
+        let parts = [line.act.is_some(), line.before.is_some(), line.icon.is_some()];
+        let parts = parts.into_iter().filter(|&is| is).count();
+        if line.act.is_some() {
+            grounds.push(first);
+        }
+        first += parts + 1 + line.beside.len() + usize::from(line.end.is_some());
+    }
+    grounds
 }
 
 /// How a line looks and what a press on it does.
@@ -386,6 +408,10 @@ pub(crate) fn paint_ground(cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: 
 struct LineKind {
     act: Act,
     chosen: bool,
+    /// Where among the box's children the next such line above it is, and the
+    /// next one below.
+    above: Option<usize>,
+    below: Option<usize>,
 }
 
 impl ElementKind for LineKind {
@@ -434,6 +460,17 @@ impl AnyWidget for LineWidget {
         // The box answers the pointer for the whole line.
         if matches!(event, Event::Pointer(_)) {
             return Handled::No;
+        }
+        if let Event::Key(key) = event
+            && matches!(key.phase(), KeyPhase::Down | KeyPhase::Repeat)
+            && let held = key.modifiers()
+            && !(held.control || held.alt || held.logo || held.shift)
+            && let Key::Named(named @ (Named::Up | Named::Down)) = key.key()
+        {
+            let next = if *named == Named::Up { self.kind.above } else { self.kind.below };
+            let Some(next) = next else { return Handled::No };
+            cx.focus_sibling(next);
+            return Handled::Yes;
         }
         match Touch::default().event(event, cx.size()) {
             Some(touched) if touched.activated && self.shown.available => {

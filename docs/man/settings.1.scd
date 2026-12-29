@@ -17,6 +17,8 @@ settings - set how the desktop looks and works
 
 *settings* *installed-apps* _app_ [_its-page_]
 
+*settings* *permissions* _kind_
+
 *settings* *--list* | *--search-list*
 
 # DESCRIPTION
@@ -161,6 +163,8 @@ setting whose control only its page holds has a link to it. *Enter* in the
 box opens the first: the page scrolls to the row, which is lit for a
 moment, and the keyboard goes to the row's first control. Accents make no difference, and a search that finds
 nothing says so. A row that this computer does not have is not found.
+Under the settings are up to three answers of *help*(1) to the same words;
+*Open* shows one in Help.
 A screen reader says the title of a page that Back, Forward
 or a second start of settings goes to, and of a page that a search finds
 with no row.
@@ -375,7 +379,8 @@ with no row.
 
 *installed-apps*
 	The apps that you installed, by name. The page of one has its icon, its
-	name and its version, who published it and the day it was installed,
+	name and its version, who published it, the day it was installed and
+	when you opened it last,
 	and the pages of its own settings where it has any: rows that Settings
 	draws from what the app's signed manifest says, so an app draws nothing
 	here. The way at the top of the window leads back to the app and to the
@@ -384,6 +389,11 @@ with no row.
 	With _app_, an app's ID, Settings opens on the page of that app, and
 	with _its-page_, the ID of a page in the app's manifest, on that page.
 	A change shows at once.
+
+	"May use" has every permission that the app asks for, with the app's
+	reason in its own words, when it used it last, and a check box, as on
+	*permissions*. "What it keeps" says how much room the app's own files
+	take, where *bundled*(8) measured it. No AI client is offered the page.
 
 	"Also" has what else the app adds to the system, as far as you have a
 	say in it: how its notifications show, with a tick for each kind of
@@ -477,12 +487,60 @@ with no row.
 	on the taskbar shows the date and the seconds. A zone is found by a
 	city, a country or its name, with or without accents.
 
+*overview*
+	What Dukovo keeps to, each with what shows it: how often the clock and
+	the updater went to the internet this month, with each day and server
+	under "See each" (*timed*(8), *updated*(8)); that the search has no
+	connection; that your account is one of this computer's; and how many
+	AI clients you let in. "kept" stands beside what was looked at just now
+	or holds by how Dukovo is built, and says which of them it is. Then the
+	points of the security check that are open, and what this computer
+	remembers: the files you opened, for 30 days or not at all, what you
+	copied, and what you looked for in Atlas, with *Clear* for the first
+	and the last. No AI client is offered the page.
+
 *permissions*
 	What each app may do, by kind: a list of the kinds with how many
-	apps have each, and the apps that ask for the chosen one, since when
-	they may, with a check box each. Clearing one takes the permission
-	back, which is *bundle revoke*. Nothing is given back here: an app
-	asks again when it needs it. No AI client is offered the page.
+	apps have each, and the apps that ask for the chosen one, with a check
+	box each and the day the app used it last. *bundled*(8) counts the use of
+	the screen and of the mouse and keys; for the rest the page says when
+	you opened the app. Clearing a box takes the permission back, and
+	setting it gives back what you had refused or taken back. What was not
+	asked for yet has its box dimmed, as the app asks when it needs it, and
+	what nobody can give has a lock and says why.
+
+	What an app was given as it started, such as the internet and folders,
+	ends only with the app: the page asks whether to close it now or to take
+	it back when it closes. "Take all of these back" does that for each app
+	that has the kind. The box at the foot is whether an app that you did
+	not open for 90 days loses what it had asked for while it ran.
+
+	In a window 600 points wide or less the kinds are a page of their own,
+	and Back leads to it. With _kind_, such as _screen_ or _files_, Settings
+	opens on that kind. Only your own press changes anything here: no AI
+	client is offered the page, and no program can press a box of it.
+
+*ai-assistants*
+	The AI clients that use your apps, as *actionsd*(8) has them: what each
+	works in now, the apps that it may use, and how much it did today.
+	*Stop* ends what one does, *Stop all AI clients* all of them, and *Take
+	back* what one may do, in all apps or in the one that shows. Below stand
+	how the chosen client is asked about what there is to do in the chosen
+	app, since when and until when, and what it did, with who said yes.
+	*Don't ask again*, and the end of *Ask about every change*, count only
+	for a press of yours that the window server saw, so nothing that drives
+	this window lets a client do more. A setting that a client changed goes
+	back from here. No AI client is offered the page.
+
+*security-check*
+	Every point that *dukovo-check*(8) looks at each morning, with what it
+	found and why it matters: those that are open first. A point has a
+	button where Settings can mend it, such as *Turn it on* for the
+	firewall, and *What to do* says it in words, with the commands. *Keep
+	it* leaves a warning as it is: it no longer counts as open until it
+	is another or you take it up again. What failed cannot be kept.
+	*Check again* has the system ask for an administrator and looks now.
+	Only an administrator sees the points, and no AI client is offered them.
 
 *accessibility*
 	The size of bars and words, contrast, transparency and motion,

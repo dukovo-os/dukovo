@@ -48,6 +48,8 @@ struct Desk {
     now: Now,
     /// The app that is a client, as it is installed.
     own: App,
+    /// The number of the last call.
+    last: u64,
 }
 
 impl Desk {
@@ -56,7 +58,7 @@ impl Desk {
     }
 
     fn with(grants: Grants) -> Desk {
-        let mut desk = Desk { grants, now: NOW, own: assistant() };
+        let mut desk = Desk { grants, now: NOW, own: assistant(), last: 0 };
         desk.wait(Duration::ZERO);
         desk
     }
@@ -68,8 +70,14 @@ impl Desk {
     }
 
     fn before(&mut self, who: &Named, asks: Asks<'_>) -> Before {
+        self.last += 1;
+        self.again(who, asks)
+    }
+
+    /// The last call is asked about again.
+    fn again(&mut self, who: &Named, asks: Asks<'_>) -> Before {
         let own = matches!(who.identity, Identity::App(_)).then_some(&self.own);
-        self.grants.before(&Request { who, own, asks }, self.now)
+        self.grants.before(&Request { who, own, asks, number: self.last }, self.now)
     }
 
     /// What the card asks that the request needs.
@@ -114,7 +122,7 @@ impl Desk {
         choice: u32,
     ) -> Result<Then, Told> {
         let own = matches!(who.identity, Identity::App(_)).then_some(&self.own);
-        let request = Request { who, own, asks };
+        let request = Request { who, own, asks, number: self.last };
         self.grants.answered(&request, needs, answer, choice, self.now)
     }
 
@@ -763,6 +771,17 @@ fn a_card_the_person_never_saw_is_no_refusal() {
 }
 
 #[test]
+fn a_client_that_tries_what_the_system_refuses_is_paused_as_by_the_person() {
+    let (mut desk, notes, who) = (Desk::new(), notes(), program(1));
+    desk.lets(&who, &[&notes]);
+    let asks = call(&notes, "note.text");
+    for _ in 0..3 {
+        assert_eq!(desk.answer(&who, asks, Answer::NotAllowed), Err(Told::TheSystemDoesNot));
+    }
+    assert_eq!(desk.before(&who, asks), Before::Refuse(Told::Paused(MINUTE)));
+}
+
+#[test]
 fn an_answer_to_a_card_of_another_kind_counts_too() {
     let (mut desk, who) = (Desk::new(), program(1));
     for _ in 0..2 {
@@ -894,9 +913,11 @@ fn thirty_changes_a_minute_go_on_what_was_relaxed_and_the_next_asks_whether_it_i
     let (title, subject) = (call(&notes, "note.set-pinned"), call(&mail, "draft.set-subject"));
     desk.relaxes(&who, title);
     desk.relaxes(&who, subject);
-    // Two apps do not make sixty of them.
+    // Two apps do not make sixty of them, and one that is asked about again
+    // is still one.
     for _ in 0..15 {
         assert!(desk.goes(&who, title) && desk.goes(&who, subject));
+        assert_eq!(desk.again(&who, subject), Before::Go);
     }
     assert!(desk.asked(&who, title).often && desk.asked(&who, subject).often);
     assert_eq!(desk.answer(&who, title, Answer::Refused), Err(Told::Declined));
@@ -1202,7 +1223,7 @@ fn a_kept_no_to_an_app_it_had_takes_the_app_back() {
 fn a_client_whose_own_app_is_not_known_waits() {
     let (mut desk, notes, who) = (Desk::new(), notes(), declared());
     desk.lets(&who, &[&notes]);
-    let request = Request { who: &who, own: None, asks: call(&notes, "note.list") };
+    let request = Request { who: &who, own: None, asks: call(&notes, "note.list"), number: 1 };
     assert_eq!(desk.grants.before(&request, desk.now), Before::Refuse(Told::NotNow));
 }
 

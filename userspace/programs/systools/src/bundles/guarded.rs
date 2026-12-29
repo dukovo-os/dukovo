@@ -8,13 +8,14 @@
 //! the person: a launcher of their own at a press, what `desktop.json`
 //! starts at sign-in, a key of `windowd.json`, a line the Run box offers.
 //! The window server lays the screens that its note of a trial names with no
-//! question (ADR 1219). So an app that has all of the person's files
-//! (`files.home`), or a folder that one of these places leads into, has them
-//! to read alone, and the rest of the folder as it is. [`Guarded::of`] finds
-//! the places for one run, [`Guarded::within`] gives what goes into the app's
-//! view on top of a folder that it may change, and [`laid`] both for all that
-//! a run is given: `bundle run`'s sandbox and a Linux bundle's view attach
-//! it, and reach(1) tells it.
+//! question (ADR 1219). Put back, in Settings and after a Stop, writes into
+//! those settings what the notes of who changed them say was there. So an app
+//! that has all of the person's files (`files.home`), or a folder that one of
+//! these places leads into, has them to read alone, and the rest of the
+//! folder as it is. [`Guarded::of`] finds the places for one run,
+//! [`Guarded::within`] gives what goes into the app's view on top of a folder
+//! that it may change, and [`laid`] both for all that a run is given: `bundle
+//! run`'s sandbox and a Linux bundle's view attach it, and reach(1) tells it.
 //!
 //! The view holds each place as a name of its own, attached and locked.
 //! What holds against each way round:
@@ -105,14 +106,28 @@ enum Kind {
 }
 
 /// What the desktop runs or goes by, below a home: all of
-/// [`launchers::trusted`].
-const PLACES: [(&str, Kind); 5] = [
+/// [`launchers::trusted`], and [`NOTES`].
+const PLACES: [(&str, Kind); 6] = [
     (settings_file::desktop::PERSONAL, Kind::Settings),
     (settings_file::windows::PERSONAL, Kind::Settings),
     (own::PERSONAL, Kind::Folder),
     (DESKTOP_STATE, Kind::Folder),
     (WINDOWS_STATE, Kind::Folder),
+    (NOTES, Kind::Folder),
 ];
+
+/// The folder of [`settings_file::lately`]'s notes. An app that wrote one
+/// would choose what Put back sets, a key that starts a program among it, and
+/// who is said to have changed what.
+const NOTES: &str = ".local/state/settings-file";
+
+/// What nukesh goes by beside [`STARTS`], for a box to read alone: the
+/// folders' settings that the person trusts, and settings of git's.
+const SHELL_STATE: &str = ".local/state/nukesh";
+
+/// The developer's own key, which signs their apps' updates: hidden from a
+/// box beside [`HIDDEN`].
+const DEVELOPER: &str = ".config/dukovo";
 
 /// What an app finds at a name where the home has nothing it may see: a
 /// device that every app has, which reads as an empty file.
@@ -316,16 +331,16 @@ impl Guarded {
     }
 
     /// The places in `home` for a box (ADR 1311): these, what a shell and
-    /// git go by, to read alone, and [`HIDDEN`], of which the box finds
-    /// nothing.
+    /// git go by, to read alone, and keys and the boxes ([`HIDDEN`],
+    /// [`DEVELOPER`]), of which the box finds nothing.
     #[must_use]
     pub fn of_box(home: &str) -> Guarded {
         let mut guarded = Guarded::of(home);
         let Some(home) = real(home) else { return guarded };
-        for place in STARTS {
+        for place in STARTS.into_iter().chain([SHELL_STATE]) {
             guarded.follow(&home, place, Kind::Linked);
         }
-        for place in HIDDEN {
+        for place in HIDDEN.into_iter().chain([DEVELOPER]) {
             let before = guarded.places.len();
             guarded.follow(&home, place, Kind::Linked);
             for found in guarded.places[before..].iter_mut().filter(|found| !found.way) {
@@ -444,6 +459,24 @@ impl Guarded {
         self.places.push(Place { folder: folder.into(), path, from, way: false });
     }
 
+    /// The places that the folder `root` is, or is in, by whatever path.
+    fn over(&self, root: &str) -> impl Iterator<Item = &Place> {
+        let its = identity(root).zip(real(root));
+        self.places.iter().filter(move |place| {
+            let is_it = |(folder, path): &((u64, u64), String)| {
+                identity(&place.path) == Some(*folder) || is_in(path, &place.path)
+            };
+            !place.way && its.as_ref().is_some_and(is_it)
+        })
+    }
+
+    /// Whether the folder `root` is, or is in, one that a box finds nothing
+    /// of.
+    #[must_use]
+    pub fn hides(&self, root: &str) -> bool {
+        self.over(root).any(|place| place.from == NOTHING)
+    }
+
     /// What goes on top of the folder `root`, which an app may change and
     /// finds at its path, outer places first: nothing for one that none of
     /// the places is in. `root` itself, to read alone, when it is one of the
@@ -456,10 +489,7 @@ impl Guarded {
             return Vec::new();
         }
         let (Some(folder), Some(path)) = (identity(root), real(root)) else { return Vec::new() };
-        let whole = |place: &&Place| {
-            !place.way && (identity(&place.path) == Some(folder) || is_in(&path, &place.path))
-        };
-        if self.places.iter().any(|place| whole(&place)) {
+        if self.over(root).next().is_some() {
             return vec![Shown { at: root.into(), from: path, way: false }];
         }
         // By depth and path, what is read alone before a folder on the way.

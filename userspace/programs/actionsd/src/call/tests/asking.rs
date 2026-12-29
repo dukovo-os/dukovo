@@ -601,7 +601,8 @@ fn every_item_of_a_card_is_looked_up_also_when_clients_changed_more_than_is_reme
             end: Ended::Gave,
             said: Said::AtEnd,
         };
-        let by = By::Client { name: "A client".into(), owner: program(1).owner };
+        let by =
+            By::Client { name: "A client".into(), owner: program(1).owner, key: String::new() };
         let app = InApp { key: notes().key, name: "Notes".into() };
         world.state.log.write(Record { at: NOW.wall, by, app: Some(app), what }).unwrap();
     };

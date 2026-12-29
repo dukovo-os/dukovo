@@ -81,11 +81,13 @@ fn a_box_that_changed_is_allowed_nothing_yet() {
 #[test]
 fn a_program_that_starts_a_box_by_itself_gives_it_no_name() {
     let mut world = World::new("box-untyped");
-    let greeting = Greeting::Box(Box::new(code()));
-    let conn = world.greets(agent(310), greeting);
-    assert_eq!(world.lines(conn), [json!(NOT_TYPED)]);
-    assert!(world.is_closed(conn));
-    assert!(world.broker.boxes.is_empty());
+    // The second is the command of a terminal, as a launcher starts one.
+    for by in [agent(310), actions(6000, shell().split_off(1))] {
+        let conn = world.greets(by, Greeting::Box(Box::new(code())));
+        assert_eq!(world.lines(conn), [json!(NOT_TYPED)]);
+        assert!(world.is_closed(conn));
+        assert!(world.broker.boxes.is_empty());
+    }
 }
 
 #[test]

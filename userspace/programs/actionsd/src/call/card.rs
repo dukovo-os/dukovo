@@ -454,7 +454,7 @@ impl Calls {
         now: Now,
     ) -> Result<Then, Told> {
         let open = self.open.get(&number).ok_or(Told::NoSuchAction)?;
-        let then = keeps_answer(state, open, now, |grants, request| {
+        let then = keeps_answer(state, (number, open), now, |grants, request| {
             grants.answered(request, needs, answer, choice, now)
         });
         then.unwrap_or(Err(Told::NoSuchAction))

@@ -34,11 +34,15 @@ pub const FILES: [&str; 4] = ["desktop.json", "documents.json", "files.json", "w
 pub const COMPUTER: &str = "computer";
 
 /// How long a note is kept, in seconds.
-const KEPT: u64 = 30 * 24 * 60 * 60;
+pub const KEPT: u64 = 30 * 24 * 60 * 60;
 
 /// The most notes kept: thirty changes a day for as long as they are kept.
-/// The oldest go first.
+/// The oldest go first ([`Lately::forget`]).
 const NOTES_MOST: usize = 900;
+
+/// The most bytes of all notes in their file, which is to be read again:
+/// [`FILE_MOST`] without what stands around them.
+const BYTES_MOST: usize = FILE_MOST as usize - 64;
 
 /// The most bytes of a value that is noted, as JSON. A longer one is noted as
 /// changed, without what it was, and is not put back.
@@ -189,7 +193,6 @@ impl Who {
         })
     }
 
-    /// Whether this is the client that `other` is, under whatever name.
     /// Whether both changes were made by one call of one client.
     #[must_use]
     pub fn is_same_call(&self, other: &Who) -> bool {
@@ -201,11 +204,16 @@ impl Who {
         }
     }
 
+    /// Whether this is the client that `other` is, under whatever name.
     fn is_same_client(&self, other: &Who) -> bool {
         match (self, other) {
             (Who::Client { key, .. }, Who::Client { key: other, .. }) => key == other,
             _ => false,
         }
+    }
+
+    fn is_client(&self) -> bool {
+        matches!(self, Who::Client { .. })
     }
 }
 
@@ -397,24 +405,35 @@ impl Lately {
         }
         self.last += 1;
         self.notes.push(Note { number: self.last, at, who: who.clone(), file, keys });
-        let over = self.notes.len().saturating_sub(NOTES_MOST);
-        self.notes.drain(..over);
+        self.forget(NOTES_MOST, |_| 1);
         self.last
     }
 
-    /// The notes as their file has them, of which the oldest are left out as
-    /// far as they would not fit.
-    fn text(&mut self) -> String {
-        loop {
-            let notes: Vec<Value> = self.notes.iter().map(Note::json).collect();
-            let text = json!({"last": self.last, "notes": notes}).to_string();
-            if text.len() as u64 <= FILE_MOST {
-                return text;
-            }
-            // A quarter at a time: one by one would write the text anew for
-            // each of hundreds.
-            self.notes.drain(..self.notes.len().div_ceil(4));
+    /// Leaves notes out until all that stay weigh `most` or less: each time
+    /// the oldest of those that weigh more together, AI clients' or everybody
+    /// else's. So a client that changes settings over and over has only what
+    /// clients did forgotten, and never what the person did.
+    fn forget(&mut self, most: usize, weight: impl Fn(&Note) -> usize) {
+        let weigh = |clients: bool| -> usize {
+            let these = self.notes.iter().filter(|note| note.who.is_client() == clients);
+            these.map(&weight).sum()
+        };
+        let (mut clients, mut others) = (weigh(true), weigh(false));
+        while clients + others > most {
+            let heavier = clients > others;
+            let oldest = self.notes.iter().position(|note| note.who.is_client() == heavier);
+            let Some(oldest) = oldest else { return };
+            let sum = if heavier { &mut clients } else { &mut others };
+            *sum -= weight(&self.notes.remove(oldest));
         }
+    }
+
+    /// The notes as their file has them, without those that would not fit.
+    fn text(&mut self) -> String {
+        // Each with the comma after it.
+        self.forget(BYTES_MOST, |note| note.json().to_string().len() + 1);
+        let notes: Vec<Value> = self.notes.iter().map(Note::json).collect();
+        json!({"last": self.last, "notes": notes}).to_string()
     }
 
     /// The keys of `file` whose value in `after` no note tells of: those that

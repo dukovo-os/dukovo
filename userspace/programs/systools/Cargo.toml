@@ -96,8 +96,8 @@ system-release = { path = "../system-release" }
 # The slot state, versions and update snapshots sysupdate(8) works with,
 # as GRUB's menu and Spark read them (ADRs 0451 to 0454).
 slots = { path = "../slots" }
-# health.toml(5).
-toml = { version = "0.9", default-features = false, features = ["parse", "serde"] }
+# health.toml(5), and a settings model as bundled writes it.
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
 # The web console changes a settings file with its comments and order
 # kept (ADR 0516): toml_edit, the toml crate's sibling.
 toml_edit = { version = "0.25.17", default-features = false, features = ["parse", "display"] }

@@ -49,6 +49,8 @@ pub enum ButtonsCommand {
     Delete,
     /// Counts one hold of the button that erases.
     Erase,
+    /// Counts one press of the button that warns.
+    Halt,
     /// Starts an install, shown as under way.
     Install,
     /// Counts one stopping of the install.
@@ -102,6 +104,7 @@ impl Component for Buttons {
                     button(ButtonsCommand::Erase).destructive().hold(HOLD),
                 ]
             ),
+            shown(t!("caption-warns"), button(ButtonsCommand::Halt).warns().into_element()),
             shown(
                 t!("caption-working"),
                 wrap![
@@ -211,6 +214,7 @@ impl Component for Buttons {
             | ButtonsCommand::Send
             | ButtonsCommand::Delete
             | ButtonsCommand::Erase
+            | ButtonsCommand::Halt
             | ButtonsCommand::Install
             | ButtonsCommand::Stop
             | ButtonsCommand::Save => self.pressed += 1,

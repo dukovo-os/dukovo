@@ -190,8 +190,8 @@ where
 
     /// The pictures of the screens `on` for `whom` as they are now, and with
     /// the pointer if a picture of the person's is to have it. What a frame
-    /// shows for a moment is not in them ([`crate::scene::leave_out`]), nor is what the magnifier makes
-    /// larger.
+    /// shows for a moment is not in them ([`crate::scene::leave_out`]), nor is
+    /// what the magnifier makes larger.
     pub(super) fn stills(
         &mut self,
         on: &[On],
@@ -338,7 +338,8 @@ where
     /// Takes `window` for `whom`, unless it is one that such a picture leaves
     /// out: the person is told why then. With `stood`, the screens as they
     /// stood when the person marked it, it is as it was then, and where
-    /// something covered it as the marking showed it. With `shadow` its frame's shadow is around it.
+    /// something covered it as the marking showed it. With `shadow` its
+    /// frame's shadow is around it.
     fn picture_window(
         &mut self,
         window: &Window,

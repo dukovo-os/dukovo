@@ -34,6 +34,16 @@ that is not listed is a bug.
 	of the audit log, in at most 4 GiB or a tenth of their file system
 	(*log*(5)).
 
+*When Dukovo went to the internet*
+	In _/system/state/timed/went-out_ and
+	_/system/state/sysupdate/went-out_, by *timed*(8) and *updated*(8):
+	for each day the server that answered, how often, and when last. Not
+	what was asked or answered. 90 days, in at most 450 lines each, which
+	everyone on the computer can read. Settings shows them on its page
+	Overview (*settings*(1)). The servers of catalogs and of apps' own
+	feeds, which *bundled* and *updated* read (*SENT ON ITS OWN*), are not
+	among them.
+
 *The crash log*
 	In reserved memory, shown at the next boot and kept in the log
 	(*radix-debug*(7)). It goes into a report only if the user copies
@@ -199,6 +209,18 @@ that is not listed is a bug.
 	and of the app catalogs for app updates; the requests carry nothing
 	about the machine. *check = "off"* in *updates.toml*(5) turns it
 	off, as does *enabled = false* in its service file (*updated*(8)).
+
+*bundled*
+	Ten minutes after each start, then once a day, a read of each app
+	catalog that an installed app came from, and of the own feed of each
+	app that came from none and names one (*bundle*(1)), for the versions
+	that have known flaws or were withdrawn. A catalog is read from its
+	own server, and a feed from its maker's. The requests carry nothing
+	about the machine, but a maker's server sees that somebody at the
+	machine's address has the app. A catalog that was removed is not read
+	(*bundle catalog remove*, *bundle*(1)), and the feed of an app is read
+	until the app is removed. *check = "off"* in *updates.toml*(5) does
+	not turn this off (*bundled*(8)).
 
 *dukovo-canary-report*
 	Nothing on a machine that is not a canary. A canary is a machine

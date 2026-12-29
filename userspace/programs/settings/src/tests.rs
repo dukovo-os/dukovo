@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use dukui::access::{Action, Role};
 use dukui::clipboard::ClipboardData;
-use dukui::prelude::{Scheme, Vector};
+use dukui::prelude::{DateTime, Scheme, Vector};
 use dukui::testing::{AdministratorQuestion, Direction, Ending, TestApp, Variants};
 use dukui::{AdministratorPlan, NotAdministered};
 use launchers::Launcher;
@@ -30,6 +30,7 @@ use notifications::{
 use serde_json::{Value, json};
 use settings_file::before::Kept;
 
+mod ai_assistants;
 mod defaults;
 mod documents;
 mod drives;
@@ -37,9 +38,11 @@ mod help;
 mod home;
 mod installed;
 mod names;
+mod overview;
 mod permissions;
 mod screen_capture;
 mod search;
+mod security_check;
 mod shared;
 mod storage;
 
@@ -3062,6 +3065,13 @@ fn notifyd(folder: &Folder, settings: Settings) -> Arc<Mutex<(Settings, Vec<Chan
                     Change::DoNotDisturb(switch) => {
                         let on = Quiet { why: Why::Person, until: None };
                         quiet.now = (switch != Switch::Off).then_some(on);
+                    }
+                    // desktopd asks this for a client, and never Settings.
+                    Change::DoNotDisturbFor { .. } => {}
+                    Change::DoNotDisturbBack => {
+                        let was_on = quiet.turned.take().is_some_and(|turned| turned.was_on);
+                        let on = Quiet { why: Why::Person, until: None };
+                        quiet.now = was_on.then_some(on);
                     }
                     Change::Schedule(hours) => quiet.schedule = hours,
                     Change::FullScreen(on) => quiet.full_screen = on,

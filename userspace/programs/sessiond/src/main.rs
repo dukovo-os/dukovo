@@ -322,6 +322,8 @@ struct Sessiond {
     /// undoes the dim.
     dimmed_at: u64,
     power_check: Option<(PowerItem, Needs)>,
+    /// The last change of the power mode by a person here.
+    power_mode: Option<power_mode::Noted>,
     going: Option<Going>,
     /// The passwords and answers programs of the sessions ask for.
     prompts: Prompts,
@@ -428,6 +430,7 @@ impl Sessiond {
             last_input: 0,
             dimmed_at: 0,
             power_check: None,
+            power_mode: None,
             going: None,
             prompts: Prompts::default(),
             unfinished: Unfinished::default(),
@@ -1336,6 +1339,12 @@ impl Sessiond {
             }
             (For::Check(name), answer) => self.checked(&name, &answer, now),
             (For::Desktop(client), answer) => self.requests.answer(client, &answer),
+            (For::PowerMode(client, noted), answer) => {
+                if let (Answer::Done(_), Some(noted)) = (&answer, noted) {
+                    self.power_mode = Some(noted);
+                }
+                self.requests.answer(client, &answer);
+            }
             (For::Passwd(name), answer) => {
                 if self.ui.checking() != Some(Checking::ChangePassword(&name)) {
                     return;
@@ -1582,12 +1591,16 @@ impl Sessiond {
                 self.audiod.ask(&line, Asker::Client(id), now);
                 return None;
             }
-            Asking::PowerMode(Some(mode)) => {
+            Asking::PowerMode(Some((mode, client))) => {
                 if !self.may_change_power_mode(own) {
                     return Some(refused("only an administrator may change the power mode"));
                 }
                 let request = Request::PowerMode { profile: mode.profile().to_owned() };
-                self.authd.ask(request, &[], For::Desktop(id), now);
+                let noted = self.account(own).and_then(|account| {
+                    let at = u64::try_from(unix_seconds()).unwrap_or(0);
+                    power_mode::Noted::begun(account, mode, client, at, self.power_mode.as_ref())
+                });
+                self.authd.ask(request, &[], For::PowerMode(id, noted), now);
                 return None;
             }
             Asking::PowerMode(None) => refused("only a program in a screen session may ask that"),
@@ -1685,9 +1698,15 @@ impl Sessiond {
                 .is_none_or(|session| is_administrator(&session.name))
     }
 
+    /// The name of the account that the session `own` is of.
+    fn account(&self, own: Option<Number>) -> Option<&str> {
+        own.and_then(|number| self.sessions.get(number)).map(|session| &*session.name)
+    }
+
     /// Answers `power-mode`.
     fn power_mode_line(&self, own: Option<Number>) -> Answer {
-        match power_mode::line(self.may_change_power_mode(own)) {
+        let may = self.may_change_power_mode(own);
+        match power_mode::line(may, self.account(own), self.power_mode.as_ref()) {
             Some(line) => Answer::Done(line),
             None => Answer::Refused("tune(8) says no profile".to_owned()),
         }

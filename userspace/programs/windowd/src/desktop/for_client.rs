@@ -297,7 +297,8 @@ impl Shell {
             }
             Act::Minimize { window } => {
                 if let Some(window) = of(self, *window) {
-                    self.minimize(&window);
+                    self.windows.minimize(&window);
+                    self.pass_on_for_client(yes);
                 }
             }
             Act::Close { window } => {
@@ -309,14 +310,14 @@ impl Shell {
                 if let (Some(window), Some(desk)) = (of(self, *window), place_of(&self.windows, to))
                 {
                     self.windows.move_to_desk(&window, &to.screen, desk);
-                    self.pass_on();
+                    self.pass_on_for_client(yes);
                 }
             }
             Act::Arrange { screen, layout, windows } => {
                 let windows: Vec<Window> =
                     windows.iter().filter_map(|number| of(self, *number)).collect();
                 self.windows.arrange_these(screen, layout_of(*layout), &windows);
-                self.pass_on();
+                self.pass_on_for_client(yes);
             }
             Act::NewDesktop { screen } => self.change_desks(screen, Desk::Append, None),
             Act::SwitchDesktop { to } => {
@@ -347,10 +348,22 @@ impl Shell {
 
     /// Whether an act to which the person said `yes` may take the keyboard
     /// from where they work: not while they type and were not asked, or what
-    /// they type would go where they do not look for it.
+    /// they type would go where they do not look for it. A card that has the
+    /// keyboard keeps it however long they read: the Enter that is to answer it
+    /// would go to a window.
     fn may_take_keys(&self, yes: Yes) -> bool {
         let since = monotonic_ns().saturating_sub(PAUSES_NS);
-        yes == Yes::OnCard || self.clipboard.inputs.pressed_since(since).is_none()
+        let is_at_work = self.cards.takes_keys() || self.clipboard.inputs.is_at_work_since(since);
+        yes == Yes::OnCard || !is_at_work
+    }
+
+    /// Gives the keyboard to the next window if the one that has it shows no
+    /// more, where an act to which the person said `yes` may. Else that one
+    /// keeps it: what they type stays in the window they type it for.
+    fn pass_on_for_client(&mut self, yes: Yes) {
+        if self.may_take_keys(yes) {
+            self.pass_on();
+        }
     }
 
     /// Shows `window` on its desktop, in front of the others, and gives it

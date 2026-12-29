@@ -168,6 +168,19 @@ fn keys_reach_a_line_and_then_what_is_in_it() {
 }
 
 #[test]
+fn the_arrows_go_from_line_to_line_past_what_is_in_them() {
+    let mut app = TestApp::showing(Clients::default());
+    let focused = |app: &mut TestApp| app.focused().map_or_else(String::new, |node| node.text());
+    app.press("Down");
+    assert_eq!(focused(&mut app), "What Editor may do");
+    app.press("Down");
+    assert_eq!(focused(&mut app), "What Editor may do", "there is none below the last");
+    app.press("Up");
+    assert_eq!(focused(&mut app), "What Terminal may do");
+    assert!(app.find(Role::Button, "What Terminal may do").is_selected(), "Enter chooses");
+}
+
+#[test]
 fn a_box_of_lines_in_its_variants() {
     let words = Text::verbatim;
     let line = |at: usize, icon: &str| {

@@ -14,8 +14,8 @@
 //! actionsd keeps on the disk whether the clients are stopped, so it lasts
 //! over a restart of either program. What the person did here is newer than
 //! what actionsd read there: each time has a number, and what actionsd says
-//! counts only once it has heard of the last one. A Stop while no actionsd
-//! runs has one started, so that it is written down.
+//! counts only once it has heard of the last one. Until it says so, a Stop has
+//! an actionsd started whenever none runs, so that it is written down.
 
 use smithay::reexports::wayland_server::backend::protocol::Argument;
 use window_protocols::consent::{Answer, object};
@@ -35,8 +35,9 @@ pub struct Stopped {
     /// How many times they stopped them or let them go on, since windowd
     /// runs.
     times: u32,
-    /// Whether an actionsd was told of the last one.
-    told: bool,
+    /// Whether an actionsd said that it has the last one, which it writes down
+    /// before.
+    kept: bool,
 }
 
 impl Consents {
@@ -47,18 +48,22 @@ impl Consents {
 
     /// Whether actionsd is to be started to write down what the person did.
     pub fn is_to_hear_of_stop(&self) -> bool {
-        self.stopped.times > 0 && !self.stopped.told
+        self.stopped.times > 0 && !self.stopped.kept
     }
 
-    fn say_stopped(&mut self) {
+    /// The person stops the clients, or lets them go on.
+    fn person_stops(&mut self, stops: bool) {
+        self.stopped = Stopped { now: stops, times: self.stopped.times + 1, kept: false };
+    }
+
+    fn say_stopped(&self) {
         let Stopped { now, times, .. } = self.stopped;
         self.tell(object::STOPPED, [Argument::Uint(times), Argument::Uint(now.into())]);
-        self.stopped.told = self.object.is_some();
     }
 
     /// Tells an actionsd that has just come what the person did, if they did
     /// anything.
-    pub(super) fn say_stopped_anew(&mut self) {
+    pub(super) fn say_stopped_anew(&self) {
         if self.stopped.times > 0 {
             self.say_stopped();
         }
@@ -69,8 +74,7 @@ impl Shell {
     /// Ends all that AI clients do, and takes nothing more from them until
     /// [`Shell::let_clients_go_on`]. It is safe to do twice.
     pub fn stop_clients(&mut self) {
-        self.consents.stopped.now = true;
-        self.consents.stopped.times += 1;
+        self.consents.person_stops(true);
         self.end_for_clients();
         self.consents.say_stopped();
         self.reader.did(STOPPED);
@@ -80,8 +84,7 @@ impl Shell {
     /// The person lets the clients go on.
     pub fn let_clients_go_on(&mut self) {
         if self.consents.is_stopped() {
-            self.consents.stopped.now = false;
-            self.consents.stopped.times += 1;
+            self.consents.person_stops(false);
             self.consents.say_stopped();
             self.go_on_after_stop();
             self.changed.windows = true;
@@ -91,7 +94,11 @@ impl Shell {
     /// actionsd says whether the clients are `stopped`, having `heard` the
     /// person that many times.
     pub(super) fn heard_stopped(&mut self, heard: u32, stopped: bool) {
-        if heard != self.consents.stopped.times || stopped == self.consents.is_stopped() {
+        if heard != self.consents.stopped.times {
+            return;
+        }
+        self.consents.stopped.kept = true;
+        if stopped == self.consents.is_stopped() {
             return;
         }
         self.consents.stopped.now = stopped;

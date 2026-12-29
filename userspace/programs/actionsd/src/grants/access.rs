@@ -36,7 +36,7 @@ const NOTES_MOST: usize = 8;
 const LAPSES_AFTER: u64 = 90 * 86_400;
 
 /// How long an answer relaxed for the person typing holds.
-const TYPED_FOR: Duration = Duration::from_hours(12);
+pub(super) const TYPED_FOR: Duration = Duration::from_hours(12);
 
 /// How far behind, in seconds, the store may be on when a client last
 /// called, so that not every call writes to the disk.
@@ -84,10 +84,10 @@ pub(super) struct Access {
     pub remote: bool,
     /// When it last made calls that carry nothing on relaxed answers.
     #[serde(skip)]
-    quiet: VecDeque<Duration>,
+    quiet: VecDeque<(Duration, u64)>,
     /// When it last changed something on relaxed answers.
     #[serde(skip)]
-    changes: VecDeque<Duration>,
+    changes: VecDeque<(Duration, u64)>,
     /// When it last called, by the store.
     #[serde(skip)]
     pub stored: u64,
@@ -267,14 +267,16 @@ impl Access {
         .collect()
     }
 
-    /// Whether one more call that carries nothing goes, which counts it.
-    pub fn goes_quietly(&mut self, tick: Duration) -> bool {
-        goes_among(&mut self.quiet, QUIET_CALLS, QUIET_IN, tick)
+    /// Whether the call `number`, which carries nothing, goes, which counts
+    /// it.
+    pub fn goes_quietly(&mut self, tick: Duration, number: u64) -> bool {
+        goes_among(&mut self.quiet, QUIET_CALLS, QUIET_IN, (tick, number))
     }
 
-    /// Whether one more change goes on a relaxed answer, which counts it.
-    pub fn changes_on(&mut self, tick: Duration) -> bool {
-        goes_among(&mut self.changes, CHANGES as usize, CHANGES_IN, tick)
+    /// Whether the change that the call `number` makes goes on a relaxed
+    /// answer, which counts it.
+    pub fn changes_on(&mut self, tick: Duration, number: u64) -> bool {
+        goes_among(&mut self.changes, CHANGES as usize, CHANGES_IN, (tick, number))
     }
 
     /// The person was asked whether so many changes are meant, and they are.
@@ -300,20 +302,24 @@ impl Access {
     }
 }
 
-/// Whether one more goes at `tick` with those that `went` in the time
-/// `within`, `most` at most, and counts it if it does.
+/// Whether the call `number` goes at `tick` with those that `went` in the
+/// time `within`, `most` at most, and counts it if it does. One that is
+/// among them goes still, and is not counted again.
 fn goes_among(
-    went: &mut VecDeque<Duration>,
+    went: &mut VecDeque<(Duration, u64)>,
     most: usize,
     within: Duration,
-    tick: Duration,
+    (tick, number): (Duration, u64),
 ) -> bool {
-    while went.front().is_some_and(|made| *made + within <= tick) {
+    while went.front().is_some_and(|(made, _)| *made + within <= tick) {
         went.pop_front();
+    }
+    if went.iter().any(|(_, counted)| *counted == number) {
+        return true;
     }
     let goes = went.len() < most;
     if goes {
-        went.push_back(tick);
+        went.push_back((tick, number));
     }
     goes
 }
