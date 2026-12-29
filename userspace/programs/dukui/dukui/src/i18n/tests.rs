@@ -137,28 +137,43 @@ fn number_formats_and_selects_as_fluent_defines_it() {
 }
 
 #[test]
-fn a_number_shows_and_selects_however_many_digits_a_message_asks_for() {
+fn a_plural_is_found_for_a_number_with_more_digits_than_fit_in_64_bits() {
     let text = Text::message_in(
         "size",
-        "size = { $n } of { NUMBER($n, minimumFractionDigits: 1000000000000000000000) }\n    \
-         .few = { NUMBER($n, minimumFractionDigits: 60) ->\n    \
+        "size = { NUMBER($n, minimumFractionDigits: 60) ->\n    \
+         [one] one\n   *[other] other\n}\n    \
+         .endless = { NUMBER($n, minimumFractionDigits: 99999999999999999999) ->\n    \
          [one] one\n   *[other] other\n}\n    \
          .written = { 1.00000000000000000000000000000000 ->\n    \
-         [one] one\n   *[other] other\n}\n    \
-         .price = { NUMBER($n, style: \"currency\", minimumFractionDigits: 1000000000000) }\n",
+         [one] one\n   *[other] other\n}\n",
     );
     let english = Translations::english();
-    for (value, shown) in [(1.0, "1"), (0.5, "0.5")] {
+    for value in [1.0, 0.5] {
         let text = text.clone().arg("n", value);
-        let digits = plain(&english.format(&text));
-        let (count, padded) = digits.split_once(" of ").unwrap();
-        assert_eq!(count, shown);
-        assert_eq!(padded.split_once('.').unwrap().1.len(), 100, "{padded}");
-        // English has its one form for a whole 1 alone, with no digit after.
-        assert_eq!(english.attribute(&text, "few").as_deref(), Some("other"));
+        // English has its form for one of a whole 1 with no digit after it.
+        assert_eq!(english.format(&text), "other");
+        assert_eq!(english.attribute(&text, "endless").as_deref(), Some("other"));
         assert_eq!(english.attribute(&text, "written").as_deref(), Some("other"));
-        assert!(english.attribute(&text, "price").is_some());
     }
+}
+
+#[test]
+fn a_number_has_no_more_digits_than_a_hundred_after_the_separator() {
+    let shown = |options: &str, value: f64| {
+        let mut catalog = Catalog::new();
+        catalog.add("en-US", format!("m = {{ NUMBER($n, {options}) }}\n"));
+        plain(&Translations::new(&["en-US"], &catalog).format(&Text::message("m").arg("n", value)))
+    };
+    let hundred = format!("1.{}", "0".repeat(100));
+    let endless = "minimumFractionDigits: 99999999999999999999";
+    assert_eq!(shown(endless, 1.0), hundred);
+    // What ICU4X does not format, Fluent writes by itself.
+    assert_eq!(shown(&format!("{endless}, minimumSignificantDigits: 3"), 1.0), hundred);
+    assert_eq!(shown(&format!("{endless}, style: \"currency\""), 1.0), hundred);
+    assert_eq!(shown(endless, f64::NAN), "NaN");
+    assert_eq!(shown("maximumFractionDigits: 99999999999999999999", 1.5), "1.5");
+    let before = "minimumIntegerDigits: 99999999999999999999, useGrouping: \"false\"";
+    assert_eq!(shown(before, 1.0), format!("{}1", "0".repeat(20)));
 }
 
 #[test]
