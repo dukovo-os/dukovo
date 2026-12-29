@@ -23,8 +23,8 @@
 .upd-put { display: flex; flex-wrap: wrap; align-items: center; gap: .286rem .571rem; }
 .upd-row > .btns { flex: 0 1 auto; }
 .upd-tries { margin: 0; padding-left: 1.5rem; display: flex; flex-direction: column; gap: .286rem; }
-.upd-search, .upd-full, .upd-kept { display: flex; flex-direction: column; gap: .571rem; }
-.upd-search:empty, .upd-full:empty { display: none; }
+.upd-failure, .upd-search, .upd-full, .upd-kept { display: flex; flex-direction: column; gap: .571rem; }
+.upd-failure:empty, .upd-search:empty, .upd-full:empty { display: none; }
 .upd-kept { padding-top: .714rem; border-top: 1px solid var(--border); }
 .upd .cmdtext { margin: 0; overflow-x: auto; }
 .upd input[type="time"], .upd input[type="number"] { width: 9rem; }
