@@ -22,20 +22,31 @@ component or model.
 | --- | --- |
 | `toggle(bool, ..)` | On or off |
 | `choice(value, ..)` | One of a few variants of an enum |
-| `stepper(n, ..)`, `number_field(n, ..)` | A number |
-| `slider(value, ..)` | A number on a range |
+| `stepper(n, ..)`, `number_field(n, ..)` | A number; `.unit("pages")` on the field says what it counts, at the end of its box |
+| `slider(value, ..)` | A number on a range, with `.value_shown()` after the track as well; `.track_drawn(&key, draw)` draws a track of your own under its thumb |
+| `calendar(date, ..)` | A day; `.marked(days)` marks some, `.tiles()` fills a page with them |
 | `text_field`, `text_area` | Text |
 | `password_field` | A password |
 
 `form!` stacks controls with their labels in a column before them, and puts the labels above
-when the window is narrow. `section!` adds a heading over some rows.
+when the window is narrow. `section!` adds a heading over some rows. `labeled(label, element)`
+puts words that are no control in a row of the same columns. `form_row(control, beside)` is a row
+with two controls, such as a field and the button that fills it: the first keeps its label and its
+place in the columns.
 
 ## The values and their commands
 
 Each control's label comes from its command's message, so a screen reader knows which label
 names it. A `range` on a number bounds what the control accepts.
 A choice takes an enum that derives `CommandArg`, and each variant's label is a message of its
-own.
+own. `.of(values)` lists some of them. `.drawn(..)` shows each as a picture the app draws, of which
+a screen reader reads nothing: `.describe(..)` says what the picture shows beyond the value's name,
+such as the words on it, or an empty text where the name tells all. A second press on a drawn one,
+and Enter, send what `.on_activate(PlayCommand::Level)` gives, as in a list; the first press
+chooses it. A choice that is `.segmented()` shows its answers side by side where there is room for
+them, and is a combo box where there is not, in every language and at every size of text. An answer
+takes its words with 12 pixels at each side, and 75 pixels at least: a choice of four needs about
+300 pixels, more where an answer is a long word.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:state}}

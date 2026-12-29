@@ -240,6 +240,11 @@ title = "Motion and sound"
 at = "guides/motion"
 words = "What moves, what is heard, and what stays still for those who ask for it."
 
+[[tree.group.page]]
+title = "Games"
+at = "guides/games"
+words = "A loop of your own, its rules apart from it, keeping a game and tests by seed."
+
 [[tree.group]]
 title = "What people do"
 kind = "Guide"

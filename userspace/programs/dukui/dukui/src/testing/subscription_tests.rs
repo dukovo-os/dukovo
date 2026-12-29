@@ -249,6 +249,7 @@ impl Model for Agenda {
             SystemEvent::Network => format!("network {:?}", system::network().connectivity()),
             SystemEvent::Sleep => "sleep".to_owned(),
             SystemEvent::Wake => format!("wake at {}", cx.now()),
+            SystemEvent::Left => "left".to_owned(),
             SystemEvent::Returned => "returned".to_owned(),
             SystemEvent::ScreensChanged => "screens".to_owned(),
         });
@@ -318,16 +319,20 @@ fn a_change_of_zone_tells_of_the_clock_and_of_the_day_only_if_it_changed() {
 }
 
 #[test]
-fn coming_back_to_the_app_is_heard_and_the_first_keyboard_is_not() {
+fn leaving_the_app_and_coming_back_are_heard_and_the_first_keyboard_is_not() {
     let mut app = agenda("2026-12-22T18:00:00Z");
-    for focused in [true, true, false] {
+    for focused in [true, true] {
         app.window(0).set_focused(focused);
         app.settle();
     }
     app.expect(Role::Label, "Heard ");
+    app.window(0).set_focused(false);
+    app.window(0).set_focused(false);
+    app.settle();
+    app.expect(Role::Label, "Heard left");
     app.window(0).set_focused(true);
     app.settle();
-    app.expect(Role::Label, "Heard returned");
+    app.expect(Role::Label, "Heard left, returned");
 }
 
 #[test]
@@ -348,9 +353,9 @@ fn an_app_is_told_when_the_person_comes_back_from_another_program() {
     app.engine_mut().host.platform_mut().push(Event::Focus { window, focused: true });
     app.expect(Role::Label, "Heard ");
     app.go_and_come_back();
-    app.expect(Role::Label, "Heard returned");
+    app.expect(Role::Label, "Heard left, returned");
     app.go_and_come_back();
-    app.expect(Role::Label, "Heard returned, returned");
+    app.expect(Role::Label, "Heard left, returned, left, returned");
 }
 
 #[derive(Clone, Debug, PartialEq)]

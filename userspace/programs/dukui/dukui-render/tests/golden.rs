@@ -29,6 +29,7 @@ use dukui_render::icon::IconSet;
 use dukui_render::image::{Alpha, Image};
 use dukui_render::painter::{Mask, Painter, Shadow};
 use dukui_render::scene::{BlendMode, Scene};
+use dukui_render::sprite::{Pose, Sprite};
 use dukui_render::stroke::{Cap, Join, StrokeStyle};
 use dukui_render::tiles::{CallingThread, Renderer};
 use skrifa::instance::{LocationRef, Size as FontSize};
@@ -279,6 +280,48 @@ fn lcd(painter: &mut Painter<'_>) {
     painter.glyphs(&mono, Color::hex("#111111"), order);
 }
 
+/// A sprite in every pose over a sky: as it is, turned, sized, tinted, faded
+/// and as light; cut by a clip, and inside a faded group, where it goes
+/// another way to its pixels.
+fn sprites(painter: &mut Painter<'_>) {
+    painter.backdrop("sky", |painter| {
+        let sky = Gradient::linear(
+            Point::new(0.0, 0.0),
+            Point::new(0.0, HEIGHT),
+            [(0.0, Color::hex("#0b1020")), (1.0, Color::hex("#39508c"))],
+        );
+        painter.fill(&whole(), sky);
+    });
+    let star = Sprite::draw(Size::new(48.0, 40.0), painter.scale(), |painter| {
+        let glow = Gradient::radial(
+            Point::new(24.0, 20.0),
+            20.0,
+            [(0.0, Color::hex("#ff9a3c").with_alpha(0.8)), (1.0, Color::hex("#ff9a3c00"))],
+        );
+        painter.fill(&painter.visible(), glow);
+        painter.fill(&RoundedRect::new(rect(12.0, 14.0, 24.0, 12.0), 3.0), Color::hex("#ffe3a8"));
+        painter.fill(&Circle::new(Point::new(31.0, 20.0), 3.0), Color::hex("#a03020"));
+    });
+    painter.fill(&rect(0.0, 90.0, WIDTH, 24.0), Color::hex("#e8e2d0"));
+    for column in 0..6 {
+        let (across, turn) = (f64::from(column) * 50.0 + 25.0, f64::from(column) * 0.5);
+        let at = |y: f64| Pose::at(Point::new(across, y)).turned(turn);
+        painter.sprite(&star, Point::new(across + 0.4, 24.0));
+        painter.sprite(&star, at(66.0).sized(0.3 + 0.25 * f64::from(column)));
+        painter.sprite(&star, at(102.0).tinted(Color::hex("#80c0ff")));
+        painter.sprite(&star, at(138.0).as_light().faded(1.0 - 0.15 * column as f32));
+    }
+    painter.clip(&rect(10.0, 160.0, 130.0, 22.0), |painter| {
+        painter.sprite(&star, Pose::at(Point::new(40.0, 170.0)).sized(1.4));
+        painter.sprite(&star, Pose::at(Point::new(130.0, 170.0)).turned(-0.6));
+    });
+    painter.opacity(0.5, |painter| {
+        painter.sprite(&star, Pose::at(Point::new(200.0, 172.0)).turned(0.3));
+        painter.sprite(&star, Pose::at(Point::new(220.0, 176.0)).as_light());
+        painter.fill(&Circle::new(Point::new(250.0, 172.0), 14.0), Color::hex("#50e0a0"));
+    });
+}
+
 /// A few icons of each drawn size and kind, in a row for each size, placed
 /// from the start of the window as a right-to-left window does when `rtl`,
 /// with the pointing ones mirrored. None has a rotated part, so every
@@ -378,10 +421,11 @@ type Draw = fn(&mut Painter<'_>);
 
 /// Each scene, with the scales its golden images are taken at. LCD text
 /// becomes gray at 1.5, which the window already shows.
-const SCENES: [(&str, Draw, &[f64]); 6] = [
+const SCENES: [(&str, Draw, &[f64]); 7] = [
     ("window", window, &[1.0, 1.25, 1.5, 2.0]),
     ("paint", paint, &[1.0, 1.25, 1.5, 2.0]),
     ("lcd", lcd, &[1.0, 1.25]),
+    ("sprites", sprites, &[1.0, 1.25, 2.0]),
     ("color-text", color_text, &[1.0, 1.25, 1.5, 2.0]),
     ("icons-ltr", icons_left_to_right, &[1.0, 2.0]),
     ("icons-rtl", icons_right_to_left, &[1.0, 2.0]),

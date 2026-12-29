@@ -219,6 +219,14 @@ pub struct BundleRecipe {
     /// manifest's `description`: what it leaves out, say.
     #[serde(default)]
     pub description: Option<String>,
+    /// The folder of the app it packs, for one that is a project of its own
+    /// in this repository, made with the SDK (bundle.toml(5), ADR 1320).
+    /// Its manifest, its icon and its files come from there, as `dukovo
+    /// pack` takes them; build.sh installs the program, and the recipe says
+    /// no more of the bundle than its ID, its name, its command and what it
+    /// links ([`crate::bundles::project`]).
+    #[serde(default)]
+    pub app: Option<String>,
     /// The commands it gives, each a program `bin/<command>` that runs
     /// as `runs_with` says.
     pub commands: Vec<String>,
@@ -981,6 +989,9 @@ fn check(ctx: &Ctx, recipe: &Recipe, dir: &Path) -> Result<()> {
             return Err(Error::new(format!(
                 "{what}: a bundle's runtime is \"linux\", or none for Dukovo's programs"
             )));
+        }
+        if let Some(problem) = crate::bundles::project::problem(&ctx.root, recipe) {
+            return Err(Error::new(format!("{what}: {problem}")));
         }
         // The manifest's reader checks the rest of each when the bundle
         // is packed.
@@ -2658,7 +2669,8 @@ fn hash_tree(root: &Path, tree: &[String], hasher: &mut DefaultHasher) -> Result
 /// The crates of this repository that a port built from the tree linked
 /// (`crates.txt`, a `cargo tree --format '{p}|{l}'` listing) and that lie
 /// in none of the folders its recipe's `tree` names: a change to one of
-/// them would not build the port again.
+/// them would not build the port again. A crate that `ob` patched counts as
+/// in the folder of the patches it was made with.
 fn outside_tree(ctx: &Ctx, tree: &[String], crates: &str) -> Vec<String> {
     let mut outside = BTreeSet::new();
     for line in crates.lines() {
@@ -2675,6 +2687,8 @@ fn outside_tree(ctx: &Ctx, tree: &[String], crates: &str) -> Vec<String> {
         if real.starts_with(&ctx.out) || real.starts_with(&ctx.target) {
             continue;
         }
+        let patched = crate::patched::SETS.iter().find(|set| inside.starts_with(set.dir));
+        let inside = patched.map_or(inside, |set| Path::new(set.patches));
         if !tree.iter().any(|folder| inside.starts_with(folder)) {
             outside.insert(inside.display().to_string());
         }
@@ -4861,13 +4875,24 @@ mod tests {
             outside_tree(&ctx, &tree(&["programs/x", "kernel"]), &crates),
             ["programs/near"]
         );
+        // A crate ob patched comes with the folder of its patches.
+        let set = &crate::patched::PROGRAMS;
+        let patched = format!("{}/usvg-0.50.0", set.dir);
+        std::fs::create_dir_all(root.join(&patched)).unwrap();
+        let crates = format!("usvg v0.50.0 ({})|MIT\n", at(&patched));
+        assert_eq!(outside_tree(&ctx, &tree(&["programs"]), &crates), [set.patches]);
+        assert!(outside_tree(&ctx, &tree(&[set.patches]), &crates).is_empty());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The folder of the project that `recipe` packs.
+    fn project(recipe: &Recipe) -> Option<&str> {
+        recipe.bundle.as_ref()?.app.as_deref()
     }
 
     /// Each bundle built from this repository's tree (ADR 0860) and its
     /// program say one version: the bundle's is the recipe's, and the
-    /// program's `--version` its crate's, the crate of the bundle's name
-    /// in the programs' workspace.
+    /// program's `--version` its crate's.
     #[test]
     fn each_bundle_from_the_tree_and_its_crate_have_one_version() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -4879,12 +4904,9 @@ mod tests {
                 continue;
             }
             let recipe: Recipe = toml::from_str(&read(&recipe_file)).unwrap();
-            let program = format!("userspace/programs/{}", recipe.name);
-            if !recipe.source.tree.contains(&program) {
-                continue;
-            }
+            let Some(program) = project(&recipe) else { continue };
             let manifest: toml::Table =
-                toml::from_str(&read(&root.join(&program).join("Cargo.toml"))).unwrap();
+                toml::from_str(&read(&root.join(program).join("Cargo.toml"))).unwrap();
             let version = manifest["package"]["version"].as_str();
             assert_eq!(version, Some(recipe.version.as_str()), "the versions of {}", recipe.name);
             checked.push(recipe.name);
@@ -4925,12 +4947,13 @@ mod tests {
                 continue;
             };
             let recipe: Recipe = toml::from_str(&text).unwrap();
-            let program = format!("userspace/programs/{}", recipe.name);
-            if !recipe.source.tree.contains(&program) {
+            if project(&recipe).is_none() {
                 continue;
             }
+            // A project names DukUI by its version, and the tree's is what
+            // it is built with here.
             let mut crates = BTreeSet::new();
-            linked(&root.join(&program), &mut crates);
+            linked(&root.join("userspace/programs/dukui/dukui"), &mut crates);
             let unnamed: Vec<_> = crates
                 .iter()
                 .map(|folder| folder.strip_prefix(&root).unwrap())

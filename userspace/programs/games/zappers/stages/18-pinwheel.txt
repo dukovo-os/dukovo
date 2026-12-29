@@ -1,0 +1,29 @@
+name: Pinwheel
+moves: turns 240 190
+dives: lowest 2
+
+star A 240 190 Prism
+star B 380 190 Seed
+star C 320 257 Prism
+star D 240 330 Seed
+star E 173 270 Prism
+star F 100 190 Seed
+star G 160 123 Prism
+star H 240 50 Seed
+star I 307 110 Prism
+line A B Kite Dart
+line B C Dart
+line C A Kite
+line A D Kite Dart
+line D E Dart
+line E A Kite
+line A F Kite Dart
+line F G Dart
+line G A Kite
+line A H Kite Dart
+line H I Dart
+line I A Kite
+wave loop left B A-B B-C C C-A
+wave loop right F A-F F-G G G-A
+wave snake left D A-D D-E E E-A
+wave snake right H A-H H-I I I-A A

@@ -16,6 +16,7 @@
 use std::any::Any;
 use std::sync::Arc;
 
+use dukui_platform::{Key, Named};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Circle, Line, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
@@ -24,7 +25,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::super::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, same_act,
     two_stops,
 };
 use super::super::toggle::{BOX, GAP, paint_box};
@@ -55,6 +56,10 @@ const DRAWN_GAP: f64 = 9.0;
 /// How far the ground under a drawn item reaches past it while the pointer
 /// is over it.
 const DRAWN_HOVER: f64 = 3.0;
+
+/// How long after a press on a drawn item another one is the second of a
+/// double press, in microseconds, as in a list.
+const DOUBLE_PRESS: u64 = 500_000;
 
 /// How the items of a group are placed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,22 +214,39 @@ impl GroupWidget {
         room.fit(Size::new(widest, height))
     }
 
-    /// Rows of items `beside` apart, which are `below` apart themselves.
-    fn lay_out_flow(cx: &mut LayoutCx<'_>, room: Constraints, beside: f64, below: f64) -> Size {
+    /// Rows of items `beside` apart, which are `below` apart themselves. The
+    /// items of a row that `stretches` are all as high as its highest.
+    fn lay_out_flow(
+        cx: &mut LayoutCx<'_>,
+        room: Constraints,
+        (beside, below): (f64, f64),
+        stretches: bool,
+    ) -> Size {
         let (mut across, mut down) = (0.0_f64, 0.0_f64);
         let (mut widest, mut high) = (0.0_f64, 0.0_f64);
+        let mut row: Vec<(usize, f64, Size)> = Vec::new();
+        let place = |cx: &mut LayoutCx<'_>, row: &mut Vec<(usize, f64, Size)>, down, high| {
+            for (index, across, mut size) in row.drain(..) {
+                if stretches && size.height < high {
+                    size = cx.measure(index, Constraints::tight(Size::new(size.width, high)));
+                }
+                cx.place(index, Point::new(across, down), size);
+            }
+        };
         for index in 0..cx.len() {
             let size =
                 cx.measure(index, Constraints::loose(Size::new(room.max.width, f64::INFINITY)));
             if across > 0.0 && across + size.width > room.max.width {
+                place(cx, &mut row, down, high);
                 down += high + below;
                 (across, high) = (0.0, 0.0);
             }
-            cx.place(index, Point::new(across, down), size);
+            row.push((index, across, size));
             widest = widest.max(across + size.width);
             high = high.max(size.height);
             across += size.width + beside;
         }
+        place(cx, &mut row, down, high);
         room.fit(Size::new(widest, down + high))
     }
 
@@ -279,9 +301,13 @@ impl AnyWidget for GroupWidget {
             Shape::Strip => Self::lay_out_strip(cx, room),
             Shape::Row => {
                 let below = cx.spacing(Space::Label);
-                Self::lay_out_flow(cx, room, RADIO_GAP, below)
+                Self::lay_out_flow(cx, room, (RADIO_GAP, below), false)
             }
-            Shape::Flow => Self::lay_out_flow(cx, room, DRAWN_GAP, DRAWN_GAP),
+            Shape::Flow => {
+                let said = cx.said_spacing();
+                let beside = said.unwrap_or(DRAWN_GAP);
+                Self::lay_out_flow(cx, room, (beside, beside), true)
+            }
         }
     }
 
@@ -325,6 +351,10 @@ pub(super) struct ItemKind {
     pub(super) gate: Act,
     pub(super) on: bool,
     pub(super) place: Place,
+    /// What a drawn item shows beyond its name.
+    pub(super) description: Option<Text>,
+    /// What a drawn item sends when it is pressed twice, or with Enter.
+    pub(super) activation: Option<Act>,
 }
 
 impl ElementKind for ItemKind {
@@ -342,6 +372,9 @@ struct ItemWidget {
     words: String,
     shown: Shown,
     touch: Touch,
+    /// When it was last pressed, in microseconds: a press soon after it is
+    /// the second of a double one.
+    last_press: Option<u64>,
     text: Option<Arc<Laid>>,
     /// Where the label's left edge sits from the start edge, for a box
     /// and its label.
@@ -355,6 +388,7 @@ impl ItemWidget {
             words: String::new(),
             shown: Shown { available: true, reason: None },
             touch: Touch::default(),
+            last_press: None,
             text: None,
             label_at: 0.0,
         };
@@ -371,6 +405,25 @@ impl ItemWidget {
     /// nothing to change.
     fn changes_on_press(&self) -> bool {
         self.shown.available && !(self.kind.role == Role::RadioButton && self.kind.on)
+    }
+
+    /// Whether `event`, which presses the item, is one that `.on_activate`
+    /// is for: the second press of two, Enter, or the reader's on the item
+    /// that is chosen.
+    fn is_activated_by(&mut self, event: &Event) -> bool {
+        match event {
+            Event::Pointer(pointer) => {
+                let at = pointer.time();
+                let is_second =
+                    self.last_press.is_some_and(|last| at.saturating_sub(last) <= DOUBLE_PRESS);
+                self.last_press = (!is_second).then_some(at);
+                is_second && self.shown.available
+            }
+            Event::Key(key) => {
+                matches!(key.key(), Key::Named(Named::Enter)) && self.shown.available
+            }
+            _ => self.kind.on && self.shown.available,
+        }
     }
 
     fn lay_out_segment(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
@@ -397,7 +450,7 @@ impl ItemWidget {
 
     fn paint_segment(&self, cx: &PaintCx<'_>, painter: &mut Painter<'_>, bounds: Rect) {
         let face = match (self.kind.on, self.touch.face()) {
-            (true, _) => Face::Pressed,
+            (true, _) => Face::Chosen,
             (false, face) => face,
         };
         let (at_start, at_end) = self.kind.place.joined();
@@ -443,6 +496,7 @@ impl AnyWidget for ItemWidget {
         let (on, mark, place) = (self.kind.on, self.kind.mark, self.kind.place);
         let acted = !same_act(&kind.act, &self.kind.act);
         let role = self.kind.role;
+        let described = kind.description != self.kind.description;
         self.kind = kind.clone();
         self.read(cx.env);
         if words != self.words || mark != kind.mark {
@@ -450,7 +504,8 @@ impl AnyWidget for ItemWidget {
         } else if on != kind.on || available != self.shown.available || place != kind.place {
             cx.repaint();
             cx.accessibility_changed();
-        } else if reason != self.shown.reason || role != kind.role || acted {
+        }
+        if described || reason != self.shown.reason || role != kind.role || acted {
             cx.accessibility_changed();
         }
     }
@@ -475,8 +530,7 @@ impl AnyWidget for ItemWidget {
             Mark::Radio | Mark::Check => self.paint_boxed(cx, painter, bounds),
             Mark::Drawn => {
                 if self.touch.hovered && self.shown.available {
-                    let state = LookState { hovered: true, ..LookState::default() };
-                    cx.item(painter, state, bounds.inset(-DRAWN_HOVER));
+                    cx.item_around(painter, bounds.outset(DRAWN_HOVER), cx.child_outline(0));
                 }
                 cx.paint_child(0, painter);
             }
@@ -496,7 +550,14 @@ impl AnyWidget for ItemWidget {
         if touched.changed {
             cx.repaint();
         }
-        if touched.activated && self.changes_on_press() {
+        if !touched.activated {
+            return Handled::Yes;
+        }
+        if let Some(activation) = self.kind.activation.clone()
+            && self.is_activated_by(event)
+        {
+            cx.send(activation);
+        } else if self.changes_on_press() {
             cx.send_edit(self.kind.act.clone());
         }
         Handled::Yes
@@ -507,6 +568,10 @@ impl AnyWidget for ItemWidget {
         node.set_name(self.kind.label.clone());
         if self.kind.mark == Mark::Drawn {
             node.leave_content_out();
+            match &self.kind.description {
+                Some(description) => node.set_description(description.clone()),
+                None => node.set_undescribed(),
+            }
         }
         if self.kind.on {
             node.set_state(State::Checked);
@@ -539,7 +604,7 @@ pub(super) fn joined_face(
         Size::new(bounds.width() + grown(left) + grown(right), bounds.height()),
     );
     painter.clip(&bounds, |painter| {
-        button_face(cx, painter, wide, face, false);
+        button_face(cx, painter, wide, face, Emphasis::Plain);
         if left {
             let line = 1.0 + f64::from(cx.high_contrast());
             let x = bounds.left() + line / 2.0;

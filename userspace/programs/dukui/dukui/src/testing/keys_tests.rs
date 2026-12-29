@@ -13,7 +13,8 @@ use crate::access::Role;
 use crate::command::{Keyed, KeyedMake};
 use crate::element::{Element, IntoElement};
 use crate::feedback::{Haptic, Sound};
-use crate::{Attributes, Commands, Component, Cx, Text, button, button_row, col};
+use crate::widget::KeyCode;
+use crate::{Attributes, Commands, Component, Cx, GameKeys, Text, button, button_row, col, text};
 
 thread_local! {
     /// The commands the window ran.
@@ -107,6 +108,52 @@ fn focus_at(app: &mut TestApp) -> (i32, String) {
     let (id, name) = (found.id(), found.text());
     let [x, _, width, _] = app.tree().node(id).and_then(|node| node.at).expect("a place");
     (x + width / 2, name)
+}
+
+/// A game's help, which names its keys.
+#[derive(Default)]
+struct Help;
+
+impl Component for Help {
+    type Command = Tape;
+
+    fn view(&self) -> Element<Tape> {
+        col![
+            text(KeyCode::KeyW.label()),
+            text(KeyCode::KeyY.label()),
+            text(KeyCode::Minus.label()),
+            text(KeyCode::ShiftLeft.label()),
+        ]
+        .into_element()
+    }
+
+    fn run(&mut self, _command: Tape, _cx: &mut Cx<Help>) {}
+}
+
+#[test]
+fn a_key_is_labeled_with_what_it_shows_on_the_persons_layout() {
+    for (layout, shown) in [
+        (KeyboardLayout::Us, ["W", "Y", "-"]),
+        (KeyboardLayout::German, ["W", "Z", "ß"]),
+        (KeyboardLayout::French, ["Z", "Y", "-"]),
+    ] {
+        let mut app = TestApp::showing(Help);
+        app.set_layout(layout);
+        for label in shown {
+            assert!(app.has(Role::Label, label), "{layout:?} shows no {label}");
+        }
+        assert!(app.has(Role::Label, "Left Shift"));
+    }
+}
+
+#[test]
+fn a_view_that_shows_a_label_follows_a_change_of_layout() {
+    let mut app = TestApp::showing(Help);
+    assert!(app.has(Role::Label, "W"));
+    app.set_layout(KeyboardLayout::French);
+    assert!(app.has(Role::Label, "Z") && !app.has(Role::Label, "W"));
+    app.set_layout(KeyboardLayout::Us);
+    assert!(app.has(Role::Label, "W") && !app.has(Role::Label, "Z"));
 }
 
 #[test]
@@ -220,4 +267,223 @@ fn the_sounds_and_haptics_a_command_asked_for_are_read_back_in_order() {
     app.click(Role::Button, "Both");
     assert_eq!(app.sounds(), [Sound::Done, Sound::asset("click"), Sound::Error]);
     assert_eq!(app.haptics(), [Haptic::Alignment, Haptic::LevelChange]);
+}
+
+/// A page with an Escape of its own, a part of it with another, a part of
+/// that with a third, and a field beside them.
+#[derive(Default)]
+struct Parts {
+    /// The parts that show: the outer one, and the inner one inside it.
+    open: u8,
+    words: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PartsCommand {
+    Open(u8),
+    Type(String),
+    Home,
+}
+
+impl Commands for PartsCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            PartsCommand::Open(_) => "parts.open",
+            PartsCommand::Type(_) => "parts.type",
+            PartsCommand::Home => "parts.home",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            PartsCommand::Home => Attributes::new().shortcuts(&["Escape"]),
+            _ => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::data(self.id()))
+    }
+}
+
+impl crate::command::SetsValue<String> for PartsCommand {
+    fn with_value(self, words: String) -> PartsCommand {
+        PartsCommand::Type(words)
+    }
+}
+
+impl Component for Parts {
+    type Command = PartsCommand;
+
+    fn view(&self) -> Element<PartsCommand> {
+        let inner =
+            (self.open > 1).then(|| text(Text::verbatim("Inner")).on_escape(PartsCommand::Open(1)));
+        let outer = (self.open > 0)
+            .then(|| col![text(Text::verbatim("Outer")), inner].on_escape(PartsCommand::Open(0)));
+        col![
+            button(PartsCommand::Home),
+            crate::text_field(&self.words, PartsCommand::Type)
+                .on_cancel(PartsCommand::Type(String::new())),
+            outer
+        ]
+    }
+
+    fn run(&mut self, command: PartsCommand, _: &mut Cx<Parts>) {
+        match command {
+            PartsCommand::Open(parts) => self.open = parts,
+            PartsCommand::Type(words) => self.words = words,
+            PartsCommand::Home => self.words = "home".to_owned(),
+        }
+    }
+}
+
+#[test]
+fn escape_goes_to_the_inmost_part_that_shows_before_the_window_s_own() {
+    let mut app = TestApp::showing(Parts { open: 2, words: String::new() });
+    app.press("Escape");
+    app.expect_none(Role::Label, "Inner");
+    app.expect(Role::Label, "Outer");
+    app.press("Escape");
+    app.expect_none(Role::Label, "Outer");
+    assert_eq!(app.find(Role::TextField, "parts.type").value(), "");
+    app.press("Escape");
+    assert_eq!(app.find(Role::TextField, "parts.type").value(), "home");
+}
+
+#[test]
+fn a_field_that_takes_escape_comes_before_a_part_of_the_window() {
+    let mut app = TestApp::showing(Parts { open: 1, words: String::new() });
+    app.click(Role::TextField, "parts.type");
+    app.type_text("ab");
+    app.press("Escape");
+    app.expect(Role::Label, "Outer");
+    assert_eq!(app.find(Role::TextField, "parts.type").value(), "");
+    // The keyboard on a button, which has no use for the key.
+    app.press("Shift+Tab");
+    app.press("Escape");
+    app.expect_none(Role::Label, "Outer");
+}
+
+/// What a person chose a key for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Deed {
+    Pause,
+    Look,
+}
+
+/// A page that hears the keys a person chose, with a field and a shortcut of
+/// its own.
+struct Paused {
+    keys: GameKeys<Deed>,
+    /// Whether the page hears them only once its shortcut ran.
+    late: bool,
+    /// What came, in order, but for what was typed.
+    came: String,
+    words: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum PausedCommand {
+    GoOn,
+    Look,
+    Knit,
+    Type(String),
+}
+
+impl Commands for PausedCommand {
+    fn id(&self) -> &'static str {
+        match self {
+            PausedCommand::GoOn => "paused.go-on",
+            PausedCommand::Look => "paused.look",
+            PausedCommand::Knit => "paused.knit",
+            PausedCommand::Type(_) => "paused.type",
+        }
+    }
+
+    fn attributes(&self) -> Attributes {
+        match self {
+            PausedCommand::Knit => Attributes::new().shortcuts(&["K"]),
+            _ => Attributes::new(),
+        }
+    }
+
+    fn message(&self) -> Option<Text> {
+        Some(Text::data(self.id()))
+    }
+}
+
+impl crate::command::SetsValue<String> for PausedCommand {
+    fn with_value(self, words: String) -> PausedCommand {
+        PausedCommand::Type(words)
+    }
+}
+
+impl Component for Paused {
+    type Command = PausedCommand;
+
+    fn view(&self) -> Element<PausedCommand> {
+        let hears = text(Text::verbatim("Paused"))
+            .on_key_of(&self.keys, Deed::Pause, PausedCommand::GoOn)
+            .on_key_of(&self.keys, Deed::Look, PausedCommand::Look);
+        col![
+            button(PausedCommand::Knit),
+            crate::text_field(&self.words, PausedCommand::Type),
+            (!self.late || !self.came.is_empty()).then_some(hears),
+            text(Text::data(&format!("Came:{}", self.came))),
+        ]
+    }
+
+    fn run(&mut self, command: PausedCommand, _: &mut Cx<Paused>) {
+        match command {
+            PausedCommand::Type(words) => self.words = words,
+            other => {
+                self.came.push(' ');
+                self.came.push_str(other.id().trim_start_matches("paused."));
+            }
+        }
+    }
+}
+
+fn paused() -> TestApp {
+    let keys = GameKeys::new([(Deed::Pause, [KeyCode::KeyK]), (Deed::Look, [KeyCode::KeyL])]);
+    TestApp::showing(Paused { keys, late: false, came: String::new(), words: String::new() })
+}
+
+#[test]
+fn an_element_hears_the_keys_the_person_chose_before_a_shortcut_of_the_same_key() {
+    let mut app = paused();
+    app.press_code(KeyCode::KeyK);
+    app.press_code(KeyCode::KeyL);
+    app.expect(Role::Label, "Came: go-on look");
+    app.press("Ctrl+L");
+    app.expect(Role::Label, "Came: go-on look");
+}
+
+#[test]
+fn a_key_a_person_chose_for_a_game_sends_one_command_however_long_it_is_held() {
+    let mut app = paused();
+    app.hold("K", 5);
+    app.expect(Role::Label, "Came: go-on");
+    app.press("K");
+    app.expect(Role::Label, "Came: go-on go-on");
+}
+
+#[test]
+fn a_key_held_as_a_part_comes_that_hears_it_does_nothing_there_until_it_is_pressed_anew() {
+    let keys = GameKeys::new([(Deed::Pause, [KeyCode::KeyK]), (Deed::Look, [KeyCode::KeyL])]);
+    let (came, words) = (String::new(), String::new());
+    let mut app = TestApp::showing(Paused { keys, late: true, came, words });
+    app.hold("K", 5);
+    app.expect(Role::Label, "Came: knit");
+    app.press("K");
+    app.expect(Role::Label, "Came: knit go-on");
+}
+
+#[test]
+fn a_field_with_the_keyboard_has_the_letter_that_a_person_chose_for_a_game() {
+    let mut app = paused();
+    app.click(Role::TextField, "paused.type");
+    app.type_text("k");
+    assert_eq!(app.find(Role::TextField, "paused.type").value(), "k");
+    app.expect(Role::Label, "Came:");
 }

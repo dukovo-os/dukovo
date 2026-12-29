@@ -3,6 +3,8 @@
 
 //! The window as a person uses it, with Notes in it.
 
+mod game;
+
 use std::cell::Cell;
 
 use dukui::image::Image;
@@ -421,6 +423,15 @@ fn the_pictures_that_differ_stay_when_they_could_not_be_taken() {
     // The reader says what a picture shows, and not how its file is called.
     let shown = rig.app.find(Role::List, "Pictures that differ").items();
     assert_eq!(shown, ["One note, high contrast, 100 percent", "One note, light, 100 percent"]);
+}
+
+#[test]
+fn a_picture_of_which_a_checksum_is_kept_is_one_of_those_that_differ() {
+    let mut rig = Rig::showing(View::Differences);
+    rig.hears(|script| script.differs_from_a_checksum(1));
+    rig.app.expect(Role::Label, "1 of 31 pictures differs.");
+    let shown = rig.app.find(Role::List, "Pictures that differ").items();
+    assert_eq!(shown, ["One note, light, 100 percent"]);
 }
 
 #[test]

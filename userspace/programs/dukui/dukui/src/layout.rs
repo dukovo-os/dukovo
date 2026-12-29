@@ -4,8 +4,9 @@
 //! Layout (section 11 of the design): the layout macros `col!`, `row!`,
 //! `button_row!`, `wrap!`, `stack!` and `split!`; `spacer()`, `grid(..)`,
 //! `grid_auto(..)`, `scroll(..)` and layouts of an app's own; the spacing
-//! grid, alignment and `Transform`; and the shapes, places and sizes in
-//! logical pixels that a canvas's painter fills, strokes and clips to.
+//! grid, alignment and `Transform`; `FieldFit`, a field in units of its
+//! own; and the shapes, places and sizes in logical pixels that a canvas's
+//! painter fills, strokes and clips to.
 //!
 //! Layout is one pass, as section 11.2 says: a parent gives each child the
 //! smallest and the largest size it may take, the child chooses its size,
@@ -19,6 +20,7 @@
 mod adaptive;
 mod custom;
 mod ends;
+mod field_fit;
 mod grid;
 mod layers;
 mod like;
@@ -40,6 +42,7 @@ pub use dukui_render::geometry::{
     Circle, Line, Path, Point, Rect, RoundedRect, Shape, Size, Vector,
 };
 pub use ends::row_ends;
+pub use field_fit::FieldFit;
 pub use grid::{Grid, grid, grid_auto};
 pub(crate) use layers::{Layers, OverlayKind};
 pub(crate) use like::high_as;
@@ -75,7 +78,8 @@ pub enum Arrangement {
     Col,
     /// Children along the reading direction (`row!`).
     Row,
-    /// The buttons that end a form, a page or a dialog (`button_row!`).
+    /// The buttons that end a form, a page or a dialog, one under the other
+    /// where they don't fit in a line (`button_row!`).
     ButtonRow,
     /// Children along the reading direction, on a new line when one does
     /// not fit (`wrap!`).
@@ -135,6 +139,8 @@ impl AnyWidget for Arranged {
                 let line = line(Axis::Across, cx.align(Align::Center), false, false);
                 linear::lay_out(cx, room, &line)
             }
+            // No button's words are cut.
+            Arrangement::ButtonRow if passes(cx, room, gap) => one_under_the_other(cx, room),
             Arrangement::ButtonRow => {
                 // Listed default first, shown in the desktop style's order
                 // (section 15.4).
@@ -160,6 +166,36 @@ impl AnyWidget for Arranged {
             node.set_role(access::Role::Group);
         }
     }
+}
+
+/// Whether the children in one line, `gap` apart, pass the width of `room`.
+fn passes(cx: &mut LayoutCx<'_>, room: Constraints, gap: f64) -> bool {
+    let each = Constraints::loose(room.max);
+    let shown: Vec<usize> = (0..cx.len()).filter(|index| !cx.is_nothing(*index)).collect();
+    let mut along = gap * shown.len().saturating_sub(1) as f64;
+    for index in shown {
+        let fills = cx.child(index).width.shares().is_some();
+        along += if fills { 0.0 } else { cx.measure(index, each).width };
+    }
+    along > room.max.width + linear::SLACK
+}
+
+/// Lays the children out down `room`, the first on top, each as wide as it.
+fn one_under_the_other(cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
+    let gap = cx.line_spacing(Space::Related);
+    let least = Size::new(room.max.width, 0.0);
+    let mut down = 0.0;
+    for index in 0..cx.len() {
+        let size = cx.measure(index, Constraints { min: least, max: room.max });
+        if cx.is_nothing(index) {
+            cx.place(index, Point::new(0.0, down), Size::default());
+            continue;
+        }
+        down += if down > 0.0 { gap } else { 0.0 };
+        cx.place(index, Point::new(0.0, down), size);
+        down += size.height;
+    }
+    room.grow(Size::new(room.max.width, down))
 }
 
 /// A node of `arrangement` holding `children`, for the layout macros.
@@ -223,6 +259,16 @@ pub fn wrap<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Elem
     yielded(Arrangement::Wrap, children)
 }
 
+/// Draws the elements `children` yields on top of each other, the last over
+/// all others, as `stack!` does for children written out: the cards of a
+/// pile, each with an `.offset_y(..)` of its own. Each child of an iterator
+/// needs a key, so the state its widget keeps follows it when the items
+/// move.
+#[track_caller]
+pub fn stack<C, E: IntoElement<C>>(children: impl IntoIterator<Item = E>) -> Element<C> {
+    yielded(Arrangement::Stack, children)
+}
+
 #[track_caller]
 fn yielded<C, E: IntoElement<C>>(
     arrangement: Arrangement,
@@ -245,6 +291,8 @@ macro_rules! row {
 }
 
 /// Puts its buttons in the row that ends a form, a page or a dialog's own content.
+/// Buttons that don't fit in one line stand one under the other, the first
+/// on top.
 #[macro_export]
 macro_rules! button_row {
     ($($child:expr),* $(,)?) => { $crate::__layout!(ButtonRow; $($child),*) };
@@ -258,7 +306,8 @@ macro_rules! wrap {
     ($($child:expr),* $(,)?) => { $crate::__layout!(Wrap; $($child),*) };
 }
 
-/// Draws its children on top of each other, the same size.
+/// Draws its children on top of each other, the same size. `stack(iter)`
+/// takes them from an iterator.
 #[macro_export]
 macro_rules! stack {
     ($($child:expr),* $(,)?) => { $crate::__layout!(Stack; $($child),*) };

@@ -49,7 +49,9 @@ use super::suggestions::{
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses, label_message};
 use crate::component::Component;
-use crate::controls::look::{Shown, control_height, from_start, paint_cross, same_act, two_stops};
+use crate::controls::look::{
+    DIMMED, Shown, control_height, from_start, paint_cross, same_act, two_stops,
+};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::standard::Standard;
 use crate::text::Text;
@@ -828,10 +830,7 @@ impl<K: Clone + PartialEq + From<String> + 'static> AnyWidget for TokenWidget<K>
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
         let bounds = cx.bounds();
         let outer = Rect::new(bounds.origin, self.size);
-        let dim = match (self.shown.available, cx.high_contrast()) {
-            (true, _) | (false, true) => 1.0,
-            (false, false) => 0.55,
-        };
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
             paint_box(cx, painter, outer, self.focused, self.any_bad());
             for (at, chip) in self.chips.iter().enumerate() {

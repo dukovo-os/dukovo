@@ -1,0 +1,24 @@
+name: Anchor
+moves: swings 14 240 50
+dives: nearest 2
+
+star A 240 50 Prism
+star B 240 115 Seed
+star C 160 115 Kite
+star D 320 115 Kite
+star E 240 315 Prism
+star F 140 275 Seed
+star G 90 195 Prism
+star H 340 275 Seed
+star I 390 195 Prism
+line A B Dart
+line B C Dart
+line B D Dart
+line B E Kite Dart Kite Dart
+line E F Dart Kite
+line F G Kite
+line E H Dart Kite
+line H I Kite
+wave falls both A A-B B B-C C B-D D
+wave bow left G G-F F F-E E
+wave bow right I I-H H H-E B-E

@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use crate::shown::Shown;
 
 /// The variable that says what a preview's test does: [`LIST`], [`LIVE`] or
-/// the path of a file with an [`Ask`].
+/// the path of a file with an [`Ask`]. [`NO_WINDOW`] is for the app's own
+/// program.
 pub const MODE: &str = "DUKUI_PREVIEW";
 
 /// The preview writes a line that begins with [`LISTED`] and is a
@@ -32,6 +33,15 @@ pub const LIST: &str = "list";
 
 /// The preview runs and speaks over its pipe ([`crate::wire`]).
 pub const LIVE: &str = "live";
+
+/// The app's program runs where no window may open, as `dukovo check` tries
+/// one that works in a terminal: launching a window writes
+/// [`WINDOW_ASKED`] and fails.
+pub const NO_WINDOW: &str = "none";
+
+/// The line a program writes when it launches a window where
+/// [`NO_WINDOW`] allows none.
+pub const WINDOW_ASKED: &str = "dukovo-window: asked";
 
 /// What a line of [`LIST`] begins with, before its JSON.
 pub const LISTED: &str = "dukovo-preview: ";

@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Autumn Oak
+sky 0 #90b8d0 70 #d8c8a0
+disc #d8d0a8 142 16 9
+disc #a87850 30 110 44
+disc #988050 160 112 46
+rect #a89048 -2000 80 4000 2000
+poly #6c4830 86 84 90 58 82 46 90 46 96 52 102 40 108 42 102 58 106 84
+disc #b85830 74 40 20
+disc #c87028 96 22 21
+disc #b85830 118 38 21
+disc #d89838 82 22 13
+disc #d89838 112 22 12
+disc #c87028 64 50 12
+disc #c87028 128 50 12
+disc #a04838 96 40 12
+disc #d89838 110 48 9
+disc #d89838 78 48 8
+line #6c4830 3 96 66 96 40 84 34
+line #6c4830 3 98 52 112 38
+disc #c87028 60 86 3
+disc #b85830 122 90 3
+disc #d89838 130 82 3
+disc #b85830 74 92 3
+disc #c87028 46 74 3

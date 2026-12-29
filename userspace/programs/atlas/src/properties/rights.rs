@@ -274,7 +274,7 @@ impl Properties {
         let who = col![text(name), text(below).caption()].spacing(0.0).width(Length::Fill);
         let icon = sized(icon::decorative(icon), WHO_ICON);
         let line = row![icon, who, value.min_width(CHOICE)].spacing(9.0).align(Align::Center);
-        line.padding(Inset::of(6.0, 9.0))
+        line.padding(Inset::vertical(6.0).horizontal(9.0))
     }
 
     /// "May be run as a program" for files, "Use for everything inside" for

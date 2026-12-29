@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Castle
+sky 0 #384888 50 #9070a0 80 #d89880
+disc #d8d0b0 140 14 9
+disc #c8c8b8 50 14 2
+disc #c8c8b8 118 8 2
+disc #688858 40 124 52
+disc #587850 160 126 54
+disc #78985c 96 140 62
+rect #b0a8a0 70 42 52 38
+rect #c0b8b0 58 26 18 54
+rect #c0b8b0 116 26 18 54
+rect #c0b8b0 87 24 18 30
+poly #b04850 54 26 67 6 80 26
+poly #b04850 112 26 125 6 138 26
+poly #b04850 83 24 96 2 109 24
+rect #b0a8a0 70 36 7 6
+rect #b0a8a0 80 36 7 6
+rect #b0a8a0 105 36 7 6
+rect #b0a8a0 115 36 7 6
+rect #604038 86 60 20 20
+disc #604038 96 60 10
+line #907060 1 96 52 96 80
+rect #e0c060 64 36 6 9
+rect #e0c060 122 36 6 9
+rect #e0c060 93 32 6 9
+rect #e0c060 78 50 5 7
+rect #e0c060 109 50 5 7
+line #c0b8b0 1 67 6 67 0
+poly #d8b038 67 0 76 2 67 4
+poly #c8a878 90 80 102 80 112 96 78 96

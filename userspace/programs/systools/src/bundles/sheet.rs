@@ -14,7 +14,7 @@
 use std::fmt::Write as _;
 
 use manifest::bundle::permissions;
-use manifest::bundle::{Manifest, RunsWith};
+use manifest::bundle::{Manifest, Need, RunsWith};
 
 use dkv::flaws::List;
 use serde::Serialize;
@@ -239,7 +239,7 @@ pub fn write(facts: &Facts<'_>) -> String {
         let _ = writeln!(o, "  It asks for:");
         for (name, request) in m.permissions.iter() {
             let Some(permission) = permissions::find(name) else { continue };
-            let mut what = permission.lets.to_string();
+            let mut what = lets(m, permission, request.need);
             let objects: Vec<String> = request
                 .folders
                 .iter()
@@ -544,6 +544,16 @@ fn flaws_details(facts: &Facts<'_>) -> FlawsDetails {
     FlawsDetails { state, list_made: Some(list.made.clone()), known }
 }
 
+/// The system's words for `permission`, as the bundle of `manifest` asks
+/// for it, `need`ing it or not: an app that works in a terminal is told of
+/// where it can do without the display.
+fn lets(manifest: &Manifest, permission: &permissions::Permission, need: Need) -> String {
+    if manifest.terminal && permission.name == "display" && need == Need::Optional {
+        return format!("{}, though it also works in a terminal without them", permission.lets);
+    }
+    permission.lets.to_string()
+}
+
 fn permission_details(manifest: &Manifest) -> Vec<PermissionDetails> {
     manifest
         .permissions
@@ -552,7 +562,7 @@ fn permission_details(manifest: &Manifest) -> Vec<PermissionDetails> {
             let permission = permissions::find(name)?;
             Some(PermissionDetails {
                 name: name.to_string(),
-                lets: permission.lets.to_string(),
+                lets: lets(manifest, permission, request.need),
                 tier: permission.tier.words().to_string(),
                 need: request.need.word().to_string(),
                 folders: request
@@ -774,6 +784,27 @@ mod tests {
     use super::*;
     use crate::bundles::minisign::SecretKey;
     use dkv::flaws::Severity;
+
+    #[test]
+    fn a_terminal_app_is_said_to_work_without_windows() {
+        let text = manifest::bundle::template("org.example.notes", "Notes", "Example", "MIT");
+        let text = text.replace(
+            "\"permissions\": {}",
+            "\"permissions\": {\"display\": {\"need\": \"optional\"}}",
+        );
+        let mut manifest = manifest::bundle::from_json(&text).unwrap();
+        let said = |manifest: &Manifest| permission_details(manifest)[0].lets.clone();
+        assert_eq!(said(&manifest), "Show windows");
+        manifest.terminal = true;
+        assert_eq!(
+            said(&manifest),
+            "Show windows, though it also works in a terminal without them"
+        );
+        let required = text.replace("\"optional\"", "\"required\"");
+        let mut manifest = manifest::bundle::from_json(&required).unwrap();
+        manifest.terminal = true;
+        assert_eq!(said(&manifest), "Show windows");
+    }
 
     #[test]
     fn the_sheet_says_what_it_asks_for() {

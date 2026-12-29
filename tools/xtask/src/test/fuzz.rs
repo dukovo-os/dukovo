@@ -13,8 +13,9 @@
 //! the changing of the desktop's settings file (ADR 1207), what opens a
 //! file (ADR 1228), the file manager's settings file, what its programs
 //! read of each other (ADR 1224) and the readers of the insides of files
-//! (ADR 1229), docd's lists of a document's versions (ADR 1250), and the
-//! fonts that go into a PDF, which are in `userspace/programs/fuzz`.
+//! (ADR 1229), docd's lists of a document's versions (ADR 1250), the fonts
+//! that go into a PDF, and Rubble Rebound's walls, which are in
+//! `userspace/programs/fuzz`.
 //!
 //! Each target runs for `--seconds` (60 without it) on the corpus kept in
 //! `.cache/fuzz/<target>/`, which starts from the seeds in git under
@@ -36,7 +37,7 @@ use crate::{Args, Context, Ctx, Error, Result};
 
 /// The fuzz targets, each named for the file in the fuzz crate's
 /// `fuzz_targets` folder.
-pub const TARGETS: [&str; 40] = [
+pub const TARGETS: [&str; 41] = [
     "release-list",
     "tuf-root",
     "tuf-targets",
@@ -75,6 +76,7 @@ pub const TARGETS: [&str; 40] = [
     "notification-lines",
     "own-launcher",
     "phone-device",
+    "rubble-wall",
     "sftp-replies",
     "ws-discovery",
 ];

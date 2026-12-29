@@ -1,0 +1,23 @@
+name: The Gate
+moves: still
+dives: sides 2
+
+star A 45 85 Kite
+star B 125 85 Prism
+star C 355 85 Prism
+star D 435 85 Kite
+star E 125 165 Prism
+star F 355 165 Prism
+star G 110 320 Prism
+star H 370 320 Prism
+line A B Dart
+line B C Seed Dart Dart Seed
+line C D Dart
+line B E Kite
+line C F Kite
+line E F Dart Seed Dart
+line E G Kite Dart
+line F H Dart Kite
+wave bow left G G-E E E-B B B-A A
+wave bow right H H-F F F-C C C-D D
+wave falls both B-C E-F
