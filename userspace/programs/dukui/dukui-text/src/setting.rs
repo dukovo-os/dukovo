@@ -144,10 +144,11 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
         families: &stack.families,
         style: &key.style,
         options,
-        direction: Some(&*text)
-            .filter(|_| !options.is_part)
-            .and_then(first_strong)
-            .unwrap_or(options.direction),
+        direction: if options.is_part {
+            options.direction
+        } else {
+            first_strong(&text).unwrap_or(options.direction)
+        },
         weights: &options.weights,
         scale,
         generation: fonts.generation(),
