@@ -239,16 +239,17 @@ pub(crate) const fn line_bit(index: usize) -> u64 {
 
 /// The entry for `virt` in the table at `level` (4 = PML4, 3 = PDPT,
 /// 2 = page directory, 1 = page table) under the PML4 at `root`, creating
-/// tables on the way down (reachable from user mode if `user`), for the
-/// caller to fill: its line counts as in use ([`lines`]).
+/// tables on the way down, for the caller to fill: its line counts as in
+/// use ([`lines`]). For a program's address space, `made` is the count of
+/// its tables: those created are added to it, and user mode reaches them.
 pub(crate) fn entry(
     root: u64,
     virt: u64,
     level: u32,
-    user: bool,
+    made: Option<&AtomicU64>,
 ) -> Result<&'static AtomicU64, MapError> {
     let index = ((virt >> (12 + 9 * (level - 1))) & 0x1ff) as usize;
-    let phys = table_of(root, virt, level, user)?;
+    let phys = table_of(root, virt, level, made)?;
     if let Some(record) = table_record(phys) {
         record.add_table_lines(line_bit(index));
     }
@@ -259,7 +260,13 @@ pub(crate) fn entry(
 /// `virt` under the PML4 at `root`, created as [`entry`] would: for a
 /// caller that goes on to the table's other entries, and notes the lines
 /// it fills.
-pub(crate) fn table_of(root: u64, virt: u64, level: u32, user: bool) -> Result<u64, MapError> {
+pub(crate) fn table_of(
+    root: u64,
+    virt: u64,
+    level: u32,
+    made: Option<&AtomicU64>,
+) -> Result<u64, MapError> {
+    let user = made.is_some();
     let mut table_phys = root;
     for current in ((level + 1)..=4).rev() {
         let index = ((virt >> (12 + 9 * (current - 1))) & 0x1ff) as usize;
@@ -269,6 +276,9 @@ pub(crate) fn table_of(root: u64, virt: u64, level: u32, user: bool) -> Result<u
             let phys = new_table(false)?;
             value = if user { user_table(phys) } else { phys | PRESENT | WRITABLE };
             slot.store(value, Ordering::Relaxed);
+            if let Some(made) = made {
+                made.fetch_add(1, Ordering::Relaxed);
+            }
             if let Some(record) = table_record(table_phys) {
                 record.add_table_lines(line_bit(index));
             }
@@ -365,7 +375,11 @@ pub(crate) fn access_of(entry: u64) -> Access {
 }
 
 fn map_4k(root: u64, virt: u64, phys: u64, flags: u64) -> Result<(), MapError> {
-    entry(root, virt, 1, flags & USER != 0)?.store(phys | flags, Ordering::Relaxed);
+    // A test's page for user mode is in no program's space: nobody asks
+    // for the count of its tables.
+    let made = AtomicU64::new(0);
+    let user = (flags & USER != 0).then_some(&made);
+    entry(root, virt, 1, user)?.store(phys | flags, Ordering::Relaxed);
     Ok(())
 }
 
@@ -373,7 +387,7 @@ fn map_large(root: u64, virt: u64, phys: u64, flags: u64, level: u32) -> Result<
     // In large-page entries the PAT bit moves to bit 12; the kernel maps
     // only write-back memory and the firmware's uncached registers with
     // large pages, and neither needs that bit, so it stays clear.
-    entry(root, virt, level, false)?.store(phys | flags | LARGE, Ordering::Relaxed);
+    entry(root, virt, level, None)?.store(phys | flags | LARGE, Ordering::Relaxed);
     Ok(())
 }
 
@@ -528,7 +542,7 @@ pub fn build_and_switch(use_pcid: bool) {
     // the PML4 never changes and address spaces can share it.
     let window = memory::window();
     for virt in [window, window + memory::WINDOW_SIZE - 1] {
-        entry(root, virt, 3, false).unwrap_or_else(|e| fail(e));
+        entry(root, virt, 3, None).unwrap_or_else(|e| fail(e));
     }
     state.window.init(window, window + memory::WINDOW_SIZE);
 
@@ -621,7 +635,7 @@ pub(crate) fn share_kernel_pages(root: u64, range: Range<u64>, access: Access) {
 
 /// Makes the PDPT for `virt` under the PML4 at `root`, unless there is one.
 pub(crate) fn reserve_slot(root: u64, virt: u64) {
-    entry(root, virt, 3, false).expect("out of memory for page tables");
+    entry(root, virt, 3, None).expect("out of memory for page tables");
 }
 
 /// Physical address of the kernel's PML4, for the AP trampoline and new
@@ -802,7 +816,7 @@ pub fn map_area_page(virt: usize, phys: u64) -> Result<(), AllocError> {
     let (start, end) = state.window.window();
     assert!((start..end).contains(&virt), "mapping {virt:#x}: not in the mapping window");
     let flags = leaf_flags(&state, Access::ReadWrite, Cache::WriteBack);
-    let slot = entry(state.pml4, virt, 1, false).map_err(|_| AllocError)?;
+    let slot = entry(state.pml4, virt, 1, None).map_err(|_| AllocError)?;
     assert!(slot.load(Ordering::Relaxed) == 0, "mapping {virt:#x}: mapped already");
     slot.store(phys | flags, Ordering::Relaxed);
     Ok(())

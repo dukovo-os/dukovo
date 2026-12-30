@@ -27,7 +27,7 @@
 
 use alloc::sync::Weak;
 
-use radix_sync::{Mutex, MutexGuard};
+use radix_sync::{Mutex, MutexGuard, Once};
 
 use crate::mem::{self, Alloc, KArc, KVec};
 use crate::{Result, Wanted};
@@ -38,6 +38,15 @@ const BATCH: usize = 32;
 /// How many entries a table may hold before those of nodes that ended are
 /// looked for, however few are in use.
 const FEW: usize = 128;
+
+/// Whether anyone but the caller holds the node that `me` leads to. A sync
+/// asks it of a file whose last name is gone, which it holds itself: while
+/// a program has the file open or mapped, its changed pages are written
+/// back as any file's are, so that they can be dropped when memory is
+/// short; without one, they go with it unwritten.
+pub fn in_use<N>(me: &Once<Weak<N, Alloc>>) -> bool {
+    me.get().is_some_and(|me| me.strong_count() > 1)
+}
 
 /// The nodes in use, by the number `K` that a file has on its filesystem.
 pub struct Nodes<K, N>(Mutex<Table<K, N>>);

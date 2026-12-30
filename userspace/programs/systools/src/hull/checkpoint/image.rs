@@ -391,7 +391,7 @@ pub struct Region {
     /// page there.
     pub offset: u64,
     /// For shared pages, their token: mappings with one token map the same
-    /// pages.
+    /// pages. For a shared mapping of a file, the number its node had.
     pub token: u64,
     /// What it maps.
     pub kind: Mapping,
@@ -454,6 +454,10 @@ pub enum Mapping {
     SharedAnonymous,
     MemoryFile,
     Segment,
+    /// A shared mapping of a file on a disk or in a tmpfs, whose pages are
+    /// the file's: the image has only where it is, and a restore maps the
+    /// file its path leads to.
+    SharedFile,
     Vdso,
     /// The clock page and the clock offsets page below the vDSO, which
     /// `map_vdso` maps with it.
@@ -1002,13 +1006,17 @@ fn check_memory(
             return Err(format!("the mapping {start:#x}-{end:#x} is out of order or of no pages"));
         }
         last_end = end;
-        if region.kind == Mapping::PrivateFile && region.path.is_none() {
+        let of_file = matches!(region.kind, Mapping::PrivateFile | Mapping::SharedFile);
+        if of_file && region.path.is_none() {
             return Err(format!("the mapping at {start:#x} maps a file and names none"));
         }
         if region.kind == Mapping::Vdso && !vdso {
             return Err(format!("the mapping at {start:#x} is a vDSO, and the image names none"));
         }
-        let pageless = matches!(region.kind, Mapping::Segment | Mapping::Vdso | Mapping::Clock);
+        let pageless = matches!(
+            region.kind,
+            Mapping::Segment | Mapping::SharedFile | Mapping::Vdso | Mapping::Clock
+        );
         if pageless && !region.runs.is_empty() {
             return Err(format!("the mapping at {start:#x} has pages, which its kind has not"));
         }

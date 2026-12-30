@@ -1057,7 +1057,7 @@ fn a_freeze_that_does_not_hold_thaws_and_says_so() {
 fn each_refusal_names_what_and_leaves_the_container_running() {
     // What each case changes in the container.
     type Change = fn(&mut Vec<Proc>);
-    let cases: [(&str, Change, &str); 7] = [
+    let cases: [(&str, Change, &str); 9] = [
         (
             "stray",
             |p| {
@@ -1097,6 +1097,21 @@ fn each_refusal_names_what_and_leaves_the_container_running() {
             "segment",
             |p| p[2].areas.push(area(0x100_0000, 1, RegionKind::Segment, b"")),
             "process 2 maps a System V segment at 0x1000000 that is not of an IPC namespace",
+        ),
+        (
+            "removed",
+            |p| {
+                let flags = RegionFlags::DELETED.bits() | RegionFlags::MAY_WRITE.bits();
+                let region = area(0x100_0000, 1, RegionKind::SharedFile, b"/data/old.db");
+                p[1].areas.push(Area { flags, ..region });
+            },
+            "process 1 maps /data/old.db at 0x1000000, a file that was removed",
+        ),
+        (
+            // The fake has no file there.
+            "moved",
+            |p| p[1].areas.push(area(0x100_0000, 1, RegionKind::SharedFile, b"/data/new.db")),
+            "process 1 maps /data/new.db at 0x1000000, a file that is no longer at that path",
         ),
         (
             "vdso",
@@ -1853,6 +1868,58 @@ fn a_chain_restores_shared_pages_a_forks_heap_and_a_memory_file_no_process_holds
     fake.after(made, &format!("write_file {slot} 0 0 {size}"));
     let sized = fake.after(made, &format!("set_size {slot} {size}"));
     fake.after(sized, &format!("seal {slot} {}", Seals::WRITE.bits()));
+}
+
+#[test]
+fn a_shared_mapping_of_a_file_is_made_again_from_the_file_at_its_path() {
+    const DATABASE: u64 = 0x100_0000;
+    const PATH: &[u8] = b"/data/app.db";
+    // Process 1 maps a database to write and, with one of its pages, only
+    // to read; process 2 has it open to read alone.
+    let mut processes = container();
+    let writes = RegionFlags::MAY_WRITE.bits();
+    let database = Area { token: 7, ..area(DATABASE, 4, RegionKind::SharedFile, PATH) };
+    let read = Area {
+        rights: 1,
+        offset: 2 * PAGE_SIZE,
+        ..area(DATABASE + 8 * PAGE_SIZE, 1, RegionKind::SharedFile, PATH)
+    };
+    processes[1].areas.push(Area { flags: writes, ..database.clone() });
+    processes[1].areas.push(Area { flags: writes, token: 7, ..read.clone() });
+    processes[2].areas.push(Area { token: 7, ..read });
+    // One that leads elsewhere is refused, and says where it was.
+    let mut fake = Fake::new(processes);
+    fake.nodes.insert(PATH.to_vec(), 8);
+    let (done, _) = checkpoint(&mut fake, &request(Options::default()), "shared-file-other");
+    let why = done.unwrap_err();
+    assert!(why.contains("maps /data/app.db at 0x1000000, a file that is no longer"), "{why}");
+
+    fake.nodes.insert(PATH.to_vec(), 7);
+    let (done, dir) = checkpoint(&mut fake, &request(Options::default()), "shared-file");
+    done.unwrap();
+    // Its pages are the file's: none is saved, nor is the file's digest.
+    assert!(!fake.has(&format!("save_pages 1 {DATABASE:#x}")), "{:#?}", fake.calls());
+    assert!(!fake.has("digest /data/app.db"), "{:#?}", fake.calls());
+    let image = Image::read(&open(&dir)).unwrap();
+    let region = image.processes[0].memory.regions.iter().find(|r| r.start == DATABASE).unwrap();
+    assert_eq!((region.kind, region.runs.len()), (Mapping::SharedFile, 0));
+
+    let (restored, fake) = restore_image(&image, open(&dir), false, None);
+    restored.unwrap();
+    let opened = fake.system.all("make open /data/app.db");
+    assert_eq!(opened.len(), 2, "{opened:#?}");
+    let mut maps = fake.system.all("map ");
+    maps.retain(|call| call.contains("shared: true"));
+    assert_eq!(maps.len(), 3, "{maps:#?}");
+    let slot = |call: &str| call.rsplit(' ').next().unwrap().to_string();
+    let to_write = format!("shared: true, file: {}, offset: ", slot(opened[0]));
+    let to_read = format!("shared: true, file: {}, offset: {}", slot(opened[1]), 2 * PAGE_SIZE);
+    assert!(maps[0].contains(&format!("{to_write}0")), "{maps:#?}");
+    assert!(maps[1].contains(&format!("{to_write}{}", 2 * PAGE_SIZE)), "{maps:#?}");
+    assert!(maps[2].contains(&to_read), "{maps:#?}");
+    for file in &opened {
+        assert!(fake.has(&format!("close {}", slot(file))), "{file}");
+    }
 }
 
 #[test]

@@ -104,12 +104,6 @@ $ devbox run work -- cargo build
 $ devbox remove work --force
 ```
 
-# NOTES
-
-*dnf* and *rpm* do not work in a container yet: they end with "disk I/O
-error", as their package database needs memory that programs share through a
-file. A Fedora devbox has the programs of its image alone.
-
 # FILES
 
 _/system/resources/devbox/init_

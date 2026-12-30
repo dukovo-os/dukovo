@@ -7,7 +7,7 @@
 //! (`userspace/posix/linux/checkpoint-probe.c`), and two native programs of
 //! the image, `checkpoint-guard` and `checkpoint-confined`.
 //!
-//! The probe makes 35 kinds of state (threads, memory of every kind, pipes,
+//! The probe makes 36 kinds of state (threads, memory of every kind, pipes,
 //! Unix and TCP and UDP sockets, event files, timers, locks, System V
 //! objects, a pseudo-terminal, a seccomp filter, clocks, and more). When it
 //! gets USR1 it says, for each, a line that starts with `probe: PASS`, FAIL
@@ -33,8 +33,9 @@
 //! that is checkpointed and left running stays paused; what is refused, each
 //! time with the container still there or not made: a lock or a TCP
 //! connection without the option that carries it, a ping socket, a hull exec
-//! process, a restore without the options, an image of a newer format or a
-//! truncated record, and a bundle whose filter is not the image's; and Podman
+//! process, a file that a program maps and another replaced, a restore without
+//! the options, an image of a newer format or a truncated record, and a bundle
+//! whose filter is not the image's; and Podman
 //! (a checkpoint refused, with the container running on, while a published
 //! port's stream to a native client and a connection to the machine go
 //! through the machine's own stacks, container checkpoint and restore, a
@@ -70,7 +71,7 @@ const RUN_SECONDS: u64 = 1500;
 /// The test.
 pub const CASE: Case = Case {
     name: "containers-checkpoint",
-    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 35 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; a native program that confined itself and runs code from sealed memory files is confined after a restore as before; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, a volume that goes with an export shows each file's owner and mode as before, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
+    about: "A container is checkpointed and restored (ADRs 0952 to 0959): the guard program shows that a plain program cannot restore a file it did not just make, one that is used or shared, or a Unix socket whose peer is another user, and that a pty instance stops at its limit; a probe that makes 36 kinds of state (threads, memory of every kind, pipes, Unix, TCP and UDP sockets, event files, timers, locks, System V objects, a pty, a seccomp filter, clocks) says PASS for each before a hull checkpoint and after a hull restore ten seconds later, the container is checkpointed and restored a second time, the dump and restore logs say frozen, settled, wrote, stopped, done, made and restored, the clocks' gap shows the time away and memory is within 5%; a native program that confined itself and runs code from sealed memory files is confined after a restore as before; podman refuses a checkpoint while a published port's stream and a connection to the machine go through the machine's own stacks and the container runs on, podman container checkpoint and restore bring a container back after 10 s, --leave-running, --export and --import twice from one export with the image's owners on the import's files, --pre-checkpoint and --with-previous write fewer pages the second time, a volume that goes with an export shows each file's owner and mode as before, and a container with a terminal is restored; a restore that cannot get its static IP leaves no container in Podman's list as paused nor in Hull's; a paused container checkpointed with --leave-running stays paused; a lock or a TCP connection without its option, a ping socket, a file that was replaced while a program maps it, a hull exec process, a restore without the options, an image of a newer format, a truncated record and another seccomp bundle are refused with the container still there or not made",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "",
@@ -94,7 +95,7 @@ const PROBE_C: &str = include_str!("../../../../../userspace/posix/linux/checkpo
 const SCRIPT: &str = r#"seconds=120
 # stamp: the seconds since the step began that Hull's logs put before a line.
 stamp='^\([0-9]{2,}\.[0-9]{6}\) '
-all="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
+all="threads credentials memory-pattern memory-fork memory-shared memory-memfd memory-private-file memory-shared-file numbers children groups pipe unix-stream unix-seqpacket unix-datagram unix-listener eventfd timerfd signalfd pidfd inotify handlers timers deleted-file locks proc-file settings sysv tcp udp pty in-flight serve outside seccomp clocks"
 unpack
 # fresh NAME: empty folders for the probe's files, the image and the logs.
 fresh() {
@@ -363,6 +364,15 @@ else
 	pass pg-no-socket "the probe has no ping socket here: $(tail -n 1 "$out/pg.log")"
 fi
 down pg
+# A file that a program maps, and that another took the place of, is not
+# what a restore would find at its path: refused.
+probe_bundle rp 'hold replaced /state' || fail rp-bundle "no bundle"
+launch rp
+waits rp-ready 30 grep -x 'hold: replaced ready' "$out/rp.log"
+hull_dump rp
+refused rp-replaced "a file that was removed, which no restore finds"
+if running rp; then pass rp-continues "state says running"; else fail rp-continues "the container ended"; fi
+down rp
 # A process that hull exec started is the keeper's child: refused.
 probe_bundle ex 'run /state' || fail ex-bundle "no bundle"
 launch ex
@@ -681,7 +691,7 @@ mod tests {
     #[test]
     fn the_scripts_items_are_the_probes_in_its_order() {
         let items = probe_items();
-        assert_eq!(items.len(), 35);
+        assert_eq!(items.len(), 36);
         let listed = SCRIPT
             .lines()
             .find_map(|line| line.strip_prefix("all=\""))
@@ -771,6 +781,7 @@ mod tests {
             "the image holds a lock: restore with --file-locks",
             "which a newer Hull writes",
             "was started by",
+            "a file that was removed, which no restore finds",
         ] {
             assert!(hull.contains(words), "{words}");
             let wanted = words.split("--").next().unwrap().trim_end_matches([':', ' ']);
@@ -800,7 +811,7 @@ mod tests {
         ] {
             assert!(guard.contains(&format!("\"{check}\"")), "{check}");
         }
-        for arguments in ["run /state", "hold lock /state", "hold tcp /state", "hold ping /state", "write 64", "--serve 8081", "--outside $gateway 7010"] {
+        for arguments in ["run /state", "hold lock /state", "hold tcp /state", "hold ping /state", "hold replaced /state", "write 64", "--serve 8081", "--outside $gateway 7010"] {
             assert!(SCRIPT.contains(arguments), "{arguments}");
         }
     }

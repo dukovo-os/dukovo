@@ -34,6 +34,12 @@
             "type": "string",
             "pattern": "^(/(\\.?[^/.\\u0000][^/\\u0000]*|\\.\\.[^/\\u0000]+)?)+$"
           },
+          "inode": {
+            "title": "Folder's number",
+            "description": "The number of that folder on its drive, which share(1) writes down. A folder that is another now is not shared. Leave it out if you change the folder by hand.",
+            "type": "integer",
+            "minimum": 0
+          },
           "comment": {
             "title": "Comment",
             "description": "Shown beside the name in a PC's list of shares: one line of at most 256 characters.",

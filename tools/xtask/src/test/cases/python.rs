@@ -25,7 +25,8 @@
 //! python3.12, and a folder whose .python-version says 3.12 runs 3.12 as
 //! python3. A virtual environment has a pip of its own, which takes wheels
 //! for Dukovo and none for Linux, and pip3 runs. A part of CPython's test
-//! suite passes, ctypes among it; the lab's test runs the whole of it.
+//! suite passes, ctypes, mapped files and SQLite's databases among it; the
+//! lab's test runs the whole of it.
 
 use super::super::*;
 use super::go_toolchain::succeeds;
@@ -61,9 +62,11 @@ const FIRST_RUN_SECONDS: u64 = 120;
 
 /// Test files of CPython's suite that pass on Radix and take seconds
 /// each under emulation: the language, its compression and hashing
-/// modules, select, paths, terminals and ctypes.
+/// modules, select, paths, terminals, ctypes, mapped files, and the
+/// databases of dbm and shelve, which keep SQLite's write-ahead log.
 const SUITE: &str = "test_grammar test_re test_zlib test_bz2 test_lzma test_zstd test_hashlib \
-                     test_select test_pathlib test_pty test_ctypes";
+                     test_select test_pathlib test_pty test_ctypes test_mmap test_dbm \
+                     test_dbm_sqlite3 test_shelve";
 
 /// Dukovo's root on a copy of the test image with room after it, since the
 /// 512 MiB of an image do not hold the system and both lines, and the bundles

@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0952. A container is checkpointed by records the kernel reads and makes again, and Hull writes the image
 
-- Status: Accepted
+- Status: Accepted; shared mappings of files on disks since
+  [1423](1423-a-checkpoint-keeps-where-a-shared-mapping-s-file-is.md)
 - Date: 2026-12-12
 
 ## Context

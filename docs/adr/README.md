@@ -78,7 +78,7 @@ their pull requests conflicted.
 | [0057](0057-hierarchy-proc-and-sys.md) | Spark builds the directory hierarchy; /proc and /sys are plain text, with Linux's layout where both have a thing | Accepted |
 | [0058](0058-kernel-stack-frame-budget.md) | Every kernel function's stack frame is held to 2 KiB, checked after every release build | Accepted; a program's threads have 32 KiB kernel stacks since [0523](0523-a-program-s-threads-have-32-kib-kernel-stacks.md); a debug kernel has a budget too since [1345](1345-the-debug-kernel-is-the-release-kernel-with-its-checks-on.md) |
 | [0059](0059-file-operations-fast-paths.md) | A path with no `..` is walked without a chain, each mount filters its mount points, and a file method looks its capability up once | Accepted |
-| [0060](0060-anonymous-memory-in-the-kernel.md) | Anonymous memory is the kernel's: made when touched, charged to the domain, and shared copy-on-write after a fork | Accepted |
+| [0060](0060-anonymous-memory-in-the-kernel.md) | Anonymous memory is the kernel's: made when touched, charged to the domain, and shared copy-on-write after a fork | Accepted; shared mappings of files since [1420](1420-a-shared-mapping-of-a-file-is-the-pages-of-its-cache.md), page tables since [1422](1422-page-tables-count-toward-a-memory-limit-and-mapped-files-do-not.md) |
 | [0061](0061-posix-process-tree-in-the-kernel.md) | The kernel keeps POSIX's process tree, groups and sessions, beside the capabilities | Accepted |
 | [0062](0062-signals-in-the-kernel.md) | The kernel delivers signals on the way back to user mode, with Linux's numbers and frame | Accepted |
 | [0063](0063-fork-and-exec.md) | fork copies what may be copied, and exec loads a program from a file into a fresh address space | Accepted |
@@ -128,7 +128,7 @@ their pull requests conflicted.
 | [0107](0107-the-gate-is-parity-and-measures-again.md) | The performance gate is parity with Linux, and an operation over it is measured again on both systems | Accepted |
 | [0108](0108-the-registry-under-the-store-lock.md) | The object registry is guarded by the capability store's lock | Accepted |
 | [0109](0109-a-doorbell-for-late-shootdown-answers.md) | Under KVM, a CPU that answers a TLB shootdown late gets a faster timer while it runs | Accepted |
-| [0110](0110-shared-mappings-keep-their-pages.md) | A shared mapping keeps its pages in one place, which also names the futex words in it | Accepted |
+| [0110](0110-shared-mappings-keep-their-pages.md) | A shared mapping keeps its pages in one place, which also names the futex words in it | Accepted; a file's since [1420](1420-a-shared-mapping-of-a-file-is-the-pages-of-its-cache.md) |
 | [0111](0111-one-queue-for-every-disk.md) | Every disk's requests go through one queue, and block devices are read and written raw | Accepted |
 | [0112](0112-ahci-from-the-specification.md) | SATA disks through AHCI, written from Intel's specification, in a crate without unsafe code | Accepted |
 | [0113](0113-plain-names-for-the-root-folders.md) | The root's folders have plain names, and Unix's names are hidden links to them | Accepted |

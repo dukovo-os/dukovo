@@ -458,7 +458,9 @@ impl Shared {
             return Ok(Answer::NotWritten(why));
         }
         if let Some(file) = file {
-            fs::write(file, text)?;
+            let place = self.theirs(Path::new(file))?;
+            fs::write(place, text)?;
+            self.looks(Path::new(file));
         }
         Ok(Answer::Written(self.known().texts.len() as u64))
     }

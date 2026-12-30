@@ -101,7 +101,8 @@ Every page a space maps is charged to its domain once, so a fork charges
 the child's domain for everything up front and a domain's limit bounds
 what its programs can touch; a shared mapping's pages are also charged
 to the domain of the space that made it, while it lasts, so that a page
-no space maps at the moment still counts.
+no space maps at the moment still counts. The page tables that map them
+are charged as well (ADR 1422).
 
 `exec` and `mmap` of a file map the file's pages as the process's own
 copy, filled when touched (ADR 0060). A file that cannot change, as the
@@ -114,9 +115,22 @@ pages are kept only while no handle may write it, and while they are,
 an open to write it or cut it fails with ETXTBSY. A write after `mprotect`, and
 the kernel's relocation of a new program, copy a kept page first, so it
 is never written in place; a region's end frees the kept pages it
-spanned that no space maps any more. A shared writable mapping of a
-file needs the page cache to map its own pages, and is refused until
-then.
+spanned that no space maps any more.
+
+A shared mapping of a file shows the pages of the file's cache
+themselves (ADR 1420; the [storage note](storage.md) has the cache's
+side). `memory/file.rs` keeps it: the region's `FileMap` names the file
+and a window in the cache's list of them, by which the cache takes write
+access or the entries away. The frames are the cache's, so an entry adds
+nothing to a frame's count of sharers and nothing to the space's charge,
+and `fork` copies no entry: the child faults its own in. A fault takes
+the spaces' locks only to look the region up and to put the entry in. In
+between, with no lock of the space held, it reads the page from the disk
+or, for a store, has the filesystem take room for it and marks it dirty,
+all under the lock of the file's cache; then it looks the region up again
+and starts over if it changed. A store that the filesystem refuses, or a
+page past the end, is SIGBUS, and EFAULT or a short count for a copy by
+the kernel.
 
 A fault that does not write a page of a shared mapping, or a kept page
 of a file, also maps the pages around it that are there already, as
@@ -1051,14 +1065,11 @@ ring and reporting it.
 
 ## Known limits
 
-- A shared writable mapping of a file fails with ENODEV, and `msync` has
-  nothing to write back: file mappings are private copies until the page
-  cache maps its own pages. A file in `/dev/shm` is the exception: its
-  pages are shared ones, which every mapping of it shares (ADR 0490). A
-  read-only shared mapping of another file is the process's copy, and
-  `mprotect` cannot make it writable (EACCES). SQLite's WAL index
-  between connections and its memory-mapped I/O need such mappings (ADR
-  0511).
+- A shared writable mapping of a file that a program serves (FUSE) fails
+  with ENODEV: the kernel keeps no pages of it. A read-only one is the
+  process's copy, and `mprotect` cannot make it writable (EACCES).
+- While a file's dirty pages are written to the disk, a first store to
+  one of its clean pages waits, as `read` and `write` of the file do.
 - `clock_gettime`, and `gettimeofday` and `time` on it, read the clock
   page through the vDSO, without a call, where the kernel shares its
   counter (ADR 0616); a process's or thread's CPU clock is a call.

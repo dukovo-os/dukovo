@@ -24,7 +24,7 @@ use crate::chunk::kind;
 use crate::fs::BtrfsFs;
 
 /// How many writes through `disk` had: one a superblock.
-fn throughs(disk: &CrashDisk) -> usize {
+pub(super) fn throughs(disk: &CrashDisk) -> usize {
     disk.ops().iter().filter(|op| matches!(op, Op::Through(..))).count()
 }
 
@@ -62,7 +62,7 @@ fn put_model(model: &mut Model, path: &str, offset: usize, data: &[u8]) {
 
 /// What each count of writes through `disk` keeps, cut anywhere: mounted
 /// (which replays the log) it reads that, and `btrfs check` passes.
-fn every_cut_keeps(disk: &CrashDisk, states: &BTreeMap<usize, Model>, seed: u64) {
+pub(super) fn every_cut_keeps(disk: &CrashDisk, states: &BTreeMap<usize, Model>, seed: u64) {
     let ops = disk.ops();
     let mut cuts: BTreeSet<usize> = BTreeSet::new();
     let mut random = XorShift(seed);

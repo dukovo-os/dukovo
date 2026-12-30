@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0490. Shared memory is a filesystem, which keeps System V IPC too
 
-- Status: Accepted
+- Status: Accepted; files outside `/dev/shm` can be mapped shared to write since
+  [1420](1420-a-shared-mapping-of-a-file-is-the-pages-of-its-cache.md)
 - Date: 2026-11-11
 
 ## Context
