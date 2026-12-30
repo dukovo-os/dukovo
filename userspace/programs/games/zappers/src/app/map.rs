@@ -9,10 +9,10 @@
 //! and a press chooses a figure, twice to play it.
 
 use dukui::access::{Action, Role, State};
-use dukui::layout::{Circle, Path, Point, Rect, Size, Vector};
+use dukui::layout::{Circle, Path, Point, Rect, RoundedRect, Size, Vector};
 use dukui::menu;
 use dukui::prelude::*;
-use dukui::render::{Cap, Painter, StrokeStyle, Transform};
+use dukui::render::{Cap, Painter, Shadow, StrokeStyle, Transform};
 use dukui::style::Color;
 use dukui::widget::{KeyEvent, PointerButton, PointerEvent, PointerPhase};
 use dukui::{CanvasCx, CanvasNode, double_tap_at};
@@ -205,10 +205,17 @@ fn draw(painter: &mut Painter<'_>, cx: &CanvasCx<'_, '_>, shows: &Shows) {
         let words = cx.layout_text(&shows.names[usize::from(stage) - 1], &style, None);
         let under = lay.figure() / 2.0 + if stage == shows.ring { 5.0 } else { 1.0 };
         let at = middle + Vector::new(-words.width() / 2.0, under);
-        if look == Look::Night {
+        let beyond = PALETTE.stars.beyond;
+        if look == Look::Night && is_reached && lay.unit >= NAMED {
             // A shade behind the words, for the brighter parts of the sky.
-            let shade = PALETTE.stars.beyond.with_alpha(0.55);
+            let shade = beyond.with_alpha(0.55);
             cx.draw_text(painter, &words, at + Vector::new(0.0, 1.0), shade);
+        } else if look == Look::Night {
+            // A number alone, small or of a figure to come, needs more of a
+            // shade where a star shines behind it.
+            let ground = Rect::new(at, Size::new(words.width(), words.height())).outset(2.0);
+            let shade = Shadow::new(Vector::default(), 8.0, beyond.with_alpha(0.9));
+            painter.shadow(&RoundedRect::new(ground, words.height() / 2.0), &shade);
         }
         cx.draw_text(painter, &words, at, color);
     }

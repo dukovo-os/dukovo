@@ -434,7 +434,7 @@ fn material_row(material: Material, is_chosen: bool) -> Element<BuilderCommand> 
 
 fn place_card(place: Place, is_chosen: bool) -> Element<BuilderCommand> {
     let style = TextStyle::body().size(11.5);
-    let name = text(place.label()).style(style).single_line().text_align(TextAlign::Center);
+    let name = text(place.label()).style(style).text_align(TextAlign::Center);
     let picture = scenes::place(place).height(Length::Fixed(40.0));
     let card = card(name.width(Length::Fill)).picture(picture);
     // They lie on the pane, which has no scene behind it to stand out from.

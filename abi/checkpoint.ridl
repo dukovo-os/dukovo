@@ -140,6 +140,9 @@ flags RegionFlags: u32 {
     no_dump = 2;
     /// A fork gives the child none of it (`MADV_DONTFORK`).
     no_fork = 3;
+    /// The memory file it maps is sealed with `write` (radix-file(2)). A
+    /// file that a process holds has its seals in its own record too.
+    sealed = 4;
 }
 
 /// One mapping, as `regions` writes it: this, then the path and then the

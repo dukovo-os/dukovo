@@ -104,6 +104,8 @@ static const struct test TESTS[] = {
 		{"libgit2", NULL, LIBGIT2},
 		// Memory files and their seals (ADR 0614).
 		{"memfd", NULL, NULL},
+		// What the C library hands a program with a malloc() of its own.
+		{"ownmalloc", NULL, NULL},
 		// inotify's watch files (ADR 0615).
 		{"inotify", NULL, NULL},
 		// The kernel's own files: eventfd, timerfd, signalfd and pidfd (ADR 0613).
@@ -112,6 +114,8 @@ static const struct test TESTS[] = {
 		{"numbers", NULL, NULL},
 		// User maps and the owner records they show (ADR 0632).
 		{"users", NULL, NULL},
+		// A process that confines itself (ADR 1400).
+		{"confine", NULL, NULL},
 };
 
 enum { COUNT = sizeof(TESTS) / sizeof(TESTS[0]) };

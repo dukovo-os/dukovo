@@ -306,8 +306,8 @@ Directory descriptors (`openat`) go to the kernel with their capability,
 beneath which `..` fails with `outside` (EXDEV). So the C library notes
 the path, beneath the root, by which each directory descriptor was
 opened (ADR 0089), copies it with the descriptor on `dup`, and forgets
-it on `close`: a path with a `..` beneath a descriptor goes to the
-kernel from the root by that path, and `fchdir` changes to it. A
+it on `close`: a path that leads out of a descriptor's directory by a `..`
+goes to the kernel from the root by that path, and `fchdir` changes to it. A
 descriptor from before exec has none, so `..` above it still fails
 with EXDEV and `fchdir` with ENOSYS.
 
@@ -315,7 +315,10 @@ with EXDEV and `fchdir` with ENOSYS.
 `/devices/stderr`, and the same names in `/dev`, are the C library's
 (ADRs 0084 and 0113): `open`, `stat` and `access` match the resolved
 path and work on the descriptor, as `dup` and `fstat` do, since no
-filesystem differs from one process to the next.
+filesystem differs from one process to the next. A path that goes on from
+such a name (`/devices/fd/5/data`) is resolved beneath the directory that
+the descriptor holds, which is how a process without a root gives a library
+a path (ADR 1403).
 
 ## Pipes
 
@@ -474,7 +477,10 @@ one of each pair. The `read` and `write` filters watch the description
 in the slot `ident` names, less the call's base: a pipe, a socket, a
 terminal, a device that `poll` waits for, or a notification. A file or a
 directory, always ready, cannot be watched (`add` fails with EPERM, as
-Linux's `epoll_ctl` does), nor can another event queue (EINVAL). The
+Linux's `epoll_ctl` does). Another event queue can be watched for reading:
+it is ready while a `wait` on it would return an event, and a watch put on
+its ring is a change of it, which climbs to the queues above, five of them
+at the most (ADR 1402). The
 `user` filter watches an event of the program's own, which a change with
 `USER_TRIGGER` makes ready, and whose flags and value the changes set. A
 watch holds its description weakly, so that watching keeps nothing open:
@@ -1068,8 +1074,7 @@ ring and reporting it.
   children do not inherit it. A delete names the watch by its `ident`
   and `filter`, so one whose descriptor has closed is deleted, where BSD
   says EBADF; if its description has gone too, the delete says ENOENT,
-  as for a watch the queue does not hold. An event queue cannot watch
-  another.
+  as for a watch the queue does not hold.
 - A directory descriptor's path is the one it was opened by, and one from
   before exec has none (ADR 0089); `getcwd` is the C library's string.
 - Hard links, named pipes, device nodes and socket names work on tmpfs

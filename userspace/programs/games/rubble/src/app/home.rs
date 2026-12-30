@@ -167,7 +167,7 @@ fn level_card(level: u8, width: f64, is_chosen: bool, is_reached: bool) -> Eleme
             .style(style.clone().weight(Weight::Semibold))
             .single_line()
             .shrink_priority(1),
-        text(name).style(style).single_line(),
+        text(name).style(style),
     ]
     .spacing(if is_reached { 4.0 } else { 2.0 });
     let card = card(words)

@@ -256,8 +256,8 @@ pub use gesture::{Gesture, LongPress, Pan, Panned, long_press, long_press_at, pa
 pub use icon::icon;
 pub use keys::{Iter as KeysIter, Keys};
 pub use layout::{
-    Adaptive, FieldFit, Inset, Pane, Room, Split, adaptive, col, pane, responsive, row, row_ends,
-    split, stack, wrap,
+    Adaptive, FieldFit, Inset, Pane, Room, Split, adaptive, col, first_fit, pane, responsive, row,
+    row_ends, split, stack, wrap,
 };
 pub use memory::TrimLevel;
 pub use model::{Model, Read, Shared};

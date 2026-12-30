@@ -3,11 +3,11 @@
 
 // POSIX threads: creating and joining them, mutexes and condition
 // variables, whose signals all arrive, thread-local storage, detached
-// threads, signals to a thread, a heap that the child of a fork can use,
-// thread names, descriptors two threads open at once, the memory of
-// threads that have ended, which the process gets back, a process that
-// exits while another of its threads spins, and signals to threads that
-// move from CPU to CPU.
+// threads, where a thread's stack is, signals to a thread, a heap that the
+// child of a fork can use, thread names, descriptors two threads open at
+// once, the memory of threads that have ended, which the process gets
+// back, a process that exits while another of its threads spins, and
+// signals to threads that move from CPU to CPU.
 
 #include <fcntl.h>
 #include <pthread.h>
@@ -267,6 +267,62 @@ static void lives(void) {
 	pthread_attr_destroy(&attr);
 	// The first thread has the process's number, as on Linux.
 	CHECK(gettid() == getpid());
+}
+
+// What pthread_getattr_np says of the calling thread's stack: a range that
+// holds this call's frame.
+static void own_stack(char **lowest, size_t *size, size_t *guard) {
+	pthread_attr_t attr;
+	void *address = NULL;
+	CHECK(pthread_getattr_np(pthread_self(), &attr) == 0);
+	CHECK(pthread_attr_getstack(&attr, &address, size) == 0);
+	CHECK(pthread_attr_getguardsize(&attr, guard) == 0);
+	CHECK(pthread_attr_destroy(&attr) == 0);
+	*lowest = address;
+	char *here = __builtin_frame_address(0);
+	CHECK(here > *lowest && here < *lowest + *size);
+}
+
+static void *touches_its_stack(void *argument) {
+	size_t *asked = argument;
+	char *lowest;
+	size_t size, guard;
+	own_stack(&lowest, &size, &guard);
+	CHECK(size == *asked && guard > 0);
+	// Its lowest byte is the thread's to use, not the guard's.
+	*(volatile char *)lowest = 1;
+	return NULL;
+}
+
+static void *given_a_stack(void *argument) {
+	char *lowest;
+	size_t size, guard;
+	own_stack(&lowest, &size, &guard);
+	CHECK(lowest == argument && guard == 0);
+	return NULL;
+}
+
+static void stacks(void) {
+	char *lowest;
+	size_t size, guard;
+	own_stack(&lowest, &size, &guard);
+	CHECK(size >= 1 << 20);
+	pthread_attr_t attr;
+	pthread_t thread;
+	size_t asked = 256 << 10;
+	CHECK(pthread_attr_init(&attr) == 0);
+	CHECK(pthread_attr_setstacksize(&attr, asked) == 0);
+	CHECK(pthread_create(&thread, &attr, touches_its_stack, &asked) == 0);
+	CHECK(pthread_join(thread, NULL) == 0);
+	// A stack of the caller's own has no guard.
+	void *mine_to_give = mmap(NULL, asked, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(mine_to_give != MAP_FAILED);
+	CHECK(pthread_attr_setstack(&attr, mine_to_give, asked) == 0);
+	CHECK(pthread_create(&thread, &attr, given_a_stack, mine_to_give) == 0);
+	CHECK(pthread_join(thread, NULL) == 0);
+	CHECK(munmap(mine_to_give, asked) == 0);
+	CHECK(pthread_attr_destroy(&attr) == 0);
 }
 
 static volatile pthread_t caught_on;
@@ -732,6 +788,7 @@ int main(void) {
 	RUN(conditions_end);
 	RUN(signals_wrap);
 	RUN(lives);
+	RUN(stacks);
 	RUN(signals);
 	RUN(forking);
 	RUN(children_allocate);

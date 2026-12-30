@@ -1368,7 +1368,7 @@ posix userspace/posix/users.c kernel/radix/src/user/users.rs kernel/fs/vfs/src/o
 posix userspace/posix/numbers.c kernel/radix/src/user/numbers.rs
 posix kernel/radix/src/user/memberships.rs kernel/radix/src/user/host.rs
 posix kernel/radix/src/user/linux/seccomp.rs
-posix userspace/posix/shm.c userspace/posix/signal.c userspace/posix/memfd.c userspace/posix/strings.c
+posix userspace/posix/shm.c userspace/posix/signal.c userspace/posix/memfd.c userspace/posix/strings.c userspace/posix/ownmalloc.c
 posix kernel/radix/src/fs/shm/ kernel/radix/src/user/memory/ kernel/radix/src/fs/socket.rs kernel/radix/src/fs/socket/
 posix kernel/radix/src/user/posix/poll.rs kernel/radix/src/user/queue.rs
 posix userspace/posix/epoll.c kernel/lib/linux/src/epoll.rs kernel/radix/src/user/linux/events.rs

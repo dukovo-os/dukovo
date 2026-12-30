@@ -115,7 +115,7 @@ interface address_space = 0x0003 version 6 {
     method map_anonymous = 2 (address: addr, size: u64, rights: Rights, flags: MapFlags)
         -> (address: addr)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
-                already_mapped];
+                already_mapped, not_permitted];
     /// Gives the anonymous memory in the `size` bytes from `address` (a
     /// page boundary) the access `rights` allows, as `map_anonymous`
     /// takes them. Every page must be anonymous memory. Write with
@@ -123,7 +123,7 @@ interface address_space = 0x0003 version 6 {
     /// with memory.jit. Needs the control right.
     method protect = 3 (address: addr, size: u64, rights: Rights) -> ()
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
-                not_mapped];
+                not_mapped, not_permitted];
     /// Unmaps whatever is mapped in the `size` bytes from `address` (a
     /// page boundary): anonymous memory and frames alike; pages that hold
     /// nothing are passed over. Needs the control right.
@@ -148,7 +148,7 @@ interface address_space = 0x0003 version 6 {
     method map_file = 5 (address: addr, size: u64, rights: Rights, flags: MapFlags, file: slot,
                          offset: u64) -> (address: addr)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                no_memory, already_mapped, is_directory, no_device, io, corrupt];
+                no_memory, already_mapped, is_directory, no_device, io, corrupt, not_permitted];
     /// Waits while the 32-bit word at `address` (4-byte aligned) holds
     /// `expected`, until `futex_wake` wakes it, for at most `timeout_ns`
     /// nanoseconds (0: no limit). Fails with would_block at once if the
@@ -255,11 +255,14 @@ interface address_space = 0x0003 version 6 {
     /// `new_size` of 0, flags that need may_move without it, keep_old with
     /// sizes that differ or for shared memory, `size` 0 for private
     /// memory, or a `to` that is not a page boundary or meets the old
-    /// mapping. Needs the control right. (Since version 5, ADR 0629.)
+    /// mapping. In a process that confined itself without keep_code
+    /// (radix-process(2)), what is executable neither grows, nor is mapped
+    /// twice, nor moves with keep_old: not_permitted. Needs the control
+    /// right. (Since version 5, ADR 0629.)
     method remap = 14 (address: addr, size: u64, new_size: u64, flags: RemapFlags, to: addr)
         -> (address: addr)
         raises [no_such_slot, empty_slot, missing_rights, invalid_argument, no_memory,
-                not_mapped, wrong_kind];
+                not_mapped, wrong_kind, not_permitted];
     /// Writes a RegionRecord (radix-checkpoint(2)) for each mapping from
     /// the one that holds or follows `from`, as many as fit in `records`,
     /// and answers how many it wrote and where the next one starts (0 after

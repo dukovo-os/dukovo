@@ -33,6 +33,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/sysmacros.h>
+#include <sys/time.h>
 #include <sys/uio.h>
 #include <sys/xattr.h>
 
@@ -283,6 +284,10 @@ static void times(void) {
 	CHECK_ERROR(futimens(fd, bad), EINVAL);
 	struct timespec early[2] = {{.tv_sec = -1}, {.tv_nsec = UTIME_OMIT}};
 	CHECK_ERROR(futimens(fd, early), EINVAL);
+	struct timeval older[2] = {{.tv_sec = 3, .tv_usec = 4}, {.tv_sec = 5}};
+	CHECK(futimes(fd, older) == 0);
+	CHECK(fstat(fd, &st) == 0 && st.st_atim.tv_nsec == 4000 && st.st_mtim.tv_sec == 5);
+	CHECK(futimens(fd, set) == 0);
 	close(fd);
 	// A descriptor open to read sets them, and not that of another process,
 	// which is handed no more than the reading.
@@ -1516,6 +1521,82 @@ static void named_descriptors(void) {
 	CHECK(unlink("/tmp/named") == 0);
 }
 
+// A path that goes on from the name of a directory's descriptor is one
+// beneath the directory, for every call that takes a path, as on Linux:
+// what a program that was handed a directory gives to a library that wants
+// a path. It leads there after the directory has another name, and to
+// nothing beneath a file or by a descriptor that is not open.
+static void names_beneath_descriptors(void) {
+	CHECK(mkdir("/tmp/handed", 0755) == 0);
+	int dir = open("/tmp/handed", O_RDONLY | O_DIRECTORY);
+	CHECK(dir >= 0 && rename("/tmp/handed", "/tmp/handed-on") == 0);
+	char name[64], to[64], real[PATH_MAX];
+	snprintf(name, sizeof(name), "/devices/fd/%d/file", dir);
+	int fd = open(name, O_RDWR | O_CREAT | O_EXCL, 0644);
+	CHECK(fd >= 0 && write(fd, "handed", 6) == 6);
+	struct stat st;
+	CHECK(stat("/tmp/handed-on/file", &st) == 0 && st.st_size == 6);
+	CHECK(realpath(name, real) != NULL && !strcmp(real, name));
+	snprintf(to, sizeof(to), "/dev/fd/%d//made", dir);
+	CHECK(mkdir(to, 0700) == 0 && access(to, X_OK) == 0);
+	snprintf(to, sizeof(to), "/dev/fd/%d/made/./other", dir);
+	CHECK(rename(name, to) == 0);
+	CHECK_ERROR(access(name, F_OK), ENOENT);
+	CHECK(stat("/tmp/handed-on/made/other", &st) == 0 && st.st_size == 6);
+	CHECK(unlink(to) == 0);
+	snprintf(name, sizeof(name), "/devices/fd/%d/", dir);
+	for(int time = 0; time < 2; time++) {
+		DIR *listed = opendir(name);
+		CHECK(listed != NULL);
+		int entries = 0;
+		while(listed && readdir(listed))
+			entries++;
+		// `.`, `..` and the directory made.
+		CHECK(entries == 3);
+		if(listed)
+			closedir(listed);
+	}
+	name[strlen(name) - 1] = 0;
+	CHECK(realpath(name, real) != NULL && !strcmp(real, name));
+	snprintf(name, sizeof(name), "/devices/fd/%d/made", dir);
+	CHECK(rmdir(name) == 0);
+	snprintf(name, sizeof(name), "/devices/fd/%d/x", fd);
+	CHECK_ERROR(stat(name, &st), ENOTDIR);
+	CHECK_ERROR(fstatat(fd, "x", &st, 0), ENOTDIR);
+	CHECK_ERROR(openat(fd, "x", O_RDONLY), ENOTDIR);
+	close(fd);
+	CHECK_ERROR(fstatat(fd, "x", &st, 0), EBADF);
+	CHECK_ERROR(stat(name, &st), ENOENT);
+	CHECK_ERROR(rename(name, "/tmp/x"), ENOENT);
+	CHECK_ERROR(chdir(name), ENOENT);
+	CHECK(realpath(name, real) == NULL && errno == ENOENT);
+	CHECK_ERROR(getxattr(name, "user.x", real, sizeof(real)), ENOENT);
+	// An absolute link in the directory leads where it does by any other
+	// path, and another descriptor given beside the path has no part in it.
+	CHECK(mkdir("/tmp/aside", 0755) == 0 && symlink("/tmp/aside", "/tmp/handed-on/away") == 0);
+	int aside = open("/tmp/aside", O_RDONLY | O_DIRECTORY);
+	int again = open("/tmp/handed-on", O_RDONLY | O_DIRECTORY);
+	CHECK(aside >= 0 && again >= 0);
+	snprintf(name, sizeof(name), "/devices/fd/%d/away/made", again);
+	fd = openat(aside, name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+	CHECK(fd >= 0 && close(fd) == 0);
+	CHECK(stat(name, &st) == 0);
+	CHECK(realpath(name, real) != NULL && !strcmp(real, "/tmp/aside/made"));
+	CHECK(unlink("/tmp/aside/made") == 0);
+	snprintf(name, sizeof(name), "/devices/fd/%d", again);
+	CHECK(chdir(name) == 0 && getcwd(real, sizeof(real)) != NULL);
+	CHECK(!strcmp(real, "/tmp/handed-on") && chdir("/") == 0);
+	// Where another directory has its path now, it is not entered.
+	CHECK(rename("/tmp/handed-on", "/tmp/moved-on") == 0 && mkdir("/tmp/handed-on", 0755) == 0);
+	CHECK_ERROR(chdir(name), ENOENT);
+	CHECK(rmdir("/tmp/handed-on") == 0 && rename("/tmp/moved-on", "/tmp/handed-on") == 0);
+	close(again);
+	close(aside);
+	CHECK(unlink("/tmp/handed-on/away") == 0 && rmdir("/tmp/aside") == 0);
+	close(dir);
+	CHECK(rmdir("/tmp/handed-on") == 0);
+}
+
 // /kernel/device_changes (ADR 0821): each open of it reads the count of
 // the devices' changes once, then nothing until the count moves, and
 // poll finds it readable only while a read would give the count.
@@ -2277,6 +2358,7 @@ int main(void) {
 	RUN(large_folder);
 	RUN(folder_names);
 	RUN(named_descriptors);
+	RUN(names_beneath_descriptors);
 	RUN(device_changes);
 	RUN(modes);
 	RUN(attributes);

@@ -401,7 +401,10 @@ impl AnyWidget for Panel {
             Ground::Pane => self.paint_pane(cx, painter),
             Ground::Plate => self.paint_plate(cx, painter),
         }
-        cx.paint_children(painter);
+        match self.kind.ground {
+            Ground::None => cx.paint_children(painter),
+            Ground::Pane | Ground::Plate => cx.paint_children_on_pane(painter),
+        }
         // A picture goes up to the card's edges, and over the line there.
         match self.kind.ground {
             Ground::Pane if self.pictured => Panel::paint_pane_edge(cx, painter),

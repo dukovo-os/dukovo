@@ -383,10 +383,83 @@ int from_root(int dirfd, const char *path, size_t len, Path *out) {
 	size_t dir = dir_path(dirfd, out->own);
 	if(!dir)
 		return EXDEV;
+	size_t joined = join(out->own, dir, path, len);
+	if(!joined)
+		return ENAMETOOLONG;
 	out->dir = SLOT_ROOT;
 	out->text = out->own;
-	out->len = join(out->own, dir, path, len);
-	return out->len ? 0 : ENAMETOOLONG;
+	out->len = joined;
+	return 0;
+}
+
+int from_root(Path *path) {
+	// The path was only noted: another directory may be there by now.
+	int fd = static_cast<int>(path->dir - FD_BASE);
+	struct radix_file_status held, noted;
+	if(int e = to_errno(radix_directory_stat(path->dir, ".", 1, 0, &held, sizeof(held))); e)
+		return e;
+	size_t len = dir_path(fd, path->own);
+	if(!len)
+		return EXDEV;
+	if(int e = to_errno(radix_directory_stat(SLOT_ROOT, path->own, len, 0, &noted,
+			sizeof(noted))); e)
+		return e;
+	if(held.mount != noted.mount || held.id != noted.id)
+		return ENOENT;
+	// What resolve leaves beneath a descriptor is the caller's own string,
+	// never `own`, which this writes.
+	size_t joined = join(path->own, len, path->text, path->len);
+	if(!joined)
+		return ENAMETOOLONG;
+	path->dir = SLOT_ROOT;
+	path->text = path->own;
+	path->len = joined;
+	return 0;
+}
+
+int named_descriptor(const char *path, size_t len, size_t *end) {
+	// The bytes of the path from `at` on start with `word`. (The dynamic
+	// linker, which has this code too, has no memcmp.)
+	auto starts = [&](size_t at, const char *word) {
+		size_t n = strlen(word);
+		if(len < at + n)
+			return false;
+		for(size_t i = 0; i < n; i++) {
+			if(path[at + i] != word[i])
+				return false;
+		}
+		return true;
+	};
+	size_t at;
+	if(starts(0, "devices/"))
+		at = 8;
+	else if(starts(0, "dev/"))
+		at = 4;
+	else
+		return -1;
+	static const char *const STANDARD[] = {"stdin", "stdout", "stderr"};
+	for(int i = 0; i < 3; i++) {
+		*end = at + strlen(STANDARD[i]);
+		if(len == *end && starts(at, STANDARD[i]))
+			return i;
+	}
+	if(!starts(at, "fd/"))
+		return -1;
+	at += 3;
+	// Only the number as it is written: no sign, and no leading zero.
+	int fd = 0;
+	size_t digit = at;
+	for(; digit < len && path[digit] != '/'; digit++) {
+		if(path[digit] < '0' || path[digit] > '9')
+			return -1;
+		fd = fd * 10 + (path[digit] - '0');
+		if(fd >= MAX_FDS)
+			return -1;
+	}
+	if(digit == at || (path[at] == '0' && digit > at + 1))
+		return -1;
+	*end = digit;
+	return fd;
 }
 
 int resolve(int dirfd, const char *path, Path *out) {
@@ -402,11 +475,11 @@ int resolve(int dirfd, const char *path, Path *out) {
 		out->dir = slot_of(dirfd);
 		if(out->dir == NO_SLOT)
 			return EBADF;
-		// `..` cannot climb above that directory there, so a path with
-		// one goes from the root, by the directory's path, when the C
-		// library knows it (ADR 0089); one that climbs above a directory
-		// without a path fails with EXDEV.
-		if(climbs(path, total)) {
+		// `..` cannot climb above that directory there, so a path that
+		// starts with one goes from the root, by the directory's path,
+		// when the C library knows it (ADR 0089). One that climbs above
+		// it later on fails with EXDEV, and `at` makes it again so.
+		if(path[0] == '.' && path[1] == '.' && (!path[2] || path[2] == '/')) {
 			if(int e = from_root(dirfd, path, total, out); e != EXDEV)
 				return e;
 		}
@@ -437,6 +510,19 @@ int resolve(int dirfd, const char *path, Path *out) {
 	while(*rest == '/')
 		rest++;
 	out->len = total - static_cast<size_t>(rest - path);
+	// A name of a descriptor with more after it goes on beneath the
+	// directory that it is. One of `cd /devices` is not looked for.
+	size_t end = 0;
+	if(int fd = path[0] == '/' ? named_descriptor(rest, out->len, &end) : -1;
+			fd >= 0 && rest[end] == '/') {
+		rest += end;
+		while(*rest == '/')
+			rest++;
+		out->dir = slot_of(fd);
+		out->text = *rest ? rest : ".";
+		out->len = strlen(out->text);
+		return 0;
+	}
 	out->text = out->len ? rest : ".";
 	if(!out->len)
 		out->len = 1;
@@ -693,6 +779,27 @@ size_t dir_path(int fd, char *out) {
 	size_t len = strlen(dir_paths[n].text);
 	memcpy(out, dir_paths[n].text, len + 1);
 	return len;
+}
+
+int path_errno(int e, int dirfd, const char *path, const Path &resolved) {
+	if(e != EBADF && e != EOPNOTSUPP)
+		return e;
+	// Whether it is the directory's: a call may take another descriptor,
+	// and a filesystem may not have what was asked for.
+	struct radix_file_status st;
+	switch(to_errno(radix_directory_stat(resolved.dir, ".", 1, 0, &st, sizeof(st)))) {
+	case EOPNOTSUPP: // A directory's method, on something else.
+		return ENOTDIR;
+	case EBADF:
+		if(e != EBADF)
+			return e;
+		if(path[0] == '/' || dirfd == AT_FDCWD)
+			return ENOENT;
+		// The root that a `..` was to go by.
+		return resolved.dir == SLOT_ROOT ? EXDEV : EBADF;
+	default:
+		return e;
+	}
 }
 
 namespace {

@@ -134,12 +134,17 @@ fn slow() -> Plate<AppCommand> {
 /// for what a cleared stage brought.
 const UNDER_THE_FIGURE: f64 = 0.565;
 
+/// The heights below which a field is low, and has little room there, and as
+/// low as large text makes it.
+const LOW: f64 = 400.0;
+const LOWEST: f64 = 300.0;
+
 /// What stands under the figure of a stage that is cleared, until the next
 /// one begins.
 fn cleared(window: &Zappers, played: &Played, height: f64) -> Option<Element<AppCommand>> {
     let counts = &played.counts;
     let brought = counts.brought.filter(|_| window.is_going())?;
-    let is_low = height < 400.0;
+    let is_low = height < LOW;
     let title = TextStyle::body().font(BRAND_FAMILY).weight(Weight::Light);
     let title = title.size(if is_low { 20.0 } else { 28.0 });
     let words = text(headline(counts, brought)).style(title).text_align(TextAlign::Center);
@@ -165,7 +170,15 @@ fn opening(window: &Zappers, played: &Played, height: f64) -> Option<Element<App
         col![
             text(number).style(small),
             text(Text::data(counts.name)).style(title),
-            about.map(|about| text(about).text_align(TextAlign::Center).max_width(CARD)),
+            about.map(|about| {
+                let words = text(about).text_align(TextAlign::Center);
+                // As low as this the words reach down to the bright ground.
+                if height < LOWEST {
+                    card(words).over_scene().max_width(CARD)
+                } else {
+                    words.max_width(CARD)
+                }
+            }),
         ]
         .spacing(3.0)
         .align(Align::Center)

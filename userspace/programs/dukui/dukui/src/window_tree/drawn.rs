@@ -14,7 +14,7 @@ use std::panic::Location;
 
 use dukui_render::geometry::{self, Point, Rect};
 
-use super::paint::clip_of;
+use super::paint::{clip_of, reach};
 use super::{WindowTree, access, focus, placed, window_place};
 use crate::collection::ListWidget;
 use crate::layout::PageTurn;
@@ -179,6 +179,25 @@ impl WindowTree {
             STACKS.contains(&node.name)
                 || header.is_some_and(|at| one[shared] == at || other[shared] == at)
         })
+    }
+
+    /// Whether the shadow of something that stands over the element at `path`,
+    /// as a note over the page does, falls on `part` of the window.
+    pub(crate) fn is_in_a_shadow(&self, path: &[usize], part: &Rect) -> bool {
+        let Some(root) = &self.root else { return false };
+        let mut falls = false;
+        focus::walk(root, &mut Vec::new(), &mut |node, above| {
+            let above: &[usize] = above;
+            let stands_over =
+                above > path && !above.starts_with(path) && self.may_cover(above, path);
+            if node.modifiers.shadow.is_none() || !stands_over {
+                return;
+            }
+            let reach = reach(node.modifiers.shadow, self.env().tokens());
+            let place = self.window_place(above).map(|place| place.outset(reach));
+            falls |= place.is_some_and(|place| place.intersect(part).is_some());
+        });
+        falls
     }
 
     /// Whether `one` and `other`, what shows of two elements, each with its

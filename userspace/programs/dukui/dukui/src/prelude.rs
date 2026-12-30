@@ -22,7 +22,7 @@ pub use crate::image::{Image, ImageFailure, ImageSource};
 pub use crate::layout::{
     Align, Anchor, Children, Circle, Constraints, Gap, Grid, Inset, Layout, Length, Line, Path,
     Point, Rect, RoundedRect, Scroll, ScrollPosition, Shape, Size, Snap, Space, Split, Transform,
-    Vector, grid, grid_auto, layout, row_ends, scroll, spacer,
+    Vector, first_fit, grid, grid_auto, layout, row_ends, scroll, spacer,
 };
 pub use crate::menu::{
     ContextMenu, Menu, MenuBar, check_item, heading, item, menu_button, radio_item, radio_items,

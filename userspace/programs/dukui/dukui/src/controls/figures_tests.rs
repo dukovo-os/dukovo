@@ -143,13 +143,18 @@ fn a_table_has_a_row_of_cells_for_each_row() {
 }
 
 #[test]
-fn a_table_narrower_than_its_words_keeps_room_for_the_first_column() {
+fn a_table_narrower_than_its_words_wraps_those_of_its_widest_columns() {
     let mut app = showing("2026-12-09T12:00:00Z", "en-US");
-    app.resize(130, 600);
-    let name = app.find(Role::Cell, "Monday, December 7").place().expect("a place");
-    let wins = app.find(Role::Cell, "12").place().expect("a place");
-    assert_eq!(name[2], 72);
-    assert!(wins[0] + wins[2] <= 130, "{wins:?}");
+    let places = |app: &mut TestApp| {
+        ["Monday, December 7", "1:42", "3"]
+            .map(|words| app.find(Role::Cell, words).place().expect("a place"))
+    };
+    let [name, _, wins] = places(&mut app);
+    app.resize(220, 600);
+    let [narrow, _, still] = places(&mut app);
+    assert!(narrow[2] < name[2] && narrow[3] >= name[3] + 15, "{narrow:?} after {name:?}");
+    assert_eq!((still[2], still[3]), (wins[2], narrow[3]), "a narrow column stays as it is");
+    assert_eq!(still[0] + still[2], 220);
 }
 
 #[test]
@@ -177,7 +182,7 @@ fn a_page_of_numbers_in_its_variants() {
     .spacing(12.0)
     .padding(10.0)
     .width(Length::Fill);
-    sheets("figures", Size::new(290.0, 400.0), &view);
+    sheets("figures", Size::new(290.0, 450.0), &view);
 }
 
 #[test]

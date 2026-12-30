@@ -757,6 +757,13 @@ impl PaintCx<'_> {
         PaintCx { inherited, ..*self }.paint_children(painter);
     }
 
+    /// Paints every child on a pane of the widget's own, which it drew
+    /// before: a selected item's ground is not behind them.
+    pub(crate) fn paint_children_on_pane(&self, painter: &mut Painter<'_>) {
+        let inherited = Inherited { under: Under::Region, ..self.inherited };
+        PaintCx { inherited, ..*self }.paint_children(painter);
+    }
+
     /// Paints every child of an element whose context menu is `open` or not,
     /// and was opened by a press at `press` in the window.
     pub(crate) fn paint_children_with_menu(

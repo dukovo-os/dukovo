@@ -769,6 +769,20 @@ impl Client {
         self.show_pixels((width, height), &Client::pattern((width, height), seed))
     }
 
+    /// As [`Client::show`], before the program answers the size it was last
+    /// told, as one does whose picture was on its way already. The next
+    /// `show` answers it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::show`].
+    pub fn show_unanswered(&mut self, size: (u32, u32), seed: u32) -> Outcome {
+        let told = self.told.configured.take();
+        let shown = self.show(size, seed);
+        self.told.configured = self.told.configured.or(told);
+        shown
+    }
+
     /// As [`Client::show`], with every pixel of one `shade` of grey:
     /// a picture that costs next to nothing to make, for a program that
     /// measures what showing it costs.

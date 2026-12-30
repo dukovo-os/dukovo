@@ -1,0 +1,1133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+-->
+<protocol name="dukovo_web_v1">
+  <copyright>
+    Copyright 2026 The Dukovo contributors.
+
+    Licensed under the Apache License, Version 2.0, or the MIT license,
+    at your option.
+  </copyright>
+
+  <description summary="web pages in a program's window">
+    A program shows web pages through the system's web engine, which
+    runs in processes of its own beside the program and speaks this
+    protocol on a socket that the program finds in its sandbox. The
+    engine is the server. It has the program's rights to the network and
+    keeps the program's cookies, and holds no window: the program shows
+    the pictures the engine draws, passes on what the person does, and
+    asks the person what a page wants to know.
+
+    Neither side trusts the other. The engine reads what strangers
+    wrote, so a program checks what it is told, above all sizes and
+    rectangles. A program can ask for no more than its own rights, which
+    the engine was started with.
+
+    Texts and files. A string is UTF-8 of at most 2048 bytes, or of at
+    most 1024 in a message that holds more than one; what the engine has
+    to cut ends at a whole character. Longer things travel in
+    a file with its size: the first size bytes of a memory file that is
+    sealed against writing and against changing its size. Whoever gets a
+    file closes it. A file that is not at least size bytes long, or
+    longer than the message allows, is refused as the message says.
+
+    Origins are written as a scheme, a host and a port that is not the
+    scheme's own, as in https://learn.example.org, without a slash at
+    the end. The program's own pages have the origin app:// and the
+    program's ID.
+
+    Questions have a number, which the engine counts up. A program
+    answers each once, in any order. An answer to a question that is not
+    open is ignored, as the page may have gone meanwhile. A question
+    whose page goes is closed by the closed event.
+
+    Places are in the page's own units, before its scale, from the top
+    left corner of the view.
+  </description>
+
+  <interface name="dukovo_web_engine_v1" version="1">
+    <description summary="the web engine, as one program has it">
+      The global a program binds. What is set here holds for all of the
+      program's pages.
+    </description>
+
+    <enum name="error">
+      <entry name="too_many_pages" value="0"
+             summary="more than 64 pages at once"/>
+      <entry name="invalid" value="1"
+             summary="a value the protocol does not allow"/>
+    </enum>
+
+    <enum name="look" bitfield="true">
+      <entry name="dark" value="1" summary="light words on dark"/>
+      <entry name="high_contrast" value="2"
+             summary="plain grounds and strong lines"/>
+      <entry name="reduced_motion" value="4"
+             summary="nothing slides or flies"/>
+      <entry name="reduced_transparency" value="8"
+             summary="nothing shows through"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="let go of the engine">
+        Pages that are open stay open.
+      </description>
+    </request>
+
+    <request name="set_look">
+      <description summary="how the person's desktop looks">
+        What pages are told by the media queries of their style sheets.
+        The accent is a color as 0xRRGGBB.
+      </description>
+      <arg name="look" type="uint" enum="look"/>
+      <arg name="accent" type="uint"/>
+    </request>
+
+    <request name="set_place">
+      <description summary="the person's languages and time zone">
+        The languages, the most wanted first, as BCP 47 tags with commas
+        between them, and the name of the time zone.
+      </description>
+      <arg name="languages" type="string"/>
+      <arg name="time_zone" type="string"/>
+    </request>
+
+    <request name="create_source">
+      <description summary="say what a page is, before it runs">
+        Makes a source, which holds all that is to be known of a page
+        before any of it runs.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_web_source_v1"/>
+    </request>
+
+    <request name="clear">
+      <description summary="empty the program's store">
+        Drops the cookies, the storage and the cache of an origin, or of
+        all of them when the origin is empty. Pages that are open keep
+        what they hold in memory. The engine answers with cleared.
+      </description>
+      <arg name="number" type="uint" summary="the program's own"/>
+      <arg name="origin" type="string"/>
+    </request>
+
+    <event name="version">
+      <description summary="which engine this is">
+        Sent once when the global is bound: the engine's version, for
+        people to read.
+      </description>
+      <arg name="words" type="string"/>
+    </event>
+
+    <event name="cleared">
+      <arg name="number" type="uint"/>
+    </event>
+  </interface>
+
+  <interface name="dukovo_web_source_v1" version="1">
+    <description summary="what a page is">
+      A source is one of an address, an asset or HTML; the last one set
+      counts. The open request makes the page of it and ends the source.
+    </description>
+
+    <enum name="error">
+      <entry name="nothing" value="0"
+             summary="opened without an address, an asset or HTML"/>
+      <entry name="invalid" value="1"
+             summary="a value the protocol does not allow"/>
+      <entry name="too_many" value="2" summary="more than 64 origins"/>
+    </enum>
+
+    <enum name="flags" bitfield="true">
+      <entry name="private" value="1"
+             summary="a store of its own, in memory, gone with the page"/>
+      <entry name="scripts" value="2"
+             summary="HTML may run scripts; other pages always may"/>
+    </enum>
+
+    <enum name="remote_pictures">
+      <description summary="what HTML may load from elsewhere"/>
+      <entry name="ask" value="0"
+             summary="nothing until load_remote; held_back tells of it"/>
+      <entry name="always" value="1" summary="everything"/>
+      <entry name="never" value="2" summary="nothing, and nothing is told"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="drop the source without a page"/>
+    </request>
+
+    <request name="set_address">
+      <description summary="a page of a site">
+        An https address. The page of any other fails.
+      </description>
+      <arg name="address" type="string"/>
+    </request>
+
+    <request name="set_asset">
+      <description summary="a page of the program's bundle">
+        The name of a file in the web folder of the program's bundle,
+        with a slash between folders. The page has the program's own
+        origin and runs the bundle's own scripts alone.
+      </description>
+      <arg name="name" type="string"/>
+    </request>
+
+    <request name="set_html">
+      <description summary="a page the program made">
+        HTML of at most 16777216 bytes. The page has an origin that no
+        other has, and never the bridge. The base, which may be empty,
+        is the address its links are relative to.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+      <arg name="base" type="string"/>
+    </request>
+
+    <request name="add_site">
+      <description summary="an origin whose links open in the view">
+        Without any, the origin the page opens at is the only one.
+      </description>
+      <arg name="origin" type="string"/>
+    </request>
+
+    <request name="add_bridge">
+      <description summary="an origin whose pages may call the program"/>
+      <arg name="origin" type="string"/>
+    </request>
+
+    <request name="add_script_origin">
+      <description summary="an origin an asset may load scripts from">
+        On a page that has the bridge such a script loads only with an
+        integrity hash that it fits.
+      </description>
+      <arg name="origin" type="string"/>
+    </request>
+
+    <request name="set_rules">
+      <arg name="flags" type="uint" enum="flags"/>
+      <arg name="remote_pictures" type="uint" enum="remote_pictures"/>
+    </request>
+
+    <request name="open" type="destructor">
+      <description summary="make the page">
+        Makes the page and begins to load it. It draws nothing until it
+        has a size and is shown.
+      </description>
+      <arg name="id" type="new_id" interface="dukovo_web_page_v1"/>
+    </request>
+  </interface>
+
+  <interface name="dukovo_web_page_v1" version="1">
+    <description summary="a page">
+      A page that is open.
+
+      Its pictures are in buffers that the engine makes and names with
+      numbers of its own. Surface 0 is the page. A list or a date chooser
+      that the page opens is a surface with a number of its own, for as
+      long as the surface event says.
+    </description>
+
+    <enum name="error">
+      <entry name="invalid" value="0"
+             summary="a value the protocol does not allow"/>
+      <entry name="too_large" value="1"
+             summary="a file larger than the message allows"/>
+    </enum>
+
+    <enum name="step">
+      <entry name="stop" value="0" summary="stop loading"/>
+      <entry name="reload" value="1" summary="load again"/>
+      <entry name="reload_all" value="2"
+             summary="load again and take nothing from the cache"/>
+      <entry name="back" value="3" summary="one page back"/>
+      <entry name="forward" value="4" summary="one page forward"/>
+    </enum>
+
+    <enum name="state">
+      <entry name="loading" value="0"/>
+      <entry name="loaded" value="1"/>
+      <entry name="failed" value="2" summary="see the failed event"/>
+    </enum>
+
+    <enum name="can" bitfield="true">
+      <description summary="what would do something now"/>
+      <entry name="back" value="1"/>
+      <entry name="forward" value="2"/>
+      <entry name="undo" value="4"/>
+      <entry name="redo" value="8"/>
+      <entry name="cut" value="16"/>
+      <entry name="copy" value="32"/>
+      <entry name="paste" value="64"/>
+    </enum>
+
+    <enum name="reason">
+      <description summary="why a page is not there"/>
+      <entry name="no_network" value="0" summary="there is no network"/>
+      <entry name="no_such_name" value="1"
+             summary="the address names no computer"/>
+      <entry name="no_answer" value="2" summary="the site does not answer"/>
+      <entry name="not_secure" value="3"
+             summary="the site cannot prove who it is"/>
+      <entry name="not_allowed" value="4"
+             summary="the program may not go there"/>
+      <entry name="not_found" value="5" summary="no such asset"/>
+      <entry name="other" value="6"/>
+      <entry name="crashed" value="7" summary="the page's process ended"/>
+      <entry name="out_of_memory" value="8"
+             summary="the page's process used all it may"/>
+    </enum>
+
+    <enum name="security">
+      <entry name="none" value="0" summary="nothing to say, as for HTML"/>
+      <entry name="bundle" value="1" summary="the program's own page"/>
+      <entry name="secure" value="2"
+             summary="https, with a certificate the system trusts"/>
+      <entry name="mixed" value="3"
+             summary="https, with parts that came without it"/>
+    </enum>
+
+    <enum name="focus">
+      <entry name="lost" value="0"/>
+      <entry name="given" value="1" summary="where it was last"/>
+      <entry name="first" value="2" summary="at the page's first control"/>
+      <entry name="last" value="3" summary="at the page's last control"/>
+    </enum>
+
+    <enum name="modifiers" bitfield="true">
+      <entry name="shift" value="1"/>
+      <entry name="control" value="2"/>
+      <entry name="alt" value="4"/>
+      <entry name="super" value="8"/>
+      <entry name="alt_graph" value="16"/>
+      <entry name="caps_lock" value="32"/>
+      <entry name="num_lock" value="64"/>
+      <entry name="repeat" value="128" summary="a key that is held"/>
+    </enum>
+
+    <enum name="scroll_source">
+      <entry name="wheel" value="0" summary="a wheel, in its clicks"/>
+      <entry name="finger" value="1" summary="two fingers on a touchpad"/>
+    </enum>
+
+    <enum name="phase">
+      <entry name="began" value="0"/>
+      <entry name="moved" value="1"/>
+      <entry name="ended" value="2"/>
+      <entry name="canceled" value="3"/>
+    </enum>
+
+    <enum name="edit">
+      <entry name="undo" value="0"/>
+      <entry name="redo" value="1"/>
+      <entry name="cut" value="2"/>
+      <entry name="copy" value="3"/>
+      <entry name="delete" value="4"/>
+      <entry name="select_all" value="5"/>
+    </enum>
+
+    <enum name="pick">
+      <description summary="what a context menu can do"/>
+      <entry name="open_link" value="0"/>
+      <entry name="copy_link" value="1"/>
+      <entry name="copy_picture" value="2"/>
+      <entry name="save_picture" value="3"/>
+    </enum>
+
+    <enum name="menu" bitfield="true">
+      <description summary="what a context menu is on"/>
+      <entry name="link" value="1"/>
+      <entry name="picture" value="2"/>
+      <entry name="selection" value="4"/>
+      <entry name="field" value="8" summary="a place to type"/>
+    </enum>
+
+    <enum name="field">
+      <description summary="what the person is typing into"/>
+      <entry name="none" value="0" summary="nothing that takes text"/>
+      <entry name="text" value="1"/>
+      <entry name="lines" value="2" summary="text of many lines"/>
+      <entry name="password" value="3"/>
+      <entry name="number" value="4"/>
+      <entry name="telephone" value="5"/>
+      <entry name="address" value="6" summary="a web address"/>
+      <entry name="email" value="7"/>
+      <entry name="search" value="8"/>
+    </enum>
+
+    <enum name="drag" bitfield="true">
+      <description summary="what a drag may do"/>
+      <entry name="copy" value="1"/>
+      <entry name="move" value="2"/>
+      <entry name="link" value="4"/>
+    </enum>
+
+    <enum name="dialog">
+      <entry name="alert" value="0" summary="words and OK"/>
+      <entry name="confirm" value="1" summary="words, OK and Cancel"/>
+      <entry name="prompt" value="2" summary="words and a field"/>
+      <entry name="leave" value="3"
+             summary="the page holds something that is not saved"/>
+    </enum>
+
+    <enum name="files">
+      <entry name="one" value="0"/>
+      <entry name="many" value="1"/>
+    </enum>
+
+    <enum name="permission">
+      <entry name="camera" value="0"/>
+      <entry name="microphone" value="1"/>
+      <entry name="camera_and_microphone" value="2"/>
+      <entry name="location" value="3"/>
+      <entry name="notifications" value="4"/>
+    </enum>
+
+    <enum name="way">
+      <description summary="how a page wants to go somewhere"/>
+      <entry name="link" value="0" summary="in its own place"/>
+      <entry name="window" value="1" summary="in a new window"/>
+    </enum>
+
+    <enum name="transfer">
+      <description summary="how a download stands"/>
+      <entry name="running" value="0"/>
+      <entry name="done" value="1"/>
+      <entry name="failed" value="2"/>
+    </enum>
+
+    <enum name="answer">
+      <entry name="no" value="0"/>
+      <entry name="yes" value="1"/>
+      <entry name="no_more" value="2"
+             summary="no, and the page is not to ask again"/>
+    </enum>
+
+    <request name="destroy" type="destructor">
+      <description summary="close the page">
+        The page ends without being asked. Its buffers are gone when the
+        program closes its files.
+      </description>
+    </request>
+
+    <!-- Its place in the window -->
+
+    <request name="set_size">
+      <description summary="how large the view is">
+        The view's size in the page's units, 1 to 16384 each, and how many
+        pixels there are to a unit, in 120ths, 60 to 960. Buffers follow
+        at the new size.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="scale" type="uint"/>
+    </request>
+
+    <request name="set_screen">
+      <description summary="how large the screen is">
+        The size of the screen that the view is on, in the page's units.
+        What a page opens goes no further to the right or down than that
+        size from the view's corner.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+
+    <request name="set_shown">
+      <description summary="whether anybody can see the page">
+        A page that is hidden, as each is at first, draws nothing, and its
+        timers run slowly.
+      </description>
+      <arg name="shown" type="uint" summary="0 or 1"/>
+    </request>
+
+    <request name="frame">
+      <description summary="now is the time to draw">
+        The window's frame clock: the page may draw a picture that shows
+        at the time given, in microseconds of the monotonic clock. Before
+        this request, and until each following one, it draws nothing. The
+        wants_frame event says when the page has something to draw.
+      </description>
+      <arg name="time_high" type="uint"/>
+      <arg name="time_low" type="uint"/>
+      <arg name="interval" type="uint"
+           summary="microseconds until the next one can come"/>
+    </request>
+
+    <request name="release">
+      <description summary="a buffer is not looked at any more">
+        The engine draws into the buffer again from now on.
+      </description>
+      <arg name="buffer" type="uint"/>
+    </request>
+
+    <!-- Going places -->
+
+    <request name="load">
+      <arg name="address" type="string"/>
+    </request>
+
+    <request name="load_html">
+      <description summary="show HTML in the page's place">
+        As set_html of the source, with that source's rules.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+      <arg name="base" type="string"/>
+    </request>
+
+    <request name="go">
+      <arg name="step" type="uint" enum="step"/>
+    </request>
+
+    <request name="load_remote">
+      <description summary="load what was held back, this time"/>
+    </request>
+
+    <!-- What the person does. Times are microseconds of the monotonic
+         clock, low 32 bits. -->
+
+    <request name="focus">
+      <arg name="focus" type="uint" enum="focus"/>
+    </request>
+
+    <request name="pointer">
+      <description summary="the pointer is here">
+        Also sent when the pointer comes over the page, and before a
+        button or a scroll at a new place.
+      </description>
+      <arg name="time" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="modifiers" type="uint" enum="modifiers"/>
+    </request>
+
+    <request name="pointer_left">
+      <arg name="time" type="uint"/>
+    </request>
+
+    <request name="button">
+      <description summary="a button went down or up">
+        The button is a code of the kernel's input events. Clicks counts
+        presses at one place in quick order, by the person's own setting,
+        from 1.
+      </description>
+      <arg name="time" type="uint"/>
+      <arg name="button" type="uint"/>
+      <arg name="pressed" type="uint" summary="0 or 1"/>
+      <arg name="clicks" type="uint"/>
+    </request>
+
+    <request name="scroll">
+      <description summary="the page is to move">
+        How far, with the person's own direction and speed already in it.
+      </description>
+      <arg name="time" type="uint"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="source" type="uint" enum="scroll_source"/>
+      <arg name="phase" type="uint" enum="phase"/>
+    </request>
+
+    <request name="touch">
+      <description summary="a finger on the screen"/>
+      <arg name="time" type="uint"/>
+      <arg name="finger" type="uint" summary="0 to 15"/>
+      <arg name="phase" type="uint" enum="phase"/>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+    </request>
+
+    <request name="key">
+      <description summary="a key went down or up">
+        The key is a code of the kernel's input events, the symbol an XKB
+        keysym, and the text what it types, or empty. The number counts up
+        with each key. When the page has no use for a key that went down,
+        the engine says so with key_unused, and the program does with it
+        what it does outside a page.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="time" type="uint"/>
+      <arg name="key" type="uint"/>
+      <arg name="symbol" type="uint"/>
+      <arg name="text" type="string"/>
+      <arg name="pressed" type="uint" summary="0 or 1"/>
+      <arg name="modifiers" type="uint" enum="modifiers"/>
+    </request>
+
+    <request name="compose">
+      <description summary="text an input method is still working on">
+        Takes the place of the text composed before. The cursor's place is
+        in bytes. Empty text ends the composing.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="begin" type="uint"/>
+      <arg name="end" type="uint"/>
+    </request>
+
+    <request name="type">
+      <description summary="text an input method is done with">
+        Deletes as many bytes before and after the cursor as it says and
+        puts the text there.
+      </description>
+      <arg name="before" type="uint"/>
+      <arg name="after" type="uint"/>
+      <arg name="text" type="string"/>
+    </request>
+
+    <!-- Editing and the clipboard -->
+
+    <request name="edit">
+      <description summary="an edit command">
+        For cut and copy the engine sends copied events.
+      </description>
+      <arg name="edit" type="uint" enum="edit"/>
+    </request>
+
+    <request name="offer">
+      <description summary="a form of what is about to be pasted or dropped">
+        One form of it, by its media type: text/plain, text/html,
+        text/uri-list or image/png, of at most 67108864 bytes. The next
+        paste, or the next drag that comes over the page, takes the forms
+        offered since the last one.
+      </description>
+      <arg name="type" type="string"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="offer_file">
+      <description summary="a file that is about to be pasted or dropped">
+        The file is open for reading. The name is its last part alone,
+        which is all a page learns.
+      </description>
+      <arg name="name" type="string"/>
+      <arg name="file" type="fd"/>
+    </request>
+
+    <request name="paste">
+      <description summary="put in what was offered">
+        A program sends this for the person's own command, never because
+        the page would like it.
+      </description>
+      <arg name="plain" type="uint" summary="1 for the text alone"/>
+    </request>
+
+    <request name="drag_over">
+      <description summary="something is dragged over the page">
+        The engine answers with drag_takes when that changes.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="allowed" type="uint" enum="drag"/>
+      <arg name="modifiers" type="uint" enum="modifiers"/>
+    </request>
+
+    <request name="drag_left"/>
+
+    <request name="drop">
+      <description summary="it is let go where it was last"/>
+    </request>
+
+    <request name="drag_ended">
+      <description summary="what became of what the page let be dragged">
+        The answer to drag_began: what was done with it, or 0.
+      </description>
+      <arg name="done" type="uint" enum="drag"/>
+    </request>
+
+    <!-- Menus, finding, zoom and paper -->
+
+    <request name="pick">
+      <description summary="the person chose this in a context menu">
+        For the menu with this number, which is the last one told of. Any
+        other is ignored. A link opens as the navigates event says.
+      </description>
+      <arg name="menu" type="uint"/>
+      <arg name="pick" type="uint" enum="pick"/>
+    </request>
+
+    <request name="find">
+      <description summary="look for words in the page">
+        Marks every match and goes to the first after the selection. Empty
+        text ends the search.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="match_case" type="uint" summary="0 or 1"/>
+    </request>
+
+    <request name="find_next">
+      <arg name="backward" type="uint" summary="0 or 1"/>
+    </request>
+
+    <request name="set_zoom">
+      <description summary="how large the site's pages are">
+        In hundredths, 25 to 500. Kept for the origin.
+      </description>
+      <arg name="zoom" type="uint"/>
+    </request>
+
+    <request name="print">
+      <description summary="lay the page out on paper">
+        The paper's size and its margins in points, and the pages wanted,
+        as in 1-3,7, or empty for all. The engine answers with a printed
+        event with the same number.
+      </description>
+      <arg name="number" type="uint" summary="the program's own"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="margin" type="uint"/>
+      <arg name="grounds" type="uint"
+           summary="1 to print the page's grounds and pictures behind text"/>
+      <arg name="pages" type="string"/>
+    </request>
+
+    <!-- Answers -->
+
+    <request name="answer">
+      <description summary="answer a question that takes yes or no">
+        For dialog, navigates, wants_permission and for each other
+        question that the person declines.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="answer" type="uint" enum="answer"/>
+    </request>
+
+    <request name="answer_text">
+      <description summary="yes, with what the person typed">
+        For a dialog of the kind prompt.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="text" type="string"/>
+    </request>
+
+    <request name="answer_name">
+      <description summary="yes, with a name and a password">
+        For wants_name.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="name" type="string"/>
+      <arg name="password" type="string"/>
+    </request>
+
+    <request name="answer_files">
+      <description summary="yes, with the files offered">
+        For wants_files: the files that offer_file brought since the last
+        paste, drop or answer.
+      </description>
+      <arg name="question" type="uint"/>
+    </request>
+
+    <request name="answer_download">
+      <description summary="yes, into this file">
+        For wants_download: a file that is open for writing.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="file" type="fd"/>
+    </request>
+
+    <request name="answer_call">
+      <description summary="the reply to a call of the bridge">
+        JSON of at most 1048576 bytes.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <request name="refuse_call">
+      <description summary="a call of the bridge that failed">
+        The page's promise is rejected with the words.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="words" type="string"/>
+    </request>
+
+    <request name="post">
+      <description summary="tell the page something">
+        Text of at most 1048576 bytes, which the page hears if it has the
+        bridge.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </request>
+
+    <!-- Sound and reading aloud -->
+
+    <request name="set_muted">
+      <arg name="muted" type="uint" summary="0 or 1"/>
+    </request>
+
+    <request name="set_described">
+      <description summary="whether something reads the page">
+        While it is 1 the engine sends the page's tree.
+      </description>
+      <arg name="described" type="uint" summary="0 or 1"/>
+    </request>
+
+    <request name="act">
+      <description summary="do something with a part of the page">
+        The action is one of dukovo_accessible_v1's, with its argument or
+        an empty one, on a node of the tree.
+      </description>
+      <arg name="node" type="uint"/>
+      <arg name="action" type="uint"/>
+      <arg name="argument" type="string"/>
+    </request>
+
+    <!-- Pictures -->
+
+    <event name="buffer">
+      <description summary="a buffer to draw in">
+        A memory file that is sealed against shrinking, with rows of
+        pixels in the format ARGB8888 of wl_shm, their colors multiplied
+        with their alpha. The program maps it read-only.
+      </description>
+      <arg name="buffer" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="width" type="uint" summary="in pixels"/>
+      <arg name="height" type="uint" summary="in pixels"/>
+      <arg name="stride" type="uint" summary="bytes from row to row"/>
+    </event>
+
+    <event name="buffer_gone">
+      <description summary="a buffer that does not come again">
+        The program keeps it for as long as it shows it.
+      </description>
+      <arg name="buffer" type="uint"/>
+    </event>
+
+    <event name="surface">
+      <description summary="where a surface that the page opened is">
+        Its place over the page. A width of 0 says that it has closed.
+      </description>
+      <arg name="surface" type="uint" summary="not 0"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+
+    <event name="picture">
+      <description summary="a buffer that is drawn">
+        The surface's new picture. The damage is what differs from the
+        picture before: x, y, width and height of each rectangle in
+        pixels, four signed 32-bit numbers each, or empty for all of it.
+        The engine leaves the buffer alone until release.
+      </description>
+      <arg name="surface" type="uint"/>
+      <arg name="buffer" type="uint"/>
+      <arg name="damage" type="array"/>
+    </event>
+
+    <event name="wants_frame">
+      <description summary="there is something to draw">
+        Sent once; the next frame request answers it.
+      </description>
+    </event>
+
+    <!-- The page's state -->
+
+    <event name="address">
+      <description summary="where the page is">
+        An address longer than a string holds is cut, and whole is 0.
+      </description>
+      <arg name="address" type="string"/>
+      <arg name="whole" type="uint" summary="0 or 1"/>
+    </event>
+
+    <event name="title">
+      <description summary="the page's own title, in the page's words"/>
+      <arg name="title" type="string"/>
+    </event>
+
+    <event name="state">
+      <arg name="state" type="uint" enum="state"/>
+      <arg name="progress" type="uint" summary="thousandths"/>
+    </event>
+
+    <event name="failed">
+      <description summary="why there is no page">
+        The words are the engine's own name for it, for a report.
+      </description>
+      <arg name="reason" type="uint" enum="reason"/>
+      <arg name="words" type="string"/>
+    </event>
+
+    <event name="security">
+      <arg name="security" type="uint" enum="security"/>
+    </event>
+
+    <event name="can">
+      <arg name="can" type="uint" enum="can"/>
+    </event>
+
+    <event name="zoom">
+      <arg name="zoom" type="uint" summary="hundredths"/>
+    </event>
+
+    <event name="natural_size">
+      <description summary="how large the page is by itself">
+        All of it, as far as it can be scrolled to, in its units.
+      </description>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+
+    <event name="held_back">
+      <description summary="something from elsewhere was not loaded">
+        Sent once for a page, by the rule for remote pictures.
+      </description>
+    </event>
+
+    <event name="audible">
+      <arg name="audible" type="uint" summary="0 or 1"/>
+    </event>
+
+    <!-- Under the pointer and the keys -->
+
+    <event name="cursor">
+      <description summary="the pointer's shape">
+        A shape of wp_cursor_shape_device_v1, or 0 for no pointer.
+      </description>
+      <arg name="shape" type="uint"/>
+    </event>
+
+    <event name="cursor_picture">
+      <description summary="a pointer the page drew">
+        A picture as buffer has them, at most 128 pixels each way, and
+        its point.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </event>
+
+    <event name="hint">
+      <description summary="words for what the pointer is on">
+        The page's own hint, and where the link under the pointer goes.
+        Each may be empty.
+      </description>
+      <arg name="words" type="string"/>
+      <arg name="link" type="string"/>
+    </event>
+
+    <event name="key_unused">
+      <arg name="number" type="uint"/>
+    </event>
+
+    <event name="focus_left">
+      <description summary="the focus went out at an end of the page"/>
+      <arg name="backward" type="uint"
+           summary="1 when it went out before the first control"/>
+    </event>
+
+    <event name="field">
+      <description summary="what the person types into, and where">
+        The kind, and the text cursor's rectangle.
+      </description>
+      <arg name="field" type="uint" enum="field"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="width" type="int"/>
+      <arg name="height" type="int"/>
+    </event>
+
+    <event name="field_text">
+      <description summary="the text around the cursor">
+        For an input method: a piece of the text, and in it the places of
+        the cursor and of the selection's other end, in bytes. Never sent
+        for a password.
+      </description>
+      <arg name="text" type="string"/>
+      <arg name="cursor" type="uint"/>
+      <arg name="anchor" type="uint"/>
+    </event>
+
+    <!-- The clipboard and dragging -->
+
+    <event name="copied">
+      <description summary="a form of what the page copied">
+        One form, as offer has them. The copy event ends them.
+      </description>
+      <arg name="type" type="string"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="copy">
+      <description summary="what was copied is to go on the clipboard">
+        Whether the person did it, with a key, a button or the edit
+        request, or the page by itself. The program leaves the clipboard
+        alone in the second case.
+      </description>
+      <arg name="person" type="uint" summary="0 or 1"/>
+    </event>
+
+    <event name="selected">
+      <description summary="the text that is selected">
+        For the middle button's paste. Empty when nothing is, and when it
+        is a password.
+      </description>
+      <arg name="text" type="string"/>
+    </event>
+
+    <event name="drag_takes">
+      <description summary="what the page would do with what is over it"/>
+      <arg name="does" type="uint" enum="drag"/>
+    </event>
+
+    <event name="drag_began">
+      <description summary="the person drags something out of the page">
+        What the copied events before it held, with a picture as buffer
+        has them and the pointer's place in it.
+      </description>
+      <arg name="allowed" type="uint" enum="drag"/>
+      <arg name="file" type="fd"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+    </event>
+
+    <!-- Menus, finding and paper -->
+
+    <event name="menu">
+      <description summary="the person asked for a context menu">
+        What it is on, where, and where the link goes, if it is on one.
+      </description>
+      <arg name="menu" type="uint"/>
+      <arg name="on" type="uint" enum="menu"/>
+      <arg name="x" type="int"/>
+      <arg name="y" type="int"/>
+      <arg name="link" type="string"/>
+    </event>
+
+    <event name="found">
+      <arg name="count" type="uint"/>
+      <arg name="current" type="uint" summary="from 1, or 0 for none"/>
+    </event>
+
+    <event name="printed">
+      <description summary="the page on paper">
+        A PDF, or a size of 0 when it could not be made.
+      </description>
+      <arg name="number" type="uint"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <!-- Questions -->
+
+    <event name="dialog">
+      <description summary="the page's script asks something">
+        The page waits until it is answered. The given text is what a
+        prompt's field holds at first.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="dialog" type="uint" enum="dialog"/>
+      <arg name="origin" type="string"/>
+      <arg name="words" type="string"/>
+      <arg name="given" type="string"/>
+    </event>
+
+    <event name="wants_name">
+      <description summary="a server asks for a name and a password">
+        The words are the server's own, which nobody vouches for.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="origin" type="string"/>
+      <arg name="words" type="string"/>
+    </event>
+
+    <event name="wants_files">
+      <description summary="a form asks for files">
+        The types are media types or endings with a dot, with commas
+        between them, or empty.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="files" type="uint" enum="files"/>
+      <arg name="types" type="string"/>
+    </event>
+
+    <event name="wants_download">
+      <description summary="the page has a file for the person">
+        The name is the site's proposal without any folder, and the size
+        is 0 when it is not known.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="origin" type="string"/>
+      <arg name="name" type="string"/>
+      <arg name="type" type="string"/>
+      <arg name="size_high" type="uint"/>
+      <arg name="size_low" type="uint"/>
+    </event>
+
+    <event name="download">
+      <description summary="how a download that was allowed stands">
+        At most ten times a second. An answer of no to its question stops
+        it while it runs.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="transfer" type="uint" enum="transfer"/>
+      <arg name="size_high" type="uint"/>
+      <arg name="size_low" type="uint"/>
+    </event>
+
+    <event name="wants_permission">
+      <arg name="question" type="uint"/>
+      <arg name="permission" type="uint" enum="permission"/>
+      <arg name="origin" type="string"/>
+    </event>
+
+    <event name="navigates">
+      <description summary="the page wants to go where it may not by itself">
+        To an origin that is no site of the source, to an address of
+        another scheme, or to a new window. Yes loads it in the view if it
+        is an https address, and the program opens it elsewhere before it
+        says no. An address longer than a string holds is not asked about:
+        the page stays where it is.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="address" type="string"/>
+      <arg name="way" type="uint" enum="way"/>
+      <arg name="person" type="uint"
+           summary="1 when the person clicked or pressed within a second"/>
+    </event>
+
+    <event name="call">
+      <description summary="the page calls the program">
+        A call of the bridge, from a page's top frame at an origin that
+        the source gave the bridge: the command's ID and its arguments,
+        JSON of at most 1048576 bytes. A page has at most 8 calls open and
+        makes 20 a second; the engine holds further ones.
+      </description>
+      <arg name="question" type="uint"/>
+      <arg name="origin" type="string"/>
+      <arg name="command" type="string"/>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+
+    <event name="closed">
+      <description summary="a question that needs no answer any more"/>
+      <arg name="question" type="uint"/>
+    </event>
+
+    <!-- Reading aloud -->
+
+    <event name="tree">
+      <description summary="what the page holds">
+        An update of the page's tree, in the form and within the bounds
+        that dukovo_accessible_v1's update request has. The first after
+        set_described holds all of it. Its nodes' numbers are the page's
+        own.
+      </description>
+      <arg name="file" type="fd"/>
+      <arg name="size" type="uint"/>
+    </event>
+  </interface>
+</protocol>

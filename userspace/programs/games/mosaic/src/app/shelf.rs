@@ -112,6 +112,7 @@ fn place(number: u8, found: Option<Found>) -> Element<ShelfCommand> {
     button(ShelfCommand::Show(number + 1))
         .content(col![picture, shown].spacing(4.0).align(Align::Center))
         .flat()
+        .tooltip(name.clone())
         .accessible_name(name)
         .key(number)
 }
@@ -130,10 +131,7 @@ fn large(found: Found) -> Element<ShelfCommand> {
             .height(Length::Fixed(side))
             .align_self(Align::Center)
     });
-    col![
-        row![words.width(Length::Fill), button(ShelfCommand::ShowAll)].align(Align::Center),
-        picture.height(Length::Fill),
-    ]
-    .spacing(14.0)
-    .padding(Inset::page())
+    col![row_ends(words, button(ShelfCommand::ShowAll)), picture.height(Length::Fill),]
+        .spacing(14.0)
+        .padding(Inset::page())
 }

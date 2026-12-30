@@ -52,6 +52,13 @@ const LARGE_BOLD: f64 = 14.0 * 4.0 / 3.0;
 /// picture behind a few letters leaves the line to be read.
 const FAINT_MOST: usize = 4;
 
+/// The part of a line, one in so many, from which on it counts as hidden.
+const HIDDEN_LEAST: usize = 10;
+
+/// How far apart two channels of a pixel may be where nothing is to be seen: a
+/// plate that is nearly opaque lets a trace of what is under it through.
+const TRACE: u8 = 12;
+
 /// How far letters reach above the baseline and below it, in ems.
 const ABOVE: f64 = 0.72;
 const BELOW: f64 = 0.2;
@@ -405,7 +412,10 @@ impl Sight<'_> {
             let bold = said.words.bold;
             let large = said.words.size >= if bold { LARGE_BOLD } else { LARGE };
             let least = if large { LEAST_LARGE } else { LEAST_CONTRAST };
-            if look.ratio >= least {
+            // The page has been looked at without the note that shades it.
+            let is_shaded =
+                || said.lines.iter().any(|(line, _)| self.tree.is_in_a_shadow(said.path, line));
+            if look.ratio >= least || is_shaded() {
                 continue;
             }
             let same = Culprit::Element(said.words.by);
@@ -509,8 +519,8 @@ struct Looks {
     ground: Picture,
     /// With blocks in their place.
     blocks: Picture,
-    /// With marks in their place, when some words have the color of their
-    /// ground or are hidden by something.
+    /// With marks in their place, when some words have nearly the color of
+    /// their ground or are hidden by something.
     marks: Option<Picture>,
 }
 
@@ -529,14 +539,14 @@ impl Looks {
             blocks: draw(InPlace::Blocks),
             marks: None,
         };
-        let same = |at: usize| pixel(&looks.ground, at) == pixel(&looks.blocks, at);
-        let some_same = drawing
+        let hardly = |at: usize| !differs(pixel(&looks.ground, at), pixel(&looks.blocks, at));
+        let some_hardly = drawing
             .scene
             .words()
             .iter()
             .flat_map(|words| &words.lines)
-            .any(|line| looks.within(line).any(same));
-        if some_same {
+            .any(|line| looks.within(line).any(hardly));
+        if some_hardly {
             looks.marks = Some(draw(InPlace::Marks));
         }
         looks
@@ -560,7 +570,7 @@ impl Looks {
     }
 
     /// How the line of `words` that stands out least does, but for the part of
-    /// it that may be faint. None when a person sees less than half of each.
+    /// it that may be faint. None when something hides a part of each.
     fn worst(&self, words: &Words) -> Option<Look> {
         words
             .lines
@@ -575,15 +585,18 @@ impl Looks {
         for at in self.within(line) {
             whole += 1;
             let pair = [pixel(&self.blocks, at), pixel(&self.ground, at)];
-            let shows = pair[0] != pair[1]
-                || self.marks.as_ref().is_some_and(|marks| pixel(marks, at) != pair[1]);
+            // Under a note over the page, whose ground lets a trace of it
+            // through, even marks hardly show: nobody is to read words there.
+            let shows = differs(pair[0], pair[1])
+                || self.marks.as_ref().is_some_and(|marks| differs(pixel(marks, at), pair[1]));
             if shows {
                 *pairs.entry(pair).or_default() += 1;
             }
         }
         let all: usize = pairs.values().sum();
-        // A line that a clip lets barely in is faded by the clip's edge.
-        if all * 2 < whole {
+        // Words that a clip or a note over the page cuts are faded by its
+        // edge, and are not read there.
+        if all * HIDDEN_LEAST < whole * (HIDDEN_LEAST - 1) {
             return None;
         }
         let mut looks: Vec<(Look, usize)> = pairs
@@ -619,6 +632,11 @@ impl Looks {
 
 fn pixel(picture: &Picture, at: usize) -> [u8; 4] {
     picture.data.as_chunks().0[at]
+}
+
+/// Whether a person can tell `one` pixel from `other` at all.
+fn differs(one: [u8; 4], other: [u8; 4]) -> bool {
+    one.iter().zip(other).any(|(one, other)| one.abs_diff(other) > TRACE)
 }
 
 /// A channel from 0 to 1 as a byte.

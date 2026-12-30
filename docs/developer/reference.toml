@@ -81,6 +81,7 @@ combo_field = ["autocomplete", "editable combo box", "suggestions"]
 "context_menu!" = ["right-click menu", "popup menu"]
 dialog = ["modal", "alert", "message box", "popup"]
 disclosure = ["accordion", "expander", "collapsible"]
+first_fit = ["view that fits", "overflow"]
 grid_auto = ["responsive grid"]
 grid_list = ["collection view", "icon view", "tiles"]
 info_bar = ["banner", "snackbar", "toast", "inline message"]
@@ -327,7 +328,7 @@ names = ["split!", "pane", "scroll", "ScrollPosition", "layout::Edge", "Snap"]
 
 [[group.topic]]
 title = "Layouts that follow the room"
-names = ["adaptive", "responsive", "Room"]
+names = ["adaptive", "responsive", "first_fit", "Room"]
 
 [[group.topic]]
 title = "A layout of your own"

@@ -303,6 +303,13 @@ BSDs, so the copy shares its offset, never has more access than it
 (EACCES), and *O_TRUNC* does nothing. A descriptor not open has no name
 (ENOENT). _/devices/fd_ itself cannot be listed.
 
+An absolute path goes on from the name of a directory's descriptor, for
+every call that takes a path: _/devices/fd/5/data_ is what
+*openat*(5, "data") finds. A process that has let go of its root
+(*confine*, radix-process(2)) gives such a path to a library that opens
+files by name; it finds nothing by any other (ENOENT). *realpath* gives
+the path back by the same name (ADR 1403).
+
 *statvfs* and *fstatvfs* say the filesystem's block size and blocks,
 and how many files and directories it can hold: a tmpfs one for every
 two pages of memory, as on Linux, and the boot filesystem the ones it
@@ -357,7 +364,9 @@ peer or itself.
 Linux's, on the kernel's event queue: an epoll descriptor is a queue, and
 each registration its *poll* watch of a descriptor (ADR 0612). *EPOLLET*,
 *EPOLLONESHOT* and *EPOLLEXCLUSIVE* work as on Linux; an epoll descriptor
-cannot watch another (EINVAL), nor a file or directory (EPERM).
+can watch another, up to five deep (ELOOP past that, and for a loop, ADR
+1402), but not a file or directory (EPERM). At most 32 watch the same one, or 4
+if that one watches another itself (EINVAL).
 
 The kernel's own files are Linux's too, each a descriptor that *read*,
 *poll* and *epoll* take (ADR 0613): *eventfd* (_<sys/eventfd.h>_), a
@@ -408,8 +417,11 @@ wait, however many there are. Radix differs from the BSDs in these ways:
   ENOENT when the queue holds no such watch, and when the description
   has gone.
 - A file or a directory, which is always ready, cannot be watched:
-  *EV_ADD* fails with EPERM, as Linux's *epoll_ctl* does. Nor can another
-  event queue (EINVAL).
+  *EV_ADD* fails with EPERM, as Linux's *epoll_ctl* does. Another event
+  queue can, for reading alone: it can be read while *kevent* on it would
+  return an event. At most five queues stand one above the other, and none
+  watches itself through others (ELOOP, ADR 1402). At most 32 watch the same
+  one, or 4 if that one watches another itself (EINVAL).
 - *fork* shares the queue, as it shares an *epoll* descriptor on Linux;
   the BSDs do not inherit a kqueue. *kqueue* sets no close-on-exec flag:
   *fcntl* does.
@@ -1155,8 +1167,9 @@ passed*; the boot test fails on any failure.
 - CPU time is split between user mode and the kernel by the timer's
   samples, 100 a second, as on Linux, so a program that runs for less
   than a tick may show all its time as one or the other.
-- Rust's standard library cannot catch a stack overflow yet (it needs
-  *pthread_getattr_np*); the program ends with SIGSEGV instead.
+- Rust's standard library cannot catch a stack overflow yet (it does not
+  ask *pthread_getattr_np* where the stack is); the program ends with
+  SIGSEGV instead.
 - Calls mlibc leaves "not implemented" end the program with a message
   in the kernel log. _docs/design/posix.md_ keeps the list.
 

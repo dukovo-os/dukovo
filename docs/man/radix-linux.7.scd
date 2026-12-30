@@ -343,8 +343,8 @@ An epoll descriptor is an event queue (*radix-event-queue*(2)), and each
 registration its *poll* watch of a descriptor: *EPOLLET*, *EPOLLONESHOT*
 and *EPOLLEXCLUSIVE* are the watch's options, and *EPOLLWAKEUP* is
 dropped, as for a program without *CAP_BLOCK_SUSPEND*. An epoll
-descriptor cannot watch another (EINVAL), nor a file or directory
-(EPERM). A signal ends *epoll_wait* with EINTR (ADR 0612).
+descriptor can watch another, up to five deep (ELOOP past that, and for a
+loop, ADR 1402), but not a file or directory (EPERM). A signal ends *epoll_wait* with EINTR (ADR 0612).
 
 # THE KERNEL'S OWN FILES AND WATCHES
 
