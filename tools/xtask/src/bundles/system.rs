@@ -26,6 +26,9 @@ const DIR: &str = "system/resources/actions/apps";
 /// Where the sources of the programs are, each in a folder of its name.
 const PROGRAMS: &str = "userspace/programs";
 
+/// The programs whose sources are in a folder of another name.
+const NAMED_ELSE: [(&str, &str); 1] = [("text-editor", "text/app")];
+
 /// The file of a program's folder that has the `[actions]` table of an app.
 const ACTIONS: &str = "actions.toml";
 
@@ -56,7 +59,8 @@ pub(crate) fn install(ctx: &Ctx, files: &mut Vec<(String, PathBuf)>) -> Result<(
 /// The manifest of the program of `launcher`, which is the app `id`.
 fn manifest(ctx: &Ctx, launcher: &System, id: &str) -> Result<String> {
     let program = launcher.program.rsplit('/').next().unwrap_or_default();
-    let folder = ctx.root.join(PROGRAMS).join(program);
+    let named = NAMED_ELSE.iter().find(|(name, _)| *name == program);
+    let folder = ctx.root.join(PROGRAMS).join(named.map_or(program, |(_, folder)| folder));
     let declared = folder.join(ACTIONS);
     let text = fs::read_to_string(&declared)
         .context(|| format!("{id} is offered to AI clients: reading {}", declared.display()))?;
@@ -180,6 +184,26 @@ mod tests {
             "files.trashed Sensitive",
         ];
         let mut offered = offered("atlas");
+        offered.sort_unstable();
+        assert_eq!(offered, all);
+    }
+
+    #[test]
+    fn the_text_editor_offers_these_actions_and_no_others() {
+        let all = [
+            "text.create Change",
+            "text.documents Sensitive",
+            "text.find-words Sensitive",
+            "text.go-to-line View",
+            "text.insert Change",
+            "text.kinds Read",
+            "text.mistakes Sensitive",
+            "text.read Sensitive",
+            "text.replace Change",
+            "text.save-file Change",
+            "text.tidy-up Change",
+        ];
+        let mut offered = offered("text");
         offered.sort_unstable();
         assert_eq!(offered, all);
     }

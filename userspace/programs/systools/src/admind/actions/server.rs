@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{Action, Args, Bad, Examples, Field, Nothing, Runs, Secret, Tests, Undo};
+use crate::hardware::server;
 
 /// The area of these actions: the scope a token needs, `hardware`.
 const AREA: &str = "hardware";
@@ -1098,6 +1099,16 @@ impl Action for ServerRack {
         machine("rack", output)
     }
 
+    /// The server's rack location is the one asked for, or none is.
+    fn settled(args: &Rack, now: &str) -> Option<bool> {
+        Some(serde_json::from_str::<Value>(now).ok()? == json!(args.rack))
+    }
+
+    /// The command writes nothing when the file says it already.
+    fn keeps_file(args: &Rack, _: &str, text: Option<&str>) -> Option<bool> {
+        server::keeps(&Self::argv(args)[3..], text.unwrap_or_default())
+    }
+
     fn examples() -> Examples<Rack> {
         Examples {
             good: vec![Rack { rack: Some("Lab rack, U12".into()) }, Rack { rack: None }],
@@ -1223,6 +1234,18 @@ impl Action for ServerRate {
 
     fn probed(_: &Rate, output: &str) -> Option<String> {
         machine("rate", output)
+    }
+
+    /// The rate is the one asked for, however it is written, or none is.
+    fn settled(args: &Rate, now: &str) -> Option<bool> {
+        let price = args.per_kwh.as_ref().map(|price| price.parse::<f64>()).transpose().ok()?;
+        let asked = price.map(|price| json!({ "per_kwh": price, "currency": args.currency }));
+        Some(serde_json::from_str::<Value>(now).ok()? == json!(asked))
+    }
+
+    /// The command writes nothing when the file says it already.
+    fn keeps_file(args: &Rate, _: &str, text: Option<&str>) -> Option<bool> {
+        server::keeps(&Self::argv(args)[3..], text.unwrap_or_default())
     }
 
     fn examples() -> Examples<Rate> {
@@ -2033,5 +2056,32 @@ mod tests {
                 assert!(action(undo.action).prepare(undo.args).is_ok(), "{id}");
             }
         }
+    }
+
+    #[test]
+    fn check_mode_knows_a_rack_and_a_rate_that_are_set_already() {
+        let told = |id: &str, args: Value, now: &str, text| {
+            let action = action(id);
+            (action.settled(&args, now), action.keeps_file(&args, SERVER_SETTINGS, text))
+        };
+        let rack = |args, now, text| told("hardware.server-rack", args, now, text);
+        let rate = |args, now, text| told("hardware.server-rate", args, now, text);
+        let same = (Some(true), Some(true));
+        let moved = (Some(false), Some(false));
+
+        let file = Some("rack = \"-1 basement\"\nrate = 0.25\ncurrency = \"EUR\"\n");
+        let now = "\"-1 basement\"";
+        assert_eq!(rack(json!({ "rack": "-1 basement" }), now, file), same);
+        assert_eq!(rack(json!({ "rack": "Raum 2" }), now, file), moved);
+        assert_eq!(rack(json!({}), now, file), moved);
+        assert_eq!(rack(json!({}), "null", None), same);
+
+        let now = "{\"per_kwh\":0.25,\"currency\":\"EUR\"}";
+        assert_eq!(rate(json!({ "per_kwh": "0.250", "currency": "EUR" }), now, file), same);
+        assert_eq!(rate(json!({ "per_kwh": "0.25", "currency": "USD" }), now, file), moved);
+        assert_eq!(rate(json!({}), now, file), moved);
+        assert_eq!(rate(json!({}), "null", None), same);
+        // The command fails on a file that does not read.
+        assert_eq!(rate(json!({}), "null", Some("rate = [\n")), (Some(true), None));
     }
 }

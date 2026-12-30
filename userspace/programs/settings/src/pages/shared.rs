@@ -21,6 +21,7 @@ mod shown;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
+use std::process::Child;
 use std::sync::Arc;
 
 use dukui::prelude::*;
@@ -86,7 +87,7 @@ enum SharedCommand {
     /// Atlas asks for another computer.
     Connect,
     /// Atlas started, or why not.
-    Opened(Result<(), String>),
+    Opened(Result<Carried<Child>, String>),
     /// The folder at this path is no longer to be shared.
     End(String),
     /// It is off the network, or was not on it, and this is left to do; or
@@ -414,7 +415,8 @@ impl Component for Shares {
             }
             // A drive with a shared folder may have come or gone.
             SharedCommand::System(SystemEvent::Returned | SystemEvent::Wake) => self.look(cx),
-            SharedCommand::System(_) | SharedCommand::Opened(Ok(())) => {}
+            SharedCommand::System(_) => {}
+            SharedCommand::Opened(Ok(atlas)) => start::follow(atlas, cx),
             SharedCommand::Here(here) => self.here = Some(here),
             SharedCommand::Places(places) => self.places = Some(places),
             SharedCommand::Share => {

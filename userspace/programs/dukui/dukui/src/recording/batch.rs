@@ -30,7 +30,7 @@ use crate::runtime::EditBy;
 use crate::{DateTime, Url};
 
 /// The version of the file's form.
-pub(crate) const FORMAT: u32 = 1;
+pub(crate) const FORMAT: u32 = 2;
 
 /// A word of the app's code, which a recording that is read brings its own
 /// copy of.
@@ -217,6 +217,8 @@ pub(crate) enum Asked {
     SignIn,
     /// The emoji picker of a window.
     Emoji { window: usize },
+    /// The sheet of Print over a window.
+    Print { window: usize },
 }
 
 /// What a window opened with.
@@ -278,13 +280,16 @@ pub(crate) enum Input {
         window: usize,
         hidden: bool,
     },
-    /// A window has another size class or idiom.
+    /// A window has another size class or idiom, or went in or out of full
+    /// screen.
     Class {
         window: usize,
         #[serde(with = "own")]
         size: SizeClass,
         #[serde(with = "own")]
         idiom: Idiom,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full_screen: bool,
     },
     /// The person used a window.
     Use(usize),
@@ -337,6 +342,12 @@ pub(crate) enum Input {
     Card {
         nth: usize,
         answer: dukui_actions_protocol::Answer,
+    },
+    /// Another program wrote the file of a stored model, which holds this
+    /// from then on, as its file has it.
+    Stored {
+        model: Name,
+        holds: String,
     },
     /// The person undid a step, or did it again.
     Undo {

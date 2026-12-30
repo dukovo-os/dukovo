@@ -640,12 +640,8 @@ const GO_APPS_FILES: u8 = 44;
 const CADDY_FILES: u8 = 45;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
-/// two desktop games alone ([`cases::desktop_games::make_disk`]).
+/// catalog's games alone ([`cases::games_play::make_disk`]).
 const GAMES_FILES: u8 = 63;
-
-/// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
-/// desktop's three later games alone ([`cases::desktop_more_games::make_disk`]).
-const MORE_GAMES_FILES: u8 = 64;
 
 /// [`Disk::fat`] for a FAT32 disk that holds the test programs of the
 /// `dukui-window` test, which `ob` builds for it: a window server with test
@@ -670,6 +666,10 @@ const DUKUI_TEXT_FILES: u8 = 69;
 const DUKUI_WIDGETS_FILES: u8 = 70;
 
 /// [`Disk::fat`] for the same programs with the script of the
+/// `dukui-game-canvas` test ([`cases::dukui_game_canvas::make_disk`]).
+const DUKUI_GAME_FILES: u8 = 85;
+
+/// [`Disk::fat`] for the same programs with the script of the
 /// `dukui-reconnect` test ([`cases::dukui_reconnect::make_disk`]).
 const DUKUI_RECONNECT_FILES: u8 = 71;
 
@@ -682,6 +682,10 @@ const DUKUI_TIME_FILES: u8 = 72;
 /// ([`cases::dukui_gallery::make_disk`]).
 const DUKUI_GALLERY_FILES: u8 = 73;
 
+/// [`Disk::fat`] for the same programs with the script of the `window-tabs`
+/// test ([`cases::window_tabs::make_disk`]).
+const WINDOW_TABS_FILES: u8 = 86;
+
 /// [`Disk::fat`] for the bundle of the app of notes of the `dukui-actions`
 /// test ([`cases::dukui_actions::make_disk`]).
 const DUKUI_ACTIONS_FILES: u8 = 74;
@@ -689,6 +693,10 @@ const DUKUI_ACTIONS_FILES: u8 = 74;
 /// [`Disk::fat`] for the bundle of the app `slips` of the `atlas-apps` test
 /// ([`cases::atlas_apps::make_disk`]).
 const ATLAS_APPS_FILES: u8 = 83;
+
+/// [`Disk::fat`] for the bundle of the app `mends` of the `text-system-file`
+/// test ([`cases::text_system_file::make_disk`]).
+const TEXT_SYSTEM_FILES: u8 = 87;
 
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
@@ -2288,7 +2296,6 @@ fn needs_packing(case: &Case) -> bool {
                 | LINUX_NODE_FILES
                 | LINUX_SUITE_FILES
                 | LINUX_VIEW_FILES
-                | MORE_GAMES_FILES
                 | OLLAMA_FILES
                 | OPEN_WEBUI_FILES
                 | PHP_FILES
@@ -2315,6 +2322,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_FILES
                 | DUKUI_FRAMES_FILES
                 | DUKUI_GALLERY_FILES
+                | DUKUI_GAME_FILES
                 | DUKUI_INPUT_FILES
                 | DUKUI_RECONNECT_FILES
                 | DUKUI_TEXT_FILES
@@ -2322,6 +2330,7 @@ fn needs_dukui_programs(case: &Case) -> bool {
                 | DUKUI_WIDGETS_FILES
                 | SDK_TRACE_FILES
                 | SDK_WATCH_FILES
+                | WINDOW_TABS_FILES
         )
     })
 }
@@ -2352,7 +2361,7 @@ const PREPARATIONS: [Preparation; 4] = [
     // The catalog's bundles, packed as many at once as the runner has
     // CPUs: Go's, the longest, takes about a minute.
     Preparation { needed: needs_packing, seconds: 90 },
-    Preparation { needed: needs_dukui_programs, seconds: 240 },
+    Preparation { needed: needs_dukui_programs, seconds: 300 },
     Preparation { needed: needs_test_machine, seconds: 240 },
     Preparation { needed: needs_dukovo, seconds: 150 },
 ];
@@ -2419,12 +2428,12 @@ fn shards_of(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<usize> {
 }
 
 /// `cases`, by their places, as they are shared out between `parts` shards:
-/// those that need one of [`PREPARATIONS`] all together, and every other one
+/// those that need one of [`PREPARATIONS`] together, and every other one
 /// alone. Shared out one by one, such tests would be split as soon as one of
 /// them ended sooner in a shard that makes the preparation once more than in
 /// the one that has it, by a time that is a few seconds longer. Where they
-/// take more than an even share of all the tests they are not kept together,
-/// as no other shard would then be as long as theirs.
+/// take more than an even share of all the tests they are in as few groups as
+/// keep each within one, and where no number of groups does, each is alone.
 fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     let share = seconds.iter().sum::<u32>() / parts as u32;
     let mut alone: Vec<usize> = (0..cases.len()).collect();
@@ -2432,14 +2441,31 @@ fn together(cases: &[&Case], seconds: &[u32], parts: usize) -> Vec<Vec<usize>> {
     for preparation in &PREPARATIONS {
         let (need, others): (Vec<usize>, Vec<usize>) =
             alone.iter().partition(|&&i| (preparation.needed)(cases[i]));
-        let long = preparation.seconds + need.iter().map(|&i| seconds[i]).sum::<u32>();
-        if !need.is_empty() && long <= share {
-            shared_out.push(need);
+        let long: u32 = need.iter().map(|&i| seconds[i]).sum();
+        let fits = |&groups: &u32| long + groups * preparation.seconds <= groups * share;
+        if !need.is_empty()
+            && let Some(groups) = (1..=parts as u32).find(fits)
+        {
+            shared_out.extend(evenly(need, seconds, groups as usize));
             alone = others;
         }
     }
     shared_out.extend(alone.into_iter().map(|i| vec![i]));
     shared_out
+}
+
+/// `tests`, by their places, in `groups` that take about as long as each
+/// other: the longest first, each to the group with the least so far.
+fn evenly(mut tests: Vec<usize>, seconds: &[u32], groups: usize) -> Vec<Vec<usize>> {
+    tests.sort_by_key(|&i| std::cmp::Reverse(seconds[i]));
+    let mut shared_out = vec![(0u32, Vec::new()); groups];
+    for i in tests {
+        if let Some((long, group)) = shared_out.iter_mut().min_by_key(|(long, _)| *long) {
+            *long += seconds[i];
+            group.push(i);
+        }
+    }
+    shared_out.into_iter().map(|(_, group)| group).collect()
 }
 
 /// The boot tests, in the order they run. New ones of a phase built in
@@ -3804,7 +3830,7 @@ pub const CASES: &[Case] = &[
     },
     Case {
         name: "btrfs-raid",
-        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
+        about: "Spark mounts a Btrfs RAID1 of two disks Linux's mkfs.btrfs made once, from the first, and the storage test writes it; with the second pulled out it mounts from the first alone, warns, and reads every byte back, then turns simple quotas on, writes 128 MiB more than its chunks have room for, puts a third disk in the place of the second, adds a fourth, balances, and takes the first out, reading it all again after each: Linux's btrfs check passes after each boot, from every disk alone too, and counts every quota group again",
         firmware: Firmware::Uefi,
         media: Media::Usb,
         cmdline: "lockdep -- /system/tests/storage write",
@@ -3817,8 +3843,8 @@ pub const CASES: &[Case] = &[
         script: raid_write,
         disks: RAID_DISKS,
         second: Some(SecondBoot {
-            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --replace 2 \
-                      vdc --add vdd --balance --remove 1",
+            cmdline: "lockdep -- /system/tests/storage check --no-host-file --quota --more 128 \
+                      --replace 2 vdc --add vdd --balance --remove 1",
             before: raid_pull,
             script: raid_check,
         }),
@@ -3908,7 +3934,7 @@ pub const CASES: &[Case] = &[
         about: "C programs on mlibc, a Rust std one and the ported utilities: fork, exec, signals, pipes, terminals, files, threads",
         firmware: Firmware::Uefi,
         media: Media::Usb,
-        cmdline: "lockdep -- --posix --network /system/tests/posix/run",
+        cmdline: "lockdep -- --posix --network --jit /system/tests/posix/run",
         cpus: 4,
         memory: "1G",
         reboot: false,
@@ -6341,12 +6367,7 @@ fn make_disks(
             continue;
         }
         if disk.fat == GAMES_FILES {
-            cases::desktop_games::make_disk(ctx, disk, &image.path)?;
-            made.push(image);
-            continue;
-        }
-        if disk.fat == MORE_GAMES_FILES {
-            cases::desktop_more_games::make_disk(ctx, disk, &image.path)?;
+            cases::games_play::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -6465,6 +6486,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == DUKUI_GAME_FILES {
+            cases::dukui_game_canvas::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_RECONNECT_FILES {
             cases::dukui_reconnect::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6490,8 +6516,18 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == TEXT_SYSTEM_FILES {
+            cases::text_system_file::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == WINDOW_TABS_FILES {
+            cases::window_tabs::make_disk(ctx, disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -7188,9 +7224,9 @@ fn fsck(disk: &DiskImage, _log: &str) -> Result<(), String> {
 /// bundle, about 72 MiB, is on the disks of the two runs that install it
 /// ([`GO_TOOLCHAIN_FILES`]), the programs' on the disks of theirs
 /// ([`GO_APPS_FILES`]), the developer tools' on theirs
-/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`],
-/// [`MORE_GAMES_FILES`]), Ollama's, Hollama's and Open WebUI's on their
-/// tests' ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
+/// ([`DEV_TOOLS_FILES`]), the games' on theirs ([`GAMES_FILES`]),
+/// Ollama's, Hollama's and Open WebUI's on their tests'
+/// ([`OLLAMA_FILES`], [`HOLLAMA_FILES`], [`OPEN_WEBUI_FILES`]), the
 /// Linux base's and Node.js's on the disks of the tests that run Linux
 /// programs ([`LINUX_VIEW_FILES`], [`LINUX_NODE_FILES`]), and Python
 /// 3.12's on the disk of the `python` test ([`PYTHON_FILES`]), so that the
@@ -7214,17 +7250,8 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             && !is_go_app_bundle(name)
-            && !is_game_bundle(name)
+            && !cases::games_play::is_game(name)
     })
-}
-
-/// Whether the bundle file `name` is one of the desktop games', which are
-/// on disks of their own ([`GAMES_FILES`], [`MORE_GAMES_FILES`]).
-fn is_game_bundle(name: &str) -> bool {
-    cases::desktop_games::GAMES
-        .iter()
-        .chain(&cases::desktop_more_games::GAMES)
-        .any(|(id, _)| name.starts_with(&format!("{id}-")))
 }
 
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names
@@ -7662,6 +7689,8 @@ fn mtools_image(disk: &DiskImage) -> String {
 struct Watchdog {
     /// Set when the case finishes in time, so the thread kills nothing.
     disarmed: Arc<AtomicBool>,
+    /// When it kills QEMU.
+    fire: Arc<Mutex<Instant>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -7672,9 +7701,11 @@ impl Watchdog {
     fn arm(pid: u32, fire: Instant) -> Watchdog {
         let disarmed = Arc::new(AtomicBool::new(false));
         let watched = Arc::clone(&disarmed);
+        let fire = Arc::new(Mutex::new(fire));
+        let when = Arc::clone(&fire);
         let thread = std::thread::spawn(move || {
             while !watched.load(Ordering::Relaxed) {
-                if Instant::now() >= fire {
+                if Instant::now() >= *when.lock().unwrap() {
                     // `kill(1)`, not `Child::kill`: the main thread owns the
                     // child and may be blocked, so this thread ends it by id.
                     let _ = std::process::Command::new("kill")
@@ -7685,7 +7716,12 @@ impl Watchdog {
                 std::thread::sleep(Duration::from_millis(200));
             }
         });
-        Watchdog { disarmed, thread: Some(thread) }
+        Watchdog { disarmed, fire, thread: Some(thread) }
+    }
+
+    /// Kills QEMU `time` later than it would have.
+    fn put_off(&self, time: Duration) {
+        *self.fire.lock().unwrap() += time;
     }
 
     /// Stops watching: the case ended in time. Joins the thread first, so
@@ -8218,6 +8254,17 @@ impl Vm {
     pub fn press_power_button(&mut self) -> Result<(), String> {
         let socket = self.qmp.clone().ok_or("no QMP socket")?;
         Qmp::connect(&socket)?.execute(r#"{"execute":"system_powerdown"}"#)
+    }
+
+    /// Leaves the machine to itself for `time`, which does not count
+    /// towards what the case may take: for a wait whose length the case
+    /// draws or is told, which its line in test/times.txt cannot know.
+    pub fn leave_for(&mut self, time: Duration) {
+        self.deadline += time;
+        if let Some(watchdog) = &self.watchdog {
+            watchdog.put_off(time);
+        }
+        std::thread::sleep(time);
     }
 
     /// Runs a command of QEMU's human monitor. QEMU prints nothing for
@@ -12503,7 +12550,8 @@ fn raid_boot(vm: &mut Vm, case: &Case, pulled: bool, behind: bool) -> Result<(),
     let (first, second) = (&names[0], &names[1]);
     if pulled {
         vm.expect(&format!(
-            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others"
+            "Btrfs: {first}: 1 of its 2 disks missing; mounted from the copies on the others. \
+             Replace the missing (device ID 2), or a disk more lost may lose data"
         ))?;
     }
     if behind {
@@ -12543,11 +12591,12 @@ fn raid_write(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// The `btrfs-raid` test's second boot, with the second disk pulled out:
-/// the program reads every file back from the first, puts the third disk
-/// in the place of the second (device 2), which the kernel rebuilds from
-/// the first's copies, adds the fourth (device 3), moves every chunk,
-/// and takes the first out (device 1), its chunks moved to the others,
-/// reading every file back after each.
+/// the program reads every file back from the first, writes more than the
+/// chunks there have room for (ADR 1344), puts the third disk in the place
+/// of the second (device 2), which the kernel rebuilds from the first's
+/// copies, adds the fourth (device 3), moves every chunk, and takes the
+/// first out (device 1), its chunks moved to the others, reading every file
+/// back after each.
 fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     raid_boot(vm, case, true, false)?;
     let names = disk_names(case.disks);
@@ -12558,6 +12607,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     };
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: simple quotas on"))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more written", 128 << 20))?;
     vm.expect(&format!(
         "Btrfs: disk 2 replaced by {third}, and rebuilt from the other disks' copies; 0 errors \
          no copy mends"
@@ -12572,6 +12622,7 @@ fn raid_check(vm: &mut Vm, case: &Case) -> Result<(), String> {
     vm.expect(&format!("storage: /volumes/{first}: disk 1 removed"))?;
     read_back(vm)?;
     vm.expect(&format!("storage: /volumes/{first}: quota group 0/5 counts "))?;
+    vm.expect(&format!("storage: /volumes/{first}: {} bytes more read back", 128 << 20))?;
     storage_end(vm, "check")
 }
 
@@ -13965,6 +14016,12 @@ mod tests {
         let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_secs(30));
         watchdog.disarm();
         assert!(spared.try_wait().unwrap().is_none(), "a disarmed watchdog spares the process");
+
+        // Put off, it lets the process run as much longer.
+        let mut watchdog = Watchdog::arm(spared.id(), Instant::now() + Duration::from_millis(50));
+        watchdog.put_off(Duration::from_secs(60));
+        assert!(!exits_within(&mut spared, Duration::from_millis(500)), "a watchdog put off waits");
+        watchdog.disarm();
         let _ = spared.kill();
         let _ = spared.wait();
     }
@@ -14306,16 +14363,29 @@ mod tests {
         }
     }
 
+    /// The fewest of [`affected::MOST_PARTS`] shards that hold the tests that
+    /// build DukUI's programs, each with its own build of them, when `cases`
+    /// take `seconds` and no shard has more than an even share of that.
+    fn fewest_shards(cases: &[&Case], seconds: &[u32]) -> usize {
+        let share = seconds.iter().sum::<u32>() / affected::MOST_PARTS as u32;
+        let building = cases.iter().zip(seconds).filter(|(case, _)| needs_dukui_programs(case));
+        let tests: u32 = building.map(|(_, long)| long).sum();
+        let text = cases.iter().copied().find(|case| case.name == "dukui-text").unwrap();
+        let build = cases_seconds(&[text]) - case_seconds(text);
+        tests.div_ceil(share - build) as usize
+    }
+
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard() {
+    fn tests_that_build_the_same_programs_share_as_few_shards_as_hold_them() {
         let cases: Vec<&Case> = all_cases().collect();
+        let seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let building = (1..=affected::MOST_PARTS)
             .filter(|&part| {
                 let shard = in_shard(cases.clone(), part, affected::MOST_PARTS);
                 shard.iter().any(|case| needs_dukui_programs(case))
             })
             .count();
-        assert_eq!(building, 1);
+        assert_eq!(building, fewest_shards(&cases, &seconds));
     }
 
     /// A test that packs the programs and is left out has its shard build
@@ -14336,18 +14406,24 @@ mod tests {
     }
 
     #[test]
-    fn tests_that_build_the_same_programs_share_a_shard_whatever_one_of_them_takes() {
+    fn tests_that_build_the_same_programs_stay_together_whatever_one_of_them_takes() {
         let cases: Vec<&Case> = all_cases().collect();
         let mut seconds: Vec<u32> = cases.iter().map(|case| case_seconds(case)).collect();
         let place = cases.iter().position(|case| case.name == "desktop-yours").unwrap();
         assert!(needs_dukui_programs(cases[place]));
-        for measured in 1..=300 {
+        // Beyond that they take more than an even share, and are shared out.
+        for measured in 1..=200 {
             seconds[place] = measured;
             let shard_of = shards_of(&cases, &seconds, affected::MOST_PARTS);
             let builds = |&(case, _): &(&&Case, usize)| needs_dukui_programs(case);
             let building: std::collections::BTreeSet<usize> =
                 cases.iter().zip(shard_of).filter(builds).map(|(_, shard)| shard).collect();
-            assert_eq!(building.len(), 1, "at {measured} s they are in the shards {building:?}");
+            let fewest = fewest_shards(&cases, &seconds);
+            assert_eq!(
+                building.len(),
+                fewest,
+                "at {measured} s they are in the shards {building:?}"
+            );
         }
     }
 

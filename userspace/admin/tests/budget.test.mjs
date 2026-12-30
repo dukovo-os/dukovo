@@ -27,7 +27,8 @@ const LIMIT = 150_000;
 // full, which left with them. The Server page's entry, hidden until its
 // badge says the machine has a BMC, and the navigation's rule for a hidden
 // entry are 3 bytes more than the rules of console.css they made shorter.
-const START_PLAN = 149_840;
+// The second try at reading the offline banner's module is 55.
+const START_PLAN = 149_895;
 
 /** The files `index.html` names: its scripts and style sheets, as paths on disk. */
 function pageFiles() {

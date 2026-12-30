@@ -31,6 +31,10 @@
 //! The keys that nothing else took scroll, too (`stride`): a page, a few
 //! lines, or to an end.
 //!
+//! `.around(room)` puts room round the content inside the scroll. The bar
+//! stands in the room at the end, so a page is as wide with a bar as
+//! without one, and nothing on it moves when a line more makes it scroll.
+//!
 //! A scroll across may also follow what its content lays side by side
 //! (`follow`), as the column browser's does.
 
@@ -58,7 +62,7 @@ use crate::access;
 use crate::command::Commands;
 use crate::element::{Act, Element, ElementKind, Kind, MadeAt};
 use crate::keep::{Kept, ScrollPlace};
-use crate::layout::{Point, Rect, Size, Vector};
+use crate::layout::{Inset, Point, Rect, Size, Vector};
 use crate::render::{Painter, ScrollLayer};
 use crate::style::Outline;
 use crate::widget::{
@@ -79,7 +83,7 @@ pub(crate) use layer::{pixels, record, rows, thumb_layer};
 #[cfg(feature = "preview")]
 pub(crate) use position::PageTurn;
 pub use position::{Edge, ScrollPosition, Snap};
-pub(crate) use position::{ScrollOptions, Told, next_page};
+pub(crate) use position::{MOVING_EVERY, ScrollOptions, Told, next_page};
 pub(crate) use stride::Stride;
 
 /// How far a length may pass another before it counts as larger.
@@ -110,6 +114,7 @@ pub struct Scroll<C> {
     options: ScrollOptions,
     /// The content of a scroll across that follows it, and what it says.
     follow: Option<Rc<Follow>>,
+    around: Inset,
     /// Where the app's code made it.
     made: MadeAt,
 }
@@ -122,6 +127,7 @@ pub fn scroll<C>(content: impl IntoElement<C>) -> Scroll<C> {
         axes: Axes::Down,
         options: ScrollOptions::default(),
         follow: None,
+        around: Inset::default(),
         made: MadeAt::here(),
     }
 }
@@ -156,6 +162,16 @@ impl<C> Scroll<C> {
         self.options.snap = Some(snap);
         self
     }
+
+    /// Leaves `room` round the content, which scrolls with it. The bar has
+    /// its place in the room at the end, so the content is as wide with a
+    /// bar as without; `.padding(..)` on the content leaves its room beside
+    /// the bar.
+    #[must_use]
+    pub fn around(mut self, room: impl Into<Inset>) -> Scroll<C> {
+        self.around = room.into();
+        self
+    }
 }
 
 impl<C> Scroll<C> {
@@ -165,6 +181,14 @@ impl<C> Scroll<C> {
     pub(crate) fn following(mut self, follow: Rc<Follow>) -> Scroll<C> {
         self.axes = Axes::Across;
         self.follow = Some(follow);
+        self
+    }
+
+    /// Lays out content lower than the scroll as high as it, so that it can
+    /// stand in the middle.
+    #[must_use]
+    pub(crate) fn filling(mut self) -> Scroll<C> {
+        self.options.fills = true;
         self
     }
 }
@@ -183,7 +207,12 @@ impl<C: Commands> Scroll<C> {
 impl<C> IntoElement<C> for Scroll<C> {
     fn into_element(self) -> Element<C> {
         let made = self.made;
-        let kind = ScrollKind { axes: self.axes, options: self.options, follow: self.follow };
+        let kind = ScrollKind {
+            axes: self.axes,
+            options: self.options,
+            follow: self.follow,
+            around: self.around,
+        };
         Element::new(Kind::Widget(Rc::new(kind)), vec![self.content], false)
             .made(made)
             .modified(|m| m.clip = Some(Outline::Rect))
@@ -195,6 +224,7 @@ struct ScrollKind {
     axes: Axes,
     options: ScrollOptions,
     follow: Option<Rc<Follow>>,
+    around: Inset,
 }
 
 impl ElementKind for ScrollKind {
@@ -220,6 +250,7 @@ impl ElementKind for ScrollKind {
             returning: None,
             grab: None,
             follow: self.follow.clone(),
+            around: self.around,
             glide: None,
             still: false,
             mirrored: false,
@@ -264,6 +295,8 @@ pub(crate) struct ScrollWidget {
     grab: Option<Grab>,
     /// What a following scroll's content says.
     follow: Option<Rc<Follow>>,
+    /// The room round the content, in which the bars stand.
+    around: Inset,
     /// The way a following scroll is on, while it glides.
     glide: Option<Glide>,
     /// Whether the person reduces motion, as the last layout saw.
@@ -338,8 +371,8 @@ impl AnyWidget for ScrollWidget {
         let Some(kind) = element.downcast_ref::<ScrollKind>() else { return };
         self.options = kind.options.clone();
         self.follow.clone_from(&kind.follow);
-        if kind.axes != self.axes {
-            self.axes = kind.axes;
+        if (kind.axes, kind.around) != (self.axes, self.around) {
+            (self.axes, self.around) = (kind.axes, kind.around);
             cx.relayout();
         }
     }
@@ -354,7 +387,10 @@ impl AnyWidget for ScrollWidget {
         if self.follow.is_some() && room.max.width.is_finite() {
             min_width = room.max.width;
         }
-        let (min_height, max_height) = fixed(self.axes.down(), room.max.height);
+        let (mut min_height, max_height) = fixed(self.axes.down(), room.max.height);
+        if self.options.fills && room.max.height.is_finite() {
+            min_height = room.max.height;
+        }
         let mut content_room = Constraints {
             min: Size::new(min_width, min_height),
             max: Size::new(max_width, max_height),
@@ -364,7 +400,27 @@ impl AnyWidget for ScrollWidget {
         let at_end = self.options.anchor == Some(Edge::Bottom)
             && self.limit.y > 0.0
             && self.offset.y >= self.limit.y - 0.5;
-        let mut content = cx.measure(0, content_room);
+        let around = self.around.px(cx.inherited.tokens);
+        // The room round the content once the bars have theirs of it.
+        let beside = |track: Vector| {
+            let left = |room: f64, track: f64| (room - track).max(0.0);
+            Size::new(
+                around.start + left(around.end, track.x),
+                around.top + left(around.bottom, track.y),
+            )
+        };
+        let measured = |cx: &mut LayoutCx<'_>, room: Constraints, track: Vector| {
+            let beside = beside(track);
+            let less = |size: Size| {
+                Size::new(
+                    (size.width - beside.width).max(0.0),
+                    (size.height - beside.height).max(0.0),
+                )
+            };
+            let inner = cx.measure(0, Constraints { min: less(room.min), max: less(room.max) });
+            Size::new(inner.width + beside.width, inner.height + beside.height)
+        };
+        let mut content = measured(cx, content_room, Vector::default());
         let viewport = room.fit(content);
         self.track = Vector::default();
         // A mouse's track takes room beside the content once it shows: a
@@ -403,7 +459,7 @@ impl AnyWidget for ScrollWidget {
                 content_room.max.height = lower;
             }
             if fixed_width || fixed_height {
-                content = cx.measure(0, content_room);
+                content = measured(cx, content_room, track);
             }
         }
         self.content = content;
@@ -433,10 +489,13 @@ impl AnyWidget for ScrollWidget {
         };
         self.offset = Vector::new(self.offset.x.clamp(0.0, self.limit.x), down);
         self.shown = self.offset.snapped(cx.scale());
-        cx.place(0, Point::new(-self.shown.x, -self.shown.y), content);
+        let beside = beside(self.track);
+        let inner = Size::new(content.width - beside.width, content.height - beside.height);
+        let corner = Point::new(around.start - self.shown.x, around.top - self.shown.y);
+        cx.place(0, corner, inner);
         cx.children[0].laid.scrolled = self.shown;
         if self.options.snap == Some(Snap::Items) {
-            self.starts = cx.child_rows(0);
+            self.starts = cx.child_rows(0).iter().map(|start| start + around.top).collect();
         }
         viewport
     }

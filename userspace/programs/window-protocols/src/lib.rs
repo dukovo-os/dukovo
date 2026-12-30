@@ -4,6 +4,8 @@
 //! The Wayland protocols that are Dukovo's own, as the window server
 //! and a program speak them.
 //!
+//! One of them, [`web`], has the web engine in the window server's place.
+//!
 //! A protocol is written in XML, in `protocols/`, which is what a
 //! toolkit's own tools read. The window server and the desktop's own
 //! programs speak it from the tables here ([`client`] is a program's
@@ -43,10 +45,12 @@ pub mod reader;
 pub mod screens;
 pub mod session;
 pub mod shell;
+pub mod tabs;
 pub mod taskbar;
 pub mod test_input;
 pub mod title_bar;
 pub mod typed;
+pub mod web;
 #[cfg(test)]
 mod xml;
 

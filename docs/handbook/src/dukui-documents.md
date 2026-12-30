@@ -77,6 +77,18 @@ Versions from before are kept as the person works, on the drive that the
 document is on. `keeps_versions` says no for a document that must leave no
 copies, such as a file of passwords.
 
+## A file that a program reads
+
+An app may open a file of the system's. A bar says that saving asks for an
+administrator, and the system asks: the app itself never has those rights. If
+the file is one that a program of Dukovo's reads, such as the settings of a
+service, `system_file` names the program. It looks at the document before each
+save, and the person decides about what it cannot use:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/files/letters.rs:SystemFile}}
+```
+
 ## A start page
 
 An app begins with a new document. With a start page it shows the documents

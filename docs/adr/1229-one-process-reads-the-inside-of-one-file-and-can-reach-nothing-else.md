@@ -69,6 +69,11 @@ that unpacks to 4 TB. An archive also says names, and one that says
 - **Packing needs no worker.** A packer reads bytes and no meaning. file-job packs
   ZIP, 7Z and TAR.ZST by itself.
 
+- **What is packed as ZIP is read again.** The worker holds the whole list of a
+  ZIP file at once, so the list is bounded: 1,000,000 members whose names are
+  160 MiB together, which fit the worker's memory, as the table is read in
+  pieces. file-job counts before it writes and packs no ZIP past either.
+
 - **Small pictures are kept outside the home,** in
   `/system/state/files/UID/pictures`, up to 512 MB, for files of the drive that
   holds the system alone. A picture's name is made from the file's drive, number,

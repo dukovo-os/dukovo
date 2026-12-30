@@ -35,6 +35,11 @@ and finds it again after a restart by its token, until the person takes it back
 in Settings. Without a desktop, and for a program that runs as root, DukUI's own
 dialog opens, and shows what the app can see.
 
+A name that stands in a file may be somebody else's: a million letters, or a
+mark that turns the words around it. `dukui::text::safe_name(name, 40)` gives
+what can be shown of it and kept, at most 40 letters, or `None` if that is
+nothing.
+
 ## Read and write
 
 Calls that read the disk are async, for tasks. Each has a blocking twin,
@@ -47,8 +52,45 @@ calls neither.
 
 `write` writes a new copy beside the file and renames it into place, so a
 failed write leaves the old file as it was. `read` takes files of up to
-1 GiB. Read a video or a long log in parts through `open`, which gives a
-`FileHandle`, and flush it before relying on what you wrote.
+1 GiB. `read_part` reads some of a file's bytes, for one that
+is too large to hold, or for what was added to a log. Read a video in parts
+through `open`, which gives a `FileHandle`, and flush it before relying on
+what you wrote.
+
+## Files of the system's
+
+A person may open a file that only an administrator changes, such as a service's.
+`file.saving()` tells an app how a file is saved, so that it can say so before anybody types:
+
+- `Freely`: `write` saves it.
+- `AsAdministrator`: `cx.save_as_administrator` asks for one.
+- `NotAdministrator`: the person is none. Offer to save a copy.
+- `Never(why)`: nobody saves it so. `why.reason()` is the sentence for the person, and says where a
+  link leads.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/files/system.rs:FileCheck}}
+```
+
+- Dukovo asks, on a screen of its own, and says how many lines change. The app says nothing there.
+  It never learns the password.
+- The app must have read the whole file with `read`. If another program changed it since, the
+  answer is `NotSaved::Changed`, and the file stays as it is.
+- The owner, the rights and the access list of the file stay as they were.
+- `cx.undo_as_administrator` puts back what was there, and asks again. Dukovo keeps the last few
+  saves until the person signs out.
+- `cx.check_file` has the program that reads such a file look for mistakes:
+  `FileCheck::Service(name)` or `FileCheck::Sshd`. Each comes with its line, where the program knows
+  it. A mistake keeps nothing from being saved: the app decides.
+- An app whose question was closed three times within 10 minutes asks no more for a while:
+  `NotSaved::Busy`. One that goes because its task was canceled counts too.
+- None of it happens in a command that a client or a web page began. The answer is
+  `NotSaved::NotAllowed`.
+
+In a test, `file.is_saved_by(FileSaving::AsAdministrator)` makes a file one of the system's.
+`app.administrator_question()` is what the person is asked, with the text, and
+`app.answer_administrator(Ok(()))` says yes: the file is written. `Err(NotSaved::Canceled)` is a no.
+`app.check_question()` and `app.answer_check(Ok(mistakes))` stand in for the program that checks.
 
 ## Folders
 
@@ -116,6 +158,13 @@ the app that has a window of its own. It is called once for each kind of window.
 `.opens_together(open)` gives one window to all the files and links of one request that `open`
 returns one for, as for pictures that are looked at one after the other. Arguments that begin with
 `-` are the app's own, from `std::env::args_os`; after `--` everything is a file.
+`.opens_files_at(open)` does as `.opens_files` for an app that shows text, and gives `open` the line
+that `--line N` names, so that another program can lead to a line of a file.
+
+Files that start the app come as soon as its window has started, which can be before a model has
+read what it keeps on the disk: `ready()` holds back scripts and AI clients, and not what the
+person opens. Where the files need that model, keep them in the state and take them once a
+subscription to `changes(&self.shelf, ..)` tells that the model has it.
 
 The app says in its `bundle.toml` which files those are. Then it is one of
 the apps under **Open with** in Atlas, and a person can have it open such
@@ -133,6 +182,10 @@ it needs no permission for a file that a person opens with it.
 
 An app is one process: a second launch hands its files and links to the one that runs, and ends.
 With neither, it opens a new window, or brings forward the one window of a `.single_window()` app.
+`.launch_and_wait()` instead of `.launch()` returns only once the windows of its files are closed,
+wherever they opened: an editor calls it for a `--wait` of its own, and can then be the `EDITOR` of
+Git.
+
 In a test, `app.open_files([&file])` and `app.open_link(address, Origin::Person)` play the person,
 and start the app where nothing did before. `app.launch_again()` is a launch with neither.
 

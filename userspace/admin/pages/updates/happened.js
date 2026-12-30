@@ -14,23 +14,50 @@ import {
   beforeWords, canStart, errorHref, FELL_BACK_WORDS, fellBack, happenedHeading, happenedOf, leverWords, mostTries, REPORT_HREF, searchOf,
 } from './happened-model.js';
 
-/** How often the search is read while a try waits and the page is open. */
-const SEARCH_MS = 5000;
+/** How often the page reads what is still to come: the search while a try waits, and the failure's notice. */
+const READ_MS = 5000;
+
+/**
+ * How often the notice is read when it is not there: a minute long. The
+ * machine writes it once the start after the failed one has proved itself,
+ * and the page may be open before.
+ */
+const NOTICE_READS = 12;
+
+/** The lines of the failure notice the machine kept, if it wrote one. */
+async function noticeLines(view) {
+  const found = await view.api.get('/api/1/console/notices').catch(() => null);
+  return (Array.isArray(found?.notices) ? found.notices : []).find((one) => one.name === 'failed-start')?.lines;
+}
 
 /** Draws the card into `host` (an empty place that the page keeps). */
 export async function drawHappened(ctx, host) {
   const { view, data, admin } = ctx;
   const failed = data.failed.failed;
-  const [notices, status] = await Promise.all([
-    view.api.get('/api/1/console/notices').catch(() => null),
+  const [notice, status] = await Promise.all([
+    noticeLines(view),
     view.api.get('/api/1/updates/bisect').catch(() => null),
   ]);
   if (view.signal.aborted) return;
-  const lines = (Array.isArray(notices?.notices) ? notices.notices : []).find((one) => one.name === 'failed-start')?.lines;
-  const info = happenedOf({ ...failed, since_good: data.failed.since_good }, { notice: lines, slots: data.slots, time: view.time });
+  const infoOf = (lines) => happenedOf({ ...failed, since_good: data.failed.since_good }, { notice: lines, slots: data.slots, time: view.time });
+  const info = infoOf(notice);
   const card = makeCard('happened', happenedHeading(failed, view.time));
+  const failure = h('div', { class: 'upd-failure' });
   const search = h('div', { class: 'upd-search' });
   let now = status;
+  let noticeReads = info.failure.length > 0 ? 0 : NOTICE_READS;
+
+  function drawFailure(lines) {
+    fill(failure, lines.length > 0 && [h('h3', {}, 'What failed'), paragraphs(lines)]);
+  }
+
+  async function readFailure() {
+    noticeReads -= 1;
+    const lines = infoOf(await noticeLines(view)).failure;
+    if (view.signal.aborted || lines.length === 0) return;
+    noticeReads = 0;
+    drawFailure(lines);
+  }
 
   /** Runs one of the search's actions, and says what restarts when it does. */
   async function act(action, one, words, restarts) {
@@ -82,16 +109,17 @@ export async function drawHappened(ctx, host) {
   fill(card.body,
     h('p', {}, info.when),
     info.check && h('p', {}, 'Its check: ', h('a', { href: errorHref(info.check) }, info.check)),
-    info.failure.length > 0 && [h('h3', {}, 'What failed'), paragraphs(info.failure)],
+    failure,
     info.since.length > 0 && [h('h3', {}, 'What changed since the last good start'), h('ul', {}, ...info.since.map((one) => h('li', {}, one)))],
     info.did && h('p', {}, info.did),
     h('div', { class: 'btns' }, h('a', { class: 'btn', href: REPORT_HREF }, 'Report it')),
     search);
+  drawFailure(info.failure);
   drawSearch();
   fill(host, card.element);
   card.element.classList.add('upd-wide');
   keep('updates.happened.seen', failed.start);
   // One timer for the page, whatever number of times the card is drawn.
-  ctx.again = () => { if (now?.running) readSearch(); };
-  ctx.polling ??= view.every(SEARCH_MS, () => ctx.again());
+  ctx.again = () => Promise.all([now?.running && readSearch(), noticeReads > 0 && readFailure()]);
+  ctx.polling ??= view.every(READ_MS, () => ctx.again());
 }

@@ -12,22 +12,23 @@
 //! content's texts as the button's value ("Calendar, button, 10:42 AM"). The face
 //! is the spec's: at rest, under the pointer and pressed; `.primary()` is
 //! the default button; a command that `command_state` refuses is drawn
-//! dim and does nothing, and its reason is on its node. A button that is
-//! the header of something that shows and hides says which by
-//! `.expanded(open)`.
+//! dim and does nothing, and its reason is on its node and in its tip. A
+//! button that is the header of something that shows and hides says which
+//! by `.expanded(open)`.
 
 use std::any::Any;
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Size};
 use dukui_render::glyph::Antialias;
-use dukui_text::{Laid, TextStyle};
+use dukui_text::{Laid, TextStyle, Weight};
 
 use super::badge;
 use super::look::{
-    Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start,
+    Emphasis, Face, LookState, Shown, Touch, button_face, control_height, face_ink, from_start,
     in_the_middle, paint_icon, paint_on_face, same_act, underline,
 };
 use crate::access::{self, Action, Role};
@@ -35,6 +36,7 @@ use crate::command::{Commands, Uses, control_label};
 use crate::element::{Act, Element, ElementKind, IntoElement, Kind, MadeAt, Node};
 use crate::log;
 use crate::render::Painter;
+use crate::style::ControlSize;
 use crate::text::Text;
 use crate::widget::{
     AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, LayoutCx, PaintCx,
@@ -44,12 +46,18 @@ use crate::window_tree::env::Env;
 
 /// Room between a button's edge and its label.
 const PADDING: f64 = 10.0;
+/// The same of a button over a scene, whose words are larger too, and of the
+/// prominent one.
+const SCENE_PADDING: f64 = 18.0;
+const PROMINENT_PADDING: f64 = 26.0;
+const SCENE_WORDS: f32 = 14.0;
+const PROMINENT_WORDS: f32 = 15.5;
 
 /// A button, as `button(command)` makes it. `C` is the commands of the
 /// component whose view holds it, and `G` the group the command is of.
 pub struct Button<C, G> {
     command: G,
-    primary: bool,
+    emphasis: Emphasis,
     flat: bool,
     icon_only: bool,
     badge: Option<u32>,
@@ -66,7 +74,7 @@ pub struct Button<C, G> {
 pub fn button<C, G: Commands>(command: G) -> Button<C, G> {
     Button {
         command,
-        primary: false,
+        emphasis: Emphasis::Plain,
         flat: false,
         icon_only: false,
         badge: None,
@@ -83,7 +91,19 @@ impl<C, G: Commands> Button<C, G> {
     /// only one.
     #[must_use]
     pub fn primary(mut self) -> Button<C, G> {
-        self.primary = true;
+        self.emphasis = Emphasis::Primary;
+        self
+    }
+
+    /// The one button that goes on: "Play again", "Go on". It is in the
+    /// theme's highlight, so it is found at once over anything, and as high
+    /// as `.control_size(..)` says, like any button: in a bar as the controls
+    /// beside it, and over a picture or a game large, with
+    /// `ControlSize::Scene`. A view has one; `.initial_focus()` makes it
+    /// what Enter does.
+    #[must_use]
+    pub fn prominent(mut self) -> Button<C, G> {
+        self.emphasis = Emphasis::Prominent;
         self
     }
 
@@ -158,7 +178,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
         let made = self.made;
         let kind = ButtonKind {
             act: Act::new(Rc::new(self.command), C::route()),
-            primary: self.primary,
+            emphasis: self.emphasis,
             flat: self.flat,
             icon_only: self.icon_only,
             badge: self.badge.filter(|count| *count > 0),
@@ -173,13 +193,20 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Button<C, G> {
 #[derive(Clone)]
 pub(crate) struct ButtonKind {
     act: Act,
-    primary: bool,
+    emphasis: Emphasis,
     flat: bool,
     icon_only: bool,
     /// The count its badge shows, which is never 0.
     badge: Option<u32>,
     badge_label: Option<Text>,
     expanded: Option<bool>,
+}
+
+impl ButtonKind {
+    /// Whether it is the one button that goes on.
+    pub(super) fn is_prominent(&self) -> bool {
+        self.emphasis == Emphasis::Prominent
+    }
 }
 
 impl ElementKind for ButtonKind {
@@ -245,6 +272,36 @@ impl ButtonWidget {
     fn face(&self) -> Face {
         if self.shown.available { self.touch.face() } else { Face::Rest }
     }
+
+    /// How much it stands out: the default button does only while it can be
+    /// pressed.
+    fn emphasis(&self) -> Emphasis {
+        match self.kind.emphasis {
+            Emphasis::Primary if !self.shown.available => Emphasis::Plain,
+            emphasis => emphasis,
+        }
+    }
+
+    /// The color of its words on `face`.
+    fn ink(&self, cx: &PaintCx<'_>, face: Face) -> Color {
+        match self.kind.emphasis {
+            Emphasis::Prominent => cx.color_named("button.prominent.text"),
+            _ => face_ink(cx, face, self.shown.available),
+        }
+    }
+
+    /// The room at both ends of its words, and their style, at `size`.
+    fn words(&self, size: ControlSize) -> (f64, TextStyle) {
+        let body = TextStyle::body();
+        match (self.kind.emphasis, size) {
+            (Emphasis::Prominent, ControlSize::Scene) => {
+                (PROMINENT_PADDING, body.size(PROMINENT_WORDS).weight(Weight::Semibold))
+            }
+            (Emphasis::Prominent, _) => (PADDING, body.weight(Weight::Semibold)),
+            (_, ControlSize::Scene) => (SCENE_PADDING, body.size(SCENE_WORDS)),
+            _ => (PADDING, body),
+        }
+    }
 }
 
 impl AnyWidget for ButtonWidget {
@@ -254,9 +311,9 @@ impl AnyWidget for ButtonWidget {
         let (label, available, reason) =
             (self.label.clone(), self.shown.available, self.shown.reason.clone());
         let changed = !same_act(&kind.act, &self.kind.act)
-            || (kind.primary, kind.flat, kind.icon_only, kind.badge, &kind.badge_label)
+            || (kind.emphasis, kind.flat, kind.icon_only, kind.badge, &kind.badge_label)
                 != (
-                    self.kind.primary,
+                    self.kind.emphasis,
                     self.kind.flat,
                     self.kind.icon_only,
                     self.kind.badge,
@@ -277,17 +334,19 @@ impl AnyWidget for ButtonWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let height = control_height(cx.inherited.tokens, cx.control_size());
+        let size = cx.control_size();
+        let height = control_height(cx.inherited.tokens, size);
+        let (padding, style) = self.words(size);
         let least = cx.token_size("control-size.button-width");
         self.has_content = cx.len() > 0;
         self.badge = self.kind.badge.map(|count| badge::lay_out(cx, count));
         let badge = self.badge.as_ref().map_or(0.0, |laid| badge::GAP + badge::width(laid));
         if self.has_content {
             let most = if self.kind.flat { room.max.height } else { height };
-            let inner = Size::new((room.max.width - 2.0 * PADDING).max(0.0), most);
+            let inner = Size::new((room.max.width - 2.0 * padding).max(0.0), most);
             let content = cx.measure(0, Constraints::loose(inner));
             let height = if self.kind.flat { content.height.max(height) } else { height };
-            let size = room.fit(Size::new((content.width + 2.0 * PADDING).max(least), height));
+            let size = room.fit(Size::new((content.width + 2.0 * padding).max(least), height));
             let top = ((size.height - content.height) / 2.0).max(0.0);
             let start = ((size.width - content.width) / 2.0).max(0.0);
             cx.place(0, Point::new(start, top), content);
@@ -299,9 +358,9 @@ impl AnyWidget for ButtonWidget {
             return room.fit(Size::new(height, height));
         }
         let available =
-            (room.max.width.is_finite()).then(|| (room.max.width - 2.0 * PADDING - badge).max(0.0));
-        let laid = cx.line(&self.label, &TextStyle::body(), available);
-        let width = (laid.size().width + 2.0 * PADDING + badge).max(least);
+            (room.max.width.is_finite()).then(|| (room.max.width - 2.0 * padding - badge).max(0.0));
+        let laid = cx.line(&self.label, &style, available);
+        let width = (laid.size().width + 2.0 * padding + badge).max(least);
         self.text = Some(laid);
         room.fit(Size::new(width, height))
     }
@@ -317,14 +376,17 @@ impl AnyWidget for ButtonWidget {
             let face = self.face();
             if self.kind.flat {
                 let hovered = matches!(face, Face::Hover | Face::Pressed);
-                let selected = self.kind.primary;
+                let selected = self.kind.emphasis == Emphasis::Primary;
                 let look = LookState { hovered, selected, ..LookState::default() };
                 cx.item(painter, look, bounds);
             } else {
-                button_face(cx, painter, bounds, face, self.kind.primary && self.shown.available);
+                button_face(cx, painter, bounds, face, self.emphasis());
             }
             if self.has_content {
-                paint_on_face(cx, painter, face);
+                match self.kind.emphasis {
+                    Emphasis::Prominent => cx.paint_children_on_highlight(painter),
+                    _ => paint_on_face(cx, painter, face),
+                }
                 return;
             }
             if self.kind.icon_only {
@@ -341,7 +403,7 @@ impl AnyWidget for ButtonWidget {
             let direction = cx.direction();
             let x = from_start(bounds, direction, start, width);
             let top = bounds.top() + ((bounds.height() - laid.size().height) / 2.0).round();
-            let ink = face_ink(cx, face, self.shown.available);
+            let ink = self.ink(cx, face);
             laid.paint(painter, Point::new(x, top), ink, Antialias::Gray);
             if let Some(key) = cx.walk.env.shown_access_key(self.kind.act.command.id())
                 && let Some(range) = key.underline.clone()

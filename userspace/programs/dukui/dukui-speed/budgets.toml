@@ -38,15 +38,15 @@ wakes_2 = 548
 window = 112_303_719
 
 [rows.desktop_rest]
-why = "The desktop has the person's files on it, with their menus, small pictures and drags; a minute in which nothing changed draws nothing. Its program is larger by what every app has for documents, their earlier versions and printing"
+why = "The desktop's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
 [rows.desktop_rest.counted]
-desktop = 3_176_958
-machine = 7_115_094
-private = 25_552
-private_used = 29_248
-program = 12_988
-program_used = 13_948
-window = 3_670_709
+desktop = 3_013_209
+machine = 6_824_380
+private = 25_464
+private_used = 29_208
+program = 13_304
+program_used = 14_276
+window = 3_417_954
 windows = 4_216
 windows_used = 4_216
 
@@ -91,6 +91,18 @@ why = "The highest of its counts, one in four of which is 8 percent over the oth
 machine = 29_381_196
 window = 29_191_229
 
+[rows.game]
+why = "The busiest frame a game is expected to have, ten of them"
+[rows.game.counted]
+machine = 147_163_795
+window = 146_927_849
+
+[rows.game_full]
+why = "The busiest frame a game is expected to have, ten of them, over the whole screen"
+[rows.game_full.counted]
+machine = 192_352_057
+window = 192_104_567
+
 [rows.hidden]
 [rows.hidden.counted]
 machine = 3_398_779
@@ -115,30 +127,30 @@ machine = 37_627_990
 window = 37_576_438
 
 [rows.memory_atlas]
-why = "The same program as start_atlas; docd hands files to apps and to AI clients, and keeps the looks and the lists of apps for that"
+why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
 [rows.memory_atlas.counted]
-private = 21_844
-private_dates = 95_784
-private_folder = 64_180
-private_left = 24_752
-program = 14_468
-program_dates = 14_868
-program_folder = 14_800
-program_left = 14_936
+private = 20_764
+private_dates = 96_104
+private_folder = 64_816
+private_left = 23_796
+program = 15_208
+program_dates = 15_556
+program_folder = 15_488
+program_left = 15_668
 windows = 4_976
 windows_dates = 4_976
 windows_folder = 4_976
-windows_left = 7_456
+windows_left = 4_976
 
 [rows.memory_counter]
-why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
 [rows.memory_counter.counted]
-private = 6_348
-private_idle = 6_348
-private_menu = 6_520
-program = 7_068
-program_idle = 7_068
-program_menu = 7_864
+private = 4_908
+private_idle = 4_908
+private_menu = 5_144
+program = 7_076
+program_idle = 7_076
+program_menu = 8_000
 windows = 3_920
 windows_idle = 3_920
 windows_menu = 4_008
@@ -154,17 +166,18 @@ machine = 123_963_217
 window = 123_056_306
 
 [rows.motion_row]
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
 [rows.motion_row.counted]
-machine = 69_826_450
-window = 69_019_022
+machine = 71_439_092
+window = 70_629_149
 
 [rows.open_file]
-why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
 [rows.open_file.counted]
-machine = 531_404_377
-program = 33_618_832
-read = 20_686_492
-window = 523_447_064
+machine = 514_474_891
+program = 34_796_328
+read = 20_687_849
+window = 506_270_173
 
 [rows.previews]
 why = "The highest of its counts, most of which lie at 90 million: it is what ten seconds with the previews cost over ten without them, and either may hold more turns of the window server than the other"
@@ -183,13 +196,13 @@ machine = 9_278_319
 window = 9_225_363
 
 [rows.rest_atlas]
-why = "The same program as start_atlas; docd keeps earlier versions of files, beside handing them to apps and to AI clients"
+why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; docd's is 44 KiB larger"
 [rows.rest_atlas.counted]
-machine = 2_888_599
-private = 21_228
-private_docd = 796
-program = 14_612
-program_docd = 1_724
+machine = 2_867_208
+private = 20_260
+private_docd = 824
+program = 15_228
+program_docd = 1_816
 wakes = 0
 wakes_docd = 0
 window = 0
@@ -199,10 +212,10 @@ windows = 4_976
 why = "How many pages the index has differs by 2 percent with how much is written down at once, which goes by the clock"
 [rows.rest_findd.counted]
 index = 2_269_184
-private = 732
-private_asked = 5_920
-program = 2_072
-program_asked = 2_072
+private = 688
+private_asked = 6_136
+program = 2_088
+program_asked = 2_088
 wakes = 0
 
 [rows.scroll]
@@ -240,28 +253,28 @@ machine = 210_343_027
 window = 209_893_691
 
 [rows.start_atlas]
-why = "Atlas has other computers, phones, sharing and what an AI client can ask of it, beside previews, search, archives, the installing of apps and earlier versions of files; its program is larger by what every app has for documents and printing. Counted after another row of the same boot, as the whole gate does: 8 million instructions of the start are then counted to the window that a boot's first row counts to the machine alone, whose total is the same"
+why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
 [rows.start_atlas.counted]
-machine = 343_572_128
-program = 51_311_152
-read = 1_371_855
-window = 323_833_518
+machine = 319_872_831
+program = 53_407_104
+read = 1_373_315
+window = 299_844_682
 
 [rows.start_counter]
-why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
 [rows.start_counter.counted]
-machine = 76_628_841
-program = 33_425_320
-read = 686_433
-window = 69_160_940
+machine = 59_124_009
+program = 34_593_160
+read = 687_790
+window = 51_519_044
 
 [rows.start_editor]
-why = "Every app follows its files to a new name or into the Trash, keeps earlier versions of its documents with docd, has the window of a document and can print; its program is larger by as much"
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"
 [rows.start_editor.counted]
-machine = 169_556_785
-program = 33_618_832
-read = 1_686_463
-window = 161_528_229
+machine = 152_829_408
+program = 34_796_328
+read = 1_687_849
+window = 144_656_916
 
 [rows.super_menu]
 why = "The Super menu finds files and has the recent ones, and the desktop's views take files and drags; counted on the runners of the pull requests"
@@ -283,9 +296,10 @@ machine = 16_081_317
 window = 15_954_232
 
 [rows.theme]
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
 [rows.theme.counted]
-machine = 58_301_437
-window = 58_175_300
+machine = 59_588_427
+window = 59_464_140
 
 [rows.tips]
 [rows.tips.counted]
@@ -300,8 +314,8 @@ window = 44_297_900
 
 [rows.typing]
 [rows.typing.counted]
-machine = 8_385_431
-window = 8_319_932
+machine = 7_952_198
+window = 7_887_093
 
 [rows.typing_end]
 [rows.typing_end.counted]

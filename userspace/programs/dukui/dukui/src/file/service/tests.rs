@@ -1,19 +1,24 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-use std::fs;
+use std::fs::{self, File};
+use std::os::unix::fs::symlink;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use file_work::apps::{Ask, Choose, How, Offer, Offered, Refused};
+use file_work::versions::Kept;
+use file_work::write::{Never, NoSave, Saving};
 use tokio::time::timeout;
 
 use super::follows::Followed;
 use super::stand_in::StandIn;
-use super::{NotDone, Service};
+use super::{NotDone, Open, Service};
+use crate::file::administrator::hash;
 use crate::file::tests::Folder;
-use crate::file::{DIRECT_FROM, FileRef};
+use crate::file::{DIRECT_FROM, FileRef, FileSaving, NeverSaved, NotSaved};
 
 fn choose() -> Choose {
     Choose { how: How::One, kinds: Vec::new(), title: None, window: "w".to_owned(), folder: None }
@@ -52,6 +57,17 @@ fn an_app_in_a_sandbox_gives_a_file_of_its_own_by_what_is_in_it() {
     assert_eq!(docd.asked(), [Ask::Offer(Offer { files: vec![made], change: false })]);
     let files = docd.service.take(ticket, false).unwrap();
     assert_eq!(files[0].read_blocking().unwrap(), b"made");
+}
+
+#[test]
+fn what_the_person_leaves_out_goes_to_docd_with_the_line_that_says_so() {
+    let docd = StandIn::new(true);
+    let (file, draft) = (opened(&docd, "notes.txt").path(), docd.file("draft", b"mine"));
+    docd.service.keep_version(&file, Kept::Saved, "org.one").expect("a version");
+    assert!(docd.left_out().is_empty());
+    let draft = File::open(draft).unwrap();
+    docd.service.keep_left_out(&file, &draft, "org.one").expect("a version");
+    assert_eq!(docd.left_out(), ["mine"]);
 }
 
 /// The file `name` that the person opened with the app.
@@ -169,12 +185,12 @@ fn a_large_file_is_read_from_the_disk_itself_until_it_is_another() {
     assert_eq!(again(), 0, "by what it was handed over with");
     // Another in its place, as a save leaves one.
     fs::remove_file(&file).unwrap();
-    fs::write(&file, vec![2; size]).unwrap();
+    docd.write(&file, &vec![2; size]);
     assert_eq!(taken.read_blocking().unwrap(), vec![2; size]);
     assert_eq!(again(), 1, "docd is asked for the new one");
     assert_eq!(taken.read_blocking().unwrap(), vec![2; size]);
     assert_eq!(again(), 1, "and once");
-    fs::write(&file, b"short").unwrap();
+    docd.write(&file, b"short");
     assert_eq!(taken.read_blocking().unwrap(), b"short");
     assert_eq!(again(), 1, "a small one is not worth the question");
 }
@@ -210,4 +226,134 @@ fn without_docd_it_is_said_that_it_is_not_there() {
     let service = Service::at(folder.0.join("socket"), folder.0.join("documents"), false);
     assert!(matches!(service.choose(choose()).map(drop), Err(NotDone::Gone(_))));
     assert!(matches!(service.ticket(&[FileRef::at("/a")], false), Err(NotDone::Gone(_))));
+}
+
+/// A file that docd handed over, and its own path.
+fn handed(docd: &StandIn, bytes: &[u8]) -> (FileRef, PathBuf) {
+    let file = docd.file("sshd_config", bytes);
+    let ticket = docd.service.ticket(&[FileRef::at(&file)], true).unwrap();
+    (docd.service.take(ticket, true).unwrap().remove(0), file)
+}
+
+#[test]
+fn an_app_is_told_how_a_file_can_be_saved_before_it_is_written_in() {
+    let docd = StandIn::new(true);
+    let (file, _) = handed(&docd, b"one");
+    let link = Saving::Never(Never::Link("/a".into()));
+    for (saves, saving) in [
+        (Saving::Freely, FileSaving::Freely),
+        (Saving::AsAdministrator, FileSaving::AsAdministrator),
+        (Saving::NotAdministrator, FileSaving::NotAdministrator),
+        (link, FileSaving::Never(NeverSaved::Link("/a".into()))),
+    ] {
+        docd.saves(saves, None);
+        assert_eq!(file.saving_blocking(), Ok(saving));
+    }
+    let own = Folder::new();
+    fs::write(own.0.join("own"), "x").unwrap();
+    assert_eq!(FileRef::at(own.0.join("own")).saving_blocking(), Ok(FileSaving::Freely));
+}
+
+#[test]
+fn a_file_is_saved_as_an_administrator_over_what_the_app_read() {
+    let docd = StandIn::new(true);
+    let (file, place) = handed(&docd, b"one");
+    let open = Open::default();
+    let save = |bytes: &[u8]| file.save_as_administrator(file.was_read(), bytes, &open.link());
+    assert_eq!(save(b"two"), Err(NotSaved::Changed), "the app has not read it");
+    assert_eq!(docd.texts().len(), 0);
+    assert_eq!(file.read_blocking().unwrap(), b"one");
+    let saved = save(b"two").unwrap();
+    let path = file.path().to_str().unwrap().to_owned();
+    let write = |was: &[u8]| Ask::Write { file: path.clone(), hash: hash(was) };
+    assert_eq!(docd.asked().last(), Some(&write(b"one")));
+    assert_eq!((docd.texts(), fs::read(place).unwrap()), (vec![b"two".to_vec()], b"two".to_vec()));
+    // The next save is over the one before, with no read between them.
+    save(b"three").unwrap();
+    assert_eq!(docd.asked().last(), Some(&write(b"two")));
+    saved.undo(&open.link()).unwrap();
+    assert_eq!(docd.asked().last(), Some(&Ask::Unwrite { act: 1 }));
+    assert_eq!(save(b"four"), Err(NotSaved::Changed), "the app reads what is back first");
+    // What is read later is none of what the save was made of.
+    file.read_blocking().unwrap();
+    let was = file.was_read();
+    fs::write(file.path(), "another's").unwrap();
+    file.read_blocking().unwrap();
+    let _ = file.save_as_administrator(was, b"five", &open.link());
+    assert_eq!(docd.asked().last().cloned(), was.map(|hash| Ask::Write { file: path, hash }));
+}
+
+#[test]
+fn a_program_outside_a_sandbox_asks_for_what_the_person_may_not_write_to() {
+    let docd = StandIn::new(false);
+    let (theirs, _) = handed(&docd, b"one");
+    docd.saves(Saving::AsAdministrator, None);
+    assert_eq!(theirs.saving_blocking(), Ok(FileSaving::Freely));
+    let asked = docd.asked().len();
+    theirs.read_blocking().unwrap();
+    assert_eq!((theirs.was_read(), docd.asked().len()), (None, asked), "it is theirs to save");
+
+    let service = Service {
+        socket: docd.service.socket.clone(),
+        documents: docd.service.documents.clone(),
+        confined: false,
+        theirs: |_| false,
+        #[cfg(any(target_os = "linux", target_os = "radix"))]
+        follows: super::follows::Follows::default(),
+        saves: std::sync::OnceLock::new(),
+    };
+    let service = Arc::new(service);
+    let ticket = service.ticket(&[FileRef::at(docd.file("a.toml", b"one"))], true).unwrap();
+    let file = service.take(ticket, true).unwrap().remove(0);
+    assert_eq!(file.saving_blocking(), Ok(FileSaving::AsAdministrator));
+    file.read_blocking().unwrap();
+    let open = Open::default();
+    file.save_as_administrator(file.was_read(), b"two", &open.link()).unwrap();
+    let path = file.path().to_str().unwrap().to_owned();
+    assert_eq!(docd.asked().last(), Some(&Ask::Write { file: path, hash: hash(b"one") }));
+    // docd is told no path that leads through a link.
+    let elsewhere = Folder::new();
+    let link = elsewhere.0.join("link");
+    symlink(file.path().parent().unwrap(), &link).unwrap();
+    let real = file.path().parent().unwrap().canonicalize().unwrap().join("a.toml");
+    let named = service.saves(&link.join("a.toml")).unwrap().unwrap();
+    assert_eq!(named, real.to_str().unwrap());
+}
+
+#[test]
+fn an_app_hears_from_docd_why_a_file_was_not_saved() {
+    let docd = StandIn::new(true);
+    let (file, place) = handed(&docd, b"one");
+    file.read_blocking().unwrap();
+    let open = Open::default();
+    for (keeps, why) in [
+        (NoSave::Changed, NotSaved::Changed),
+        (NoSave::Canceled, NotSaved::Canceled),
+        (NoSave::NotAdministrator, NotSaved::NotAdministrator),
+        (NoSave::Busy, NotSaved::Busy),
+        (NoSave::NotKept, NotSaved::NotKept),
+        (NoSave::Full, NotSaved::Full),
+        (NoSave::NoScreen, NotSaved::Failed),
+    ] {
+        docd.saves(Saving::AsAdministrator, Some(keeps));
+        let saved = file.save_as_administrator(file.was_read(), b"two", &open.link());
+        assert_eq!(saved, Err(why));
+    }
+    assert_eq!(fs::read(place).unwrap(), b"one");
+    // One that docd did not hand over is none that it writes.
+    let own = Folder::new();
+    fs::write(own.0.join("own"), "x").unwrap();
+    let own = FileRef::at(own.0.join("own"));
+    let saved = own.save_as_administrator(None, b"y", &open.link());
+    assert_eq!(saved, Err(NotSaved::NotAllowed));
+}
+
+#[test]
+fn a_question_that_nobody_waits_for_is_not_put() {
+    let docd = StandIn::new(true);
+    let open = Open::default();
+    let link = open.link();
+    drop(open);
+    let gone = docd.service.asks(Ask::Unwrite { act: 1 }, None, &link);
+    assert!(matches!(gone, Err(NotDone::Gone(_))), "{gone:?}");
 }

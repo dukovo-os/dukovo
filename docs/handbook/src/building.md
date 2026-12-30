@@ -42,7 +42,7 @@ When something is missing, `./ob doctor` prints the command that installs
 it for your distribution, for example on Ubuntu:
 
 ```text
-Checking the build host for Dukovo 1.0.0-alpha.1
+Checking the build host for Dukovo 1.0.0-alpha.2
 
   ok       rustup          rustup 1.28.2
   ok       Rust toolchain  nightly-2026-10-15
@@ -65,9 +65,9 @@ The packages `ob` needs on each distribution are:
 
 | Distribution | Install command |
 | --- | --- |
-| Debian, Ubuntu, Linux Mint | `sudo apt install build-essential rustup qemu-system-x86 ovmf flex gawk musl-tools xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils udftools udfclient genisoimage scdoc mandoc clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake pkgconf autoconf bison libpixman-1-dev libxkbcommon-dev xkb-data git`, then `cargo install mdbook --version 0.4.52 --locked` |
-| Fedora | `sudo dnf install gcc rustup qemu-system-x86 edk2-ovmf flex gawk musl-gcc xorriso mtools dosfstools exfatprogs gdisk sleuthkit btrfs-progs e2fsprogs ntfsprogs dislocker udftools genisoimage scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja-build cmake pkgconf-pkg-config autoconf bison pixman-devel libxkbcommon-devel xkeyboard-config git patch` |
-| Arch Linux | `sudo pacman -S --needed base-devel rustup qemu-system-x86 edk2-ovmf flex gawk musl libisoburn mtools dosfstools exfatprogs gptfdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g udftools scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja cmake pkgconf autoconf bison pixman libxkbcommon xkeyboard-config git` |
+| Debian, Ubuntu, Linux Mint | `sudo apt install build-essential rustup qemu-system-x86 ovmf flex gawk musl-tools xorriso mtools dosfstools exfatprogs gdisk fdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g dislocker libbde-utils udftools udfclient genisoimage scdoc mandoc clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake pkgconf autoconf bison zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev libpixman-1-dev libxkbcommon-dev xkb-data git`, then `cargo install mdbook --version 0.4.52 --locked` |
+| Fedora | `sudo dnf install gcc rustup qemu-system-x86 edk2-ovmf flex gawk musl-gcc xorriso mtools dosfstools exfatprogs gdisk sleuthkit btrfs-progs e2fsprogs ntfsprogs dislocker udftools genisoimage scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja-build cmake pkgconf-pkg-config autoconf bison zlib-devel openssl-devel libffi-devel bzip2-devel xz-devel pixman-devel libxkbcommon-devel xkeyboard-config git patch` |
+| Arch Linux | `sudo pacman -S --needed base-devel rustup qemu-system-x86 edk2-ovmf flex gawk musl libisoburn mtools dosfstools exfatprogs gptfdisk sleuthkit btrfs-progs e2fsprogs ntfs-3g udftools scdoc mandoc mdbook clang compiler-rt lld llvm meson ninja cmake pkgconf autoconf bison zlib openssl libffi bzip2 xz pixman libxkbcommon xkeyboard-config git` |
 
 dislocker and libbde, which only the BitLocker tests use, are in the AUR
 on Arch Linux, and libbde is not packaged for Fedora: build it from
@@ -92,6 +92,10 @@ Dukovo's mkfs-btrfs does (ADR 0304).
 udftools, UDFclient and genisoimage make and fill the UDF volumes Radix's
 UDF tests read. Fedora and Arch Linux have no UDFclient package: build it
 from <https://www.13thmonkey.org/udfclient/>, or test in the container.
+
+zlib, OpenSSL, libffi, bzip2 and liblzma are for a Python that `ob` builds
+on the host first, and then builds Dukovo's Python and its packages with
+(ADR 0915).
 
 pixman, libxkbcommon and xkeyboard-config are what windowd's unit tests
 link and read on the host. Only `./ob test unit` needs them, so
@@ -123,8 +127,8 @@ screen: you see the boot menu, then the kernel's log, which reports what it
 found and ends like this:
 
 ```text
-[    0.000000] Radix 1.0.0-alpha.1 (Dukovo Server 1.0.0-alpha.1)
-[    0.000000] Boot loader: Dukovo boot manager 1.0.0-alpha.1
+[    0.000000] Radix 1.0.0-alpha.2 (Dukovo Server 1.0.0-alpha.2)
+[    0.000000] Boot loader: Dukovo boot manager 1.0.0-alpha.2
 [    0.000000] Firmware: UEFI
 [    0.000000] Command line:
 [    0.000000] Memory: 1017 MiB usable in 7 regions; memory map:
@@ -188,7 +192,7 @@ or type `poweroff` in the shell. Useful variations:
 | `./ob run --media cdrom` | Attach the image as a CD-ROM instead of a USB stick (`disk` for a hard disk) |
 | `./ob run --headless` | No QEMU window, serial console only |
 | `./ob run --no-net` | No network card (by default the guest gets one on QEMU's user network, with SSH on localhost port 2222) |
-| `./ob run --debug` | Use an unoptimised kernel |
+| `./ob run --debug` | Use a kernel with its assertions, overflow checks and lock checker on |
 | `./ob run --cmdline kdb` | Pass kernel flags, here to start the kernel debugger after boot |
 | `./ob run --gdb` | Wait for GDB; see [Debugging the kernel](debugging.md) |
 | `./ob run -- -d int` | Pass extra arguments to QEMU, here to log interrupts |
@@ -288,7 +292,7 @@ for a release candidate, with `./ob test matrix --list`'s jobs
 ./ob image
 ```
 
-The result is `out/dukovo-1.0.0-alpha.1-x86_64.img`, the install stick, a hybrid
+The result is `out/dukovo-1.0.0-alpha.2-x86_64.img`, the install stick, a hybrid
 image that boots on UEFI and BIOS machines into the live system and
 carries the signed release the installer installs. `./ob image --iso`
 writes the live system as an `.iso` for virtual machines, and
@@ -350,6 +354,21 @@ The workflow `sdk-release.yml` makes all of a release in one run, for every
 system, and tries it by writing an app with it. It publishes nothing: a
 person signs the index of what it made and uploads it. `./ob sdk --action
 FOLDER` lays out the GitHub Action of that release.
+
+The index is good for a month. After that `dukovo` takes it for an old one
+that somebody holds back, and fetches no SDK on any computer or in any job.
+So whoever signs the releases signs it again every three weeks, and when a
+release is late:
+
+```sh
+gh release download index --repo dukovo-os/sdk --clobber \
+  --dir out/sdk/repository/index
+./ob sdk --index --renew --keys FOLDER --serial NUMBER
+```
+
+The command prints the line that uploads the index. The first line fetches
+the one that is out, which `./ob sdk --index` goes on from for a release
+too.
 
 ## Configuration
 

@@ -59,9 +59,16 @@ Some things stay with you:
 - Hidden files and folders, where programs keep keys, passwords and settings.
   A folder that you hide is kept from clients too.
 - Files on other computers and on phones.
-- What is written in a file. Only the app that opens it can give that to a
-  client, if it offers it, and the card then names that app.
+- What is written in a file, but for the lines that a search finds: a client
+  that looks for words gets each line that has them. The rest only the app that
+  opens the file can give, if it offers it, and the card then names that app.
+  The [Text editor](text-editor.md#ai-clients) does so for the texts you have
+  open.
 - Emptying the Trash, deleting for good, sharing, and who may use a file.
+
+When a client opens a file, the card says with which app. A client that is an app
+itself is not handed a file in this way: Atlas opens one with that app only if you
+gave the app that file before, and puts nothing among the files that it has.
 
 No file is replaced: where a name is taken, the new one gets a number behind it.
 What a client did can be undone in Atlas with Ctrl+Z, as your own work can. The

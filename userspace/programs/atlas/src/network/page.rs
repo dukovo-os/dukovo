@@ -15,7 +15,7 @@ use file_kit::network::words::{self, stands};
 use file_kit::places::{self, NETWORK};
 use file_work::network::{Computer, Place, State};
 
-use crate::commands::{About, AtlasCommand, OnList, Said};
+use crate::commands::{AtlasCommand, OnList, Said};
 use crate::common::Common;
 use crate::connecting::OnConnecting;
 use crate::look::used;
@@ -93,6 +93,7 @@ pub fn page(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             Group::Computers => GridColumns::Spread(COMPUTER),
         })
         .collapsible();
+    let cards = cards.empty_menu(move |atlas: &Atlas| atlas.folder_menu(list));
     let cards = cards.id(list).context_menu(Atlas::network_menu);
     if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
 }
@@ -118,7 +119,7 @@ fn instead(atlas: &Atlas, pane: &Pane) -> Option<Element<AtlasCommand>> {
             let connect = Line { words: t!("atlas-network-connect"), ..connect };
             status_page(icon, t!("atlas-network-nothing"))
                 .description(t!("atlas-network-nothing-how"))
-                .command(AtlasCommand::line(&connect, &About::Chosen))
+                .command(AtlasCommand::line(&connect, &pane.about()))
         });
         nothing?
     };
@@ -161,7 +162,7 @@ impl Atlas {
     fn network_menu(&self) -> ContextMenu<AtlasCommand> {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
-        self.context(&common, around.menu(), &About::Chosen)
+        self.context(&common, around.menu(), &self.used().about())
     }
 }
 
@@ -202,7 +203,7 @@ fn of_computer(computer: &Computer) -> Element<AtlasCommand> {
     let offers = text(words::offers(computer)).caption().max_lines(2);
     let lines = col![name, offers.text_align(TextAlign::Center)].align(Align::Center);
     let cell = col![pictured(words::icon(computer)), lines.spacing(Space::Tight)];
-    cell.spacing(Space::Tight).align(Align::Center).padding(Inset::of(9.0, 4.0))
+    cell.spacing(Space::Tight).align(Align::Center).padding(Inset::vertical(9.0).horizontal(4.0))
 }
 
 fn name(computer: &Computer) -> Text {

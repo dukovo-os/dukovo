@@ -482,6 +482,18 @@ mod tests {
         updater.download_target("bundles/ripgrep.dkv", &target, &file).unwrap();
         assert_eq!(std::fs::read(&file).unwrap(), bundle);
         assert!(updater.target("bundles/bat.dkv").unwrap().is_none());
+        // Another file of its name, a shorter or a longer one is refused:
+        // nothing of it stays, and the file there does.
+        assert!(Updater::cached(&file, &target));
+        let kept = std::fs::read_dir(&client).unwrap().count();
+        let served = dir.join(format!("targets/bundles/{sha256}.ripgrep.dkv"));
+        for other in [&vec![b'x'; bundle.len()][..], &bundle[1..], &[bundle, b"x"].concat()] {
+            put(&served, other);
+            assert!(updater.download_target("bundles/ripgrep.dkv", &target, &file).is_err());
+            assert!(!Updater::cached(&served, &target));
+            assert_eq!(std::fs::read(&file).unwrap(), bundle);
+            assert_eq!(std::fs::read_dir(&client).unwrap().count(), kept);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

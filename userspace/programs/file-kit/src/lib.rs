@@ -22,11 +22,12 @@
 //! - [`search`]: what a window looks for, where, and how far that is.
 //! - [`earlier`]: files and folders as they were.
 //! - [`pictures`]: the small pictures of files that views show.
+//! - [`in_front`]: whether a menu or a dialog is open over the files.
 //! - [`drag`]: what a drop does; [`paste`]: files that come from a drop or
 //!   the clipboard; [`naming`]: what is wrong with a name that is typed.
 //! - [`access`]: who may use a file; [`household`]: who is here and what
 //!   they share; [`sharing`]: what makes a folder shared with whom somebody
-//!   wants.
+//!   wants; [`reach`]: which files an AI client gets to.
 //! - [`archives`]: what can be unpacked, and what a new archive is called.
 //! - [`phones`]: the phones and cameras that are plugged in; [`photos`]:
 //!   what is new on one, and the work that brings it in.
@@ -51,6 +52,7 @@ pub mod drives;
 pub mod earlier;
 mod following;
 pub mod household;
+pub mod in_front;
 pub mod index;
 pub mod kinds;
 pub mod language;
@@ -69,6 +71,7 @@ pub mod phones;
 pub mod photos;
 pub mod pictures;
 pub mod places;
+pub mod reach;
 #[cfg(test)]
 mod scratch;
 pub mod search;

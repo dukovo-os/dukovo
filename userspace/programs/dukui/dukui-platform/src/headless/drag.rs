@@ -194,6 +194,15 @@ impl Headless {
     /// where it is, if the app said that a drop there does something, and
     /// canceled otherwise.
     pub fn let_go_drag(&mut self) {
+        let off = self
+            .drag
+            .as_ref()
+            .is_some_and(|drag| drag.over.is_none() && matches!(drag.whose, Whose::Own(..)));
+        if off {
+            self.drag = None;
+            self.events.push_back(Event::DragEnded(DragEnd::LetGo));
+            return;
+        }
         let dropped = self.drag.as_mut().and_then(|drag| {
             drag.effect?;
             drag.over.take()
@@ -338,6 +347,17 @@ mod tests {
         assert_eq!(platform.events(), ended);
         platform.cancel_drag();
         assert!(platform.events().is_empty(), "the drag ended already");
+    }
+
+    #[test]
+    fn a_drag_let_go_off_the_windows_is_said_to_be_let_go() {
+        let (mut platform, first, _) = two_windows();
+        platform.start_drag(first, DragOut::default()).unwrap();
+        platform.drag_to(first, (4.0, 5.0));
+        platform.drag_off();
+        platform.events();
+        platform.let_go_drag();
+        assert_eq!(platform.events(), [Event::DragEnded(DragEnd::LetGo)]);
     }
 
     #[test]

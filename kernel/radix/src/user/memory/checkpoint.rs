@@ -32,7 +32,7 @@ use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 use radix_abi::address_space::PAGE_SIZE;
-use radix_abi::checkpoint::{PageRun, RegionKind, RegionRecord};
+use radix_abi::checkpoint::{PageRun, RegionFlags, RegionKind, RegionRecord};
 use radix_abi::errors::{File, Kernel};
 use radix_checkpoint::memory::{Noted, NotedFrames, Page, Runs, write_region, write_run};
 use radix_hal::{Holding, PageEdit, UserAccess, UserMode};
@@ -369,6 +369,9 @@ impl SpaceObject {
                 record.rights = anon.access.map_or(0, |access| rights_of(access).bits());
                 if let Some(pages) = &anon.shared {
                     record.token = token(pages);
+                    if pages.never_change() {
+                        record.flags = RegionFlags::SEALED.bits();
+                    }
                 }
                 if let Some(file) = &anon.file {
                     record.offset = file.base.saturating_add(record.offset);

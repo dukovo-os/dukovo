@@ -92,6 +92,11 @@ run says what was found, with the package there to try:
 $ dukovo run notes-1.3.0-pr12.dkv
 ```
 
+It runs apart from your own build, with nothing of its data. Try the app of
+somebody you do not know on a test machine that holds nothing else,
+`dukovo run --name tried FILE.dkv`, and remove that machine after with
+`dukovo machine remove tried`.
+
 Publish the first version from your computer, since only you know that there
 was none before. Then the repository can do it as well. Give it the key once:
 

@@ -55,7 +55,7 @@ use crate::stored::encode::{Tree, Unknown};
 use crate::stored::store::{FileId, OWN};
 #[cfg(feature = "testing")]
 use crate::testing::Ending;
-use crate::window::{MakeRoot, UniqueKey, WindowId as PublicId, WindowSpec};
+use crate::window::{MakeRoot, UniqueKey, WindowId as PublicId, WindowKind, WindowSpec};
 
 /// How long after a command the windows are saved.
 const SAVE_AFTER: Duration = Duration::from_secs(30);
@@ -96,6 +96,13 @@ pub(super) struct Lasting {
     /// What its component kept in the app's last run under keys that this
     /// build of the app does not know.
     unknown: Option<Unknown>,
+}
+
+impl Lasting {
+    /// The options the window opened with.
+    pub(super) fn spec(&self) -> &WindowSpec {
+        &self.spec
+    }
 }
 
 /// A window of the app's last run, as it opens again.
@@ -408,7 +415,12 @@ impl<P: Platform> AppHost<P> {
         }
         let root = self.app.runtime.made_with(chain::window_marks(marks), make);
         let returning = Some(Returning { place, unknown });
-        or_logged(self.open_window(public, root, &spec, Opening { owner, returning, claim }));
+        or_logged(self.open_window(
+            public,
+            root,
+            &spec,
+            Opening { owner, returning, claim, beside: None },
+        ));
         if !self.windows.iter().any(|window| window.root == root) {
             return None;
         }
@@ -621,6 +633,7 @@ impl<P: Platform> AppHost<P> {
     /// sign in. The app may end at any time from now on. A list saved
     /// while a window that has closed for the sign-out was open stands.
     pub(super) fn save_for_sign_out(&mut self) {
+        self.games_leave();
         if !self.session.closed_some(self.open_count()) {
             self.save_windows();
         }
@@ -764,6 +777,8 @@ impl WindowHost {
     }
 
     fn with_splits(&self, place: Place) -> Place {
-        Place { splits: self.here.splits.borrow().to_save(), ..place }
+        let game = self.lasting.spec.kind == WindowKind::Game;
+        let full_screen = game.then_some(self.full_screen);
+        Place { splits: self.here.splits.borrow().to_save(), full_screen, ..place }
     }
 }

@@ -15,6 +15,7 @@ use serde_json::json;
 
 use super::power::AREA;
 use super::{Action, Args, Bad, Examples, Field, Nothing, Runs, Tests, Undo};
+use crate::tune;
 
 /// The file that keeps the profile chosen (tune(8)).
 const CHOSEN: &str = "/system/settings/tune.toml";
@@ -159,6 +160,13 @@ impl Action for ProfileSet {
         vec![CHOSEN.into()]
     }
 
+    /// `tune set` leaves a file that has the choice already as it is, and
+    /// makes one where there is none.
+    fn keeps_file(args: &Wanted, _: &str, text: Option<&str>) -> Option<bool> {
+        let saver = args.saver_below.map(u8::try_from).transpose().ok()?;
+        Some(tune::keeps(args.profile.as_deref(), saver, text.unwrap_or_default()))
+    }
+
     fn subject(args: &Wanted) -> Option<String> {
         args.profile.clone()
     }
@@ -234,5 +242,19 @@ mod tests {
             assert_eq!((action.area(), action.long(), action.restarts()), ("power", false, None));
         }
         assert!(action("power.profile-set").compares());
+    }
+
+    #[test]
+    fn check_mode_knows_what_the_file_says_already() {
+        let keeps = |args: Value, text| action("power.profile-set").keeps_file(&args, CHOSEN, text);
+        let file = "# What tune(8) applies at each start; `elevate tune set` writes it.\n\
+                    profile = \"balanced\"\nsaver-below = 20\n";
+        assert_eq!(keeps(json!({ "profile": "balanced" }), Some(file)), Some(true));
+        assert_eq!(keeps(json!({ "saver_below": 20 }), Some(file)), Some(true));
+        let other = json!({ "profile": "balanced", "saver_below": 0 });
+        assert_eq!(keeps(other, Some(file)), Some(false));
+        assert_eq!(keeps(json!({ "profile": "balanced" }), None), Some(false));
+        // One that does not read is written afresh.
+        assert_eq!(keeps(json!({ "profile": "balanced" }), Some("profile = 3\n")), Some(false));
     }
 }

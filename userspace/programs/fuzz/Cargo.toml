@@ -1,20 +1,22 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# The fuzz targets of the update path's parsers (ADR 0536), of linuxd's
-# netlink request parser (ADR 0621) and of the kernel's classic BPF
-# (radix-bpf: packet filters and seccomp filters, ADRs 0346 and 0623), of
-# Hull's seccomp profiles (ADR 0637), of the MCP server's messages (ADR
-# 0692), of what actionsd(8) reads from apps and clients and writes for
-# the window server (ADRs 1048 and 1098), of the settings files of the
-# desktop and of the file manager (ADR 1207), of launchers (ADR 1203) and own
-# launchers, of what opens a file (ADR 1228), of what the programs that work
-# on files read of each other (ADR 1224) and of the insides of files (ADR
-# 1229), of what an SFTP server sends and what answers discoverd(8)'s
-# WS-Discovery (ADR 1231), and of what phones and cameras send (ADR 1232),
-# run by `./ob test fuzz` with cargo-fuzz on the pinned nightly. They build
-# on the host, in a workspace and with a Cargo.lock of their own, apart from
-# the programs' for Radix and from their host builds.
+# The fuzz targets of the update path's parsers (ADR 0536), of linuxd's netlink
+# request parser (ADR 0621) and of the kernel's classic BPF (radix-bpf: packet
+# filters and seccomp filters, ADRs 0346 and 0623), of Hull's seccomp profiles
+# (ADR 0637), of the MCP server's messages (ADR 0692), of what actionsd(8)
+# reads from apps and clients and writes for the window server (ADRs 1048 and
+# 1098), of the settings files of the desktop and of the file manager (ADR
+# 1207), of launchers (ADR 1203) and own launchers, of what opens a file (ADR
+# 1228), of what the programs that work on files read of each other (ADR 1224)
+# and of the insides of files (ADR 1229), of what an SFTP server sends and what
+# answers discoverd(8)'s WS-Discovery (ADR 1231), of what phones and cameras
+# send (ADR 1232), of docd(8)'s lists of earlier versions (ADR 1250), of the
+# fonts that go into a PDF, of the walls that players of Rubble Rebound send
+# each other, and of code that is read for its colors (ADR 1358), run by
+# `./ob test fuzz` with cargo-fuzz on the pinned nightly. They build on the
+# host, in a workspace and with a Cargo.lock of their own, apart from the
+# programs' for Radix and from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -31,10 +33,14 @@ cargo-fuzz = true
 [dependencies]
 actionsd = { path = "../actionsd" }
 authenticode = { path = "../authenticode" }
+code-parser = { path = "../code-parser" }
 consent = { path = "../consent" }
+docd = { path = "../docd" }
 dukui = { path = "../dukui/dukui", features = ["unstable-dynamic"] }
+dukui-pdf = { path = "../dukui/dukui-pdf" }
 dukui-render = { path = "../dukui/dukui-render" }
 dukui-actions-protocol = { path = "../dukui/dukui-actions-protocol" }
+dukui-code-protocol = { path = "../dukui/dukui-code-protocol" }
 dukui-text = { path = "../dukui/dukui-text", features = ["testing"] }
 fatmap = { path = "../../../boot/fatmap" }
 file-inside = { path = "../file-inside" }
@@ -69,6 +75,7 @@ sftp = { path = "../sftp" }
 startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
 sysapi = { path = "../sysapi" }
 system-release = { path = "../system-release" }
+text-checks = { path = "../text/checks" }
 tuf = { path = "../tuf" }
 
 [features]
@@ -179,6 +186,20 @@ bench = false
 [[bin]]
 name = "seccomp-profile"
 path = "fuzz_targets/seccomp-profile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "code-grammars"
+path = "fuzz_targets/code-grammars.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "code-protocol"
+path = "fuzz_targets/code-protocol.rs"
 test = false
 doc = false
 bench = false
@@ -344,6 +365,27 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "document-versions"
+path = "fuzz_targets/document-versions.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dukui-pdf-font"
+path = "fuzz_targets/dukui-pdf-font.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rubble-wall"
+path = "fuzz_targets/rubble-wall.rs"
+test = false
+doc = false
+bench = false
+
 # Writes the seed corpus from the fixtures (`cargo run --bin seeds`).
 [[bin]]
 name = "seeds"
@@ -352,9 +394,24 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "text-checks"
+path = "fuzz_targets/text-checks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "text-schema"
+path = "fuzz_targets/text-schema.rs"
+test = false
+doc = false
+bench = false
+
 # DukUI builds against the programs' patched copies of these, which
 # `./ob crates` unpacks.
 [patch.crates-io]
+fluent-bundle = { path = "../patched/fluent-bundle-0.16.0" }
 fluent-syntax = { path = "../patched/fluent-syntax-0.12.0" }
 image-webp = { path = "../patched/image-webp-0.2.5" }
 krilla = { path = "../patched/krilla-0.8.2" }
@@ -373,4 +430,4 @@ debug = 1
 
 [workspace.package]
 # Keep in step with the root Cargo.toml (a unit test of ob checks it).
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"

@@ -161,6 +161,8 @@ pub(crate) struct ScrollOptions {
     pub(crate) on_scroll: Option<Rc<dyn Fn(ScrollPosition) -> Act>>,
     pub(crate) anchor: Option<Edge>,
     pub(crate) snap: Option<Snap>,
+    /// Whether content lower than the scroll is laid out as high as it.
+    pub(crate) fills: bool,
 }
 
 impl ScrollOptions {

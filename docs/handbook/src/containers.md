@@ -518,10 +518,11 @@ with its own package manager, and build and run your code there, without
 installing anything into Dukovo.
 
 ```
-$ devbox create work --image fedora
+$ devbox create work --image ubuntu
 $ devbox enter work
-[alice@work ~]$ sudo dnf install gcc
-[alice@work ~]$ gcc hello.c -o hello
+alice@work:~$ sudo apt-get update
+alice@work:~$ sudo apt-get install gcc
+alice@work:~$ gcc hello.c -o hello
 ```
 
 The first start takes a while, as it pulls the image and sets it up. Inside,
@@ -531,6 +532,12 @@ make there is yours outside, with the mode you made it with. `devbox run work
 -- make` runs one command, `devbox list` shows what you have, `devbox stop`
 stops one and `devbox remove` takes it away; your home folder is never
 touched.
+
+A Fedora devbox has the programs of its image, but `dnf` and `rpm` do not work
+in a container yet: they end with "disk I/O error", as their package database
+needs memory that programs share through a file. The same holds for the
+containers of Red Hat's systems. Take another image where you need more
+packages.
 
 A devbox shares the machine's network and your home folder, so it reaches
 what your own terminal reaches. It keeps the distribution's programs apart
@@ -555,12 +562,9 @@ The `docker` command on Dukovo is Podman, and the Docker API starts when a
 connection asks for it and ends after two minutes with no request. The
 containers are yours, in your own store.
 
-The command line of Dev Containers also runs on Dukovo itself, with the
-Node.js bundle. Tell it to use Podman:
-
-```
-$ npx @devcontainers/cli up --workspace-folder DIR --docker-path podman
-```
+The command line of Dev Containers, `@devcontainers/cli`, does not run on
+Dukovo itself: Node.js runs there as a Linux program, in a view that holds no
+Podman.
 
 A dev container that needs Docker inside Docker, or privileged features, does
 not work.

@@ -577,6 +577,17 @@ fn status(process: &ProcessRef, text: &mut Text) -> fmt::Result {
         (false, false) => "no",
     };
     writeln!(text, "jit: {jit}")?;
+    // How it confined itself (ADR 1400).
+    let confinement = process.confinement();
+    let confined =
+        match (confinement.confined(), confinement.makes_code(), confinement.makes_sockets()) {
+            (false, ..) => "no",
+            (true, false, false) => "yes",
+            (true, true, false) => "keep-code",
+            (true, false, true) => "keep-sockets",
+            (true, true, true) => "keep-code keep-sockets",
+        };
+    writeln!(text, "confined: {confined}")?;
     // Its login session (ADR 1121).
     let login = process.login();
     writeln!(text, "login: {} {}", login.number, login.kind.name())?;

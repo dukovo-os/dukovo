@@ -16,7 +16,7 @@ use crate::access::Role;
 use crate::testing::{Announcement, Modifiers, TestApp};
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, Element, IntoElement, Keys, Selection,
-    SelectionChange, Text, text,
+    SelectionChange, Text, context_menu, menu, text,
 };
 
 thread_local! {
@@ -148,22 +148,26 @@ impl Component for Files {
             Shape::List => list(Files::ids, Files::file)
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
+                .empty_menu(context_menu![menu::item(Act::RenameChosen)])
                 .accessible_name(files)
                 .id("files"),
             Shape::Table => table(Files::ids, [table_column(Text::verbatim("Name"), Files::file)])
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
+                .empty_menu(context_menu![menu::item(Act::RenameChosen)])
                 .accessible_name(files)
                 .id("files"),
             Shape::Grid => grid_list(Files::ids, Files::file)
                 .columns(2)
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
+                .empty_menu(context_menu![menu::item(Act::RenameChosen)])
                 .accessible_name(files)
                 .id("files"),
             Shape::Tree => tree(Files::ids, Files::inside, Files::file)
                 .selection(&self.chosen, Act::Choose)
                 .edit_row_with(renaming())
+                .empty_menu(context_menu![menu::item(Act::RenameChosen)])
                 .accessible_name(files)
                 .id("files"),
         }
@@ -239,6 +243,18 @@ fn a_file_is_renamed_in_every_shape_with_its_ending_kept() {
         app.expect(role_in(shape), "ship.png");
         app.press("F2");
         assert_eq!(draft(&mut app), "ship.png", "the keyboard is on it still: {shape:?}");
+    }
+}
+
+#[test]
+fn the_window_opens_the_field_in_every_shape_whose_empty_part_has_a_menu() {
+    for shape in SHAPES {
+        let mut app = showing(shape);
+        app.right_click_at((390.0, 190.0));
+        app.press("Escape");
+        app.click(role_in(shape), "boat.png");
+        app.run(Act::RenameChosen);
+        assert_eq!(draft(&mut app), "boat.png", "{shape:?}");
     }
 }
 

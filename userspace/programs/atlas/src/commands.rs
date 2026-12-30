@@ -28,7 +28,7 @@ use file_kit::order::Column;
 use file_kit::places::{Places, Where};
 use file_kit::views;
 use file_kit::work::{Failure, Step, Thrown};
-use file_work::plan::Act;
+use file_work::plan::{Act, Item as Planned};
 use file_work::said::Why;
 use settings_file::files::{Files, Look};
 use uninstall::Data;
@@ -39,6 +39,7 @@ use crate::app::Asked;
 use crate::bring_in::PhotosCommand;
 use crate::choosing::OnChoosing;
 use crate::connecting::OnConnecting;
+use crate::held::{Chosen, Held};
 use crate::history::Along;
 use crate::listed::ListId;
 use crate::network::OnNetwork;
@@ -111,10 +112,12 @@ pub enum AtlasCommand {
     Work(u64, Step),
     /// The files of the clipboard, or none, are to come into a folder.
     Pasted(Came),
-    /// What is chosen goes to this folder, if one was chosen for it.
-    SendTo(Act, Option<String>),
-    /// The link at the path is to lead to this one, if one was chosen.
-    PointLink(String, Option<String>),
+    /// A menu or a dialog opened in front of the window, or none is there.
+    Covered(bool),
+    /// What was chosen goes to this folder, if one was chosen for it.
+    SendTo(Act, Held, Option<String>),
+    /// The link is to lead to the file at this path, if one was chosen.
+    PointLink(Planned, Option<String>),
     /// An answer to the question in front.
     Reply(Reply),
     /// Something in the sheet with one field.
@@ -193,6 +196,12 @@ pub struct Choice {
 pub enum About {
     /// What is chosen in the folder in use.
     Chosen,
+    /// What was chosen in a folder as its menu opened there, whichever is in
+    /// use by the time that a line of the menu is.
+    These(Chosen),
+    /// The folder whose empty part the menu was opened on, whatever is chosen
+    /// in it.
+    Folder(ListId),
     /// The place that the menu was opened on.
     Place(Where),
     /// The tab that the menu was opened on.
@@ -231,6 +240,10 @@ pub enum MenuOf {
 /// What is said of a tab.
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnTab {
+    /// The drag of it ended: taken where it was let go, or not.
+    Dragged(bool),
+    /// It was let go off the windows, to have a window of its own.
+    LetGo,
     /// It is to show.
     Show,
     /// It is to close.
@@ -266,6 +279,8 @@ pub enum Notice {
 /// What is said of a pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
+    /// The person turned to it.
+    Turned,
     /// The icons are to have this size, in points.
     Sized(f64),
     /// It is to go there.
@@ -409,6 +424,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::Came(_) => "atlas.came",
             AtlasCommand::Show(_) => "atlas.show",
             AtlasCommand::Pasted(_) => "atlas.pasted",
+            AtlasCommand::Covered(_) => "atlas.covered",
             AtlasCommand::SendTo(..) => "atlas.send-to",
             AtlasCommand::PointLink(..) => "atlas.point-link",
             AtlasCommand::Reply(..) => "atlas.reply",
@@ -506,6 +522,8 @@ impl Commands for AtlasCommand {
         }
         let Some(does) = self.does() else { return Attributes::new().internal() };
         let attributes = Attributes::new().shortcuts(does.keys());
+        let attributes =
+            if does.is_for_files() { attributes.not_while_typing() } else { attributes };
         let attributes = match does.icon() {
             Some(icon) => attributes.icon(icon),
             None => attributes,

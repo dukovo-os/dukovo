@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use dev_pages::Index;
+use sdk_index::Number;
 
 use self::contents::{Written, WrittenGroup};
 use self::layout::{Frame, Look, Sheet, Tree};
@@ -586,9 +587,9 @@ fn entry(page: &Page, shown: &Shown) -> dev_pages::Page {
     }
 }
 
-/// An SDK's number for comparing: 1.10 comes after 1.9.
-fn number(sdk: &str) -> Vec<u32> {
-    sdk.split('.').filter_map(|part| part.parse().ok()).collect()
+/// An SDK's number for comparing: 1.10 comes after 1.9 and after its betas.
+fn number(sdk: &str) -> Option<Number> {
+    sdk.parse().ok()
 }
 
 /// The other SDKs that `out` has pages of, the newest first.
@@ -609,9 +610,7 @@ fn numbered(out: &Path) -> Result<Vec<(String, PathBuf)>> {
     for entry in std::fs::read_dir(out).context(reading)? {
         let path = entry.context(reading)?.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let is_number =
-            name.contains('.') && name.split('.').all(|part| part.parse::<u32>().is_ok());
-        if path.is_dir() && is_number {
+        if path.is_dir() && number(&name).is_some() {
             found.push((name, path));
         }
     }
@@ -763,14 +762,15 @@ mod tests {
     fn orders_sdks_by_number_and_leaves_other_folders_alone() {
         assert!(number("1.10") > number("1.9"));
         let out = std::env::temp_dir().join(format!("xtask-developer-{}", std::process::id()));
-        for folder in ["1.0", "1.10", "1.9", "guides"] {
+        for folder in ["1.0", "1.10", "1.10-beta.2", "1.9", "guides"] {
             std::fs::create_dir_all(out.join(folder)).unwrap();
         }
-        assert_eq!(older_sdks(&out, "1.9").unwrap(), ["1.10", "1.0"]);
+        assert_eq!(older_sdks(&out, "1.9").unwrap(), ["1.10", "1.10-beta.2", "1.0"]);
         assert!(empty_but_numbers(&out).is_err());
         std::fs::write(out.join("versions.js"), "").unwrap();
         empty_but_numbers(&out).unwrap();
         assert!(!out.join("guides").exists() && out.join("1.0").exists());
+        assert!(out.join("1.10-beta.2").exists());
         std::fs::remove_dir_all(&out).unwrap();
     }
 }

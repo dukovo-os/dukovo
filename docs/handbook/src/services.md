@@ -140,6 +140,12 @@ reconnect. Shutting down stops a service before those it needs.
 The system's own services keep their start order by `order` in this
 release; their files move to version 2 in the release after it.
 
+One of them starts only when it is needed: coded(8), which gives each app
+that shows code a process of its own that reads the text for its colors and
+folds. `service list` shows it as `listening` until such an app opens. It
+ends again a minute after the last one closed. While it is off, code has no
+colors, and everything else works.
+
 ## Seeing what a service does
 
 `service list` shows every service, its state, whether it starts at

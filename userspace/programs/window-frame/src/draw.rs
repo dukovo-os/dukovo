@@ -44,6 +44,7 @@ use crate::layout::{Bar, Button, Layout, Shape};
 use crate::letters::{Face, Letters, fitted, middle, words};
 use crate::menu::RED;
 use crate::pill::{self, Stands::OnBar, Who};
+use crate::tabs;
 use crate::theme::{Glass, Pane, Theme, Tone};
 
 /// How long a button's fill takes to become the one under the pointer,
@@ -126,6 +127,9 @@ pub struct Look<'a> {
     pub lit: Lit,
     /// The button that is pressed.
     pub pressed: Option<Button>,
+    /// The tabs, of a layout that has some: they are in the place of the
+    /// icon and the title.
+    pub tabs: Option<tabs::Shown<'a>>,
 }
 
 /// How wide the dot of unsaved changes is, as a share of a mark's side
@@ -700,6 +704,24 @@ fn on_shared_bar(theme: &Theme, letters: &dyn Letters, layout: &Layout, who: Who
         .unwrap_or_else(|| sign_mark(theme, letters, who, layout.title))
 }
 
+/// Where the mark goes on a bar of tabs: at the end of what they leave free.
+fn after_tabs(
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    tabs: &tabs::Laid,
+    who: Who<'_>,
+) -> Rect {
+    let from = if tabs.row().mirrored { layout.icon.x } else { tabs.end() + theme.title_gap };
+    let room = Rect { x: from, w: (layout.title.right() - from).max(0), ..layout.title };
+    match pill::size(theme, letters, OnBar, who, room.w) {
+        Some((width, height)) => {
+            Rect::new(room.right() - width, room.y + (room.h - height) / 2, width, height)
+        }
+        None => sign_mark(theme, letters, who, room),
+    }
+}
+
 /// `layout` with the room that the pin of a window kept on top leaves.
 fn pinned(layout: &Layout, look: &Look<'_>) -> Layout {
     if look.kept { layout.pinned() } else { *layout }
@@ -747,6 +769,9 @@ pub fn mark_at(
 ) -> Option<Rect> {
     let who = look.acting.filter(|_| layout.shape.framed())?;
     let layout = &pinned(layout, look);
+    if let Some(tabs) = &layout.tabs {
+        return Some(after_tabs(theme, letters, layout, tabs, who));
+    }
     Some(match layout.bar {
         Bar::Shared => on_shared_bar(theme, letters, layout, who),
         Bar::Full => {
@@ -860,10 +885,10 @@ pub(crate) fn title_before_close(theme: &Theme, layout: &Layout) -> Rect {
 /// The part of the frame of `layout` that another title changes, where no
 /// AI client is named beside it: the title's room, and around it as far
 /// as a letter reaches past its own column and its shadow past the letter.
-/// None on a shared bar, whose title the program shows.
+/// None on a shared bar, whose title the program shows, nor on one of tabs.
 pub fn title_part(theme: &Theme, layout: &Layout) -> Option<Rect> {
     let shadow = theme.pane.map_or(0, |pane| 2 * pane.title_halo);
-    (layout.shape.framed() && layout.bar == Bar::Full)
+    (layout.shape.framed() && layout.bar == Bar::Full && layout.tabs.is_none())
         .then(|| layout.title.grown(shadow.max(theme.title_gap)))
 }
 
@@ -880,8 +905,54 @@ fn furnish(
     if let Some(pin) = layout.pin().filter(|_| look.kept) {
         draw_pin(canvas, pin);
     }
+    if let (Some(laid), Some(shown)) = (&layout.tabs, &look.tabs) {
+        tab_bar(canvas, theme, letters, layout, look, (laid, shown));
+    }
     around_content(canvas, theme, layout, look);
+    if layout.tabs.is_none() {
+        title_bar(canvas, theme, letters, layout, look);
+    }
+    for each in Button::ALL {
+        button(canvas, theme, layout, look, each);
+    }
+    if let Some(pane) = &theme.pane {
+        for each in Button::ALL {
+            button_glow(canvas, pane, layout, look, each);
+        }
+    }
+}
 
+/// Draws the tabs of a frame, and the mark of an AI client after them. The
+/// lines around the content are drawn over their feet.
+fn tab_bar(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+    (laid, shown): (&tabs::Laid, &tabs::Shown<'_>),
+) {
+    let picture = match look.icon {
+        _ if look.developed => tabs::Sign::Wrench,
+        Some(own) => tabs::Sign::Icon(own),
+        None => tabs::Sign::Plain,
+    };
+    let ink = theme.tone(look.active, look.elevated).title;
+    tabs::draw(canvas, theme, letters, laid, shown, picture, ink);
+    if let Some(who) = look.acting {
+        let at = after_tabs(theme, letters, layout, laid, who);
+        pill::draw(theme, letters, OnBar, who, at, canvas);
+    }
+}
+
+/// Draws the icon or the shield, and the title with what stands beside it.
+fn title_bar(
+    canvas: &mut Canvas<'_>,
+    theme: &Theme,
+    letters: &dyn Letters,
+    layout: &Layout,
+    look: &Look<'_>,
+) {
     let icon_at = (layout.icon.x, layout.icon.y);
     match look.icon {
         _ if look.elevated => shield(canvas, theme, icon_at, look.active),
@@ -903,14 +974,6 @@ fn furnish(
         let title = row.title.as_deref().unwrap_or_default();
         write_title(canvas, theme, letters, row.room, title, look);
         beside_title(canvas, theme, &row, look);
-    }
-    for each in Button::ALL {
-        button(canvas, theme, layout, look, each);
-    }
-    if let Some(pane) = &theme.pane {
-        for each in Button::ALL {
-            button_glow(canvas, pane, layout, look, each);
-        }
     }
 }
 
@@ -1148,6 +1211,7 @@ pub(crate) mod tests {
         lit: Lit::NONE,
         kept: false,
         pressed: None,
+        tabs: None,
     };
 
     const ELEVATED: Look<'static> = Look { elevated: true, ..PLAIN };

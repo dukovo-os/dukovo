@@ -37,6 +37,7 @@ pub mod layouts;
 mod shape;
 mod stack;
 mod stuck;
+pub mod tabs;
 pub use known::{Known, PutBack};
 pub mod resize;
 mod told;
@@ -48,6 +49,7 @@ pub mod zones;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use manifest::bundle::FromFolder;
 use smithay::backend::renderer::element::Id;
 use smithay::desktop::utils::with_surfaces_surface_tree;
 use smithay::desktop::{PopupManager, Space, Window, WindowSurfaceType};
@@ -55,7 +57,7 @@ use smithay::output::Output;
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
-use smithay::utils::{IsAlive, Logical, Point, Rectangle, Size};
+use smithay::utils::{IsAlive, Logical, Point, Rectangle, Serial, Size};
 use smithay::wayland::compositor::{SurfaceData, send_surface_state, with_states};
 use smithay::wayland::fractional_scale::with_fractional_scale;
 use smithay::wayland::seat::WaylandFocus;
@@ -292,6 +294,7 @@ struct Shown {
     kept: bool,
     lit: Lit,
     pressed: Option<Button>,
+    tabs: Option<tabs::Bar>,
 }
 
 /// How far along a fade's first frame shows it, in nanoseconds: the
@@ -416,6 +419,12 @@ pub struct Framed {
     veil_picture: Option<Picture>,
     /// How it shows where a slow machine moves it.
     plate: Plate,
+    /// The bar of tabs its frame shows, whether another tab shows in its
+    /// place, and the configure whose size it is yet to draw there
+    /// ([`tabs`]).
+    tabs: Option<tabs::Bar>,
+    behind: bool,
+    catches_up: Option<Serial>,
 }
 
 impl Framed {
@@ -727,6 +736,13 @@ impl Framed {
         self.fade.is_some()
     }
 
+    /// The layout of the frame, of `shape`, as the program has drawn the
+    /// window now.
+    fn laid(&self, theme: &Theme, shape: Shape) -> Layout {
+        let row = self.tabs.as_ref().map(tabs::Bar::row);
+        Windows::layout_of(theme, &self.window, shape).with_tabs(theme, row)
+    }
+
     /// Where the parts of the frame are in the pixels of a screen at
     /// `zoom`, laid out from `theme`, the theme in those pixels: the
     /// surface is as many pixels as its program draws for that zoom.
@@ -742,6 +758,7 @@ impl Framed {
         let glass = layout.glass.map_or(0, |glass| zoom.pixels(glass.h));
         Layout::of(theme, zoom.size((surface.w, surface.h)), layout.shape, layout.bar, region)
             .extended(glass)
+            .with_tabs_of(layout, zoom)
     }
 
     /// Draws the strips anew if they do not show the frame already as
@@ -760,10 +777,13 @@ impl Framed {
         let theme = dress.theme.zoomed(zoom);
         let layout = self.laid_for(&theme, zoom);
         let (elevated, developed, lit) = (self.elevated, self.developed, self.lit);
-        let (edited, opens, kept) = {
-            let bar = TitleBar::of(&self.window);
-            let hints = bar.hints();
-            (hints.edited, hints.opens, bar.above())
+        // The close button closes every tab: its dot is for any of them.
+        let any =
+            self.tabs.as_ref().is_some_and(|bar| bar.tabs().iter().any(|(_, edited)| *edited));
+        let edited = any || self.edited();
+        let (opens, kept) = {
+            let own = TitleBar::of(&self.window);
+            (own.hints().opens, own.above())
         };
         let icon = self.launcher.as_ref().and_then(|app| icons.show(app, theme.icon_side, false));
         let title = self.title_shown();
@@ -780,11 +800,13 @@ impl Framed {
                 && shown.kept == kept
                 && shown.lit == lit
                 && shown.pressed == pressed
+                && shown.tabs == self.tabs
         });
         if framed && titled && beside_as_before {
             return false;
         }
         let (title, acting) = (title.into_owned(), named(self.acting.as_ref()));
+        let tabs = self.tabs.as_ref().map(tabs::Bar::drawn);
         let look = Look {
             title: &title,
             acting,
@@ -797,11 +819,12 @@ impl Framed {
             kept,
             lit,
             pressed,
+            tabs: self.tabs.as_ref().zip(tabs.as_deref()).map(|(bar, tabs)| bar.shown(tabs)),
         };
         let anew = match (framed, beside_as_before) {
             (false, _) => Anew::Frame,
             // The mark of an AI client follows the title.
-            (true, true) if acting.is_none() => Anew::Title,
+            (true, true) if acting.is_none() && tabs.is_none() => Anew::Title,
             (true, _) => Anew::Bar,
         };
         let mark = window_frame::draw::mark_at(&theme, &*dress.letters, &layout, &look);
@@ -829,6 +852,7 @@ impl Framed {
                 kept: false,
                 lit: Lit::NONE,
                 pressed: None,
+                tabs: None,
             };
             let rects = layout.halo();
             self.halo.resize_with(rects.len(), Picture::default);
@@ -852,6 +876,7 @@ impl Framed {
             kept,
             lit,
             pressed,
+            tabs: self.tabs.clone(),
         });
         true
     }
@@ -864,6 +889,7 @@ impl Framed {
         let Some(shown) = &self.shown else { return };
         let (zoom, active) = (shown.zoom, shown.active);
         let theme = dress.theme.zoomed(zoom);
+        let tabs = shown.tabs.as_ref().map(tabs::Bar::drawn);
         let look = Look {
             title: &shown.title,
             acting: named(shown.acting.as_ref()),
@@ -876,6 +902,7 @@ impl Framed {
             kept: shown.kept,
             lit: shown.lit,
             pressed: shown.pressed,
+            tabs: shown.tabs.as_ref().zip(tabs.as_deref()).map(|(bar, tabs)| bar.shown(tabs)),
         };
         let pictures = (&mut self.strips, self.beneath.as_slice());
         draw_strips(pictures, zoom, &theme, &*dress.letters, &shown.drawn, &look, Anew::Frame);
@@ -900,6 +927,7 @@ impl Framed {
             kept: false,
             lit: Lit::NONE,
             pressed: None,
+            tabs: None,
         };
         // What lies beneath the first strip is known for these too
         // ([`Framed::bands`]).
@@ -1002,6 +1030,11 @@ pub struct Windows {
     /// The applications whose windows' contents the person hides in
     /// previews.
     pub hidden: BTreeSet<String>,
+    /// Which windows share a frame, what the person does with the bar of
+    /// tabs of one, and whether such a bar goes from right to left.
+    tabs: tabs::sets::Sets<Window>,
+    touch: Option<(Window, tabs::Touch)>,
+    mirrored: bool,
     /// Which windows are side by side as one.
     groups: groups::Groups,
     /// What was arranged of each screen, by the screen's name.
@@ -1041,7 +1074,7 @@ impl Windows {
             // and no other frame is drawn over anything.
             (framed.beneath, framed.seen) = (Vec::new(), None);
             let before = framed.layout;
-            framed.layout = Windows::layout_of(&theme, &framed.window, before.shape);
+            framed.layout = framed.laid(&theme, before.shape);
             if framed.layout == before {
                 continue;
             }
@@ -1104,6 +1137,7 @@ impl Windows {
             framed.screen == screen
                 && (framed.desk == desk || framed.everywhere())
                 && !framed.minimized
+                && !framed.behind
         });
         all
     }
@@ -1113,7 +1147,7 @@ impl Windows {
     /// holds.
     pub fn listed(&self) -> Vec<&Framed> {
         let mut listed = self.by_use();
-        listed.retain(|framed| self.on_shown_desk(framed));
+        listed.retain(|framed| !framed.behind && self.on_shown_desk(framed));
         listed
     }
 
@@ -1216,10 +1250,11 @@ impl Windows {
         self.framed(window).is_some_and(|framed| framed.screen == screen)
     }
 
-    /// Whether `window` shows: it is not minimized, and on a desktop
-    /// that shows.
+    /// Whether `window` shows: it is not minimized nor behind another tab,
+    /// and on a desktop that shows.
     pub fn showing(&self, window: &Window) -> bool {
-        self.framed(window).is_some_and(|framed| !framed.minimized && self.on_shown_desk(framed))
+        self.framed(window)
+            .is_some_and(|framed| !framed.minimized && !framed.behind && self.on_shown_desk(framed))
     }
 
     /// The window last used of those that show on the screen named
@@ -1841,7 +1876,7 @@ impl Windows {
         self.join(index);
         let framed = &self.framed[index];
         let window = framed.window.clone();
-        if framed.minimized || !self.on_shown_desk(framed) {
+        if !self.showing(&window) {
             self.space.unmap_elem(&window);
             return;
         }
@@ -1862,7 +1897,7 @@ impl Windows {
     }
 
     /// The layout of a window's frame as the window's program has drawn
-    /// it now.
+    /// it now, but for its tabs.
     fn layout_of(theme: &Theme, window: &Window, shape: Shape) -> Layout {
         let size = window.geometry().size;
         let drawn = TitleBar::of(window);
@@ -1934,6 +1969,8 @@ impl Windows {
             }
         };
         let title = title_of(&window);
+        let behind = parent.as_ref().and_then(|parent| self.framed(parent));
+        let behind = behind.is_some_and(Framed::behind);
         let desk = match home {
             Some((name, desk)) if name == screen.0 => desk,
             _ => self.desk_for(known, &screen.0),
@@ -1953,7 +1990,7 @@ impl Windows {
             launcher: None,
             named: false,
             elevated: elevated(&window),
-            developed: developed(&window),
+            developed: developed(&window).is_some(),
             restore: Restore::default(),
             fills: if shape == Shape::Full { screen.1 } else { work },
             zone: None,
@@ -1981,6 +2018,9 @@ impl Windows {
             veiled: Veil::None,
             veil_picture: None,
             plate: Plate::default(),
+            tabs: None,
+            behind,
+            catches_up: None,
         });
         let within = Point::from((layout.surface.x, layout.surface.y));
         self.tell(&window);
@@ -2009,6 +2049,7 @@ impl Windows {
     /// `window` is gone. Its dialogs are dialogs of the window it was a
     /// dialog of, as xdg-shell has it.
     pub fn gone(&mut self, window: &Window) {
+        self.leave_tabs(window);
         self.space.unmap_elem(window);
         let parent = self.parent(window).cloned();
         self.framed.retain(|framed| framed.window != *window);
@@ -2028,6 +2069,7 @@ impl Windows {
             .filter(|framed| !framed.window.alive())
             .map(|framed| (framed.window.clone(), framed.parent.clone()))
             .collect();
+        dead.iter().for_each(|(window, _)| self.leave_tabs(window));
         if !dead.is_empty() {
             self.framed.retain(|framed| framed.window.alive());
             self.forget_icons();
@@ -2064,9 +2106,10 @@ impl Windows {
             self.views.cleared.drew(window);
         }
         framed.keep_within_limits();
+        framed.caught_up(&toplevel);
         let shape = Windows::shape_of(window, framed.parent.is_some());
         let before = framed.layout;
-        framed.layout = Windows::layout_of(&theme, window, shape);
+        framed.layout = framed.laid(&theme, shape);
         if framed.layout == before && framed.resize.is_none() {
             // An attached dialog of another window than before is under
             // that window's title bar.
@@ -2079,8 +2122,10 @@ impl Windows {
         let frame = Size::from((framed.layout.frame.w, framed.layout.frame.h));
         // A window that is full screen no more is where it was before,
         // which only one that is neither maximized nor snapped has to
-        // be told here.
-        let back = if shape == Shape::Full { None } else { framed.back.take() };
+        // be told here. One that is asked to be full screen may still draw
+        // itself as it was, and has to come back yet.
+        let is_back = shape != Shape::Full && !framed.full;
+        let back = if is_back { framed.back.take() } else { None };
         match (before.shape, shape) {
             (_, Shape::Full) => framed.at = framed.full_at(),
             (_, Shape::Maximized) => framed.at = framed.filled_at(),
@@ -2641,11 +2686,10 @@ pub fn elevated(window: &Window) -> bool {
     kind.is_some_and(|kind| kind.elevated())
 }
 
-/// Whether the program of `window` is of an app that runs from its
+/// What the app of the program of `window` is, if it runs from its
 /// developer's folder, as the ID says that its runner gave.
-fn developed(window: &Window) -> bool {
-    let kind = window.wl_surface().and_then(|surface| clients::kind_of(&surface));
-    kind.is_some_and(|kind| kind.developed())
+fn developed(window: &Window) -> Option<FromFolder> {
+    window.wl_surface().and_then(|surface| clients::kind_of(&surface))?.developed()
 }
 
 /// The title of `window`: the one its program gave it, or none. That of an
@@ -2658,7 +2702,10 @@ fn title_of(window: &Window) -> String {
         let title = role.and_then(|role| role.lock().ok()?.title.clone());
         title.unwrap_or_default()
     });
-    if developed(window) { titled(&title, TITLE_MOST) } else { title }
+    match developed(window) {
+        Some(what) => titled(&title, what.mark(), TITLE_MOST),
+        None => title,
+    }
 }
 
 #[cfg(test)]

@@ -55,7 +55,32 @@ pub struct Number {
 }
 
 impl Number {
-    /// The channel a number belongs to when nothing says another.
+    /// The number of the SDK that belongs to the version `version` of Dukovo:
+    /// `1.1` of 1.1.0 and of what mends it, and `1.1-beta.2` of 1.1.0-beta.2,
+    /// which must not be taken for the SDK of the release. Any other version
+    /// before a release has that of the release.
+    ///
+    /// # Errors
+    ///
+    /// If `version` is no version.
+    pub fn of_version(version: &str) -> Result<Number, BadNumber> {
+        let version = version.split('+').next().unwrap_or(version);
+        let (release, before) = version.split_once('-').unwrap_or((version, ""));
+        let mut parts = release.splitn(3, '.');
+        let (major, minor) = parts.next().zip(parts.next()).ok_or(BadNumber)?;
+        match before.strip_prefix("beta.") {
+            Some(beta) => format!("{major}.{minor}-beta.{beta}").parse(),
+            None => format!("{major}.{minor}").parse(),
+        }
+    }
+
+    /// The release a number is of, or is a beta of, such as `1.1`.
+    #[must_use]
+    pub fn release(self) -> Number {
+        Number { beta: None, ..self }
+    }
+
+    /// The channel a number belongs to.
     #[must_use]
     pub fn channel(self) -> Channel {
         if self.beta.is_some() { Channel::Beta } else { Channel::Stable }
@@ -177,8 +202,6 @@ pub struct Package {
     pub sdk: Number,
     /// The package's name, `rust`, `dev` or `machine`.
     pub part: String,
-    /// The channel it is offered on.
-    pub channel: Channel,
     /// The bytes of its files once they are unpacked.
     pub unpacked: u64,
     /// The oldest `dukovo` that can read it.
@@ -314,11 +337,29 @@ mod tests {
     }
 
     #[test]
+    fn a_beta_has_an_sdk_of_its_own_and_what_mends_a_release_has_the_releases() {
+        for (version, number) in [
+            ("1.1.0", "1.1"),
+            ("1.1.3", "1.1"),
+            ("1.10.0+build.5", "1.10"),
+            ("1.1.0-beta.1", "1.1-beta.1"),
+            ("2.0.0-beta.12+build.5", "2.0-beta.12"),
+            ("1.0.0-alpha.1", "1.0"),
+            ("1.0.0-rc.2", "1.0"),
+        ] {
+            assert_eq!(Number::of_version(version).unwrap().to_string(), number, "{version}");
+        }
+        for bad in ["", "1", "1.x.0", "1.1.0-beta.", "1.1.0-beta.1.2", "../1.1.0"] {
+            assert_eq!(Number::of_version(bad), Err(BadNumber), "{bad}");
+        }
+        assert_eq!("1.1-beta.1".parse::<Number>().unwrap().release().to_string(), "1.1");
+    }
+
+    #[test]
     fn a_target_has_a_flat_name_on_its_release() {
         let package = Entry::Package(Package {
             sdk: "1.1".parse().unwrap(),
             part: "rust".into(),
-            channel: Channel::Stable,
             unpacked: 1,
             dukovo: "1.0.0".into(),
             rust: None,

@@ -18,6 +18,7 @@ use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
 
 use keymap::Dead;
+use window_protocols::client::HeldKey;
 use xkbcommon::xkb;
 use xkbcommon::xkb::keysyms as sym;
 
@@ -46,24 +47,13 @@ pub struct Pressed {
     pub mods: Mods,
 }
 
-/// The key that repeats.
-#[derive(Clone, Copy, Debug)]
-struct Held {
-    code: u32,
-    due: Instant,
-}
-
 /// The keyboard.
 pub struct Keyboard {
     context: xkb::Context,
     layout: Option<(xkb::Keymap, xkb::State)>,
     /// The dead key whose letter has not come yet.
     dead: Option<Dead>,
-    /// How many times a second a held key repeats, and how long it is
-    /// held before the first.
-    rate: i32,
-    delay: Duration,
-    held: Option<Held>,
+    held: HeldKey,
 }
 
 impl std::fmt::Debug for Keyboard {
@@ -153,9 +143,7 @@ impl Keyboard {
             context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
             layout: None,
             dead: None,
-            rate: 25,
-            delay: Duration::from_millis(600),
-            held: None,
+            held: HeldKey::new(25, Duration::from_millis(600)),
         }
     }
 
@@ -187,18 +175,14 @@ impl Keyboard {
         let state = xkb::State::new(&keymap);
         self.layout = Some((keymap, state));
         self.dead = None;
-        self.held = None;
+        self.held.stop();
         Ok(())
     }
 
     /// Takes how fast a held key repeats: `rate` times a second, after
     /// `delay` milliseconds; a rate of 0 is no repeating.
     pub fn repeat(&mut self, rate: i32, delay: i32) {
-        self.rate = rate.max(0);
-        self.delay = Duration::from_millis(u64::try_from(delay).unwrap_or(0));
-        if self.rate == 0 {
-            self.held = None;
-        }
+        self.held.repeat_info(rate, delay);
     }
 
     /// Takes the modifiers and the layout the window server says are
@@ -242,7 +226,7 @@ impl Keyboard {
         let mut pressed = self.read(code)?;
         let (keymap, _) = self.layout.as_ref()?;
         let repeats = keymap.key_repeats(xkb::Keycode::new(code + XKB_FROM_EVDEV));
-        self.held = (repeats && self.rate > 0).then(|| Held { code, due: now + self.delay });
+        self.held.press(code, repeats, now);
         if let Some(dead) = dead_of(pressed.sym) {
             // The same dead key twice types its accent alone.
             if self.dead.take() == Some(dead) {
@@ -250,7 +234,7 @@ impl Keyboard {
                 return Some(pressed);
             }
             self.dead = Some(dead);
-            self.held = None;
+            self.held.stop();
             return None;
         }
         // A key that types nothing, as Shift on the way to a capital
@@ -272,31 +256,35 @@ impl Keyboard {
 
     /// The key at `code` went up.
     pub fn release(&mut self, code: u32) {
-        if self.held.is_some_and(|held| held.code == code) {
-            self.held = None;
-        }
+        self.held.release(code);
     }
 
     /// The keyboard is another window's: nothing repeats, and no accent
     /// waits.
     pub fn left(&mut self) {
-        self.held = None;
+        self.held.stop();
         self.dead = None;
     }
 
-    /// When the held key next repeats.
+    /// When there is something to do for the held key.
     pub fn due(&self) -> Option<Instant> {
-        self.held.map(|held| held.due)
+        self.held.due()
     }
 
-    /// The held key again, if it is due at `now`.
+    /// The number to ask the window server with whether the held key is
+    /// still down, if it is due at `now`.
+    pub fn asks(&mut self, now: Instant) -> Option<u32> {
+        self.held.asks(now)
+    }
+
+    /// The window server answered what it was asked with the number `asked`.
+    pub fn answered(&mut self, asked: u32) {
+        self.held.answered(asked);
+    }
+
+    /// The held key again, once the window server answered.
     pub fn repeated(&mut self, now: Instant) -> Option<Pressed> {
-        let held = self.held.as_mut().filter(|held| held.due <= now)?;
-        let between = Duration::from_secs(1) / u32::try_from(self.rate).unwrap_or(1).max(1);
-        // A terminal that was kept from its keys does not make up for
-        // the presses it missed.
-        held.due = (held.due + between).max(now);
-        let code = held.code;
+        let code = self.held.repeats(now)?;
         self.read(code)
     }
 }
@@ -411,16 +399,21 @@ mod tests {
         keyboard.repeat(20, 300);
         let start = Instant::now();
         keyboard.press(KEY_A, start).unwrap();
-        assert_eq!(keyboard.due(), Some(start + Duration::from_millis(300)));
-        assert_eq!(keyboard.repeated(start + Duration::from_millis(299)), None);
-        let again = keyboard.repeated(start + Duration::from_millis(300)).unwrap();
-        assert_eq!(again.text, "a");
-        assert_eq!(keyboard.due(), Some(start + Duration::from_millis(350)));
-        // Another key's release changes nothing; its own ends it.
+        for at in [300, 350].map(Duration::from_millis) {
+            assert_eq!(keyboard.due(), Some(start + at));
+            let asked = keyboard.asks(start + at).unwrap();
+            assert_eq!(keyboard.repeated(start + at), None);
+            keyboard.answered(asked);
+            assert_eq!(keyboard.repeated(start + at).unwrap().text, "a");
+        }
+        // Another key's release changes nothing; its own ends it, also
+        // where the window server is asked already.
+        let late = start + Duration::from_secs(5);
         keyboard.release(KEY_E);
-        assert!(keyboard.due().is_some());
+        let asked = keyboard.asks(late).unwrap();
         keyboard.release(KEY_A);
-        assert_eq!(keyboard.due(), None);
+        keyboard.answered(asked);
+        assert_eq!((keyboard.repeated(late), keyboard.due()), (None, None));
         // Shift does not repeat, and a rate of 0 is no repeating.
         keyboard.press(KEY_LEFTSHIFT, start);
         assert_eq!(keyboard.due(), None);

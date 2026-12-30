@@ -34,6 +34,7 @@ mod tags;
 mod tests;
 
 use std::fmt;
+use std::panic::{self, AssertUnwindSafe};
 
 use dukui_render::geometry::{Point, Size};
 use dukui_render::scene::Scene;
@@ -222,7 +223,8 @@ impl Document {
     /// # Errors
     ///
     /// [`Error::Size`] for a page of no size, or of more than 200 inches a
-    /// side.
+    /// side, and [`Error::File`] for one with a broken font. The document is
+    /// of no use then.
     pub fn page(&mut self, page: &Page<'_>) -> Result<(), Error> {
         let sides = [page.size.width, page.size.height];
         if !sides.iter().all(|side| *side > 0.0 && *side <= LARGEST_PAGE) {
@@ -230,25 +232,27 @@ impl Document {
         }
         let settings =
             PageSettings::from_wh(sides[0] as f32, sides[1] as f32).ok_or(Error::Size)?;
-        let mut sheet = self.inner.start_page_with(settings);
-        let mut surface = sheet.surface();
-        self.pictures.set_gray(page.gray);
-        for placed in page.scenes {
-            draw::scene(
-                &mut surface,
-                &mut draw::Kept {
-                    fonts: &mut self.fonts,
-                    pictures: &mut self.pictures,
-                    tags: &mut self.tags,
-                },
-                placed,
-                page.gray,
-            );
-        }
-        surface.finish();
-        sheet.finish();
-        self.tags.next_page();
-        Ok(())
+        unless_it_panics(|| {
+            let mut sheet = self.inner.start_page_with(settings);
+            let mut surface = sheet.surface();
+            self.pictures.set_gray(page.gray);
+            for placed in page.scenes {
+                draw::scene(
+                    &mut surface,
+                    &mut draw::Kept {
+                        fonts: &mut self.fonts,
+                        pictures: &mut self.pictures,
+                        tags: &mut self.tags,
+                    },
+                    placed,
+                    page.gray,
+                );
+            }
+            surface.finish();
+            sheet.finish();
+            self.tags.next_page();
+            Ok(())
+        })
     }
 
     /// The file's bytes.
@@ -263,11 +267,20 @@ impl Document {
         }
         let language = (!self.language.is_empty()).then_some(self.language);
         self.inner.set_tag_tree(self.tags.tree(language));
-        self.inner.finish().map_err(|error| {
-            Error::File(match error {
-                KrillaError::Validation(broken) => format!("it breaks the rules {broken:?}"),
-                error => error.to_string(),
+        unless_it_panics(|| {
+            self.inner.finish().map_err(|error| {
+                Error::File(match error {
+                    KrillaError::Validation(broken) => format!("it breaks the rules {broken:?}"),
+                    error => error.to_string(),
+                })
             })
         })
     }
+}
+
+/// What `work` gives, or an error where krilla panics in it, as it does for
+/// some fonts whose tables make no sense: a glyph scaled to nothing, for one.
+fn unless_it_panics<T>(work: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    let damaged = |_| Err(Error::File("a font or a picture in it is damaged".to_owned()));
+    panic::catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(damaged)
 }

@@ -45,7 +45,7 @@ screen = "console letters: 0"
 [[step]]
 type = "settings --list\n"
 [[step]]
-screen = "super-menu  Super menu"
+screen = ["super-menu", "Super menu"]
 [[step]]
 type = "exit\n"
 [[step]]

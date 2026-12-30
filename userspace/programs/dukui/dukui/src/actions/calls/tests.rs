@@ -169,7 +169,7 @@ impl Test {
 }
 
 fn client() -> Client {
-    Client { number: 1, name: "Terminal's client".to_owned() }
+    Client { number: 1, name: "Terminal's client".to_owned(), app: None }
 }
 
 fn called(call: u64, action: &str, with: Value) -> Call {

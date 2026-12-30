@@ -45,6 +45,8 @@ enum Looking {
     GoesOn,
     /// All were found.
     Done,
+    /// All but so many files, which the phone could not read.
+    AllBut(u64),
     /// The rest was not.
     Failed(Why),
 }
@@ -62,7 +64,8 @@ pub struct BringIn {
     /// Which look at the photos this is: one that is asked for again, or for
     /// a phone that came back, is another.
     turn: u32,
-    /// Never remembered: what deletes is chosen each time.
+    /// Never remembered, and for one round alone: what deletes is chosen
+    /// each time.
     delete_after: bool,
     /// Whether photos are being brought in.
     brings: bool,
@@ -144,6 +147,7 @@ impl BringIn {
         match look {
             Look::Found(photos) => self.photos.add(photos),
             Look::Done => self.looking = Looking::Done,
+            Look::AllBut(unread) => self.looking = Looking::AllBut(unread),
             Look::Failed(why) => self.looking = Looking::Failed(why),
         }
     }
@@ -208,6 +212,7 @@ impl BringIn {
     /// The work ended.
     pub fn ended(&mut self) {
         self.brings = false;
+        self.delete_after = false;
     }
 
     /// Why `command` cannot be done now.

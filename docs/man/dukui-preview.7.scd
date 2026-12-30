@@ -71,12 +71,21 @@ long after the last change, and what did not work.
 :  writes the chosen picture, or all of them
 |  F5
 :  the preview from its beginning
+|  F8
+:  holds the game that the app shows, and has it go on
+|  F7, Shift+F7
+:  a held game's next frame, and the one before
 |  Escape twice
 :  leaves the app, whose keys are its own
 
 The inspector of the app, *dukui-inspector*(7), opens with Ctrl+Shift+I. The
 app as it was after a step shows in a window of its own, and *Make a Test of
 This* writes a test into your project, which begins at that step.
+
+An app that shows a game has a bar over it, which holds the game, goes a
+frame on or back, and slows it down. The line below goes back over the frames
+of the last minute, as they were drawn. *Show redrawn parts* marks what a frame
+drew again.
 
 # WHAT IT CANNOT REACH
 
@@ -118,13 +127,16 @@ and nothing is sent.
 
 A recording begins with what the app had stored. It holds up to 64 MB and
 then keeps its beginning. It holds what was typed, but no _Secret_: that is
-written as an empty one. It stays in the app's memory, but for these files:
+written as an empty one. It holds each document that was opened, up to 4 MB:
+a larger one ends the recording, and so does one that is a folder of files.
+It stays in the app's memory, but for these files:
 
 - the one you save in the inspector, *dukui-inspector*(7);
 - the one that a failed random run of *dukovo test* leaves in
   _target/dukovo/recordings/_;
 - the one that an app leaves in its own data for its next build, under
-  *dukovo run --watch*.
+  *dukovo run --watch*. The app removes it when it starts without being
+  asked to play it.
 
 *dukovo replay* starts the app from such a file. The app goes on from there,
 but never writes what it stores, for the recording may be someone else's. In
@@ -149,6 +161,8 @@ When a recording no longer fits the code, it is played as far as it does, and
 :  a field has another type
 |  _Loaded_ carried a _Library_, which no recording holds
 :  the type of a field has no *#[derive(CommandArg)]* and no serde
+|  _Came_ carried a document of more than 4 MB, which no recording holds
+:  nothing: try it with a smaller document
 |  _Load_ did not spawn that task
 :  the command no longer starts the task whose answer comes next
 |  the recording had no room for what came after

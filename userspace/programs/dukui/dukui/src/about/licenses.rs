@@ -12,7 +12,9 @@
 //! missing from the bundle shows what the document says of it.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+use crate::recording::kept::{own_lists, own_record};
 
 /// Where the licenses of an app are.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +37,9 @@ pub(crate) struct Part {
     /// The folder of the notices that came with it.
     notices: Option<String>,
 }
+
+own_record!(Part { name, version, license, notices });
+own_lists!(Part);
 
 impl Licenses {
     /// Those of the bundle in `folder`.
@@ -66,7 +71,7 @@ impl Licenses {
     /// with neither.
     pub(super) fn text_of(&self, part: &Part) -> String {
         let mut files = Vec::new();
-        if let Some(notices) = &part.notices {
+        if let Some(notices) = part.notices.as_ref().filter(|folder| is_inside(folder)) {
             let notices = std::fs::read_dir(self.root.join(notices));
             files.extend(notices.into_iter().flatten().flatten().map(|entry| entry.path()));
             files.sort();
@@ -80,6 +85,11 @@ impl Licenses {
         });
         texts.collect::<Vec<_>>().join("\n\n")
     }
+}
+
+/// Whether `folder` leads nowhere but into the folder it is looked for in.
+fn is_inside(folder: &str) -> bool {
+    Path::new(folder).components().all(|part| matches!(part, Component::Normal(_)))
 }
 
 /// The licenses and exceptions `expression` names, each once.
@@ -168,5 +178,13 @@ end here.</text>
     #[test]
     fn no_license_leads_out_of_the_folder_of_the_texts() {
         assert_eq!(named("../../notes OR MIT").collect::<Vec<_>>(), ["MIT"]);
+    }
+
+    #[test]
+    fn no_notices_are_read_from_outside_of_the_folder() {
+        assert!(is_inside("licenses/notices/compiler_builtins-0.1"));
+        for out in ["../notes", "licenses/../../notes", "/etc"] {
+            assert!(!is_inside(out), "{out}");
+        }
     }
 }

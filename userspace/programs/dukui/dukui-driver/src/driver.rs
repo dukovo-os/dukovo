@@ -42,6 +42,9 @@ pub enum Error {
     /// The window server's test input is older than version 6, which counts
     /// no frames.
     NoFrames,
+    /// The window server's test input is older than version 7, which has no
+    /// mouse.
+    NoMouse,
     /// The window server gave no answer in time.
     Silent,
     /// The window server is gone.
@@ -78,6 +81,9 @@ impl fmt::Display for Error {
             Error::NoFrames => f.write_str(
                 "the window server's test input is older than version 6, which counts no frames",
             ),
+            Error::NoMouse => f.write_str(
+                "the window server's test input is older than version 7, which has no mouse",
+            ),
             Error::Silent => f.write_str("the window server did not answer in time"),
             Error::Gone => f.write_str("the window server is gone"),
             Error::Refused(why) => write!(f, "the window server refused: {why}"),
@@ -112,6 +118,15 @@ impl Error {
     pub fn of_fingers(why: NotSent) -> Error {
         match why {
             NotSent::Older => Error::NoFingers,
+            other => Error::from(other),
+        }
+    }
+
+    /// Why the mouse was not moved: a window server of a version before it
+    /// says so.
+    pub fn of_mouse(why: NotSent) -> Error {
+        match why {
+            NotSent::Older => Error::NoMouse,
             other => Error::from(other),
         }
     }
@@ -246,6 +261,16 @@ impl Driver {
     /// it ended with `done`.
     pub fn said(&self) -> WindowsSaid {
         self.input.said()
+    }
+
+    /// Has what was asked for go to the window server now, and waits for no
+    /// answer.
+    ///
+    /// # Errors
+    ///
+    /// When the window server is gone.
+    pub fn flush(&self) -> Result<(), Error> {
+        self.connection.flush().map_err(|_| Error::Gone)
     }
 
     /// Has the window server read all that was sent and refuse what it

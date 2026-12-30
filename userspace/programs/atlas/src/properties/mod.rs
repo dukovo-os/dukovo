@@ -473,6 +473,10 @@ impl Properties {
         self.read_versions(cx);
         if std::mem::take(&mut self.stale) {
             self.read_again(cx);
+        } else if !self.work.renames() {
+            for rights in std::mem::take(&mut self.work.waits) {
+                self.change(rights, cx);
+            }
         }
     }
 
@@ -568,7 +572,7 @@ impl Properties {
     fn framed(&self, content: Element<PropertiesCommand>) -> Element<PropertiesCommand> {
         let trouble =
             self.trouble.clone().map(|why| info_bar(InfoKind::Warning, why).into_element());
-        let inside = content.padding(Inset::of(13.0, 16.0));
+        let inside = content.padding(Inset::vertical(13.0).horizontal(16.0));
         col![trouble, inside].spacing(0.0).width(Length::Fill)
     }
 

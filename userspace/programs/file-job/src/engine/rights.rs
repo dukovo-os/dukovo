@@ -89,8 +89,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
                 self.leave(&path, None, Why::Kept(keeper));
                 continue;
             }
-            let facts = self.tried(&path, None, |files| files.facts(&inner.folder, &name))?;
-            let Some(Some(facts)) = facts else { continue };
+            let Some(facts) = self.listed(&inner, &name)? else { continue };
             // A link has no rights of its own, and what another drive has
             // there is not inside of this folder.
             let ours = facts.id().0 == inner.id.0;
@@ -110,9 +109,7 @@ impl<F: Files, T: Talk> Job<'_, F, T> {
         let nothing = Rights { may: vec![(Whom::Others, May::Nothing)], ..Rights::default() };
         let names = self.tried(&path, None, |files| files.names(&inner.folder))?;
         for name in names.unwrap_or_default() {
-            let path = inner.path_of(&name);
-            let facts = self.tried(&path, None, |files| files.facts(&inner.folder, &name))?;
-            let Some(Some(facts)) = facts else { continue };
+            let Some(facts) = self.listed(&inner, &name)? else { continue };
             let is_open = matches!(facts.kind, Kind::File | Kind::Folder) && facts.mode & 7 != 0;
             if is_open && facts.id().0 == inner.id.0 {
                 self.change_rights(&inner, &name, &facts, &nothing, depth + 1)?;

@@ -20,7 +20,7 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use launchers::own::Own;
-use launchers::{DEVELOPING, Launcher, System};
+use launchers::{Launcher, System, mark_of};
 
 use crate::text::Language;
 
@@ -72,7 +72,7 @@ impl Apps {
     /// cannot take the place of an app of the system's. Of two launchers with
     /// one ID the first counts. A bundle's that is called as another app is
     /// shows with its publisher, and one that runs from its developer's folder
-    /// with [`DEVELOPING`], so that nobody takes it for the other.
+    /// with [`mark_of`], so that nobody takes it for the other.
     #[must_use]
     pub fn join(bundles: &[Launcher], system: &[System], own: &[Own], language: &Language) -> Apps {
         let app = |launcher: Launcher, systems| App { launcher, systems, own: None };
@@ -84,7 +84,7 @@ impl Apps {
         let all = system.chain(own).chain(bundles);
         let mut apps: Vec<App> = all.filter(|app| seen.insert(app.launcher.id.clone())).collect();
         for app in apps.iter_mut().filter(|app| app.is_developed()) {
-            app.launcher.name += DEVELOPING;
+            app.launcher.name += mark_of(&app.launcher.id);
         }
         let mut called: HashMap<String, u32> = HashMap::new();
         for app in &apps {
@@ -347,12 +347,14 @@ mod tests {
             of("org.a.notes.dev/main", "Notes"),
             of("org.b.board.dev/main", "Board"),
             of("org.c.board.dev/main", "Board"),
+            of("org.a.notes.dev-package/main", "Notes"),
         ];
         let apps = joined(&bundles, &[system("x.dev", "Logs")]);
         for (id, name, developed) in [
             ("org.a.notes/main", "Notes", false),
             ("org.a.notes.dev/main", "Notes (developing)", true),
             ("org.b.board.dev/main", "Board (developing) (Dana's folder)", true),
+            ("org.a.notes.dev-package/main", "Notes (package)", true),
             ("x.dev", "Logs", false),
         ] {
             let app = apps.get(id).unwrap();

@@ -21,6 +21,7 @@ use file_kit::wallpaper;
 use file_work::split;
 
 use crate::commands::{About, AtlasCommand};
+use crate::held::Chosen;
 use crate::pane::{Left, Pane, PaneId};
 use crate::programs;
 use crate::questions::Question;
@@ -63,7 +64,8 @@ impl Atlas {
     fn chosen_with_paths(&self) -> Vec<(Arc<Item>, String)> {
         let pane = self.used();
         let folder = pane.path().unwrap_or("/");
-        pane.chosen_items().into_iter().map(|item| (Arc::clone(&item), item.path(folder))).collect()
+        let rows = pane.own().chosen_rows().into_iter();
+        rows.map(|item| (Arc::clone(&item), item.path(folder))).collect()
     }
 
     /// The paths that `about` is about.
@@ -77,6 +79,9 @@ impl Atlas {
                 path.map(str::to_owned).into_iter().collect()
             }
             About::Lately(path) => vec![path.to_string()],
+            // Turned to before anything is done, and then what is chosen
+            // there or its place.
+            About::These(_) | About::Folder(_) => Vec::new(),
             About::Tab(tab) => {
                 let pane = self.tabs.get(*tab).map(|tab| tab.holds.used());
                 pane.and_then(Pane::path).map(str::to_owned).into_iter().collect()
@@ -103,8 +108,7 @@ impl Atlas {
     pub(super) fn open(&mut self, about: &About, cx: &mut Cx<Atlas>) {
         if let About::Chosen = about {
             if self.used().chosen().len() > AT_ONCE && self.chooser.is_none() {
-                let count = self.used().chosen().len();
-                self.question = Some(Question::OpenMany { count });
+                self.asks(Question::OpenMany(Chosen::of(self.used())));
             } else {
                 self.open_chosen(cx);
             }
@@ -214,7 +218,9 @@ impl Atlas {
                     self.open_tab(there, Left::default(), Beside::Behind, cx);
                 }
             }
-            Opens::Broken => self.question = Some(Question::broken(item, path)),
+            Opens::Broken => {
+                self.asks(Question::broken(item, self.used().place().clone()));
+            }
             Opens::File => return Some(path),
         }
         None
@@ -285,7 +291,7 @@ impl Atlas {
             self.trouble = programs::sign_in(&address).err();
             return;
         }
-        let chosen = self.places_of(&About::Chosen).into_iter().next();
+        let chosen = self.places_of(about).into_iter().next();
         let folder = match chosen {
             Some(Where::Folder(path)) => Some(path),
             _ => self.used().path().map(str::to_owned),

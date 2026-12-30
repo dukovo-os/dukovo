@@ -159,7 +159,11 @@ fn trace(env: &Env, given: &Given) -> Result<()> {
 /// Runs the app of the project at hand and traces it.
 fn again(env: &Env, given: &Given) -> Result<Taken> {
     let run::Traced { kept, program, project } = run::trace(env, given, Watched::of(given)?)?;
-    let (file, trace) = kept.finish(program.as_deref())?;
+    let (file, trace, wrong) = kept.finish(program.as_deref())?;
+    if let Some(why) = wrong {
+        let text = format!("the trace ends before the app did: {why}");
+        env.say.news(Tone::Notice, "cut", &text, &[]);
+    }
     Ok(Taken { file, trace, project: Some(project) })
 }
 

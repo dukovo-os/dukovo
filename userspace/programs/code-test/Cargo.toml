@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "code-test"
+description = "Tests the colors of code, in the code-service boot test: an app's text, with coded(8) and code-parser(8) behind it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dukui = { path = "../dukui/dukui" }
+dukui-code = { path = "../dukui/dukui-code" }
+
+[lints]
+workspace = true

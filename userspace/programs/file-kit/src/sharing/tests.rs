@@ -198,6 +198,7 @@ fn share(name: &str, folder: &str) -> Share {
     Share {
         name: name.into(),
         folder: folder.into(),
+        inode: None,
         comment: String::new(),
         read_only: true,
         smb: true,
@@ -338,4 +339,33 @@ fn an_end_takes_the_folder_from_everybody_at_once() {
     let expected =
         [(LAKE.into(), rights(&[], &[DANA], true)), (HOME.into(), rights(&[], &[DANA], false))];
     assert_eq!(work(&found, &nobody), expected);
+}
+
+#[test]
+fn another_folder_with_the_name_of_a_shared_one_is_not_shared() {
+    let mut found = lake(&[], &[]);
+    let noted = |inode| Share { inode: Some(inode), ..share("lake", LAKE) };
+    found.shares.shares = vec![noted(found.folder.seen.ino)];
+    assert!(found.share().is_some());
+    found.shares.shares = vec![noted(found.folder.seen.ino + 1)];
+    assert_eq!((found.share(), found.as_it_is().on), (None, false));
+}
+
+#[test]
+fn what_is_renamed_or_moved_ends_the_shares_in_it() {
+    let scratch = Scratch::new();
+    let all = [share("lake", LAKE), share("pictures", PICTURES), share("music", "/shared/Music")];
+    let all = Shares { shares: all.to_vec() };
+    scratch.write("shares.toml", &all.to_toml());
+    let file = PathBuf::from(scratch.path("shares.toml"));
+    let ends = |paths: &[&str]| -> Vec<String> {
+        ends_with(paths, &file).into_iter().map(|share| share.name).collect()
+    };
+    assert_eq!(ends(&[LAKE]), ["lake"]);
+    assert_eq!(ends(&[PICTURES]), ["lake", "pictures"]);
+    assert_eq!(ends(&[HOME, "/shared"]).len(), 3);
+    // A name that only begins alike is another one.
+    assert!(ends(&["/shared/Mus", "/shared/Music/new"]).is_empty());
+    let none = scratch.path("none.toml");
+    assert!(ends_with(&[LAKE], Path::new(&none)).is_empty());
 }

@@ -96,6 +96,9 @@ desktop style, which an app cannot change. Horizon's include:
 - _Ctrl+Q_ quits the app.
 - _Ctrl+?_ shows the keyboard shortcuts.
 - _Ctrl+Shift+P_ opens the command palette.
+- _Ctrl+T_ opens a new tab beside the window, in an app whose windows can
+  share a frame, and _Ctrl+Tab_ and _Ctrl+Shift+Tab_ show the next tab and
+  the one before. See windowd(1).
 
 The person's own bindings replace every key a command had, by the
 command's ID (ADR 1031). The person's settings will hold them, and
@@ -238,6 +241,12 @@ for half a second. A paste, a cut, a drop, a replace and a taken
 completion are each a step. The step is named by what it did, as in
 _Undo Typing_ and _Undo Paste_, and an undo puts the caret where the text
 came back and selects it.
+
+Every text field keeps such steps of its own, up to a hundred, for as long
+as it shows, and says when there is nothing to undo; the key goes no
+further. Where the app records what is typed among the steps of the
+window, Undo takes the last step of the window. A password field keeps no
+steps.
 
 ## NUMBER FIELDS
 
@@ -485,6 +494,15 @@ tasks on a low battery. When the system wants memory back, DukUI gives up
 its caches and asks the app's components and models to trim theirs. An app
 reads how far the network reaches and whether it is metered, and needs no
 permission for it. A reconnecting stream waits while there is no network.
+
+## GAMES
+
+A game opens over the whole screen unless its app says otherwise, and after
+that as the person last left it. _F11_ changes between the whole screen and a
+window. A game that is steered with the mouse may hold the pointer, though not
+before the person has pressed a key or a button in its window. _Super_ gives
+the pointer back, and so does going to any other window. The game holds it
+again only after another press.
 
 ## THE INSPECTOR
 

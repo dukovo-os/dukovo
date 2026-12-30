@@ -303,16 +303,12 @@ impl Writer {
         owner: u64,
         like: &Root,
     ) -> Result<Root> {
-        let mut bytes = crate::zeroed(volume.superblock().nodesize as usize)?;
-        let old = read_block(volume, like, &Bounds::default())?;
-        bytes[..HEADER_SIZE].copy_from_slice(&old.bytes()[..HEADER_SIZE]);
-        drop(old);
+        let header = read_block(volume, like, &Bounds::default())?.header();
+        let mut block = Block::empty(&header, volume.superblock().nodesize)?;
         let blocks = volume.blocks();
         blocks.reserve_dirty(1)?;
         let bytenr = self.alloc_block(volume, owner, 0)?;
-        let mut block = Block::from_bytes(bytenr, bytes);
         block.set_header(bytenr, self.generation, owner, 0);
-        block.clear();
         blocks.put_dirty(mem::arc(block)?)?;
         Ok(Root { bytenr, level: 0, generation: self.generation })
     }
@@ -339,6 +335,7 @@ impl Writer {
     pub fn is_dirty(&self) -> bool {
         !self.changes.is_empty()
             || !self.pinned.is_empty()
+            || !self.grown.made.is_empty()
             || self.bytes_used != 0
             || self.logging.written()
     }
@@ -706,15 +703,10 @@ impl Writer {
     /// A new, empty block at `level` of tree `tree`, with the UUIDs of
     /// `like`'s header.
     fn new_block(&mut self, volume: &Volume, tree: u64, level: u8, like: u64) -> Result<Block> {
-        let nodesize = volume.superblock().nodesize as usize;
-        let mut bytes = crate::zeroed(nodesize)?;
-        volume
-            .blocks()
-            .view(like, |b| bytes[..HEADER_SIZE].copy_from_slice(&b.bytes()[..HEADER_SIZE]))?;
+        let header = volume.blocks().view(like, Block::header)?;
+        let mut block = Block::empty(&header, volume.superblock().nodesize)?;
         let bytenr = self.alloc_block(volume, tree, level)?;
-        let mut block = Block::from_bytes(bytenr, bytes);
         block.set_header(bytenr, self.generation, tree, level);
-        block.clear();
         Ok(block)
     }
 

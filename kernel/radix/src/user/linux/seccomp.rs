@@ -870,29 +870,31 @@ impl LinuxProcess {
     }
 }
 
-/// Readies `seccomp`, of a thread `process` is about to start, and takes
-/// the filter `exec_filter` set for the first thread of the Linux program
-/// the process has just begun to run (ADR 0634). A thread that `restores`
-/// one from a record takes that one's filters.
-///
-/// A Dukovo program in a user map sets up what the programs it runs start
-/// with, their root and descriptors and the endpoint their calls are
-/// forwarded to, which a program with more than its runner could not
-/// trust: it has `no_new_privs`, so that it and they gain nothing by exec
-/// (ADR 0632).
+/// Takes the filter `exec_filter` set for the first thread of the Linux
+/// program that `process` has just begun to run (ADR 0634). A thread that
+/// `restores` one from a record takes that one's filters.
 ///
 /// Out of line, so that the frame of the start does not hold what may wait
 /// (ADR 0058).
 #[inline(never)]
-pub fn prepare_start(
-    process: &ProcessObject,
-    seccomp: &Seccomp,
-    restores: bool,
-) -> Option<ExecFilter> {
+pub fn prepare_start(process: &ProcessObject, restores: bool) -> Option<ExecFilter> {
+    if restores { None } else { process.linux.take_exec_filter() }
+}
+
+/// Gives `seccomp`, of a thread `process` starts, `no_new_privs` if the
+/// process runs a Dukovo program in a user map. Called with the process's
+/// state locked, as its joining of a map is
+/// ([`ProcessObject::change_before_start`]).
+///
+/// Such a program sets up what the programs it runs start with, their root
+/// and descriptors and the endpoint their calls are forwarded to, which a
+/// program with more than its runner could not trust; so it and they gain
+/// nothing by exec (ADR 0632). And it holds the control right on them, so
+/// they run nothing that they may not read (ADR 1346).
+pub fn deny_in_user_map(process: &ProcessObject, seccomp: &Seccomp) {
     if !process.linux.on() && process.in_user_map() {
         seccomp.deny_new_privs();
     }
-    if restores { None } else { process.linux.take_exec_filter() }
 }
 
 impl ExecFilter {

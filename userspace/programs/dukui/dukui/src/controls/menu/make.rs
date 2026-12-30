@@ -15,6 +15,7 @@ use crate::command::{Commands, Uses};
 use crate::element::{Act, MadeAt};
 use crate::image::Image;
 use crate::standard::Standard;
+use crate::widget::KeyCode;
 use crate::{Component, Text};
 
 /// Entries as the menu macros collect them: opaque to an app.
@@ -83,6 +84,38 @@ impl<C> Entry<C> {
         for spec in &mut self.specs {
             if let Spec::Command { beside, .. } = spec {
                 *beside = Some(Beside::Keys(keys.into()));
+            }
+        }
+        self
+    }
+
+    /// The same item with `words` where its command's shortcut shows, in the
+    /// quieter color: what tells it from the others, such as "found by
+    /// itself" for a choice that the app made. The screen reader says them
+    /// after the label.
+    #[must_use]
+    pub fn hint(mut self, words: impl Into<Text>) -> Entry<C> {
+        let words = words.into();
+        for spec in &mut self.specs {
+            if let Spec::Command { beside, .. } = spec {
+                *beside = Some(Beside::Words(words.clone()));
+            }
+        }
+        self
+    }
+
+    /// The same item with the key of `code` where its command's shortcut
+    /// shows, as the person's keyboard prints it: a key they chose for a
+    /// game, such as `keys.first_key(Action::Flag, 0)` of
+    /// [`GameKeys`](crate::GameKeys). It is shown and read only: the game
+    /// hears the key, and no shortcut is made of it. With `None`, for an
+    /// action that has no key, the item stays as it was.
+    #[must_use]
+    pub fn game_key(mut self, code: impl Into<Option<KeyCode>>) -> Entry<C> {
+        let Some(code) = code.into() else { return self };
+        for spec in &mut self.specs {
+            if let Spec::Command { beside, .. } = spec {
+                *beside = Some(Beside::Key(code));
             }
         }
         self

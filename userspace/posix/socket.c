@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
+#include <pthread.h>
 #include <radix/radix.h>
 #include <stddef.h>
 #include <sys/ioctl.h>
@@ -165,6 +166,55 @@ static void shutting(void) {
 	CHECK(poll(&p, 1, 0) == 1 && (p.revents & POLLHUP));
 	close(fds[0]);
 	close(fds[1]);
+}
+
+// What a thread that waits on a socket was given back, once it was.
+struct waiter {
+	int fd;
+	int writes;
+	ssize_t result;
+	int error;
+};
+
+static void *wait_on(void *data) {
+	struct waiter *waiter = data;
+	static char bytes[4096];
+	do {
+		waiter->result = waiter->writes ? send(waiter->fd, bytes, sizeof(bytes), MSG_NOSIGNAL)
+				: read(waiter->fd, bytes, sizeof(bytes));
+		waiter->error = errno;
+	} while(waiter->writes && waiter->result > 0);
+	return NULL;
+}
+
+// A read or a write that waits ends when its own socket is shut, while the
+// other end stays open.
+static void shutting_while_waiting(void) {
+	static const int types[] = {SOCK_STREAM, SOCK_SEQPACKET, SOCK_DGRAM};
+	for(size_t i = 0; i < sizeof(types) / sizeof(*types); i++) {
+		// A datagram socket's send waits for its peer's room, which its own
+		// end's shutting does not change, on Linux either.
+		for(int writes = 0; writes < (types[i] == SOCK_DGRAM ? 1 : 2); writes++) {
+			for(int pause = 0; pause < 2; pause++) {
+				int fds[2];
+				CHECK(socketpair(AF_UNIX, types[i], 0, fds) == 0);
+				struct waiter waiter = {.fd = fds[0], .writes = writes};
+				pthread_t thread;
+				CHECK(pthread_create(&thread, NULL, wait_on, &waiter) == 0);
+				// Once with the thread asleep in the call, once racing it.
+				if(pause)
+					usleep(50000);
+				CHECK(shutdown(fds[0], writes ? SHUT_WR : SHUT_RD) == 0);
+				CHECK(pthread_join(thread, NULL) == 0);
+				if(writes)
+					CHECK(waiter.result == -1 && waiter.error == EPIPE);
+				else
+					CHECK(waiter.result == 0);
+				close(fds[0]);
+				close(fds[1]);
+			}
+		}
+	}
 }
 
 static void closing(void) {
@@ -961,6 +1011,7 @@ int main(void) {
 	RUN(described);
 	RUN(vectors);
 	RUN(shutting);
+	RUN(shutting_while_waiting);
 	RUN(closing);
 	RUN(non_blocking);
 	RUN(shared);

@@ -194,6 +194,12 @@ _/processes/_*n*_/status_
 		*refused* if it asked for such memory without it and was
 		refused; else *no*. (Since Phase 18.)
 
+	*confined*
+		*no*, or how it confined itself for good (*radix-process*(2),
+		*confine*, ADR 1400): *yes*, or what it kept, *keep-code* if it
+		may still make memory executable and *keep-sockets* if it may
+		still make sockets. (Since Phase 28.)
+
 	*login*
 		Its login session (ADR 1121): the session's number, which is
 		the number of the session's first process and is not used
@@ -505,6 +511,7 @@ voluntary_switches: 64
 involuntary_switches: 3
 traced: no
 jit: no
+confined: no
 login: 9 console
 program: /system/commands/nukesh
 directory: /home

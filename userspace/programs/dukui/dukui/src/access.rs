@@ -15,6 +15,7 @@
 //! window.
 
 use std::ops::{Range, RangeInclusive};
+use std::rc::Rc;
 
 use dukui_text::Laid;
 
@@ -300,6 +301,7 @@ pub struct Node {
     role: Option<Role>,
     name: Option<Text>,
     description: Option<Text>,
+    undescribed: bool,
     value_text: Option<Text>,
     value: Option<(f64, RangeInclusive<f64>)>,
     states: Vec<State>,
@@ -340,6 +342,8 @@ pub struct Node {
     /// Whether it is a list's row, which, read as one, is named by its
     /// first text and described by the rest of what it shows.
     row: bool,
+    /// Whether it stands in a line of text, and is as tall as the line.
+    in_line: bool,
     /// For a node with no description of its own: the words it is
     /// described by, which the adapter joins in the person's language.
     description_parts: Vec<Text>,
@@ -356,7 +360,7 @@ pub(crate) struct PartNode {
     pub(crate) key: u64,
     /// Where it is, in the window before any transform, in logical pixels.
     pub(crate) rect: Rect,
-    pub(crate) node: Node,
+    pub(crate) node: Rc<Node>,
 }
 
 impl Node {
@@ -370,6 +374,12 @@ impl Node {
     /// action the reader asks of the part reaches the widget as
     /// `Event::Action`, with `key` in `EventCx::part`.
     pub fn add_part(&mut self, key: u64, rect: Rect, node: Node) {
+        self.add_kept_part(key, rect, Rc::new(node));
+    }
+
+    /// Adds a part whose node the widget keeps: while it gives the same one,
+    /// nothing is made of it again for the reader.
+    pub(crate) fn add_kept_part(&mut self, key: u64, rect: Rect, node: Rc<Node>) {
         self.part_nodes.push(PartNode { key, rect, node });
     }
 
@@ -377,6 +387,11 @@ impl Node {
     /// places under the widget's own.
     pub(crate) fn take_part_nodes(&mut self) -> Vec<PartNode> {
         std::mem::take(&mut self.part_nodes)
+    }
+
+    /// The nodes of the parts, as [`Node::take_part_nodes`] gives them.
+    pub(crate) fn part_nodes(&self) -> &[PartNode] {
+        &self.part_nodes
     }
 
     /// Says what the element is.
@@ -422,6 +437,16 @@ impl Node {
     /// Says more than the name: what a row's other texts say, a badge.
     pub fn set_description(&mut self, description: impl Into<Text>) {
         self.description = Some(description.into());
+    }
+
+    /// Says that the node stands for a drawing that nothing describes,
+    /// which the accessibility check reports.
+    pub(crate) fn set_undescribed(&mut self) {
+        self.undescribed = true;
+    }
+
+    pub(crate) fn undescribed(&self) -> bool {
+        self.undescribed
     }
 
     /// Says what the count a badge shows means: "3 unread". A group read
@@ -637,6 +662,18 @@ impl Node {
     /// it shows (section 13.1).
     pub(crate) fn set_row(&mut self) {
         self.row = true;
+    }
+
+    /// Says that it stands in a line of text, as a sign beside a line of
+    /// code: it is as tall as the line, however small that is for a finger,
+    /// and a command does what it does.
+    pub(crate) fn set_in_line(&mut self) {
+        self.in_line = true;
+    }
+
+    /// Whether it stands in a line of text.
+    pub(crate) fn is_in_line(&self) -> bool {
+        self.in_line
     }
 
     /// Whether it is a list's row.

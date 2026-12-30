@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fluent_syntax::ast;
+use manifest::bundle::launchers::MADE_ID;
 use manifest::bundle::{ICON_EXTENSIONS, VERSION};
+use sdk_index::Number;
 use serde_json::{Map, Value as Json, json};
 
 use crate::bundle::{self, At, Bundle, Kind, Permission, in_words, place_of, places_of};
@@ -330,7 +332,10 @@ impl Project {
         if let Some(icon) = self.icon_path() {
             out.keyed("icon", &json!(icon));
         }
-        let release = if bundle.sdk.is_empty() { "1.0" } else { &bundle.sdk };
+        // The system counts a beta as its release. Only the tree's own builds
+        // name no SDK.
+        let sdk = bundle.sdk.parse::<Number>();
+        let release = sdk.map_or_else(|_| "1.0".into(), |sdk| sdk.release().to_string());
         out.field("requires_os", &json!(release), Some(Origin::Bundle("sdk".into())));
         out.field("architectures", &json!(["x86_64"]), None);
         Ok(())
@@ -360,6 +365,9 @@ impl Project {
             });
             out.items("commands", commands.collect());
         }
+        if bundle.terminal {
+            out.field("terminal", &json!(true), Some(Origin::Bundle("app.terminal".into())));
+        }
         if bundle.kind == Kind::Service {
             let mut service = bundle.service.clone().unwrap_or_default();
             service.entry("name").or_insert_with(|| json!(program));
@@ -379,7 +387,12 @@ impl Project {
         }
         let permissions = permissions.into_iter().map(|(name, permission)| {
             let mut request = Map::new();
-            let need = permission.need.unwrap_or_else(|| "required".into());
+            // A terminal app runs where there is no desktop, so it does
+            // without one unless it says otherwise.
+            let without_it = bundle.terminal && name == "display";
+            let need = permission
+                .need
+                .unwrap_or_else(|| if without_it { "optional" } else { "required" }.into());
             request.insert("need".into(), json!(need));
             if let Some(why) = permission.why {
                 request.insert("why".into(), json!(why));
@@ -406,9 +419,20 @@ impl Project {
         let opening = opening.filter_map(|(key, value)| {
             Some((key.to_owned(), value.clone()?, Origin::Bundle(key.into())))
         });
-        let opening: Vec<_> = opening.collect();
-        if !opening.is_empty() {
-            out.members("entries", opening);
+        // An app that says no more of its launcher has the one every app of
+        // windows has (manifest.json(5)); this is that one, with its words.
+        let launcher = (!bundle.keywords.is_empty()).then(|| {
+            let launcher = json!({
+                "id": MADE_ID,
+                "program": self.program(),
+                "keywords": bundle.keywords,
+            });
+            let origin = Origin::Bundle("app.keywords".into());
+            ("launchers".to_owned(), json!([launcher]), origin)
+        });
+        let entries: Vec<_> = launcher.into_iter().chain(opening).collect();
+        if !entries.is_empty() {
+            out.members("entries", entries);
         }
         for (key, value) in
             [("provides", &bundle.provides), ("uses", &bundle.uses), ("update", &bundle.update)]
@@ -677,28 +701,73 @@ pub struct Message {
 /// If a file cannot be read, or is no Fluent file: the error names the line.
 pub fn messages(folder: &Path) -> Result<Vec<Message>, Wrong> {
     let mut found = Vec::new();
+    // What each message of a language places, by its ID and attribute.
+    let mut placed: BTreeMap<(String, String), Placing> = BTreeMap::new();
+    // What each message of `found` places.
+    let mut referenced = Vec::new();
     for (language, file) in fluent_files(folder).map_err(|error| Wrong::new(I18N, error.message))? {
         let text = fluent_text(folder, &file)?;
         let resource = fluent(&file, &text)?;
         for entry in &resource.body {
             let ast::Entry::Message(message) = entry else { continue };
-            let mut variables = BTreeSet::new();
-            let patterns = message.value.iter();
-            for pattern in patterns.chain(message.attributes.iter().map(|a| &a.value)) {
-                pattern_variables(pattern, &mut variables);
+            let mut own = Placing::default();
+            if let Some(value) = &message.value {
+                let mut part = Placing::default();
+                pattern_variables(value, &mut part);
+                own.add(&part);
+                placed.insert((language.clone(), message.id.name.to_string()), part);
+            }
+            for attribute in &message.attributes {
+                let mut part = Placing::default();
+                pattern_variables(&attribute.value, &mut part);
+                own.add(&part);
+                let name = format!("{}.{}", message.id.name, attribute.id.name);
+                placed.insert((language.clone(), name), part);
             }
             // The ID is a slice of `text`, so where it is says its line.
             let at = message.id.name.as_ptr() as usize - text.as_ptr() as usize;
             found.push(Message {
                 language: language.clone(),
                 id: message.id.name.to_string(),
-                variables,
+                variables: own.variables,
                 file: file.clone(),
                 at: At::of(&text, at),
             });
+            referenced.push(own.messages);
+        }
+    }
+    // A placed message is formatted with the arguments of the one that places
+    // it, as DukUI's `t!` has it.
+    for (message, mut next) in found.iter_mut().zip(referenced) {
+        let mut seen = BTreeSet::new();
+        while let Some(reference) = next.pop_first() {
+            let at = (message.language.clone(), reference);
+            if seen.contains(&at) {
+                continue;
+            }
+            if let Some(part) = placed.get(&at) {
+                message.variables.extend(part.variables.iter().cloned());
+                next.extend(part.messages.iter().cloned());
+            }
+            seen.insert(at);
         }
     }
     Ok(found)
+}
+
+/// The arguments a part of a message names itself, and the parts of other
+/// messages it places, as `id` or `id.attribute`.
+#[derive(Default)]
+struct Placing {
+    variables: BTreeSet<String>,
+    messages: BTreeSet<String>,
+}
+
+impl Placing {
+    fn add(&mut self, other: &Placing) {
+        self.variables.extend(other.variables.iter().cloned());
+        self.messages.extend(other.messages.iter().cloned());
+    }
 }
 
 /// The text of the Fluent file `file` of the app in `folder`, which is at
@@ -714,14 +783,78 @@ fn fluent_text(folder: &Path, file: &Path) -> Result<String, Wrong> {
 
 /// The messages of `text`, that of the Fluent file `file`.
 fn fluent<'t>(file: &Path, text: &'t str) -> Result<ast::Resource<&'t str>, Wrong> {
+    if let Some(at) = nests_too_deep(text) {
+        let what = format!("its braces and brackets nest deeper than {NESTING_MOST}");
+        return Err(Wrong::new(file, what).at(At::of(text, at)));
+    }
     fluent_syntax::parser::parse(text).map_err(|(_, errors)| {
         let at = errors.first().map_or(0, |error| error.pos.start);
         Wrong::new(file, "this line is no Fluent").at(At::of(text, at))
     })
 }
 
+/// The deepest the braces and brackets of one message may nest: the parser
+/// calls itself for each, and a file that nests without end ends the program.
+const NESTING_MOST: usize = 64;
+
+/// Where `text`, a Fluent file, nests deeper than [`NESTING_MOST`], if it
+/// does.
+///
+/// This is not a parser: it counts too much and never too little. A closer
+/// between the quotes of a line may be in a string, so it closes nothing.
+#[must_use]
+pub fn nests_too_deep(text: &str) -> Option<usize> {
+    let mut open = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        // A comment ends every pattern and is an error in every expression, so
+        // the parser is in no placeable there either.
+        if line.starts_with('#') || begins_a_pattern(line) {
+            open.clear();
+        }
+        let quoted = line.find('"').zip(line.rfind('"'));
+        for (at, byte) in line.bytes().enumerate() {
+            let opener = match byte {
+                b'{' | b'(' => {
+                    open.push(byte);
+                    if open.len() > NESTING_MOST {
+                        return Some(start + at);
+                    }
+                    continue;
+                }
+                b'}' => b'{',
+                b')' => b'(',
+                _ => continue,
+            };
+            let in_quotes = quoted.is_some_and(|(first, last)| first < at && at < last);
+            if !in_quotes && open.last() == Some(&opener) {
+                open.pop();
+            }
+        }
+        start += line.len();
+    }
+    None
+}
+
+/// Whether `line` is `name =`, `-name =` or ` .name =`, with which a message, a
+/// term or an attribute begins, as actionsd's `catalog::label` has it. No
+/// expression takes a `=` there, so the parser is in no placeable of what came
+/// before. An indented `name =` is text of the pattern it stands in, however
+/// deep that is.
+fn begins_a_pattern(line: &str) -> bool {
+    let indented = line.trim_start_matches(' ');
+    let name = match indented.strip_prefix('.') {
+        Some(attribute) => attribute,
+        None if indented.len() == line.len() => line.strip_prefix('-').unwrap_or(line),
+        None => return false,
+    };
+    let of_name = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.trim_start_matches(of_name).trim_start_matches(' ').starts_with('=')
+}
+
 /// Adds the arguments `pattern` names to `found`.
-fn pattern_variables(pattern: &ast::Pattern<&str>, found: &mut BTreeSet<String>) {
+fn pattern_variables(pattern: &ast::Pattern<&str>, found: &mut Placing) {
     for element in &pattern.elements {
         if let ast::PatternElement::Placeable { expression } = element {
             expression_variables(expression, found);
@@ -729,7 +862,7 @@ fn pattern_variables(pattern: &ast::Pattern<&str>, found: &mut BTreeSet<String>)
     }
 }
 
-fn expression_variables(expression: &ast::Expression<&str>, found: &mut BTreeSet<String>) {
+fn expression_variables(expression: &ast::Expression<&str>, found: &mut Placing) {
     match expression {
         ast::Expression::Inline(inline) => inline_variables(inline, found),
         ast::Expression::Select { selector, variants } => {
@@ -739,10 +872,16 @@ fn expression_variables(expression: &ast::Expression<&str>, found: &mut BTreeSet
     }
 }
 
-fn inline_variables(expression: &ast::InlineExpression<&str>, found: &mut BTreeSet<String>) {
+fn inline_variables(expression: &ast::InlineExpression<&str>, found: &mut Placing) {
     match expression {
         ast::InlineExpression::VariableReference { id } => {
-            found.insert(id.name.to_string());
+            found.variables.insert(id.name.to_string());
+        }
+        ast::InlineExpression::MessageReference { id, attribute } => {
+            found.messages.insert(match attribute {
+                Some(attribute) => format!("{}.{}", id.name, attribute.name),
+                None => id.name.to_string(),
+            });
         }
         ast::InlineExpression::FunctionReference { arguments, .. } => {
             arguments.positional.iter().for_each(|a| inline_variables(a, found));
@@ -887,12 +1026,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_that_nests_without_end_is_refused_whatever_its_lines_look_like() {
+        // Each of these is a placeable in a variant of the one before. The
+        // indented `b =` is text there and begins no message.
+        for unit in ["{ $x ->\n *[o]\n  b = ", "{ $x ->\n *[o] ", "{\n ", "{ F("] {
+            let text = format!("a = {}", unit.repeat(5000));
+            assert!(nests_too_deep(&text).is_some(), "{unit}");
+        }
+        let many = "a = { $x ->\n *[o] y }\n    .b = { $x }\n-c = { a }\n".repeat(5000);
+        assert_eq!(nests_too_deep(&many), None);
+    }
+
+    #[test]
     fn an_app_has_its_window_its_command_and_the_release_of_its_sdk() {
         let folder = scratch("app");
         let project = counter(&folder.0, "").unwrap();
         let manifest = parsed(&project);
         assert_eq!(manifest.id.0, "org.example.counter");
         assert_eq!(manifest.requires_os.to_string(), "1.1");
+        // Each beta counts as its release, for the system too.
+        let beta = Bundle { sdk: "1.1-beta.2".into(), ..project.bundle.clone() };
+        let of_a_beta = parsed(&Project { bundle: beta, ..project.clone() });
+        assert_eq!(of_a_beta.requires_os.to_string(), "1.1");
         assert_eq!(manifest.version.0, "0.2.0");
         assert_eq!(manifest.commands[0].name.to_string(), "counter");
         assert!(manifest.permissions.get("display").is_some());
@@ -900,6 +1055,25 @@ pub(crate) mod tests {
         let text = project.manifest(&defaults()).unwrap();
         assert!(text.contains("\"path\": { \"x86_64\": \"bin/counter\" }"), "{text}");
         assert!(text.contains("\"icon\": \"resources/app.svg\""), "{text}");
+    }
+
+    #[test]
+    fn an_app_that_works_in_a_terminal_does_without_a_display() {
+        use manifest::bundle::Need;
+        let folder = scratch("terminal");
+        let need = |more: &str| {
+            let manifest = parsed(&counter(&folder.0, more).unwrap());
+            (manifest.terminal, manifest.permissions.get("display").unwrap().need)
+        };
+        assert_eq!(need(""), (false, Need::Required));
+        assert_eq!(need("[app]\nterminal = true\n"), (true, Need::Optional));
+        let why = "[app]\nterminal = true\n[permissions]\ndisplay = \"Shows the board.\"\n";
+        assert_eq!(need(why), (true, Need::Optional));
+        let needed = "[app]\nterminal = true\n[permissions]\n\
+                      display = { need = \"required\", why = \"Shows the board.\" }\n";
+        assert_eq!(need(needed), (true, Need::Required));
+        let project = counter(&folder.0, "[app]\nterminal = true\n").unwrap();
+        assert_eq!(parsed(&project).commands[0].name.to_string(), "counter");
     }
 
     #[test]
@@ -966,11 +1140,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_app_is_found_by_its_keywords_at_the_launcher_it_has_anyway() {
+        let folder = scratch("keywords");
+        let project = counter(&folder.0, "[app]\nkeywords = [\"tally\", \"add up\"]\n").unwrap();
+        let launchers = parsed(&project).launchers();
+        let [launcher] = launchers.as_slice() else { panic!("{launchers:?}") };
+        let words: Vec<&str> = launcher.keywords.iter().map(|word| word.0.as_str()).collect();
+        assert_eq!(words, ["tally", "add up"]);
+        let made = parsed(&counter(&folder.0, "").unwrap()).launchers();
+        assert_eq!((&made[0].id, &made[0].program), (&launcher.id, &launcher.program));
+    }
+
+    #[test]
     fn an_error_of_the_manifest_names_the_line_of_bundle_toml() {
         let folder = scratch("line");
         for (more, line) in [
             ("[permissions]\nnetwork.listen = \"Serves.\"\n", 6),
             ("short_name = \"Not Lower\"\n", 5),
+            ("[app]\nkeywords = [\"\"]\n", 6),
             ("support = \"nobody\"\n", 5),
             ("opens = [{ types = [\"text/csv\"], role = \"read\" }]\n", 5),
             ("types = [{ type = \"csv\", words = \"Table\", endings = [\"csv\"] }]\n", 5),
@@ -1126,5 +1313,38 @@ pub(crate) mod tests {
         assert_eq!(german.name.as_ref().unwrap().0, "Zähler");
         assert!(german.summary.is_none());
         assert_eq!(german.why.0[0].0, "network.outbound");
+    }
+
+    fn ftl(folder: &Path, language: &str, text: &str) {
+        let at = folder.join("i18n").join(language);
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(at.join("main.ftl"), text).unwrap();
+    }
+
+    #[test]
+    fn a_placed_message_brings_its_arguments() {
+        let folder = scratch("placed");
+        ftl(
+            &folder.0,
+            "en-US",
+            "items = { $count } items\ntotal = In all { items }\n    .hint = { items.short }\n\
+             .short = x\nbare = Bare\n",
+        );
+        ftl(&folder.0, "de", "total = Insgesamt { $count } Stück\n");
+        let found = messages(&folder.0).unwrap();
+        let of = |language: &str, id: &str| {
+            let message = found.iter().find(|m| m.language == language && m.id == id).unwrap();
+            message.variables.iter().cloned().collect::<Vec<_>>()
+        };
+        assert_eq!(of("en-US", "total"), ["count"]);
+        assert_eq!(of("de", "total"), ["count"]);
+    }
+
+    #[test]
+    fn a_file_that_nests_deeply_is_refused_and_not_parsed() {
+        let folder = scratch("nested");
+        ftl(&folder.0, "en-US", &format!("deep = {}", "{".repeat((1 << 20) - 16)));
+        let wrong = messages(&folder.0).unwrap_err();
+        assert!(wrong.message.contains("nest"), "{}", wrong.message);
     }
 }

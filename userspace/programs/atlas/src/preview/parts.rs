@@ -46,11 +46,20 @@ where
     let editor = editor.read_only(true).flat().colored(colors(said)).chosen(front);
     let editor = if said.code { editor.mono() } else { editor };
     let editor = editor.accessible_name(name);
-    let end = said.more.then(|| quiet(t!("atlas-preview-text-more")).padding(Inset::of(4.0, 12.0)));
+    let end = said.more.then(|| {
+        quiet(t!("atlas-preview-text-more")).padding(Inset::vertical(4.0).horizontal(12.0))
+    });
     let editor = editor.width(Length::Fill).height(Length::Fill);
     // The bar at its end stays at the edge.
     let inset = Inset::default().top(5.0).start(8.0);
-    Some(col![editor.padding(inset).height(Length::Fill), end].spacing(0.0))
+    Some(whole(editor.padding(inset), end))
+}
+
+/// What is inside, over the line that says at its `end` that there is more:
+/// it takes all the room that it is given, also without such a line.
+fn whole<C: Commands>(inside: Element<C>, end: Option<Element<C>>) -> Element<C> {
+    let inside = inside.width(Length::Fill).height(Length::Fill);
+    col![inside, end].spacing(0.0).width(Length::Fill).height(Length::Fill)
 }
 
 /// The colors of the parts of `text`.
@@ -101,9 +110,11 @@ pub fn holds<T: Peeks>(
     });
     let listed = peek.inside()?.names.len() as u64;
     let left = of.things.saturating_sub(listed);
-    let end = (left > 0)
-        .then(|| quiet(t!("atlas-preview-holds-more", count = left)).padding(Inset::of(4.0, 12.0)));
-    Some(col![rows.accessible_name(name).height(Length::Fill), end].spacing(0.0))
+    let end = (left > 0).then(|| {
+        quiet(t!("atlas-preview-holds-more", count = left))
+            .padding(Inset::vertical(4.0).horizontal(12.0))
+    });
+    Some(whole(rows.accessible_name(name), end))
 }
 
 fn row_of<C: Commands>(shelf: &Shelf, now: DateTime, units: Units) -> Element<C> {
@@ -121,7 +132,7 @@ fn row_of<C: Commands>(shelf: &Shelf, now: DateTime, units: Units) -> Element<C>
         said(size, SIZE),
     ];
     let start = 10.0 + STEP * shelf.depth as f64;
-    let inset = Inset::of(3.0, start).end(10.0);
+    let inset = Inset::vertical(3.0).horizontal(start).end(10.0);
     line.spacing(Space::Related).align(Align::Center).padding(inset)
 }
 
@@ -138,6 +149,7 @@ pub fn strong<C: Commands>(name: Text) -> Element<C> {
 /// Facts, each with what it is of, one under the other.
 pub fn facts<C: Commands>(facts: Vec<(Text, Text)>) -> Element<C> {
     dukui::facts(facts.into_iter().map(|(label, value)| (label, text(value).max_lines(2))))
+        .into_element()
 }
 
 /// How much is in the folder that `peek` looks at, and its newest file, as

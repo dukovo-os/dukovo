@@ -412,6 +412,9 @@ fn dispatch(me: &ThreadRef, user: &UserRef, number: u64, args: &mut [u64; 10]) -
         sys::MAP => {
             let a = sys::MapArgs::decode(args)?;
             let access = access_of(a.rights).ok_or(Kernel::InvalidArgument.status(3))?;
+            if access == radix_hal::UserAccess::ReadExecute {
+                user.process.check_makes_code()?;
+            }
             let (_, space) = objects::space(cspace, a.space, Rights::CONTROL)?;
             let (_, frame) = objects::frame(cspace, a.frame, cap_rights(a.rights))?;
             FrameObject::map_into(&frame, &space, a.address, a.offset, a.pages, access)?;

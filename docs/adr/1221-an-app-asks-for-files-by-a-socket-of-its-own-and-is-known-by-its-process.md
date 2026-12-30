@@ -39,7 +39,9 @@ too little rather than too much when something else fails.
   hands is refused in the same words whether or not there is a file.
 - **What opens a window waits for the person.** An app in the back may ask for
   the chooser, but its window takes no key before the person goes to that app
-  (ADR 1226).
+  (ADR 1226). It may ask to have a file opened with another app, but the desktop,
+  which docd tells who asks, starts that one only while the person works in a
+  window of the app that asked.
 
 ## Alternatives
 

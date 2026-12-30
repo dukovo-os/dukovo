@@ -23,6 +23,7 @@ use file_kit::list::Item;
 use file_kit::menus::Around;
 use file_kit::names::Name;
 use file_kit::order::Group;
+use file_kit::places::Where;
 use settings_file::files::{Look, When};
 
 use crate::commands::{About, AtlasCommand, OnList};
@@ -63,11 +64,31 @@ impl Atlas {
         let common = self.common.get();
         let Some(pane) = self.pane(id) else { return dukui::menu::Menu::untitled(|_| {}) };
         let chosen = pane.chosen_items();
+        if chosen.is_empty() {
+            return self.folder_menu(pane.list());
+        }
         let goals = common.drives().goals();
         let openers = common.openers().of_all(chosen.iter().map(|item| item.kind));
         let around = Around { openers: &openers, ..self.around(&common, pane, &chosen, &goals) };
-        let menu = if chosen.is_empty() { around.empty_part() } else { around.menu() };
-        self.context(&common, menu, &About::Chosen)
+        self.context(&common, around.menu(), &pane.about())
+    }
+
+    /// The menu of the place that the list `list` shows, whatever is chosen
+    /// there.
+    pub(crate) fn folder_menu(&self, list: ListId) -> ContextMenu<AtlasCommand> {
+        let common = self.common.get();
+        let Some(pane) = self.pane_of(list) else {
+            return dukui::menu::Menu::untitled(|_| {});
+        };
+        let around = self.around(&common, pane, &[], &[]);
+        // What is chosen among the drives and the computers is no file.
+        let around = match pane.place() {
+            Where::Computer | Where::Network => {
+                Around { drive: None, phone: None, place: None, computer: None, ..around }
+            }
+            _ => around,
+        };
+        self.context(&common, around.menu(), &About::Folder(list))
     }
 
     /// The menu of the files that were dropped with the other button.
@@ -146,7 +167,7 @@ macro_rules! rows {
             .drag_preview(move |atlas: &Atlas, keys: &Keys<Name>| {
                 parts::drag_preview(atlas, id, keys)
             })
-            .drop(&[DataKind::Files], move |data| says(id, OnList::Dropped(data)))
+            .drop(&parts::files(), move |data| says(id, OnList::Dropped(data)))
             .accepts(move |atlas: &Atlas, offer: &DropOffer| {
                 atlas.takes(&atlas.drop_target(id, &offer.place::<Name, Group>())?, offer)
             })
@@ -161,6 +182,7 @@ macro_rules! rows {
                 atlas.row(id, key)?.is_folder().then(|| says(id, OnList::Open(key.clone())))
             })
             .on_zoom(move |steps| says(id, OnList::Zoomed(steps)))
+            .empty_menu(move |atlas: &Atlas| atlas.folder_menu(id))
             .on_visible(move |seen| says(id, OnList::Seen(seen)))
             .anchor(::dukui::layout::Edge::Top)
     }};

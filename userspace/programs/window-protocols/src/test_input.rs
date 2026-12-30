@@ -32,9 +32,19 @@ pub const FINGERS_SINCE: u32 = 5;
 /// The version that adds how the screens' frames came.
 pub const FRAMES_SINCE: u32 = 6;
 
+/// The version that sends a window's tree in a file.
+pub const TREE_FILE_SINCE: u32 = 7;
+
+/// The version that adds a mouse's own motion.
+pub const MOUSE_SINCE: u32 = 8;
+
 /// The farthest one `fingers` request scrolls along an axis, either
 /// way, in logical pixels: more than any screen is wide.
 pub const FINGERS_MOST: i32 = 10_000;
+
+/// The most counts one `mouse` request moves along an axis, either way:
+/// what a mouse can put in one report.
+pub const COUNTS_MOST: i32 = 32_767;
 
 /// A message of `signature` that makes and ends nothing, since the
 /// version `since`.
@@ -61,7 +71,7 @@ const fn message(name: &'static str, signature: &'static [ArgumentType]) -> Mess
 /// `dukovo_test_input_v1`: the global a test program binds.
 pub static TEST_INPUT: Interface = Interface {
     name: "dukovo_test_input_v1",
-    version: FRAMES_SINCE,
+    version: MOUSE_SINCE,
     requests: &[
         MessageDesc {
             name: "destroy",
@@ -88,6 +98,7 @@ pub static TEST_INPUT: Interface = Interface {
         message_since("fingers", FINGERS_SINCE, &[ArgumentType::Fixed, ArgumentType::Fixed]),
         message_since("trees", FINGERS_SINCE, &[ArgumentType::Uint]),
         message_since("frames", FRAMES_SINCE, &[]),
+        message_since("mouse", MOUSE_SINCE, &[ArgumentType::Int, ArgumentType::Int]),
     ],
     events: &[
         message(
@@ -127,6 +138,11 @@ pub static TEST_INPUT: Interface = Interface {
             FRAMES_SINCE,
             &[ArgumentType::Uint, ArgumentType::Uint, ArgumentType::Uint],
         ),
+        message_since(
+            "tree_file",
+            TREE_FILE_SINCE,
+            &[ArgumentType::Uint, ArgumentType::Fd, ArgumentType::Uint],
+        ),
     ],
     c_ptr: None,
 };
@@ -165,6 +181,8 @@ pub mod request {
     pub const TREES: u16 = 12;
     /// The request `frames`.
     pub const FRAMES: u16 = 13;
+    /// The request `mouse`: the counts right, then down.
+    pub const MOUSE: u16 = 14;
     /// The error `untypable`.
     pub const UNTYPABLE: u32 = 0;
     /// The error `bad_axis`.
@@ -185,9 +203,9 @@ pub mod event {
     pub const DONE: u16 = 3;
     /// The event `tree_part`: the window's number, a piece of its tree.
     pub const TREE_PART: u16 = 4;
-    /// The event `tree`: the window's number, 1 if its tree was sent in
-    /// the parts before or 0 if it has none, and the place of the
-    /// window's geometry on the desktop, x then y.
+    /// The event `tree`: the window's number, 1 if its tree was sent
+    /// before, in parts or a file, or 0 if it has none, and the place of
+    /// the window's geometry on the desktop, x then y.
     pub const TREE: u16 = 5;
     /// The event `text_input_state`: 1 if the window with the keyboard
     /// has a text input enabled, else 0; its content purpose, its
@@ -197,6 +215,9 @@ pub mod event {
     /// The event `frames`: how many were drawn, how many of them were
     /// late, and how long the longest took to draw, in microseconds.
     pub const FRAMES: u16 = 7;
+    /// The event `tree_file`: the window's number, the file that holds its
+    /// tree, and how many bytes of it the tree is.
+    pub const TREE_FILE: u16 = 8;
 }
 
 /// Which wheel a `scroll` request turns.
@@ -255,6 +276,7 @@ mod tests {
             (request::FINGERS, "fingers"),
             (request::TREES, "trees"),
             (request::FRAMES, "frames"),
+            (request::MOUSE, "mouse"),
         ];
         assert_eq!(TEST_INPUT.requests.len(), requests.len());
         for (number, name) in requests {
@@ -269,6 +291,7 @@ mod tests {
             (event::TREE, "tree"),
             (event::TEXT_INPUT_STATE, "text_input_state"),
             (event::FRAMES, "frames"),
+            (event::TREE_FILE, "tree_file"),
         ];
         assert_eq!(TEST_INPUT.events.len(), events.len());
         for (number, name) in events {
@@ -283,17 +306,18 @@ mod tests {
     }
 
     #[test]
-    fn the_xml_says_how_far_the_fingers_may_go() {
+    fn the_xml_says_how_far_the_fingers_and_a_mouse_may_go() {
         let words = XML.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(words.contains(&format!("more than {FINGERS_MOST} logical pixels")));
+        assert!(words.contains(&format!("more than {COUNTS_MOST} counts")));
     }
 
     #[test]
     fn each_message_is_of_the_version_that_added_it() {
-        assert_eq!(TEST_INPUT.version, FRAMES_SINCE);
+        assert_eq!(TEST_INPUT.version, MOUSE_SINCE);
         let since = |messages: &[MessageDesc]| messages.iter().map(|m| m.since).collect::<Vec<_>>();
-        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5, 6]);
-        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3, 6]);
+        assert_eq!(since(TEST_INPUT.requests), [1, 1, 1, 1, 1, 1, 2, 3, 3, 3, 4, 5, 5, 6, 8]);
+        assert_eq!(since(TEST_INPUT.events), [1, 1, 1, 1, 2, 2, 3, 6, 7]);
     }
 
     #[test]

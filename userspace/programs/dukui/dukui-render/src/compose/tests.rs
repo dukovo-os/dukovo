@@ -97,7 +97,7 @@ fn pixels(data: &mut [u8]) -> Pixels<'_> {
 /// Samples a frame at `time` and draws its damage into `buffer`.
 fn frame(composer: &mut Composer, time: u64, mode: Mode, buffer: &mut [u8]) -> Sampled {
     let sampled = composer.sample(time);
-    composer.draw(renderer(), &mut pixels(buffer), &sampled.damage, mode, &CallingThread);
+    composer.draw(renderer(), &mut pixels(buffer), &sampled.rects(), mode, &CallingThread);
     sampled
 }
 
@@ -141,6 +141,7 @@ fn a_layer_moved_by_whole_pixels_shows_as_its_scene_drawn_there_in_layers_and_fl
                 motion: Motion::Medium,
                 target: 77.0,
                 velocity: None,
+                delay: 0,
             },
             0,
         );
@@ -273,7 +274,7 @@ fn a_layer_that_comes_or_goes_between_others_changes_its_own_place_alone() {
     assert_eq!(come.rects(), [place]);
     let mut anew = blank();
     let all = Damage::all(WINDOW.0, WINDOW.1);
-    composer.draw(renderer(), &mut pixels(&mut anew), &all, Mode::Layers, &CallingThread);
+    composer.draw(renderer(), &mut pixels(&mut anew), all.rects(), Mode::Layers, &CallingThread);
     assert!(buffer == anew, "the card still covers the one that came");
 
     composer.apply(Change::Remove(HEADER), 0);
@@ -381,6 +382,7 @@ fn a_shift_moves_a_scroll_and_the_motion_it_is_in_and_changes_neither_its_speed_
         motion: Motion::Coast(Coast::new(0.325)),
         target: 0.0,
         velocity: Some(4_000.0),
+        delay: 0,
     };
     let shift = Change::Shift { layer: LIST, property: Property::Scroll, by: 60.0 };
     let offsets = |shifted: bool| {
@@ -423,6 +425,7 @@ fn a_thumb_follows_a_coast_frame_by_frame_with_no_change_from_the_ui_thread() {
         motion: Motion::Coast(Coast::new(0.325)),
         target: 0.0,
         velocity: Some(4_000.0),
+        delay: 0,
     };
     composer.apply(coast, 0);
     let mut buffer = blank();
@@ -460,6 +463,7 @@ fn a_mark_stays_on_its_row_of_the_track_through_a_coast() {
         motion: Motion::Coast(Coast::new(0.325)),
         target: 0.0,
         velocity: Some(4_000.0),
+        delay: 0,
     };
     composer.apply(coast, 0);
     let mut buffer = blank();
@@ -491,6 +495,7 @@ fn an_index_highlight_moves_to_the_section_in_view_during_a_coast() {
         motion: Motion::Coast(Coast::new(0.325)),
         target: 0.0,
         velocity: Some(4_000.0),
+        delay: 0,
     };
     composer.apply(coast, 0);
     let mut buffer = blank();
@@ -631,6 +636,7 @@ fn a_value_that_is_not_finite_is_no_change_and_a_huge_one_is_bounded() {
         motion: spring,
         target,
         velocity,
+        delay: 0,
     };
     composer.apply(animate(Property::X, f64::NAN, None), 0);
     composer.apply(animate(Property::Y, 10.0, Some(f64::NEG_INFINITY)), 0);
@@ -657,6 +663,7 @@ fn each_arrival_is_sampled_with_its_layer_and_property() {
             motion: Motion::Short,
             target: 0.5,
             velocity: None,
+            delay: 0,
         },
         0,
     );
@@ -696,4 +703,101 @@ fn a_window_covers_all_under_it_when_its_base_begins_with_an_opaque_fill_of_it_a
     assert!(composer.covers());
     composer.resize(WINDOW.0 + 1, WINDOW.1);
     assert!(!composer.covers());
+}
+
+/// How many blocks of the base's own pixels are drawn, while it has any.
+fn blocks_drawn(composer: &Composer) -> Option<usize> {
+    composer.under.as_ref().map(|under| under.drawn.iter().filter(|drawn| **drawn).count())
+}
+
+fn jump_to(composer: &mut Composer, layer: LayerId, at: (i32, i32)) {
+    jump(composer, layer, Property::X, f64::from(at.0));
+    jump(composer, layer, Property::Y, f64::from(at.1));
+}
+
+#[test]
+fn a_large_layer_moves_over_pixels_of_the_base_that_are_drawn_once() {
+    let card = squares(Color::rgb8(200, 40, 40), (150, 150));
+    let mut composer = composer();
+    set(&mut composer, CARD, spec((150, 150), Arc::clone(&card)));
+    let mut buffer = blank();
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
+    assert_eq!(blocks_drawn(&composer), None, "it has not moved");
+    let mut time = 0;
+    let mut move_to = |composer: &mut Composer, at: (i32, i32)| {
+        time += FRAME;
+        jump_to(composer, CARD, at);
+        frame(composer, time, Mode::Layers, &mut buffer);
+        let clip = view_of(composer, CARD);
+        let drawn = reference(&composer.base, &[scene_at(&card, at, Some(clip))]);
+        assert!(buffer == drawn, "at {at:?}");
+        blocks_drawn(composer)
+    };
+    assert_eq!(move_to(&mut composer, (31, 17)), Some(9));
+    let far = move_to(&mut composer, (330, 400));
+    assert_eq!(move_to(&mut composer, (31, 17)), far, "nothing is drawn again");
+
+    // A change of the base draws its place anew, whether the layer is over
+    // it then or comes later.
+    let new = squares(Color::rgb8(20, 200, 90), WINDOW);
+    let mut changed = Damage::new();
+    changed.add(PixelRect { x: 0, y: 0, width: 400, height: 130 });
+    composer.set_base(new, Some(&changed));
+    move_to(&mut composer, (40, 60));
+    assert!(blocks_drawn(&composer) < far);
+    move_to(&mut composer, (200, 20));
+
+    composer.apply(Change::Remove(CARD), time);
+    let before = composer.bytes();
+    frame(&mut composer, time, Mode::Layers, &mut blank());
+    assert_eq!(blocks_drawn(&composer), None);
+    assert_eq!(composer.bytes(), before, "its memory waits for the next layer");
+}
+
+#[test]
+fn a_small_layer_and_a_scroll_s_own_layers_keep_no_pixels_of_the_base() {
+    let mut composer = composer();
+    let square = squares(Color::rgb8(9, 9, 9), (20, 20));
+    set(&mut composer, MARK, spec((20, 20), Arc::clone(&square)));
+    set(&mut composer, LIST, list(0..900, 900));
+    let inside = Spec { parent: Some(LIST), ..spec((200, 200), square) };
+    set(&mut composer, HEADER, inside);
+    let mut buffer = blank();
+    for step in 0..4_u16 {
+        jump(&mut composer, MARK, Property::X, f64::from(step) * 10.0);
+        jump(&mut composer, LIST, Property::Scroll, f64::from(step) * 10.0);
+        frame(&mut composer, u64::from(step) * FRAME, Mode::Layers, &mut buffer);
+        assert_eq!(blocks_drawn(&composer), None);
+    }
+}
+
+#[test]
+fn a_live_scene_under_a_moving_layer_shows_its_last_picture() {
+    let picture = |shade| {
+        let mut scene = Scene::new(1.0);
+        let all = Rect::new(Point::new(0.0, 0.0), Size::new(400.0, 500.0));
+        Painter::new(&mut scene, all).fill(&all, Color::rgb8(shade, 80, 80));
+        Arc::new(scene)
+    };
+    let live = LiveScene::new(1.0);
+    live.show(picture(10));
+    let mut base = Scene::new(1.0);
+    let all = Rect::new(Point::new(0.0, 0.0), Size::new(400.0, 500.0));
+    Painter::new(&mut base, all).live(&live, all);
+    let mut composer = Composer::new(WINDOW.0, WINDOW.1, Arc::new(base), REACH);
+    let card = squares(Color::rgb8(200, 40, 40), (150, 150));
+    set(&mut composer, CARD, spec((150, 150), Arc::clone(&card)));
+    let mut buffer = blank();
+    frame(&mut composer, 0, Mode::Layers, &mut buffer);
+    for (step, shade) in [(1, None), (2, Some(90)), (3, None), (4, Some(200)), (5, None)] {
+        if let Some(shade) = shade {
+            composer.show_live(&live, picture(shade));
+        }
+        let at = (step * 40, step * 50);
+        jump_to(&mut composer, CARD, at);
+        frame(&mut composer, u64::from(step.unsigned_abs()) * FRAME, Mode::Layers, &mut buffer);
+        let clip = view_of(&composer, CARD);
+        let drawn = reference(&composer.base, &[scene_at(&card, at, Some(clip))]);
+        assert!(buffer == drawn, "at step {step}");
+    }
 }

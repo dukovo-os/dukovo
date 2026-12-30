@@ -154,6 +154,21 @@ impl Apps {
         found.filter(is_shown).ok_or(Refused::NotYours)
     }
 
+    /// The real path of the file into which a program has a text put by an
+    /// administrator. An app's is one that is in its hands to be changed,
+    /// itself or in a folder, and none that is kept from it there. A program
+    /// outside a sandbox names any path, as it does for work.
+    fn writable(&self, who: &Who, path: &str) -> Result<String, Not> {
+        if who.app().is_none() {
+            return Ok(self.file(who, path)?.place);
+        }
+        let found = self.found(who, path)?;
+        if !found.entry.change || found.entry.copy {
+            return Err(Refused::NotYours.into());
+        }
+        Ok(found.place())
+    }
+
     /// The file a program names.
     fn file(&self, who: &Who, path: &str) -> Result<File, Not> {
         if who.app().is_some() {
@@ -257,6 +272,9 @@ impl Service {
             | Ask::InTrash { .. }
             | Ask::Watch { .. }
             | Ask::Settings
+            | Ask::Write { .. }
+            | Ask::Unwrite { .. }
+            | Ask::Check(_)
             // No draft is something to say as well.
             | Ask::Drafts { .. } => 1,
         };
@@ -283,7 +301,10 @@ impl Service {
                     return Err(Refused::NoDesktop.into());
                 }
                 let files = self.apps.named(who, files)?;
-                self.task(asker, Task::Open { files, with: None, read_only: false, desktop: true })
+                self.task(
+                    asker,
+                    Task::Open { files, with: None, read_only: false, desktop: true, by: None },
+                )
             }
             Ask::Trash { files } => self.trash(asker, who, files),
             Ask::Held => {
@@ -312,10 +333,10 @@ impl Service {
                 Some(app) => self.task(asker, Task::Wish(app.run)),
                 None => Err(Refused::NotAllowed.into()),
             },
-            Ask::Keep { file, why, app } => {
+            Ask::Keep { file, why, beside, app } => {
                 let app = whose(who, app)?.id;
                 let file = self.apps.document(who, &file)?;
-                self.task(asker, Task::Keep { file, app, why })
+                self.task(asker, Task::Keep { file, app, why, beside })
             }
             Ask::Versions { file } => {
                 let file = self.apps.document(who, &file)?;
@@ -348,6 +369,12 @@ impl Service {
                 Ok(())
             }
             Ask::Settings => self.task(asker, Task::Settings),
+            Ask::Write { file, hash } => {
+                let place = self.apps.writable(who, &file)?;
+                self.task(asker, Task::Write { place, was: hash })
+            }
+            Ask::Unwrite { act } => self.task(asker, Task::Unwrite(act)),
+            Ask::Check(check) => self.task(asker, Task::Mistakes(check)),
         }
     }
 
@@ -363,10 +390,10 @@ impl Service {
             }
         };
         match ask {
-            Manage::Open(apps::Open { files, with, read_only }) => {
+            Manage::Open(apps::Open { files, with, read_only, by }) => {
                 are_plain(&files)?;
                 let files = self.apps.named(&Who::Person(0), files)?;
-                self.task(asker, Task::Open { files, with, read_only, desktop: false })
+                self.task(asker, Task::Open { files, with, read_only, desktop: false, by })
             }
             Manage::Openers { file } => {
                 are_plain(std::slice::from_ref(&file))?;
@@ -379,8 +406,12 @@ impl Service {
             }
             Manage::TakeBack { app, files } => {
                 are_plain(&files)?;
-                self.apps.common.hands.take_back(&app, &files);
-                self.tell_app(asker, apps::Answer::Ok);
+                self.open(asker.0, asker.1, Open::Looks)?;
+                // They are out of its hands at once. The answer says that
+                // they stay so.
+                let hands = &self.apps.common.hands;
+                hands.take_back(&app, &files);
+                hands.tell_written(&app, asker);
                 Ok(())
             }
             Manage::Recent { since } => self.task(asker, Task::Recent(since)),
@@ -432,8 +463,8 @@ impl Service {
                 self.answer_rows(asker.0, asker.1, self.apps.common.drafts.all(), size, answer);
                 Ok(())
             }
-            Manage::DropDraft { app, id } => {
-                self.apps.common.drafts.drop_one(&app, &id);
+            Manage::DropDraft { app, key, id } => {
+                self.apps.common.drafts.drop_one(&app, key.as_deref(), &id);
                 self.tell_app(asker, apps::Answer::Ok);
                 Ok(())
             }
@@ -457,8 +488,13 @@ impl Service {
         let asker = (conn, id);
         let answer = match came {
             Came::Made(Ok(files)) => self.give_ticket(asker, files),
-            Came::Opens(Ok(opens)) => self.start_apps(opens),
+            Came::Opens(Ok(opens)) => {
+                let by = self.desks.get(&conn).and_then(|desk| desk.who.app());
+                let by = by.map(|app| app.key.id.clone());
+                self.start_apps(opens, by.as_ref())
+            }
             Came::Moves(moves) => return self.may_move(asker, moves),
+            Came::TakenBack(Ok(())) => apps::Answer::Ok,
             Came::Checked { chooser, files: Ok(files) } => self.hand_chosen(asker, chooser, files),
             Came::Trash { named, left } => {
                 // The work waits under the same number.
@@ -472,6 +508,7 @@ impl Service {
             }
             Came::Made(Err(why))
             | Came::Opens(Err(why))
+            | Came::TakenBack(Err(why))
             | Came::Checked { files: Err(why), .. } => apps::Answer::Refused(why),
         };
         self.tell_app(asker, answer);
@@ -547,18 +584,20 @@ impl Service {
         }
     }
 
-    /// Has the desktop start the apps, and says what was not opened.
-    fn start_apps(&mut self, opens: Opens) -> apps::Answer {
+    /// Has the desktop start the apps for the app `by`, if it is one that
+    /// asks, and says what was not opened.
+    fn start_apps(&mut self, opens: Opens, by: Option<&String>) -> apps::Answer {
         let Some(&desktop) = self.apps.desktops.last() else {
             return apps::Answer::Refused(Refused::NoDesktop);
         };
         for start in opens.starts {
-            self.tell_app(desktop, apps::Answer::Start(start));
+            self.tell_app(desktop, apps::Answer::Start { start, by: by.cloned() });
         }
         let left = opens.left.into_iter().map(|left| {
             let why = match left.why {
                 NotOpenedWhy::NoApp(_) => Refused::NoApp,
                 NotOpenedWhy::Acts(_) => Refused::NotAllowed,
+                NotOpenedWhy::Asks => Refused::NotYours,
                 NotOpenedWhy::Failed(why) => Refused::Failed(why),
             };
             (left.file, why)
@@ -609,8 +648,9 @@ impl Service {
             return Ok(());
         }
         let items = named.iter().map(|(place, _)| Item::new(place)).collect();
-        let order = self.items(Act::Trash, items);
+        let mut order = self.items(Act::Trash, items);
         let is_outside = self.desks.get(&asker.0).is_some_and(|desk| desk.who.app().is_none());
+        order.plan.through_none = !is_outside;
         self.apps.trashes.insert(asker, Trashing { named, left, is_outside });
         let work = self.work(asker, order, For::New);
         if work.is_err() {

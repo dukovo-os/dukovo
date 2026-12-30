@@ -26,6 +26,7 @@ pub mod panels;
 mod power;
 mod primary;
 mod screen_numbers;
+mod tabs;
 mod text_input;
 
 use std::collections::VecDeque;
@@ -85,6 +86,7 @@ pub use described::ReaderTold;
 pub use dialogs::{Area, Surface};
 pub use paced::{Paced, Timing};
 pub use power::{PowerState, PowerTold};
+pub use tabs::{TabOf, TabTold};
 pub use text_input::{ContentHint, ContentPurpose, TextSent};
 pub use window_protocols::accessibility::{Action, Spot};
 pub use window_protocols::client::Asked;
@@ -292,6 +294,8 @@ enum Role {
     Popup,
     /// The dialog of this number.
     Dialog(usize),
+    /// The window of this number that may be a tab.
+    Tab(usize),
 }
 
 /// A screen the window server told of.
@@ -327,6 +331,10 @@ struct Told {
     /// version the window server has of it.
     registry: Option<wl_registry::WlRegistry>,
     title_bars: Option<client::Global>,
+    /// The tabs' manager's global, and what the window server told of each
+    /// window that may be a tab.
+    tab_bars: Option<client::Global>,
+    tabs: Vec<tabs::TabTold>,
     taskbar: Option<client::Global>,
     /// The global a terminal says where Enter went through, if the
     /// window server offers it to the program.
@@ -519,6 +527,8 @@ pub struct Client {
     popup: Option<Popup>,
     /// The dialogs, by their numbers.
     dialogs: Vec<dialogs::Dialog>,
+    /// The windows that may be tabs, by their numbers.
+    tabs: Vec<tabs::TabWindow>,
     /// The pointer's picture over the window, and its pixels' file.
     pointer_shown: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer, File)>,
     /// Whether the buffers say how much each pixel covers, and if so,
@@ -602,6 +612,7 @@ impl Client {
             window,
             popup,
             dialogs: Vec::new(),
+            tabs: Vec::new(),
             pointer_shown,
             covers,
             asks_shown,
@@ -767,6 +778,20 @@ impl Client {
     /// When the window server is gone or does not answer.
     pub fn show(&mut self, (width, height): (u32, u32), seed: u32) -> Outcome {
         self.show_pixels((width, height), &Client::pattern((width, height), seed))
+    }
+
+    /// As [`Client::show`], before the program answers the size it was last
+    /// told, as one does whose picture was on its way already. The next
+    /// `show` answers it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::show`].
+    pub fn show_unanswered(&mut self, size: (u32, u32), seed: u32) -> Outcome {
+        let told = self.told.configured.take();
+        let shown = self.show(size, seed);
+        self.told.configured = self.told.configured.or(told);
+        shown
     }
 
     /// As [`Client::show`], with every pixel of one `shade` of grey:
@@ -2069,6 +2094,7 @@ impl Dispatch<wl_registry::WlRegistry, ()> for Told {
                     told.dialogs.manager = Some(registry.bind(name, 1, handle, ()));
                 }
                 "dukovo_title_bar_manager_v1" => told.title_bars = Some((name, version)),
+                "dukovo_tabs_manager_v1" => told.tab_bars = Some((name, version)),
                 "dukovo_taskbar_v1" => told.taskbar = Some((name, version)),
                 "dukovo_session_manager_v1" => told.names = Some(name),
                 "dukovo_accessibility_manager_v1" => told.describes = Some((name, version)),
@@ -2299,6 +2325,7 @@ impl Dispatch<xdg_surface::XdgSurface, Role> for Told {
                 }
                 Role::Popup => told.popup_configured = Some(serial),
                 Role::Dialog(number) => dialogs::configured(told, *number, serial),
+                Role::Tab(number) => tabs::configured(told, *number, serial),
             }
         }
     }

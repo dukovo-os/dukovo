@@ -66,6 +66,7 @@ pub fn computer(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
             },
         )
         .collapsible();
+    let cards = cards.empty_menu(move |atlas: &Atlas| atlas.folder_menu(list));
     let cards = cards.id(list).context_menu(Atlas::computer_menu);
     let cards = cards.accessible_name(places::computer());
     if id == atlas.used().id() && atlas.begins_in_files() { cards.initial_focus() } else { cards }
@@ -94,7 +95,7 @@ impl Atlas {
     fn computer_menu(&self) -> ContextMenu<AtlasCommand> {
         let common = self.common.get();
         let around = self.around(&common, self.used(), &[], &[]);
-        self.context(&common, around.menu(), &About::Chosen)
+        self.context(&common, around.menu(), &self.used().about())
     }
 }
 
@@ -168,7 +169,8 @@ pub(crate) fn drawn(
     let card = row![icon, lines];
     let card = card.spacing(11.0).align(Align::Center);
     // As high as the highest beside it.
-    ground(Ground::Card { chosen }, card.padding(Inset::of(9.0, 11.0))).height(Length::Fill)
+    ground(Ground::Card { chosen }, card.padding(Inset::vertical(9.0).horizontal(11.0)))
+        .height(Length::Fill)
 }
 
 /// `command` as a link, by its words.
@@ -261,14 +263,17 @@ pub fn trash_line(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         None => t!("atlas-trash-stays"),
     };
     let settings = atlas.around(&common, pane, &[], &[]).line(Does::Settings);
-    let settings = AtlasCommand::line(&settings, &About::Chosen);
+    let settings = AtlasCommand::line(&settings, &pane.about());
     let change = t!("atlas-trash-change");
     let change = press(Face::Step, change.clone(), settings).holds(text(change).link());
     let line = row![
         sized(icon::decorative("dialog-information"), 15.0),
         wrap![text(stays), change].spacing(Space::Related).width(Length::Fill),
     ];
-    ground(Ground::Head, line.spacing(9.0).align(Align::Center).padding(Inset::of(7.0, 14.0)))
+    ground(
+        Ground::Head,
+        line.spacing(9.0).align(Align::Center).padding(Inset::vertical(7.0).horizontal(14.0)),
+    )
 }
 
 #[cfg(test)]

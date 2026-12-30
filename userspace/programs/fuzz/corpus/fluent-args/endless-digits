@@ -1,0 +1,3 @@
+m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }
+    .a = { NUMBER($n, minimumFractionDigits: 99999999999999999999, minimumSignificantDigits: 1) }
+n=i1

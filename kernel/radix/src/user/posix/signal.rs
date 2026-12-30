@@ -567,8 +567,8 @@ pub fn raise_current(signal: u32) {
 /// background process group `group`, reads its controlling terminal
 /// (`signal` SIGTTIN) or writes to it or changes it (SIGTTOU). If the
 /// thread ignores or blocks the signal, a read fails with io and a write
-/// or change goes ahead; if the process group is orphaned, both fail with
-/// io; otherwise the process group gets the signal, and the call runs
+/// or change goes ahead; if the process group is orphaned, or the process
+/// confined, both fail with io; otherwise the process group gets the signal, and the call runs
 /// again once it continues.
 pub fn job_control(user: &UserThread, group: u64, signal: u32) -> core::result::Result<(), Status> {
     let (ignored, blocked) = {
@@ -579,7 +579,9 @@ pub fn job_control(user: &UserThread, group: u64, signal: u32) -> core::result::
     if ignored || blocked {
         return if signal == SIGTTIN { Err(FileError::Io.status(0)) } else { Ok(()) };
     }
-    if with_tree(|tree| tree.orphaned(group)) {
+    // A confined process signals nobody else (ADR 1400), so it is told as
+    // a process of an orphaned group is, which nobody would continue.
+    if user.process.confinement().confined() || with_tree(|tree| tree.orphaned(group)) {
         return Err(FileError::Io.status(0));
     }
     send_group(group, signal, Info { code: rules::SI_KERNEL, errno: 0, pid: 0, status: 0 });

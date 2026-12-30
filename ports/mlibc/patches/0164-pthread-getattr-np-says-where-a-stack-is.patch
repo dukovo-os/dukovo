@@ -1,0 +1,72 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+pthread_getattr_np() without the Linux option, as glibc and musl have it:
+a program asks it where a thread's stack is (Chromium's and V8's stack
+limits and garbage collectors, Go's runtime/cgo, Rust's overflow check).
+
+Its stack started at the guard that pthread_create maps below it, so a
+program that read all of it ended with SIGSEGV; it starts above it now, as
+glibc's does. It fills in the thread's scheduling too, returns the errors
+of what it calls, and no longer says that it is incomplete on each call.
+Meant for upstream.
+
+--- a/options/posix/generic/pthread.cpp
++++ b/options/posix/generic/pthread.cpp
+@@ -353,31 +353,41 @@
+ 
+ 	return 0;
+ }
++#endif // __MLIBC_LINUX_OPTION
+ 
++#if __MLIBC_LINUX_OPTION || __MLIBC_GLIBC_OPTION
+ int pthread_getattr_np(pthread_t thread, pthread_attr_t *attr) {
+ 	auto tcb = reinterpret_cast<Tcb*>(thread);
+ 
+-	// The Linux version explicitly initializes the attr, unlike the BSD version.
+-	pthread_attr_init(attr);
+-	auto a = __mlibc_threadattr::from(attr);
+-
+-	if (!tcb->stackAddr || !tcb->stackSize) {
+-		if (int err = get_own_stackinfo(&a->__stackaddr, &a->__stacksize); err) {
+-			return err;
+-		}
+-	} else {
+-		a->__stacksize = tcb->stackSize;
+-		a->__stackaddr = tcb->stackAddr;
++	void *stack = tcb->stackAddr;
++	size_t stack_size = tcb->stackSize;
++	size_t guard_size = tcb->guardSize;
++	if (stack && stack_size) {
++		// A stack that pthread_create mapped starts with its guard, which is
++		// not a part of what the thread may use. A caller's own has none.
++		stack = static_cast<char *>(stack) + guard_size;
++	} else if (int err = get_own_stackinfo(&stack, &stack_size); err) {
++		return err;
+ 	}
+ 
+-	a->__guardsize = tcb->guardSize;
++	int policy;
++	struct sched_param param;
++	if (int err = pthread_getschedparam(thread, &policy, &param); err)
++		return err;
++
++	// The Linux version explicitly initializes the attr, unlike the BSD version.
++	if (int err = pthread_attr_init(attr); err)
++		return err;
++	auto a = __mlibc_threadattr::from(attr);
++	a->__stackaddr = stack;
++	a->__stacksize = stack_size;
++	a->__guardsize = guard_size;
+ 	a->__detachstate = tcb->isJoinable ? PTHREAD_CREATE_JOINABLE : PTHREAD_CREATE_DETACHED;
+-	mlibc::infoLogger() << "pthread_getattr_np(): Implementation is incomplete!" << frg::endlog;
++	a->__schedpolicy = policy;
++	a->__schedparam = param;
+ 	return 0;
+ }
+-#endif // __MLIBC_LINUX_OPTION
+ 
+-#if __MLIBC_LINUX_OPTION || __MLIBC_GLIBC_OPTION
+ int pthread_getaffinity_np(pthread_t thread, size_t cpusetsize, cpu_set_t *mask) {
+ 	return mlibc::sysdep_or_enosys<GetThreadaffinity>(reinterpret_cast<Tcb*>(thread)->tid, cpusetsize, mask);
+ }

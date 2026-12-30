@@ -95,6 +95,8 @@ type Teller = Box<dyn FnOnce(Option<DropOperation>)>;
 
 /// The command `on_done` makes for the source.
 type DoneMaker = Box<dyn FnOnce(Option<DropOperation>) -> Box<dyn AnyCommand>>;
+/// The command `on_dropped_outside` makes for the source.
+type OutsideMaker = Box<dyn FnOnce() -> Box<dyn AnyCommand>>;
 
 /// What a drag carries, as the source's `.drag` method gives it when the
 /// drag starts: the data in each kind a target can pick from, the
@@ -107,6 +109,7 @@ pub struct DragData {
     operations: Vec<DropOperation>,
     count: Option<usize>,
     on_done: Option<DoneMaker>,
+    on_outside: Option<OutsideMaker>,
     /// What another program that the drag came from is told.
     tell: Option<Teller>,
 }
@@ -120,6 +123,7 @@ impl DragData {
             operations: DropOperation::ALL.to_vec(),
             count: None,
             on_done: None,
+            on_outside: None,
             tell: None,
         }
     }
@@ -236,6 +240,7 @@ impl DragData {
         self.operations.retain(|operation| other.operations.contains(operation));
         self.count = self.count.or(other.count);
         self.on_done = self.on_done.or(other.on_done);
+        self.on_outside = self.on_outside.or(other.on_outside);
         self.tell = self.tell.or(other.tell);
         self
     }
@@ -268,6 +273,27 @@ impl DragData {
     ) -> DragData {
         self.on_done = Some(Box::new(move |operation| Box::new(make(operation))));
         self
+    }
+
+    /// Sends the source the command `make` builds, after that of
+    /// [`DragData::on_done`], when the person lets go of the drag off the
+    /// app's windows and nothing there takes it, as a tab is let go to have
+    /// a window of its own. A drag given up with Escape, or let go on a
+    /// window of the app's that does not take it, sends none. `C` is the
+    /// source component's command.
+    #[must_use]
+    pub fn on_dropped_outside<C: Commands>(
+        mut self,
+        make: impl FnOnce() -> C + 'static,
+    ) -> DragData {
+        self.on_outside = Some(Box::new(move || Box::new(make())));
+        self
+    }
+
+    /// The command of [`DragData::on_dropped_outside`]; taken, so it is sent
+    /// once.
+    pub(crate) fn take_outside(&mut self) -> Option<Box<dyn AnyCommand>> {
+        self.on_outside.take().map(|make| make())
     }
 
     /// What other programs can read of it, files through `service` too if

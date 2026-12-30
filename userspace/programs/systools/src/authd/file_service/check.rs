@@ -22,7 +22,7 @@ use file_work::allow::{ITEMS_MAX, PLAN_MAX, Refused};
 use file_work::plan::{
     self, Act, Item, May, Moment, Plan, Rights, Seen, Step, VERSION, Whom, Word, can_lead,
 };
-use file_work::{is_in, is_plain, lines, places, split};
+use file_work::{is_in, is_plain, lines, places, split, trash};
 
 use super::words::Thing;
 
@@ -153,19 +153,21 @@ pub(super) fn is_fit(asked: &Asked, person: &Person) -> Result<(), Refused> {
     Ok(())
 }
 
+/// Whether `path` is one that the kernel could have.
+fn is_whole(path: &str) -> Result<(), Refused> {
+    let fits = path.len() <= PATH_MAX && path.split('/').all(|name| name.len() <= NAME_MAX);
+    if fits && is_plain(path) {
+        return Ok(());
+    }
+    let shown: String = path.chars().take(NAME_MAX).collect();
+    Err(unclear(format!("{shown:?} is no whole path")))
+}
+
 /// Whether `item` has what `act` needs, and nothing more.
 fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
-    let whole = |path: &str| {
-        let fits = path.len() <= PATH_MAX && path.split('/').all(|name| name.len() <= NAME_MAX);
-        if fits && is_plain(path) {
-            return Ok(());
-        }
-        let shown: String = path.chars().take(NAME_MAX).collect();
-        Err(unclear(format!("{shown:?} is no whole path")))
-    };
     let made = matches!(act, Act::MakeFolder | Act::MakeFile);
     if !(made && item.path.is_empty()) {
-        whole(&item.path)?;
+        is_whole(&item.path)?;
     }
     let goes = match act {
         Act::Copy
@@ -191,6 +193,10 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
     if *act != Act::Look && !item.path.is_empty() && split(&item.path).is_none() {
         return Err(unclear("it is about the top folder"));
     }
+    // What is said to come out of the Trash is in one.
+    if *act == Act::PutBack && !trash::holds(&item.path) {
+        return Err(unclear("it takes out of the Trash what is in none"));
+    }
     match &item.to {
         // For the Trash too: the note there that says where a file was is
         // the person's own to write, and no prompt shows it.
@@ -198,7 +204,7 @@ fn is_item(act: &Act, item: &Item) -> Result<(), Refused> {
         Some(_) if !goes => Err(unclear("it says where an item goes that stays")),
         None => Ok(()),
         Some(to) => {
-            whole(to)?;
+            is_whole(to)?;
             let (folder, _) = split(to).ok_or_else(|| unclear("an item goes to no name"))?;
             let stays = split(&item.path).is_some_and(|(from, _)| from == folder);
             if *act == Act::Rename && !stays {
@@ -261,6 +267,49 @@ fn is_free(act: &Act, item: &Item, person: &Person) -> Result<(), Refused> {
         }
     }
     Ok(())
+}
+
+/// Why nobody writes a text into the file at `path`, if so, an administrator
+/// neither.
+///
+/// # Errors
+///
+/// As [`is_fit`]'s.
+pub(super) fn is_writable(path: &str, person: &Person) -> Result<(), Refused> {
+    is_whole(path)?;
+    if split(path).is_none() {
+        return Err(unclear("it is about the top folder"));
+    }
+    let mut homes = std::iter::once(&person.home).chain(&person.homes);
+    match homes.find_map(|home| places::unwritable(path, home)) {
+        Some(keeper) => Err(Refused::Kept { path: path.to_owned(), keeper }),
+        None => Ok(()),
+    }
+}
+
+/// A file that is held open, with the folder it is in.
+pub(super) struct Opened<F: Files> {
+    pub folder: F::Folder,
+    pub file: F::File,
+    pub facts: Facts,
+}
+
+/// Opens the regular file at `path` as root, but only if `person` can read it
+/// too; none otherwise.
+pub(super) fn opened<F: Files>(files: &F, path: &str, person: &Person) -> Option<Opened<F>> {
+    let (above, name) = split(path)?;
+    let look = Look { files, person, from: None, into: None };
+    let Place { folder, open: true, .. } = look.place(above).ok()? else { return None };
+    let facts = files.facts(&folder, name).ok()??;
+    if facts.kind != Kind::File || !look.is_open(&folder, name, &facts, 0o4) {
+        return None;
+    }
+    let file = files.open(&folder, name).ok()?;
+    // Another one may have taken the name since.
+    let is_it = files.facts_of(Held::File(&file)).is_ok_and(|held| {
+        (held.seen, held.mode, held.owner) == (facts.seen, facts.mode, facts.owner)
+    });
+    is_it.then_some(Opened { folder, file, facts })
 }
 
 /// What undoes `step`, as an act of its own with one item.
@@ -409,6 +458,7 @@ fn thing(act: &Rc<Act>, item: &Item, there: Option<(Facts, bool)>, taken: bool) 
         size: there.map_or(0, |(facts, _)| facts.seen.size),
         closed: there.is_some_and(|(_, open)| !open),
         taken,
+        group: there.map(|(facts, _)| facts.owner.1),
     }
 }
 

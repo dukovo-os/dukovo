@@ -10,6 +10,7 @@
 //! `Account` is the app they share: a field of each kind, whose commands
 //! record what the app was sent in `ran`.
 
+mod code;
 mod editor;
 mod line;
 mod number;
@@ -22,7 +23,6 @@ use std::cell::RefCell;
 use dukui_tokens::{Resolved, Token};
 
 use crate::access::Role;
-use crate::controls::look::contrast;
 use crate::testing::{Announcement, TestApp};
 use crate::window_tree::paint::color;
 use crate::{Attributes, Commands, Component, Cx, Element, IntoElement, Secret, SetsValue, Text};
@@ -122,6 +122,9 @@ pub(super) struct Account {
     pub(super) name_selected: Option<usize>,
     /// The name goes on after what it holds.
     pub(super) name_goes_on: bool,
+    /// The app keeps no undo steps of what is typed, and one of what is
+    /// submitted, which it cancels.
+    pub(super) keeps_no_steps: bool,
 }
 
 impl Component for Account {
@@ -160,21 +163,30 @@ impl Component for Account {
         match command {
             Command::SetName(name) => {
                 let before = std::mem::replace(&mut self.name, name);
-                cx.undo(Command::SetName(before));
+                self.undoes(Command::SetName(before), cx);
             }
             Command::SetBio(bio) => {
                 let before = std::mem::replace(&mut self.bio, bio);
-                cx.undo(Command::SetBio(before));
+                self.undoes(Command::SetBio(before), cx);
             }
             Command::SetSearch(search) => {
                 let before = std::mem::replace(&mut self.search, search);
-                cx.undo(Command::SetSearch(before));
+                self.undoes(Command::SetSearch(before), cx);
             }
             Command::SetPassword(password) => {
                 let before = std::mem::replace(&mut self.password, password);
-                cx.undo(Command::SetPassword(before));
+                self.undoes(Command::SetPassword(before), cx);
             }
+            Command::Submit if self.keeps_no_steps => cx.undo(Command::Cancel),
             Command::NameFocus(_) | Command::Submit | Command::Cancel => {}
+        }
+    }
+}
+
+impl Account {
+    fn undoes(&self, inverse: Command, cx: &mut Cx<Account>) {
+        if !self.keeps_no_steps {
+            cx.undo(inverse);
         }
     }
 }
@@ -211,7 +223,7 @@ fn a_placeholder_reads_at_4_5_to_1_against_its_field_in_every_scheme() {
         // A field's ground runs from the one to the other.
         for ground in [Token::Sunken, Token::Background] {
             let ground = color(tokens.color(ground));
-            let ratio = contrast(color(tokens.color(Token::Muted)), ground);
+            let ratio = color(tokens.color(Token::Muted)).contrast(ground);
             assert!(ratio >= 4.5, "{ratio} against {ground:?}");
         }
     }

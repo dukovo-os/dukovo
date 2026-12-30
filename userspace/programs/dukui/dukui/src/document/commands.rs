@@ -17,6 +17,7 @@ use crate::command::{AnyCommand, Attributes, Keyed, KeyedMake, Route, uses};
 use crate::controls::menu::{Beside, Check, MenuSource, Spec};
 use crate::element::Act;
 use crate::print::PrintOutcome;
+use crate::recording::kept::{own_commands, own_variants};
 use crate::{Carried, Commands, FileChange, FileRef, FileToken, Shared, Text};
 
 /// What a document's window runs. All of it is the person's own or DukUI's,
@@ -76,9 +77,9 @@ pub(crate) enum Cmd {
     KeepMine,
     /// The file may lose what its kind, with this name, cannot hold.
     Flatten(Text),
-    /// The app's own command that puts right why the document could not be
-    /// written, with its label.
-    Fix(Text),
+    /// The app's own command, of this place among those that help where the
+    /// document could not be written, with its label.
+    Fix(usize, Text),
     /// The file read again is as it was before.
     Undo,
     SaveOwn,
@@ -87,6 +88,17 @@ pub(crate) enum Cmd {
     SaveAgain,
     /// The person has read what the window says.
     Dismiss,
+    /// What the program that reads the file cannot use is saved all the same.
+    SaveAnyway,
+    GoToMistake,
+    /// Copies the command that has the program take the file up.
+    CopyCommand,
+    /// An administrator is asked to let the file be as it was.
+    Unsave,
+    /// The person has read that a file of the system's was saved.
+    DismissSaved,
+    /// The window is to show this line, to which another program led.
+    ToLine(u32),
 
     /// The window stays, and what was asked goes.
     Back,
@@ -115,6 +127,8 @@ pub(crate) enum Way {
     KeepBoth,
 }
 
+own_variants!(Way { Save, SaveAs, KeepBoth });
+
 impl Cmd {
     /// The command's name after `dukui-document`.
     fn name(&self) -> &'static str {
@@ -123,57 +137,61 @@ impl Cmd {
 }
 
 impl Commands for Cmd {
-    fn id(&self) -> &'static str {
-        match self {
-            Cmd::Came(_) => "dukui-document.came",
-            Cmd::Stood => "dukui-document.stood",
-            Cmd::Chose => "dukui-document.chose",
-            Cmd::Reloaded => "dukui-document.reloaded",
-            Cmd::NotSavedAs => "dukui-document.not-saved-as",
-            Cmd::File(_) => "dukui-document.file",
-            Cmd::Left => "dukui-document.window-left",
-            Cmd::Title(_) => "dukui-document.title",
-            Cmd::Titled => "dukui-document.titled",
-            Cmd::TitleLeft => "dukui-document.title-left",
-            Cmd::New => "dukui-document.new",
-            Cmd::Open => "dukui-document.open",
-            Cmd::Chosen(_) => "dukui-document.chosen",
-            Cmd::GoTo(_) => "dukui-document.go-to",
-            Cmd::OpenRecent => "dukui-document.open-recent",
-            Cmd::Recent(_) => "dukui-document.recent",
-            Cmd::ClearRecent => "dukui-document.clear-recent",
-            Cmd::Save => "dukui-document.save",
-            Cmd::SaveAs => "dukui-document.save-as",
-            Cmd::SaveTo(_) => "dukui-document.save-to",
-            Cmd::Export => "dukui-document.export",
-            Cmd::ExportTo(_) => "dukui-document.export-to",
-            Cmd::Exported(..) => "dukui-document.exported",
-            Cmd::MoveTo => "dukui-document.move-to",
-            Cmd::MoveInto(_) => "dukui-document.move-into",
-            Cmd::Moved(_) => "dukui-document.moved",
-            Cmd::Revert => "dukui-document.revert",
-            Cmd::Print => "dukui-document.print",
-            Cmd::Printed(_) => "dukui-document.printed",
-            Cmd::Close => "dukui-document.close",
-            Cmd::KeepBoth => "dukui-document.keep-both",
-            Cmd::KeepAs(_) => "dukui-document.keep-as",
-            Cmd::UseTheirs => "dukui-document.use-theirs",
-            Cmd::KeepMine => "dukui-document.keep-mine",
-            Cmd::Flatten(_) => "dukui-document.flatten",
-            Cmd::Fix(_) => "dukui-document.fix",
-            Cmd::Undo => "dukui-document.undo-reload",
-            Cmd::SaveOwn => "dukui-document.save-own",
-            Cmd::PutBack => "dukui-document.put-back",
-            Cmd::WasPutBack(_) => "dukui-document.was-put-back",
-            Cmd::SaveAgain => "dukui-document.save-again",
-            Cmd::Dismiss => "dukui-document.dismiss",
-            Cmd::Back => "dukui-document.back",
-            Cmd::SaveAndClose(_) => "dukui-document.save-and-close",
-            Cmd::LeaveOut { .. } => "dukui-document.leave-out",
-            Cmd::Restore => "dukui-document.restore",
-            Cmd::CopyAsNew => "dukui-document.copy-as-new",
-            Cmd::Versioned => "dukui-document.versioned",
-        }
+    own_commands! {
+        "dukui-document.came" => Came(came),
+        "dukui-document.stood" => Stood,
+        "dukui-document.chose" => Chose,
+        "dukui-document.reloaded" => Reloaded,
+        "dukui-document.not-saved-as" => NotSavedAs,
+        "dukui-document.file" => File(change),
+        "dukui-document.window-left" => Left,
+        "dukui-document.title" => Title(start),
+        "dukui-document.titled" => Titled,
+        "dukui-document.title-left" => TitleLeft,
+        "dukui-document.new" => New,
+        "dukui-document.open" => Open,
+        "dukui-document.chosen" => Chosen(files),
+        "dukui-document.go-to" => GoTo(file),
+        "dukui-document.open-recent" => OpenRecent,
+        "dukui-document.recent" => Recent(file),
+        "dukui-document.clear-recent" => ClearRecent,
+        "dukui-document.save" => Save,
+        "dukui-document.save-as" => SaveAs,
+        "dukui-document.save-to" => SaveTo(file),
+        "dukui-document.export" => Export,
+        "dukui-document.export-to" => ExportTo(file),
+        "dukui-document.exported" => Exported(file, went),
+        "dukui-document.move-to" => MoveTo,
+        "dukui-document.move-into" => MoveInto(folder),
+        "dukui-document.moved" => Moved(moved),
+        "dukui-document.revert" => Revert,
+        "dukui-document.print" => Print,
+        "dukui-document.printed" => Printed(outcome),
+        "dukui-document.close" => Close,
+        "dukui-document.keep-both" => KeepBoth,
+        "dukui-document.keep-as" => KeepAs(file),
+        "dukui-document.use-theirs" => UseTheirs,
+        "dukui-document.keep-mine" => KeepMine,
+        "dukui-document.flatten" => Flatten(kind),
+        "dukui-document.fix" => Fix(place, label),
+        "dukui-document.undo-reload" => Undo,
+        "dukui-document.save-own" => SaveOwn,
+        "dukui-document.put-back" => PutBack,
+        "dukui-document.was-put-back" => WasPutBack(went),
+        "dukui-document.save-again" => SaveAgain,
+        "dukui-document.dismiss" => Dismiss,
+        "dukui-document.save-anyway" => SaveAnyway,
+        "dukui-document.go-to-mistake" => GoToMistake,
+        "dukui-document.copy-command" => CopyCommand,
+        "dukui-document.unsave" => Unsave,
+        "dukui-document.dismiss-saved" => DismissSaved,
+        "dukui-document.to-line" => ToLine(line),
+        "dukui-document.back" => Back,
+        "dukui-document.save-and-close" => SaveAndClose(way),
+        "dukui-document.leave-out" => LeaveOut { untitled },
+        "dukui-document.restore" => Restore,
+        "dukui-document.copy-as-new" => CopyAsNew,
+        "dukui-document.versioned" => Versioned,
     }
 
     fn attributes(&self) -> Attributes {
@@ -198,12 +216,17 @@ impl Commands for Cmd {
             | Cmd::UseTheirs
             | Cmd::KeepMine
             | Cmd::Flatten(_)
-            | Cmd::Fix(_)
+            | Cmd::Fix(..)
             | Cmd::Undo
             | Cmd::SaveOwn
             | Cmd::PutBack
             | Cmd::SaveAgain
             | Cmd::Dismiss
+            | Cmd::SaveAnyway
+            | Cmd::GoToMistake
+            | Cmd::CopyCommand
+            | Cmd::Unsave
+            | Cmd::DismissSaved
             | Cmd::Back
             | Cmd::SaveAndClose(_)
             | Cmd::Restore
@@ -220,6 +243,7 @@ impl Commands for Cmd {
             | Cmd::TitleLeft
             | Cmd::Chosen(_)
             | Cmd::GoTo(_)
+            | Cmd::ToLine(_)
             | Cmd::SaveTo(_)
             | Cmd::ExportTo(_)
             | Cmd::Exported(..)
@@ -234,7 +258,7 @@ impl Commands for Cmd {
 
     fn message(&self) -> Option<Text> {
         Some(match self {
-            Cmd::Fix(label) => label.clone(),
+            Cmd::Fix(_, label) => label.clone(),
             Cmd::Flatten(kind) => message("flatten").arg("kind", kind.clone()),
             Cmd::SaveAndClose(Way::Save) => message("save-now"),
             Cmd::SaveAndClose(Way::SaveAs) => message("save-now-as"),

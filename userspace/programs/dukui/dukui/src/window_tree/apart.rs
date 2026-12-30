@@ -51,6 +51,12 @@ impl Apart {
         Apart { tree, size }
     }
 
+    /// The first of its pictures that was missing as it was painted, by its
+    /// name, where its pictures are read at once.
+    pub(crate) fn missing(&self) -> Option<String> {
+        self.tree.env.pictures.missing()
+    }
+
     /// The size it is laid out in.
     pub(crate) fn size(&self) -> Size {
         self.size
@@ -176,7 +182,7 @@ fn side_by_side(nodes: &[&Retained]) -> bool {
 fn written(env: &Env, node: &Retained) -> access::Node {
     let mut written = access::Node::default();
     if let Some(widget) = &node.state {
-        let cx = AccessCx { bounds: node.content, keymap: env.keymap.clone() };
+        let cx = AccessCx { bounds: node.content, keymap: env.keymap.clone(), menu: false };
         widget.accessibility(&cx, &mut written);
     }
     if let Some(name) = &node.modifiers.accessible_name {
@@ -199,10 +205,15 @@ pub(super) fn told(
     if !painter.for_paper() {
         return paint(painter);
     }
-    if node.transform.is_none() && node.place.intersect(&painter.visible()).is_none() {
+    // What has no size draws nothing of its own and is no part of what the page
+    // says. But a picture that is missing may have none, and is to be known.
+    let place = &node.place;
+    let has_size = place.size.width > 0.0 && place.size.height > 0.0;
+    let place = if has_size { *place } else { place.outset(0.01) };
+    if node.transform.is_none() && place.intersect(&painter.visible()).is_none() {
         return;
     }
-    match tag(env, node) {
+    match tag(env, node).filter(|_| has_size) {
         Some(tag) => painter.tagged(tag, Some(node.serial), paint),
         None => paint(painter),
     }

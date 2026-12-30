@@ -33,6 +33,10 @@ impl Answers {
 }
 
 impl Machine for Answers {
+    fn terminal(&self, _: &[String]) -> Result<i32> {
+        unreachable!("nothing here runs in a terminal")
+    }
+
     fn name(&self) -> &str {
         "the test machine"
     }
@@ -264,4 +268,17 @@ fn tests_that_type_run_on_a_test_machine_whatever_computer_is_named() {
     assert_eq!(of("test --on desk", "linux").unwrap().unwrap().name, None);
     let said = asked.join("\n");
     assert!(said.contains("UI tests need the test machine"), "{said}");
+}
+
+#[test]
+fn no_test_at_all_is_not_said_to_have_passed() {
+    let folder = Scratch::new("test-none");
+    let env = env(&folder);
+    let none = Results::default();
+    let why = verdict(&env, Some("countr"), &none, 0.1).unwrap_err();
+    assert_eq!(why.message, "no test has `countr` in its name");
+    let (result, said) = hold(|| verdict(&env, None, &none, 0.1));
+    result.unwrap();
+    assert!(said.iter().any(|line| line.contains("No tests yet")), "{said:?}");
+    assert!(!said.iter().any(|line| line.contains("passed")), "{said:?}");
 }

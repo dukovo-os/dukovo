@@ -212,6 +212,10 @@ impl Cargo<'_> {
         let given = given::given(self.kit, &self.package.workspace, true, |sub| self.plain(sub));
         let mut cmd = self.plain(subcommand);
         cmd.args(patches::configs(&given));
+        // What this Cargo writes is read, and with `quiet` in the person's
+        // settings libtest names no test. `verbose` there adds lines to the
+        // standard error alone.
+        cmd.args(["--config", "term.quiet=false"]);
         cmd
     }
 
@@ -233,6 +237,13 @@ impl Cargo<'_> {
         cmd.args(["--format-version", "1", "--filter-platform", TARGET]);
         cmd.arg("--config").arg(self.flags_setting(Profile::Release));
         cmd
+    }
+
+    /// The name that the app's `Cargo.toml` has for DukUI, if its program
+    /// takes it.
+    #[must_use]
+    pub fn dukui(&self) -> Option<String> {
+        dukui_in(&read(&self.package.manifest).ok()?)
     }
 
     /// Builds the app's program for the developer's own computer with
@@ -805,6 +816,24 @@ mod tests {
         let later = lock();
         let _ = std::fs::remove_dir_all(&folder);
         assert_eq!((first.as_str(), later.as_str()), ("version = 4\n", "# the app's\n"));
+    }
+
+    #[test]
+    fn a_person_whose_cargo_is_quiet_has_each_test_named_too() {
+        let scratch = Scratch::new("quiet");
+        let app = &scratch.package.workspace;
+        write(&app.join("src/lib.rs"), "#[test]\nfn it_adds() {}\n").unwrap();
+        for setting in ["quiet = true", "verbose = true"] {
+            write(&app.join(".cargo/config.toml"), &format!("[term]\n{setting}\n")).unwrap();
+            let host = scratch.cargo().host("test");
+            // Without the SDK's toolchain, which there is none of here.
+            let mut cargo = Command::new("cargo");
+            cargo.args(host.get_args()).arg("--offline").current_dir(app);
+            let ran = cargo.env("CARGO_TARGET_DIR", &scratch.package.target).output().unwrap();
+            let said = String::from_utf8_lossy(&ran.stdout);
+            let errors = String::from_utf8_lossy(&ran.stderr);
+            assert!(said.contains("\ntest it_adds ... ok\n"), "{setting}: {said}{errors}");
+        }
     }
 
     #[test]

@@ -301,6 +301,28 @@ static void changes_of_a_file(void) {
 	close(ifd);
 }
 
+// A path as long as a program's settings may have still names what changed
+// at its end.
+static void a_long_path(void) {
+	char name[120], path[256];
+	memset(name, 'd', sizeof name - 1);
+	name[sizeof name - 1] = '\0';
+	snprintf(path, sizeof path, "%s/%s", DIR, name);
+	CHECK(mkdir(path, 0755) == 0);
+	int ifd = watch_file(0);
+	int wd = add(ifd, path, IN_MODIFY | IN_CLOSE);
+	strcat(path, "/settings.toml");
+	int fd = open(path, O_WRONLY | O_CREAT, 0644);
+	CHECK(fd >= 0 && write(fd, "x", 1) == 1);
+	close(fd);
+	struct ev evs[4];
+	int n = drain(ifd, evs, 4);
+	CHECK(n == 2);
+	EVENT(evs, n, 0, wd, IN_MODIFY, "settings.toml");
+	EVENT(evs, n, 1, wd, IN_CLOSE_WRITE, "settings.toml");
+	close(ifd);
+}
+
 static void moves(void) {
 	CHECK(mkdir(in_dir("from"), 0755) == 0);
 	CHECK(mkdir(in_dir("to"), 0755) == 0);
@@ -649,6 +671,7 @@ int main(void) {
 	setup();
 	RUN(entries_of_a_directory);
 	RUN(changes_of_a_file);
+	RUN(a_long_path);
 	RUN(moves);
 	RUN(removed_directory);
 	RUN(masks_and_watch_numbers);

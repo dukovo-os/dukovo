@@ -24,6 +24,8 @@ mod locale;
 mod own;
 pub(crate) mod pieces;
 pub(crate) mod pseudo;
+pub(crate) mod render_thread;
+mod terminal;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -391,7 +393,7 @@ fn english() -> LanguageIdentifier {
 /// digits, grouping and separators.
 fn format_value(value: &FluentValue, intls: &IntlLangMemoizer) -> Option<String> {
     match value {
-        FluentValue::Number(number) => crate::format::render_number(number, intls),
+        FluentValue::Number(number) => Some(crate::format::render_number(number, intls)),
         _ => None,
     }
 }

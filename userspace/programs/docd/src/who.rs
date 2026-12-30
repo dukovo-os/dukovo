@@ -16,18 +16,9 @@
 
 use std::sync::Arc;
 
+pub use file_work::apps::AppKey;
 use file_work::apps::Refused;
 use file_work::ask::Ask;
-
-/// An app, whichever of its versions and however often it runs.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct AppKey {
-    /// Its ID.
-    pub id: String,
-    /// The key that signed it: another publisher's app of the same ID is
-    /// another app.
-    pub key: String,
-}
 
 /// A confined app that runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +70,16 @@ impl Who {
         }
     }
 
+    /// The number of the program that runs, whichever it is.
+    #[must_use]
+    pub fn run(&self) -> Option<u64> {
+        match self {
+            Who::Person(program) => Some(u64::from(*program)),
+            Who::App(app) => Some(app.run),
+            Who::Unknown => None,
+        }
+    }
+
     /// The number of the process, of a program outside a sandbox.
     #[must_use]
     pub fn program(&self) -> Option<u32> {
@@ -96,6 +97,7 @@ mod tests {
     use file_work::apps::{self, Manage, Refused};
     use file_work::ask::{Ask, Items, Say, Saying, Work};
     use file_work::plan::Act;
+    use file_work::write::Check;
 
     use super::{App, AppKey, Who};
 
@@ -126,6 +128,9 @@ mod tests {
             (Ask::Manage(Manage::Recent { since: None }), false),
             (Ask::Manage(Manage::Documents { process: 7, before: 0 }), false),
             (Ask::App(apps::Ask::Held), true),
+            (Ask::App(apps::Ask::Write { file: folder(), hash: [0; 32] }), true),
+            (Ask::App(apps::Ask::Unwrite { act: 1 }), true),
+            (Ask::App(apps::Ask::Check(Check::Sshd)), true),
             (Ask::Close, true),
         ]
     }

@@ -11,6 +11,12 @@
 about = "A UPS plugged in by USB is found and read: /kernel/class/power_supply/ups0 says UPS, on the mains, its charge and run time, hardware power says when the machine shuts down, the kernel's log names it, and hardware check battery looks at its battery. Needs a machine with a USB UPS"
 time = "3m"
 
+# USB devices of CyberPower, APC or Eaton, whatever the kernel makes of
+# them: a UPS that it fails to find is a failure, and none plugged in is not.
+[[step]]
+run = "sh -c 'grep -lE \"0764|051d|0463\" /kernel/bus/usb/devices/*/idVendor || ls -d /kernel/class/power_supply/ups0'"
+or_skip = "needs a machine with a USB UPS"
+
 # The kernel found it, and says the machine shuts down on its low battery.
 # The kernel's log is for administrators.
 [[step]]

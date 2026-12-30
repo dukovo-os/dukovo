@@ -8,7 +8,8 @@
 //!
 //! Most seeds of `file-worker` are none of these: they are the files that
 //! the tests of its crate make, up to 1.6 KB each, as they were when the
-//! target was new.
+//! target was new. So is `varied` of `dukui-pdf-font`: it is the font with
+//! two axes that the tests of dukui-pdf make.
 //!
 //! The seeds of `authenticode-parse` are signed with the test keys of
 //! `tools/test-keys/secure-boot/`; RSA PKCS #1 v1.5 signatures are the
@@ -27,10 +28,12 @@ use std::process::Command;
 use authenticode::esl::{self, CERT_SHA256, CERT_X509, Entry as ListEntry, Guid};
 use authenticode::key::KeyFile;
 use authenticode::{pe as signed_pe, pkcs7};
+use docd::versions::index::{Identity, Index as Versions, Row};
 use dukui_render::image::{Alpha, Image, ImageKind as PictureKind, Profile};
 use file_work::ask::{Answered, Asked};
 use file_work::lines;
-use file_work::plan::Plan;
+use file_work::plan::{Moment, Plan};
+use file_work::versions::{Keeper, Kept};
 use font_index::{Face, Index, Style};
 use launchers::openers::{self, Opener, Openers, Step};
 use moxcms::ColorProfile;
@@ -46,13 +49,16 @@ use startup_image::pe;
 use startup_image::request;
 use system_release::list::{Entry, FORMAT, Kind, Release};
 use update_fuzz::{
-    canary_report, phone, root, root_of_version, snapshot, targets, timestamp, value,
+    canary_report, code, phone, root, root_of_version, snapshot, targets, timestamp, value,
 };
 
 /// The test keys of `tools/test-keys/secure-boot/`, which `ob` signs
 /// test builds with.
 const TEST_KEYS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tools/test-keys/secure-boot");
+
+/// The levels of Rubble Rebound, walls as `rubble-wall` reads them.
+const RUBBLE_LEVELS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../games/rubble/levels");
 
 /// The example advisory the tests of system-release read.
 const ADVISORY: &str = include_str!("../../../system-release/tests/fixtures/DKSA-2026-0001.json");
@@ -77,6 +83,10 @@ const TEST_FONTS: [(&str, &[u8]); 3] = [
         include_bytes!("../../../dukui/dukui-text/testdata/JetBrainsMono-Subset.ttf"),
     ),
 ];
+
+/// A font whose glyphs are painted in colors of their own.
+const COLOR_FONT: &[u8] =
+    include_bytes!("../../../dukui/dukui-render/testdata/ColrV1-TestGlyphs.ttf");
 
 /// A 16-by-8 JPEG, red on the left and blue on the right, whose Exif says
 /// to turn it a quarter clockwise, as dukui-render's tests have it.
@@ -177,15 +187,30 @@ fn picture_seeds(profile: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
     ];
     // A TIFF page of 2 by 1 pixels of gray, turned a quarter clockwise, and
     // a BMP, an ICO and a QOI file.
-    let mut tiff = b"II*\0\x0a\0\0\0\x07\x09\x08\0".to_vec();
-    for (tag, value) in
-        [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)]
-    {
-        let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
-        tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
-    }
-    tiff.extend([0; 4]);
-    seeds.push(("tiff", tiff));
+    let page = |entries: &[(u16, u16)]| {
+        let mut tiff = b"II*\0\x0a\0\0\0\x07\x09".to_vec();
+        tiff.extend(u16::try_from(entries.len()).unwrap().to_le_bytes());
+        for &(tag, value) in entries {
+            let entry: [u16; 6] = [tag, 3, 1, 0, value, 0];
+            tiff.extend(entry.iter().flat_map(|number| number.to_le_bytes()));
+        }
+        tiff.extend([0; 4]);
+        tiff
+    };
+    let gray = [(256, 2), (257, 1), (258, 8), (262, 1), (273, 8), (274, 6), (278, 1), (279, 2)];
+    seeds.push(("tiff", page(&gray)));
+    // A page whose pixels say they have 32,769 samples each: 1 GiB in all.
+    let samples = [
+        (256, 16_400),
+        (257, 16),
+        (258, 1),
+        (262, 1),
+        (273, 8),
+        (277, 32_769),
+        (278, 16),
+        (279, 2),
+    ];
+    seeds.push(("tiff-samples", page(&samples)));
     // An info header for 2 by `height` pixels of 24 bits.
     let dib = |height: u8| {
         let mut dib = vec![40, 0, 0, 0, 2, 0, 0, 0, height, 0, 0, 0, 1, 0, 24, 0];
@@ -324,6 +349,35 @@ fn line<T: DeserializeOwned>(name: &str, text: &str) {
     let line = format!("{text}\n");
     lines::read::<T>(&mut line.as_bytes()).expect("a line that is understood");
     put("file-work", name, line.as_bytes());
+}
+
+/// The seeds of the lists of a document's versions, and of the fonts of the
+/// text that a PDF has.
+fn documents() {
+    let by_app = Row {
+        number: 3,
+        moment: Moment(1_790_000_000, 250_000_000),
+        since: Some(1_790_000_000),
+        size: 4_096,
+        why: Some(Kept::Opened),
+        by: Keeper::App("org.example.notes".into()),
+    };
+    let later = Row { number: 4, moment: Moment(1_790_000_600, 0), ..by_app.clone() };
+    let found = Row { number: 7, since: None, why: None, by: Keeper::Found, ..later.clone() };
+    let identity = Identity { number: 7_340, made: Moment(1_700_000_000, 1) };
+    let mut list = Versions::new("Documents/plan.md".into(), Some(identity));
+    (list.last, list.changed) = (9, Some(Moment(1_790_000_500, 0)));
+    list.rows = vec![by_app, later, found];
+    let none = Versions::new("/home/dana/plan.md".into(), None);
+    for (name, list) in [("three", &list), ("none", &none)] {
+        put("document-versions", name, &serde_json::to_vec(list).expect("a list writes"));
+    }
+    // The glyph that the text begins with, and where the axes stand.
+    for (name, about, (_, font)) in
+        [("plain", [20, 0, 0, 0], TEST_FONTS[0]), ("in-colors", [8, 0, 0, 0], ("", COLOR_FONT))]
+    {
+        put("dukui-pdf-font", name, &[&about, font].concat());
+    }
 }
 
 /// The seeds of the file manager's targets.
@@ -585,6 +639,23 @@ fn startup_image() -> Vec<u8> {
     pe::with_sections(&pe::test_stub(), &sections).expect("the sections are added")
 }
 
+/// The seeds of `rubble-wall`: a level of each place, a wall with lines as
+/// Windows ends them and a name in other scripts, and one with everything
+/// that can be wrong with a wall.
+fn rubble_walls() {
+    for level in ["01-first-arch", "08-keystone", "17-skylight", "24-summit-cross"] {
+        let file = Path::new(RUBBLE_LEVELS).join(format!("{level}.rubble"));
+        put("rubble-wall", level, &std::fs::read(file).expect("the level is read"));
+    }
+    let head = "rubble 1\r\nname: \u{202e}Mur \u{5e7}\u{5d9}\u{5e8} \u{1f9f1}\r\n";
+    let windows = format!("{head}place: Old Town\r\n\r\nccs.........mt..\r\n");
+    put("rubble-wall", "windows-lines", windows.as_bytes());
+    let faulty = "rubble 1\nname: Faulty\nplace: Summit\n\n\
+                  ................\n......iii.......\n......ici.......\n......iii.......\n\
+                  ................\n..cc............\n";
+    put("rubble-wall", "faulty", faulty.as_bytes());
+}
+
 /// A file of the test keys.
 fn test_key(name: &str) -> Vec<u8> {
     std::fs::read(Path::new(TEST_KEYS).join(name)).expect("the test key is read")
@@ -619,7 +690,33 @@ fn key_variables() -> (Vec<u8>, Vec<u8>) {
     (db, dbx)
 }
 
+/// The seeds of the Text editor's checks: a byte that picks the kind of
+/// file and then its text; for a schema, the schema and a zero byte between.
+fn text_seeds() {
+    put("text-checks", "json", b"\x01{\"a\": [1.0, \"b\\u00e9\"], \"c\": {}, \"a\": null,}\n");
+    put("text-checks", "jsonc", b"\x02// c\n{\"a\": /* b */ True \"d\": [1,,]}");
+    put("text-checks", "jsonl", b"\x03{\"a\": 1}\n\n[2\n");
+    put(
+        "text-checks",
+        "toml",
+        b"\x04# c\n[a.b]\nd = 1979-05-27 07:32:00\nl = [ \"x\", {y=1} ]\n[[t]]\n",
+    );
+    put("text-checks", "yaml", b"\x05a: &a [no, 012]\nb: *a\nc: |\n  text\n");
+    put("text-checks", "ini", b"\x06[s]\nk=1\nk: \"2\"\n[t\n");
+    put("text-checks", "text", b"\x00a\xe2\x80\xaeb\xe2\x80\x8d\xc2\xa0c\r\nd\n");
+    put("text-schema", "json", b"\x00{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00{\"a\": 0, \"nmae\": \"wbe\"}");
+    put("text-schema", "toml", b"\x01{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a = \"x\"\nname = 2026-01-01\n");
+    put("text-schema", "yaml", b"\x02{\"type\":\"object\",\"required\":[\"a\"],\"additionalProperties\":false,\"properties\":{\"a\":{\"$ref\":\"#/$defs/n\"},\"name\":{\"enum\":[\"web\",\"db\"]}},\"$defs\":{\"n\":{\"anyOf\":[{\"type\":\"integer\",\"minimum\":1},{\"type\":\"string\",\"pattern\":\"^x\"}]}}}\x00a: 1\nname: web\nb: &b [*b]\n");
+}
+
 fn main() {
+    text_seeds();
+    for (name, seed) in code::messages() {
+        put("code-protocol", name, &seed);
+    }
+    for (name, seed) in code::texts() {
+        put("code-grammars", name, &seed);
+    }
     put("release-list", "empty", &release("0.15.0", Vec::new()).to_bytes());
     let files = vec![
         entry("bin", Kind::Directory, "0755"),
@@ -668,6 +765,8 @@ fn main() {
     for (name, input) in phone::seeds() {
         put("phone-device", name, &input);
     }
+
+    rubble_walls();
 
     put("startup-image", "image", &startup_image());
     put("startup-image", "sbat", SBAT.as_bytes());
@@ -879,6 +978,15 @@ fn main() {
     // An escape cut off by a letter of two bytes, and one of three.
     let cut = "m = { \"\\u00é\" }\n    .a = { \"\\U01F€\" }\n";
     put("fluent-args", "cut-escape", cut.as_bytes());
+    // Plural forms of numbers with more digits than fit in 64 bits.
+    let digits = "m = { NUMBER($n, minimumFractionDigits: 60) ->\n    [one] one\n   *[other] other\n}\n    .a = { 1.0000000000000000000000000 ->\n    [one] one\n   *[other] other\n}\n";
+    put("fluent-args", "many-digits", &seed(&[digits, "n=f0.5"]));
+    // More placeables than are written, in a choice by a literal.
+    let parts = "{ $n }".repeat(101);
+    let choice = format!("m = {{ 1 ->\n   *[other] {parts}\n}}\n");
+    put("fluent-args", "many-parts", &seed(&[&choice, "n=i1"]));
+    let endless = "m = { NUMBER($n, minimumFractionDigits: 99999999999999999999) }\n    .a = { NUMBER($n, minimumFractionDigits: 99999999999999999999, minimumSignificantDigits: 1) }\n";
+    put("fluent-args", "endless-digits", &seed(&[endless, "n=i1"]));
     put("fluent-args", "no-arguments", b"m = Hello\n");
 
     for (name, written) in [
@@ -983,6 +1091,7 @@ fn main() {
     put("file-opens", "answer", &openers::write(&[answer, same]));
 
     file_manager();
+    documents();
 
     for (name, text) in [
         (

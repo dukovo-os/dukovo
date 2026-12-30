@@ -31,7 +31,7 @@ use reading::tree::Tree;
 
 use super::opening::MadeWindow;
 use super::surfaces::FIRST;
-use super::windows::or_logged;
+use super::windows::{Opening, or_logged};
 use super::{AppHost, Beside, Common, News, WindowHost, look};
 use crate::controls::look::same_act;
 use crate::element::Act;
@@ -243,7 +243,7 @@ impl<P: Platform> AppHost<P> {
         let asks = Rc::new(Asks::default());
         let made = MadeWindow::of(Inspector::window(Rc::clone(&asks)));
         let before = self.windows.len();
-        or_logged(self.open_made(made, Some(Claim::Person), None));
+        or_logged(self.open_made(made, Opening::by(Some(Claim::Person)), None).map(drop));
         let Some(window) = self.windows.get(before) else { return false };
         let root = window.root;
         let public = window.public;
@@ -554,11 +554,14 @@ impl<P: Platform> AppHost<P> {
                     text_size: window.tree.env().text_size,
                     reachable: &window.tree.focusable_numbers(),
                     parts: &window.tree.numbers_of_focusable_parts(),
+                    in_lines: &window.tree.numbers_of_parts_in_lines(),
                     rooms: &window.tree.rooms_for_a_finger(),
                     given: &window.tree.given_names(),
                     alike: &window.controls_alike(&self.app),
                     rows: &window.tree.row_numbers(),
+                    undescribed: &window.tree.numbers_of_undescribed_drawings(),
                     twinless: window.drags_without_twin(&mut self.app),
+                    gestures: window.gestures_alone(&mut self.app),
                 };
                 (seen.outline, seen.summary, seen.facts) = inspector::accessibility(window, chosen);
                 seen.summary.extend(inspecting.announced.says());

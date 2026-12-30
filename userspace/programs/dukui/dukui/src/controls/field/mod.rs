@@ -7,7 +7,7 @@
 //!
 //! Every field shares `input`: the editing core, the layouts and the
 //! translation of the window's events into intents. `frame` draws the
-//! sunken box and the notes under it.
+//! sunken box and the notes under it, and `steps` is what Undo takes back.
 
 mod draft;
 mod editor;
@@ -15,11 +15,16 @@ pub(crate) mod frame;
 mod input;
 mod line;
 mod number;
+mod steps;
 mod suggestions;
 mod token_field;
 
 pub(crate) use draft::{Draft, draft_field};
-pub use editor::{Editor, text_editor};
+pub(crate) use editor::AboutAsk;
+pub use editor::{
+    CodeEditor, Decoration, Decorations, Diagnostic, Diagnostics, Editor, Folds, GutterMark,
+    GutterMarks, Indent, Severity, code_editor, text_editor,
+};
 pub use line::{Field, combo_field, password_field, search_field, text_area, text_field};
 pub use number::{NumberField, number_field, stepper};
 pub use suggestions::Suggestion;

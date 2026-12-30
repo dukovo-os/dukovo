@@ -23,6 +23,7 @@
 pub(crate) mod follows;
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "service/elsewhere.rs")]
 mod link;
+mod open;
 #[cfg(test)]
 pub(crate) mod stand_in;
 #[cfg(test)]
@@ -37,13 +38,16 @@ use std::sync::{Arc, OnceLock};
 
 use file_work::allow::{self, APPS_AT};
 use file_work::apps::{
-    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, Settings, Yes,
+    self, Choose, DOCUMENTS, DocumentReply, Handed, Offer, Offered, Refused, Reply, SaveReply,
+    Settings, Yes,
 };
 use file_work::said::Why;
 use file_work::versions::{Draft, Kept, NoVersions, Version};
+use file_work::write::Saving;
 
-pub(crate) use self::link::Closer;
-use self::link::{Asking, BESIDE_MAX};
+pub(super) use self::link::sealed;
+use self::link::{Asking, BESIDE_MAX, Closer};
+pub(crate) use self::open::{Open, OpenLink};
 use super::{FileError, FileErrorKind, FileRef};
 use crate::log;
 use crate::{Reason, Text};
@@ -101,10 +105,25 @@ pub(crate) struct Service {
     /// Whether the app is in a sandbox, whose files docd cannot reach by
     /// the paths the app has.
     confined: bool,
+    /// Whether the person may write to a file themselves.
+    theirs: fn(&Path) -> bool,
     /// The files that the app follows.
     #[cfg(any(target_os = "linux", target_os = "radix"))]
     follows: follows::Follows,
+    /// How a stand-in saves, which serves no filesystem.
+    #[cfg(test)]
+    saves: OnceLock<stand_in::Saves>,
 }
+
+/// Two are the same where they are found at the same place.
+impl PartialEq for Service {
+    fn eq(&self, other: &Service) -> bool {
+        (&self.socket, &self.documents, self.confined)
+            == (&other.socket, &other.documents, other.confined)
+    }
+}
+
+impl Eq for Service {}
 
 /// What an answer brings: files, each with a descriptor if one came.
 type Files = Vec<(Handed, Option<File>)>;
@@ -130,8 +149,11 @@ impl Service {
             socket,
             documents,
             confined,
+            theirs: link::is_theirs,
             #[cfg(any(target_os = "linux", target_os = "radix"))]
             follows: follows::Follows::default(),
+            #[cfg(test)]
+            saves: OnceLock::new(),
         })
     }
 
@@ -201,6 +223,41 @@ impl Service {
         file.ok_or(NotDone::Refused(Refused::NotYours))
     }
 
+    /// Has `made`, which the app made beside the file at `path`, take that
+    /// file's place. The two are on different drives as likely as not: docd
+    /// copies the one over the other as it is asked for the rename.
+    #[cfg_attr(not(test), expect(clippy::unused_self, reason = "a test's saves in its own way"))]
+    pub(super) fn save(&self, made: &Path, path: &Path) -> io::Result<()> {
+        #[cfg(test)]
+        if let Some(saves) = self.saves.get() {
+            return saves.save(made, path);
+        }
+        std::fs::rename(made, path)
+    }
+
+    /// How the text of the `file`, as [`Service::saves`] names it, can be
+    /// saved.
+    pub(super) fn saving(&self, file: String) -> Result<Saving, NotDone> {
+        let files = self.handed(apps::Ask::Again { files: vec![file] })?;
+        let handed = files.into_iter().next().map(|(handed, _)| handed);
+        handed.map(|handed| handed.saves).ok_or(NotDone::Refused(Refused::NotYours))
+    }
+
+    /// What docd answers to `ask`, with a descriptor of the file `beside` it.
+    /// It is asked no more once `link` is closed.
+    pub(super) fn asks(
+        &self,
+        ask: apps::Ask,
+        beside: Option<&File>,
+        link: &OpenLink,
+    ) -> Result<SaveReply, NotDone> {
+        let mut asking = self.begin(ask, beside.as_slice())?;
+        if !link.holds(asking.closer()?) {
+            return Err(NotDone::Gone(io::ErrorKind::Interrupted.into()));
+        }
+        Ok(asking.answer()?.0)
+    }
+
     /// `files`, with what docd says of those that it serves and that nothing
     /// was said of yet. Without its answer they stay as they are.
     pub(super) fn tells_of(self: &Arc<Service>, files: Vec<FileRef>) -> Vec<FileRef> {
@@ -228,7 +285,8 @@ impl Service {
     /// the app `app`, and waits until the copy is there to stay.
     pub(crate) fn keep_version(&self, path: &Path, why: Kept, app: &str) -> Result<(), NotDone> {
         let app = self.said(app);
-        match self.begin(apps::Ask::Keep { file: text(path)?, why, app }, &[])?.answer()?.0 {
+        let keep = apps::Ask::Keep { file: text(path)?, why, beside: false, app };
+        match self.begin(keep, &[])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),
         }
@@ -243,7 +301,7 @@ impl Service {
         app: &str,
     ) -> Result<(), NotDone> {
         let app = self.said(app);
-        let keep = apps::Ask::Keep { file: text(path)?, why: Kept::LeftOut, app };
+        let keep = apps::Ask::Keep { file: text(path)?, why: Kept::LeftOut, beside: true, app };
         match self.begin(keep, &[left_out])?.answer()?.0 {
             DocumentReply::Ok => Ok(()),
             other => Err(unasked(&other)),
@@ -342,6 +400,22 @@ impl Service {
         self.confined && path.starts_with(&self.documents)
     }
 
+    /// The file at `path` in docd's words, if docd has a say in how it is
+    /// saved: one that it serves, or for a program outside a sandbox one that
+    /// the person may not write to.
+    pub(super) fn saves(&self, path: &Path) -> Option<io::Result<String>> {
+        if self.confined {
+            return self.serves(path).then(|| text(path));
+        }
+        // docd goes through no link on the way to a file, and says of one
+        // that is a link where it leads.
+        let real = || {
+            let (folder, name) = path.parent().zip(path.file_name())?;
+            Some(folder.canonicalize().ok()?.join(name))
+        };
+        (!(self.theirs)(path)).then(|| text(&real().unwrap_or_else(|| path.to_owned())))
+    }
+
     /// Whether `path` is where docd serves a file, or a folder, that it
     /// handed over by itself: its folder there is the app's alone.
     pub(crate) fn hands_alone(&self, path: &Path) -> bool {
@@ -351,7 +425,7 @@ impl Service {
 }
 
 /// `path` in docd's words, which are text.
-fn text(path: &Path) -> io::Result<String> {
+pub(super) fn text(path: &Path) -> io::Result<String> {
     let whole = || io::Error::new(io::ErrorKind::InvalidInput, "a name that is not UTF-8");
     path.to_str().map(str::to_owned).ok_or_else(whole)
 }
@@ -365,7 +439,7 @@ fn unasked(reply: &DocumentReply) -> NotDone {
 }
 
 /// An answer to something else than was asked.
-fn unknown() -> NotDone {
+pub(super) fn unknown() -> NotDone {
     NotDone::Gone(io::Error::new(io::ErrorKind::InvalidData, "an unknown answer"))
 }
 

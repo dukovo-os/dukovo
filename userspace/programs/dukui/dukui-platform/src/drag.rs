@@ -81,8 +81,11 @@ pub enum DragEnd {
     Here,
     /// Another program took it, and says that it did this.
     Elsewhere(DropEffect),
-    /// Nothing was dropped: it was let go where nothing takes it, Escape
-    /// was pressed, or its window is gone.
+    /// The person let go of it where no window of the app's is, and nothing
+    /// there took it.
+    LetGo,
+    /// Nothing was dropped: it was let go on a window of the app's that does
+    /// not take it, Escape was pressed, or its window is gone.
     Nowhere,
 }
 

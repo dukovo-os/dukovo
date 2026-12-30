@@ -27,6 +27,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use ropey::{Rope, RopeSlice};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+mod asked;
+#[cfg(test)]
+mod asked_tests;
+mod breaks;
 mod chosen;
 mod commands;
 mod contract;
@@ -43,16 +47,23 @@ mod file;
 mod golden;
 mod keeper;
 #[cfg(test)]
+mod kinds_tests;
+#[cfg(test)]
 mod loss_tests;
 mod messages;
 mod open;
 mod package;
 mod place;
+mod raw;
 mod recent;
+#[cfg(test)]
+mod recorded_tests;
 mod saving;
 mod source;
 mod start;
 mod streams;
+mod system_file;
+mod system_says;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -70,7 +81,7 @@ pub use contract::{Autosave, Document, DocumentError, Loaded};
 pub(crate) use desk::Seen;
 pub use desk::ToOpen;
 pub(crate) use desk::{AnyDesk, Desk, Stopped};
-pub use doc::{Doc, DocChange, DocEdit, DocRead, DocState, doc_changes};
+pub use doc::{Doc, DocChange, DocEdit, DocRead, DocState, doc_changes, doc_states};
 pub use edit::{Edit, EditError, EditKind};
 pub use encoding::{Encoding, LegacyEncoding, LineEnding};
 pub use file::{Decoded, Unencodable};
@@ -81,6 +92,7 @@ pub(crate) use recent::Recent;
 pub use recent::{RecentDocument, recent_documents};
 pub use start::{StartCommand, StartPage};
 pub use streams::{DocumentReader, DocumentWriter};
+pub use system_file::SystemFile;
 pub(crate) use window::{DocumentWindow, Source};
 
 /// How many edits a document keeps for [`TextDocument::edits_since`].
@@ -218,6 +230,23 @@ impl TextDocument {
         self.rope.lines().map(|line| text_of(without_break(line)))
     }
 
+    /// The text as the rope that holds it, which costs nothing to clone and
+    /// can be read on another thread.
+    pub(crate) fn rope(&self) -> &Rope {
+        &self.rope
+    }
+
+    /// The bytes of each line from line `n` on, without its break. They are
+    /// read as they are asked for, so the start of a long line costs no
+    /// more than that of a short one.
+    pub(crate) fn line_bytes_from(
+        &self,
+        n: usize,
+    ) -> impl Iterator<Item = impl Iterator<Item = u8>> {
+        let lines = self.rope.lines_at(n.min(self.rope.len_lines()));
+        lines.map(|line| without_break(line).bytes())
+    }
+
     /// Line `n`, counted from 0, without its break; `None` past the last.
     #[must_use]
     pub fn line(&self, n: usize) -> Option<Cow<'_, str>> {
@@ -239,6 +268,12 @@ impl TextDocument {
         text_of(self.rope.byte_slice(range))
     }
 
+    /// The whole text in the pieces the document keeps it in, each some
+    /// thousand bytes: to write a large one somewhere without a copy of it.
+    pub fn chunks(&self) -> impl Iterator<Item = &str> {
+        self.rope.chunks()
+    }
+
     /// The range of the line that holds `offset`, without its break. An
     /// offset at the end of a line's text, or at the end of the document,
     /// belongs to that line.
@@ -248,10 +283,49 @@ impl TextDocument {
     /// If `offset` is past the end of the document.
     #[must_use]
     pub fn paragraph(&self, offset: usize) -> Range<usize> {
+        let len = self.len();
+        assert!(offset <= len, "the offset {offset} is out of bounds of the {len} bytes");
+        // Most lines lie whole in the piece of the rope that holds
+        // `offset`, and are found there much sooner than by the rope's index.
+        let (chunk, from, ..) = self.rope.chunk_at_byte(offset);
+        let bytes = chunk.as_bytes();
+        let at = chunk.floor_char_boundary(offset - from);
+        let inside = at > 0 && bytes[at - 1..].starts_with(b"\r\n");
+        let start = match (1..=at).rev().find(|end| breaks::ending(&bytes[..*end]) > 0) {
+            _ if inside => None,
+            None => (from == 0).then_some(0),
+            Some(start) => Some(from + start),
+        };
+        let end = match (at..bytes.len()).find(|start| breaks::starting(&bytes[*start..]) > 0) {
+            _ if inside => None,
+            None => (from + bytes.len() == len).then_some(len),
+            Some(end) => Some(from + end),
+        };
+        if let (Some(start), Some(end)) = (start, end) {
+            return start..end;
+        }
         let line = self.rope.byte_to_line(offset);
         let start = self.rope.line_to_byte(line);
         let text = self.rope.line(line);
         start..start + text.len_bytes() - break_len(text)
+    }
+
+    /// The line that `offset` is on, counted from 0, however long the
+    /// document is: for a foot that says where the cursor is.
+    ///
+    /// # Panics
+    ///
+    /// If `offset` is past the end of the document.
+    #[must_use]
+    pub fn line_of(&self, offset: usize) -> usize {
+        self.rope.byte_to_line(offset)
+    }
+
+    /// Where line `n` starts, counted from 0: the document's end for a line
+    /// past the last.
+    #[must_use]
+    pub fn line_start(&self, n: usize) -> usize {
+        if n < self.rope.len_lines() { self.rope.line_to_byte(n) } else { self.len() }
     }
 
     /// Where `pattern` first occurs, as `str::find` gives it. The empty
@@ -334,8 +408,12 @@ impl TextDocument {
         Ok(inverse)
     }
 
-    /// Whether `offset` is on a character boundary of the document.
-    fn is_boundary(&self, offset: usize) -> bool {
+    /// Whether a character starts at `offset` or the document ends there, as
+    /// `str::is_char_boundary` says it: for an offset that somebody else
+    /// tells, which [`slice`](TextDocument::slice) would not take. False
+    /// past the end.
+    #[must_use]
+    pub fn is_char_boundary(&self, offset: usize) -> bool {
         self.rope
             .get_chunk_at_byte(offset)
             .is_some_and(|(chunk, start, ..)| chunk.is_char_boundary(offset - start))
@@ -349,7 +427,7 @@ impl TextDocument {
         if range.end > self.len() {
             return Err(EditError::Outside { range: range.clone(), len: self.len() });
         }
-        match [range.start, range.end].into_iter().find(|&offset| !self.is_boundary(offset)) {
+        match [range.start, range.end].into_iter().find(|&offset| !self.is_char_boundary(offset)) {
             Some(offset) => Err(EditError::NotOnBoundary { offset }),
             None => Ok(()),
         }
@@ -410,7 +488,7 @@ fn without_break(line: RopeSlice<'_>) -> RopeSlice<'_> {
 }
 
 fn text_of(slice: RopeSlice<'_>) -> Cow<'_, str> {
-    slice.as_str().map_or_else(|| Cow::Owned(slice.to_string()), Cow::Borrowed)
+    slice.as_str().map_or_else(|| Cow::Owned(String::from(slice)), Cow::Borrowed)
 }
 
 impl Default for TextDocument {

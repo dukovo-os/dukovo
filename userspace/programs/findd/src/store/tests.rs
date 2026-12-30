@@ -182,6 +182,16 @@ fn a_database_of_another_kind_or_damaged_is_told() {
 }
 
 #[test]
+fn an_index_of_version_1_is_built_again() {
+    let scratch = Scratch::new("version-1");
+    drop(scratch.open());
+    let conn = rusqlite::Connection::open(&scratch.0).unwrap();
+    conn.pragma_update(None, "user_version", 1).unwrap();
+    drop(conn);
+    assert!(Store::open(&scratch.0).unwrap().is_none());
+}
+
+#[test]
 fn what_was_taken_away_leaves_room_for_more() {
     let scratch = Scratch::new("room");
     let store = scratch.open();

@@ -1298,14 +1298,10 @@ fn answer_directory(
             let mut path = Path::Empty;
             let path = path.take(a.path, paths)?;
             let who = who(&me, found.cap.rights(), dir)?;
-            let removing = if notify::watched() {
-                notices::before_remove(vfs()?, &who, &dir.at, path.as_str()?)
+            if notify::watched() {
+                notices::remove(vfs()?, &who, &dir.at, path.as_str()?).map_err(fs::status)?;
             } else {
-                None
-            };
-            vfs()?.remove(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
-            if let Some(removing) = removing {
-                notices::removed(&removing);
+                vfs()?.remove(&who, &dir.at, path.as_str()?).map_err(fs::status)?;
             }
             answer(label, 0, [0; 8])
         }
@@ -1333,6 +1329,7 @@ fn answer_directory(
             let follow = !a.flags.contains(PathFlags::NO_FOLLOW);
             vfs()?
                 .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
+                    node.ask(false).map_err(fs::status)?;
                     put_status(&me, dir.name.map.as_ref(), mount, node, a.buffer)
                 })
                 .map_err(fs::status)??;
@@ -2227,6 +2224,9 @@ fn ipc_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -> Res
                 // Write and execute never together.
                 (false, true) => return Err(Kernel::InvalidArgument.status(4)),
             };
+            if access == radix_hal::UserAccess::ReadExecute {
+                user.process.check_makes_code()?;
+            }
             if !a.address.is_multiple_of(PAGE_SIZE) {
                 return Err(Kernel::InvalidArgument.status(3));
             }
@@ -3275,6 +3275,7 @@ pub fn file_method(user: &UserRef, found: &Found, label: u32, args: &[u64; 8]) -
             // A view's folder shows the directory under it (ADR 0640).
             let below = file.at.under();
             let at = below.as_ref().unwrap_or(&file.at);
+            at.node.ask(true).map_err(fs::status)?;
             put_status(&me, file.name.map.as_ref(), &at.mount, &at.node, a.buffer)?;
             answer(label, 0, [0; 8])
         }
@@ -4655,7 +4656,9 @@ fn lock_method(
         LockKind::Exclusive => Some(locks::Kind::Exclusive),
     };
     // A range lock needs the right to do what it guards, as POSIX's need
-    // the descriptor open for reading or writing.
+    // the descriptor open for reading or writing. One on the whole file
+    // needs either, so that who may do nothing to a file keeps nobody else
+    // from it.
     let needs = match (space, wanted) {
         (locks::Space::Range, Some(locks::Kind::Shared)) if label == file::LOCK => Rights::READ,
         (locks::Space::Range, Some(locks::Kind::Exclusive)) if label == file::LOCK => Rights::WRITE,
@@ -4665,6 +4668,11 @@ fn lock_method(
         ObjectKind::File => file_of(found, needs)?,
         _ => directory_of(found, needs)?,
     };
+    let either = Rights::READ.union(Rights::WRITE);
+    if label == file::LOCK && wanted.is_some() && found.cap.rights().intersection(either).is_empty()
+    {
+        return Err(cap_error(CapError::MissingRights(Rights::READ)));
+    }
     let (start, end) = match space {
         locks::Space::Whole => (0, u64::MAX),
         locks::Space::Range if length == 0 => (start, u64::MAX),
@@ -5187,7 +5195,7 @@ fn refused_as_not_permitted(err: radix_vfs::Error) -> radix_abi::Status {
 
 /// Writes what `node`, on `mount`, is to the caller's `buffer` as a
 /// FileStatus, as a capability with the user map `map` shows it to the
-/// caller `me`.
+/// caller `me`, who asked first ([`radix_vfs::Node::ask`]).
 fn put_status(
     me: &Caller,
     map: Option<&UserMapRef>,
@@ -5221,9 +5229,10 @@ pub(super) fn status_given(
     let map = dir.name.map.as_ref();
     vfs()?
         .look_at(&who, &dir.at, path.as_str()?, follow, |mount, node| {
-            status_bytes(&me, map, mount, node)
+            node.ask(false).map_err(fs::status)?;
+            Ok(status_bytes(&me, map, mount, node))
         })
-        .map_err(fs::status)
+        .map_err(fs::status)?
 }
 
 /// The target of the symbolic link `path` names beneath the directory
@@ -5250,8 +5259,28 @@ pub(super) fn link_given(found: &Found, path: &[u8]) -> Result<Option<radix_vfs:
         .map_err(fs::status)
 }
 
+/// The file `path` names beneath the directory `found` holds, through a
+/// link at its end if `follow`, with no right to it and in no slot: the
+/// program of the Linux table's `execve` that its caller may not read,
+/// which exec checks (ADR 1346). As an open that asks for no right, it
+/// finds plain files and directories alone.
+pub(super) fn program_given(found: &Found, path: &[u8], follow: bool) -> Result<FileRef> {
+    let me = Caller::new();
+    let dir = directory_of(found, Rights::READ)?;
+    let mut taken = Path::Empty;
+    let path =
+        taken.take(UserBuffer { address: 0, len: path.len() as u64 }, Paths::Given(&[path]))?;
+    let flags = VfsOpen { no_follow: !follow, ..VfsOpen::default() };
+    let who = who(&me, found.cap.rights(), dir)?;
+    let at = vfs()?.open(&who, &dir.at, path.as_str()?, flags).map_err(fs::status)?;
+    let from = Some((&dir.opened, path.bytes()));
+    FileObject::opened(at, Description::default(), from, dir.name.clone())
+        .ok_or(error(Kernel::NoMemory))
+}
+
 /// What `node`, on `mount`, is, as a FileStatus, as a capability with
-/// the user map `map` shows it to the caller `me` ([`shown`]).
+/// the user map `map` shows it to the caller `me` ([`shown`]), who asked
+/// first ([`radix_vfs::Node::ask`]).
 fn status_bytes(
     me: &Caller,
     map: Option<&UserMapRef>,
@@ -5259,7 +5288,7 @@ fn status_bytes(
     node: &NodeRef,
 ) -> [u8; directory::FileStatus::SIZE] {
     use directory::FileStatus as S;
-    let (mut stat, mount) = (node.stat(), mount.id);
+    let (mut stat, mount) = (node.stat_kept(), mount.id);
     let access = shown(me, map, node, &mut stat);
     let mut bytes = [0u8; S::SIZE];
     for (at, value) in [

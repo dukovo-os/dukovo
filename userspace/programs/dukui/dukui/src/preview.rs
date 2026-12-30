@@ -12,9 +12,11 @@
 //! output. In variants (`variants`), each is shown by a `TestApp` of its
 //! own, still, and its picture and what is wrong with it go to files.
 //!
-//! Nothing of it reaches the developer's own files or accounts: the app's
-//! data folder and the home its choosers show are made for the run and go
-//! with it (`stay`).
+//! The app's data folder and the home its choosers show are made for the run
+//! and go with it (`stay`), and DukUI's file calls refuse every path outside
+//! of them (`file/within.rs`). There is no sandbox around the program: what
+//! its code does by the standard library, or by another, reaches what the
+//! developer may reach.
 //!
 //! With the feature `window` an app that `cargo run` starts opens a window
 //! of the developer's own system, and so does the window of `dukovo
@@ -31,7 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, PROJECT};
+use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, NO_WINDOW, PROJECT, WINDOW_ASKED};
 use dukui_host::shown::{Allowed, Shown};
 use dukui_host::{Icon, Kit};
 use dukui_platform::Platform;
@@ -80,6 +82,14 @@ pub(crate) fn asked(what: &Previewed, make: &(dyn Fn() -> App + Sync)) -> bool {
 /// preview`, as one with no previews is.
 pub(crate) fn launches() -> bool {
     std::env::var_os(MODE).is_some_and(|mode| mode == LIVE)
+}
+
+/// Refuses the window that the app `id` launches, where `dukovo check`
+/// allows none, and says that it asked for one.
+pub(crate) fn refused(id: &str) -> Option<Error> {
+    std::env::var_os(MODE).filter(|mode| mode == NO_WINDOW)?;
+    println!("{WINDOW_ASKED}");
+    Some(Error::new(format!("{id} opened a window"), "`dukovo check` shows none"))
 }
 
 /// Runs the app of the app's own program alive.

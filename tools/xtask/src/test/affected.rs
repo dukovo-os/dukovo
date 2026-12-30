@@ -74,6 +74,7 @@ const NOTHING: &[&str] = &[
     // the others.
     "tools/xtask/src/sdk/index.rs",
     "userspace/programs/sdk/samples/clock/",
+    "userspace/programs/sdk/samples/comet/",
     "userspace/programs/sdk/samples/counter/",
     "userspace/programs/sdk/samples/hello-http/",
     "userspace/programs/sdk/samples/notes/",
@@ -403,11 +404,11 @@ pub fn changed_files(ctx: &Ctx, commit: &str) -> Result<Vec<String>> {
 const SHARE_SECONDS: u32 = 600;
 
 /// The most machines CI splits the boot tests between, as for all of them.
-/// On thirty-two, all of them, some 910 minutes by test/times.txt, leave
-/// each shard about 28 minutes of tests, within the 45 its tests may take
-/// once the system is built (ADRs 0929 and 1341). CI's workflow has the
+/// On thirty-six, all of them, some 1,120 minutes by test/times.txt, leave
+/// each shard about 31 minutes of tests, within the 45 its tests may take
+/// once the system is built (ADRs 0929 and 1348). CI's workflow has the
 /// number too, for main's runs, which do not ask `--plan`.
-pub const MOST_PARTS: usize = 32;
+pub const MOST_PARTS: usize = 36;
 
 /// How many of CI's machines `cases` need: none for no test, else one for
 /// each [`SHARE_SECONDS`] of tests by test/times.txt, up to [`MOST_PARTS`].

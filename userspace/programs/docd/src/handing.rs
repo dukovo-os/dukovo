@@ -16,7 +16,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 use std::sync::Arc;
 
-use file_job::files::{Files, Held, Kind, reach};
+use file_job::files::{Files, Held, Kind, NoWay, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::why;
 use file_work::apps::{Answer, Handed, Refused};
@@ -24,13 +24,16 @@ use file_work::lines::grouped;
 use file_work::said::{Group, Why};
 use file_work::versions::is_store;
 use file_work::wire::BESIDE_MAX;
+use file_work::write::Saving;
 use file_work::{is_in, join, split};
 use sysapi::dir::{Dir, c_name};
 use sysapi::fs::may_access;
 
 use crate::bundled::Bundled;
+use crate::checks::Checks;
 use crate::documents::{COPIES, COPY, Common, copy, is_new, open_file};
 use crate::hands::Entry;
+use crate::saving::Saves;
 use crate::tickets;
 use crate::versions::Versions;
 use crate::who::{App, AppKey, Who};
@@ -48,6 +51,10 @@ pub struct Handing {
     pub bundled: Arc<Bundled>,
     /// The earlier versions of files.
     pub versions: Versions,
+    /// What puts texts into files that the person may not change.
+    pub saves: Saves,
+    /// What has a text looked at before it is a file.
+    pub checks: Checks,
 }
 
 /// What a program is to have.
@@ -116,17 +123,17 @@ impl Given {
             copy: self.entry.copy,
             descriptor: false,
             owner: None,
+            saves: Saving::Freely,
         }
     }
 
-    /// A descriptor to read it by.
-    fn read(&self) -> Option<OwnedFd> {
+    /// A descriptor for an app to read it by. `home` is the person's.
+    fn read(&self, home: &str) -> Option<OwnedFd> {
         let place = self.place();
-        let (folder, name) = split(&place)?;
         // A folder, or a file that the person may not read, has none: the
         // app finds out at its path why.
-        let file = reach(&System, folder).and_then(|folder| open_file(&folder, name, false));
-        file.ok().map(OwnedFd::from)
+        let (folder, name) = way_of_app(&System, &place, home).ok()?;
+        open_file(&folder, name, false).ok().map(OwnedFd::from)
     }
 }
 
@@ -153,12 +160,17 @@ impl Handing {
     pub fn entry(&self, file: tickets::File, wants: Wants) -> Result<Entry, Refused> {
         let tickets::File { place, change, copy } = file;
         let denied = || Refused::Failed(Why::Denied);
-        let (folder, name) = split(&place).ok_or_else(denied)?;
+        split(&place).ok_or_else(denied)?;
         let is_docds = is_in(&place, &self.common.state) || is_store(&place, &self.common.home);
         if !copy && is_docds {
             return Err(denied());
         }
-        let facts = reach(&System, folder).and_then(|folder| System.facts(&folder, name));
+        let (folder, name) = match way_of_app(&System, &place, &self.common.home) {
+            Err(NoWay::Versions) => return Err(denied()),
+            Err(NoWay::Failed(why)) => return Err(failed(&why)),
+            Ok(way) => way,
+        };
+        let facts = System.facts(&folder, name);
         let folder = match (facts.map_err(|e| failed(&e))?.map(|facts| facts.kind), wants) {
             (Some(Kind::File), Wants::Any | Wants::Files | Wants::Place) | (None, Wants::Place) => {
                 false
@@ -250,12 +262,23 @@ impl Handing {
                     row.change = false;
                     row.owner = (owner != sysapi::process::uid()).then(|| called(owner));
                 }
-                let (Some(app), Some(number)) = (app, given.number) else { return row };
+                let saves = || {
+                    if given.entry.change && !given.entry.copy && !row.folder {
+                        self.saves.saving(&given.place())
+                    } else {
+                        Saving::Freely
+                    }
+                };
+                let (Some(app), Some(number)) = (app, given.number) else {
+                    row.saves = saves();
+                    return row;
+                };
                 if given.opens
-                    && let Some(descriptor) = given.read()
+                    && let Some(descriptor) = given.read(&self.common.home)
                 {
                     beside.push(descriptor);
                     row.descriptor = true;
+                    row.saves = saves();
                     self.common.hands.is_open(app, number);
                 }
                 row

@@ -8,8 +8,8 @@
 //! (`wl_keyboard.key`) and the layout to read it by as xkbcommon's
 //! text (`wl_keyboard.keymap`), which is read here with libxkbcommon.
 //! Wayland leaves repeating a held key to the program: it is pressed
-//! again here, at the rate `wl_keyboard.repeat_info` names, after its
-//! delay, until it goes up or the window loses the keyboard.
+//! again here until it goes up or the window loses the keyboard, as
+//! [`HeldKey`] says when.
 //!
 //! A key's time is the one `zwp_input_timestamps_v1` told in
 //! nanoseconds when the window server offers it, and else the
@@ -23,12 +23,14 @@ use std::time::{Duration, Instant};
 use wayland_client::protocol::{wl_callback, wl_keyboard};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 use wayland_protocols::wp::input_timestamps::zv1::client::zwp_input_timestamps_v1;
+use window_protocols::client::HeldKey;
 use xkbcommon::xkb;
 use xkbcommon::xkb::keysyms as sym;
 
 use super::Told;
 use super::primary::Input;
-use crate::{Event, Key, KeyEvent, Modifiers, Named, WindowId};
+use crate::keys::{PRINTING, print_of};
+use crate::{Event, Key, KeyEvent, KeyPrints, Modifiers, Named, WindowId};
 
 /// The most a layout's text is: xkeyboard-config's largest are a tenth
 /// of this.
@@ -97,24 +99,20 @@ fn text_of(typed: String, modifiers: Modifiers) -> Option<String> {
     (text && !typed.is_empty() && !typed.chars().any(char::is_control)).then_some(typed)
 }
 
-/// The key that repeats.
-#[derive(Clone, Copy, Debug)]
-struct Held {
-    code: u32,
-    /// When it went down, on the clock the loop's deadlines are on and
-    /// on the window server's.
-    went_down: (Instant, Duration),
-    /// When it is next pressed again.
-    due: Instant,
-}
-
 /// The keyboard.
 pub(super) struct Keyboard {
     context: xkb::Context,
     layout: Option<(xkb::Keymap, xkb::State)>,
-    rate: u32,
-    delay: Duration,
-    held: Option<Held>,
+    /// The layout among the keymap's that types.
+    group: u32,
+    /// What was last told that the keys print, and of which of the keymap's
+    /// layouts they were read; none for a keymap they were not read of.
+    prints: KeyPrints,
+    printed: Option<u32>,
+    held: HeldKey,
+    /// When the last key that went down did, on the clock the loop's
+    /// deadlines are on and on the window server's.
+    went_down: (Instant, Duration),
     /// The keys the app was told went down and not that they came up, and
     /// when the last key did either. A key that closes a dialog may come up
     /// before another window has the keyboard, and is told then.
@@ -152,9 +150,11 @@ impl Default for Keyboard {
         Keyboard {
             context: xkb::Context::new(xkb::CONTEXT_NO_FLAGS),
             layout: None,
-            rate: REPEAT_RATE,
-            delay: REPEAT_DELAY,
-            held: None,
+            group: 0,
+            prints: KeyPrints::new(),
+            printed: None,
+            held: HeldKey::new(REPEAT_RATE, REPEAT_DELAY),
+            went_down: (Instant::now(), Duration::ZERO),
             down: Vec::new(),
             last: Duration::ZERO,
             focus: None,
@@ -191,28 +191,54 @@ impl Keyboard {
         let keymap =
             xkb::Keymap::new_from_string(&self.context, text, xkb::KEYMAP_FORMAT_TEXT_V1, flags)
                 .ok_or_else(|| invalid("the layout does not parse"))?;
-        let state = xkb::State::new(&keymap);
+        let mut state = xkb::State::new(&keymap);
+        // The layout that types stays the one among the new keymap's, until
+        // the window server says otherwise.
+        state.update_mask(0, 0, 0, 0, 0, self.group);
         self.layout = Some((keymap, state));
-        self.held = None;
+        self.printed = None;
+        self.held.stop();
         Ok(())
     }
 
     /// Takes how fast a held key repeats: `rate` times a second, after
     /// `delay` milliseconds; a rate of 0 is no repeating.
     pub(super) fn repeat_info(&mut self, rate: i32, delay: i32) {
-        self.rate = u32::try_from(rate).unwrap_or(0);
-        self.delay = Duration::from_millis(u64::try_from(delay).unwrap_or(0));
-        if self.rate == 0 {
-            self.held = None;
-        }
+        self.held.repeat_info(rate, delay);
     }
 
     /// Takes the modifiers and the layout the window server says are
     /// on.
     pub(super) fn modifiers(&mut self, held: u32, latched: u32, locked: u32, layout: u32) {
+        self.group = layout;
         if let Some((_, state)) = &mut self.layout {
             state.update_mask(held, latched, locked, 0, 0, layout);
         }
+    }
+
+    /// What the layout that types prints on each key, if it differs from
+    /// what was last given. It is asked at every modifier, so the keymap is
+    /// read only for a layout it was not read for last.
+    pub(super) fn new_prints(&mut self) -> Option<KeyPrints> {
+        let (keymap, state) = self.layout.as_ref()?;
+        let group = state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE);
+        if self.printed.replace(group) == Some(group) {
+            return None;
+        }
+        let prints: KeyPrints = PRINTING
+            .into_iter()
+            .flatten()
+            .filter_map(|code| {
+                let key = xkb::Keycode::new(code + XKB_FROM_EVDEV);
+                let keysym = *keymap.key_get_syms_by_level(key, group, 0).first()?;
+                let character = char::from_u32(xkb::keysym_to_utf32(keysym));
+                Some((code, print_of(keysym.raw(), character)?))
+            })
+            .collect();
+        (prints != self.prints).then(|| {
+            self.prints.clone_from(&prints);
+            prints
+        })
     }
 
     /// The modifiers held and the locks on.
@@ -265,36 +291,39 @@ impl Keyboard {
         self.last = time;
         self.down.retain(|down| *down != code);
         if !pressed {
-            if self.held.is_some_and(|held| held.code == code) {
-                self.held = None;
-            }
+            self.held.release(code);
             return Some(event);
         }
         self.down.push(code);
         let (keymap, _) = self.layout.as_ref()?;
         let repeats = keymap.key_repeats(xkb::Keycode::new(code + XKB_FROM_EVDEV));
-        self.held = (repeats && self.rate > 0).then(|| Held {
-            code,
-            went_down: (now, time),
-            due: now + self.delay,
-        });
+        self.held.press(code, repeats, now);
+        self.went_down = (now, time);
         Some(event)
     }
 
-    /// The held key pressed again, if it is due at `now`.
+    /// The held key pressed again at `now`, once the window server
+    /// [`Keyboard::answered`].
     pub(super) fn repeated(&mut self, now: Instant) -> Option<KeyEvent> {
-        let held = self.held.as_mut().filter(|held| held.due <= now)?;
-        let between = Duration::from_secs(1) / self.rate.max(1);
-        // A program that was kept from its keys does not make up for
-        // the presses it missed.
-        held.due = (held.due + between).max(now);
-        let (code, (began, time)) = (held.code, held.went_down);
+        let code = self.held.repeats(now)?;
+        let (began, time) = self.went_down;
         self.event(code, true, true, time + now.saturating_duration_since(began))
+    }
+
+    /// The number to ask the window server with whether the held key is
+    /// still down, if it is due at `now`.
+    pub(super) fn asks(&mut self, now: Instant) -> Option<u32> {
+        self.held.asks(now)
+    }
+
+    /// The window server answered what it was asked with the number `asked`.
+    pub(super) fn answered(&mut self, asked: u32) {
+        self.held.answered(asked);
     }
 
     /// The keyboard is another window's, or none's: nothing repeats.
     pub(super) fn left(&mut self) {
-        self.held = None;
+        self.held.stop();
         self.focus = None;
         self.after_popup = None;
     }
@@ -308,14 +337,15 @@ impl Keyboard {
         up.into_iter().filter_map(|code| self.event(code, false, false, self.last)).collect()
     }
 
-    /// When the held key is next pressed again.
+    /// When there is something to do for the held key.
     pub(super) fn due(&self) -> Option<Instant> {
-        self.held.map(|held| held.due)
+        self.held.due()
     }
 }
 
 impl Told {
-    /// Presses the held key again if it is due at `now`.
+    /// Presses the held key again at `now`, if the window server answered
+    /// that it is still down.
     pub(super) fn repeat_key(&mut self, now: Instant) {
         if let Some(event) = self.keyboard.repeated(now) {
             self.events.push_back(Event::Key(event));
@@ -372,6 +402,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 // keyboard keeps the one it had, and with none its keys
                 // do nothing, which no event can say better.
                 let _ = told.keyboard.layout(fd, size);
+                told.tell_prints();
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
                 told.keyboard.repeat_info(rate, delay);
@@ -402,6 +433,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
                 ..
             } => {
                 told.keyboard.modifiers(mods_depressed, mods_latched, mods_locked, group);
+                told.tell_prints();
             }
             _ => {}
         }
@@ -409,6 +441,14 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for Told {
 }
 
 impl Told {
+    /// Tells what the keys print, after the keymap or the layout among its
+    /// ones changed it.
+    fn tell_prints(&mut self) {
+        if let Some(prints) = self.keyboard.new_prints() {
+            self.events.push_back(Event::KeyPrints(prints));
+        }
+    }
+
     /// The window `window` closes, and with it goes the keyboard if it has
     /// it: from a popup to its parent, which it returns, unless the window
     /// server gives it to another program's window. A round trip that begins
@@ -514,6 +554,30 @@ mod tests {
         let connection = Connection::from_socket(ours).unwrap();
         let handle = connection.new_event_queue::<Told>().handle();
         std::array::from_fn(|_| connection.display().sync(&handle, Settles))
+    }
+
+    #[test]
+    fn what_the_keys_print_is_the_layouts_and_is_told_once_per_change() {
+        let mut german = keyboard("de", "");
+        let prints = german.new_prints().expect("a first layout is news");
+        // The key a US keyboard prints Y on, an umlaut, and the dead accent
+        // above the left hand.
+        let at = |code| prints.get(&code).copied();
+        assert_eq!((at(21), at(39), at(41)), (Some('z'), Some('ö'), Some('^')));
+        assert_eq!(at(KEY_SPACE), None);
+        assert_eq!(german.new_prints(), None, "nothing changed");
+        let french = keyboard("fr", "").new_prints().expect("a first layout is news");
+        assert_eq!((french.get(&17), french.get(&16)), (Some(&'z'), Some(&'a')));
+    }
+
+    #[test]
+    fn the_layout_that_types_among_two_decides_what_the_keys_print() {
+        let mut both = keyboard("us,de", "");
+        assert_eq!(both.new_prints().and_then(|prints| prints.get(&21).copied()), Some('y'));
+        both.modifiers(1, 0, 0, 0);
+        assert_eq!(both.new_prints(), None, "Shift is no other layout");
+        both.modifiers(0, 0, 0, 1);
+        assert_eq!(both.new_prints().and_then(|prints| prints.get(&21).copied()), Some('z'));
     }
 
     #[test]
@@ -718,33 +782,23 @@ mod tests {
         keyboard.repeat_info(20, 300);
         let start = Instant::now();
         press(&mut keyboard, KEY_A, start);
-        assert_eq!(keyboard.due(), Some(start + Duration::from_millis(300)));
-        assert_eq!(keyboard.repeated(start + Duration::from_millis(299)), None);
-        let again = keyboard.repeated(start + Duration::from_millis(300)).unwrap();
-        assert_eq!((again.text.as_deref(), again.pressed, again.repeat), (Some("a"), true, true));
-        assert_eq!(again.time, STARTED + Duration::from_millis(300));
-        assert_eq!(keyboard.due(), Some(start + Duration::from_millis(350)));
-        let third = keyboard.repeated(start + Duration::from_millis(350)).unwrap();
-        assert_eq!(third.time, STARTED + Duration::from_millis(350));
-        // Another key's release changes nothing; its own ends it.
+        for at in [300, 350].map(Duration::from_millis) {
+            assert_eq!(keyboard.due(), Some(start + at));
+            let asked = keyboard.asks(start + at).unwrap();
+            assert_eq!(keyboard.repeated(start + at), None);
+            keyboard.answered(asked);
+            let again = keyboard.repeated(start + at).unwrap();
+            assert_eq!((again.text.as_deref(), again.time), (Some("a"), STARTED + at));
+            assert!(again.pressed && again.repeat);
+        }
+        // Another key's release changes nothing; its own ends it, also
+        // where the window server is asked already.
+        let late = start + Duration::from_secs(5);
         keyboard.key(KEY_E, false, STARTED, start);
-        assert!(keyboard.due().is_some());
+        let asked = keyboard.asks(late).unwrap();
         keyboard.key(KEY_A, false, STARTED, start);
-        assert_eq!(keyboard.due(), None);
-        assert_eq!(keyboard.repeated(start + Duration::from_secs(5)), None);
-    }
-
-    #[test]
-    fn a_key_that_was_not_pressed_on_time_is_not_made_up_for() {
-        let mut keyboard = keyboard("us", "");
-        keyboard.repeat_info(10, 100);
-        let start = Instant::now();
-        press(&mut keyboard, KEY_A, start);
-        let late = start + Duration::from_secs(2);
-        assert!(keyboard.repeated(late).is_some());
-        assert_eq!(keyboard.due(), Some(late));
-        assert!(keyboard.repeated(late).is_some());
-        assert_eq!(keyboard.due(), Some(late + Duration::from_millis(100)));
+        keyboard.answered(asked);
+        assert_eq!((keyboard.repeated(late), keyboard.due()), (None, None));
     }
 
     #[test]

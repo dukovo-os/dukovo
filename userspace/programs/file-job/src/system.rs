@@ -3,14 +3,15 @@
 
 //! The computer's own files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::{FileExt, fchown};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use acl::{ACCESS, DEFAULT};
 use file_inside::unpack::Unpacking;
@@ -24,7 +25,7 @@ use sysapi::fs::Time;
 use sysapi::mounts::Mount;
 
 use crate::files::{
-    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights,
+    Ahead, Dress, Drive, Facts, Files, Held, Kind, Lists, ListsFrom, Marks, NewRights, stores_in,
 };
 use crate::why::error;
 
@@ -32,6 +33,23 @@ use crate::why::error;
 const READ_AHEAD: usize = 1 << 20;
 /// The largest file FAT holds: its sizes have 32 bits.
 const FAT_FILE_MAX: u64 = (1 << 32) - 1;
+
+/// For how long the list of a drive's top counts at the most while the time of
+/// its last change is the same: another drive may have its number since.
+const LISTED_FOR: Duration = Duration::from_secs(2);
+
+/// The folders of versions at the top of a drive ([`Files::stores`]).
+#[derive(Clone, Debug)]
+struct Listed {
+    names: Vec<String>,
+    /// When something of the top was changed last before that.
+    changed: Moment,
+    at: Instant,
+}
+
+/// Those of the drives that apps have files on, by the numbers of their tops:
+/// each way of an app to a file asks for them.
+static STORES: Mutex<BTreeMap<(u64, u64), Listed>> = Mutex::new(BTreeMap::new());
 
 /// The files of the computer this runs on.
 #[derive(Clone, Copy, Debug, Default)]
@@ -106,6 +124,24 @@ impl Files for System {
         };
         let tops: BTreeSet<String> = mounts.iter().filter_map(here).collect();
         tops.into_iter().collect()
+    }
+
+    fn stores(&self, top: &Dir) -> io::Result<Vec<String>> {
+        let facts = self.facts_of(Held::Folder(top))?;
+        let is_so = |listed: &Listed| {
+            listed.changed == facts.seen.changed && listed.at.elapsed() < LISTED_FOR
+        };
+        let known = STORES.lock().unwrap_or_else(PoisonError::into_inner).get(&facts.id()).cloned();
+        if let Some(listed) = known.filter(is_so) {
+            return Ok(listed.names);
+        }
+        let at = Instant::now();
+        let names = stores_in(self, top)?;
+        let listed = Listed { names: names.clone(), changed: facts.seen.changed, at };
+        let mut stores = STORES.lock().unwrap_or_else(PoisonError::into_inner);
+        stores.retain(|_, listed| listed.at.elapsed() < LISTED_FOR);
+        stores.insert(facts.id(), listed);
+        Ok(names)
     }
 
     fn room(&self, folder: &Dir) -> Option<u64> {
@@ -245,7 +281,7 @@ impl Files for System {
             let is_copied = |name: &OsStr| is_note(name) || lists && is_list(name);
             let copied = sysapi::fs::copy_xattrs_or(from, to, is_copied, |name, e| {
                 let what = if is_list(name) { NotKept::Rights } else { NotKept::Notes };
-                kept(Err(e), what, &mut not_kept)
+                kept(as_too_large(e), what, &mut not_kept)
             });
             kept(copied, NotKept::Notes, &mut not_kept)?;
         }
@@ -253,6 +289,25 @@ impl Files for System {
         let (accessed, modified) = (time(dress.accessed), time(dress.modified));
         kept(sysapi::fs::set_times_of(to, accessed, modified), NotKept::Times, &mut not_kept)?;
         Ok(not_kept)
+    }
+
+    fn become_like(&self, from: &File, to: &File) -> io::Result<()> {
+        let stat = sysapi::dir::stat(from)?;
+        fchown(to, Some(stat.st_uid), Some(stat.st_gid))?;
+        // A new owner takes the bits away that have a program run as its
+        // owner, and an access list sets the middle ones: in this order all
+        // of it stands in the end.
+        sysapi::fs::copy_xattrs(from, to, |_| true)?;
+        sysapi::fs::set_mode(to, stat.st_mode & 0o7777)?;
+        let list = |file| if_any(sysapi::fs::xattr_of(file, ACCESS));
+        if list(from)? == list(to)? { Ok(()) } else { Err(error(libc::EOPNOTSUPP)) }
+    }
+
+    fn sync(&self, held: Held<'_, System>) -> io::Result<()> {
+        match held {
+            Held::File(file) => file.sync_all(),
+            Held::Folder(folder) => folder.sync(),
+        }
     }
 
     fn dress_link(&self, folder: &Dir, name: &str, dress: &Dress) -> io::Result<Vec<NotKept>> {
@@ -361,6 +416,13 @@ impl Files for System {
         Unpacking::start(file, name, how)
     }
 
+    fn now(&self) -> Moment {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        // A clock from before 1970 gives every file the first moment.
+        let now = now.unwrap_or_default();
+        Moment(i64::try_from(now.as_secs()).unwrap_or(i64::MAX), now.subsec_nanos())
+    }
+
     fn wall_clock(&self) -> String {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let seconds = now.map_or(0, |now| i64::try_from(now.as_secs()).unwrap_or(0));
@@ -398,6 +460,16 @@ fn if_any(value: io::Result<Vec<u8>>) -> io::Result<Option<Vec<u8>>> {
         Ok(value) => Ok(Some(value)),
         Err(e) if matches!(errno(&e), libc::ENODATA | libc::EOPNOTSUPP) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// The error of an attribute that a drive did not take: one that is too large
+/// for it is refused. ext4 and Btrfs say then that they are full, and what
+/// is written next says so if they are.
+fn as_too_large(e: io::Error) -> io::Result<()> {
+    match errno(&e) {
+        libc::ENOSPC | libc::E2BIG | libc::ERANGE => Err(error(libc::EOPNOTSUPP)),
+        _ => Err(e),
     }
 }
 

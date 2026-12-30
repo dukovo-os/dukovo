@@ -7,7 +7,7 @@
 //! undone, and what is there now goes to the Trash. Nothing is ever taken
 //! out of a snapshot; what is put back is a copy.
 
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -18,15 +18,25 @@ use file_work::said::{Answer, Choice, Clash};
 /// What docd is asked for to put versions back.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Back {
-    /// The folders to make first, with [`Act::MakeFolder`]: those that the
-    /// versions were in and that are gone. Often there are none.
-    ///
-    /// [`Act::MakeFolder`]: file_work::plan::Act::MakeFolder
+    /// The folders that the versions were in and that are gone, each made
+    /// [alone](Item::alone) from the one in the snapshot, with its rights.
+    /// Often there are none.
     pub folders: Vec<Item>,
-    /// What to copy once they are made, with [`Act::Copy`].
+    /// The versions.
+    pub copies: Vec<Item>,
+}
+
+impl Back {
+    /// What one job with [`Act::Copy`] is asked for: the folders before what
+    /// comes into them.
     ///
     /// [`Act::Copy`]: file_work::plan::Act::Copy
-    pub copies: Vec<Item>,
+    #[must_use]
+    pub fn items(self) -> Vec<Item> {
+        let mut items = self.folders;
+        items.extend(self.copies);
+        items
+    }
 }
 
 /// The work that puts each version, the first of a pair, back to its place,
@@ -38,16 +48,18 @@ pub struct Back {
 /// [`ErrorKind::InvalidFilename`] for a name that is not text.
 pub fn put_back(versions: &[(PathBuf, PathBuf)]) -> io::Result<Back> {
     // A folder comes before what is in it, by the order of their paths.
-    let mut gone = BTreeSet::new();
-    for (_, to) in versions {
-        for folder in to.ancestors().skip(1) {
-            if gone.contains(folder) || is_there(folder)? {
+    let mut gone = BTreeMap::new();
+    for (was, to) in versions {
+        for (was, folder) in was.ancestors().zip(to.ancestors()).skip(1) {
+            if gone.contains_key(folder) || is_there(folder)? {
                 break;
             }
-            gone.insert(folder);
+            gone.insert(folder, was);
         }
     }
-    let folders = gone.into_iter().map(|folder| Ok(Item::going("", text(folder)?)));
+    let folders = gone
+        .into_iter()
+        .map(|(folder, was)| Ok(Item { alone: true, ..Item::going(text(was)?, text(folder)?) }));
     let copies = versions.iter().map(|(was, to)| Ok(Item::going(text(was)?, text(to)?)));
     Ok(Back {
         folders: folders.collect::<io::Result<_>>()?,
@@ -83,6 +95,8 @@ pub fn answer(clashes: &[Clash]) -> Option<Answer> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
     use std::time::Duration;
 
     use file_job::engine::Job;
@@ -184,10 +198,27 @@ mod tests {
             folders,
             ["work", "work/2026"].map(|at| scratch.now(at).to_str().unwrap().to_owned())
         );
-        job(&scratch, Act::MakeFolder, &back.folders, Vec::new());
-        job(&scratch, Act::Copy, &back.copies, Vec::new());
+        let steps = job(&scratch, Act::Copy, &back.items(), Vec::new());
         assert_eq!(read(scratch.now("work/2026/plan")), "plan");
         assert_eq!(read(scratch.now("work/2026/more/list")), "list");
+        job(&scratch, Act::Undo, &[], steps);
+        assert!(!scratch.now("work").exists());
+    }
+
+    #[test]
+    fn a_folder_that_comes_back_keeps_who_may_see_into_it() {
+        let mut scratch = Scratch::new("closed");
+        scratch.write("private/diary", "diary", 10);
+        fs::set_permissions(scratch.now("private"), Permissions::from_mode(0o700)).unwrap();
+        scratch.snapshot(100);
+        fs::remove_dir_all(scratch.now("private")).unwrap();
+        let earlier = scratch.earlier("private/diary");
+        let (was, _) = earlier.at(&earlier.snapshots()[0]).unwrap().unwrap();
+        let back = put_back(&[(was, earlier.now())]).unwrap();
+        job(&scratch, Act::Copy, &back.items(), Vec::new());
+        assert_eq!(read(scratch.now("private/diary")), "diary");
+        let mode = fs::metadata(scratch.now("private")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]

@@ -10,6 +10,8 @@
 //! - DNS on port 8053, over UDP and TCP, for the names `*.test`;
 //! - DNS over TLS on port 853 and over HTTPS on port 443, with the same
 //!   answers, and a page for curl at `https://www.test/hello`;
+//! - a second DNS server, at ::1, whose port 853 takes connections and
+//!   never says a word;
 //! - Network Time Security's key establishment on port 4460 and its NTP
 //!   on port 123, whose time is five seconds ahead of the machine's;
 //! - a log sink on UDP port 6666.
@@ -25,7 +27,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -61,6 +63,11 @@ const DNS_PORT: u16 = 8053;
 const DOT_PORT: u16 = 853;
 const HTTPS_PORT: u16 = 443;
 const LOG_PORT: u16 = 6666;
+
+/// The address of the DNS server whose port 853 says nothing.
+const QUIET: Ipv6Addr = Ipv6Addr::LOCALHOST;
+/// The name asked of it.
+const QUIET_NAME: &str = "quiet.test";
 
 /// How far ahead of the machine's clock the NTP server's is.
 const AHEAD_NS: i128 = 5_000_000_000;
@@ -128,6 +135,9 @@ struct Seen {
     /// Each DNS question: the transport ("udp", "tcp", "tls", "https"),
     /// the name and the type.
     questions: Vec<(&'static str, String, u16)>,
+    /// Whether the server that says nothing over TLS had been asked its
+    /// name over plain DNS when its client gave up there, once it did.
+    asked_quiet_first: Option<bool>,
     /// The paths of the HTTPS requests other than DNS's.
     pages: Vec<String>,
     /// The NTS key establishments, and the NTP requests answered.
@@ -265,13 +275,23 @@ fn start() -> Option<Arc<Servers>> {
     let ke = ok!(TcpListener::bind(local(ntp::NTS_KE_PORT)))?;
     let ntp_socket = ok!(UdpSocket::bind(local(ntp::NTP_PORT)))?;
     let sink = ok!(UdpSocket::bind(local(LOG_PORT)))?;
-    let s = servers.clone();
-    thread::spawn(move || dns_udp(&s, &udp));
+    let quiet_udp = ok!(UdpSocket::bind((QUIET, DNS_PORT)))?;
+    let quiet_dot = ok!(TcpListener::bind((QUIET, DOT_PORT)))?;
+    for socket in [udp, quiet_udp] {
+        let s = servers.clone();
+        thread::spawn(move || dns_udp(&s, &socket));
+    }
     serve(&servers, tcp, |s, stream| dns_stream(s, stream, "tcp"));
     serve(&servers, dot, |s, stream| {
         if let Ok(connection) = ServerConnection::new(s.tls.clone()) {
             dns_stream(s, StreamOwned::new(connection, stream), "tls");
         }
+    });
+    serve(&servers, quiet_dot, |s, mut stream| {
+        let _ = io::copy(&mut stream, &mut io::sink());
+        let mut seen = s.seen();
+        let asked = seen.asked("udp", QUIET_NAME) > 0;
+        seen.asked_quiet_first.get_or_insert(asked);
     });
     serve(&servers, https, |s, stream| {
         if let Ok(connection) = ServerConnection::new(s.https.clone()) {
@@ -742,10 +762,22 @@ fn over_https(servers: &Servers) {
 
 fn opportunistic(servers: &Servers) {
     resolve_with(&format!("servers = 127.0.0.1:{DNS_PORT}\n"), &format!("127.0.0.1:{DNS_PORT}"));
-    check!(found("opportunistic.test"));
-    check!(servers.seen().asked("tls", "opportunistic.test") >= 1);
+    // From the first name on, unless the machine is slow: a name goes over
+    // plain DNS rather than wait long to hear that the server speaks TLS.
+    let mut names = 0;
+    check!(wait_for(|| {
+        names += 1;
+        let name = format!("opportunistic{names}.test");
+        found(&name) && servers.seen().asked("tls", &name) >= 1
+    }));
     check!(wait_file(RESOLVED_STATUS, "DNS over TLS, any certificate (opportunistic)"));
     check!(wait_file(RESOLVED_STATUS, "DNS over TLS: opportunistic"));
+    // A server that takes the connection and says nothing holds no name up.
+    let quiet = SocketAddr::from((QUIET, DNS_PORT));
+    resolve_with(&format!("servers = {quiet}\n"), &quiet.to_string());
+    check!(found(QUIET_NAME));
+    check!(wait_for(|| servers.seen().asked_quiet_first.is_some()));
+    check!(servers.seen().asked_quiet_first == Some(true), "the name waited for the connection");
 }
 
 fn curl(servers: &Servers) {

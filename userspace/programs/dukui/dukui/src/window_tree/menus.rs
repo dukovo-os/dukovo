@@ -82,6 +82,15 @@ impl WindowTree {
         offered
     }
 
+    /// The number of the widget at `path`, if the edits of its text go to the
+    /// app ([`AnyWidget::sends_edits`](crate::widget::AnyWidget::sends_edits)),
+    /// and whether the person changed that text.
+    pub(crate) fn sends_edits(&self, path: &[usize]) -> Option<(u64, bool)> {
+        let node = self.node(path)?;
+        let widget = node.state.as_ref()?;
+        widget.sends_edits().then(|| (node.serial, widget.is_changed()))
+    }
+
     /// The path of the nearest widget at `path` or around it that handles
     /// `standard`, which a key, a menu or the palette that reaches it
     /// sends it to.

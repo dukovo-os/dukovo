@@ -247,7 +247,7 @@ impl Around<'_> {
             self.sent("copy-to", t!("file-kit-line-copy-to-one"), Does::CopyInto, Does::CopyTo),
             self.sent("move-to", t!("file-kit-line-move-to-one"), Does::MoveInto, Does::MoveTo),
         ];
-        parts.extend(self.parts([Does::Duplicate, Does::MakeLink]));
+        parts.extend(self.parts([Does::Duplicate, Does::MakeLink, Does::PutOnDesktop]));
         if is_file {
             parts.push(self.part(Does::UseAsTemplate));
         }
@@ -512,8 +512,15 @@ impl Around<'_> {
     #[must_use]
     pub fn tab(&self) -> Menu {
         let beside = if self.two_sides { Does::SidesToTabs } else { Does::TabBeside };
-        let mut parts =
-            self.parts([Does::NewTab, Does::PinTab, Does::DuplicateTab, Does::TabToWindow, beside]);
+        let mut parts = self.parts([
+            Does::NewTab,
+            Does::PinTab,
+            Does::DuplicateTab,
+            Does::TabLeft,
+            Does::TabRight,
+            Does::TabToWindow,
+            beside,
+        ]);
         parts.push(Part::Rule);
         parts.extend(self.parts([Does::CloseTab, Does::CloseOthers, Does::Reopen]));
         Menu { name: "tab", row: Vec::new(), parts }
@@ -668,6 +675,11 @@ impl Around<'_> {
                 parts.push(self.shows_in_its_folder());
                 parts.push(self.part(Does::TakeOffList));
             }
+            // A computer's page has its shares and nothing else: nothing is
+            // made, shared or brought in there.
+            Where::Folder(path) if computer_of(path).is_some() => {
+                parts.extend(has_chosen.then(|| self.opens()));
+            }
             Where::Folder(_) if has_chosen => {
                 parts.push(self.opens());
                 if self.two_sides {
@@ -698,7 +710,12 @@ impl Around<'_> {
     fn organize(&self) -> Part {
         let mut parts = self.parts([Does::Undo, Does::Redo]);
         parts.push(Part::Rule);
-        parts.extend(self.parts([Does::SelectAll, Does::SelectByName, Does::SelectOthers]));
+        parts.extend(self.parts([
+            Does::SelectAll,
+            Does::SelectByName,
+            Does::SelectKind,
+            Does::SelectOthers,
+        ]));
         parts.push(Part::Rule);
         parts.push(self.part(Does::TwoSides));
         parts.push(Part::More {

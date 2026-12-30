@@ -59,6 +59,8 @@ impl Line {
     #[must_use]
     pub fn attributes(&self) -> Attributes {
         let attributes = Attributes::new().shortcuts(self.does.keys());
+        let attributes =
+            if self.does.is_for_files() { attributes.not_while_typing() } else { attributes };
         let attributes = match self.icon {
             Some(icon) => attributes.icon(icon),
             None => attributes,

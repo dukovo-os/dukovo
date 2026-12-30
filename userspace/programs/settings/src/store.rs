@@ -32,7 +32,7 @@ use std::time::Duration;
 use dukui::prelude::*;
 use dukui::{Attributes, ModelCommands, Sender};
 use launchers::own::{self, Own};
-use launchers::{DEVELOPING, Launcher};
+use launchers::{Launcher, mark_of};
 use serde_json::{Value, json};
 use settings_file::desktop::{AreaIcon, Desktop, Whose};
 use settings_file::windows::Windows;
@@ -638,7 +638,7 @@ impl Store {
         let bundles = self.bundles.iter().filter(|l| l.listed).map(|l| {
             let mut app = app(l, false);
             if app.is_developed() {
-                app.name += DEVELOPING;
+                app.name += mark_of(&app.id);
             }
             app
         });

@@ -97,6 +97,9 @@ const BY_NFS: &str = "/network/nas:/media";
 /// server is there to answer, and shows a sheet for each answer.
 const ANSWERED: Duration = Duration::from_secs(7);
 
+/// How long Atlas may look for the other machine before it asks who she is.
+const CONNECTED: Duration = Duration::from_secs(30);
+
 /// How long Atlas may take for what has nothing to do with a computer that
 /// does not answer, with the time that a test's keys take.
 const ELSEWHERE: Duration = Duration::from_secs(25);
@@ -170,6 +173,19 @@ fn answers(vm: &mut Vm) -> Result<(), String> {
     Ok(())
 }
 
+/// Waits until the sheet that came up no longer says that it connects. It
+/// stands still meanwhile: for as long as the name server, which is off the
+/// hub, is waited for.
+fn connected(vm: &mut Vm) -> Result<(), String> {
+    let until = Instant::now() + CONNECTED;
+    let connects = vm.screenshot()?;
+    // One that came to its answer sooner does not change any more.
+    while Instant::now() < until && changed(&connects, &vm.screenshot()?) == 0 {
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    answers(vm)
+}
+
 /// Network shows the computer. Enter opens it, and it asks who she is: her
 /// own name stands there, and the password has the keyboard.
 fn is_found(vm: &mut Vm) -> Result<(), String> {
@@ -182,8 +198,7 @@ fn is_found(vm: &mut Vm) -> Result<(), String> {
     goes_to(vm, "network")?;
     vm.type_text("nas")?;
     comes_up(vm, |vm| vm.press(&["ret"]))?;
-    // It says first that it connects.
-    answers(vm)?;
+    connected(vm)?;
     keys(vm, &["shift-tab", "ctrl-a"])?;
     vm.type_text("dana\t")?;
     vm.type_text("not the password\n")?;

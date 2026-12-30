@@ -18,6 +18,7 @@
 
 use std::any::{Any, TypeId};
 use std::fmt;
+use std::marker::PhantomData;
 use std::ops::{Bound, RangeBounds, RangeInclusive};
 use std::rc::Rc;
 
@@ -193,16 +194,18 @@ pub enum KeyedMake<C> {
 
 /// Lets a component's views show the commands of the group `G`, which run
 /// where `G` runs: `#[commands(uses(NoteCommand))]` on a window's
-/// commands lets its controls offer the notes model's. It adds no
-/// variant, so the window's `run` never sees a `G`. Every group uses
-/// itself.
+/// commands lets its controls offer the notes model's, and
+/// `#[commands(uses(WindowCommand))]` on a part's those of the window that
+/// holds it. It adds no variant, so the component's `run` never sees a `G`.
+/// Every group uses itself.
 #[diagnostic::on_unimplemented(
     message = "the views of `{Self}` cannot hold commands of `{G}`",
     note = "add `uses({G})` to the group's `#[commands(..)]`"
 )]
 pub trait Uses<G: Commands>: Commands {
     /// Where a `G` held in a view of `Self` goes: `Route::Own` for a
-    /// group's own commands, `Route::model::<G>()` for a model's.
+    /// group's own commands, `Route::model::<G>()` for a model's and
+    /// `Route::holder::<G>()` for a component's.
     #[doc(hidden)]
     fn route() -> Route;
 }
@@ -233,9 +236,23 @@ pub enum Route {
         /// The group's type.
         group: TypeId,
     },
+    /// To the nearest component whose commands these are among those that
+    /// hold the one whose view holds it.
+    Holder {
+        /// The type of the group.
+        group: TypeId,
+        /// Its name, for a debug build's message.
+        name: &'static str,
+    },
 }
 
 impl Route {
+    /// The route of a command of the group `G` of a component.
+    #[must_use]
+    pub fn holder<G: Commands>() -> Route {
+        Route::Holder { group: TypeId::of::<G>(), name: std::any::type_name::<G>() }
+    }
+
     /// The route of a command of the model group `G`.
     #[must_use]
     pub fn model<G: ModelCommands>() -> Route {
@@ -246,6 +263,43 @@ impl Route {
     /// component has.
     pub(crate) fn window<G: Commands>() -> Route {
         Route::Window { group: TypeId::of::<G>() }
+    }
+}
+
+/// A group that `uses(..)` names, to tell a model's from a component's: the
+/// derive writes `(&&Used::<G>::NAMED).route()` with both traits in scope,
+/// which is resolved as [`Probe`](crate::text::Probe) is.
+#[doc(hidden)]
+pub struct Used<G>(PhantomData<fn() -> G>);
+
+impl<G: Commands> Used<G> {
+    /// The group `G`.
+    pub const NAMED: Used<G> = Used(PhantomData);
+}
+
+/// The route to a group of a model.
+#[doc(hidden)]
+pub trait OfModel {
+    /// The route.
+    fn route(&self) -> Route;
+}
+
+impl<G: ModelCommands> OfModel for &Used<G> {
+    fn route(&self) -> Route {
+        Route::model::<G>()
+    }
+}
+
+/// The route to any other group, which a component has.
+#[doc(hidden)]
+pub trait OfHolder {
+    /// The route.
+    fn route(&self) -> Route;
+}
+
+impl<G: Commands> OfHolder for Used<G> {
+    fn route(&self) -> Route {
+        Route::holder::<G>()
     }
 }
 
@@ -734,6 +788,9 @@ pub struct Attributes {
     /// Its game controller buttons (`#[command(gamepad = ..)]`, section
     /// 16.8), as its shortcuts are its keyboard's.
     pub gamepad: &'static [&'static str],
+    /// Its shortcuts do nothing while the focus is in a text control, which
+    /// a screen reader is told.
+    pub not_while_typing: bool,
 }
 
 /// The type a command answers with, which `cx.reply` is checked against
@@ -812,6 +869,7 @@ impl Attributes {
             icon: None,
             global_shortcut: None,
             gamepad: &[],
+            not_while_typing: false,
         }
     }
 
@@ -932,6 +990,16 @@ impl Attributes {
     #[must_use]
     pub const fn gamepad(mut self, buttons: &'static [&'static str]) -> Attributes {
         self.gamepad = buttons;
+        self
+    }
+
+    /// Its shortcuts do nothing while the focus is in a text control, for a
+    /// command on something else that is selected in the window: a person
+    /// who types means the text. A screen reader is told so, and the key goes
+    /// no further.
+    #[must_use]
+    pub const fn not_while_typing(mut self) -> Attributes {
+        self.not_while_typing = true;
         self
     }
 

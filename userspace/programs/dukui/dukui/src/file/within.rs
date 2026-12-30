@@ -9,7 +9,7 @@
 //! had not ended. On Dukovo the app's sandbox says which files it reaches.
 //! Elsewhere nothing would keep a recording's app from the developer's own
 //! files, so that its calls refuse every path outside of the folders that
-//! were made for the run.
+//! were made for the run. So do those of a preview that runs alive.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
@@ -26,19 +26,19 @@ static WITHIN: OnceLock<PathBuf> = OnceLock::new();
 /// that is not in `folder`. That holds for good: another folder given later
 /// changes nothing.
 #[cfg_attr(
-    not(any(test, all(feature = "window", not(any(target_os = "radix", target_os = "macos"))))),
+    not(any(test, feature = "preview")),
     expect(dead_code, reason = "only a developer's computer runs an app with no sandbox")
 )]
 pub(crate) fn keep_within(folder: PathBuf) {
     let folder = WITHIN.get_or_init(|| folder);
     log::info(format_args!(
-        "the app began with a recording, so it reaches no file outside of {}",
+        "the app's file calls reach nothing outside of {}, which was made for the run",
         folder.display()
     ));
 }
 
 /// Refuses `path` if it leads out of the folder that calls stay within.
-pub(super) fn reaches(path: &Path) -> Result<(), FileError> {
+pub(crate) fn reaches(path: &Path) -> Result<(), FileError> {
     match WITHIN.get() {
         Some(folder) if !is_in(path, folder) => Err(FileError::of(FileErrorKind::Denied)),
         _ => Ok(()),
@@ -72,6 +72,7 @@ mod tests {
 
     use super::*;
     use crate::FileToken;
+    use crate::file::rename_to_a_free_name;
     use crate::file::tests::Folder;
 
     #[test]
@@ -123,6 +124,9 @@ mod tests {
         assert!(FileRef::handed(root.join("theirs.txt")).handle().is_none());
         denied(FileRef::at(root.join("run/../new.txt")).write_blocking(b"new").unwrap_err());
         denied(FileToken::open_blocking(&kept).unwrap_err());
+        for (from, to) in [("theirs.txt", "run/theirs.txt"), ("run/mine.txt", "new.txt")] {
+            denied(rename_to_a_free_name(&root.join(from), &root.join(to)).unwrap_err());
+        }
 
         let saved = FileRef::chosen(root.join("saved.jsonl"));
         write_for_developer(&saved, b"saved").unwrap();

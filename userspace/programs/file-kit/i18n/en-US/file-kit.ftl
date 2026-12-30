@@ -36,6 +36,8 @@ file-kit-line-pin-tab = Pin
 file-kit-line-unpin-tab = Unpin
 file-kit-line-duplicate-tab = Duplicate
 file-kit-line-tab-to-window = Move to a new window
+file-kit-line-tab-left = Move to the left
+file-kit-line-tab-right = Move to the right
 file-kit-line-tab-beside = Put beside this one
 file-kit-line-sides-to-tabs = Make the two sides tabs
 file-kit-line-back = Back
@@ -90,6 +92,7 @@ file-kit-line-copy-beside = Copy to the other side
 file-kit-line-move-beside = Move to the other side
 file-kit-line-duplicate = Duplicate
 file-kit-line-make-link = Make a link
+file-kit-line-put-on-desktop = Put on the desktop
 file-kit-line-new-folder = Folder
 file-kit-line-new-folder-with-these = New folder with these
 file-kit-line-use-as-template = Use as a template
@@ -106,6 +109,7 @@ file-kit-line-put-this-back = { $count ->
 file-kit-line-empty-trash = Empty the Trash…
 file-kit-line-select-all = Select all
 file-kit-line-select-others = Choose the others
+file-kit-line-select-kind = Choose all of this kind
 file-kit-line-select-by-name = Choose by name…
 file-kit-line-larger = Larger
 file-kit-line-smaller = Smaller
@@ -612,6 +616,8 @@ file-kit-held-other = It cannot go on: { $why }
 
 file-kit-ended-back = Undone: { $what }
 file-kit-ended-stopped = Stopped after { $done } of { $of }
+# "Meander was installed. meander.dkv moved to the Trash".
+file-kit-ended-after = { $before }. { $done }
 file-kit-ended-checked = { $done } and checked
 file-kit-ended-some-checked = { $done }, { $count } of them checked
 file-kit-ended-some-copied = { $done ->
@@ -681,6 +687,7 @@ file-kit-why-unreadable = It cannot be read. The drive may be failing
 file-kit-why-full = There is no room
 file-kit-why-read-only = It can only be read there
 file-kit-why-name = Its name cannot be used there
+file-kit-why-unnamed = Its name cannot be read here, so it cannot be opened
 file-kit-why-too-large = It is too large for that drive
 file-kit-why-in-use = A program is using it
 file-kit-why-changed = It was changed since
@@ -694,6 +701,8 @@ file-kit-why-too-deep = Its path is too long
 file-kit-why-differs = What was written is not what was read. The drive may be failing
 file-kit-why-drive-gone = The drive was taken out
 file-kit-why-server-gone = The other computer does not answer
+file-kit-why-not-back = Not all that was packed into it is back
+
 # What a new archive is called when several things go into it, before its
 # ending: “Taxes 2026 and more.zip”.
 file-kit-archive-and-more = { $name } and more
@@ -702,6 +711,7 @@ file-kit-archive-locked = It needs another password
 file-kit-archive-method = It was packed in a way that cannot be read
 file-kit-archive-outside = It would have gone outside the folder
 file-kit-archive-swells = There is far more in it than an archive of its size should have
+file-kit-archive-too-many = There are too many files for one ZIP file: TAR.ZST holds them
 file-kit-why-other = { $words }
 
 ## Why something cannot be moved, renamed or deleted by hand
@@ -714,6 +724,7 @@ file-kit-kept-device = Only the other computer or the phone itself can change th
 
 ## Why docd did not take what it was asked
 
+file-kit-refused-handed = The app that asks has files there, and only you give an app its files
 file-kit-refused-not-last = Something else was done since
 file-kit-refused-not-allowed = An administrator did not allow it
 file-kit-refused-no-administrator = Only an administrator can do this
@@ -829,6 +840,16 @@ file-kit-search-unread = { $count ->
     [one] { $count } file is not read yet and was looked at by name alone.
    *[other] { $count } files are not read yet and were looked at by name alone.
 }
+file-kit-search-unlisted = { $count ->
+    [one] { $first } could not be read.
+   *[other] { $count } folders could not be read, the first of them { $first }.
+}
+file-kit-search-unproved = { $count ->
+    [one] { $count } file was not read for the words in quotes.
+   *[other] { $count } files were not read for the words in quotes.
+}
+# Two of the notes above, one after the other.
+file-kit-search-and-note = { $these } { $next }
 
 ## Files and folders as they were.
 

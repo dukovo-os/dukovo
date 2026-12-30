@@ -69,7 +69,9 @@ _target/userspace/_).
 	Sleuth Kit, btrfs-progs, e2fsprogs, the tools that build
 	the ports (Clang 20 or later with compiler-rt's builtins, LLD, LLVM's
 	tools, Meson 1.3 or later, Ninja, *localedef*, git, curl and patch,
-	the last two of which the kernel's patched crates need too), scdoc,
+	the last two of which the kernel's patched crates need too), the
+	libraries that Python's port builds a Python for the host with (zlib,
+	OpenSSL, libffi, bzip2 and liblzma, with their headers), scdoc,
 	mandoc and mdBook. For anything missing, print the exact install
 	command for Debian, Ubuntu, Fedora or Arch Linux. Also report whether KVM is usable (without it QEMU still works,
 	only slower), whether GDB is installed for *run --gdb*, and whether
@@ -228,7 +230,7 @@ _target/userspace/_).
 	that runs Cargo on a workspace does this first; run it before Cargo
 	commands of your own, such as cargo-deny's, which CI runs after it.
 
-*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_]] [*--local* _folder_] [*--channel* *stable*|*beta*]
+*sdk* [*--machine*] [*--index* *--keys* _folder_ [*--serial* _n_] [*--first*|*--renew*]] [*--local* _folder_]
 	Make the packages of the SDK of this tree, which *dukovo*(1) builds
 	apps with where there is no source tree (*dukovo-sdk*(7)), in
 	_out/sdk/_<number>: _rust_ and _dev_, each with a _licenses_ folder
@@ -254,7 +256,14 @@ _target/userspace/_).
 	for each release of _dukovo-os/sdk_. The keys are in _folder_:
 	_root.json_, which a person signed, and _ROLE.key_ for each role whose
 	secret half is a file; *--serial* adds the release key of that YubiKey.
-	What the folder's index lists already stays listed.
+	What the folder's index lists already stays listed, so the index that
+	is out has to be there; *--first* begins one that lists nothing yet. A
+	program that is listed is never replaced by another one of its version,
+	and each *dukovo* has to trust a root that is among the keys.
+
+	*--renew* signs the index that is out for another month, with nothing
+	packed. Whoever signs the releases does this every three weeks: once
+	an index is older than a month, no *dukovo* fetches from it.
 
 	*--local* makes such a repository in _folder_ of what is packed,
 	signed with keys made for it, for trying things, and prints the
@@ -775,8 +784,11 @@ _target/userspace/_).
 	file of a card that asks the person), *desktop-json* (the desktop's
 	settings file, read and changed one key at a time), *launchers* (the
 	apps in the desktop's menus, as bundles name them and as
-	*bundled*(8) lists them) and *own-launcher* (a person's own launcher,
-	as its file and as the command it starts).
+	*bundled*(8) lists them), *own-launcher* (a person's own launcher,
+	as its file and as the command it starts), *rubble-wall* (a wall
+	of the game Rubble Rebound, as people send each other),
+	*text-checks* (the Text editor's checks and tidying of a file) and
+	*text-schema* (a JSON Schema held against a file).
 	The TUF targets feed mutated metadata through the trusted-metadata
 	update with a fixed root, so that its signature checks run; a target
 	with an encoder checks that what it reads, it writes back and reads
@@ -1866,8 +1878,9 @@ _target/userspace/_).
 		Tests that install the catalog's bundles are in one share, as the
 		first of them in a run packs the bundles, and so are those of
 		DukUI's windows, whose programs the first of them builds; tests
-		that together take longer than a share are split. CI
-		runs the boot tests in up to thirty-two jobs this way. It needs
+		that together take longer than a share are in as few shares as
+		hold them. CI
+		runs the boot tests in up to thirty-six jobs this way. It needs
 		*boot*.
 
 	*--affected* _commit_
@@ -1888,7 +1901,7 @@ _target/userspace/_).
 	*--plan*
 		With *--affected*, run nothing: print how many of CI's machines
 		the chosen tests need, one for each ten minutes of them by
-		_times.txt_ and at most thirty-two, as _parts=_ and _shards=_
+		_times.txt_ and at most thirty-six, as _parts=_ and _shards=_
 		lines for _$GITHUB_OUTPUT_.
 
 	*--list*
@@ -3280,11 +3293,12 @@ _target/userspace/_).
 		The folder to write the site into.
 
 *earlier-settings* [*--check*]
-	Write the default settings that each release from 0.15.0 on shipped,
-	from its tag, to _userspace/earlier-settings/VERSION_. They go with the
-	image, so that an update knows a setting that nobody edited from one
-	that the administrator did (ADR 1362). Run it after a release is
-	tagged, and commit what it writes.
+	Write the default settings that each release from 0.15.0 to
+	1.0.0-alpha.1 shipped, from its tag, to
+	_userspace/earlier-settings/VERSION_. They go with the image, so that
+	an update knows a setting that nobody edited from one that the
+	administrator did (ADR 1362). A system of a later release keeps a
+	record of what it was shipped, so a new release adds none.
 
 	*--check*
 		Write nothing, and fail if a tag's are missing, as CI does.
@@ -3533,12 +3547,17 @@ _recipe.toml_
 	packing does not check for their libraries (ADR 0900); and
 	*runs_with*, _your-access_ (the default, as command-line tools run)
 	or _sandbox_, for commands that run in the bundle's sandbox with what
-	its permissions give, as the desktop's games do (ADR 0950); its
+	its permissions give; its
 	*short_name* and *arguments_reach_data*, as *manifest.json*(5) has
 	them; and *[bundle.actions]*, with the *description*, *kinds* and
 	*client* that _bundle.toml_ has (see *app*), for an app whose
 	_commands_ and _skills_ folders give the *actions* of its manifest
-	(ADR 1044).
+	(ADR 1044). A bundle made from an app's project in this repository
+	names the project's folder with *app* and says only its *id*, its
+	*name*, its command and what it *links*: the rest comes from the
+	project, as *dukovo pack* takes it (ADR 1320), and the project's
+	_Cargo.toml_ may name no path, no git address and no crate that only
+	this repository has.
 
 _patches/\*.patch_
 	Changes to the source, applied in name order with *patch -p1*. Each
@@ -4239,7 +4258,7 @@ Build the image and write it to a USB stick. Check the device name with
 ```
 ./ob image
 lsblk -d -o NAME,SIZE,MODEL,TRAN
-sudo dd if=out/dukovo-1.0.0-alpha.1-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
+sudo dd if=out/dukovo-1.0.0-alpha.2-x86_64.img of=/dev/sdX bs=4M conv=fsync status=progress
 ```
 
 Graphical alternatives that write the same image are balenaEtcher, GNOME

@@ -26,6 +26,7 @@
 # is not run.
 ext/recover/recover1.test
 test/attach4.test
+test/backupnpage.test
 test/busy2.test
 test/chunksize.test
 test/cksumvfs.test

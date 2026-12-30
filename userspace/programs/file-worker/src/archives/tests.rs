@@ -333,6 +333,11 @@ fn rar(extra: &[u8]) -> Vec<u8> {
 /// A 7Z file whose members are each in a block of its own, stored as they
 /// are. None is longer than 127 bytes.
 fn seven_z(members: &[(&str, &[u8])]) -> Vec<u8> {
+    seven_z_with(members, None)
+}
+
+/// The same, with the `attributes` that each member has, if it says any.
+fn seven_z_with(members: &[(&str, &[u8])], attributes: Option<u32>) -> Vec<u8> {
     let count = members.len() as u8;
     let sizes = || members.iter().map(|(_, bytes)| bytes.len() as u8);
     let mut names = Vec::new();
@@ -351,6 +356,11 @@ fn seven_z(members: &[(&str, &[u8])]) -> Vec<u8> {
     }
     header.extend([0, 8, 0, 0, 5, count, 17, names.len() as u8 + 1, 0]);
     header.extend(names);
+    if let Some(attributes) = attributes {
+        // All have them, and they are here.
+        header.extend([21, 2 + 4 * count, 1, 0]);
+        members.iter().for_each(|_| header.extend(attributes.to_le_bytes()));
+    }
     header.extend([0, 0]);
     let packed: Vec<u8> = members.iter().flat_map(|(_, bytes)| bytes.iter().copied()).collect();
     let mut start = (packed.len() as u64).to_le_bytes().to_vec();
@@ -415,6 +425,20 @@ fn all(name: &str, bytes: &[u8], password: Option<&str>) -> Result<Vec<Unpacked>
 
 fn paths(things: &[Unpacked]) -> Vec<String> {
     things.iter().map(|(thing, _)| String::from_utf8_lossy(&thing.path).into_owned()).collect()
+}
+
+#[test]
+fn a_backslash_of_a_unix_is_a_letter_of_a_name_in_a_7z_file() {
+    let of = |name, attributes| {
+        let file = seven_z_with(&[(name, b"hi")], attributes);
+        paths(&all("a.7z", &file, None).unwrap())
+    };
+    // A plain file with the mode of a Unix, and one of Windows.
+    assert_eq!(of("a\\b", Some(0o100_644 << 16 | 0x8020)), ["a\\b"]);
+    assert_eq!(of("a\\b", Some(0x20)), ["a/b"]);
+    assert_eq!(of("a\\b", None), ["a/b"]);
+    // What has both kinds has its folders said already.
+    assert_eq!(of("d/a\\b", None), ["d/a\\b"]);
 }
 
 fn hello(name: &str, bytes: &[u8], path: &str) {

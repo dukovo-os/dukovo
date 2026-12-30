@@ -10,6 +10,7 @@
 
 use std::sync::Arc;
 
+use super::stored::Instead;
 use super::{EditBy, Queued, Runtime};
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -21,7 +22,7 @@ use crate::recording::kept::{Own, Unfit};
 use crate::recording::past::{CHECKED, Past};
 use crate::recording::play::{GoesOn, Misfit, Player};
 use crate::rng::Rng;
-use crate::system::time_settings;
+use crate::system::{WindowTraits, time_settings};
 use crate::task::tasks::Outcome;
 use crate::{DateTime, Origin, log};
 
@@ -67,6 +68,10 @@ impl Runtime {
         self.input.clear();
         self.later.clear();
         self.now = (self.clock)();
+        if !whole && matches!(goes_on, GoesOn::AsNext | GoesOn::Apart) {
+            // What the app made after this part had the numbers that follow.
+            self.rng = Rng::from_system();
+        }
         // The times of the runs of edits are the recording's.
         for step in &mut self.history {
             step.run = None;
@@ -233,6 +238,7 @@ impl Runtime {
         self.edit_asks.clear();
         self.scroll_asks.clear();
         self.menu_asks.clear();
+        self.picture_asks.clear();
         self.announcements.clear();
         self.bars.clear();
         self.feedback.clear();
@@ -300,15 +306,24 @@ impl Runtime {
                 let root = self.root_of(*window)?;
                 self.set_hidden(root, *hidden);
             }
-            Input::Class { window, size, idiom } => {
+            Input::Class { window, size, idiom, full_screen } => {
                 let root = self.root_of(*window)?;
-                self.set_window_class(root, *size, *idiom);
+                let (size, idiom, full_screen) = (*size, *idiom, *full_screen);
+                let traits = WindowTraits { class: size, idiom, full_screen };
+                self.set_window_traits(root, traits);
             }
             Input::Use(window) => {
                 let root = self.root_of(*window)?;
                 self.window_used(root);
             }
             Input::EndRun => self.end_run(),
+            Input::Stored { model, holds } => {
+                if let (Address::Model(model), Ok(table)) =
+                    (self.found(model, None)?, holds.parse())
+                {
+                    self.take_stored(model, Instead::Recorded(table));
+                }
+            }
             Input::Picked(window) => {
                 let root = self.root_of(*window)?;
                 self.emoji_asks.retain(|(window, _)| *window != root);
@@ -342,6 +357,10 @@ impl Runtime {
                 let (_, pick) = self.emoji_asks.remove(pick.ok_or_else(not_asked)?);
                 let (to, _, chain) = pick.answer(None);
                 (to, chain)
+            }
+            Asked::Print { window } => {
+                let root = self.root_of(*window)?;
+                self.take_print(root).ok_or_else(not_asked)?
             }
         };
         let command = self.read_told(to, told)?;

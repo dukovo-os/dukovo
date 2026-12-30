@@ -8,8 +8,9 @@
 
 #![forbid(unsafe_code)]
 
+use dukui::gpu::{CanvasContent, Next, Redraw, RenderFrame};
 use dukui::prelude::*;
-use dukui::{PermissionRequest, PermissionState};
+use dukui::{FileRef, PermissionRequest, PermissionState};
 
 /// Counts who comes in, and asks for the camera.
 #[derive(Default)]
@@ -113,6 +114,46 @@ fn uneasy() -> Uneasy {
     Uneasy { again: std::env::var_os("DUKUI_PREVIEW").is_some() }
 }
 
+/// Writes the file that [`FILE`] names, and says how that went.
+struct Writing {
+    wrote: Option<bool>,
+}
+
+/// Names a file, for the preview that writes one.
+const FILE: &str = "DUKUI_TEST_FILE";
+
+#[derive(Commands)]
+enum WritingCommand {
+    /// The file was written, or not.
+    #[command(internal)]
+    Wrote(bool),
+}
+
+impl Component for Writing {
+    type Command = WritingCommand;
+
+    fn view(&self) -> Element<WritingCommand> {
+        let words = self.wrote.map_or("no file", |wrote| if wrote { "written" } else { "refused" });
+        text(Text::data(words)).into_element()
+    }
+
+    fn start(&self, cx: &mut Cx<Self>) {
+        if let Some(file) = std::env::var_os(FILE).map(FileRef::at) {
+            let write = move || file.write_blocking(b"written").is_ok();
+            cx.spawn_blocking(write, WritingCommand::Wrote);
+        }
+    }
+
+    fn run(&mut self, WritingCommand::Wrote(wrote): WritingCommand, _cx: &mut Cx<Self>) {
+        self.wrote = Some(wrote);
+    }
+}
+
+#[dukui::preview]
+fn writing() -> Writing {
+    Writing { wrote: None }
+}
+
 /// Words beside work that no command tells the end of.
 struct Busy {
     does: Work,
@@ -178,6 +219,65 @@ fn drawing_on() -> Busy {
     Busy { does: Work::Draws(60 * 60 * 60) }
 }
 
+/// A game that never ends: a line that is a pixel longer in each frame.
+struct Lines;
+
+#[derive(Commands)]
+enum LinesCommand {}
+
+impl Component for Lines {
+    type Command = LinesCommand;
+
+    fn view(&self) -> Element<LinesCommand> {
+        game_canvas::<Longer>(Field { seed: 7 })
+            .recorded()
+            .describe(Text::verbatim("It grows"))
+            .accessible_name(Text::verbatim("The line"))
+            .width(Length::Fixed(300.0))
+            .height(Length::Fixed(40.0))
+            .into_element()
+    }
+
+    fn run(&mut self, command: LinesCommand, _cx: &mut Cx<Self>) {
+        match command {}
+    }
+}
+
+/// What the game begins from.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Field {
+    seed: u64,
+}
+
+struct Longer {
+    length: f64,
+}
+
+impl CanvasContent for Longer {
+    type Input = Field;
+    type Command = LinesCommand;
+
+    fn new(_field: &Field) -> Longer {
+        Longer { length: 0.0 }
+    }
+
+    fn update(&mut self, _field: &Field) -> Redraw {
+        Redraw::Yes
+    }
+
+    fn render(&mut self, frame: &mut RenderFrame<LinesCommand>, painter: &mut Painter) -> Next {
+        self.length = (self.length + 1.0) % frame.size().width;
+        let line = Rect::new(Point::new(0.0, 0.0), dukui::layout::Size::new(self.length, 9.0));
+        painter.fill(&line, Color::rgb8(255, 0, 0));
+        Next::Frame
+    }
+}
+
+#[dukui::preview]
+fn lines() -> Lines {
+    Lines
+}
+
 #[cfg(feature = "preview")]
 mod asked {
     use std::collections::BTreeMap;
@@ -189,6 +289,7 @@ mod asked {
     use std::time::Duration;
 
     use accesskit::{Action, ActionRequest, NodeId, TreeId};
+    use dukui_host::game::{Game, Plays};
     use dukui_host::report::{Ask, Finding, HOME, LIST, LIVE, Listed, MODE, Seen, Told, Variant};
     use dukui_host::shown::{Allowed, LONG_WORDS, Shown};
     use dukui_host::wire::{Heard, Receiver, Say, Sender, Tell};
@@ -196,6 +297,8 @@ mod asked {
     use dukui_platform::{
         Area, Button, Key, KeyEvent, Modifiers, PointerKind, Scheme, Size, WindowId,
     };
+
+    use super::FILE;
 
     /// This program, asked `mode` of the preview tests named by `filter`.
     fn program(mode: &str, filter: &str) -> Command {
@@ -212,8 +315,17 @@ mod asked {
         let mut listed: Vec<Listed> = out.lines().filter_map(Listed::read).collect();
         listed.sort_by_key(|one| one.line);
         let names: Vec<&str> = listed.iter().map(|one| one.name.as_str()).collect();
-        let all =
-            ["At seven", "The app itself", "Broken", "Uneasy", "Waiting", "Drawing", "Drawing on"];
+        let all = [
+            "At seven",
+            "The app itself",
+            "Broken",
+            "Uneasy",
+            "Writing",
+            "Waiting",
+            "Drawing",
+            "Drawing on",
+            "Lines",
+        ];
         assert_eq!(names, all);
         assert_eq!(listed[0].test, "at_seven::dukui_preview");
         assert!(listed[0].file.ends_with("tests/preview.rs"), "{:?}", listed[0].file);
@@ -355,6 +467,49 @@ mod asked {
     }
 
     /// Presses the left button at (`x`, `y`) and lets it go.
+    /// Has the game of `live` do `plays`, and gives how it is once that is so
+    /// as `wanted` says.
+    fn game(live: &mut Live, plays: Option<Plays>, wanted: impl Fn(&Game) -> bool) -> Game {
+        if let Some(plays) = plays {
+            live.to.tell(&Tell::Game(plays)).unwrap();
+        }
+        live.until(|said| match said {
+            Say::Game(Some(game)) if wanted(game) => Some((**game).clone()),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_game_is_held_and_goes_back_under_the_bar_of_the_window() {
+        let mut live = Live::start("lines::dukui_preview", &Shown::default());
+        let area = live.window();
+        let on = game(&mut live, None, |game| game.frame > 20);
+        assert!(on.plays && on.speed == 100 && on.first == 1 && on.last == on.frame);
+        assert_eq!(on.seed.as_deref(), Some("7"));
+        assert!(!on.parts.is_empty() && on.share > 0.0 && on.share < 0.5, "{on:?}");
+
+        // How long the line is in the picture that shows.
+        let long = |picture: &[u32]| {
+            let from = |at: i32| usize::try_from(at).unwrap();
+            let rows = picture.as_chunks::<900>().0.iter().skip(from(area.y));
+            let red = |row: &[u32; 900]| {
+                row.iter().filter(|pixel| **pixel & 0xff_ffff == 0xff_0000).count()
+            };
+            rows.map(red).max().unwrap_or(0) as u64
+        };
+        let held = game(&mut live, Some(Plays::On(false)), |game| !game.plays);
+        live.shows(|picture| long(picture) == held.frame);
+        let back = held.frame - 15;
+        game(&mut live, Some(Plays::At(back)), |game| game.frame == back && game.last == held.last);
+        live.shows(|picture| long(picture) == back);
+        game(&mut live, Some(Plays::Next), |game| game.frame == back + 1);
+        live.shows(|picture| long(picture) == back + 1);
+        let again = game(&mut live, Some(Plays::Again), |game| game.last == 1);
+        assert!(!again.plays && again.frame == 1);
+        live.shows(|picture| long(picture) == 1);
+        live.end();
+    }
+
     fn click(live: &mut Live, x: f64, y: f64) {
         let modifiers = Modifiers::default();
         let button = |pressed| PointerKind::Button { button: Button::Primary, pressed };
@@ -384,6 +539,25 @@ mod asked {
         live.to.tell(&Tell::Answer { question, allow: true, once: false }).unwrap();
         live.shows(|picture| picture != before);
         live.end();
+    }
+
+    #[test]
+    fn a_preview_writes_no_file_but_those_made_for_it() {
+        let folder = folder("files");
+        let theirs = folder.join("theirs.txt");
+        std::fs::write(&theirs, "theirs").unwrap();
+        let mine = folder.join("run/home/Documents/mine.txt");
+        for (file, said) in [(&theirs, "refused"), (&mine, "written")] {
+            let mut program = program(LIVE, "writing::dukui_preview");
+            program.env(HOME, folder.join("run")).env(FILE, file);
+            let mut live = Live::begin(program, &Shown::default(), None);
+            live.to.tell(&Tell::Input(Input::Read(true))).unwrap();
+            live.says(said);
+            live.end();
+        }
+        assert_eq!(std::fs::read(&theirs).unwrap(), b"theirs");
+        assert_eq!(std::fs::read(&mine).unwrap(), b"written");
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     /// The app as the window starts it, with its files in `home`.

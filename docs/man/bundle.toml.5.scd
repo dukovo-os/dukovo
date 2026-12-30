@@ -53,14 +53,46 @@ for an app built in the tree.
 
 *sdk* = _"1.0"_
 	The SDK the app is built with, which is the release of Dukovo it
-	belongs to. It becomes the manifest's *requires_os*, so that
-	*bundle*(1) refuses to install the app on an older release.
+	belongs to, or a beta of one: _"1.1-beta.1"_. The release becomes the
+	manifest's *requires_os*, so that *bundle*(1) refuses to install the
+	app on an older one.
 	Required, except for an app that *ob app* builds in the tree.
 
 *kind* = _"app"_ | _"command"_ | _"service"_ | _"files"_
 	What the app is: _app_, the default, has windows and is started from
 	the desktop; _command_ is a program of the terminal; _service_ runs
 	in the background; _files_ has no program, only files for others.
+
+*app* = _table_
+	What a *kind* = _"app"_ says of how it is found and used:
+
+	*keywords* = [_"word"_, ...]
+		Words that people find the app by besides its name, when they
+		type in the Super menu: at most 16 of at most 32
+		characters.
+
+	*terminal* = _true_ | _false_
+		Whether the app works in a terminal too, as a game that plays
+		in text where there is no desktop does; _false_ unless given.
+		The app's name is a command either way, the last part of its
+		ID, and its arguments and the terminal's standard input, output
+		and error are the program's. With _true_, *display* is
+		optional unless *permissions* says _need = "required"_, and
+		where it is, the install sheet says that the app works in a
+		terminal too.
+		A program that may run with no desktop asks
+		*dukui::can_show_windows* before it launches its window, and
+		answers _--help_ without one: *dukovo check* tries that
+		(*dukovo-check*(7)), and *dukovo run --text* runs it at your
+		own terminal (*dukovo*(1)). A Dukovo whose *bundle* does not
+		know the key refuses the bundle, as it refuses any manifest
+		with a field it does not know.
+
+```
+[app]
+keywords = ["snake", "maze"]
+terminal = true
+```
 
 *short_name* = _"name"_
 	What the names of the app's actions start with for AI clients, as in

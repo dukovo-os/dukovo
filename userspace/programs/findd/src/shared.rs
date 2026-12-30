@@ -6,7 +6,9 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, RwLock, RwLockReadGuard, Weak,
+};
 use std::time::{Duration, Instant};
 
 use finding::ask::Status;
@@ -41,6 +43,10 @@ pub struct Shared {
     hears: Mutex<Vec<Weak<dyn Hears>>>,
     /// Which database it is, counted from 1; 0 while there is none.
     database: AtomicU64,
+    /// Whether the keeper looked for the index since findd was started, and
+    /// who is told once it did.
+    is_looked_for: Mutex<bool>,
+    looked: Condvar,
     /// How often the words of the index changed.
     words: AtomicU64,
     shelf: RwLock<Option<Shelf>>,
@@ -77,6 +83,8 @@ impl Shared {
             status: Mutex::default(),
             hears: Mutex::default(),
             database: AtomicU64::new(0),
+            is_looked_for: Mutex::default(),
+            looked: Condvar::new(),
             words: AtomicU64::new(0),
             shelf: RwLock::default(),
             asked: Mutex::default(),
@@ -109,6 +117,19 @@ impl Shared {
         self.database.store(number, Ordering::Release);
         // Last: from here on none of an older one is kept.
         self.drop_shelf();
+    }
+
+    /// Notes that the keeper opened the index, or knows that there is none.
+    pub fn looked_for(&self) {
+        *lock(&self.is_looked_for) = true;
+        self.looked.notify_all();
+    }
+
+    /// Waits until [`Shared::looked_for`], for `most` at the most.
+    pub fn wait_for_index(&self, most: Duration) {
+        let is_looked_for = lock(&self.is_looked_for);
+        // Past that time the answer is one without an index.
+        let _ = self.looked.wait_timeout_while(is_looked_for, most, |is| !*is);
     }
 
     /// How often the words of the index changed so far.

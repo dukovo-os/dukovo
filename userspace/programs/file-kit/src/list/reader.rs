@@ -31,6 +31,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_job::why::why;
+use file_work::names::is_unread;
 use file_work::said::Why;
 use libc::mode_t;
 use sysapi::dir::Dir;
@@ -686,6 +687,8 @@ impl<'a> Reader<'a> {
         row.ask = false;
         let (what, mut facts) = match found {
             Ok(Some(found)) => found,
+            // It is there, and all that can be said of it is that.
+            Ok(None) if is_unread(name) => return None,
             Ok(None) => {
                 self.rows.remove(name);
                 self.counter.leave_out(name);

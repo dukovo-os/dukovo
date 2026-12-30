@@ -6,17 +6,18 @@
 //! view stands in the dialog the host shows, and its answer goes to the
 //! component that asked. The chooser it saves with opens over it.
 
+use std::any::TypeId;
 use std::collections::HashMap;
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use super::chooser::part_node;
+use super::noting::Asking;
 use super::{Instance, Root, Runtime};
 use crate::chain::{Chain, DialogKind};
 use crate::command::{AnyCommand, Commands, Route};
 use crate::component::AnyComponent;
-use crate::deferred::{Idiom, SizeClass};
 use crate::dialog::{Open, Press, hosting};
 use crate::element::{Act, Element, Node};
 use crate::file::service::Service;
@@ -25,6 +26,7 @@ use crate::keep::Here;
 use crate::log;
 use crate::print::dialog::{Cmd, Sheet};
 use crate::print::{PrintJob, PrintOutcome};
+use crate::system::WindowTraits;
 
 /// Builds the asking component's command from how the sheet ended.
 type Reply = Box<dyn FnOnce(PrintOutcome) -> Box<dyn AnyCommand>>;
@@ -109,12 +111,13 @@ impl Runtime {
             component: sheet(job, self.service().cloned()),
             hidden: false,
             viewed: false,
-            class: (SizeClass::Regular, Idiom::Desk),
+            traits: WindowTraits::PLAIN,
             here: Here::default(),
             peek: false,
         };
         self.roots.insert(id, root);
-        let instance = Instance::new(None, window, 0, std::any::type_name::<Sheet>());
+        let instance =
+            Instance::new(None, window, 0, std::any::type_name::<Sheet>(), TypeId::of::<Cmd>());
         self.instances.insert(id, instance);
         self.prints.0.insert(window, Shown { instance: id, by, node: None });
         self.start_instance(id);
@@ -131,6 +134,7 @@ impl Runtime {
         };
         if let Some(By { asker, chain, reply }) = self.end_print(window) {
             let command = chain.making(|| reply(outcome));
+            self.note_answer(Asking::Print { window }, asker, &*command);
             self.send_answer(asker, command, chain);
         }
         if let Some(root) = self.roots.get_mut(&window) {
@@ -141,6 +145,12 @@ impl Runtime {
     /// Ends the sheet over `window`, if there is one.
     pub(super) fn close_print(&mut self, window: InstanceId) {
         drop(self.end_print(window));
+    }
+
+    /// Ends the sheet over `window`, and gives who waits for its answer and
+    /// in which chain.
+    pub(super) fn take_print(&mut self, window: InstanceId) -> Option<(Address, Arc<Chain>)> {
+        self.end_print(window).map(|by| (by.asker, by.chain))
     }
 
     /// Ends the sheet over `window` and gives back who waits for it.
@@ -167,10 +177,12 @@ impl Runtime {
         {
             return Some(Rc::clone(node));
         }
-        let content = part_node(id, PART, Element::from_rc(self.with_parts(&view, id))).node;
+        let content =
+            part_node(id, PART, TypeId::of::<Cmd>(), Element::from_rc(self.with_parts(&view, id)))
+                .node;
         let dismissal = Act::new(Rc::new(Cmd::Cancel), Route::Own);
         let open = Open { content, dismissal: Some(Press::Act(dismissal)), step: 0 };
-        let node = part_node(id, PART, hosting::<()>(None, Some(open))).node;
+        let node = part_node(id, PART, TypeId::of::<Cmd>(), hosting::<()>(None, Some(open))).node;
         self.prints.0.get_mut(&window)?.node = Some((view, Rc::clone(&node)));
         Some(node)
     }

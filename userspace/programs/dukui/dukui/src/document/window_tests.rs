@@ -9,17 +9,16 @@ use std::time::Duration;
 use dukui_pdf::read::Pdf;
 
 use super::open::first_words;
-use super::tests_letter::{Cmd, Letter, all, app, button, press, says, titles, write};
+use super::tests_letter::{Cmd, Letter, all, app, button, opened_with, press, says, titles, write};
 use super::window::as_name;
 use crate::access::{Action, Role};
 use crate::controls::command_bar_of;
 use crate::file::service::stand_in::StandIn;
 use crate::menu::{self, item};
-use crate::opened::Opened;
 use crate::testing::{DialogKind, Ending, TestApp, TestFile};
 use crate::{
-    App, Component, Cx, Doc, DocState, Element, FileRef, IntoElement, Origin, SetsValue, StartPage,
-    Text, col, menu_bar, text, text_field,
+    App, Component, Cx, Doc, DocState, Element, IntoElement, SetsValue, StartPage, Text, col,
+    menu_bar, text, text_field,
 };
 
 /// Past the pause after which a change is written.
@@ -235,14 +234,9 @@ fn two_changes_of_one_file_are_the_persons_to_choose_from() {
 fn a_second_file_beside_one_that_was_handed_over_by_itself_is_asked_for() {
     let docd = StandIn::new(true);
     let theirs = docd.file("Trip.letter", b"Dear lake");
-    let ticket = docd.service.ticket(&[FileRef::at(&theirs)], true).unwrap();
-    let files = docd.service.take(ticket, true).unwrap();
-    let served = files[0].path();
-    let mut app = TestApp::new(app());
-    app.open(Opened { files, ..Opened::default() }, Origin::Person);
-    app.settle();
+    let (mut app, served) = opened_with(&docd, &theirs);
     write(&mut app, "!");
-    std::fs::write(&theirs, "Dear river").unwrap();
+    docd.write(&theirs, b"Dear river");
     app.advance(PAUSE);
     assert_eq!(app.window(0).doc_state(), DocState::Conflict);
     button(&mut app, "Keep both");
@@ -365,13 +359,17 @@ fn the_title_opens_a_sheet_that_renames_the_file() {
     write(&mut app, "!");
     app.advance(PAUSE);
     assert_eq!(std::fs::read(&renamed).unwrap(), b"Dear lake!");
-    // A press beside the sheet does as Enter does, and Escape leaves the name.
-    app.window(0).press_title();
-    says(&mut app, "Saved now. It saves by itself.");
-    app.type_text("Sea");
-    press(&mut app, "Escape");
-    app.expect_none(Role::TextField, "Name");
-    assert_eq!(titles(&mut app), ["Lake.letter"]);
+    // A press beside the sheet does as Enter does, and Escape leaves the
+    // name, wherever in the sheet the keyboard is.
+    for tabs in 0..4 {
+        app.window(0).press_title();
+        says(&mut app, "Saved now. It saves by itself.");
+        app.type_text("Sea");
+        (0..tabs).for_each(|_| press(&mut app, "Tab"));
+        press(&mut app, "Escape");
+        app.expect_none(Role::TextField, "Name");
+        assert_eq!(titles(&mut app), ["Lake.letter"], "after {tabs} Tabs");
+    }
 }
 
 #[test]
@@ -495,6 +493,25 @@ fn an_earlier_version_can_be_looked_at_and_taken_back() {
 }
 
 #[test]
+fn the_versions_name_the_computer_only_where_a_version_is_its_copy() {
+    let mut app = TestApp::new(app());
+    let trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, "!");
+    press(&mut app, "Ctrl+S");
+    app.run(super::commands::Cmd::Revert);
+    app.settle();
+    app.expect(Role::Label, "Saved in this app");
+    app.expect_none(Role::Label, "The computer's hourly copy");
+    app.expect_none(Role::Label, "Atlas shows the same list under Previous versions");
+    button(&mut app, "Done");
+    trip.write("Dear river");
+    app.keep_hourly_version(&trip);
+    app.run(super::commands::Cmd::Revert);
+    app.settle();
+    app.expect(Role::Label, "The computer's hourly copy");
+}
+
+#[test]
 fn a_copy_of_an_earlier_version_is_a_new_document() {
     let mut app = TestApp::new(app());
     let trip = app.open_document("Trip.letter", "Dear lake");
@@ -564,6 +581,21 @@ impl Component for Menued {
             self.0.edit().0.push_str(&words);
         }
     }
+}
+
+/// The person writes, the file is saved, and they go back to what it was.
+#[test]
+fn an_earlier_version_is_chosen_in_the_file_menu() {
+    let mut app = TestApp::new(App::new("org.example.letters").documents(Menued));
+    let _trip = app.open_document("Trip.letter", "Dear lake");
+    write(&mut app, ", more");
+    app.advance(PAUSE);
+    app.settle();
+    app.click(Role::MenuItem, "File");
+    app.settle();
+    app.click(Role::MenuItem, "Revert to…");
+    app.settle();
+    app.expect(Role::Button, "Older");
 }
 
 #[test]

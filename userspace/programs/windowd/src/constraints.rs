@@ -92,16 +92,24 @@ impl Held {
 /// `within` of it and may be held now. A constraint that is not in
 /// force yet is from here on, if the pointer is where its program asked
 /// for it.
+///
+/// A lock comes into force only for a pointer that `moves`, as a mouse does.
+/// One that a tablet, a virtual machine's window or a helper from afar puts
+/// at places tells of no motion of its own, and a program that locked it
+/// would hear nothing more: it goes on with the places instead.
 pub fn takes(
     surface: &WlSurface,
     pointer: &PointerHandle<Shell>,
     within: Point<f64, Logical>,
+    moves: bool,
 ) -> Option<Kind> {
     with_pointer_constraint(surface, pointer, |constraint| {
         let constraint = constraint?;
         if !constraint.is_active() {
             let asked = constraint.region();
-            if asked.is_some_and(|region| !region.contains(within.to_i32_floor::<i32>())) {
+            let elsewhere =
+                asked.is_some_and(|region| !region.contains(within.to_i32_floor::<i32>()));
+            if elsewhere || (!moves && matches!(&*constraint, PointerConstraint::Locked(_))) {
                 return None;
             }
             constraint.activate();

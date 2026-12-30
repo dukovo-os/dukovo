@@ -158,10 +158,17 @@ impl Polled {
     /// full barrier after (`WaitCount::wake_all`'s, for a pipe and an
     /// event queue). Only two loads while nobody polls or watches it.
     pub fn changed_by_rmw(&self) {
+        self.changed_over(0);
+    }
+
+    /// As [`Polled::changed_by_rmw`], for an event queue, over as many
+    /// others as `depth` says at the most, whose own change may be what
+    /// changed it: their `Polled`s' locks are then held (ADR 1402).
+    pub fn changed_over(&self, depth: u8) {
         if self.pollers.load(Ordering::SeqCst) == 0 && self.watched.load(Ordering::SeqCst) == 0 {
             return;
         }
-        let lists = self.lists.lock_irq();
+        let lists = self.lists.lock_irq_nested(depth);
         for poller in &lists.pollers {
             wake_poller(&poller.thread);
         }
@@ -220,6 +227,12 @@ impl Polled {
         }
     }
 
+    /// Calls `each` with each of its watches, with their lock held, over
+    /// `depth` others' as in [`Polled::changed_over`].
+    pub fn each_watch(&self, depth: u8, each: &mut dyn FnMut(&WatchRef)) {
+        self.lists.lock_irq_nested(depth).watches.iter().for_each(each);
+    }
+
     /// Adds `watch` to its watches, which its changes queue from then on,
     /// and lets go of those whose queue deleted them: a watch's last
     /// reference frees memory and gives back its charge, nothing more, so
@@ -230,7 +243,21 @@ impl Polled {
     /// no_memory when there is no room for one more.
     pub fn watch(&self, watch: &WatchRef) -> Result<()> {
         let tidy = |watches: &mut Vec<WatchRef, Kmalloc>| watches.retain(|held| !held.is_deleted());
-        self.push(|lists| &mut lists.watches, Polled::count_watches, watch.clone(), tidy)
+        self.push(|lists| &mut lists.watches, Polled::count_watches, watch.clone(), tidy)?;
+        self.give_room_back();
+        Ok(())
+    }
+
+    /// Lets go of its watches, for good: what they watch has gone.
+    pub fn let_go(&self) {
+        let watches = {
+            let mut lists = self.lists.lock_irq();
+            let none = Vec::new_in(HEAP.with(Flags::MAY_SLEEP));
+            let watches = core::mem::replace(&mut lists.watches, none);
+            self.count_watches(&lists);
+            watches
+        };
+        drop(watches);
     }
 
     /// Takes `watch` out of its watches, if it is there: its queue has
@@ -244,6 +271,38 @@ impl Polled {
             taken
         };
         drop(taken);
+        self.give_room_back();
+    }
+
+    /// Gives back most of the room for its watches, if they were many and
+    /// few are left: nobody is charged for room that no watch is in.
+    fn give_room_back(&self) {
+        let is_wide = |held: &Vec<WatchRef, Kmalloc>| {
+            held.capacity() > 64 && held.len() < held.capacity() / 4
+        };
+        let want = {
+            let lists = self.lists.lock_irq();
+            if !is_wide(&lists.watches) {
+                return;
+            }
+            lists.watches.len() * 2
+        };
+        let mut room = Vec::new_in(kmalloc());
+        if room.try_reserve_exact(want).is_err() {
+            return;
+        }
+        {
+            let mut lists = self.lists.lock_irq();
+            if !is_wide(&lists.watches) || lists.watches.len() > room.capacity() {
+                return;
+            }
+            while let Some(kept) = lists.watches.pop() {
+                // There is room for all, as was just looked at.
+                let _ = room.push_within_capacity(kept);
+            }
+            core::mem::swap(&mut lists.watches, &mut room);
+        }
+        drop(room);
     }
 
     /// Adds `thread`, about to wait in `poll`, to its pollers, which its
@@ -581,10 +640,10 @@ fn notification_events(notification: &Notification) -> u16 {
     (if set { READABLE } else { 0 }) | (if closed { HANG_UP } else { 0 })
 }
 
-/// What `queue` is ready for: readable while a watch waits for a look,
-/// though the look may find it no longer ready.
+/// What `queue` is ready for: readable while a wait on it would report
+/// something. The look may wait for the queue's lock.
 fn queue_events(queue: &EventQueue) -> u16 {
-    if queue.has_queued() { READABLE } else { 0 }
+    if queue.is_ready() { READABLE } else { 0 }
 }
 
 /// What an object borrowed from a locked space is ready for, if a look
@@ -595,7 +654,6 @@ fn peeked_events(peeked: Peeked<'_>) -> Option<u16> {
         Peeked::Ready => READABLE | WRITABLE,
         Peeked::File(file) => return file.at.node.poll_events(),
         Peeked::Notification(notification) => notification_events(notification),
-        Peeked::EventQueue(queue) => queue_events(queue),
         Peeked::Later => return None,
         Peeked::Other => 0,
     })

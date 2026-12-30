@@ -188,14 +188,26 @@ impl<P: Pipe> Phone<P> {
         Ok(())
     }
 
-    /// Deletes `handle`, a folder with all that is in it.
+    /// Deletes `handle`, a file or an empty folder. The device would delete
+    /// a folder with all that is in it, what it did not describe too, so it
+    /// is asked anew right before.
     ///
     /// # Errors
     ///
-    /// Why the device did not, or not all of it.
+    /// Why the device did not; [`Error::NotEmpty`] for a folder that it says
+    /// has something in it.
     pub fn delete(&mut self, handle: u32) -> Result<(), Error> {
         self.known(handle)?;
         let _ = self.finish(handle);
+        if let Some(&Object { is_folder: true, folder, .. }) = self.objects.get(&handle) {
+            match self.is_empty(Folder { storage: folder.storage, handle }) {
+                Ok(true) | Err(Error::Said(response::INVALID_OBJECT_HANDLE)) => {}
+                Ok(false) => return Err(Error::NotEmpty),
+                Err(error) => return Err(error),
+            }
+            // The session may be another by now, and its numbers with it.
+            self.known(handle)?;
+        }
         match self.session.ask(operation::DELETE_OBJECT, &[handle, 0]) {
             // It is gone already.
             Ok(_) | Err(Error::Said(response::INVALID_OBJECT_HANDLE)) => {

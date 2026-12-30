@@ -11,7 +11,8 @@
 //! out, selects and draws is never the secret's own characters. Each
 //! change the core makes is made to both and sent as the command `make`
 //! gave, with the value in its value field, together with the mark
-//! that runs the edits of one burst of typing into one undo step.
+//! that runs the edits of one burst of typing into one undo step. What
+//! Undo takes back in an app that keeps no such steps is in `steps.rs`.
 //!
 //! The control shows the value it is given: a value the view gives that
 //! it did not make (an undo's, a client's) replaces its text and keeps
@@ -32,18 +33,18 @@ use dukui_platform::{Key, Named};
 use dukui_render::geometry::{Path, Point, Rect, Size};
 use dukui_render::glyph::Antialias;
 use dukui_render::stroke::{Cap, StrokeStyle};
-use dukui_text::edit::{Changes, Selection, graphemes};
+use dukui_text::edit::{ChangeKind, Changes, Selection, graphemes};
 use dukui_text::{Laid, TextAlign, TextStyle};
 use dukui_tokens::Token;
 
-use super::super::look::{Shown, control_height, from_start, paint_cross, same_act};
-use super::draft::DraftSteps;
+use super::super::look::{DIMMED, Shown, control_height, from_start, paint_cross, same_act};
 use super::frame::{
     AREA_LINES, DRAFT_PAD, NATURAL_WIDTH, NoteKind, Notes, PAD_X, PAD_Y, free_before, ink,
     paint_box, text_box,
 };
-use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Rules, on_one_line};
+use super::input::{Input, Outcome, PASTE_CUT, PASTE_MOST, Plain, Rules, on_one_line};
 use super::number::Numbers;
+use super::steps::{FieldState, Steps};
 use super::suggestions::{
     Keyed, Offered, Suggesting, Suggestion, SuggestionSource, SuggestionsAsk, source,
 };
@@ -736,6 +737,8 @@ pub(super) struct LineWidget<V: Value> {
     size: Size,
     placeholder: Option<Arc<Laid>>,
     unit: Option<Arc<Laid>>,
+    /// The room of a space between the text and the unit after it.
+    unit_gap: f64,
     notes: Notes,
     /// The button of the field that is held down.
     held: Option<Part>,
@@ -745,8 +748,8 @@ pub(super) struct LineWidget<V: Value> {
     words: Rc<Translations>,
     /// Why the text is no value of a number field, while it is none.
     refusal: Option<Text>,
-    /// A rename draft's own undo and redo.
-    pub(super) draft: DraftSteps,
+    /// What Undo and Redo walk.
+    steps: Steps,
     /// The suggestions the field lists, when it has a method for them.
     suggesting: Option<Suggesting>,
     /// Whether the field reads right to left, which its list opens from.
@@ -787,12 +790,13 @@ impl<V: Value> LineWidget<V> {
             size: Size::default(),
             placeholder: None,
             unit: None,
+            unit_gap: 0.0,
             notes: Notes::default(),
             held: None,
             language: env.language(),
             words: Rc::clone(&env.translations),
             refusal: None,
-            draft: DraftSteps::default(),
+            steps: Steps::default(),
             suggesting: None,
             rtl: false,
         };
@@ -840,6 +844,47 @@ impl<V: Value> LineWidget<V> {
         let old = std::mem::replace(&mut self.text, shown);
         self.input.editing.reset(&old, &self.text);
         self.input.replaced(&self.text);
+    }
+
+    /// Makes `changes` as [`LineWidget::commit`] does, as a step of the
+    /// field that began with the selections `before`.
+    fn make(
+        &mut self,
+        cx: &mut EventCx<'_>,
+        changes: &Changes,
+        typed: &str,
+        before: Vec<Selection>,
+    ) {
+        let before = (self.text.clone(), before);
+        self.commit(cx, changes, typed);
+        if self.secret() {
+            self.steps.changed = true;
+        } else {
+            let typing = matches!(changes.kind, ChangeKind::Typing | ChangeKind::InputMethod);
+            self.steps.note(before, self.input.editing.selections(), typing);
+        }
+        if self.drafts() {
+            cx.draft_changed(self.text.clone());
+        }
+    }
+
+    /// Takes the field back a step, or forward one when `redo`, which sends
+    /// the app the text as any edit does.
+    fn walk(&mut self, cx: &mut EventCx<'_>, redo: bool) {
+        let now: FieldState = (self.text.clone(), self.input.editing.selections().to_vec());
+        let Some((text, selections)) = self.steps.walk(now, redo) else { return };
+        if self.drafts() {
+            let old = std::mem::replace(&mut self.text, text);
+            self.input.editing.reset(&old, &self.text);
+            cx.draft_changed(self.text.clone());
+        } else if let Outcome::Changed(changes) =
+            self.input.replace_all(cx, &self.text, self.rules(), &text)
+        {
+            self.commit(cx, &changes, "");
+        }
+        self.input.editing.select(selections, &self.text);
+        self.input.replaced(&self.text);
+        cx.relayout();
     }
 
     /// Makes `changes`, which the input made to the text, to the value
@@ -915,8 +960,9 @@ impl<V: Value> LineWidget<V> {
     /// Replaces all the text with `text`, as an edit of its own.
     fn replace_text(&mut self, cx: &mut EventCx<'_>, text: &str) {
         let rules = self.rules();
+        let before = self.input.editing.selections().to_vec();
         if let Outcome::Changed(changes) = self.input.replace_all(cx, &self.text, rules, text) {
-            self.commit(cx, &changes, "");
+            self.make(cx, &changes, "", before);
         }
     }
 
@@ -986,7 +1032,7 @@ impl<V: Value> LineWidget<V> {
             Look::Combo => (PAD_X, ARROW_BUTTON),
             Look::Line | Look::Area | Look::Number => (PAD_X, PAD_X),
         };
-        (start, end + self.unit.as_ref().map_or(0.0, |unit| unit.size().width))
+        (start, end + self.unit.as_ref().map_or(0.0, |unit| self.unit_gap + unit.size().width))
     }
 
     /// The box of the text in the field, in the direction the region reads.
@@ -1108,6 +1154,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         }
     }
 
+    fn opens_anew(&self) -> bool {
+        self.kind.selected.end > 0
+    }
+
     fn update(&mut self, element: &dyn ElementKind, cx: &mut UpdateCx<'_>) {
         let element: &dyn Any = element;
         let Some(kind) = element.downcast_ref::<LineKind<V>>() else { return };
@@ -1129,9 +1179,11 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         self.language = cx.env.language();
         if value_changed || rewritten {
             // A value the field did not make, as an undo's: each cursor
-            // keeps its line and column.
+            // keeps its line and column, and its own steps are of another
+            // text.
             self.value = kind.value.clone();
             self.refusal = None;
+            self.steps = Steps::default();
             self.show(&kind.value);
         }
         if kind.error.is_some()
@@ -1170,8 +1222,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
             size = Size::new(across, line + 2.0 * DRAFT_PAD);
         }
         let width = size.width;
+        self.unit_gap = 0.0;
         self.unit = self.kind.unit.as_ref().map(|unit| {
             let unit = cx.env().text(unit);
+            if spaced(&unit) {
+                // A space alone measures nothing, so it is taken from between
+                // two letters.
+                let wide = |words| cx.line(words, &TextStyle::body(), None).size().width;
+                self.unit_gap = wide("n n") - wide("nn");
+            }
             cx.line(&unit, &TextStyle::body(), None)
         });
         let notes = self.note_texts(cx.env());
@@ -1210,10 +1269,7 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let bounds = cx.bounds();
         let direction = cx.direction();
         let outer = Rect::new(bounds.origin, self.size);
-        let dim = match (self.shown.available, cx.high_contrast()) {
-            (true, _) | (false, true) => 1.0,
-            (false, false) => 0.55,
-        };
+        let dim = if self.shown.available { 1.0 } else { DIMMED };
         painter.opacity(dim, |painter| {
             // A number field's own refusal is drawn as an error is.
             let invalid = self.kind.error.is_some() || self.refusal.is_some();
@@ -1238,15 +1294,15 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                     painter,
                     outer,
                     ink(cx, self.shown.available),
-                    &[],
+                    &Plain,
                     self.focused,
                 ),
             }
             if let Some(unit) = &self.unit {
                 let view = self.input.view();
                 let left = match direction {
-                    Direction::LeftToRight => view.right(),
-                    Direction::RightToLeft => view.left() - unit.size().width,
+                    Direction::LeftToRight => view.right() + self.unit_gap,
+                    Direction::RightToLeft => view.left() - self.unit_gap - unit.size().width,
                 };
                 let at = Point::new(outer.left() + left, outer.top() + view.top());
                 unit.paint(painter, at, ink(cx, self.shown.available), Antialias::Gray);
@@ -1273,6 +1329,10 @@ impl<V: Value> AnyWidget for LineWidget<V> {
                 return Handled::Yes;
             }
             _ if !self.shown.available => return Handled::No,
+            Event::Standard(standard @ (Standard::Undo | Standard::Redo)) => {
+                self.walk(cx, *standard == Standard::Redo);
+                return Handled::Yes;
+            }
             Event::Key(key) if self.steps_with(key).is_some() => {
                 let up = self.steps_with(key) == Some(true);
                 self.step(cx, up);
@@ -1300,17 +1360,12 @@ impl<V: Value> AnyWidget for LineWidget<V> {
         let event = &*taken.event;
         let typed = given(event);
         let editable = V::editable(event);
-        let before =
-            self.drafts().then(|| (self.text.clone(), self.input.editing.selections().to_vec()));
+        let before = self.input.editing.selections().to_vec();
         match self.input.event(cx, &editable, &self.text, rules) {
             Outcome::Ignored => Handled::No,
             Outcome::Handled => Handled::Yes,
             Outcome::Changed(changes) => {
-                self.commit(cx, &changes, typed);
-                if let Some(before) = before {
-                    let typing = matches!(event, Event::Text(_) | Event::Commit(_));
-                    self.draft_step(cx, before, typing);
-                }
+                self.make(cx, &changes, typed, before);
                 Handled::Yes
             }
             Outcome::Submit if self.drafts() => {
@@ -1413,10 +1468,16 @@ impl<V: Value> AnyWidget for LineWidget<V> {
 
     fn standards(&self) -> Vec<(Standard, CommandState)> {
         let mut offered = self.input.standards(&self.text, self.rules());
-        if self.drafts() {
-            offered.extend(self.draft.standards());
-        }
+        offered.extend(self.steps.standards());
         offered
+    }
+
+    fn sends_edits(&self) -> bool {
+        !self.drafts()
+    }
+
+    fn is_changed(&self) -> bool {
+        self.steps.changed
     }
 }
 
@@ -1552,8 +1613,9 @@ impl<V: Value> LineWidget<V> {
 
     /// Empties the field, as a step of its own, and leaves its list closed.
     fn clear_text(&mut self, cx: &mut EventCx<'_>) {
+        let before = self.input.editing.selections().to_vec();
         if let Outcome::Changed(changes) = self.input.clear(cx, &self.text, self.rules()) {
-            self.commit(cx, &changes, "");
+            self.make(cx, &changes, "", before);
         }
         if let Some(suggesting) = &mut self.suggesting {
             suggesting.close();
@@ -1722,4 +1784,12 @@ impl<V: Value> LineWidget<V> {
             painter.stroke(&chevron, ink, &style);
         }
     }
+}
+
+/// Whether a space stands between a number and `unit`: a word or a symbol
+/// such as "tiles" or "km" is set off, a sign such as "%" or "°" stands
+/// against its number.
+fn spaced(unit: &str) -> bool {
+    unit != "°"
+        && !unit.starts_with(|c: char| c.is_whitespace() || matches!(c, '%' | '‰' | '′' | '″'))
 }

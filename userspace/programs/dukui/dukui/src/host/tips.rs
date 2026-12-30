@@ -10,11 +10,14 @@
 //! with a `.hover_card` under the pointer, or under the keyboard's focus
 //! while its ring shows, gets its tip after the rests of sheet 14 (500 ms
 //! for a tooltip and 700 ms for a card, at once for the next tooltip while
-//! one shows or within 500 ms of one leaving). A tip leaves 100 ms (a card
-//! 300 ms) after the pointer and the focus leave its element, a press hides
-//! it until the pointer or the focus is on another element, as a key does
-//! with a tooltip the pointer brought, and Escape closes it and does
-//! nothing else, but over a menu, which it closes too.
+//! one shows or within 500 ms of one leaving). Where the app put the focus
+//! on a button that shows its label, as in what it just showed, no tip comes
+//! until the person's keys go there: it would lie over what they are to
+//! read. A tip leaves 100 ms (a card 300 ms) after the pointer and the focus
+//! leave its element, a press hides it until the pointer or the focus is on
+//! another element, as a key does with a tooltip the pointer brought, and
+//! Escape closes it and does nothing else, but over a menu, which it closes
+//! too.
 //! A tip is a popup that never has the keyboard. A tooltip takes no pointer
 //! either, which goes through it to the window; a card takes the pointer,
 //! so the person moves into it and uses its controls, and it stays while
@@ -31,16 +34,18 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use dukui_platform::Platform;
+use dukui_render::geometry::Rect;
 
 use super::keys::node_at;
 use super::{Common, WindowHost};
-use crate::controls::menu::ItemKind;
-use crate::element::{Act, Kind, Node};
+use crate::controls::BarItem;
+use crate::controls::menu::{ItemKind, Placed};
+use crate::element::{Element, Kind, Node};
 use crate::keymap;
+use crate::layout::{Arrangement, arrange};
 use crate::popover::{Ground, bubble, with_gap};
 use crate::widget::{Edge, Surface, SurfaceKind};
-#[cfg(feature = "preview")]
-use crate::window_tree::access::card_words;
+use crate::window_tree::access::content_words;
 use crate::window_tree::{Declared, NodeRef};
 use crate::{IntoElement, Text, text};
 
@@ -64,21 +69,50 @@ const GAP: f64 = 2.0;
 /// What an element shows on its tip.
 #[derive(Clone)]
 enum Tip {
-    Words(String),
+    /// What the element does, and what a control says when it can't run,
+    /// each on lines of its own.
+    Words(Vec<String>),
     Card(Rc<Node>),
+    /// The card of a part of the element, and the part's place in the
+    /// window: a word of an editor's.
+    Part(Rc<Node>, Rect),
 }
 
 impl Tip {
     fn is_card(&self) -> bool {
-        matches!(self, Tip::Card(_))
+        matches!(self, Tip::Card(_) | Tip::Part(..))
     }
 
     fn same(&self, other: &Tip) -> bool {
         match (self, other) {
             (Tip::Words(one), Tip::Words(other)) => one == other,
-            (Tip::Card(one), Tip::Card(other)) => Rc::ptr_eq(one, other),
+            (Tip::Card(one), Tip::Card(other)) | (Tip::Part(one, _), Tip::Part(other, _)) => {
+                Rc::ptr_eq(one, other)
+            }
             _ => false,
         }
+    }
+}
+
+/// What a control shows itself of its command, which its tip need not
+/// repeat.
+enum Shows {
+    /// The command's label.
+    Label,
+    /// These words, in the content the view gave it.
+    Words(Vec<String>),
+}
+
+impl Shows {
+    fn label(&self, label: &str) -> bool {
+        match self {
+            Shows::Label => true,
+            Shows::Words(shown) => shown.iter().any(|words| words.contains(label)),
+        }
+    }
+
+    fn keys(&self, keys: &str) -> bool {
+        matches!(self, Shows::Words(shown) if shown.iter().any(|words| words == keys))
     }
 }
 
@@ -106,11 +140,21 @@ pub(super) struct Tips {
     /// When the last tooltip left, for the next one to show at once.
     gone: Option<u64>,
     /// The element whose tip a press hid, which stays hidden until the
-    /// pointer or the focus is on another.
-    pressed: Option<NodeRef>,
-    /// The element whose hover card is open as details.
-    details: Option<(NodeRef, Rc<Node>)>,
+    /// pointer or the focus is on another, or on another part of it.
+    pressed: Option<(NodeRef, Tip)>,
+    /// The element whose hover card is open as details, and the part of it
+    /// the card is about.
+    details: Option<(NodeRef, Rc<Node>, Option<Rect>)>,
     version: u64,
+}
+
+/// The content of a tooltip of `lines`.
+fn words(lines: &[String]) -> Rc<Node> {
+    let line = |words: &String| -> Element<()> { text(Text::data(words)).into_element() };
+    match lines {
+        [only] => line(only).node,
+        lines => arrange(Arrangement::Col, lines.iter().map(line)).spacing(0.0).node,
+    }
 }
 
 fn nanos(time: Duration) -> u64 {
@@ -125,47 +169,61 @@ impl WindowHost {
     }
 
     /// The tip the element at `path` has: the one it was given, or the
-    /// tooltip of the command it is placed with.
-    fn tip_of(&self, path: &[usize]) -> Option<Tip> {
+    /// tooltip of the command it is placed with. `sought` is whether the
+    /// person went there, with the pointer or the keys.
+    fn tip_of(&self, path: &[usize], sought: bool) -> Option<Tip> {
         self.tip_given(path)
-            .or_else(|| self.command_tip(self.tipped_command(path)?, self.shows_label(path)))
+            .or_else(|| self.command_tip(&self.tipped_command(path)?, &self.shown_at(path), sought))
     }
 
     /// The tip the element at `path` was given: its hover card, or its
     /// tooltip, or its kind's own (a meter's, a Retry button's).
     fn tip_given(&self, path: &[usize]) -> Option<Tip> {
+        if let Some((card, part)) = self.tree.part_card(path, false) {
+            return Some(Tip::Part(card, part));
+        }
         let node = node_at(self.view.as_ref()?, path)?;
         if let Some(card) = &node.modifiers.hover_card {
             return Some(Tip::Card(Rc::clone(&card.content)));
         }
         let env = self.tree.env();
         if let Some(words) = &node.modifiers.tooltip {
-            return Some(Tip::Words(env.text(words)));
+            return Some(Tip::Words(vec![env.text(words)]));
         }
         let Kind::Widget(kind) = &node.kind else { return None };
-        kind.tooltip().map(|words| Tip::Words(env.text(&words)))
+        kind.tooltip().map(|words| Tip::Words(vec![env.text(&words)]))
     }
 
     /// The command that the element at `path` is placed with, when it is a
-    /// button or an icon alone in a menu, whose tip says what the command
-    /// does.
-    fn tipped_command(&self, path: &[usize]) -> Option<&Act> {
+    /// button, an entry of a command bar or an icon alone in a menu, whose
+    /// tip says what the command does.
+    fn tipped_command(&self, path: &[usize]) -> Option<Placed<'_>> {
         let Kind::Widget(kind) = &node_at(self.view.as_ref()?, path)?.kind else { return None };
-        let tile: &dyn Any = &**kind;
-        if let Some(item) = tile.downcast_ref::<ItemKind>() {
+        let entry: &dyn Any = &**kind;
+        if let Some(item) = entry.downcast_ref::<ItemKind>() {
             return item.tile();
         }
-        let tipped = ["button", "toggle", "split_button", "command_bar_icon"];
-        kind.command().filter(|_| tipped.contains(&kind.name()))
+        if let Some(item) = entry.downcast_ref::<BarItem>() {
+            return Some(item.placed());
+        }
+        let tipped = ["button", "toggle", "split_button"].contains(&kind.name());
+        let act = kind.command().filter(|_| tipped)?;
+        Some(Placed { act, label: None, keys: None })
     }
 
-    /// Whether the element at `path` shows its command's label itself.
-    fn shows_label(&self, path: &[usize]) -> bool {
+    /// What the control at `path` shows itself of its command.
+    fn shown_at(&self, path: &[usize]) -> Shows {
         let node = self.view.as_ref().and_then(|view| node_at(view, path));
-        node.is_some_and(|node| match &node.kind {
-            Kind::Widget(kind) => kind.shows_label() && node.children.is_empty(),
-            _ => false,
-        })
+        let Some(node) = node else { return Shows::Words(Vec::new()) };
+        if let Kind::Widget(kind) = &node.kind
+            && kind.shows_label()
+            && node.children.is_empty()
+        {
+            return Shows::Label;
+        }
+        let mut words = Vec::new();
+        node.children.iter().for_each(|child| content_words(child, &mut words));
+        Shows::Words(words.iter().map(|words| self.tree.env().text(words)).collect())
     }
 
     /// Whether the app says all of `words` in the tip of the element at
@@ -176,42 +234,57 @@ impl WindowHost {
     pub(crate) fn tip_says(&self, path: &[usize], words: &str) -> bool {
         let env = self.tree.env();
         let around = (0..=path.len()).rev().map(|depth| &path[..depth]);
-        let Some(at) = around.into_iter().find(|at| self.tip_of(at).is_some()) else {
+        let Some(at) = around.into_iter().find(|at| self.tip_of(at, true).is_some()) else {
             return false;
         };
         match self.tip_given(at) {
-            Some(Tip::Words(tip)) => tip.contains(words),
-            Some(Tip::Card(card)) => {
+            Some(Tip::Words(tip)) => tip.iter().any(|line| line.contains(words)),
+            Some(Tip::Card(card) | Tip::Part(card, _)) => {
                 let mut texts = Vec::new();
-                card_words(&card, &mut texts);
+                content_words(&card, &mut texts);
                 texts.iter().any(|text| env.text(text).contains(words))
             }
             None => self
                 .tipped_command(at)
-                .and_then(|act| env.command_attribute(&*act.command, "tooltip"))
+                .and_then(|placed| env.command_attribute(&*placed.act.command, "tooltip"))
                 .is_some_and(|tip| tip.contains(words)),
         }
     }
 
-    /// What a control placed with `act` says: its command's tooltip, or its
-    /// label, and its first shortcut. Where the control `shows` the label, a
-    /// tip that has no more to say than that does not come.
-    fn command_tip(&self, act: &Act, shows: bool) -> Option<Tip> {
-        let command = &*act.command;
-        if command.attributes().internal || command.message().is_none() {
-            return None;
-        }
+    /// What a control that `placed` a command says: the command's tooltip,
+    /// or its label, with its first shortcut, and why it can't run while it
+    /// can't. The tip leaves out what says no more than the control `shows`,
+    /// and one that shows its label has none until it is `sought`.
+    fn command_tip(&self, placed: &Placed<'_>, shows: &Shows, sought: bool) -> Option<Tip> {
+        let command = &*placed.act.command;
         let env = self.tree.env();
-        let more = env.command_attribute(command, "tooltip");
-        let keys = env.keymap.first(command);
-        if shows && more.is_none() && keys.is_none() {
+        let named = !command.attributes().internal && command.message().is_some();
+        let label =
+            named.then(|| placed.label.map_or_else(|| env.label(command), |it| env.text(it)));
+        let shown = label.as_ref().is_some_and(|label| shows.label(label));
+        if shown && !sought {
             return None;
         }
-        let words = more.unwrap_or_else(|| env.label(command));
-        Some(Tip::Words(match keys {
-            Some(keys) => format!("{words} ({})", keymap::spelled(&keys)),
-            None => words,
-        }))
+        let mut lines = Vec::new();
+        if let Some(label) = label {
+            let more = env.command_attribute(command, "tooltip");
+            let keys = match placed.keys {
+                Some(keys) => keys.spelled(env),
+                None => env.keymap.first(command).map(|keys| keymap::spelled(&keys)),
+            };
+            let new_keys = keys.as_ref().is_some_and(|keys| !shows.keys(keys));
+            if more.is_some() || new_keys || !shown {
+                let words = more.unwrap_or(label);
+                lines.push(match keys {
+                    Some(keys) => format!("{words} ({keys})"),
+                    None => words,
+                });
+            }
+        }
+        let state = env.command_state(command);
+        let refusal = state.reason().filter(|_| !state.is_available());
+        lines.extend(refusal.map(|reason| env.text(reason)));
+        (!lines.is_empty()).then_some(Tip::Words(lines))
     }
 
     /// The element a tip is wanted for now, and its tip: under the
@@ -226,10 +299,11 @@ impl WindowHost {
         }
         if let Some(shown) = &self.tips.shown
             && self.hovers_card(shown)
+            && self.still_said(shown)
         {
             return Some((shown.element.clone(), shown.tip.clone()));
         }
-        let details = self.tips.details.as_ref().and_then(|(element, _)| self.tree.find(element));
+        let details = self.tips.details.as_ref().and_then(|(element, ..)| self.tree.find(element));
         let open = |path: &[usize]| {
             self.view
                 .as_ref()
@@ -241,10 +315,13 @@ impl WindowHost {
         let covered = |path: &[usize]| covered && !path.first().is_some_and(|&at| self.on_menu(at));
         let focused = self.tree.focus().filter(|_| self.tree.ring_shown());
         let hovered = self.hovered();
-        let paths = hovered.iter().map(Vec::as_slice).chain(focused);
-        paths
-            .filter(|path| !open(path) && !covered(path) && !self.surfaces.blocked(path))
-            .find_map(|path| Some((self.tree.node_ref(path)?, self.tip_of(path)?)))
+        let sought = hovered.iter().map(|path| (path.as_slice(), true));
+        sought
+            .chain(focused.map(|path| (path, self.tree.is_led())))
+            .filter(|(path, _)| !open(path) && !covered(path) && !self.surfaces.blocked(path))
+            .find_map(|(path, sought)| {
+                Some((self.tree.node_ref(path)?, self.tip_of(path, sought)?))
+            })
     }
 
     /// Moves the tips on to `now`: starts the rest of an element that
@@ -252,8 +329,11 @@ impl WindowHost {
     /// element was left. Returns whether what shows changed.
     pub(super) fn tick_tips<P: Platform>(&mut self, app: &mut Common<P>, now: u64) -> bool {
         let mut wanted = self.tip_wanted();
-        if let Some(pressed) = &self.tips.pressed {
-            if wanted.as_ref().is_some_and(|(element, _)| element == pressed) {
+        if let Some((pressed, hidden)) = &self.tips.pressed {
+            let same = |(element, tip): &(NodeRef, Tip)| {
+                element == pressed && (!matches!(tip, Tip::Part(..)) || tip.same(hidden))
+            };
+            if wanted.as_ref().is_some_and(same) {
                 wanted = None;
             } else {
                 self.tips.pressed = None;
@@ -304,6 +384,14 @@ impl WindowHost {
         let card = shown.tip.is_card().then(|| self.tip_layer_of(shown));
         card.flatten()
             .is_some_and(|card| self.hovered().iter().any(|path| path.first() == Some(&card)))
+    }
+
+    /// Whether what `shown` says of a part of its element is still so: the
+    /// button on a mistake's card that mends it ends the card.
+    fn still_said(&self, shown: &Shown) -> bool {
+        let Tip::Part(card, _) = &shown.tip else { return true };
+        let said = self.tree.find(&shown.element).and_then(|path| self.tree.part_card(&path, true));
+        said.is_some_and(|(said, _)| Rc::ptr_eq(&said, card))
     }
 
     /// Whether the pointer event being handled is over the hover card that
@@ -360,8 +448,11 @@ impl WindowHost {
             .tips
             .shown
             .as_ref()
-            .map(|shown| shown.element.clone())
-            .or_else(|| self.tips.target.as_ref().map(|target| target.element.clone()));
+            .map(|shown| (shown.element.clone(), shown.tip.clone()))
+            .or_else(|| {
+                let target = self.tips.target.as_ref()?;
+                Some((target.element.clone(), target.tip.clone()))
+            });
         let now = self.tip_now(app);
         self.tips.target = None;
         if self.hide_tip(now) {
@@ -417,24 +508,21 @@ impl WindowHost {
     pub(super) fn tip_declared(&mut self) -> Vec<Declared> {
         let mut found = Vec::new();
         let tree = &self.tree;
-        self.tips.details.take_if(|(element, _)| tree.find(element).is_none());
+        self.tips.details.take_if(|(element, ..)| tree.find(element).is_none());
         self.tips.shown.take_if(|shown| tree.find(&shown.element).is_none());
-        if let Some((element, content)) = &self.tips.details {
+        if let Some((element, content, part)) = &self.tips.details {
             let content = details(content);
-            found.extend(self.declared(element, content, Grab::Yes, self.tips.version));
+            found.extend(self.declared(element, content, *part, Grab::Yes, self.tips.version));
         }
         if let Some(shown) = &self.tips.shown {
+            let part = if let Tip::Part(_, part) = &shown.tip { Some(*part) } else { None };
             let (content, grab) = match &shown.tip {
-                Tip::Words(words) => (
-                    bubble(
-                        Ground::Tip,
-                        IntoElement::<()>::into_element(text(Text::data(words))).node,
-                    ),
-                    Grab::No,
-                ),
-                Tip::Card(card) => (bubble(Ground::Card, Rc::clone(card)), Grab::Pointer),
+                Tip::Words(lines) => (bubble(Ground::Tip, words(lines)), Grab::No),
+                Tip::Card(card) | Tip::Part(card, _) => {
+                    (bubble(Ground::Card, Rc::clone(card)), Grab::Pointer)
+                }
             };
-            found.extend(self.declared(&shown.element, content, grab, shown.version));
+            found.extend(self.declared(&shown.element, content, part, grab, shown.version));
         }
         found
     }
@@ -444,7 +532,7 @@ impl WindowHost {
     pub(super) fn dismiss_tip(&mut self, owner: &[usize], kind: SurfaceKind) -> bool {
         let Some(owner) = self.tree.node_ref(owner) else { return false };
         let grabbed = matches!(kind, SurfaceKind::Popup { grab: true, .. });
-        if grabbed && self.tips.details.as_ref().is_some_and(|(element, _)| *element == owner) {
+        if grabbed && self.tips.details.as_ref().is_some_and(|(element, ..)| *element == owner) {
             self.tips.details = None;
             return true;
         }
@@ -473,16 +561,13 @@ impl WindowHost {
         app: &mut Common<P>,
         path: &[usize],
     ) -> bool {
-        let Some(card) = self
-            .view
-            .as_ref()
-            .and_then(|view| node_at(view, path))
-            .and_then(|node| node.modifiers.hover_card.as_ref())
-        else {
-            return false;
+        let (card, part) = match self.tip_given(path) {
+            Some(Tip::Card(card)) => (card, None),
+            Some(Tip::Part(card, part)) => (card, Some(part)),
+            _ => return false,
         };
         let Some(element) = self.tree.node_ref(path) else { return false };
-        self.tips.details = Some((element, Rc::clone(&card.content)));
+        self.tips.details = Some((element, card, part));
         self.tips.version += 1;
         self.tips.shown = None;
         self.lay_out(app);
@@ -505,11 +590,13 @@ impl WindowHost {
         if node.is_some_and(over) { Edge::Top } else { Edge::Bottom }
     }
 
-    /// The surface of the tip or the details of `element`, beside it.
+    /// The surface of the tip or the details of `element`, beside it or
+    /// beside `part` of it.
     fn declared(
         &self,
         element: &NodeRef,
         content: Rc<Node>,
+        part: Option<Rect>,
         grab: Grab,
         version: u64,
     ) -> Option<Declared> {
@@ -517,7 +604,7 @@ impl WindowHost {
         let side = self.side_of(&owner);
         Some(Declared {
             // The gap is in the anchor, as the emoji picker's is.
-            anchor: with_gap(self.tree.place_of(&owner)?, side, GAP),
+            anchor: with_gap(part.or_else(|| self.tree.place_of(&owner))?, side, GAP),
             serial: self.tree.serial_at(&owner)?,
             owner,
             surface: Surface {

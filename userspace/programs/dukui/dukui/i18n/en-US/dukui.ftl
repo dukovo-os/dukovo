@@ -100,6 +100,12 @@ dukui-standard-code-unfold-all = Unfold All
 dukui-standard-code-add-cursor-above = Add Cursor Above
 dukui-standard-code-add-cursor-below = Add Cursor Below
 dukui-standard-code-add-next-match = Add Next Match
+dukui-standard-code-move-line-up = Move Line Up
+dukui-standard-code-move-line-down = Move Line Down
+dukui-standard-code-delete-line = Delete Line
+dukui-standard-code-next-problem = Next Problem
+dukui-standard-code-previous-problem = Previous Problem
+dukui-standard-code-show-details = Show Details
 dukui-standard-media-play = Play
 dukui-standard-media-pause = Pause
 dukui-standard-media-play-pause = Play/Pause
@@ -154,9 +160,15 @@ dukui-shortcuts-group-code = Code
 dukui-shortcuts-group-media = Media
 # The clipboard (section 16.5).
 dukui-clipboard-nothing-to-paste = There is nothing on the clipboard that can be pasted here.
+# A key that does nothing while the focus is in a text (section 9.6).
+dukui-keys-while-typing = That key does nothing here while you type.
 # Undo and redo (section 9.10).
 dukui-undo-nothing-to-undo = There is nothing to undo.
 dukui-undo-nothing-to-redo = There is nothing to redo.
+# Shown when a command that moves between tabs cannot run.
+dukui-tabs-only-one = This window has no other tabs.
+# Shown when Merge All Windows cannot run.
+dukui-tabs-none-to-merge = No other window can join this one as a tab.
 dukui-undo-named = Undo { $step }
 dukui-redo-named = Redo { $step }
 # A step that an AI client's call left, by the client's name.
@@ -183,12 +195,14 @@ dukui-format-date-long = { DATETIME($when, dateStyle: "long", timeZone: "UTC") }
 dukui-format-date-full = { DATETIME($when, dateStyle: "full", timeZone: "UTC") }
 dukui-format-time = { DATETIME($when, timeStyle: "short", timeZone: "UTC") }
 dukui-format-time-seconds = { DATETIME($when, timeStyle: "medium", timeZone: "UTC") }
+dukui-format-weekday-narrow = { DATETIME($when, weekday: "narrow", timeZone: "UTC") }
 dukui-format-weekday-short = { DATETIME($when, weekday: "short", timeZone: "UTC") }
 dukui-format-weekday-long = { DATETIME($when, weekday: "long", timeZone: "UTC") }
 dukui-format-month = { DATETIME($when, month: "long", timeZone: "UTC") }
 dukui-format-month-year = { DATETIME($when, year: "numeric", month: "long", timeZone: "UTC") }
 dukui-format-month-day = { DATETIME($when, month: "short", day: "numeric", timeZone: "UTC") }
 dukui-format-month-day-long = { DATETIME($when, month: "long", day: "numeric", timeZone: "UTC") }
+dukui-format-month-day-full = { DATETIME($when, weekday: "long", month: "long", day: "numeric", timeZone: "UTC") }
 dukui-format-list = { LIST($items) }
 
 # How long ago or from now an instant is (section 14.3).
@@ -269,6 +283,8 @@ dukui-suggestions-count = { $count ->
 # (section 12).
 dukui-calendar-today = Today
 dukui-calendar-marked = Has entries
+# The name of a week's row of days for the screen reader; $day is its first.
+dukui-week-of = Week of { $day }
 
 # The token field (section 12).
 dukui-token-added = Added { $name }
@@ -335,6 +351,147 @@ dukui-field-nothing-selected = Nothing is selected.
 dukui-field-secret-not-copied = A password is never copied.
 dukui-field-read-only = This text is read-only.
 dukui-field-caps-lock = Caps Lock is on.
+
+# What a code editor says: of what a checker found, before its own words,
+# and of the place the cursor is at.
+dukui-editor-mistake = Mistake: { $message }
+dukui-editor-warning = Warning: { $message }
+dukui-editor-note = Note: { $message }
+dukui-editor-mistake-sign = Mistake
+dukui-editor-warning-sign = Warning
+dukui-editor-note-sign = Note
+dukui-editor-no-problems = No problem is marked in this text.
+dukui-editor-nothing-here = There is nothing to say about this place.
+dukui-editor-no-comments = This kind of text has no comments.
+dukui-editor-sign = Line { $line }: { $words }
+dukui-editor-fold-marker = What is under line { $line }
+dukui-editor-folded = { $lines ->
+    [one] One line is folded away.
+   *[other] { $lines } lines are folded away.
+}
+dukui-editor-folded-all = { $parts ->
+    [0] There is nothing to fold.
+    [one] One part is folded.
+   *[other] { $parts } parts are folded.
+}
+dukui-editor-unfolded = Unfolded.
+dukui-editor-unfolded-all = Everything is unfolded.
+dukui-editor-nothing-to-fold = Nothing here can be folded.
+dukui-editor-nothing-to-unfold = Nothing here is folded.
+
+# The characters of code that do not show, by the name on the card at their
+# mark: "Zero-width space, U+200B".
+dukui-hidden-named = { $name }, { $code }
+dukui-hidden-control = Control character
+dukui-hidden-no-break-space = No-break space
+dukui-hidden-narrow-no-break-space = Narrow no-break space
+dukui-hidden-other-space = Space of another width
+dukui-hidden-soft-hyphen = Soft hyphen
+dukui-hidden-zero-width-space = Zero-width space
+dukui-hidden-zero-width-non-joiner = Zero-width non-joiner
+dukui-hidden-zero-width-joiner = Zero-width joiner
+dukui-hidden-word-joiner = Word joiner
+dukui-hidden-byte-order-mark = Byte order mark
+dukui-hidden-left-to-right-mark = Left-to-right mark
+dukui-hidden-right-to-left-mark = Right-to-left mark
+dukui-hidden-turns-order = Sign that turns the order of the letters around
+dukui-hidden-filler = Letter that shows nothing
+dukui-hidden-invisible = Invisible character
+
+# The find bar of a code editor (section 14.9). The names of its parts are
+# on its buttons where they have room, and are what the screen reader says.
+dukui-find-words = Find
+dukui-find-case = Match case
+dukui-find-whole = Whole words
+dukui-find-pattern = Pattern
+dukui-find-within = In the selection
+dukui-find-previous = Previous match
+dukui-find-next = Next match
+dukui-find-close = Close
+dukui-find-with = Replace with
+dukui-find-replace = Replace
+dukui-find-replace-all = { $count ->
+    [0] Replace all
+   *[other] Replace all { $count }
+}
+# Which match the cursor is at, and how many there are. "More than" is said
+# once there are more than are kept.
+dukui-find-place = { $place } of { $count }
+dukui-find-place-of-more = { $place } of more than { $count }
+dukui-find-count = { $count } found
+dukui-find-more = More than { $count } found
+dukui-find-so-far = { $count } so far
+dukui-find-none = Nothing found
+dukui-find-looking = Still looking
+# Said under the count when a pattern began a match that did not end within
+# the length that is looked through.
+dukui-find-missed = Matches longer than 16 MB are left out.
+dukui-find-replaced = { $count ->
+    [one] Replaced one match.
+   *[other] Replaced { $count } matches.
+}
+# The bar that goes to a line: "Line [12:5] of 13 [Go]".
+dukui-find-line = Line
+dukui-find-of-lines = of { $count }
+dukui-find-go = Go
+dukui-find-no-line = Type the number of a line, as 12, or of a line and a letter in it, as 12:5.
+dukui-find-at-line = Line { $line }
+# What is not right with a pattern, and at which letter of it.
+dukui-find-never-closed = { NUMBER($letter, type: "ordinal") ->
+    [one] This bracket is never closed, at the { $letter }st letter.
+    [two] This bracket is never closed, at the { $letter }nd letter.
+    [few] This bracket is never closed, at the { $letter }rd letter.
+   *[other] This bracket is never closed, at the { $letter }th letter.
+}
+dukui-find-never-opened = { NUMBER($letter, type: "ordinal") ->
+    [one] This bracket was never opened, at the { $letter }st letter.
+    [two] This bracket was never opened, at the { $letter }nd letter.
+    [few] This bracket was never opened, at the { $letter }rd letter.
+   *[other] This bracket was never opened, at the { $letter }th letter.
+}
+dukui-find-nothing-to-repeat = { NUMBER($letter, type: "ordinal") ->
+    [one] There is nothing before this to repeat, at the { $letter }st letter.
+    [two] There is nothing before this to repeat, at the { $letter }nd letter.
+    [few] There is nothing before this to repeat, at the { $letter }rd letter.
+   *[other] There is nothing before this to repeat, at the { $letter }th letter.
+}
+dukui-find-wrong-count = { NUMBER($letter, type: "ordinal") ->
+    [one] This count of how often is not right, at the { $letter }st letter.
+    [two] This count of how often is not right, at the { $letter }nd letter.
+    [few] This count of how often is not right, at the { $letter }rd letter.
+   *[other] This count of how often is not right, at the { $letter }th letter.
+}
+dukui-find-nothing-after-backslash = { NUMBER($letter, type: "ordinal") ->
+    [one] Nothing comes after this backslash, at the { $letter }st letter.
+    [two] Nothing comes after this backslash, at the { $letter }nd letter.
+    [few] Nothing comes after this backslash, at the { $letter }rd letter.
+   *[other] Nothing comes after this backslash, at the { $letter }th letter.
+}
+dukui-find-backslash-unknown = { NUMBER($letter, type: "ordinal") ->
+    [one] A backslash means nothing before this letter, at the { $letter }st letter.
+    [two] A backslash means nothing before this letter, at the { $letter }nd letter.
+    [few] A backslash means nothing before this letter, at the { $letter }rd letter.
+   *[other] A backslash means nothing before this letter, at the { $letter }th letter.
+}
+dukui-find-wrong-range = { NUMBER($letter, type: "ordinal") ->
+    [one] This range runs backward, at the { $letter }st letter.
+    [two] This range runs backward, at the { $letter }nd letter.
+    [few] This range runs backward, at the { $letter }rd letter.
+   *[other] This range runs backward, at the { $letter }th letter.
+}
+dukui-find-no-looking-back = { NUMBER($letter, type: "ordinal") ->
+    [one] A pattern cannot look back or ahead, at the { $letter }st letter.
+    [two] A pattern cannot look back or ahead, at the { $letter }nd letter.
+    [few] A pattern cannot look back or ahead, at the { $letter }rd letter.
+   *[other] A pattern cannot look back or ahead, at the { $letter }th letter.
+}
+dukui-find-wrong-here = { NUMBER($letter, type: "ordinal") ->
+    [one] This pattern is not right, at the { $letter }st letter.
+    [two] This pattern is not right, at the { $letter }nd letter.
+    [few] This pattern is not right, at the { $letter }rd letter.
+   *[other] This pattern is not right, at the { $letter }th letter.
+}
+dukui-find-too-large = This pattern is too large.
 # A count at the end of a row (section 13.1): "Inbox, 3 unread".
 
 dukui-badge-count = { $count }
@@ -425,6 +582,7 @@ dukui-bar-lead-and-rest = { $lead } { $rest }
 dukui-notice-not-saved = Your changes are not being saved. { $reason }
 dukui-notice-try-again = Try Again
 dukui-notice-set-aside = A settings file was damaged, so its settings are back to the defaults. The damaged file was kept as { $file }.
+dukui-notice-set-aside-yesterday = A file of this app was damaged, so what it holds is as it was yesterday or the last time before. The damaged file was kept as { $file }.
 dukui-notice-seen = OK
 dukui-notice-not-restored = Your windows from last time were not opened, because the app quit while it was opening them.
 dukui-notice-restore = Restore Windows
@@ -527,6 +685,12 @@ dukui-meter-high = { $value }, high
 dukui-meter-good = Good
 dukui-meter-fair = Could be better
 dukui-meter-poor = Needs attention
+# A bar that runs out (`meter(..).runs_out(..)`).
+dukui-meter-seconds-left =
+    { $seconds ->
+        [one] 1 second left
+       *[other] { $seconds } seconds left
+    }
 
 # Avatars (section 12): where a person is, which the screen reader says
 # after their name.
@@ -563,7 +727,26 @@ dukui-file-full = The disk is full.
 dukui-file-gone = The drive or network folder with the file is no longer there.
 dukui-file-too-large = The file is too large.
 dukui-file-damaged = The disk could not read the file.
+dukui-file-newer = A newer version of the app wrote the file, so this one leaves it as it is.
 dukui-file-failed = The file could not be used.
+
+# Files that an administrator saves (section 20.6): why one was not, and why
+# the program that reads a file did not check a text.
+dukui-save-changed = Another program changed the file, so it was not saved.
+dukui-save-canceled = The file was not saved.
+dukui-save-not-administrator = Only an administrator can change this file.
+dukui-save-not-allowed = The app cannot change this file.
+dukui-save-busy = The system is asking about another file, or was told no too often. Try again later.
+dukui-save-not-kept = The file was not saved, because the new one could not have the same owner and permissions.
+dukui-save-failed = The file could not be saved.
+dukui-save-never-system = This file is part of the system, and only an update changes it.
+dukui-save-never-app = This file is part of an app, and only an update changes it.
+dukui-save-never-link = This is a link to { $path }. Open that file to change it.
+dukui-save-never-names = This file has more than one name, so it cannot be saved here.
+dukui-save-never-special = This is not a file with text.
+dukui-save-never-too-large = The file is too large to be saved as an administrator.
+dukui-check-busy = The system is checking another file. Try again in a moment.
+dukui-check-failed = The text could not be checked.
 
 # What the reader says of a drag (section 16.4).
 dukui-drag-started = { $count ->
@@ -691,11 +874,19 @@ dukui-print-words = The words stay words: it can be searched and read aloud.
 dukui-print-words-and-size = The words stay words: it can be searched and read aloud. About { $size }.
 dukui-print-smaller = It is wider than the paper, so it is printed at { $size } of its size.
 dukui-print-nothing = There is nothing to print.
+dukui-print-no-room-for-numbers = With no margins there is no room for page numbers.
+dukui-print-past-end =
+    { $pages ->
+        [one] The document has { $pages } page.
+       *[other] The document has { $pages } pages.
+    }
 dukui-print-saving = Writing page { $page } of { $all }
 dukui-print-save-progress = Saving
+dukui-print-stopping = Stopping. Stop once more closes this at once.
 dukui-print-stopped = Stopped. Nothing was saved.
 dukui-print-busy = The file is being written.
 dukui-pdf-failed = The PDF could not be made.
+dukui-pdf-picture = { $picture } could not be read, so no PDF was made.
 
 # The file and folder choosers (section 20.6).
 dukui-chooser-open-title = Open a file
@@ -1179,15 +1370,36 @@ dukui-document-draft-unread = What was not saved of it could not be read.
 dukui-document-kept-in-memory = Your changes are kept in memory.
 dukui-document-kept-until-back = Your changes are kept on this computer until it is back.
 dukui-document-kept-here = Your changes are kept on this computer.
+dukui-document-as-it-was = What you have open is as it was.
 dukui-document-save-own = Save as…
 dukui-document-lossy = Some of it could not be read.
 dukui-document-lossy-rest = It is saved only when you press Save.
+dukui-document-respelled = The file has an old encoding, which cannot spell all of this.
+dukui-document-respelled-rest = It gets another one only when you press Save.
 dukui-document-unfit = A { $kind } file cannot hold all of this.
 dukui-document-unfit-rest = Nothing is left out unless you say so.
 dukui-document-flatten = Keep { $kind }
 dukui-document-only-read = You can read this file but not change it.
 dukui-document-only-read-of = You can read this file. It belongs to { $owner }.
 dukui-document-only-read-kind = This app reads files of this kind but does not write them.
+dukui-document-administrator = This file belongs to the system. Saving asks for an administrator.
+dukui-document-saved = Saved
+dukui-document-copy-command = Copy the command
+dukui-document-unsave = Undo…
+dukui-document-not-unsaved = The file was not put back as it was.
+dukui-document-ask-service = The service { $name } would not start with this file
+dukui-document-ask-ssh = The SSH server would not start with this file
+dukui-document-ask-ssh-risk = If you sign in to this computer from afar, you could lose the way in.
+dukui-document-ask-unchecked = “{ $name }” could not be checked by the program that reads it
+dukui-document-says = “{ $words }”
+dukui-document-says-at = Line { $line }: “{ $words }”
+dukui-document-says-more =
+    { $more ->
+        [one] { $first } And { $more } more line.
+       *[other] { $first } And { $more } more lines.
+    }
+dukui-document-go-to-mistake = Go to the line
+dukui-document-save-anyway = Save anyway…
 dukui-document-unread = { $name } could not be opened
 dukui-document-damaged = The file is damaged, or it is not what its name says.
 dukui-document-newer-version = It was made by a newer version of this app.
@@ -1228,9 +1440,9 @@ dukui-versions-kept-saved = kept when you pressed Save
 dukui-versions-kept-resumed = kept before you went on with it
 dukui-versions-kept-left-out = what was left out
 dukui-versions-kept-by-computer = the computer's hourly copy
+dukui-versions-kept-found = found again on the drive
 dukui-versions-by-app = Saved in this app
 dukui-versions-by-computer = The computer's hourly copy
-dukui-versions-in-atlas = Atlas shows the same list under Previous versions
 dukui-versions-none-yet = No earlier version
 dukui-versions-none-yet-rest = Earlier versions show up here as you work.
 dukui-versions-none = Earlier versions cannot be reached now.
@@ -1257,3 +1469,66 @@ dukui-place-downloads = Downloads
 dukui-place-music = Music
 dukui-place-pictures = Pictures
 dukui-place-videos = Videos
+
+# The keys that type nothing to be seen, as a key cap and the screen reader
+# name them (`KeyCode::label`).
+dukui-key-escape = Escape
+dukui-key-backspace = Backspace
+dukui-key-tab = Tab
+dukui-key-enter = Enter
+dukui-key-space = Space
+dukui-key-control-left = Left Ctrl
+dukui-key-control-right = Right Ctrl
+dukui-key-shift-left = Left Shift
+dukui-key-shift-right = Right Shift
+dukui-key-alt-left = Left Alt
+dukui-key-alt-right = Right Alt
+dukui-key-super-left = Left Super
+dukui-key-super-right = Right Super
+dukui-key-menu = Menu
+dukui-key-caps-lock = Caps Lock
+dukui-key-num-lock = Num Lock
+dukui-key-scroll-lock = Scroll Lock
+dukui-key-print-screen = Print Screen
+dukui-key-pause = Pause
+dukui-key-power = Power
+dukui-key-insert = Insert
+dukui-key-delete = Delete
+dukui-key-home = Home
+dukui-key-end = End
+dukui-key-page-up = Page Up
+dukui-key-page-down = Page Down
+dukui-key-arrow-up = Up arrow
+dukui-key-arrow-down = Down arrow
+dukui-key-arrow-left = Left arrow
+dukui-key-arrow-right = Right arrow
+dukui-key-numpad-enter = Numpad Enter
+dukui-key-mute = Mute
+dukui-key-volume-down = Volume down
+dukui-key-volume-up = Volume up
+dukui-key-play-pause = Play or pause
+dukui-key-stop = Stop
+dukui-key-next-track = Next track
+dukui-key-previous-track = Previous track
+# A key of the number pad: what it types.
+dukui-key-numpad = Numpad { $key }
+# A key that has no name of its own.
+dukui-key-number = Key { $number }
+
+# Why a key can never be a game's (`GameKeys`).
+dukui-key-refused-super = The Super key belongs to the desktop.
+dukui-key-refused-escape = Escape pauses a game and leaves what is open.
+dukui-key-refused-full-screen = F11 makes the window full screen.
+dukui-key-refused-screenshot = Print Screen takes a picture of the screen.
+dukui-key-refused-media = This key belongs to the system, for sound and power.
+
+# The field that sets one of a game's keys (`key_field`).
+dukui-key-field-empty = None
+dukui-key-field-waiting = Press a key…
+dukui-key-field-told = Press a key. Escape leaves it as it was.
+# A key that another action has. $action is that action's name.
+dukui-key-field-used = { $key } is used for { $action }. Press it again to use it here.
+dukui-key-field-first = First key back
+dukui-key-field-none = No key
+dukui-key-field-is-first = This is the first key.
+dukui-key-field-is-empty = There is no key to take away.

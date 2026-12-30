@@ -251,6 +251,68 @@ fn what_the_phone_tells_of_is_followed() {
 }
 
 #[test]
+fn what_is_not_described_is_asked_about_until_it_is() {
+    let busy = Some((operation::GET_OBJECT_INFO, response::DEVICE_BUSY));
+    let mut fake = Fake::android();
+    let folder = fake.folder(0, "Camera");
+    let first = fake.file(folder, "1.jpg", b"1");
+    fake.file(folder, "2.jpg", b"2");
+    let mut phone = open(fake);
+    phone.names(TOP_FOLDER).unwrap();
+    phone.pipe().fails = busy;
+    assert_eq!(phone.look_at(within(folder)), Ok(vec![first]));
+    assert_eq!(listed(&mut phone, within(folder)), ["2.jpg"]);
+    phone.pipe().fails = busy;
+    assert_eq!(phone.look_at(within(folder)), Ok(vec![first]), "it is busy again");
+    assert_eq!(phone.look_at(within(folder)), Ok(Vec::new()));
+    assert_eq!(listed(&mut phone, within(folder)), ["1.jpg", "2.jpg"]);
+    // One that it tells of, while it cannot say more.
+    for (name, fails) in [("3.jpg", response::DEVICE_BUSY), ("4.jpg", response::ACCESS_DENIED)] {
+        let new = phone.pipe().file(folder, name, b"3");
+        phone.pipe().tell(event::OBJECT_ADDED, new);
+        phone.pipe().fails = Some((operation::GET_OBJECT_INFO, fails));
+        phone.hear().unwrap();
+        assert!(!listed(&mut phone, within(folder)).contains(&name.to_owned()));
+        assert_eq!(phone.look_at(within(folder)), Ok(Vec::new()));
+        assert!(listed(&mut phone, within(folder)).contains(&name.to_owned()));
+    }
+    let new = phone.pipe().file(folder, "5.jpg", b"5");
+    phone.pipe().tell(event::OBJECT_ADDED, new);
+    phone.pipe().is_silent = Some(operation::GET_OBJECT_INFO);
+    phone.hear().unwrap();
+    assert_eq!(phone.names(within(folder)).unwrap_err(), Error::TimedOut);
+    assert_eq!(phone.look_at(within(folder)), Ok(Vec::new()));
+    assert_eq!(listed(&mut phone, within(folder)).len(), 5);
+    assert_eq!(count(&mut phone, operation::GET_OBJECT_HANDLES), 2, "each folder once");
+}
+
+/// A device that lists a storage's objects together has its folders deleted
+/// too, and no other object keeps them from it.
+#[test]
+fn a_folder_is_deleted_only_when_the_device_says_that_nothing_is_in_it() {
+    for no_folders in [false, true] {
+        let mut fake = Fake::camera();
+        fake.odd.no_folders = no_folders;
+        let folder = fake.folder(0, "100_FUJI");
+        let other = fake.folder(0, "101_FUJI");
+        fake.file(other, "1.jpg", b"1");
+        let mut phone = open(fake);
+        phone.names(TOP_FOLDER).unwrap();
+        assert!(listed(&mut phone, within(folder)).is_empty());
+        let new = phone.pipe().file(folder, "2.jpg", b"2");
+        assert_eq!(phone.delete(folder), Err(Error::NotEmpty), "it was not told of");
+        phone.pipe().fails = Some((operation::GET_OBJECT_HANDLES, response::DEVICE_BUSY));
+        let busy = Err(Error::Said(response::DEVICE_BUSY));
+        assert_eq!(phone.delete(folder), busy);
+        assert_eq!(listed(&mut phone, within(folder)), ["2.jpg"]);
+        phone.delete(new).unwrap();
+        phone.delete(folder).unwrap();
+        assert_eq!(listed(&mut phone, TOP_FOLDER), ["101_FUJI"]);
+        assert_eq!(phone.pipe().items.len(), 2);
+    }
+}
+
+#[test]
 fn names_are_ones_a_file_can_have_and_no_two_are_the_same() {
     let mut fake = Fake::android();
     for name in ["a/b", "a/b", "..", "", "x\u{1}"] {
@@ -302,8 +364,10 @@ fn files_are_made_written_renamed_moved_and_deleted() {
     assert_eq!(phone.pipe().items.len(), 1);
     let inner = phone.make(within(folder), "Albums", true).unwrap();
     assert!(phone.object(inner).unwrap().is_folder);
-    phone.delete(folder).unwrap();
+    assert_eq!(phone.delete(folder), Err(Error::NotEmpty));
+    phone.delete(inner).unwrap();
     assert_eq!(phone.object(inner), None);
+    phone.delete(folder).unwrap();
     assert!(phone.pipe().is_quiet());
 }
 

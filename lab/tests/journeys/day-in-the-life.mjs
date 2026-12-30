@@ -71,6 +71,12 @@ async function changeAndPutBack(who) {
   ensure((await readJson(await fetchAsPage(who.page, "GET", "/api/1/account/preferences"), "GET /api/1/account/preferences")).zone === was.zone, `${who.name}'s zone is not ${was.zone} after it was put back`);
 }
 
+/** The session is ended, so that the machine holds nothing of it when its open files are counted. */
+async function leave(who) {
+  const left = await fetchAsPage(who.page, "POST", "/api/1/sign-out", {});
+  ensure(left.status === 200, `${who.name} signing out was answered ${left.status}: ${left.text}`);
+}
+
 /** A firewall rule is tried and taken back at once, and the rules are as they were. */
 async function tryAndUndo(t, who, password) {
   const { page } = who;
@@ -138,8 +144,9 @@ export default async function check(t) {
     rounds(t, admin, ADMIN_PAGES, deadline, { admin: true, password: info.ada_password }),
     rounds(t, reader, READER_PAGES, deadline, { admin: false, password: info.ben_password }),
   ]);
-  if (second !== null) await second.close();
   const failed = finished.find((one) => one.status === "rejected");
+  if (failed === undefined) await Promise.all([leave(admin), leave(reader)]);
+  if (second !== null) await second.close();
   if (failed) throw failed.reason;
   console.log(`day-in-the-life: ${info.ada} went ${admin.rounds} rounds and ${info.ben} ${reader.rounds}`);
   ensure(admin.rounds >= 5 && reader.rounds >= 5, `the two went ${admin.rounds} and ${reader.rounds} rounds in ${minutes} minutes`);

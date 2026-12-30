@@ -274,7 +274,7 @@ impl Properties {
         let who = col![text(name), text(below).caption()].spacing(0.0).width(Length::Fill);
         let icon = sized(icon::decorative(icon), WHO_ICON);
         let line = row![icon, who, value.min_width(CHOICE)].spacing(9.0).align(Align::Center);
-        line.padding(Inset::of(6.0, 9.0))
+        line.padding(Inset::vertical(6.0).horizontal(9.0))
     }
 
     /// "May be run as a program" for files, "Use for everything inside" for
@@ -310,8 +310,13 @@ impl Properties {
         Some(col![fold, grid].spacing(7.0))
     }
 
-    /// Has docd give `rights` to all of them.
-    fn change(&mut self, rights: Rights, cx: &mut Cx<Properties>) {
+    /// Has docd give `rights` to all of them, once they have the name that is
+    /// being given.
+    pub(super) fn change(&mut self, rights: Rights, cx: &mut Cx<Properties>) {
+        if self.work.renames() {
+            self.work.waits.push(rights);
+            return;
+        }
         let items: Vec<_> = self.things_with_rights().map(|thing| thing.item(None)).collect();
         if !items.is_empty() {
             self.ask(Act::Rights(rights), items, After::Reread, cx);

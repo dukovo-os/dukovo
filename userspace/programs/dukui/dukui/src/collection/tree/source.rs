@@ -359,6 +359,10 @@ where
         self.inner.middle(&Self::held(snapshot)?.inner, item)
     }
 
+    fn walk(&self, snapshot: &Snapshot, item: usize) -> Option<Act> {
+        self.inner.walk(&Self::held(snapshot)?.inner, item)
+    }
+
     fn pruned(&self, snapshot: &Snapshot) -> Option<Act> {
         self.inner.pruned(&Self::held(snapshot)?.inner)
     }

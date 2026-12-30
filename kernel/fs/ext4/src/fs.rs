@@ -50,6 +50,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use radix_block::cache::BlockCache;
 use radix_block::{DeviceRef, SECTOR};
 use radix_sync::{Mutex, MutexGuard};
+pub(crate) use radix_vfs::mem::zeroed;
 use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::nodes::Nodes;
 use radix_vfs::{Error, FileSystem, FsInfo, FsKind, Node, NodeRef, Result, Wanted};
@@ -154,15 +155,6 @@ pub(crate) struct Inner {
 pub struct Ext4Fs {
     inner: KArc<Inner>,
     root: KArc<Ext4Node>,
-}
-
-/// A zeroed buffer of `len` bytes.
-pub(crate) fn zeroed(len: usize) -> Result<KVec<u8>> {
-    let mut v = mem::vec_with_capacity(len)?;
-    for _ in 0..len {
-        let _ = v.push_within_capacity(0u8);
-    }
-    Ok(v)
 }
 
 /// Reads `out.len()` bytes from byte `offset`, through `overlay` first.

@@ -172,7 +172,7 @@ impl Properties {
             text(size).color(Token::Muted),
         ];
         let line = line.spacing(SIDE).align(Align::Center).min_height(ROW);
-        line.padding(Inset::of(0.0, SIDE))
+        line.padding(Inset::default().horizontal(SIDE))
     }
 
     /// Why nothing can be put back: the file is so already.
@@ -189,15 +189,12 @@ impl Properties {
         );
     }
 
-    /// Does `back`, which puts a version back: first the folder that it was
+    /// Does `back`, which puts a version back, with the folder that it was
     /// in, should that be gone.
     pub(super) fn return_version(&mut self, back: Result<Back, Text>, cx: &mut Cx<Properties>) {
         match back {
             Err(why) => self.trouble = Some(t!("atlas-properties-not-done", why = why)),
-            Ok(Back { folders, copies }) if folders.is_empty() => self.copy_back(copies, cx),
-            Ok(Back { folders, copies }) => {
-                self.ask(Act::MakeFolder, folders, After::Return(copies), cx);
-            }
+            Ok(back) => self.copy_back(back.items(), cx),
         }
     }
 

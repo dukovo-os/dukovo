@@ -428,7 +428,7 @@ impl Sink {
             (Sink::Choosing(_), Answer::App(_)) => {}
             (Sink::Starts(to), Answer::App(answer)) => {
                 let starts = match answer {
-                    apps::Answer::Start(start) => Starts::App(start),
+                    apps::Answer::Start { start, by } => Starts::App(start, by),
                     apps::Answer::Chooser(chooser) => Starts::Chooser(chooser),
                     apps::Answer::Recents => Starts::Recents,
                     // It is asked for again with the next docd.

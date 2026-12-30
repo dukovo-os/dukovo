@@ -90,6 +90,10 @@ pub struct Named {
     pub identity: Identity,
     /// Who answers for it.
     pub owner: Owner,
+    /// The app that a client of another login session runs in. The app does
+    /// not answer for it, as its cards say that it is from outside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<AppKey>,
     /// Whether it is of the login session the desktop serves.
     pub local: bool,
     /// How a card shows it.
@@ -97,4 +101,14 @@ pub struct Named {
     /// What other cards, marks, undo steps and the log call it, such as
     /// "Terminal's client".
     pub name: String,
+}
+
+impl Named {
+    /// The app that it is or runs in, wherever.
+    pub fn app(&self) -> Option<&AppKey> {
+        match &self.owner {
+            Owner::App(app) => Some(app),
+            Owner::Terminal | Owner::Remote => self.inside.as_ref(),
+        }
+    }
 }

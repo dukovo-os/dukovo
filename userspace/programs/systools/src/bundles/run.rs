@@ -116,6 +116,9 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/system/resources", false),
     ("/system/settings", false),
     ("/system/live/network", false),
+    // coded's socket, where an app gets the process that reads the code it
+    // shows (ADR 1358). It says nothing to coded but that it wants one.
+    ("/system/live/coded", false),
     ("/processes", false),
     ("/kernel", false),
     ("/devices/null", true),
@@ -995,12 +998,17 @@ pub fn environment(user: &accounts::User, home: &str, caller: &[(String, String)
 }
 
 /// Whether a sandboxed program's environment has something of `setting`,
-/// one of the caller's: its terminal type, language and time zone.
+/// one of the caller's: its terminal type and whether it wants no color,
+/// language and time zone.
 pub(super) fn passes_on((name, value): &(String, String)) -> bool {
     let zone = name == "TZ"
         && value.len() <= 64
         && value.chars().all(|c| c.is_ascii_alphanumeric() || "/_+-:,.".contains(c));
-    zone || name == "TERM" || crate::elevate::language_setting(&format!("{name}={value}"))
+    // Whether a program in a terminal is to leave its text uncolored.
+    let no_color = name == "NO_COLOR" && value.len() <= 64;
+    zone || no_color
+        || name == "TERM"
+        || crate::elevate::language_setting(&format!("{name}={value}"))
 }
 
 /// The activation token in `caller`, an environment, if what it holds
@@ -1490,8 +1498,9 @@ fn start_chosen(
     // 0396), from a folder of the person's alone. Without it, the program
     // runs and finds authd unreachable.
     let keyring = format!("{tmp}.keyring-{}", std::process::id());
+    let owner = super::keyring::owner(&found.id, &found.list);
     let served = own_folder(&keyring, uid)
-        .and_then(|()| super::keyring::serve(keyring, &found.id, given.keyring_shared))
+        .and_then(|()| super::keyring::serve(keyring, &owner, given.keyring_shared))
         .inspect_err(|why| eprintln!("bundle: {}: no keyring: {why}", found.id))
         .ok();
     let mut env = environment(&user, &folders.own.path, &by.caller);
@@ -2678,6 +2687,7 @@ mod tests {
             ("LANG", "en_US.UTF-8"),
             ("LC_TIME", "C"),
             ("TZ", "Europe/Paris"),
+            ("NO_COLOR", "1"),
             ("SECRET", "x"),
             ("LD_PRELOAD", "/tmp/x.so"),
             ("PATH", "/users/alice/bin"),
@@ -2697,6 +2707,7 @@ mod tests {
                 "LANG=en_US.UTF-8",
                 "LC_TIME=C",
                 "TZ=Europe/Paris",
+                "NO_COLOR=1",
             ]
         );
     }

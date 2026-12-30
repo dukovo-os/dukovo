@@ -43,6 +43,7 @@ mod licenses;
 mod own_settings;
 mod previews;
 mod takes;
+mod terminal;
 mod unrecorded;
 mod weight;
 
@@ -103,7 +104,8 @@ pub const CHECK: Command = Command {
            a permission the code uses and bundle.toml does not ask for, a command that\n\
            the last packed version had and this one lacks, a shortcut used twice, words\n\
            that are not translated. Then it shows every preview in each theme, size and\n\
-           language, and says what a person could not read, reach or make out. Errors\n\
+           language, and says what a person could not read, reach or make out. An app\n\
+           that works in a terminal must also answer --help with no display. Errors\n\
            end it with 1; advice does not. dukovo-check(7) has every rule.",
     flags: &[
         flag("fix", None, "change what has one sure change"),
@@ -247,6 +249,17 @@ pub struct Read {
     pub project: Option<Project>,
     /// Its manifest with what it offers, when it can be made.
     pub manifest: Option<String>,
+    /// How many of the errors are of what the commands folder says.
+    of_folder: usize,
+}
+
+impl Read {
+    /// Whether there are errors, and each is of what the commands folder says,
+    /// which may be of older code than the project's.
+    #[must_use]
+    pub fn is_of_folder_alone(&self) -> bool {
+        self.of_folder > 0 && errors(&self.findings) == self.of_folder
+    }
 }
 
 /// Reads the project in `folder` and says what is wrong with it.
@@ -255,7 +268,7 @@ pub struct Read {
 ///
 /// If a file cannot be read. What is wrong with a file is a finding.
 pub fn of_project(folder: &Path) -> Result<Read> {
-    let mut read = Read { findings: Vec::new(), project: None, manifest: None };
+    let mut read = Read { findings: Vec::new(), project: None, manifest: None, of_folder: 0 };
     let path = folder.join(bundle::FILE);
     // One byte more than is allowed is read, so that the reader says a larger
     // file is one.
@@ -299,6 +312,14 @@ pub fn of_project(folder: &Path) -> Result<Read> {
     match project.made(&defaults()) {
         Ok(manifest) => {
             let actions = stage::add_actions(folder, &manifest, &project.bundle.actions, &[])?;
+            if folder.join(dkv::actions::COMMANDS).is_dir() {
+                // These two are of `bundle.toml` whatever the folder says.
+                let of_folder = actions.findings.iter().filter(|finding| {
+                    finding.severity == Severity::Refuses
+                        && !matches!(finding.rule, "short-name" | "kind-unknown")
+                });
+                read.of_folder = of_folder.count();
+            }
             findings.extend(actions.findings.iter().map(of_actions));
             read.manifest = Some(actions.manifest);
         }
@@ -596,8 +617,9 @@ pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
 
 /// What there is to say of the app of `read` before it is handed out, and that
 /// a run does not wait for: what its previews show, with `timed` how long they
-/// take to open, what the licenses of its crates ask for, and what the
-/// developer's own settings change in it. `ready` has built it.
+/// take to open, how one that works in a terminal answers there, what the
+/// licenses of its crates ask for, and what the developer's own settings change
+/// in it. `ready` has built it.
 ///
 /// # Errors
 ///
@@ -608,6 +630,9 @@ pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Resul
     let unrecorded = unrecorded::look(&sources);
     let mut looked = previews::look(env, project, ready, sources, timed)?;
     looked.findings.extend(unrecorded);
+    if project.bundle.terminal {
+        looked.findings.extend(terminal::look(env, ready)?);
+    }
     looked.findings.extend(licenses::look(read, ready)?);
     looked.findings.extend(own_settings::look());
     cut(&mut looked.findings);
@@ -695,6 +720,7 @@ fn recorded(project: &Project, facts: &Facts, findings: &mut Vec<Finding>) -> Re
             );
         }
     }
+    offered_to_nobody(project, facts, &cargo.name, &known, findings);
     // A program without DukUI declares nothing, and its folder is its own.
     if facts.dukui.is_none() {
         return Ok(());
@@ -721,6 +747,71 @@ fn recorded(project: &Project, facts: &Facts, findings: &mut Vec<Finding>) -> Re
         }
     }
     Ok(())
+}
+
+/// An error for each command that the folder of an app has and the program to
+/// be packed lacks, or the other way around: the bundle offers what the folder
+/// names, and the tests that compare the two are not the packed program.
+///
+/// # Errors
+///
+/// If the folder cannot be read.
+pub fn unlike_packed(project: &Project, facts: &Facts) -> Result<Vec<Finding>> {
+    let Some(cargo) = &project.cargo else { return Ok(Vec::new()) };
+    // A program without DukUI declares nothing, and its folder is its own.
+    if facts.dukui.is_none() {
+        return Ok(Vec::new());
+    }
+    let known = folder_ids(&project.folder)?;
+    let own = facts.commands.iter().filter(|(package, _)| *package == cargo.name);
+    let built: BTreeSet<&str> = own.map(|(_, id)| id.as_str()).collect();
+    let lacking = known.iter().filter(|id| !built.contains(id.as_str()));
+    let lacking = lacking.map(|id| {
+        format!("the commands folder offers `{id}`, which the program to be packed does not have")
+    });
+    let unnamed = built.iter().filter(|id| !known.contains(**id)).map(|id| {
+        format!("the program to be packed has `{id}`, which is not in the commands folder")
+    });
+    let wrong = lacking.chain(unnamed).map(|what| {
+        Finding::new(Level::Error, FOLDER, what)
+            .fixed_by("Declare each command the same in every build, tests and release alike.")
+    });
+    Ok(wrong.collect())
+}
+
+/// Advice for each other package of the app's workspace whose commands the
+/// program has: the bundle offers what the app's own folder names, so no
+/// script or AI client gets these.
+fn offered_to_nobody(
+    project: &Project,
+    facts: &Facts,
+    own: &str,
+    known: &BTreeSet<String>,
+    findings: &mut Vec<Finding>,
+) {
+    let others: BTreeSet<&str> = facts
+        .commands
+        .iter()
+        .filter(|(package, id)| package != own && !known.contains(id))
+        .map(|(package, _)| package.as_str())
+        .collect();
+    if others.is_empty() {
+        return;
+    }
+    let root = outside::workspace_of(&project.folder);
+    let names = root.map_or_default(|root| work::packages_below(&root));
+    for package in others {
+        if names.iter().any(|(name, _)| name == package) {
+            let what = format!(
+                "the commands of `{package}` are offered to no script or AI client, which get \
+                 those of the app's own package alone"
+            );
+            findings.push(
+                Finding::new(Level::Advice, FOLDER, what)
+                    .fixed_by("Declare the commands to offer in the app's own package."),
+            );
+        }
+    }
 }
 
 /// The IDs of the commands the app's `commands/` folder records, whether or
@@ -813,6 +904,15 @@ fn taken_away(before: &str, now: &str, findings: &mut Vec<Finding>) {
             .fixed_by("Keep it, or give the app a new major version."),
         );
     }
+}
+
+/// Writes `findings` of the app in `folder` to the file `--sarif` names, if
+/// the line has it.
+fn write_sarif(env: &Env, given: &Given, folder: &Path, findings: &[Finding]) -> Result<()> {
+    let Some(file) = given.value("sarif") else { return Ok(()) };
+    let path = env.here.join(file);
+    let log = format!("{:#}\n", sarif(findings, &in_repository(folder)));
+    std::fs::write(&path, log).context(|| format!("writing {}", path.display()))
 }
 
 /// How many of `findings` are errors.
@@ -1005,8 +1105,41 @@ const FIXES_MAX: usize = 32;
 /// cannot be looked at.
 pub fn check(env: &Env, given: &Given) -> Result<()> {
     let folder = work::app_folder(env)?;
-    let mut read = of_project(&folder)?;
-    if given.has("fix") {
+    let mut findings = Vec::new();
+    let looked = look_at(env, &folder, given.has("fix"), &mut findings);
+    cut(&mut findings);
+    // What a code host shows is of this check, not of the last, however far
+    // this one came.
+    let written = write_sarif(env, given, &folder, &findings);
+    let (read, previews) = looked?;
+    print(env, &findings);
+    report::leave("check", || Ok(json!(for_report(&findings, previews))))?;
+    written?;
+    let wrong = errors(&findings);
+    if wrong > 0 {
+        let why = Error::new(format!("{wrong} to fix before the app can be packed"));
+        let of_folder = !pack::writes_the_folder(env) && read.is_of_folder_alone();
+        return Err(if of_folder { why.hint(pack::WRITE_IT_THERE) } else { why });
+    }
+    let advice = findings.len();
+    let fields = [("advice", json!(advice)), ("previews", json!(previews))];
+    env.say.news(Tone::Good, "checked", &outcome(advice, previews), &fields);
+    Ok(())
+}
+
+/// Looks at the app in `folder`, with its sure changes made first if `fixes`,
+/// and builds it if nothing keeps it from that. What is found goes into
+/// `findings`, which holds what there was when this fails. Gives the project
+/// as it was read last and how many previews it has.
+fn look_at(
+    env: &Env,
+    folder: &Path,
+    fixes: bool,
+    findings: &mut Vec<Finding>,
+) -> Result<(Read, usize)> {
+    let mut read = of_project(folder)?;
+    findings.clone_from(&read.findings);
+    if fixes {
         let say = |edit: &Edit| {
             let place = Place::new(&edit.file, edit.at.line);
             let to = if edit.to.is_empty() { "nothing".into() } else { format!("`{}`", edit.to) };
@@ -1014,49 +1147,39 @@ pub fn check(env: &Env, given: &Given) -> Result<()> {
             env.say.done("changing", &text);
         };
         let mut made = 0;
-        while made < FIXES_MAX && apply(&folder, &read.findings, &say)? > 0 {
+        while made < FIXES_MAX && apply(folder, &read.findings, &say)? > 0 {
             made += 1;
-            read = of_project(&folder)?;
+            read = of_project(folder)?;
+            findings.clone_from(&read.findings);
         }
     }
-    let mut findings = read.findings.clone();
-    let mut previews = 0;
-    if let Some(project) = read.project.as_ref().filter(|_| errors(&findings) == 0) {
-        let built = pack::build(env, project, Profile::Run)?;
-        findings.extend(built.look(env, &read)?.0);
-        let last = Weight::last(built.builds(), &project.bundle.id);
-        // A time is worth something only beside another of this computer,
-        // whose number is kept in the home folder.
-        let timed = match &last {
-            Some(last) if !last.openings.is_empty() && env.confined.is_none() => {
-                last.computer == computer(env)?
-            }
-            _ => false,
-        };
-        let looked = built.closer(env, &read, timed)?;
-        findings.extend(looked.findings);
-        previews = looked.count;
-        if let Some(last) = last {
-            findings.extend(grown(&last, &Weight::of_files(project), false));
-            findings.extend(slower(&last, &looked.openings));
+    let builds = errors(findings) == 0 || pack::writes_the_folder(env) && read.is_of_folder_alone();
+    let Some(project) = read.project.clone().filter(|_| builds) else { return Ok((read, 0)) };
+    let built = pack::build(env, &project, Profile::Run)?;
+    if errors(findings) > 0 {
+        built.bring_folder(env, folder, &mut read)?;
+        findings.clone_from(&read.findings);
+    }
+    if errors(findings) > 0 {
+        return Ok((read, 0));
+    }
+    findings.extend(built.look(env, &read)?.0);
+    let last = Weight::last(built.builds(), &project.bundle.id);
+    // A time is worth something only beside another of this computer, whose
+    // number is kept in the home folder.
+    let timed = match &last {
+        Some(last) if !last.openings.is_empty() && env.confined.is_none() => {
+            last.computer == computer(env)?
         }
+        _ => false,
+    };
+    let looked = built.closer(env, &read, timed)?;
+    findings.extend(looked.findings);
+    if let Some(last) = last {
+        findings.extend(grown(&last, &Weight::of_files(&project), false));
+        findings.extend(slower(&last, &looked.openings));
     }
-    cut(&mut findings);
-    print(env, &findings);
-    report::leave("check", || Ok(json!(for_report(&findings, previews))))?;
-    if let Some(file) = given.value("sarif") {
-        let path = env.here.join(file);
-        let log = format!("{:#}\n", sarif(&findings, &in_repository(&folder)));
-        std::fs::write(&path, log).context(|| format!("writing {}", path.display()))?;
-    }
-    let wrong = errors(&findings);
-    if wrong > 0 {
-        return Err(Error::new(format!("{wrong} to fix before the app can be packed")));
-    }
-    let advice = findings.len();
-    let fields = [("advice", json!(advice)), ("previews", json!(previews))];
-    env.say.news(Tone::Good, "checked", &outcome(advice, previews), &fields);
-    Ok(())
+    Ok((read, looked.count))
 }
 
 /// What the report of a job says of `findings` and the previews there are.

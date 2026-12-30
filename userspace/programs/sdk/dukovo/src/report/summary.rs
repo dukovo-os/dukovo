@@ -296,7 +296,7 @@ fn differing(out: &mut String, found: &Tested, at: Option<&str>) {
     let Some(first) = found.differing.first() else { return };
     out.push_str("\n<h3>Pictures that differ</h3>\n\n<ul>\n");
     for picture in found.differing.iter().take(PICTURES_MOST) {
-        let new = if picture.before.is_none() { ", which is new" } else { "" };
+        let new = if picture.is_new { ", which is new" } else { "" };
         let _ = writeln!(out, "<li>{}{new}</li>", line(&picture.name));
     }
     // An element, so that a name in it is no Markdown.

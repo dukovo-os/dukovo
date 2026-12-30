@@ -17,7 +17,9 @@
 //! be written without waiting or no longer reads what is written. Pipes,
 //! sockets, terminals and the devices that `poll` waits for can be
 //! watched, as can notifications; files and directories, which are always
-//! ready, cannot, as with Linux's epoll. The `user` filter watches an
+//! ready, cannot, as with Linux's epoll. Another queue can be watched for
+//! reading (since version 3, ADR 1402): it can be read while a `wait` on it
+//! would return an event. The `user` filter watches an
 //! event of the program's own, numbered `ident`, which a change with
 //! USER_TRIGGER makes ready.
 //!
@@ -159,7 +161,7 @@ flags QueueWaitFlags: u32 {
 const CHANGES_MAX: u32 = 8192;
 
 /// An event queue.
-interface event_queue = 0x0034 version 2 {
+interface event_queue = 0x0034 version 3 {
     kind = event_queue;
     /// Makes the `count` changes at `changes`, in order, then, if
     /// `capacity` is not 0, waits until a watch is ready, at most
@@ -178,7 +180,11 @@ interface event_queue = 0x0034 version 2 {
     /// receipt. When any such event was written, `wait` returns them and
     /// reports no watch. A change can fail with
     /// invalid_argument (an unknown filter, add with delete, or a watch
-    /// of an event queue), empty_slot or no_such_slot (an add for a
+    /// of an event queue for writing, with `exclusive`, by itself, or by
+    /// more queues than may watch one: 32, or 4 if it watches one too),
+    /// too_many_links (an add of an event queue that watches this one,
+    /// itself or through others, or by which more than five would stand one
+    /// above the other), empty_slot or no_such_slot (an add for a
     /// descriptor that is not open), not_permitted (an add for a file or
     /// directory, which is always ready), not_found (a watch the queue
     /// does not hold, other than by add, or a `poll` watch whose
@@ -195,5 +201,6 @@ interface event_queue = 0x0034 version 2 {
     method wait = 1 (changes: addr, count: u32, events: addr, capacity: u32, base: u32,
                      timeout_ns: u64, mask: u64, flags: QueueWaitFlags) -> (found: u32)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
-                not_permitted, not_found, exists, no_memory, bad_address, interrupted];
+                not_permitted, not_found, exists, too_many_links, no_memory, bad_address,
+                interrupted];
 }

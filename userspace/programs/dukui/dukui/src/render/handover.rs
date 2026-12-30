@@ -55,6 +55,8 @@ pub(crate) struct Frame {
     ///
     /// [`Report::Drawn`]: super::Report::Drawn
     pub(crate) tells: bool,
+    /// Whether it shows nothing new but the inspector's own marks.
+    pub(crate) marks: bool,
 }
 
 impl Frame {
@@ -72,6 +74,7 @@ impl Frame {
             built: (start, end),
             serial: 0,
             tells: false,
+            marks: false,
         }
     }
 
@@ -97,6 +100,7 @@ impl Frame {
         self.built = newer.built;
         self.serial = newer.serial;
         self.tells |= newer.tells;
+        self.marks &= newer.marks;
     }
 }
 
@@ -151,7 +155,7 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
             changes.retain(|older| layer_of(older) != Some(layer));
             changes.push(Change::Remove(layer));
         }
-        Change::Animate { layer, property, motion, target, velocity } => {
+        Change::Animate { layer, property, motion, target, velocity, delay } => {
             let (mut given, mut shifted) = (None, 0.0);
             changes.retain(|older| match older {
                 Change::Animate { layer: its, property: of, velocity, .. }
@@ -173,7 +177,7 @@ pub(crate) fn push(changes: &mut Vec<Change>, change: Change) {
             }
             let coasts = matches!(motion, Motion::Coast(_));
             let velocity = velocity.or(given.filter(|_| !coasts));
-            changes.push(Change::Animate { layer, property, motion, target, velocity });
+            changes.push(Change::Animate { layer, property, motion, target, velocity, delay });
         }
         Change::Shift { layer, property, by } => {
             let last = changes.iter_mut().rev().find(|older| match older {

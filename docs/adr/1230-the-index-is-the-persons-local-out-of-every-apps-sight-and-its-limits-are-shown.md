@@ -52,6 +52,11 @@ whatever a stranger sent, all day long and without anybody opening it.
   near are looked for. The memory is given back a minute after the last
   question.
 
+- **No link is gone through.** A link to a folder is found by its own name,
+  and nothing behind it is taken into the index or watched by the link's path:
+  what it leads to is found where it is, by the rules of that place. A search
+  in the link itself walks through it.
+
 - **What is inside a file is read apart from the index.** findd itself reads
   plain text and nothing else, since that has no format to go wrong in. All
   others are read by a worker that has the one file, no other, and no way out,
@@ -62,7 +67,10 @@ whatever a stranger sent, all day long and without anybody opening it.
   of files in a repository below its top, files over 16 MB. Drives that can be
   taken out and other computers are never in it: they are looked through at the
   question, and the answer says so. It says so, too, of a folder of which the
-  index has only the names. How far the index is, what it waits for,
+  index has only the names. An answer also says how many folders could not be
+  read, and for words in quotes how many files were not read for them, so that
+  "nothing found" is never all that is said where something was not looked at.
+  How far the index is, what it waits for,
   and which folders are in it and which not can be asked at any time, and an
   answer from half an index says that it is one.
 

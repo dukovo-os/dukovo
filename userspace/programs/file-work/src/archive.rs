@@ -11,6 +11,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::plan::Act;
 
+/// The most members of a ZIP file that is read, and so of one that is
+/// packed.
+pub const ZIP_MEMBERS_MOST: u64 = 1_000_000;
+
+/// The most bytes that the names of a ZIP file's members have together.
+///
+/// The reader of an archive holds every member at once, in the memory that
+/// it has (`file_inside::words::MEMORY`, 384 MiB): for a million of them
+/// about 130 MiB beside their names. An average name of 167 bytes, folders
+/// and all, is within this.
+pub const ZIP_NAMES_MOST: u64 = 160 << 20;
+
 /// How things are packed: each item goes into the one archive that is the
 /// first one's `to`, in which its name is all that is left of its path.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +125,9 @@ pub enum Trouble {
     /// It unpacks to more than a thousand times its size, or to more than a
     /// million things: the job asks whether it goes on.
     Swells,
+    /// It has more files, or longer names, than one ZIP file is read with
+    /// ([`ZIP_MEMBERS_MOST`], [`ZIP_NAMES_MOST`]).
+    TooMany,
 }
 
 impl Act {

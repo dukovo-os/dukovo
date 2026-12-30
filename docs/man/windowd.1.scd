@@ -100,6 +100,9 @@ windowd offers these Wayland globals:
 |  *dukovo_title_bar_manager_v1*
 :  A part of the window's title bar for the program to draw (*TITLE
    BARS*).
+|  *dukovo_tabs_manager_v1*
+:  Which windows of the program go together as tabs of one frame
+   (*TABS*).
 |  *dukovo_taskbar_v1*
 :  What a window's button on the taskbar says beside its icon: how far
    something is, how much waits, and that the window wants the person.
@@ -291,7 +294,9 @@ the settings say, and the window's menu does not offer the choice.
 The windows of an app that runs from its developer's folder, whose ID ends
 in _.dev_ (*bundle*(1), DEVELOPING, ADR 1244), have a wrench in the place of
 the icon, and *(developing)* behind the title that the program gives them,
-in the frame and wherever the desktop shows the title. A title too long for
+in the frame and wherever the desktop shows the title. Those of a package
+that somebody else made, whose ID ends in _.dev-package_, have *(package)*
+there. A title too long for
 its place is cut before that word.
 
 # APPS' SOCKETS
@@ -518,6 +523,45 @@ bar, from one side of the window to the other, and the line around the
 content begins below them. A header drawn see-through there is one piece with
 the bar and the sides, whether the bar is shared or not. A window that fills
 its screen has no frame, and nothing lies under it.
+
+# TABS
+
+Several windows of a program can share a frame (*dukovo_tabs_v1*, ADR
+1357). One of them shows, and the title bar has a tab for each: its icon,
+a dot while it has changes not saved, its title and a cross. A program
+says of each window how it goes with others: never, always, or as the
+person has it, which is never until they can say otherwise; a name for
+its group; whether the bar shows for one tab too; and whether the bar has
+a plus, for which windowd asks the program for another tab.
+
+Only windows of the same connection, the same application ID, the same
+group and the same privacy share a frame, and none that is elevated or
+another's dialog. A window that ceases to go with the others gets a frame
+of its own. A frame has at most 100 tabs.
+
+What is done to the frame is done to all its windows: moving, sizing,
+snapping, maximizing, minimizing, putting on another desktop and keeping
+on top. Those behind are asked for the same size, and are told that they
+cannot be seen once they have drawn it. The frame's close button, *Alt+F4*
+and *Close* in the window's menu ask every window of the frame to close,
+those behind first; the dot on the button shows while any has changes not
+saved. When the window that shows closes, the one after it shows, or the
+one before if it was the last.
+
+A press turns to a tab, and the middle button or the cross asks its
+window to close. The tabs narrow as there are more, and then two arrows
+and the wheel scroll the bar. The right button opens the tab's menu:
+*Move to a new window*, *Close* and, where there are any, *Close the
+others*. A tab held and moved goes along its bar to where a line shows. Off
+the bar it is a small label, with the outline of the window it makes where
+it is let go, or, over the bar of another frame it may go into, a line at
+its place there. *Esc* leaves it where it was. The only tab of a frame moves
+the window, and goes in among the tabs of another frame it is let go on.
+
+A program may ask to turn its frame, to have a window move out and to
+gather its windows. windowd does so once for each settle of the desktop,
+whatever it was asked, and moves the keyboard only in the frame the person
+works in. No window comes up over that one for it.
 
 # LOOKS
 
@@ -1459,7 +1503,10 @@ surface has the pointer, its window is the one the person works in,
 and the desktop itself has no hold of the pointer, as while a window
 is dragged or the list of windows shows. One asked for once is gone
 when it stops holding; one asked for to last holds again when the
-person comes back to the window. When a lock ends, the pointer is
+person comes back to the window. A lock begins only for a pointer that a
+mouse moves: one that a tablet, a virtual machine's window or a helper
+from afar puts at places tells of no motion, and the program goes on
+hearing where it is. When a lock ends, the pointer is
 where the program last said it would have it, if that is on the
 surface.
 
@@ -1485,7 +1532,10 @@ what, and its group (*desktop*(1), *SNAPPING*), and whether the person
 keeps it on top and shows it on all desktops. A window that shows with a
 name windowd knows is asked for that size in its first configure and shows there, on the desktop that
 shows, and never minimized. If its screen is not there it shows on the
-screen the pointer is on, and goes to its own when that is back.
+screen the pointer is on, and goes to its own when that is back. The
+tabs of a frame (*TABS*) are kept as such, in their order and with the one
+that showed: each window goes to those of its frame that are there again,
+while its program still has them go together.
 
 The places are in a file of the person's (*FILES*), written a second
 after the windows last changed and when the window server ends. It
@@ -1584,7 +1634,10 @@ reader, by the name *desktopd* gave it.
 windowd's own lists, the window's menu and the menus of desktops and
 screens beside it, the zones of the layouts to pick from, each with the
 digit that chooses it, and the notifications are read as a window's, and
-what it does to the window with the keyboard is said in a word. A card (*CARDS*) is said as it appears, who asks first,
+what it does to the window with the keyboard is said in a word. A bar of
+tabs (*TABS*) is a list of tabs, each with its title and _not saved_ if it has
+changes, and as the keyboard comes to a tab it is said which of how many it
+is. A card (*CARDS*) is said as it appears, who asks first,
 and read part by part once Super+A sent the keyboard to it. The name of
 an AI client is said as it begins to act. Around the thing the reader is on windowd draws the
 mark, in the theme's *reading-mark-color* (*windowd-theme*(5)), unless
@@ -1682,9 +1735,9 @@ of a release image has no code for it and offers nothing of the kind.
 Only the person's own programs are offered it; a program in a bundle's
 sandbox is not. A test binds it to press and release keys by their evdev
 codes, type text with the person's layout, move the pointer, press
-buttons, turn the wheels, scroll as two fingers on a touchpad do, and
-hear which windows are mapped and which has the keyboard. The input goes through the calls a keyboard's and a
-mouse's do, so the desktop's chords and its rules for the pointer apply
+buttons, turn the wheels, scroll as two fingers on a touchpad do, move a
+mouse, and hear which windows are mapped and which has the keyboard. The
+input goes through the calls a keyboard's and a mouse's do, so the desktop's chords and its rules for the pointer apply
 to it. The protocol's file is _dukovo-test-input-v1.xml_ of the window
 protocols; _dukui-driver_, a program a test carries, speaks it. With
 *WINDOWD_TEST_DESKTOPD* in its environment such a windowd starts
@@ -1695,7 +1748,10 @@ Version 2 adds the window's accessibility tree. The request *tree* names
 a window by the number the test input gave it, and windowd answers with
 the events *tree_part*, which carry the tree as JSON in pieces of 2048
 bytes at the most, and then *tree*, which says whether the window has a
-tree and where the top left corner of its geometry is on the desktop.
+tree and where the top left corner of its geometry is on the desktop. To a
+test that bound version 7 one event, *tree_file*, gives the tree in a file
+in place of the pieces: windowd cuts off a program whose connection is full
+of what it has yet to read, and a large tree in pieces fills it.
 The tree is an update that holds all of it (*dukovo-accessibility*(7),
 *AN UPDATE*): windowd puts the updates the window's program sent
 together, the first with the whole tree and each later one with the
@@ -1728,6 +1784,14 @@ axis source finger, as a touchpad's two fingers do; a distance of 0 on
 both lifts them, which tells each axis that scrolled to stop. windowd
 does not go on scrolling for a program too old to hear the stop, as it
 does after a touchpad.
+
+Version 6 adds the screens' frames: the request *frames* asks how many were
+drawn since a test last asked, how many of them came late and how long the
+longest took to draw.
+
+Version 8 adds the mouse: the request *mouse* is a report of a mouse that
+moved by counts right and down, for a program that holds the pointer and
+hears the mouse's own motion.
 
 While a test is bound, windowd asks the program of every window it
 describes for its tree, as it does while a reader listens, and stops

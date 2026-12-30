@@ -977,8 +977,8 @@ static void btrfs_create(const char *dir, uint64_t rounds) {
 
 // Writes 4 KiB to a file in `dir` and makes it durable with fsync,
 // `rounds` times, each to the next of its first 16 blocks: what a
-// database's log does. Linux writes the change to Btrfs's log tree;
-// Radix commits a transaction (ADR 0151).
+// database's log does. Linux and Radix write the change to Btrfs's log
+// of fsyncs (ADR 0154); Radix commits at the first, for the new file.
 static void btrfs_fsync(const char *dir, uint64_t rounds) {
 	char path[256];
 	static char data[4096];

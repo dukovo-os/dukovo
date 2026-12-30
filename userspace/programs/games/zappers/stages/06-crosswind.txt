@@ -1,0 +1,22 @@
+name: Crosswind
+moves: sways 44
+dives: any 2
+
+star A 400 130 Prism
+star B 330 78 Kite
+star C 330 182 Kite
+star D 240 130 Prism
+star E 130 130 Kite
+star F 80 85 Seed
+star G 80 175 Seed
+star H 240 310 Prism
+line A B Dart
+line A C Dart
+line A D Dart Dart
+line D E Dart Dart
+line E F Dart
+line E G Dart
+line D H Kite Seed Kite
+wave crosses left B A-B A A-C C A-D D
+wave crosses right F E-F E E-G G D-E
+wave snake right H D-H

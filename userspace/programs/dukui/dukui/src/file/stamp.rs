@@ -8,7 +8,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -16,15 +16,59 @@ use dukui_platform::files::{Written, write_whole_unless};
 use serde::{Deserialize, Serialize};
 
 use super::follow::Located;
-use super::{FileError, FileErrorKind, FileRef, Seen, only_a_file, service, system};
+use super::{FileError, FileErrorKind, FileRef, Identity, Seen, only_a_file, service, system};
+use crate::recording::kept::{self, Own, Unkept};
 
 /// Tells one state of a file from every other.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Stamp {
     seen: Seen,
     /// What the members of a folder are, for a document that is one: a
     /// change within a member changes nothing of the folder's own.
     members: u64,
+    /// Whether it is a recording's, which has no number of the disk: that
+    /// may be another in each run, as in a [`KeptStamp`].
+    is_recorded: bool,
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, other: &Stamp) -> bool {
+        let mut seen = self.seen;
+        if self.is_recorded || other.is_recorded {
+            seen.identity.device = other.seen.identity.device;
+        }
+        (seen, self.members) == (other.seen, other.members)
+    }
+}
+
+impl Own for Stamp {
+    fn keep(&self) -> Result<serde_json::Value, Unkept> {
+        let Seen { identity: Identity { number, created, .. }, is_folder, size, changed } =
+            self.seen;
+        kept::record([
+            ("number", number.keep()),
+            ("created", created.keep()),
+            ("is_folder", is_folder.keep()),
+            ("size", size.keep()),
+            ("changed", changed.keep()),
+            ("members", self.members.keep()),
+        ])
+    }
+
+    fn back(from: &serde_json::Value) -> Option<Stamp> {
+        let identity = Identity {
+            device: 0,
+            number: Own::back(from.get("number")?)?,
+            created: Own::back(from.get("created")?)?,
+        };
+        let seen = Seen {
+            identity,
+            is_folder: Own::back(from.get("is_folder")?)?,
+            size: Own::back(from.get("size")?)?,
+            changed: Own::back(from.get("changed")?)?,
+        };
+        Some(Stamp { seen, members: Own::back(from.get("members")?)?, is_recorded: true })
+    }
 }
 
 /// A stamp for another run of the app. What tells a file from another is
@@ -40,24 +84,22 @@ pub(crate) struct KeptStamp {
 }
 
 impl Stamp {
-    /// The stamp of the file, or of the folder, that `metadata` is of at
-    /// `path`.
-    fn of(path: &Path, metadata: &Metadata) -> io::Result<Stamp> {
-        let seen = Seen::of(metadata);
-        if !metadata.is_dir() {
-            return Ok(Stamp { seen, members: 0 });
+    /// The stamp of what was `seen` at `path`.
+    fn of(path: &Path, seen: Seen) -> io::Result<Stamp> {
+        if !seen.is_folder {
+            return Ok(Stamp::of_file(seen));
         }
         let mut hasher = DefaultHasher::new();
         hash_members(path, &mut hasher)?;
         // A folder's own size and time say less than its members, and change
         // with those that are not in their places yet.
         let seen = Seen { size: 0, changed: (0, 0), ..seen };
-        Ok(Stamp { seen, members: hasher.finish() })
+        Ok(Stamp { seen, members: hasher.finish(), is_recorded: false })
     }
 
-    /// What the open `file` is, which is no folder.
-    pub(crate) fn of_open(file: &File) -> io::Result<Stamp> {
-        Ok(Stamp { seen: Seen::of(&file.metadata()?), members: 0 })
+    /// The stamp of a file, which is no folder, that was `seen`.
+    fn of_file(seen: Seen) -> Stamp {
+        Stamp { seen, members: 0, is_recorded: false }
     }
 
     pub(crate) fn keep(self) -> KeptStamp {
@@ -114,15 +156,29 @@ impl FileRef {
     /// The file to read a document from, with what it is now. It reads the
     /// disk.
     pub(crate) fn open_stamped(&self) -> Result<(Arc<File>, Stamp), FileError> {
-        let file = self.open_for_reading()?;
-        let stamp = Stamp::of_open(&file)?;
-        Ok((file, stamp))
+        let (file, metadata) = self.open_and_look()?;
+        Ok((file, self.stamp_of(&metadata)))
+    }
+
+    /// The stamp of the file, no folder, that `metadata` is of, by the path
+    /// that the app has for it.
+    pub(crate) fn stamp_of(&self, metadata: &Metadata) -> Stamp {
+        Stamp::of_file(self.seen_as(metadata))
+    }
+
+    /// What `metadata` says of this file. docd numbers what it serves anew
+    /// each time that it starts, so that the number of such a file says
+    /// nothing.
+    fn seen_as(&self, metadata: &Metadata) -> Seen {
+        let seen = Seen::of(metadata);
+        let is_served = self.served_by().is_some();
+        if is_served { Seen { identity: Identity::default(), ..seen } } else { seen }
     }
 
     /// What the file is now. It reads the disk.
     pub(crate) fn stamp(&self) -> Result<Stamp, FileError> {
         match self.locate()? {
-            Located::Path(path, metadata) => Ok(Stamp::of(&path, &metadata)?),
+            Located::Path(path, metadata) => Ok(Stamp::of(&path, self.seen_as(&metadata))?),
             // It left its folder: a write would make another file.
             Located::Held(_) => Err(FileError::of(FileErrorKind::NotFound)),
         }
@@ -147,15 +203,27 @@ impl FileRef {
             found => found?,
         };
         only_a_file(&path)?;
-        let mut is_gone = false;
-        let written = write_whole_unless(&path, fill, |there| {
+        let (mut is_gone, mut is_late) = (false, false);
+        let stands = |there: Option<&Metadata>| {
             let Some(before) = as_it_was else { return true };
             is_gone = there.is_none();
-            there.is_some_and(|there| Seen::of(there) == before.seen)
-        });
+            there.is_some_and(|there| self.stamp_of(there) == before)
+        };
+        let rename = |made: &Path, path: &Path| {
+            let Some(service) = self.served_by() else { return fs::rename(made, path) };
+            let saved = service.save(made, path);
+            // docd says so of a file that another program changed while the
+            // new one was on its way to the file's drive.
+            is_late = saved.as_ref().is_err_and(|e| e.kind() == ErrorKind::ResourceBusy);
+            saved
+        };
+        let written = write_whole_unless(&path, fill, stands, rename);
+        if is_late && written.is_err() {
+            return Err(NotReplaced::Changed);
+        }
         let taken = |new: &Metadata| {
             self.take(&path, new);
-            Stamp { seen: Seen::of(new), members: 0 }
+            self.stamp_of(new)
         };
         match written.map_err(|error| self.refused(error))? {
             Written::Whole(new) => Ok(taken(&new)),
@@ -176,7 +244,7 @@ impl FileRef {
         }
         let Some(handle) = self.handle() else { return false };
         let path = system::path_of(&handle);
-        path.is_ok_and(|path| file_work::trash::is_in_one(&path.to_string_lossy()))
+        path.is_ok_and(|path| file_work::trash::holds(&path.to_string_lossy()))
     }
 
     /// Whether there is a file now. It reads the disk.
@@ -189,10 +257,96 @@ impl FileRef {
 mod tests {
     use std::fs;
     use std::io::{self, Seek, Write};
+    use std::path::{Path, PathBuf};
 
+    use super::super::DIRECT_FROM;
+    use super::super::service::stand_in::{Fails, StandIn};
     use super::super::tests::Folder;
-    use super::NotReplaced;
+    use super::{NotReplaced, Stamp};
     use crate::FileRef;
+    use crate::recording::kept::Own;
+
+    /// The file at `path` as an app has it that the person opened it with.
+    fn served(docd: &StandIn, path: &Path) -> FileRef {
+        let ticket = docd.service.ticket(&[FileRef::at(path)], true).unwrap();
+        docd.service.take(ticket, true).unwrap().remove(0)
+    }
+
+    /// Writes `bytes` over `file`, which was `stamp`.
+    fn put(file: &FileRef, stamp: Option<Stamp>, bytes: &[u8]) -> Result<Stamp, NotReplaced> {
+        file.replace(stamp, |copy| copy.write_all(bytes))
+    }
+
+    #[test]
+    fn a_file_that_docd_serves_is_its_own_after_each_write_until_another_program_changes_it() {
+        let docd = StandIn::new(true);
+        let theirs = docd.file("plan.md", b"one");
+        let file = served(&docd, &theirs);
+        let (_, stamp) = file.open_stamped().unwrap();
+        let next = put(&file, Some(stamp), b"two").unwrap();
+        assert_eq!(file.stamp().unwrap(), next);
+        let next = put(&file, Some(next), b"three").unwrap();
+        assert_eq!(fs::read(&theirs).unwrap(), b"three");
+        docd.write(&theirs, b"other");
+        let refused = put(&file, Some(next), b"four");
+        assert!(matches!(refused, Err(NotReplaced::Changed)), "{refused:?}");
+
+        // One that is made as it is saved.
+        let new = PathBuf::from(&theirs).with_file_name("new.md");
+        let file = served(&docd, &docd.serves(&new));
+        let first = put(&file, None, b"one").unwrap();
+        assert_eq!(file.stamp().unwrap(), first);
+        put(&file, Some(first), b"two").unwrap();
+        assert_eq!(fs::read(&new).unwrap(), b"two");
+    }
+
+    #[test]
+    fn a_large_file_that_docd_serves_is_known_by_the_path_that_the_app_has() {
+        let docd = StandIn::new(true);
+        let long = "The lake. ".repeat(usize::try_from(DIRECT_FROM).unwrap() / 8);
+        let theirs = docd.file("plan.md", long.as_bytes());
+        let file = served(&docd, &theirs);
+        let (opened, stamp) = file.open_stamped().unwrap();
+        assert_eq!(io::read_to_string(&*opened).unwrap(), long);
+        assert_eq!(file.stamp().unwrap(), stamp);
+        let next = put(&file, Some(stamp), format!("{long}!").as_bytes()).unwrap();
+        // It is read by a descriptor of the new file from then on.
+        let (opened, stamp) = file.open_stamped().unwrap();
+        assert_eq!(stamp, next);
+        assert!(io::read_to_string(&*opened).unwrap().ends_with('!'));
+    }
+
+    #[test]
+    fn a_file_is_the_same_after_docd_started_again() {
+        let docd = StandIn::new(true);
+        let theirs = docd.file("plan.md", b"one");
+        let file = served(&docd, &theirs);
+        assert_eq!(file.read_blocking().unwrap(), b"one");
+        let (_, stamp) = file.open_stamped().unwrap();
+        docd.starts_again();
+        assert_eq!(file.stamp().unwrap(), stamp);
+        put(&file, Some(stamp), b"two").unwrap();
+        assert_eq!(fs::read(&theirs).unwrap(), b"two");
+    }
+
+    #[test]
+    fn a_save_that_docd_did_not_end_well_is_told_by_what_became_of_the_file() {
+        let docd = StandIn::new(true);
+        let theirs = docd.file("plan.md", b"one");
+        let file = served(&docd, &theirs);
+        let (_, stamp) = file.open_stamped().unwrap();
+        docd.fails(Fails::Unsure);
+        let unsure = put(&file, Some(stamp), b"two");
+        let Err(NotReplaced::Unsure(stamp, _)) = unsure else { panic!("{unsure:?}") };
+        assert_eq!(fs::read(&theirs).unwrap(), b"two");
+        assert_eq!(file.stamp().unwrap(), stamp, "what is there is the app's own");
+        for stamp in [Some(stamp), None] {
+            docd.fails(Fails::Late(b"theirs"));
+            let late = put(&file, stamp, b"three");
+            assert!(matches!(late, Err(NotReplaced::Changed)), "{late:?}");
+            assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        }
+    }
 
     #[test]
     fn a_file_that_another_program_changed_is_not_written_over() {
@@ -244,6 +398,22 @@ mod tests {
         assert!(matches!(gone, Err(NotReplaced::Gone)), "{gone:?}");
         assert!(!path.exists());
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1, "no copy stays");
+    }
+
+    #[test]
+    fn a_stamp_of_a_recording_is_that_of_the_file_whatever_the_number_of_its_disk() {
+        let folder = Folder::new();
+        let path = folder.0.join("plan.md");
+        fs::write(&path, "one").unwrap();
+        let file = FileRef::at(path.clone());
+        let stamp = file.stamp().unwrap();
+        let mut other = stamp;
+        other.seen.identity.device += 1;
+        assert_ne!(other, stamp);
+        let recorded = Stamp::back(&Own::keep(&other).unwrap()).unwrap();
+        assert_eq!((recorded, stamp), (stamp, recorded));
+        file.replace(Some(recorded), |copy| copy.write_all(b"two, and longer")).unwrap();
+        assert_ne!(file.stamp().unwrap(), recorded);
     }
 
     #[test]

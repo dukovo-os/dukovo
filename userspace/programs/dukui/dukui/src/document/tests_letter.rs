@@ -5,18 +5,21 @@
 //! kind of their own that hold everything, or as text, which holds no
 //! emphasis.
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{Autosave, Doc, DocChange, Document, DocumentError, Loaded, doc_changes};
 use crate::access::Role;
 use crate::command::Attributes;
 use crate::controls::command_bar_of;
+use crate::file::service::stand_in::StandIn;
 use crate::menu::item;
+use crate::opened::Opened;
 use crate::print::{self, PrintJob};
 use crate::testing::TestApp;
 use crate::{
-    App, Commands, Component, Cx, Element, FileKind, IntoElement, Subscriptions, Text,
-    TextDocument, col, subscriptions, text,
+    App, Commands, Component, Cx, Element, FileKind, FileRef, IntoElement, Origin, Subscriptions,
+    Text, TextDocument, col, subscriptions, text,
 };
 
 pub(super) const LETTER: FileKind = FileKind::named("application/x-test-letter").ending("letter");
@@ -127,10 +130,12 @@ impl Component for Desk {
     type Command = Cmd;
 
     fn view(&self) -> Element<Cmd> {
+        // The start of a long one says enough, and is soon laid out.
+        let shown: String = self.letter.get().0.chars().take(500).collect();
         let told = self.told.map(|told| text(Text::data(&format!("told: {told:?}"))));
         col![
             command_bar_of(|bar| bar.push(item(Cmd::Say("!".to_owned())))),
-            text(Text::data(&self.letter.get().0)),
+            text(Text::data(&shown)),
             told,
         ]
         .into_element()
@@ -158,6 +163,18 @@ impl Component for Desk {
 /// The app, as its `main` describes it.
 pub(super) fn app() -> App {
     App::new("org.example.letters").documents(|letter| Desk { letter, told: None })
+}
+
+/// The app, which the person opened their file at `path` with, that `docd`
+/// serves, and where the app finds the file.
+pub(super) fn opened_with(docd: &StandIn, path: &Path) -> (TestApp, PathBuf) {
+    let ticket = docd.service.ticket(&[FileRef::at(path)], true).unwrap();
+    let files = docd.service.take(ticket, true).unwrap();
+    let served = files[0].path();
+    let mut app = TestApp::new(app());
+    app.open(Opened { files, ..Opened::default() }, Origin::Person);
+    app.settle();
+    (app, served)
 }
 
 /// Has the person write `words` at the end of the letter that shows.

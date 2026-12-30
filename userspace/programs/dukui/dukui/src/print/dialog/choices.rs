@@ -275,12 +275,29 @@ impl Choices {
     }
 }
 
+/// The zero of each script that pages may be numbered in.
+const ZEROS: [char; 18] = [
+    '\u{660}', '\u{6f0}', '\u{7c0}', '\u{966}', '\u{9e6}', '\u{a66}', '\u{ae6}', '\u{b66}',
+    '\u{be6}', '\u{c66}', '\u{ce6}', '\u{d66}', '\u{e50}', '\u{ed0}', '\u{f20}', '\u{1040}',
+    '\u{17e0}', '\u{ff10}',
+];
+
+/// `typed` with the digits of any script as ASCII's.
+fn in_ascii(typed: &str) -> String {
+    let ascii = |letter: char| {
+        let in_script = |zero: &char| u32::from(letter).checked_sub(u32::from(*zero));
+        let digit = ZEROS.iter().filter_map(in_script).find(|digit| *digit < 10);
+        digit.and_then(|digit| char::from_digit(digit, 10)).unwrap_or(letter)
+    };
+    typed.chars().map(ascii).collect()
+}
+
 /// The pages that `typed` names, as "1-3, 5", "4-" for all from the fourth
 /// and "-4" for the first four; none where it names none.
 fn pages_of(typed: &str) -> Option<Vec<RangeInclusive<usize>>> {
     let number = |typed: &str| match typed.trim() {
         "" => Some(None),
-        typed => typed.parse::<usize>().ok().filter(|page| *page > 0).map(Some),
+        typed => in_ascii(typed).parse::<usize>().ok().filter(|page| *page > 0).map(Some),
     };
     let mut pages = Vec::new();
     for part in typed.split([',', ';', '،']).filter(|part| !part.trim().is_empty()) {
@@ -307,6 +324,8 @@ mod tests {
         assert_eq!(read("1-3, 5"), Some(vec![(1, 3), (5, 5)]));
         assert_eq!(read(" 7 – 4 ;"), Some(vec![(4, 7)]));
         assert_eq!(read("-4, 9-"), Some(vec![(1, 4), (9, usize::MAX)]));
+        assert_eq!(read("٢-٣، ۵"), Some(vec![(2, 3), (5, 5)]));
+        assert_eq!(read("१२"), Some(vec![(12, 12)]));
         for nothing in ["", " , ", "-", "0", "two", "1-x"] {
             assert_eq!(pages_of(nothing), None, "{nothing:?}");
         }

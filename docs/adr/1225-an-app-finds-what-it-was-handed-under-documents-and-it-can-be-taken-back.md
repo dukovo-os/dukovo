@@ -40,9 +40,20 @@ written can be written until the program ends.
   attributes and mark of origin, written out, and renamed over it. The app needs
   nothing of the folder. Where the new file could not have the owner and group
   of the old one, that one is written in place, and docd keeps what it held
-  until all of the new is on the disk.
-- **Beside a file that was handed over by itself, nothing lasts.** What an app
-  makes there is docd's to remove, unless it takes the file's place.
+  until all of the new is on the disk. After a write that failed, or that a crash
+  cut off, the file gets back what it held, unless somebody has changed it since.
+  While that cannot be done, as on a drive that was pulled out, docd keeps what it
+  held and tries again, and a later docd does too. Just before the new file takes
+  the place of the old one docd looks at that again: what another program made of
+  it meanwhile stays, and the app hears EBUSY. An error of the last step, which
+  writes out the name, is the app's to hear too. The new file has the time of
+  what the app wrote, so that the app knows it again.
+- **What an app makes beside a file goes with the run.** Under any other name
+  than the file's own it lies in docd's folder, since the app was handed the file
+  and not the folder it is in. docd cannot tell such a file from the ones that
+  programs write on the way to a whole save, so it neither puts it into the
+  person's folder nor asks them about it. An app that saves under another name
+  asks for a place by the chooser (ADR 1226).
 - **docd says when to look at a file again.** The kernel's notices come for what
   is done through the mount that a program watches. What other programs do to
   the file on its drive is done elsewhere, so an app asks docd to follow the
@@ -55,18 +66,29 @@ written can be written until the program ends.
 - **A folder that was handed over is handed whole**, but does not show what
   programs keep in the person's home, such as `~/.ssh`, unless that very folder
   was chosen. The way to a file goes through folders alone and never through a
-  link, and no link can be made there. Nor does the Trash follow one for an app.
+  link, and no link can be made there. A job for an app goes through none either:
+  its order says so, and file-job holds to it as it works. docd looks at a file
+  that is to be moved once more when nobody changes it any longer.
+- **The versions that docd keeps are shown to no app**, by whatever name a drive
+  finds their folder. One function says so for all that an app names by its path.
 - **What the desktop runs or goes by stays as it is** (ADR 1214), and so does
   the folder of docd, in whatever folder they were handed over: docd follows the
   links on the way to them, for a person who keeps their settings elsewhere.
-  Only a settings file that the person chose itself is the app's to change.
+  Only a settings file that the person chose itself is the app's to change. That
+  holds for what an app has docd do as well: such a file is not moved, nothing is
+  moved or put back to where one would be, and an app that offers or opens one
+  gives nobody the right to change it. Capitals do not count in these names, and
+  a folder is guarded by whatever name its drive finds it.
 - **An app can say in its manifest what goes along with a file**: a film's
   subtitles by the same name, or the folder that a project lies in, if that is a
   folder of its own. The chooser says that it comes too. When an app opens a
   file, with itself or another, nobody chooses: along goes only what that app
   has already.
 - **docd keeps the list**, in `~/.local/state/files/handed`, so an app finds its
-  files again after a restart, and after it was removed and installed again.
+  files again after a restart, and after it was removed and installed again. A
+  file that has no place of its own is a copy that docd made, and is in the list
+  until the app ends, so that it outlives a docd that ends first. What was taken
+  back counts as that only once the list on the disk says so.
 - **The files used last are one list of docd's too**, whichever program opened
   or saved them. Atlas, the Super menu and the menus of apps' buttons show it,
   and `super_menu.show_recent` turns it off.
@@ -86,6 +108,8 @@ written can be written until the program ends.
 ## Consequences
 
 - Writing through `/documents` costs a copy through docd. Reading does not.
+- docd serves apps from its start and puts back what was half written beside
+  that, since a drive or another computer may not answer for long.
 - When docd ends, what an app does under `/documents` waits until the next docd
   took over: the runner of the app keeps the connection to the kernel and brings
   it along.

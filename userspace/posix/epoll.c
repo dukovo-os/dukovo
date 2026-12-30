@@ -5,10 +5,12 @@
 // and oneshot registrations, EPOLL_CTL_MOD, EPOLLRDHUP on a socket,
 // EPOLLEXCLUSIVE across two instances, epoll_pwait's signal mask,
 // timeouts, a registration that outlives its descriptor, an instance
-// shared by fork, and a thousand pipes of which one is ready. It passes
-// on Linux too: what it checks is Linux's behaviour.
+// shared by fork, a thousand pipes of which one is ready, and instances
+// that watch instances (ADR 1402). It passes on Linux too: what it checks
+// is Linux's behaviour.
 
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -402,6 +404,280 @@ static void many(void) {
 	close(epfd);
 }
 
+// Whether poll finds `fd` readable now.
+static int is_readable(int fd) {
+	struct pollfd entry = {.fd = fd, .events = POLLIN};
+	int found = poll(&entry, 1, 0);
+	CHECK(found == (entry.revents != 0) && (found == 0 || entry.revents == POLLIN));
+	return found;
+}
+
+// Writes a byte to the pipe's end that `end` points at, a little later.
+static void *write_later(void *end) {
+	struct timespec wait = {.tv_nsec = 50000000};
+	nanosleep(&wait, NULL);
+	CHECK(write(*(int *)end, "a", 1) == 1);
+	return NULL;
+}
+
+// An instance is readable while a wait on it would report something, to
+// poll and to an instance that watches it, however many stand between.
+static void nested(void) {
+	int inner = epoll_create1(0);
+	int middle = epoll_create1(0);
+	int outer = epoll_create1(0);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(add(inner, fds[0], EPOLLIN, 1) == 0);
+	CHECK(add(middle, inner, EPOLLIN, 2) == 0);
+	CHECK(add(outer, middle, EPOLLIN, 3) == 0);
+	struct epoll_event event;
+	CHECK(!is_readable(inner) && !is_readable(outer));
+	CHECK(look(outer, &event) == 0);
+	CHECK(write(fds[1], "a", 1) == 1);
+	CHECK(is_readable(inner) && is_readable(middle) && is_readable(outer));
+	// Level-triggered all the way: as often as it is asked, and the wait on
+	// one takes nothing from another.
+	for(int i = 0; i < 3; i++) {
+		CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1);
+		CHECK(event.events == EPOLLIN && event.data.u64 == 3);
+		CHECK(look(middle, &event) == 1 && event.data.u64 == 2);
+		CHECK(look(inner, &event) == 1 && event.data.u64 == 1);
+	}
+	char byte;
+	CHECK(read(fds[0], &byte, 1) == 1);
+	CHECK(!is_readable(inner) && !is_readable(middle) && !is_readable(outer));
+	CHECK(look(outer, &event) == 0);
+	// A thread that waits on the outermost is woken by the pipe, in
+	// epoll_wait and in poll.
+	pthread_t thread;
+	CHECK(pthread_create(&thread, NULL, write_later, &fds[1]) == 0);
+	CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1 && event.data.u64 == 3);
+	pthread_join(thread, NULL);
+	CHECK(read(fds[0], &byte, 1) == 1);
+	CHECK(pthread_create(&thread, NULL, write_later, &fds[1]) == 0);
+	struct pollfd entry = {.fd = outer, .events = POLLIN};
+	CHECK(poll(&entry, 1, PATIENCE) == 1 && entry.revents == POLLIN);
+	pthread_join(thread, NULL);
+	// Without the one in the middle the pipe is out of the outer's reach.
+	CHECK(epoll_ctl(middle, EPOLL_CTL_DEL, inner, NULL) == 0);
+	CHECK(look(outer, &event) == 0 && !is_readable(outer));
+	CHECK(add(middle, inner, EPOLLIN, 2) == 0);
+	CHECK(look(outer, &event) == 1);
+	// A closed one ends its registration, though what it watched is ready.
+	close(inner);
+	CHECK(look(outer, &event) == 0 && !is_readable(middle));
+	close(middle);
+	CHECK(look(outer, &event) == 0);
+	close(fds[0]);
+	close(fds[1]);
+	close(outer);
+}
+
+// Edge-triggered, an instance is reported once for what came to it.
+static void nested_edge(void) {
+	int inner = epoll_create1(0);
+	int outer = epoll_create1(0);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(add(inner, fds[0], EPOLLIN | EPOLLET, 1) == 0);
+	CHECK(add(outer, inner, EPOLLIN | EPOLLET, 2) == 0);
+	struct epoll_event event;
+	for(int i = 0; i < 2; i++) {
+		CHECK(write(fds[1], "a", 1) == 1);
+		CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1 && event.data.u64 == 2);
+		CHECK(look(outer, &event) == 0);
+		CHECK(look(inner, &event) == 1 && event.data.u64 == 1);
+		CHECK(look(inner, &event) == 0 && !is_readable(inner));
+	}
+	close(fds[0]);
+	close(fds[1]);
+	close(inner);
+	close(outer);
+}
+
+// Edge-triggered over one that nobody waits on: a change is reported each
+// time, though the inner one is still ready for the change before it.
+static void nested_edge_unread(void) {
+	int inner = epoll_create1(0);
+	int outer = epoll_create1(0);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	CHECK(add(inner, fds[0], EPOLLIN, 1) == 0);
+	CHECK(add(outer, inner, EPOLLIN | EPOLLET, 2) == 0);
+	struct epoll_event event;
+	char bytes[4];
+	pthread_t thread;
+	for(int i = 0; i < 3; i++) {
+		CHECK(pthread_create(&thread, NULL, write_later, &fds[1]) == 0);
+		CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1 && event.data.u64 == 2);
+		pthread_join(thread, NULL);
+		CHECK(look(outer, &event) == 0);
+		// One more with nothing read between, then the pipe itself.
+		CHECK(write(fds[1], "b", 1) == 1);
+		CHECK(epoll_wait(outer, &event, 1, PATIENCE) == 1);
+		CHECK(look(outer, &event) == 0);
+		CHECK(read(fds[0], bytes, sizeof(bytes)) == 2);
+	}
+	close(fds[0]);
+	close(fds[1]);
+	close(inner);
+	close(outer);
+}
+
+// Edge-triggered over two levels: what the lowest gets is told, though the
+// one between has been reported for another file of its own, and nobody has
+// looked further down since.
+static void nested_edge_behind(void) {
+	int top = epoll_create1(0), middle = epoll_create1(0), low = epoll_create1(0);
+	int first[2], second[2], third[2];
+	CHECK(pipe(first) == 0 && pipe(second) == 0 && pipe(third) == 0);
+	CHECK(add(top, middle, EPOLLIN | EPOLLET, 1) == 0);
+	CHECK(add(middle, first[0], EPOLLIN, 2) == 0);
+	CHECK(add(middle, low, EPOLLIN, 3) == 0);
+	CHECK(add(low, second[0], EPOLLIN, 4) == 0);
+	CHECK(add(low, third[0], EPOLLIN, 5) == 0);
+	struct epoll_event event;
+	CHECK(look(top, &event) == 0);
+	CHECK(write(first[1], "a", 1) == 1 && write(second[1], "a", 1) == 1);
+	CHECK(look(top, &event) == 1 && event.data.u64 == 1);
+	CHECK(look(top, &event) == 0);
+	for(int i = 0; i < 2; i++) {
+		CHECK(write(third[1], "a", 1) == 1);
+		CHECK(look(top, &event) == 1);
+		CHECK(look(top, &event) == 0);
+		CHECK(write(second[1], "a", 1) == 1);
+		CHECK(look(top, &event) == 1);
+		CHECK(look(top, &event) == 0);
+	}
+	int *pipes[] = {first, second, third};
+	for(int i = 0; i < 3; i++) {
+		close(pipes[i][0]);
+		close(pipes[i][1]);
+	}
+	close(top);
+	close(middle);
+	close(low);
+}
+
+// Instances closed while another is watched by them, each of which was
+// watched itself: however many went so, the last one's end is a short work.
+static void nested_closed(void) {
+	int watched = epoll_create1(0);
+	for(int i = 0; i < 20000; i++) {
+		int next = epoll_create1(0);
+		if(next < 0 || add(watched, next, EPOLLIN, 0) != 0) {
+			CHECK(!"another instance is watched");
+			close(next);
+			break;
+		}
+		close(watched);
+		watched = next;
+	}
+	CHECK(close(watched) == 0);
+}
+
+// Two that watch each other by turns are never too many.
+static void nested_by_turns(void) {
+	int one = epoll_create1(0);
+	int other = epoll_create1(0);
+	for(int i = 0; i < 12; i++) {
+		CHECK(add(one, other, EPOLLIN, 0) == 0);
+		CHECK_ERROR(add(other, one, EPOLLIN, 0), ELOOP);
+		CHECK(epoll_ctl(one, EPOLL_CTL_DEL, other, NULL) == 0);
+		int turn = one;
+		one = other;
+		other = turn;
+	}
+	close(one);
+	close(other);
+}
+
+// No instance watches itself, through others neither, and at most five
+// stand one above the other.
+static void nested_errors(void) {
+	enum { DEEP = 5 };
+	int stack[DEEP + 1];
+	for(int i = 0; i <= DEEP; i++) {
+		stack[i] = epoll_create1(0);
+		CHECK(stack[i] >= 0);
+		if(i > 0 && i < DEEP)
+			CHECK(add(stack[i], stack[i - 1], EPOLLIN, 0) == 0);
+	}
+	for(int i = 1; i < DEEP; i++)
+		CHECK_ERROR(add(stack[0], stack[i], EPOLLIN, 0), ELOOP);
+	CHECK_ERROR(add(stack[DEEP], stack[DEEP - 1], EPOLLIN, 0), ELOOP);
+	CHECK_ERROR(add(stack[0], stack[DEEP], EPOLLIN, 0), ELOOP);
+	CHECK(add(stack[DEEP], stack[0], EPOLLIN, 0) == 0);
+	CHECK_ERROR(add(stack[DEEP], stack[1], EPOLLIN | EPOLLEXCLUSIVE, 0), EINVAL);
+	for(int i = 0; i <= DEEP; i++)
+		close(stack[i]);
+}
+
+#ifndef __linux__
+// Only so many instances watch one: 32, or 4 where that one watches
+// another itself. Linux counts the ways from a file up to all of them.
+static void nested_many(void) {
+	enum { MANY = 32, NESTED = 4 };
+	int outer[MANY + 1];
+	int inner = epoll_create1(0);
+	int lowest = epoll_create1(0);
+	for(int i = 0; i <= MANY; i++)
+		outer[i] = epoll_create1(0);
+	for(int i = 0; i < MANY; i++)
+		CHECK(add(outer[i], inner, EPOLLIN, 0) == 0);
+	CHECK_ERROR(add(outer[MANY], inner, EPOLLIN, 0), EINVAL);
+	// One that so many watch may watch none.
+	CHECK_ERROR(add(inner, lowest, EPOLLIN, 0), EINVAL);
+	for(int i = NESTED; i < MANY; i++)
+		CHECK(epoll_ctl(outer[i], EPOLL_CTL_DEL, inner, NULL) == 0);
+	CHECK(add(inner, lowest, EPOLLIN, 0) == 0);
+	CHECK_ERROR(add(outer[MANY], inner, EPOLLIN, 0), EINVAL);
+	// Closed, they make room.
+	close(outer[0]);
+	CHECK(add(outer[MANY], inner, EPOLLIN, 0) == 0);
+	for(int i = 1; i <= MANY; i++)
+		close(outer[i]);
+	close(inner);
+	close(lowest);
+}
+
+// Many watches of one pipe, in an instance that others watch: one write
+// makes them all ready, and each outer one is told.
+static void nested_wide(void) {
+	enum { COPIES = 200, OUTERS = 8 };
+	int copies[COPIES], outer[OUTERS], fds[2];
+	int inner = epoll_create1(0);
+	CHECK(pipe(fds) == 0);
+	for(int i = 0; i < COPIES; i++) {
+		copies[i] = dup(fds[0]);
+		CHECK(add(inner, copies[i], EPOLLIN | EPOLLET, i) == 0);
+	}
+	struct epoll_event event;
+	for(int i = 0; i < OUTERS; i++) {
+		outer[i] = epoll_create1(0);
+		CHECK(add(outer[i], inner, EPOLLIN | EPOLLET, i) == 0);
+	}
+	for(int round = 0; round < 3; round++) {
+		CHECK(write(fds[1], "a", 1) == 1);
+		for(int i = 0; i < OUTERS; i++) {
+			CHECK(look(outer[i], &event) == 1 && event.data.u64 == (uint64_t)i);
+			CHECK(look(outer[i], &event) == 0);
+		}
+		for(int i = 0; i < COPIES; i++)
+			CHECK(look(inner, &event) == 1);
+		CHECK(look(inner, &event) == 0);
+	}
+	for(int i = 0; i < COPIES; i++)
+		close(copies[i]);
+	for(int i = 0; i < OUTERS; i++)
+		close(outer[i]);
+	close(inner);
+	close(fds[0]);
+	close(fds[1]);
+}
+#endif
+
 int main(void) {
 	check_start("epoll");
 	RUN(errors);
@@ -415,5 +691,16 @@ int main(void) {
 	RUN(lifetime);
 	RUN(forked);
 	RUN(many);
+	RUN(nested);
+	RUN(nested_edge);
+	RUN(nested_edge_unread);
+	RUN(nested_edge_behind);
+	RUN(nested_closed);
+	RUN(nested_by_turns);
+	RUN(nested_errors);
+#ifndef __linux__
+	RUN(nested_many);
+	RUN(nested_wide);
+#endif
 	return check_end();
 }

@@ -139,6 +139,7 @@ impl WindowTree {
                 &mut vec![layer, 0],
                 &self.env.keymap,
                 &mut self.numbers,
+                false,
                 &mut nodes,
             );
         }
@@ -153,6 +154,7 @@ impl WindowTree {
                 &mut vec![popup],
                 &self.env.keymap,
                 &mut self.numbers,
+                false,
                 &mut nodes,
             );
         }
@@ -177,6 +179,25 @@ impl WindowTree {
         found
     }
 
+    /// Whether the keyboard works on the element at `path`: it is, has or is
+    /// in something that takes the focus, or lies over it, as a pane does over
+    /// the cards that it hears the pointer for.
+    pub(crate) fn keyboard_works_on(&self, path: &[usize]) -> bool {
+        let (Some(root), Some(place)) = (&self.root, self.window_place(path)) else {
+            return false;
+        };
+        let mut works = false;
+        focus::walk(root, &mut Vec::new(), &mut |node, stop| {
+            if works || focus::focusable(node) == focus::Focus::None {
+                return;
+            }
+            works = stop.starts_with(path)
+                || path.starts_with(stop)
+                || self.window_place(stop).is_some_and(|stop| place.contains(stop.center()));
+        });
+        works
+    }
+
     /// The numbers of the parts that the widgets which take the focus
     /// write, as a canvas does its own.
     pub(crate) fn numbers_of_focusable_parts(&self) -> Vec<u32> {
@@ -185,6 +206,40 @@ impl WindowTree {
             focus::walk(root, &mut Vec::new(), &mut |node, _| {
                 if focus::focusable(node) != focus::Focus::None {
                     found.extend(node.part_ids.iter().map(|(_, number)| *number));
+                }
+            });
+        }
+        found
+    }
+
+    /// The number of each part that stands in a line of its widget's text.
+    pub(crate) fn numbers_of_parts_in_lines(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                if node.part_ids.is_empty() {
+                    return;
+                }
+                let written = written(node);
+                let parts = written.iter().flat_map(crate::access::Node::part_nodes);
+                let in_lines = parts.filter(|part| part.node.is_in_line()).filter_map(|part| {
+                    node.part_ids.iter().find(|(key, _)| *key == part.key).map(|(_, id)| *id)
+                });
+                found.extend(in_lines);
+            });
+        }
+        found
+    }
+
+    /// The number of each node that stands for a drawing nothing describes.
+    pub(crate) fn numbers_of_undescribed_drawings(&self) -> Vec<u32> {
+        let mut found = Vec::new();
+        if let Some(root) = &self.root {
+            focus::walk(root, &mut Vec::new(), &mut |node, _| {
+                if let Some(id) = node.access_id
+                    && written(node).is_some_and(|written| written.undescribed())
+                {
+                    found.push(id);
                 }
             });
         }
@@ -247,7 +302,8 @@ impl WindowTree {
 fn written(node: &Retained) -> Option<crate::access::Node> {
     let mut written = crate::access::Node::default();
     // Nobody here reads its keys.
-    let cx = crate::widget::AccessCx { bounds: node.content, keymap: Keymap::default() };
+    let cx =
+        crate::widget::AccessCx { bounds: node.content, keymap: Keymap::default(), menu: false };
     node.state.as_ref()?.accessibility(&cx, &mut written);
     Some(written)
 }

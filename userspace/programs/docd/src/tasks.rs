@@ -14,7 +14,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use file_job::bins;
-use file_job::files::{Files, Held, Kind, reach};
+use file_job::files::{Files, Held, Kind, NoWay, reach, way_of_app};
 use file_job::system::System;
 use file_job::why::why;
 use file_work::apps::{self, Answer, How, Opens, Refused, With};
@@ -23,7 +23,8 @@ use file_work::lines::grouped;
 use file_work::plan::{Moment, Person, Seen};
 use file_work::said::{Group, Why};
 use file_work::versions::{Kept, Version, Versions};
-use file_work::{join, split};
+use file_work::write::{Check, Hash, NoSave};
+use file_work::{join, names, split};
 use folder_server::Begins;
 use settings_file::documents::{self, Documents};
 
@@ -35,6 +36,7 @@ use crate::opening::Named;
 use crate::outbox::Outbox;
 use crate::outside::real;
 use crate::report::report;
+use crate::saving::{Saver, sent};
 use crate::tickets;
 use crate::versions::Moved;
 use crate::versions::index::Row;
@@ -79,6 +81,8 @@ pub enum Task {
         /// Whether the desktop starts the apps ([`Came::Opens`]), since the
         /// program that asked cannot.
         desktop: bool,
+        /// The app that a program outside a sandbox asks for.
+        by: Option<AppKey>,
     },
     /// Looks which files of an app can go to the Trash ([`Came::Trash`]).
     Trash {
@@ -98,8 +102,20 @@ pub enum Task {
     /// Passes on that the app whose first process this is would like to open
     /// its kinds by itself.
     Wish(u64),
-    /// Keeps a file as it is now, or what was left out of it, if that came
-    /// with the request.
+    /// Puts the text that came with the line into an app's file, by an
+    /// administrator's yes.
+    Write {
+        /// The file's real path.
+        place: String,
+        /// What it held when the app read it.
+        was: Hash,
+    },
+    /// Takes back such a save of the app's, by its number.
+    Unwrite(u64),
+    /// Says what is wrong with the text that came with the line.
+    Mistakes(Check),
+    /// Keeps a file as it is now, or what came with the request in place of
+    /// that.
     Keep {
         /// The file.
         file: String,
@@ -107,6 +123,8 @@ pub enum Task {
         app: String,
         /// At what moment of the person's work.
         why: Kept,
+        /// Whether what to keep comes with the request.
+        beside: bool,
     },
     /// The earlier versions of the file at this path.
     Versions(String),
@@ -174,6 +192,8 @@ pub enum Came {
         /// The files' paths.
         files: Result<Vec<String>, Refused>,
     },
+    /// Whether what was taken back from an app is written down.
+    TakenBack(Result<(), Refused>),
     /// What goes to the Trash.
     Trash {
         /// Each real path, and what the app calls it.
@@ -223,11 +243,12 @@ impl Handing {
                 let beside = std::mem::take(&mut request.beside);
                 return Some(Came::Made(self.make(sources, beside, &request.who)));
             }
-            Task::Open { files, with, read_only, desktop } => {
+            Task::Open { files, with, read_only, desktop, by } => {
                 // An app has said where a file is by what is in its hands,
-                // and no link leads further.
-                let files = if app.is_none() { really(files) } else { self.anew(files) };
-                let by = app.map(|app| &app.key);
+                // and a program for an app by what it looked at: no link
+                // leads further.
+                let by = app.map(|app| &app.key).or(by.as_ref());
+                let files = if by.is_none() { really(files) } else { self.anew(files) };
                 let opens =
                     files.and_then(|files| self.opened(files, with.as_ref(), read_only, by));
                 if desktop {
@@ -262,20 +283,26 @@ impl Handing {
                 request.answer(wished.map_or_else(refused, |()| Answer::Ok));
                 return None;
             }
-            Task::Keep { file, app: of, why } => {
-                let left_out = request.beside.pop().filter(|_| why == Kept::LeftOut);
-                let kept = left_out.map(content).transpose().and_then(|left_out| {
-                    self.versions.keep(&theirs(file, app), &of, why, left_out.as_ref())
+            Task::Keep { file, app: of, why, beside } => {
+                let left_out =
+                    beside.then(|| request.beside.pop().ok_or(Refused::NotYours).and_then(content));
+                let kept = left_out.transpose().and_then(|left_out| {
+                    let file = self.theirs(file, app)?;
+                    self.versions.keep(&file, &of, why, left_out.as_ref(), app.is_some())
                 });
                 request.answer(kept.map_or_else(Answer::Refused, |()| Answer::Ok));
                 return None;
             }
             Task::Versions(file) => {
-                self.tell_versions(&theirs(file, app), &request);
+                match self.theirs(file, app) {
+                    Ok(file) => self.tell_versions(&file, &request),
+                    Err(why) => request.answer(Answer::Refused(why)),
+                }
                 return None;
             }
             Task::Version { file, id } => {
-                match self.versions.open(&theirs(file, app), &id) {
+                let version = self.theirs(file, app);
+                match version.and_then(|file| self.versions.open(&file, &id, app.is_some())) {
                     Ok((row, file)) => {
                         request.put(Answer::Version(row.version()), vec![file.into()]);
                     }
@@ -297,18 +324,21 @@ impl Handing {
                 request.answer(Answer::Settings(chosen(&self.versions.settings())));
                 return None;
             }
-            Task::Move(moves) => {
-                let moves =
-                    Moves { from: theirs(moves.from, app), to: theirs(moves.to, app), ..moves };
-                return Some(Came::Moves(self.may_move(moves)));
+            Task::Move(Moves { from, to, back }) => {
+                let moves = self
+                    .theirs(from, app)
+                    .and_then(|from| Ok(Moves { from, to: self.theirs(to, app)?, back }))
+                    .and_then(|moves| self.may_move(moves, app));
+                return Some(Came::Moves(moves));
             }
             Task::InTrash(file) => {
-                let there = self.in_trash(&theirs(file, app));
+                let there = self.theirs(file, app).and_then(|file| self.in_trash(&file));
                 request.answer(there.map_or_else(Answer::Refused, |_| Answer::Ok));
                 return None;
             }
             Task::PutBack(file) => {
-                return Some(Came::Moves(self.thrown_away(theirs(file, app))));
+                let moves = self.theirs(file, app).and_then(|file| self.thrown_away(file, app));
+                return Some(Came::Moves(moves));
             }
             Task::Moved(moved, given) => {
                 // Once the program knows of it, all of it is there.
@@ -319,6 +349,20 @@ impl Handing {
                 };
                 Ok(vec![given])
             }
+            Task::Write { place, was } => {
+                let text = request.beside.pop().map(File::from);
+                self.write(&place, &was, text.as_ref(), &request);
+                return None;
+            }
+            Task::Unwrite(act) => {
+                self.unwrite(act, &request);
+                return None;
+            }
+            Task::Mistakes(check) => {
+                let text = request.beside.pop().map(File::from);
+                request.answer(self.mistakes(&request.who, &check, text.as_ref()));
+                return None;
+            }
         };
         match given {
             Ok(given) => self.tell(app, &given, |answer, beside| request.put(answer, beside)),
@@ -326,6 +370,60 @@ impl Handing {
         }
         None
     }
+
+    // Texts.
+
+    /// Writes `text` into the file at `place`, and answers `request`.
+    fn write(&self, place: &str, was: &Hash, text: Option<&File>, request: &Request) {
+        let Some((app, text)) = Saver::of(&request.who).zip(text) else {
+            return request.answer(Answer::Refused(Refused::NotAllowed));
+        };
+        let saved = self.saves.save(&app, place, was, text, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
+    }
+
+    /// Takes back the save `act` of who asks, and answers `request`. An app
+    /// that no longer has the file changes nothing in it.
+    fn unwrite(&self, act: u64, request: &Request) {
+        let Some(app) = Saver::of(&request.who) else {
+            return request.answer(Answer::Refused(Refused::NotAllowed));
+        };
+        let has = |place: String| {
+            app.key.as_ref().is_none_or(|key| self.common.hands.has(key, &place, true))
+        };
+        if !self.saves.place(&app, act).is_some_and(has) {
+            return request.answer(Answer::Refused(Refused::NotYours));
+        }
+        let saved = self.saves.back(&app, act, &|| !request.outbox.is_closed());
+        self.is_written(&app, saved, request);
+    }
+
+    /// Tells `app` what came of its save.
+    fn is_written(&self, app: &Saver, saved: Result<u64, NoSave>, request: &Request) {
+        if let Ok(act) = saved
+            && let Some(place) = self.saves.place(app, act)
+        {
+            let id = app.key.as_ref().map(|key| key.id.as_str());
+            self.common.recents.used(&[place], id, (self.common.now)());
+        }
+        request.answer(saved.map_or_else(Answer::NotWritten, Answer::Written));
+    }
+
+    /// What `check` finds in `text`.
+    fn mistakes(&self, who: &Who, check: &Check, text: Option<&File>) -> Answer {
+        let Some((run, text)) = who.run().zip(text) else {
+            return Answer::Refused(Refused::NotAllowed);
+        };
+        let text = || {
+            sent(text).map_err(|why| match why {
+                NoSave::Failed(why) => Refused::Failed(why),
+                _ => Refused::Failed(Why::TooLarge),
+            })
+        };
+        self.checks.check(run, check, text).map_or_else(Answer::Refused, Answer::Checked)
+    }
+
+    // Files.
 
     /// Hands over the files of a ticket.
     fn taken(&self, files: Vec<tickets::File>, to: &Who) -> Result<Vec<Given>, Refused> {
@@ -411,7 +509,12 @@ impl Handing {
                 Source::At(file) if app.is_none() => {
                     Ok(tickets::File { place: real(&file.place), ..file })
                 }
-                Source::At(file) => Ok(file),
+                Source::At(file) => {
+                    let change = file.change
+                        && app
+                            .is_none_or(|app| file.copy || self.may_change(&app.key, &file.place));
+                    Ok(tickets::File { change, ..file })
+                }
                 Source::Copy(place) => self.copy_again(&place, &mut left),
                 Source::Made(name) => {
                     let from = beside.next().ok_or(Refused::NotYours);
@@ -448,6 +551,35 @@ impl Handing {
         Ok(anew)
     }
 
+    /// Whether the app with this key may change what is at `place`, and so
+    /// have others change it: it was handed it for that, and it is nothing
+    /// that the desktop goes by ([`Guarded`]), unless the person chose that
+    /// itself.
+    pub fn may_change(&self, app: &AppKey, place: &str) -> bool {
+        let guarded = Guarded::of(&self.common.home, &self.common.state);
+        let may = |entry: &Entry| entry.has(place, true) && !guarded.keeps(&entry.place, place);
+        self.common.hands.has_one(app, may)
+    }
+
+    /// Whether what is at `place` is something that the desktop goes by.
+    pub fn is_guarded(&self, place: &str) -> bool {
+        Guarded::of(&self.common.home, &self.common.state).keeps("/", place)
+    }
+
+    /// The file at `path` by a path without a link on the way. What `app`
+    /// names has none: it was looked up in its hands.
+    fn theirs(&self, path: String, app: Option<&App>) -> Result<String, Refused> {
+        match (split(&path), app) {
+            (Some((folder, name)), None) => Ok(join(&real(folder), name)),
+            (_, Some(_)) => match way_of_app(&System, &path, &self.common.home) {
+                Err(NoWay::Versions) => Err(Refused::NotYours),
+                // The folder of what is put back need not be there.
+                _ => Ok(path),
+            },
+            _ => Ok(path),
+        }
+    }
+
     /// Which of the files `found` go to the Trash. The work follows a link
     /// on the way to a file, as a person means it to; an app gets no further
     /// by one than what it was handed.
@@ -456,13 +588,14 @@ impl Handing {
         let mut named = Vec::with_capacity(found.len());
         for (found, called) in found {
             let place = found.place();
-            let is_reached = || split(&place).map(|(folder, _)| reach(&System, folder));
-            if guarded.holds(&found.entry.place, &place) {
-                left.push((called, Refused::NotYours));
-            } else if let Some(Err(error)) = is_reached() {
-                left.push((called, Refused::Failed(why(&error))));
+            let refused = if guarded.holds(&found.entry.place, &place) {
+                Some(Refused::NotYours)
             } else {
-                named.push((place, called));
+                way_of_app(&System, &place, &self.common.home).err().map(no_way)
+            };
+            match refused {
+                Some(why) => left.push((called, why)),
+                None => named.push((place, called)),
             }
         }
         Came::Trash { named, left }
@@ -507,7 +640,10 @@ impl Handing {
         let failed = |error| Refused::Failed(why(&error));
         let begun = self.bundled.app_of(&[process]).map_err(failed).and_then(|app| {
             let (app, connection) = app.zip(connection).ok_or(Refused::Unknown)?;
-            let store = Path::new(&self.common.state).join(RUNS).join(app.run.to_string());
+            // What a docd before left of the same run is in another folder, and
+            // may still be tidied up.
+            let store = format!("{}-{:08x}", app.run, System.random());
+            let store = Path::new(&self.common.state).join(RUNS).join(store);
             // Numbers that no docd before gave a file.
             let after = u64::from(before) << 40;
             let tree = Tree::new(self.common.clone(), app.clone(), store, after).map_err(failed)?;
@@ -534,7 +670,7 @@ impl Handing {
     // Versions.
 
     fn tell_versions(&self, file: &str, request: &Request) {
-        let (rows, none) = match self.versions.list(file) {
+        let (rows, none) = match self.versions.list(file, request.who.app().is_some()) {
             Ok(listed) => listed,
             Err(why) => return request.answer(Answer::Refused(why)),
         };
@@ -553,9 +689,42 @@ impl Handing {
     // Moves.
 
     /// Sees whether a file can have the place that it is to have, and has
-    /// nobody change it from then on. That a name is taken in the next
-    /// moment is the job's to find out.
-    fn may_move(&self, moves: Moves) -> Result<Moves, Refused> {
+    /// nobody change it from then on. What `app` may no more have moved since
+    /// it asked is not moved. That a name is taken in the next moment is the
+    /// job's to find out.
+    fn may_move(&self, moves: Moves, app: Option<&App>) -> Result<Moves, Refused> {
+        self.is_free(&moves, app)?;
+        if !self.common.hands.begin_move(&moves.from) {
+            return Err(Refused::Busy);
+        }
+        // What was changed until then may have made it another file.
+        let is_free = self.is_free(&moves, app);
+        if is_free.is_err() {
+            self.common.hands.is_moved(&moves.from, None);
+        }
+        is_free.map(|()| moves)
+    }
+
+    /// Whether `app`, if it is one, may have a file moved from or to `place`:
+    /// it has it to be changed, and what the desktop goes by keeps its name
+    /// and its place ([`Guarded`]).
+    fn may_have_moved(&self, app: Option<&App>, place: &str) -> Result<(), Refused> {
+        let Some(app) = app else { return Ok(()) };
+        let guarded = Guarded::of(&self.common.home, &self.common.state);
+        let folder = split(place).map(|(folder, _)| folder);
+        let is_its = |entry: &Entry| {
+            // A file that it was handed by itself can get another name there.
+            let its = split(&entry.place).filter(|_| !entry.folder).map(|(folder, _)| folder);
+            let has = entry.has(place, true) || entry.change && its.is_some() && its == folder;
+            has && !guarded.holds(&entry.place, place)
+        };
+        if self.common.hands.has_one(&app.key, is_its) { Ok(()) } else { Err(Refused::NotYours) }
+    }
+
+    /// Whether nothing is in the way of `moves`, which `app` asks for.
+    fn is_free(&self, moves: &Moves, app: Option<&App>) -> Result<(), Refused> {
+        self.may_have_moved(app, &moves.from)?;
+        self.may_have_moved(app, &moves.to)?;
         let failed = |error: std::io::Error| Refused::Failed(why(&error));
         let facts = |path: &str| {
             let (folder, name) = split(path).ok_or(Refused::Failed(Why::Name))?;
@@ -568,20 +737,17 @@ impl Handing {
         }
         if let Some(there) = facts(&moves.to)? {
             // On some drives a name with other capitals is the same name.
-            let is_it =
-                there.id() == file.id() && moves.from.to_lowercase() == moves.to.to_lowercase();
+            let is_it = there.id() == file.id() && names::is_same(&moves.from, &moves.to);
             if !is_it {
                 return Err(Refused::Failed(Why::Taken));
             }
         }
-        if !self.common.hands.begin_move(&moves.from) {
-            return Err(Refused::Busy);
-        }
-        Ok(moves)
+        Ok(())
     }
 
     /// Has the file put back that was at `place`.
-    fn thrown_away(&self, place: String) -> Result<Moves, Refused> {
+    fn thrown_away(&self, place: String, app: Option<&App>) -> Result<Moves, Refused> {
+        self.may_have_moved(app, &place)?;
         let moves = Moves { from: self.in_trash(&place)?, to: place, back: true };
         if self.common.hands.begin_move(&moves.from) { Ok(moves) } else { Err(Refused::Busy) }
     }
@@ -636,12 +802,11 @@ fn chosen_file(path: &str) -> tickets::File {
     tickets::File { place: real(path), change: true, copy: false }
 }
 
-/// The file at `path` by a path without a link on the way. What `app` names
-/// has none: it was looked up in its hands.
-fn theirs(path: String, app: Option<&App>) -> String {
-    match split(&path) {
-        Some((folder, name)) if app.is_none() => join(&real(folder), name),
-        _ => path,
+/// What an app is told of a file to which it has no way.
+fn no_way(why: NoWay) -> Refused {
+    match why {
+        NoWay::Versions => Refused::NotYours,
+        NoWay::Failed(error) => Refused::Failed(self::why(&error)),
     }
 }
 

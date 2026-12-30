@@ -330,6 +330,13 @@ impl WindowHost {
     pub(super) fn send_list_commands<P: Platform>(&mut self, app: &mut Common<P>) {
         let now = (app.clock)();
         let mut sent = self.tree.sized();
+        let age = self.age(app);
+        let (sends, said) = self.tree.widget_sends(age);
+        sent.extend(sends);
+        for said in said {
+            let words = self.tree.env().text(&said);
+            self.tree.say(words, crate::access::Politeness::Polite);
+        }
         self.tree.each_list(|path, list| {
             sent.extend(list.take_sends(now).into_iter().map(|act| (path.to_vec(), act)));
         });
@@ -358,7 +365,7 @@ impl WindowHost {
         let asks = app.runtime.take_reveal_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, list, (key, to_top)) in asks {
-            let Some(path) = named_path(&view, self.root, instance, &list, &mut Vec::new()) else {
+            let Some(path) = named_within(&view, self.root, instance, &list) else {
                 log::debug(format_args!("cx.reveal({list:?}, {key:?}) names nothing shown"));
                 continue;
             };
@@ -377,7 +384,7 @@ impl WindowHost {
         let asks = app.runtime.take_edit_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, list, key) in asks {
-            let Some(path) = named_path(&view, self.root, instance, &list, &mut Vec::new()) else {
+            let Some(path) = named_within(&view, self.root, instance, &list) else {
                 log::debug(format_args!("cx.edit_row({list:?}, {key:?}) names nothing shown"));
                 continue;
             };
@@ -568,7 +575,7 @@ impl WindowHost {
         let asks = app.runtime.take_scroll_asks(self.root);
         let Some(view) = self.view.clone() else { return };
         for (instance, name, edge) in asks {
-            let Some(path) = named_path(&view, self.root, instance, &name, &mut Vec::new()) else {
+            let Some(path) = named_within(&view, self.root, instance, &name) else {
                 log::debug(format_args!("a scroll to {name:?} ({edge:?}) names nothing shown"));
                 continue;
             };
@@ -791,4 +798,22 @@ fn wrapped(
         children: vec![row],
         from_iterator: false,
     })
+}
+
+/// The path of the list or the scroll that the element with the ID `name`
+/// shows, among those of the component `instance`: where a menu is around
+/// it, the ID is on the menu's element, and this is what it is around.
+fn named_within(
+    view: &Node,
+    root: InstanceId,
+    instance: InstanceId,
+    name: &ElementKey,
+) -> Option<Vec<usize>> {
+    let mut path = named_path(view, root, instance, name, &mut Vec::new())?;
+    let mut node = path.iter().try_fold(view, |node, at| node.children.get(*at).map(|it| &**it))?;
+    while node.wraps() {
+        path.push(0);
+        node = &node.children[0];
+    }
+    Some(path)
 }

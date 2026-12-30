@@ -373,12 +373,25 @@ impl Follow {
                 if self.files.lacks_a_folder() && self.look.is_none() {
                     self.look_later();
                 }
+                let was_building = self.turn.is_building();
                 self.changed(&changes);
-                if std::mem::take(&mut self.is_lost) && !self.turn.is_building() {
-                    self.tell(News::Unchanged);
+                if std::mem::take(&mut self.is_lost) {
+                    self.is_back(was_building);
                 }
             }
             Err(why) => self.lost(&why),
+        }
+    }
+
+    /// The files can be read again. A build that they are not as, or that
+    /// `was_building` as they were away and may have missed them, is made
+    /// once more.
+    fn is_back(&mut self, was_building: bool) {
+        if !self.turn.is_building() && self.turn.is_built() {
+            self.tell(News::Unchanged);
+        } else if was_building || !self.turn.is_building() {
+            let next = self.turn.ask(SystemTime::now());
+            self.act(next);
         }
     }
 

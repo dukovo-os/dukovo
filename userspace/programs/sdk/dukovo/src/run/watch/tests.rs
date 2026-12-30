@@ -76,6 +76,10 @@ struct Desk {
 }
 
 impl Machine for Desk {
+    fn terminal(&self, _: &[String]) -> Result<i32> {
+        unreachable!("nothing here runs in a terminal")
+    }
+
     fn name(&self) -> &str {
         "the test machine"
     }
@@ -526,7 +530,7 @@ fn a_version_goes_on_where_one_stood_that_was_ended_for_it_and_only_there() {
         Goes::Ends(101, Some("panicked: oh no")),
         Goes::Hears,
     ];
-    let (code, _) = follow(&bench, Kind::App, false, &runs, |hands| {
+    let (code, said) = follow(&bench, Kind::App, false, &runs, |hands| {
         hands.builds(&[]);
         hands.runs();
         for _ in 0..2 {
@@ -543,6 +547,9 @@ fn a_version_goes_on_where_one_stood_that_was_ended_for_it_and_only_there() {
         hands.stop();
     });
     assert_eq!(code.unwrap(), None);
+    let said = without_times(&said);
+    let anew = said.iter().position(|line| line.ends_with("begun anew:")).expect("it is said");
+    assert_eq!(said[anew + 1].trim(), "the version before it ended by itself");
 }
 
 #[test]
@@ -813,6 +820,10 @@ fn what_a_starting_machine_says_waits_for_the_first_build() {
 struct Shared(Arc<Desk>);
 
 impl Machine for Shared {
+    fn terminal(&self, _: &[String]) -> Result<i32> {
+        unreachable!("nothing here runs in a terminal")
+    }
+
     fn name(&self) -> &str {
         self.0.name()
     }

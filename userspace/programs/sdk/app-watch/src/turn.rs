@@ -82,8 +82,7 @@ impl Turn {
             self.begun.add(change);
             self.settled(change);
         }
-        let as_built = self.built.as_ref().is_some_and(Differences::is_empty);
-        if as_built && !self.begun.is_empty() && self.asked.is_none() {
+        if self.is_built() && !self.begun.is_empty() && self.asked.is_none() {
             self.begun = Differences::default();
             self.building = false;
             return Next::AsBuilt;
@@ -111,6 +110,11 @@ impl Turn {
             self.built = Some(self.begun.clone());
         }
         self.next()
+    }
+
+    /// Whether the files are what the last build that ended well was of.
+    pub(crate) fn is_built(&self) -> bool {
+        self.built.as_ref().is_some_and(Differences::is_empty)
     }
 
     /// Whether a build runs.

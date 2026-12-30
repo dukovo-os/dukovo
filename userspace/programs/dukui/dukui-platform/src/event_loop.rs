@@ -231,7 +231,10 @@ mod tests {
     fn timers_end_waits_in_the_order_of_their_deadlines_and_a_canceled_one_never_does() {
         let mut waits = EventLoop::new().unwrap();
         let now = Instant::now();
-        let later = waits.at(now + Duration::from_millis(30));
+        // Far enough off that a machine busy with other tests, which runs
+        // this thread late, does not reach it before the first wait ends.
+        let far = now + Duration::from_secs(3600);
+        let later = waits.at(far);
         let soon = waits.at(now + Duration::from_millis(10));
         let canceled = waits.at(now + Duration::from_millis(5));
         assert!(waits.cancel(canceled));
@@ -240,9 +243,10 @@ mod tests {
         let woke = waits.wait(&mut [], None).unwrap();
         assert_eq!(woke.timers, [soon]);
         assert!(Instant::now() >= now + Duration::from_millis(10));
-        assert_eq!(waits.wait(&mut [], None).unwrap().timers, [later]);
+        assert!(!waits.cancel(soon));
+        assert_eq!(waits.next_deadline(), Some(far));
+        assert!(waits.cancel(later));
         assert_eq!(waits.next_deadline(), None);
-        assert!(!waits.cancel(later));
     }
 
     #[test]

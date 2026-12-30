@@ -58,6 +58,27 @@ fn a_program_asks_for_its_window_to_fill_the_screen_with_no_frame_and_to_be_as_i
 }
 
 #[test]
+fn a_window_that_draws_another_picture_on_its_way_to_full_screen_comes_back_to_its_place() {
+    let mut world = World::one_screen();
+    let program = world.program();
+    world.show(&program, (320, 200), 5);
+    // A browser takes its tabs away before it hears of the screen's size.
+    world.ask(&program, |client| {
+        client.full(true, None).unwrap();
+        client.show_unanswered((320, 180), 6).unwrap();
+    });
+    world.heard(&program, |heard| matches!(heard, Heard::Size { width: 1024, .. }));
+    world.show(&program, (1024, 768), 7);
+    world.settle();
+    assert_eq!(world.colour(1023, 767), pattern::colour(7, 1023, 767));
+    assert_eq!(asks(&mut world, &program, false, None), (320, 200));
+    world.show(&program, (320, 200), 8);
+    world.settle();
+    let (left, top) = middle((320, 200));
+    assert_eq!(world.colour(left, top), pattern::colour(8, 0, 0));
+}
+
+#[test]
 fn a_window_that_was_snapped_or_maximized_is_that_again_after() {
     let mut world = World::one_screen();
     let program = world.program();

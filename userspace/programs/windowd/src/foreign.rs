@@ -19,15 +19,21 @@
 //! A dialog of another program's window has the keyboard when the person works
 //! in that window, and otherwise waits there for them ([`Shell::waits_there`]).
 //! So an app that asks for a chooser while they are elsewhere takes no key.
+//! Where the window that it names is not there, or did not show yet, nobody
+//! can work in it, and the dialog waits behind like one of another window.
 
 use smithay::desktop::Window;
 use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_exported_v2::ZxdgExportedV2;
 use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_exporter_v2::ZxdgExporterV2;
-use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_imported_v2::ZxdgImportedV2;
-use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_importer_v2::ZxdgImporterV2;
-use smithay::reexports::wayland_server::{
-    Client, DataInit, DisplayHandle, GlobalDispatch, New, Resource, delegate_dispatch,
+use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_imported_v2::{
+    self, ZxdgImportedV2,
 };
+use smithay::reexports::wayland_protocols::xdg::foreign::zv2::server::zxdg_importer_v2::ZxdgImporterV2;
+use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, delegate_dispatch,
+};
+use smithay::wayland::compositor::with_states;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::xdg_foreign::{
     XdgExportedUserData, XdgForeignHandler, XdgForeignState, XdgImportedUserData,
@@ -36,13 +42,22 @@ use smithay::wayland::xdg_foreign::{
 use crate::clients::{Kind, Peer};
 use crate::shell::Shell;
 
+/// Marks the surface of a window that its program made a dialog of another
+/// program's window, whether or not that is there.
+struct OfAnother;
+
 impl Shell {
     /// Whether `window`, which shows for the first time, is a dialog of
     /// another program's window and waits there until the person comes to it;
     /// none for a window that is no such dialog.
     pub fn waits_there(&self, window: &Window) -> Option<bool> {
         let program = |window: &Window| window.wl_surface()?.client();
-        let of = self.windows.parent(window)?;
+        let Some(of) = self.windows.parent(window) else {
+            let surface = window.wl_surface()?;
+            let is_dialog =
+                with_states(&surface, |states| states.data_map.get::<OfAnother>().is_some());
+            return is_dialog.then_some(true);
+        };
         if program(of) == program(window) {
             return None;
         }
@@ -96,4 +111,35 @@ impl GlobalDispatch<ZxdgImporterV2, ()> for Shell {
 delegate_dispatch!(Shell: [ZxdgExporterV2: ()] => XdgForeignState);
 delegate_dispatch!(Shell: [ZxdgImporterV2: ()] => XdgForeignState);
 delegate_dispatch!(Shell: [ZxdgExportedV2: XdgExportedUserData] => XdgForeignState);
-delegate_dispatch!(Shell: [ZxdgImportedV2: XdgImportedUserData] => XdgForeignState);
+
+impl Dispatch<ZxdgImportedV2, XdgImportedUserData> for Shell {
+    fn request(
+        shell: &mut Shell,
+        client: &Client,
+        imported: &ZxdgImportedV2,
+        request: zxdg_imported_v2::Request,
+        name: &XdgImportedUserData,
+        display: &DisplayHandle,
+        init: &mut DataInit<'_, Shell>,
+    ) {
+        if let zxdg_imported_v2::Request::SetParentOf { surface } = &request {
+            with_states(surface, |states| {
+                states.data_map.insert_if_missing_threadsafe(|| OfAnother);
+            });
+        }
+        <XdgForeignState as Dispatch<ZxdgImportedV2, XdgImportedUserData, Shell>>::request(
+            shell, client, imported, request, name, display, init,
+        );
+    }
+
+    fn destroyed(
+        shell: &mut Shell,
+        client: ClientId,
+        imported: &ZxdgImportedV2,
+        name: &XdgImportedUserData,
+    ) {
+        <XdgForeignState as Dispatch<ZxdgImportedV2, XdgImportedUserData, Shell>>::destroyed(
+            shell, client, imported, name,
+        );
+    }
+}

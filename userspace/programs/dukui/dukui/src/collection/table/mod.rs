@@ -391,7 +391,6 @@ where
         let parts = self.list.into_parts();
         self.shared.leave_room(parts.look.inset);
         let source: Rc<dyn ListSource> = Rc::new(Rows { list: parts.source });
-        let rows = Parts { source, ..parts }.element();
         let cells = self
             .shared
             .arrange()
@@ -399,8 +398,8 @@ where
             .map(|column| HeaderKind::element(&self.shared, column))
             .collect();
         let head = HeadKind::element(&self.shared, cells);
-        let children = vec![head, rows];
-        Element::new(Kind::Widget(Rc::new(TableKind { shared: self.shared })), children, false)
-            .made(made)
+        let kind = Rc::new(TableKind { shared: self.shared });
+        Parts { source, ..parts }
+            .element_in(|rows| Element::new(Kind::Widget(kind), vec![head, rows], false).made(made))
     }
 }

@@ -237,6 +237,15 @@ impl Saving {
         }
     }
 
+    /// Whether the document holds all that was in its file.
+    pub(super) fn is_whole(&mut self, is_whole: bool) {
+        if is_whole {
+            self.holds.remove(&Hold::Lossy);
+        } else {
+            self.holds.insert(Hold::Lossy);
+        }
+    }
+
     /// The person said that the file may lose what its kind cannot hold.
     pub(super) fn flattens(&mut self) {
         self.flattens = true;
@@ -335,6 +344,12 @@ impl Saving {
 
     /// Begins what is to be written at `now`, if anything is.
     pub(super) fn due(&mut self, now: DateTime) -> Option<To> {
+        if self.last.is_some_and(|last| now < last) {
+            // The clock was set back, and what waits does so from now on.
+            self.last = Some(now);
+            self.since = self.since.map(|since| since.min(now));
+            self.again = self.again.map(|again| again.min(now + AGAIN));
+        }
         if self.next().is_none_or(|next| next > now) {
             return None;
         }
@@ -474,6 +489,21 @@ impl Saving {
                 // Not at once again: what fails now fails in a moment too.
                 self.since = None;
             }
+        }
+    }
+
+    /// What failed is not tried again but as the person saves.
+    pub(super) fn gives_up(&mut self) {
+        self.again = None;
+    }
+
+    /// The write under way ended before anything was written, since the
+    /// person has something to say first, or said no.
+    pub(super) fn stopped(&mut self) {
+        let Some(tried) = self.under_way.take() else { return };
+        self.wanted = false;
+        if tried.counts {
+            self.since = tried.since.or(self.since);
         }
     }
 
@@ -743,6 +773,17 @@ mod tests {
         assert_eq!(saving.due(at(42_000)), Some(To::Draft));
         saving.wrote(false);
         assert_eq!(saving.next(), None);
+    }
+
+    #[test]
+    fn what_only_an_administrator_saves_is_not_tried_again_by_itself() {
+        let mut saving = Saving::new(BY_HAND, true);
+        saving.changed(at(0));
+        assert_eq!(saving.save(), Save::Write(SAVED));
+        saving.failed(Some(Hold::Failed), true, at(100));
+        saving.gives_up();
+        assert_eq!((saving.next(), saving.due(at(90_000))), (None, None));
+        assert_eq!(saving.save(), Save::Write(SAVED), "only as the person says so");
     }
 
     #[test]

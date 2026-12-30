@@ -88,7 +88,8 @@ impl Playing {
                 | WindowCall::Focus { .. }
                 | WindowCall::TakeKeyboard { .. }
                 | WindowCall::Undo
-                | WindowCall::Palette => {}
+                | WindowCall::Palette
+                | WindowCall::Standard(_) => {}
             }
         }
     }
@@ -113,7 +114,7 @@ impl Playing {
         self.windows.push(Shown {
             public: id,
             root,
-            spec,
+            spec: *spec,
             opening: Opening { owner, ..Opening::default() },
         });
     }
@@ -240,8 +241,13 @@ impl<P: Platform> AppHost<P> {
         rehearsed: Rehearsed,
         goes_on: GoesOn,
     ) -> Result<Played, PlatformError> {
-        self.app.runtime.end_play(goes_on, rehearsed.played.is_whole());
-        if matches!(goes_on, GoesOn::AsNext | GoesOn::Apart) {
+        let is_whole = rehearsed.played.is_whole();
+        let by_itself = matches!(goes_on, GoesOn::AsNext | GoesOn::Apart);
+        if by_itself && !is_whole {
+            self.keep_later_drafts(&rehearsed.windows);
+        }
+        self.app.runtime.end_play(goes_on, is_whole);
+        if by_itself {
             self.hear_machine();
         }
         let claim = |in_front: bool| (!in_front).then_some(Claim::Nobody);
@@ -254,6 +260,17 @@ impl<P: Platform> AppHost<P> {
             self.open_own(OwnKind::First, claim(true))?;
         }
         Ok(played)
+    }
+
+    /// A part of a recording was played: the drafts of the documents that
+    /// `playing` shows may hold what the person wrote after it, and nothing
+    /// goes over that.
+    fn keep_later_drafts(&mut self, playing: &Playing) {
+        let Some(desk) = context::desk() else { return };
+        desk.part_was_played();
+        for window in &playing.windows {
+            self.app.runtime.with_component(window.root, |window| desk.set_draft_aside(window));
+        }
     }
 
     /// The app reads the machine's clock, language, power and network again,
@@ -319,7 +336,7 @@ impl<P: Platform> AppHost<P> {
                 let saved = toml::from_str(window).map_err(|_| Misfit::NoWindow)?;
                 let (made, returning) = self.window_again(saved).ok_or(Misfit::NoWindow)?;
                 let returning = Some(returning);
-                return Ok((made, Opening { owner, returning, claim: None }));
+                return Ok((made, Opening { owner, returning, ..Opening::default() }));
             }
         };
         Ok((made, Opening::default()))

@@ -51,11 +51,18 @@
 //! ([`Input::Frames`]): how many were drawn since a test last asked, how
 //! many of them were late, and how long the longest took to draw.
 //!
+//! Version 7 is sent a window's tree in a file: a program whose
+//! connection is full of what it has yet to read is cut off, and the tree
+//! of a long document fills it.
+//!
 //! The protocol is spoken from the tables of `window-protocols`, with
 //! no code written by a tool.
 
 use std::ffi::{CStr, CString};
-use std::os::fd::{OwnedFd, RawFd};
+use std::fs::File;
+use std::io::{self, Write};
+use std::iter;
+use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::sync::Arc;
 
 use smithay::desktop::{PopupManager, Window};
@@ -66,9 +73,11 @@ use smithay::reexports::wayland_server::backend::{
     ClientData, ClientId, GlobalHandler, GlobalId, Handle, ObjectData, ObjectId,
 };
 use smithay::wayland::seat::WaylandFocus;
+use sysapi::memory::MemoryFile;
 use window_protocols::power::State;
 use window_protocols::test_input::{
-    Axis, FINGERS_MOST, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST, event, request,
+    Axis, COUNTS_MOST, FINGERS_MOST, PART_MOST, TEST_INPUT, TEXT_INPUT_SINCE, TEXT_MOST,
+    TREE_FILE_SINCE, event, request,
 };
 
 use crate::access::{Accessible, Described};
@@ -105,6 +114,8 @@ pub enum Input {
     Fingers { dx: f64, dy: f64 },
     /// How the frames came is told.
     Frames,
+    /// A mouse moves this many counts right and down.
+    Mouse { dx: i32, dy: i32 },
 }
 
 /// A window a test was told of, and what it was told.
@@ -183,6 +194,25 @@ fn around_cursor(text: &str, cursor: i32) -> (Argument<ObjectId, RawFd>, i32) {
     (Argument::Str(Some(Box::new(cut))), cursor)
 }
 
+/// A file that holds `tree`, and how many bytes that is.
+fn filled(tree: &str) -> io::Result<(File, u32)> {
+    let size = u32::try_from(tree.len()).map_err(|_| io::ErrorKind::FileTooLarge)?;
+    let mut file = File::from(MemoryFile::new()?.into_fd()?);
+    file.write_all(tree.as_bytes())?;
+    Ok((file, size))
+}
+
+/// `tree` in the pieces that `tree_part` carries: each at most
+/// [`PART_MOST`] bytes, and cut between characters.
+fn parts(tree: &str) -> impl Iterator<Item = &str> {
+    let mut rest = tree;
+    iter::from_fn(move || {
+        let (part, after) = rest.split_at(rest.floor_char_boundary(PART_MOST));
+        rest = after;
+        (!part.is_empty()).then_some(part)
+    })
+}
+
 /// The evdev code and the state of a key or a button, if `code` is a
 /// code and `pressed` is 0 or 1.
 fn code_and_state(code: u32, pressed: u32) -> Option<(u16, bool)> {
@@ -238,8 +268,9 @@ impl TestInput {
     }
 
     /// Sends `object` the tree of the window `number`, as its program
-    /// last described it: in parts, then the event that ends them, or
-    /// that alone for a window that has none.
+    /// last described it: in a file, or in parts to an object that knows
+    /// no such event, then the event that ends it, or that alone for a
+    /// window that has none.
     fn send_tree(&self, windows: &Windows, object: &ObjectId, number: u32) {
         let window =
             self.known.iter().find(|known| known.number == number).map(|known| &known.window);
@@ -250,17 +281,20 @@ impl TestInput {
             self.send(object, event::TREE, args.chain([Argument::Int(0), Argument::Int(0)]));
             return;
         };
-        let mut rest = whole.as_str();
-        while !rest.is_empty() {
-            let mut end = rest.len().min(PART_MOST);
-            while !rest.is_char_boundary(end) {
-                end -= 1;
+        if self.version(object) >= TREE_FILE_SINCE {
+            // With no file to send, the test is told of a tree and has none,
+            // and asks again.
+            if let Ok((file, size)) = filled(&whole) {
+                let file = Argument::Fd(file.as_raw_fd());
+                let args = [Argument::Uint(number), file, Argument::Uint(size)];
+                self.send(object, event::TREE_FILE, args);
             }
-            let (part, after) = rest.split_at(end);
-            let part = CString::new(part).unwrap_or_default();
-            let args = [Argument::Uint(number), Argument::Str(Some(Box::new(part)))];
-            self.send(object, event::TREE_PART, args);
-            rest = after;
+        } else {
+            for part in parts(&whole) {
+                let part = CString::new(part).unwrap_or_default();
+                let args = [Argument::Uint(number), Argument::Str(Some(Box::new(part)))];
+                self.send(object, event::TREE_PART, args);
+            }
         }
         let args = [number, 1].map(Argument::Uint).into_iter();
         self.send(object, event::TREE, args.chain([Argument::Int(at.x), Argument::Int(at.y)]));
@@ -324,6 +358,11 @@ impl TestInput {
         self.send(object, event::FRAMES, args);
     }
 
+    /// The version `object` was bound at, or 0 once it is gone.
+    fn version(&self, object: &ObjectId) -> u32 {
+        self.display.backend_handle().object_info(object.clone()).map_or(0, |info| info.version)
+    }
+
     /// Sends the event `opcode` of `object` with `args`.
     fn send(
         &self,
@@ -355,8 +394,7 @@ impl TestInput {
     /// of its text input, which is `field`, or nothing if it enabled
     /// none. An object of version 2 knows no such event.
     fn tell_text_input(&self, object: &ObjectId, field: Option<&Field>) {
-        let info = self.display.backend_handle().object_info(object.clone());
-        if info.is_ok_and(|info| info.version < TEXT_INPUT_SINCE) {
+        if self.version(object) < TEXT_INPUT_SINCE {
             return;
         }
         let none = Field::default();
@@ -528,6 +566,13 @@ impl TestInput {
                 Some(Input::Fingers { dx, dy })
             }
             (request::FRAMES, []) => Some(Input::Frames),
+            (request::MOUSE, &[Argument::Int(dx), Argument::Int(dy)]) => {
+                if [dx, dy].iter().any(|by| by.unsigned_abs() > COUNTS_MOST.unsigned_abs()) {
+                    invalid(handle, object, c"a mouse reports at most 32767 counts at once");
+                    return;
+                }
+                Some(Input::Mouse { dx, dy })
+            }
             (request::TREES, &[Argument::Uint(wanted)]) => {
                 if wanted > 1 {
                     invalid(handle, object, c"whether the trees are wanted is 0 or 1");
@@ -643,5 +688,18 @@ impl ObjectData<Shell> for Global {
         test_input.objects.retain(|bound| bound.object != object);
         test_input.held.retain(|(asked, _)| *asked != object);
         want_trees(shell);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_parts_of_a_tree_are_the_tree_and_each_fits_a_message_and_ends_at_a_character() {
+        let tree = format!("n{}", "é".repeat(3000));
+        let parts: Vec<&str> = parts(&tree).collect();
+        assert!(parts.len() == 3 && parts.iter().all(|part| part.len() <= PART_MOST));
+        assert_eq!(parts.concat(), tree);
     }
 }

@@ -28,9 +28,10 @@ use super::drafts::{About, Draft, Tells};
 use super::file::for_draft;
 use super::keeper::{self, Keep};
 use super::package::{Package, PackageWriter};
+use super::raw::{self, Raw};
 use super::streams::{DocumentReader, DocumentWriter};
 use crate::file::{FileInfo, NotReplaced, Stamp};
-use crate::{DateTime, FileError, FileErrorKind, FileKind, FileRef, Text};
+use crate::{DateTime, FileError, FileErrorKind, FileKind, FileRef, FileSaving, Text};
 
 /// How many times a file that changes as it is read is read again.
 const READS: usize = 3;
@@ -42,9 +43,40 @@ const COMPARED: u64 = 16 << 20;
 /// What a file held.
 pub(super) struct Found<T> {
     pub(super) loaded: Loaded<T>,
+    pub(super) raw: Raw,
     pub(super) stamp: Stamp,
     /// When the file was written.
     pub(super) written: Option<DateTime>,
+    /// Who may save it.
+    pub(super) saving: FileSaving,
+}
+
+impl<T> Found<T> {
+    /// The document, and what else was found with it.
+    pub(super) fn apart(self) -> (T, Found<()>) {
+        let Found { loaded, raw, stamp, written, saving } = self;
+        let Loaded { document, lossy, only_read } = loaded;
+        let loaded = Loaded { document: (), lossy, only_read };
+        (document, Found { loaded, raw, stamp, written, saving })
+    }
+}
+
+/// The file of a draft as it is now.
+pub(crate) struct FileNow {
+    pub(super) file: FileRef,
+    /// None for one that is not there.
+    pub(super) stamp: Option<Stamp>,
+    pub(super) saving: FileSaving,
+}
+
+impl FileNow {
+    /// A look at `file`.
+    pub(super) fn of(file: FileRef) -> FileNow {
+        let stamp = file.stamp().ok();
+        let known = stamp.filter(|_| !file.path().is_dir());
+        let saving = known.and_then(|_| saving(&file).ok()).unwrap_or(FileSaving::Freely);
+        FileNow { file, stamp, saving }
+    }
 }
 
 /// The kind a `T` is read as from `file`: one that it says it reads, or for
@@ -72,27 +104,45 @@ pub(super) fn read<T: Document>(file: &FileRef) -> Result<Found<T>, DocumentErro
     let mut tries = 0;
     loop {
         tries += 1;
-        let (loaded, before) = if kind.is_package() {
+        let ((loaded, raw), before, saving) = if kind.is_package() {
             let before = file.stamp().map_err(DocumentError::of_file)?;
-            (T::read_package(&Package::at(file.path()), &kind)?, before)
+            let loaded = T::read_package(&Package::at(file.path()), &kind)?;
+            ((loaded, Raw::of_package()), before, FileSaving::Freely)
         } else {
             let (opened, before) = file.open_stamped().map_err(DocumentError::of_file)?;
-            (T::read_from(&mut DocumentReader::new(opened), &kind)?, before)
+            let read = read_open(&opened, kind)?;
+            (read, before, saving(file).map_err(DocumentError::of_file)?)
         };
         let stamp = file.stamp().map_err(DocumentError::of_file)?;
         if stamp == before || tries == READS {
             // The last try's own stamp, so that the change is found later.
-            return Ok(Found { loaded, stamp: before, written: written(file) });
+            return Ok(Found { loaded, raw, stamp: before, written: written(file), saving });
         }
     }
 }
 
+/// How `file`, which is no package, can be saved. One that an administrator
+/// saves is read for that: what they say yes to goes for what it held then.
+pub(super) fn saving(file: &FileRef) -> Result<FileSaving, FileError> {
+    let saving = file.saving_blocking()?;
+    if saving == FileSaving::AsAdministrator {
+        file.read_blocking()?;
+    }
+    Ok(saving)
+}
+
+/// The document in `file`, which is open and of `kind`, and its bytes.
+fn read_open<T: Document>(
+    file: &Arc<File>,
+    kind: FileKind,
+) -> Result<(Loaded<T>, Raw), DocumentError> {
+    let loaded = T::read_from(&mut DocumentReader::new(Arc::clone(file)), &kind)?;
+    Ok((loaded, Raw::of_file(file, kind)))
+}
+
 /// The document in a version of `file`, which `version` reads.
-pub(super) fn read_version<T: Document>(
-    file: &FileRef,
-    version: File,
-) -> Result<Loaded<T>, DocumentError> {
-    T::read_from(&mut DocumentReader::new(version), &kind_read::<T>(file))
+pub(super) fn read_version<T: Document>(file: &FileRef, version: File) -> raw::Version<T> {
+    read_open(&version.into(), kind_read::<T>(file))
 }
 
 /// When `file` was written.
@@ -108,37 +158,46 @@ pub(super) fn bytes<T: Document>(document: &T, kind: FileKind) -> Result<Vec<u8>
     Ok(writer.into_bytes())
 }
 
-/// Writes `document` to `path` as a draft's content.
+/// Writes `document` to `path` as a draft's content. Before that is in its
+/// place, `says` is told whether a text in it is in another encoding than the
+/// document's.
 pub(super) fn write_draft<T: Document>(
     document: &T,
     path: &Path,
     kind: FileKind,
+    says: impl FnOnce(bool) -> io::Result<()>,
 ) -> Result<(), DocumentError> {
-    for_draft(|| {
-        if kind.is_package() {
-            let mut writer =
-                PackageWriter::to(path.to_path_buf()).map_err(DocumentError::of_file)?;
-            document.write_package(&mut writer, &kind)?;
-            return writer.finish().map_err(DocumentError::of_file);
-        }
-        let mut refused = None;
-        let filled = write_whole_unless(
-            path,
-            |file| fill(document, file, kind, None).map_err(|error| set_aside(error, &mut refused)),
-            |_| true,
-        );
-        filled.map(drop).map_err(|error| refused.unwrap_or_else(|| error.into()))
-    })
+    if kind.is_package() {
+        let mut writer = PackageWriter::to(path.to_path_buf()).map_err(DocumentError::of_file)?;
+        let (written, respelled) = for_draft(|| document.write_package(&mut writer, &kind));
+        written?;
+        says(respelled)?;
+        return writer.finish().map_err(DocumentError::of_file);
+    }
+    let mut refused = None;
+    let filled = |file: &mut File| {
+        let mut writer = DocumentWriter::to(file);
+        let (written, respelled) = for_draft(|| document.write_draft(&mut writer, &kind));
+        written.map_err(|error| set_aside(error, &mut refused))?;
+        writer.finish()?;
+        says(respelled)
+    };
+    let written = write_whole_unless(path, filled, |_| true, |made, path| fs::rename(made, path));
+    written.map(drop).map_err(|error| refused.unwrap_or_else(|| error.into()))
 }
 
-/// The document of a draft's content at `path`.
-pub(super) fn read_draft<T: Document>(path: &Path, kind: FileKind) -> Result<T, DocumentError> {
-    let loaded = if kind.is_package() {
-        T::read_package(&Package::at(path.to_path_buf()), &kind)?
-    } else {
-        T::read_from(&mut DocumentReader::new(File::open(path)?), &kind)?
-    };
-    Ok(loaded.document)
+/// The document of a draft's content at `path`, and its bytes.
+pub(super) fn read_draft<T: Document>(
+    path: &Path,
+    kind: FileKind,
+) -> Result<(T, Raw), DocumentError> {
+    if kind.is_package() {
+        let loaded = T::read_package(&Package::at(path.to_path_buf()), &kind)?;
+        return Ok((loaded.document, Raw::of_package()));
+    }
+    let file = File::open(path)?.into();
+    let document = T::read_draft(&mut DocumentReader::new(Arc::clone(&file)), &kind)?;
+    Ok((document, Raw::of_file(&file, kind)))
 }
 
 /// Writes all of `document` to `file`, for which `before` reads what is
@@ -228,6 +287,12 @@ pub(super) struct Target {
     pub(super) must_keep: bool,
     /// Whether the person saved, which keeps a version of what they saved.
     pub(super) by_person: bool,
+    /// Whether the disk did not say that the last write is there after a
+    /// power cut. The file is written again then, whatever it holds.
+    pub(super) may_not_last: bool,
+    /// The file that this must not be, by whatever name, and why: the
+    /// document has only a part of it.
+    pub(super) spares: Option<(FileRef, Text)>,
 }
 
 /// One write of a document.
@@ -246,6 +311,10 @@ pub(super) enum To {
     /// The draft alone. With a target, its file is looked at first: it may
     /// hold the document as it is, once undo took it back.
     Draft(Option<Target>),
+    /// Nowhere any more: an administrator had this file hold these bytes.
+    Taken(FileRef, Vec<u8>),
+    /// The draft, since the file could not be written for this reason.
+    Not(NotInFile),
 }
 
 /// How a write went.
@@ -308,14 +377,25 @@ impl<T: Document> Job<T> {
             To::File(target) if target.moves.is_some_and(|before| turns.moves() != before) => {
                 (None, Some(NotWritten::Gone.into()))
             }
-            To::File(target) => match target.write(&document) {
-                Ok(stamp) => (Some((target, stamp)), None),
+            To::File(target) => {
+                let draft = draft.as_ref().map(|(draft, _)| draft);
+                match target.write(&document, draft) {
+                    Ok(stamp) => (Some((target.file.clone(), stamp, Some(target))), None),
+                    Err(why) => (None, Some(why)),
+                }
+            }
+            To::Draft(Some(target)) => {
+                let holds = target.holds(&document);
+                (holds.map(|stamp| (target.file.clone(), stamp, Some(target))), None)
+            }
+            To::Draft(None) => (None, None),
+            To::Taken(file, bytes) => match taken(&file, &bytes) {
+                Ok(stamp) => (Some((file, stamp, None)), None),
                 Err(why) => (None, Some(why)),
             },
-            To::Draft(Some(target)) => (target.holds(&document).map(|stamp| (target, stamp)), None),
-            To::Draft(None) => (None, None),
+            To::Not(why) => (None, Some(why)),
         };
-        if let Some((target, stamp)) = file {
+        if let Some((file, stamp, target)) = file {
             if let Some((draft, _)) = draft
                 && draft.remove()
             {
@@ -323,13 +403,18 @@ impl<T: Document> Job<T> {
             }
             // The draft went first: one that is found with a file that is not
             // as it says is taken for a change of another program's.
-            if target.by_person {
+            if let Some(target) = target.filter(|target| target.by_person) {
                 // The versions' view says why there is none.
                 let _ = target.keep(Kept::Saved);
             }
-            return Done::InFile { stamp, written: written(&target.file) };
+            return Done::InFile { stamp, written: written(&file) };
         }
-        let kept = draft.map(|(draft, about)| draft.write(&document, &about));
+        let kept = draft.map(|(draft, mut about)| {
+            if let Some(stamp) = why.as_ref().and_then(|why| why.stamp) {
+                (about.stamp, about.may_not_last) = (Some(stamp.keep()), true);
+            }
+            draft.write(&document, &about)
+        });
         if kept.is_some() {
             tells.iter().for_each(Tells::tell);
         }
@@ -343,29 +428,65 @@ impl<T: Document> Job<T> {
     }
 }
 
+/// What `file` is, which an administrator had hold `bytes`. It is read for
+/// that, so that they can be asked again.
+fn taken(file: &FileRef, bytes: &[u8]) -> Result<Stamp, NotInFile> {
+    let before = file.stamp()?;
+    let is_as_saved = file.read_blocking()? == bytes && file.stamp()? == before;
+    if is_as_saved { Ok(before) } else { Err(NotWritten::Changed.into()) }
+}
+
+/// Fails for a `file` that is another now than `before`, or gone.
+pub(super) fn is_still(file: &FileRef, before: Stamp) -> Result<(), NotInFile> {
+    match file.stamp() {
+        Ok(now) if now == before => Ok(()),
+        Ok(_) => Err(NotWritten::Changed.into()),
+        Err(error) if error.kind() == FileErrorKind::NotFound => Err(NotWritten::Gone.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl Target {
-    /// Writes `document` to the file.
-    fn write<T: Document>(&self, document: &T) -> Result<Stamp, NotInFile> {
+    /// Writes `document` to the file, whose `draft` is to go after that.
+    pub(super) fn write<T: Document>(
+        &self,
+        document: &T,
+        draft: Option<&Draft>,
+    ) -> Result<Stamp, NotInFile> {
+        if let Some((spared, why)) = &self.spares
+            && is_one_file(&self.file, spared)
+        {
+            return Err(DocumentError::new(why.clone()).into());
+        }
         if self.kind.is_package() {
-            self.write_package(document)
+            let stamp = self.write_package(document)?;
+            draft.into_iter().for_each(|draft| draft.is_written_as(stamp.keep()));
+            Ok(stamp)
         } else {
-            self.write_file(document)
+            self.write_file(document, draft)
         }
     }
 
-    fn write_file<T: Document>(&self, document: &T) -> Result<Stamp, NotInFile> {
+    fn write_file<T: Document>(
+        &self,
+        document: &T,
+        draft: Option<&Draft>,
+    ) -> Result<Stamp, NotInFile> {
         let (mut refused, mut not_kept, mut same) = (None, None, None);
         let written = self.file.replace(self.stamp, |new| {
             let mut previous = self.previous();
             fill(document, new, self.kind, previous.as_mut())
                 .map_err(|error| set_aside(error, &mut refused))?;
+            if let Some(draft) = draft {
+                draft.is_written_as(self.file.stamp_of(&new.metadata()?).keep());
+            }
             let path = self.file.path();
             let Ok(mut there) = File::open(&path) else { return Ok(()) };
-            if holds_the_same(new, &mut there)? {
+            if !self.may_not_last && holds_the_same(new, &mut there)? {
                 // It may be there only since a write that did not last.
                 there.sync_all()?;
                 path.parent().map_or(Ok(()), sync_folder)?;
-                same = Some(Stamp::of_open(&there)?);
+                same = Some(self.file.stamp_of(&there.metadata()?));
                 return Err(io::Error::other("the file holds the document already"));
             }
             if let Some(why) = self.before.filter(|_| there.metadata().is_ok_and(|m| m.len() > 0))
@@ -412,13 +533,7 @@ impl Target {
 
     /// Fails for a package that is another now, or gone.
     fn is_as_it_was(&self) -> Result<(), NotInFile> {
-        let Some(before) = self.stamp else { return Ok(()) };
-        match self.file.stamp() {
-            Ok(now) if now == before => Ok(()),
-            Ok(_) => Err(NotWritten::Changed.into()),
-            Err(error) if error.kind() == FileErrorKind::NotFound => Err(NotWritten::Gone.into()),
-            Err(error) => Err(error.into()),
-        }
+        self.stamp.map_or(Ok(()), |before| is_still(&self.file, before))
     }
 
     /// What reads the document as it was written last, if that is as it was.
@@ -442,6 +557,12 @@ impl Target {
         let now = self.file.stamp().ok().filter(|now| Some(*now) == self.stamp)?;
         holds(&self.file, self.kind, document).then_some(now)
     }
+}
+
+/// Whether both lead to one file, through links or not.
+fn is_one_file(one: &FileRef, other: &FileRef) -> bool {
+    let leads_to = |file: &FileRef| fs::canonicalize(file.path()).ok();
+    one.path() == other.path() || leads_to(one).is_some_and(|one| Some(one) == leads_to(other))
 }
 
 /// Whether `file` holds just what `document` is written as in a file of

@@ -98,6 +98,7 @@ pub const KEYS: &[&str] = &[
     "runtime",
     "programs",
     "commands",
+    "terminal",
     "services",
     "permissions",
     "data",
@@ -186,6 +187,10 @@ pub struct Manifest {
     pub programs: Map<Name, Program>,
     /// The commands it adds to the terminal.
     pub commands: Vec<Command>,
+    /// Whether an app with windows works in a terminal too: its command is
+    /// then a way to use it where there is no desktop, and `display` can
+    /// be optional for it.
+    pub terminal: bool,
     /// The services it runs.
     pub services: Vec<Service>,
     /// The permissions it asks for, by name.
@@ -333,7 +338,7 @@ impl Manifest {
                 ),
             );
         }
-        for field in ["short_name", "actions", "arguments_reach_data", "entries"] {
+        for field in ["short_name", "actions", "arguments_reach_data", "entries", "terminal"] {
             if self.manifest_version < ACTIONS_VERSION && locate(text, &[Key(field)]).is_some() {
                 fail(
                     &[Key(field)],
@@ -494,6 +499,15 @@ impl Manifest {
                     ),
                 );
             }
+        }
+        // A terminal finds the app by a command that runs in its sandbox.
+        if self.terminal && !self.commands.iter().any(|c| c.runs_with == RunsWith::Sandbox) {
+            fail(
+                &[Key("terminal")],
+                "terminal needs a command that runs in the sandbox, by which a terminal \
+                 finds the app"
+                    .into(),
+            );
         }
         // The sockets Spark makes and holds for the services, by their names.
         let made: Vec<&str> = self
@@ -767,6 +781,7 @@ impl<'de> Deserialize<'de> for Top {
                 let mut architectures = None;
                 let mut programs = None;
                 let mut commands = None;
+                let mut terminal = false;
                 let mut services = None;
                 let mut permissions = None;
                 let mut data = None;
@@ -809,6 +824,7 @@ impl<'de> Deserialize<'de> for Top {
                         "runtime" => runtime = Some(map.next_value()?),
                         "programs" => programs = Some(map.next_value()?),
                         "commands" => commands = Some(map.next_value()?),
+                        "terminal" => terminal = map.next_value()?,
                         "services" => services = Some(map.next_value()?),
                         "permissions" => permissions = Some(map.next_value::<RawPermissions>()?),
                         "data" => data = Some(map.next_value()?),
@@ -878,6 +894,7 @@ impl<'de> Deserialize<'de> for Top {
                         runtime: runtime.unwrap_or(Runtime::Native),
                         programs,
                         commands: commands.unwrap_or_default(),
+                        terminal,
                         services: services.unwrap_or_default(),
                         permissions: Permissions(asked),
                         data: data.unwrap_or_default(),
@@ -1441,10 +1458,73 @@ pub const DEVELOPED: &str = ".dev";
 /// installed one.
 pub const DEVELOPING: &str = " (developing)";
 
-/// Whether the full ID `full` is of an app that runs from its developer's
-/// folder.
+/// What an app that runs from a folder is to the person who runs it, which
+/// the end of its ID says (ADR 1244). Two apps of two IDs share neither data
+/// nor permissions, so the person's own build and a package that somebody
+/// else signed have an ending each.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FromFolder {
+    /// The build of its developer, who runs it.
+    Build,
+    /// A package that somebody else signed, or nobody, which a developer
+    /// tries.
+    Package,
+}
+
+impl FromFolder {
+    /// What the ID ends in, behind the ID in the manifest. No bundle that is
+    /// installed has such an ID.
+    #[must_use]
+    pub const fn ending(self) -> &'static str {
+        match self {
+            FromFolder::Build => DEVELOPED,
+            FromFolder::Package => ".dev-package",
+        }
+    }
+
+    /// What stands behind the app's name wherever a person meets it.
+    #[must_use]
+    pub const fn mark(self) -> &'static str {
+        match self {
+            FromFolder::Build => DEVELOPING,
+            FromFolder::Package => " (package)",
+        }
+    }
+
+    /// The ID in the manifest of the app of the ID `id`, which has no line,
+    /// and what the app is; none for one that does not run from a folder.
+    #[must_use]
+    pub fn split(id: &str) -> Option<(&str, FromFolder)> {
+        [FromFolder::Build, FromFolder::Package]
+            .into_iter()
+            .find_map(|what| Some((id.strip_suffix(what.ending())?, what)))
+    }
+
+    /// What the app of the full ID `full` is; none for one that does not run
+    /// from a folder.
+    #[must_use]
+    pub fn of(full: &str) -> Option<FromFolder> {
+        let id = full.split_once('@').map_or(full, |(id, _)| id);
+        FromFolder::split(id).map(|(_, what)| what)
+    }
+}
+
+/// Whether the full ID `full` is of an app that runs from a folder.
 pub fn is_developed(full: &str) -> bool {
-    full.split_once('@').map_or(full, |(id, _)| id).ends_with(DEVELOPED)
+    FromFolder::of(full).is_some()
+}
+
+/// What the app of the full ID `full` is called, in `most` bytes, where
+/// nothing but its ID is known: the last part of the ID in its manifest, as
+/// `notes` of `org.example.notes`, or that whole ID if the part is empty,
+/// with the mark of an app that runs from a folder.
+#[must_use]
+pub fn name_by_id(full: &str, most: usize) -> String {
+    let id = full.split_once('@').map_or(full, |(id, _)| id);
+    let (id, mark) = FromFolder::split(id).map_or((id, ""), |(id, what)| (id, what.mark()));
+    let name = id.rsplit('.').next().filter(|last| !last.is_empty()).unwrap_or(id);
+    let room = name.floor_char_boundary(most.saturating_sub(mark.len()));
+    format!("{}{mark}", &name[..room])
 }
 
 /// What a project's file asks for of the lines `lines`.
@@ -2840,6 +2920,7 @@ struct Shape {
     runtime: Option<Runtime>,
     programs: Map<Name, Program>,
     commands: Option<Vec<Command>>,
+    terminal: Option<bool>,
     services: Option<Vec<Service>>,
     permissions: Option<PermissionsSchema>,
     data: Option<Data>,

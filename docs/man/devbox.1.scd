@@ -25,7 +25,7 @@ folder
 # DESCRIPTION
 
 A devbox is a rootless Podman container for development work (ADR 1154). It
-has the programs of its image, *apt*, *dnf* or *pacman* among them, and the
+has the programs of its image, *apt* or *pacman* among them, and the
 person's home folder at its own path. Inside, the person runs under their own
 name and Linux id, so that a file they make there is their own file outside,
 with the mode they made it with. Nothing is installed into the system.
@@ -98,11 +98,17 @@ id, and root has no devboxes: run devbox without *elevate*(8) (CTR-114).
 # EXAMPLES
 
 ```
-$ devbox create work --image fedora
+$ devbox create work --image ubuntu
 $ devbox enter work
 $ devbox run work -- cargo build
 $ devbox remove work --force
 ```
+
+# NOTES
+
+*dnf* and *rpm* do not work in a container yet: they end with "disk I/O
+error", as their package database needs memory that programs share through a
+file. A Fedora devbox has the programs of its image alone.
 
 # FILES
 

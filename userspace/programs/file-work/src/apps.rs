@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::plan::{Moment, Seen};
 use crate::said::{Group, Why};
 use crate::versions::{Draft, Drafted, Kept, NoVersions, Version, Versions, VersionsUse};
+use crate::write::{Check, Hash, Mistake, NoSave, Saving};
 
 /// Where a confined app finds the files it was handed.
 pub const DOCUMENTS: &str = "/documents";
@@ -68,6 +69,8 @@ pub enum Ask {
     },
     /// Opens files, at most [`OPEN_AT_ONCE`], with the apps the person has
     /// for them: answered with [`Answer::Left`] once the desktop was told.
+    /// For a confined app the desktop starts them only while the person
+    /// works in a window of that app.
     Open {
         /// The files.
         files: Vec<String>,
@@ -93,14 +96,17 @@ pub enum Ask {
     /// Keeps a version of a file as it is on the disk now. Answered with
     /// [`Answer::Ok`] once the copy is on the disk to stay, also when the
     /// last version is the same already, and with [`Refused::NotKept`] when
-    /// there is none. With [`Kept::LeftOut`] a descriptor may come with the
-    /// line, of a file that holds what the person left out: it is kept
-    /// instead, since it never was in the file itself.
+    /// there is none.
     Keep {
         /// The file.
         file: String,
         /// Why now.
         why: Kept,
+        /// Whether a descriptor comes with the line, of a file that holds
+        /// what is kept instead: what the person left out, where that never
+        /// was in the file itself. It is [`Refused::NotYours`] if none comes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        beside: bool,
         /// The ID of the app that asks, which only a program outside a
         /// sandbox says itself: docd knows a confined app's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,6 +191,29 @@ pub enum Ask {
     /// documents.json(5), which a confined app cannot read: answered with
     /// [`Answer::Settings`].
     Settings,
+    /// Puts a text into a file that it may change and the person may not, by
+    /// an administrator's yes (ADR 1351). A program outside a sandbox names
+    /// the file's real path. The text comes beside, in a sealed
+    /// memory file of at most [`TEXT_MAX`](crate::write::TEXT_MAX) bytes.
+    /// Answered with [`Answer::Written`] or [`Answer::NotWritten`]. Closing
+    /// the connection takes the question from the screen.
+    Write {
+        /// The file.
+        file: String,
+        /// What it held when the app read it.
+        hash: Hash,
+    },
+    /// Puts back what such a file held before, by an administrator's yes
+    /// again, if it still holds what was written. Answered as
+    /// [`Ask::Write`] is.
+    Unwrite {
+        /// The number of [`Answer::Written`].
+        act: u64,
+    },
+    /// Has the program that reads such a file say what is wrong with the text
+    /// beside, which is in a memory file as for [`Ask::Write`]: answered with
+    /// [`Answer::Checked`]. No file is touched and nobody asked.
+    Check(Check),
 }
 
 /// What only a program outside a sandbox can ask.
@@ -279,7 +308,7 @@ pub enum Manage {
     /// Deletes the versions that an app kept, on the drives that are here:
     /// answered with [`Answer::Ok`] once they are gone.
     ClearVersions {
-        /// The app's ID.
+        /// The app's ID, as in [`AppUse`](crate::versions::AppUse).
         app: String,
     },
     /// What the apps have that was never saved, the last changed first:
@@ -291,6 +320,10 @@ pub enum Manage {
     DropDraft {
         /// The app's ID.
         app: String,
+        /// The key of its publisher, as [`Drafted`] has it. Without one it is
+        /// the draft of each app with that ID.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<String>,
         /// The draft's.
         id: String,
     },
@@ -304,6 +337,8 @@ impl Ask {
             Ask::Offer(offer) => {
                 offer.files.iter().filter(|file| matches!(file, Offered::Made(_))).count()
             }
+            Ask::Keep { beside, .. } => usize::from(*beside),
+            Ask::Write { .. } | Ask::Check(_) => 1,
             _ => 0,
         }
     }
@@ -405,6 +440,21 @@ pub enum Yes {
     Ok,
 }
 
+/// What [`Ask::Write`], [`Ask::Unwrite`] and [`Ask::Check`] are answered
+/// with: that part of [`Answer`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SaveReply {
+    /// As [`Answer::Refused`].
+    Refused(Refused),
+    /// As [`Answer::Written`].
+    Written(u64),
+    /// As [`Answer::NotWritten`].
+    NotWritten(NoSave),
+    /// As [`Answer::Checked`].
+    Checked(Vec<Mistake>),
+}
+
 /// A part of [`Answer`] that an app reads.
 pub trait Beside {
     /// How many descriptors come with the line.
@@ -421,6 +471,12 @@ impl Beside for Reply {
 }
 
 impl Beside for Yes {
+    fn beside(&self) -> usize {
+        0
+    }
+}
+
+impl Beside for SaveReply {
     fn beside(&self) -> usize {
         0
     }
@@ -503,6 +559,16 @@ pub enum Offered {
     Made(String),
 }
 
+/// An app, whichever of its versions and however often it runs.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct AppKey {
+    /// Its ID.
+    pub id: String,
+    /// The key that signed it: another publisher's app of the same ID is
+    /// another app.
+    pub key: String,
+}
+
 /// Files to be opened.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Open {
@@ -514,6 +580,10 @@ pub struct Open {
     /// Only to be read, whatever the app could do with them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
+    /// The app that it is done for, if a program outside a sandbox does it
+    /// for one: it is as if that app asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<AppKey>,
 }
 
 /// An app, and which of its launchers if it has several.
@@ -562,12 +632,25 @@ pub enum Answer {
     Recent(Group<Recent>),
     /// What goes along with files.
     Along(Vec<Along>),
-    /// Start this app.
-    Start(Start),
+    /// Start an app.
+    Start {
+        /// Which, and with what files.
+        start: Start,
+        /// The ID of the confined app that asks for it, with [`Ask::Open`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// Start the chooser with this number.
     Chooser(u64),
     /// The list of recent files is another than before.
     Recents,
+    /// The text is in the file, and [`Ask::Unwrite`] takes this number for
+    /// as long as docd has what was there before.
+    Written(u64),
+    /// It is not, and the file is as it was.
+    NotWritten(NoSave),
+    /// What a check found; none when the text can be used.
+    Checked(Vec<Mistake>),
     /// What the person is to choose there. [`Answer::Ok`] follows when the
     /// program that asked no longer waits, and the chooser closes.
     Choosing(Box<Choosing>),
@@ -679,6 +762,14 @@ pub struct Handed {
     /// does not let this one change it: [`Handed::change`] is false then.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    /// How its text can be saved. Only an app is told, of a file it was
+    /// given a descriptor of and may change.
+    #[serde(default, skip_serializing_if = "is_free")]
+    pub saves: Saving,
+}
+
+fn is_free(saves: &Saving) -> bool {
+    *saves == Saving::Freely
 }
 
 /// What an app can use, now or again.
@@ -757,6 +848,9 @@ pub enum NotOpenedWhy {
     /// It is a program, a script, a package or a launcher, whose kind this
     /// is: the person says what is done with it (ADR 1228).
     Acts(String),
+    /// It would go to the app that asks, which does not have it: the person
+    /// gives an app its files.
+    Asks,
     /// What became of the file.
     Failed(Why),
 }
@@ -833,6 +927,7 @@ mod tests {
     use crate::versions::{
         Draft, Drafted, Keeper, Kept, NoVersions, Version, Versions, VersionsUse,
     };
+    use crate::write::{Never, NoSave, Saving};
 
     fn line(ask: ask::Ask) -> String {
         serde_json::to_string(&ask::Asked { id: 7, ask }).unwrap()
@@ -871,6 +966,7 @@ mod tests {
             copy: false,
             descriptor: true,
             owner: None,
+            saves: Saving::Freely,
         };
         let answer = |answer| serde_json::to_string(&ask::Answer::App(answer)).unwrap();
         assert_eq!(
@@ -879,6 +975,10 @@ mod tests {
                 r#"{"app":{"handed":{"rows":[{"path":"/documents/3/a.txt","#,
                 r#""place":"/users/dana/a.txt","change":true,"descriptor":true}]}}}"#
             )
+        );
+        assert_eq!(
+            answer(Answer::NotWritten(NoSave::Never(Never::Link("/a".into())))),
+            r#"{"app":{"not-written":{"never":{"link":"/a"}}}}"#
         );
         assert_eq!(
             answer(Answer::Refused(Refused::NotYours)),
@@ -905,6 +1005,7 @@ mod tests {
         };
         let files = Group {
             rows: vec![Handed {
+                saves: Saving::Freely,
                 path: "/documents/3/a.txt".into(),
                 place: None,
                 folder: false,
@@ -984,8 +1085,12 @@ mod tests {
         };
         for (asks, said) in [
             (
-                Ask::Keep { file: file(), why: Kept::Resumed, app: None },
+                Ask::Keep { file: file(), why: Kept::Resumed, beside: false, app: None },
                 r#"{"keep":{"file":"/documents/3/a.txt","why":"resumed"}}"#,
+            ),
+            (
+                Ask::Keep { file: file(), why: Kept::LeftOut, beside: true, app: None },
+                r#"{"keep":{"file":"/documents/3/a.txt","why":"left-out","beside":true}}"#,
             ),
             (Ask::Versions { file: file() }, r#"{"versions":{"file":"/documents/3/a.txt"}}"#),
             (
@@ -1016,7 +1121,7 @@ mod tests {
             ),
             (Manage::Drafts, r#""drafts""#),
             (
-                Manage::DropDraft { app: "org.one".into(), id: "u3".into() },
+                Manage::DropDraft { app: "org.one".into(), key: None, id: "u3".into() },
                 r#"{"drop-draft":{"app":"org.one","id":"u3"}}"#,
             ),
         ] {
@@ -1030,7 +1135,7 @@ mod tests {
             why: None,
             by: Keeper::Computer,
         };
-        let drafted = Drafted { app: "org.one".into(), draft };
+        let drafted = Drafted { app: "org.one".into(), key: String::new(), draft };
         for (answers, beside, said) in [
             (
                 Answer::Version(version),

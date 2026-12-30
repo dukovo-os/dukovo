@@ -15,8 +15,9 @@ use crate::drag::{DataKind, DragData, DropData, DropOperation};
 use crate::element::{Element, IntoElement};
 use crate::ids::Address;
 use crate::layout::Point;
-use crate::window::{Window, WindowId, WindowKind};
-use crate::{App, Attributes, Commands, Component, Cx, Origin, Text, button, col, dialog, text};
+use crate::window::{FirstClick, Window, WindowId, WindowKind};
+use crate::{App, Attributes, Commands, Component, Cx, Origin, Text};
+use crate::{button, col, dialog, responsive, system, text};
 
 thread_local! {
     /// What the app's components ran, in order.
@@ -419,6 +420,35 @@ fn f11_takes_the_window_full_screen_and_escape_brings_it_back() {
     assert!(!app.window(0).is_full_screen());
 }
 
+/// A page that says whether it has the whole screen, itself and from a part
+/// that is built by its room.
+struct Film;
+
+impl Component for Film {
+    type Command = Desk;
+
+    fn view(&self) -> Element<Desk> {
+        let says = |part: &str| {
+            let has = if system::is_full_screen() { "has" } else { "lacks" };
+            text(Text::data(&format!("The {part} {has} the screen")))
+        };
+        col![says("page"), responsive(move |_: &Film, _| says("part").into_element())]
+    }
+
+    fn run(&mut self, _: Desk, _: &mut Cx<Self>) {}
+}
+
+#[test]
+fn a_view_says_whether_its_window_is_full_screen_and_is_built_again_when_that_changes() {
+    let mut app = TestApp::showing(Film);
+    for (key, has) in [(None, "lacks"), (Some("F11"), "has"), (Some("Escape"), "lacks")] {
+        key.into_iter().for_each(|key| app.press(key));
+        for part in ["page", "part"] {
+            app.expect(Role::Label, &format!("The {part} {has} the screen"));
+        }
+    }
+}
+
 #[test]
 fn a_view_that_keeps_full_screen_is_sent_its_command_and_says_the_state() {
     let mut app = shelf();
@@ -465,6 +495,21 @@ fn a_games_window_opens_full_screen() {
     assert!(app.window(1).is_full_screen());
     app.press("Escape");
     assert!(!app.window(1).is_full_screen());
+}
+
+/// windowd has no size for such a window to go back to.
+#[test]
+fn a_window_that_opened_full_screen_leaves_it_at_the_size_it_would_have_opened_at() {
+    let mut app = shelf();
+    app.click(Role::Button, "Open Game");
+    let full = app.window(1).size();
+    app.press("F11");
+    let own = app.window(1).size();
+    assert_ne!(own, full);
+    app.press("F11");
+    assert_eq!(app.window(1).size(), full);
+    app.press("F11");
+    assert_eq!(app.window(1).size(), own);
 }
 
 #[test]
@@ -816,4 +861,46 @@ fn a_hidden_window_still_tells_its_title_when_its_view_changes() {
     let _ = app.window(0);
     app.click(Role::Button, "Add");
     assert_eq!(app.window(1).title(), "Seen 1", "read once a second at most");
+}
+
+/// The shelf in a window whose first click does what `does` says, behind
+/// another program's window.
+fn shelf_behind(does: FirstClick) -> TestApp {
+    let shelf = move || Window::new(Book::new(1)).first_click(does);
+    let mut app = TestApp::new(App::new("org.dukovo.shelf").window(shelf));
+    app.click(Role::Button, "Edit");
+    app.tap(Role::Button, "Edit");
+    assert_eq!(ran().len(), 2, "a window that just opened takes each press");
+    app.window(0).set_focused(false);
+    app
+}
+
+#[test]
+fn the_click_that_brings_a_window_back_does_nothing_else_where_the_app_says_so() {
+    let mut app = shelf_behind(FirstClick::Ignored);
+    app.click(Role::Button, "Edit");
+    assert_eq!(ran(), [""; 0]);
+    app.click(Role::Button, "Edit");
+    assert_eq!(ran().len(), 1, "the next one acts");
+
+    app.window(0).set_focused(false);
+    app.tap(Role::Button, "Edit");
+    assert_eq!(ran(), [""; 0], "a finger's touch is a press");
+    app.tap(Role::Button, "Edit");
+    assert_eq!(ran().len(), 1);
+}
+
+#[test]
+fn a_click_after_the_person_came_back_by_keyboard_acts() {
+    let mut app = shelf_behind(FirstClick::Ignored);
+    app.window(0).set_focused(true);
+    app.click(Role::Button, "Edit");
+    assert_eq!(ran().len(), 1);
+}
+
+#[test]
+fn a_click_that_brings_a_window_back_acts_in_every_other_window() {
+    let mut app = shelf_behind(FirstClick::Acts);
+    app.click(Role::Button, "Edit");
+    assert_eq!(ran().len(), 1);
 }

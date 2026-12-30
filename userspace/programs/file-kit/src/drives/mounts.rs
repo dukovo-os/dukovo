@@ -23,6 +23,11 @@ const FAR: [&str; 7] = ["fuse", "nfs", "nfs4", "smb", "smb3", "cifs", "9p"];
 const ON_DRIVES: [&str; 11] =
     ["btrfs", "ext2", "ext3", "ext4", "fat", "vfat", "exfat", "ntfs", "ntfs3", "udf", "iso9660"];
 
+/// The filesystems that find a file by the name alone that its folder lists.
+/// Others find it whatever the capitals are, or by a short name that it has
+/// beside its own; ext4 does so in the folders that ask for it.
+const ONE_NAME: [&str; 2] = ["btrfs", "tmpfs"];
+
 /// What is attached, as it was at one moment.
 #[derive(Clone, Debug, Default)]
 pub struct Mounts(Vec<Mount>);
@@ -43,6 +48,13 @@ impl Mounts {
     #[must_use]
     pub fn is_far(&self, path: &str) -> bool {
         self.of(path).is_some_and(is_far)
+    }
+
+    /// Whether what is in the folder at `path` is surely found by the names
+    /// alone that the folder lists.
+    #[must_use]
+    pub fn has_one_name(&self, path: &str) -> bool {
+        self.of(path).is_some_and(|mount| ONE_NAME.contains(&mount.kind.as_str()))
     }
 
     /// The names in `folder` at which something of another computer is
@@ -131,6 +143,16 @@ mod tests {
         assert_eq!(mounts.top("/volumes/STICK/a/b"), "/volumes/STICK");
         assert_eq!(mounts.top("/volumes/STICKY"), "/");
         assert_eq!(Mounts::default().top("/users"), "/");
+    }
+
+    #[test]
+    fn a_file_has_one_name_where_that_is_known() {
+        let mounts = mounts();
+        assert!(mounts.has_one_name("/") && mounts.has_one_name("/users/dana"));
+        for path in ["/volumes/STICK", "/volumes/STICK/a", "/network/nas/local"] {
+            assert!(!mounts.has_one_name(path), "{path}");
+        }
+        assert!(!Mounts::default().has_one_name("/"));
     }
 
     #[test]

@@ -51,7 +51,9 @@ Three ways were weighed:
   the slot carries what each earlier release shipped, where it differs, in
   `/system/resources/earlier-settings`, and an edited file began as the one
   whose whole text, comments too, is nearest to it. `ob earlier-settings` makes those
-  files from the releases' tags, and CI fails when a tag's are missing.
+  files from the tags of 0.15.0 to 1.0.0-alpha.1, and CI fails when one's are
+  missing. 1.0.0-alpha.2 and every release after it keep the record, so they
+  add none.
 - **An edited service file is merged, key by key.** What the administrator
   changed stays: a value, a right taken away, a right added. Every other
   key says what the new release says. Lists of rights and of services are

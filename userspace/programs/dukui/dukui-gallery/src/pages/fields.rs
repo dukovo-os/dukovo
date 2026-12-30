@@ -20,6 +20,7 @@ pub struct Fields {
     fruit: String,
     notes: TextDocument,
     terms: TextDocument,
+    key: Option<KeyCode>,
 }
 
 impl Default for Fields {
@@ -36,6 +37,7 @@ impl Default for Fields {
             fruit: "Apple".to_owned(),
             notes: TextDocument::from("Buy flour and eggs."),
             terms: TextDocument::from("Shared notes can be read by everyone in the folder."),
+            key: Some(KeyCode::Space),
         }
     }
 }
@@ -75,6 +77,12 @@ pub enum FieldsCommand {
     /// Shows an unavailable editor.
     #[command(internal)]
     LockedNotes(Edit),
+    /// Sets a game's key.
+    #[command(internal)]
+    Key(Option<KeyCode>),
+    /// Shows an unavailable key.
+    #[command(internal)]
+    LockedKey(Option<KeyCode>),
 }
 
 impl Component for Fields {
@@ -124,8 +132,8 @@ impl Component for Fields {
             ),
             beside(
                 t!("caption-number"),
-                number_field(self.count, FieldsCommand::Count),
-                number_field(self.count, FieldsCommand::LockedNumber),
+                number_field(self.count, FieldsCommand::Count).unit(t!("fields-unit")),
+                number_field(self.count, FieldsCommand::LockedNumber).unit(t!("fields-unit")),
             ),
             beside(
                 t!("caption-stepper"),
@@ -142,6 +150,12 @@ impl Component for Fields {
                 calendar(day, FieldsCommand::Day),
                 calendar(day, FieldsCommand::LockedDay),
             ),
+            shown(
+                t!("caption-days"),
+                calendar(day, FieldsCommand::Day)
+                    .marked([-6, -5, -3, -2].map(|back| day.plus_days(back)))
+                    .tiles(),
+            ),
             beside(
                 t!("caption-token"),
                 token_field(&self.tags, FieldsCommand::Tags, token),
@@ -156,6 +170,14 @@ impl Component for Fields {
                 t!("caption-editor"),
                 editor(&self.notes, FieldsCommand::Notes),
                 editor(&self.notes, FieldsCommand::LockedNotes),
+            ),
+            beside(
+                t!("caption-key"),
+                key_field(self.key, FieldsCommand::Key)
+                    .first(Some(KeyCode::Space))
+                    .used_by(|key| (key == KeyCode::KeyP).then(|| t!("fields-other-key")))
+                    .accessible_name(t!("fields-fire")),
+                key_field(self.key, FieldsCommand::LockedKey).accessible_name(t!("fields-fire")),
             ),
             shown(
                 t!("caption-read-only"),
@@ -180,11 +202,13 @@ impl Component for Fields {
             FieldsCommand::Fruit(fruit) => self.fruit = fruit,
             // An edit of a text the person no longer sees changes nothing.
             FieldsCommand::Notes(edit) => _ = self.notes.apply(edit),
+            FieldsCommand::Key(key) => self.key = key,
             FieldsCommand::Locked(_)
             | FieldsCommand::LockedNumber(_)
             | FieldsCommand::LockedDay(_)
             | FieldsCommand::LockedTags(_)
-            | FieldsCommand::LockedNotes(_) => {}
+            | FieldsCommand::LockedNotes(_)
+            | FieldsCommand::LockedKey(_) => {}
         }
     }
 
@@ -194,7 +218,8 @@ impl Component for Fields {
             | FieldsCommand::LockedNumber(_)
             | FieldsCommand::LockedDay(_)
             | FieldsCommand::LockedTags(_)
-            | FieldsCommand::LockedNotes(_) => CommandState::unavailable(t!("unavailable-reason")),
+            | FieldsCommand::LockedNotes(_)
+            | FieldsCommand::LockedKey(_) => CommandState::unavailable(t!("unavailable-reason")),
             _ => CommandState::available(),
         }
     }

@@ -1,0 +1,12 @@
+format = 1
+prefix = "robot"
+
+[commands.correct]
+description = "Writes the word that was meant."
+
+[commands.go-on]
+description = "Has the robot go on where it waited."
+
+[internal.edit]
+args = [{ name = "value", type = "native" }]
+value = "value"

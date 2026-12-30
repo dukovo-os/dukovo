@@ -44,6 +44,8 @@ pub const MODELS: &[(&str, &str)] = &[
     ("kernel/radix/tla/ClockPage.tla", "ClockPage.cfg"),
     ("kernel/radix/tla/Poll.tla", "Poll.cfg"),
     ("kernel/radix/tla/EventQueue.tla", "EventQueue.cfg"),
+    ("kernel/radix/tla/EventQueueNested.tla", "EventQueueNested.cfg"),
+    ("kernel/radix/tla/EventQueueBehind.tla", "EventQueueBehind.cfg"),
     ("kernel/radix/tla/EventQueueExclusive.tla", "EventQueueExclusive.cfg"),
     ("kernel/radix/tla/EventQueueExclusive.tla", "EventQueueExclusiveMixed.cfg"),
     ("kernel/radix/tla/Timers.tla", "Timers.cfg"),

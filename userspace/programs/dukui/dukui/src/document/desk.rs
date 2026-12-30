@@ -12,35 +12,43 @@
 //! [`App::documents`]: crate::App::documents
 
 use std::any::{Any, TypeId, type_name};
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
+
+use serde_json::Value as Json;
 
 use super::chosen::Chosen;
 use super::contract::Document;
 use super::doc::Doc;
 use super::drafts::Drafts;
 use super::keeper::{Docd, Keep};
-use super::open::Means;
+use super::open::{Means, Saves};
+use super::raw;
 use super::window::{Cmd, DocumentWindow, RecentMenu, SavedDocument, Source};
-use crate::command::AnyCommand;
+use crate::command::{AnyCommand, Commands};
 use crate::component::Component;
 use crate::controls::menu::MenuSource;
 use crate::file::service::Service;
 use crate::host::MadeWindow;
 use crate::ids::InstanceId;
 use crate::keep::Place;
+use crate::recording::kept::Unkept;
 use crate::restore::{SavedWindow, SavedWindows, kind_name};
 use crate::rng::Rng;
 use crate::stored::decode;
 use crate::window::{Window, WindowKind, WindowSpec};
-use crate::{FileKind, FileRef, FileToken, Shared, context};
+use crate::{DateTime, FileKind, FileRef, FileToken, Shared, context};
 
 /// A [`Desk`] whose types are not known.
 pub(crate) trait AnyDesk {
     /// The window of a new document.
     fn window_of_new(self: Rc<Self>) -> MadeWindow;
+
+    /// The window of a new document that holds `value`, one of the app's
+    /// documents, made `now`; none for one of another type.
+    fn window_with(self: Rc<Self>, value: Box<dyn Any>, now: DateTime) -> Option<MadeWindow>;
 
     /// The window of the document in `file`.
     fn window_of(self: Rc<Self>, file: ToOpen) -> MadeWindow;
@@ -81,6 +89,10 @@ pub(crate) trait AnyDesk {
     /// shows the file. None for any other window.
     fn go_to(&self, window: &dyn Any, file: &FileRef) -> Option<Box<dyn AnyCommand>>;
 
+    /// The command that has `window`, the root component of one, show the
+    /// line with the number `line`, from 1.
+    fn to_line(&self, window: &dyn Any, line: u32) -> Option<Box<dyn AnyCommand>>;
+
     /// The command that tells `window`, the root component of one, that the
     /// person went to another window.
     fn left(&self, window: &dyn Any) -> Option<Box<dyn AnyCommand>>;
@@ -88,6 +100,25 @@ pub(crate) trait AnyDesk {
     /// The command that tells `window`, the root component of one, that the
     /// person pressed its title, which starts at `start` across the window.
     fn title_pressed(&self, window: &dyn Any, start: f64) -> Option<Box<dyn AnyCommand>>;
+
+    /// The app goes on from a part of a recording, and the disk may have more
+    /// than that: the drafts from here on have none of the recording's IDs.
+    fn part_was_played(&self);
+
+    /// What the draft of `window`, the root component of one, holds goes on as
+    /// a draft of its own, unless that is what the window shows.
+    fn set_draft_aside(&self, window: &dyn Any);
+
+    /// The form in a recording of `read`, which a window of a document's got
+    /// of its file.
+    fn keep_read(&self, read: &(dyn Any + Send)) -> Result<Json, Unkept>;
+
+    /// What [`AnyDesk::keep_read`] gave `from` for.
+    fn read_back(&self, from: &Json) -> Option<Box<dyn Any + Send>>;
+
+    /// The command `id` of the app's component, which puts right why a
+    /// document could not be written, with what `kept` says it carries.
+    fn fix_back(&self, id: &str, kept: &Json) -> Option<Box<dyn AnyCommand>>;
 
     /// The document of `window`, the root component of one, if it has one.
     #[cfg(feature = "testing")]
@@ -150,8 +181,8 @@ impl From<FileToken> for ToOpen {
 pub(crate) struct Desk<T: Document, C: Component> {
     /// Makes the window of a document, as the app describes it.
     make: Box<dyn Fn(Doc<T>) -> Window<C>>,
-    /// The options the app gives its windows, once one was made.
-    spec: OnceCell<WindowSpec>,
+    /// The options the app gave the last of its windows.
+    spec: RefCell<Option<WindowSpec>>,
     keeper: RefCell<Option<Arc<dyn Keep>>>,
     /// The numbers the open untitled documents have.
     numbers: RefCell<BTreeSet<u32>>,
@@ -167,7 +198,7 @@ impl<T: Document, C: Component> Desk<T, C> {
     pub(crate) fn new(make: impl Fn(Doc<T>) -> Window<C> + 'static) -> Rc<Desk<T, C>> {
         Rc::new(Desk {
             make: Box::new(make),
-            spec: OnceCell::new(),
+            spec: RefCell::new(None),
             keeper: RefCell::new(None),
             numbers: RefCell::new(BTreeSet::new()),
             rng: RefCell::new(None),
@@ -184,19 +215,21 @@ impl<T: Document, C: Component> Desk<T, C> {
     /// The app's component for `document`.
     pub(super) fn component(&self, document: Doc<T>) -> C {
         let (component, spec) = (self.make)(document).into_parts();
-        let _ = self.spec.set(spec);
+        *self.spec.borrow_mut() = Some(spec);
         component
     }
 
-    /// The options of the app's windows. They are those it gives the window
-    /// of a new document: a window opens before its document is read.
-    fn spec(&self) -> &WindowSpec {
-        self.spec.get_or_init(|| (self.make)(Doc::new(T::default())).into_parts().1)
+    /// The options of the next window. They are those the app gives the
+    /// window of a new document: a window opens before its document is read.
+    fn next_spec(&self) -> WindowSpec {
+        drop(self.component(Doc::new(T::default())));
+        self.spec.borrow().clone().unwrap_or_default()
     }
 
     /// Whether the windows leave nothing behind.
     pub(super) fn is_private(&self) -> bool {
-        self.spec().private
+        let known = self.spec.borrow().as_ref().map(|spec| spec.private);
+        known.unwrap_or_else(|| self.next_spec().private)
     }
 
     /// The window of the draft `id`, as one that was open is saved.
@@ -217,7 +250,7 @@ impl<T: Document, C: Component> Desk<T, C> {
 
     /// The window that shows `source`.
     pub(crate) fn window(self: &Rc<Self>, source: Source<T>) -> Window<DocumentWindow<T, C>> {
-        let spec = WindowSpec { unique: None, ..self.spec().clone() };
+        let spec = WindowSpec { unique: None, ..self.next_spec() };
         let file = source.file();
         let shown = DocumentWindow::new(Rc::clone(self), source);
         let window = Window::with_spec(shown, spec).kind(WindowKind::Document);
@@ -269,6 +302,11 @@ impl<T: Document, C: Component> Desk<T, C> {
 impl<T: Document, C: Component> AnyDesk for Desk<T, C> {
     fn window_of_new(self: Rc<Self>) -> MadeWindow {
         MadeWindow::of(self.window(Source::New))
+    }
+
+    fn window_with(self: Rc<Self>, value: Box<dyn Any>, now: DateTime) -> Option<MadeWindow> {
+        let value = value.downcast::<T>().ok()?;
+        Some(MadeWindow::of(self.window(Source::Copy(value, now))))
     }
 
     fn window_of(self: Rc<Self>, file: ToOpen) -> MadeWindow {
@@ -327,6 +365,11 @@ impl<T: Document, C: Component> AnyDesk for Desk<T, C> {
         goes.then(|| Box::new(Cmd::GoTo(file.clone())) as Box<dyn AnyCommand>)
     }
 
+    fn to_line(&self, window: &dyn Any, line: u32) -> Option<Box<dyn AnyCommand>> {
+        window.downcast_ref::<DocumentWindow<T, C>>()?;
+        Some(Box::new(Cmd::ToLine(line)))
+    }
+
     fn left(&self, window: &dyn Any) -> Option<Box<dyn AnyCommand>> {
         window.downcast_ref::<DocumentWindow<T, C>>()?;
         Some(Box::new(Cmd::Left))
@@ -348,6 +391,36 @@ impl<T: Document, C: Component> AnyDesk for Desk<T, C> {
 
     fn reads(&self) -> Vec<FileKind> {
         T::reads()
+    }
+
+    fn part_was_played(&self) {
+        *self.rng.borrow_mut() = Some(Rng::from_system());
+    }
+
+    fn set_draft_aside(&self, window: &dyn Any) {
+        let window = window.downcast_ref::<DocumentWindow<T, C>>();
+        let Some((doc, folders)) = window.and_then(DocumentWindow::doc).zip(context::folders())
+        else {
+            return;
+        };
+        let open = doc.0.get();
+        let other = Drafts::of(&folders.data).draft(&self.new_draft());
+        if let Some((draft, other)) = open.saves().and_then(Saves::draft).zip(other) {
+            draft.set_aside(open.value(), &other);
+        }
+    }
+
+    fn keep_read(&self, read: &(dyn Any + Send)) -> Result<Json, Unkept> {
+        raw::keep::<T>(read)
+    }
+
+    fn read_back(&self, from: &Json) -> Option<Box<dyn Any + Send>> {
+        raw::back::<T>(from)
+    }
+
+    fn fix_back(&self, id: &str, kept: &Json) -> Option<Box<dyn AnyCommand>> {
+        let command = <C::Command as Commands>::read_down(id, kept).ok()?;
+        Some(Box::new(command))
     }
 
     #[cfg(feature = "testing")]

@@ -45,6 +45,7 @@ use marks::{Changes, Ended, ModelMarks};
 pub(crate) use noting::Asking;
 use noting::Sending;
 pub(crate) use print::Ask as PrintAsk;
+use stored::StoredModel;
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -58,15 +59,13 @@ use dukui_platform::shell::ShellRequest;
 use crate::ActsOn;
 use crate::app::Folders;
 use crate::bar::{BASE, BarAsk};
-use crate::chain::{
-    self, Chain, ChainAge, DialogKind, Mark, Refusal, SavedMark, Terms, WorkOf, age_now,
-};
+use crate::chain::{self, Chain, ChainAge, DialogKind, Mark, Refusal, Terms, WorkOf, age_now};
 use crate::clipboard::{self, Exchange};
 use crate::command::{AnyCommand, ErasedKeyed, Returns, Route, uses};
 use crate::component::AnyComponent;
 use crate::context::{self, DocumentEdit, Reads};
+use crate::cx::picture::Take;
 use crate::cx::{CxCore, TaskSeam, Then, UiCall};
-use crate::deferred::{Idiom, SizeClass};
 use crate::document::EditKind;
 use crate::element::{Act, Kind, Memos, ModelRoute, Node, RunMark};
 use crate::emoji::{Pick, Remembered};
@@ -78,7 +77,7 @@ use crate::holders::Holders;
 use crate::ids::{Address, InstanceId, ModelId, StepId};
 use crate::inspector::record::{Because, Place, Recorder, SystemValue, Via};
 use crate::keep::{self, Here};
-use crate::key::{ElementKey, KeyName, ModelKey};
+use crate::key::{ElementKey, ModelKey};
 use crate::layout::{Edge, Point};
 use crate::log;
 use crate::model::{AnyModel, Model, Shared};
@@ -89,10 +88,9 @@ use crate::power::{self, Power};
 use crate::reconcile::{Retained, reconcile};
 use crate::recording::past::Holder;
 use crate::rng::Rng;
-use crate::stored::StoredFile;
-use crate::stored::encode::Tree;
-use crate::stored::store::{FileId, Notice, Store};
+use crate::stored::store::Store;
 use crate::subscription::{Change, Delivery, ErasedSubscription, SubscriptionIdentity, What};
+use crate::system::WindowTraits;
 use crate::system_event::SystemEvent;
 use crate::task::tasks::{self, Asked, Outcome, Spawner, Tasks};
 use crate::task::{KeyMode, TaskId};
@@ -140,7 +138,7 @@ pub(crate) struct Runtime {
     ui: Vec<(InstanceId, UiCall)>,
     /// The `cx.focus` calls that named an element, by the root of the
     /// window they are for, which its host takes after the views show.
-    focus_asks: Vec<(InstanceId, InstanceId, ElementKey)>,
+    focus_asks: Vec<FocusAsk>,
     /// The `cx.reveal` calls that named a list, by the root of the window
     /// they are for, with the list's name and the row's key, which its
     /// host takes after the views show.
@@ -156,6 +154,9 @@ pub(crate) struct Runtime {
     /// The menus `cx.show_menu` asked for, each as the window's root, the
     /// component that asked and the name of the element.
     menu_asks: Vec<(InstanceId, InstanceId, ElementKey, Option<Point>)>,
+    /// The elements `cx.picture_of` named, each as the window's root, the
+    /// component that asked and the name, with where what it draws goes.
+    picture_asks: Vec<(InstanceId, InstanceId, ElementKey, Take)>,
     /// The `cx.announce` calls, by the root of the window they are for,
     /// which its host takes after the views show.
     announcements: Vec<(InstanceId, Text)>,
@@ -215,7 +216,7 @@ pub(crate) struct Runtime {
     /// The files the app keeps between runs.
     store: Store,
     /// The file of each stored model.
-    stored_models: HashMap<ModelId, FileId>,
+    stored_models: HashMap<ModelId, StoredModel>,
     /// The stored models whose marks changed since they were handed to the
     /// store.
     marked: HashSet<ModelId>,
@@ -237,6 +238,13 @@ pub(crate) struct Runtime {
     shell_asks: Vec<(ShellRequest, bool)>,
     /// What the app asks about the windows of other programs.
     window_asks: Vec<WindowAsk>,
+    /// What a test has not yet answered of what docd would be asked, where
+    /// the app runs in one.
+    #[cfg(feature = "testing")]
+    pub(crate) asks_for_test: Option<Vec<administrator::Asks>>,
+    /// What the files that a test's administrator let be saved held before.
+    #[cfg(feature = "testing")]
+    pub(crate) saved_for_test: crate::testing::Before,
     /// The notifications the app has posted.
     pub(crate) notifications: notifications::Notifications,
     /// The sign-in that waits for its answer.
@@ -256,6 +264,9 @@ pub(crate) struct Runtime {
     /// Every address opened outside the app, for a test.
     #[cfg(feature = "testing")]
     opened_links: Vec<OpenedLink>,
+    /// What each `cx.focus` that found nothing named, for a test.
+    #[cfg(feature = "testing")]
+    lost_focus: Vec<String>,
 }
 
 /// A window's root component.
@@ -265,13 +276,23 @@ struct Root {
     /// One of the window's components was viewed since the window's view
     /// was last taken.
     viewed: bool,
-    /// The window's size class and idiom, which its views read.
-    class: (SizeClass, Idiom),
+    /// What the window is to its views, which read it.
+    traits: WindowTraits,
     /// What the window keeps of its views' arrangement, which they read.
     here: Here,
     /// The window is hidden, but its views are built in the next batch,
     /// for what they say of the window (section 7.3).
     peek: bool,
+}
+
+/// A name that `cx.focus` gave, for the window's host to find.
+struct FocusAsk {
+    window: InstanceId,
+    instance: InstanceId,
+    name: ElementKey,
+    /// The view the component showed then, for a test.
+    #[cfg(feature = "testing")]
+    view: Option<Rc<Node>>,
 }
 
 /// A component's life: a window's root or a part.
@@ -283,6 +304,8 @@ struct Instance {
     reach: Option<Reach>,
     on_command: Option<OnCommand>,
     type_name: &'static str,
+    /// The type of its group of commands.
+    group: TypeId,
     needs_view: bool,
     /// What the last view read of models. Parts are not noted for a view.
     reads: Reads,
@@ -318,6 +341,7 @@ impl Instance {
         window: InstanceId,
         depth: usize,
         type_name: &'static str,
+        group: TypeId,
     ) -> Instance {
         Instance {
             parent,
@@ -326,6 +350,7 @@ impl Instance {
             reach: None,
             on_command: None,
             type_name,
+            group,
             needs_view: true,
             reads: Reads::default(),
             retained: None,
@@ -424,7 +449,7 @@ type Inverses = Vec<(Address, Box<dyn AnyCommand>)>;
 struct Replay {
     redo: bool,
     lead: Option<Box<dyn AnyCommand>>,
-    edit: Option<EditKind>,
+    edit: Option<TextEdit>,
     by: Option<String>,
     /// The ages of the step it ran.
     ages: (ChainAge, ChainAge),
@@ -442,6 +467,14 @@ pub(crate) enum EditBy {
     /// The text control numbered `control` in its window, whose editing
     /// core says where a run of typing ends and what kind of edit it is.
     Text { control: u64, mark: RunMark },
+}
+
+/// The text edit that a step began with.
+#[derive(Clone, Copy, Debug)]
+struct TextEdit {
+    kind: EditKind,
+    /// The number of the control that made it, in its window.
+    control: u64,
 }
 
 /// What names an undo step: the command that began it, the kind of the
@@ -571,7 +604,7 @@ pub(crate) struct UndoStep {
     lead: Option<Box<dyn AnyCommand>>,
     /// The kind of the text edit that began it, which names it when its
     /// command is internal, as an editor's is.
-    edit: Option<EditKind>,
+    edit: Option<TextEdit>,
     /// The client whose call it was, as the person knows it.
     by: Option<String>,
     /// The run of a control's edits it holds, while it may merge.
@@ -732,6 +765,7 @@ impl Runtime {
             edit_asks: Vec::new(),
             scroll_asks: Vec::new(),
             menu_asks: Vec::new(),
+            picture_asks: Vec::new(),
             announcements: Vec::new(),
             bars: Vec::new(),
             recorded: Vec::new(),
@@ -768,6 +802,10 @@ impl Runtime {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            #[cfg(feature = "testing")]
+            asks_for_test: None,
+            #[cfg(feature = "testing")]
+            saved_for_test: Vec::new(),
             notifications: notifications::Notifications::default(),
             signing_in: None,
             recorder: None,
@@ -778,6 +816,8 @@ impl Runtime {
             chains: Vec::new(),
             #[cfg(feature = "testing")]
             opened_links: Vec::new(),
+            #[cfg(feature = "testing")]
+            lost_focus: Vec::new(),
         }
     }
 
@@ -930,44 +970,6 @@ impl Runtime {
         shared
     }
 
-    /// Reads the app's one model of the type `M` from its file, or makes it
-    /// from its default, and keeps the file as the model changes.
-    pub(crate) fn add_stored_model<M: Model + StoredFile>(&mut self) {
-        self.note_stored(M::NAME);
-        let disk = self.store.disk(M::NAME);
-        // A type whose value cannot be encoded says so at its first write.
-        let tree = |value: &M| Tree::of(value).unwrap_or(Tree::List(Vec::new()));
-        let loaded = self.store.load(M::NAME, &disk, tree);
-        if let Some(name) = loaded.set_aside {
-            self.store.tell(Notice::SetAside(name));
-        }
-        let model = self.add_app_model(loaded.value.unwrap_or_default());
-        let id = model.id();
-        let file = self.store.keep(disk, TypeId::of::<M>(), move || {
-            let copy = model.copy();
-            Box::new(move || Tree::that_reads_back(&copy))
-        });
-        self.stored_models.insert(id, file);
-        self.show_stored_statuses();
-        let foreign =
-            loaded.foreign.then(|| SavedMark::of_another_program(M::NAME, Some(self.now)));
-        let Some(entry) = self.models.get_mut(&id) else { return };
-        let numbered = loaded.marks.iter().all(SavedMark::has_number);
-        for mark in loaded.marks.into_iter().chain(foreign) {
-            let (key, mark) = mark.into_mark();
-            match key {
-                Some(key) => entry.marks.mark_key(KeyName::of_any_type(key), mark),
-                None => entry.marks.mark_whole(mark),
-            }
-        }
-        self.marked.insert(id);
-        self.asking.marks_changed();
-        if !numbered {
-            // The file keeps the numbers they were just given.
-            self.store.changed(file);
-        }
-    }
-
     /// Starts the app's models, in the order they were made.
     pub(crate) fn start_app_models(&mut self) {
         for index in 0..self.app_models.len() {
@@ -976,34 +978,6 @@ impl Runtime {
         }
         // The models their constructors and their `start`s made.
         self.take_lives();
-    }
-
-    /// Starts the writes of stored files whose time has come by `now` on
-    /// the frames' clock, and has views read how each went.
-    pub(crate) fn turn_stored(&mut self, now: u64) {
-        for model in std::mem::take(&mut self.marked) {
-            if let Some(file) = self.stored_models.get(&model)
-                && let Some(entry) = self.models.get(&model)
-            {
-                self.store.set_marks(*file, entry.marks.saved());
-            }
-        }
-        self.store.turn(now);
-        self.show_stored_statuses();
-    }
-
-    fn show_stored_statuses(&mut self) {
-        let mut rebuild = false;
-        for (model, status) in self.store.statuses() {
-            rebuild |= context::set_stored_status(model, status);
-        }
-        if rebuild {
-            self.rebuild_every_view(SystemValue::Stored);
-        }
-    }
-
-    pub(crate) fn store(&mut self) -> &mut Store {
-        &mut self.store
     }
 
     /// Has what `make` makes carry `marks`: the windows and models a
@@ -1029,13 +1003,14 @@ impl Runtime {
             component: Box::new(component),
             hidden: false,
             viewed: false,
-            class: (SizeClass::Regular, Idiom::Desk),
+            traits: WindowTraits::PLAIN,
             here: Here::default(),
             peek: false,
         };
         self.roots.insert(id, root);
         self.note_window::<C>(id);
-        let instance = Instance::new(None, id, 0, std::any::type_name::<C>());
+        let instance =
+            Instance::new(None, id, 0, std::any::type_name::<C>(), TypeId::of::<C::Command>());
         // Those a window comes back with keep the numbers they had.
         let marks: Vec<Mark> = self.making.iter().map(|mark| mark.clone().numbered()).collect();
         if !marks.is_empty() {
@@ -1077,14 +1052,14 @@ impl Runtime {
         }
     }
 
-    /// The window whose root is `root` is of `class` and `idiom`: when they
-    /// changed and a view has read either, its views are built again.
-    pub(crate) fn set_window_class(&mut self, root: InstanceId, class: SizeClass, idiom: Idiom) {
+    /// The window whose root is `root` has these `traits`: when that changed
+    /// and a view has read some of it, its views are built again.
+    pub(crate) fn set_window_traits(&mut self, root: InstanceId, traits: WindowTraits) {
         let Some(found) = self.roots.get_mut(&root) else { return };
-        if std::mem::replace(&mut found.class, (class, idiom)) == (class, idiom) {
+        if std::mem::replace(&mut found.traits, traits) == traits {
             return;
         }
-        self.note_class(root, class, idiom);
+        self.note_traits(root, traits);
         if !crate::system::window_class_read() {
             return;
         }
@@ -1410,11 +1385,37 @@ impl Runtime {
     /// The elements `cx.focus` named in the window whose root is `root`,
     /// the last last: each by the component whose view names it.
     pub(crate) fn take_focus_asks(&mut self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
-        let (asked, kept) = std::mem::take(&mut self.focus_asks)
-            .into_iter()
-            .partition(|(window, ..)| *window == root);
+        let (asked, kept) =
+            std::mem::take(&mut self.focus_asks).into_iter().partition(|ask| ask.window == root);
         self.focus_asks = kept;
-        asked.into_iter().map(|(_, instance, name)| (instance, name)).collect()
+        asked.into_iter().map(|ask| (ask.instance, ask.name)).collect()
+    }
+
+    /// The same, which stay asked for, without those whose component was
+    /// viewed again since: what they named may have gone with a command
+    /// that came before the frame.
+    #[cfg(feature = "testing")]
+    pub(crate) fn focus_asks(&self, root: InstanceId) -> Vec<(InstanceId, ElementKey)> {
+        let stands = |ask: &&FocusAsk| {
+            let view = self.instances.get(&ask.instance).and_then(|found| found.view.as_ref());
+            ask.window == root && ask.view.as_ref().map(Rc::as_ptr) == view.map(Rc::as_ptr)
+        };
+        let asks = self.focus_asks.iter().filter(stands);
+        asks.map(|ask| (ask.instance, ask.name.clone())).collect()
+    }
+
+    /// Notes that nothing shown has the `name` that `cx.focus` of the
+    /// component `instance` gave.
+    #[cfg(feature = "testing")]
+    pub(crate) fn note_lost_focus(&mut self, instance: InstanceId, name: &ElementKey) {
+        let of = self.type_name(Address::Instance(instance));
+        self.lost_focus.push(format!("cx.focus({name:?}) in {of}"));
+    }
+
+    /// What was noted so since this was last asked.
+    #[cfg(feature = "testing")]
+    pub(crate) fn take_lost_focus(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.lost_focus)
     }
 
     /// What the models and the windows' components asked of the app's
@@ -1545,12 +1546,15 @@ impl Runtime {
         self.type_name(Address::Instance(instance))
     }
 
-    /// Whether a `cx.reveal`, a `cx.scroll_to` or a `cx.show_menu` waits
-    /// for the next layout of the window whose root is `root`.
-    pub(crate) fn scrolls_asked(&self, root: InstanceId) -> bool {
-        self.reveal_asks.iter().any(|(window, ..)| *window == root)
+    /// Whether a `cx.focus`, a `cx.reveal`, a `cx.scroll_to`, a
+    /// `cx.show_menu` or a `cx.picture_of` waits for the next layout of the
+    /// window whose root is `root`.
+    pub(crate) fn names_asked(&self, root: InstanceId) -> bool {
+        self.focus_asks.iter().any(|ask| ask.window == root)
+            || self.reveal_asks.iter().any(|(window, ..)| *window == root)
             || self.scroll_asks.iter().any(|(window, ..)| *window == root)
             || self.menu_asks.iter().any(|(window, ..)| *window == root)
+            || self.picture_asks.iter().any(|(window, ..)| *window == root)
     }
 
     /// The elements whose menus `cx.show_menu` and `cx.show_drop_menu` asked
@@ -1566,6 +1570,20 @@ impl Runtime {
             .partition(|(window, ..)| *window == root);
         self.menu_asks = kept;
         asked.into_iter().map(|(_, instance, name, at)| (instance, name, at)).collect()
+    }
+
+    /// The elements `cx.picture_of` named in the window whose root is `root`:
+    /// each by the component whose view names it, with where what it draws
+    /// goes.
+    pub(crate) fn take_picture_asks(
+        &mut self,
+        root: InstanceId,
+    ) -> Vec<(InstanceId, ElementKey, Take)> {
+        let (asked, kept) = std::mem::take(&mut self.picture_asks)
+            .into_iter()
+            .partition(|(window, ..)| *window == root);
+        self.picture_asks = kept;
+        asked.into_iter().map(|(_, instance, name, take)| (instance, name, take)).collect()
     }
 
     /// The scrolls and lists `cx.scroll_to` named in the window whose root
@@ -1774,10 +1792,18 @@ impl Runtime {
             .rev()
             .filter(move |step| !step.inverses.is_empty() && self.is_in(step, root))
             .filter_map(|step| {
-                let (lead, edit) = (step.lead.as_deref()?, step.edit);
+                let (lead, edit) = (step.lead.as_deref()?, step.edit.map(|edit| edit.kind));
                 Some(StepName { lead, edit, by: step.by.as_deref() })
             })
             .collect()
+    }
+
+    /// What the window's next step to undo (or redo) is: the edit of the text
+    /// control with this number, or something else. None where there is no
+    /// step.
+    pub(crate) fn next_edited(&self, root: InstanceId, redo: bool) -> Option<Option<u64>> {
+        let (_, step) = self.next_in(Some(root), redo)?;
+        Some(step.edit.map(|edit| edit.control))
     }
 
     /// Whether the window's next undo (or redo) can run now: unavailable
@@ -1798,15 +1824,22 @@ impl Runtime {
     }
 
     /// Where the window's next step to undo (or redo) is, with copies of
-    /// its inverses. A step that holds nothing yet, waiting on its tasks,
-    /// is passed over, so a slow job never holds up the history.
+    /// its inverses.
     fn next_step(&self, root: Option<InstanceId>, redo: bool) -> Option<(usize, Inverses)> {
+        let (at, step) = self.next_in(root, redo)?;
+        let inverses =
+            step.inverses.iter().map(|(to, command)| (*to, command.clone_command())).collect();
+        Some((at, inverses))
+    }
+
+    /// The window's next step to undo (or redo), and where it is. A step that
+    /// holds nothing yet, waiting on its tasks, is passed over, so a slow job
+    /// never holds up the history.
+    fn next_in(&self, root: Option<InstanceId>, redo: bool) -> Option<(usize, &UndoStep)> {
         let stack = if redo { &self.redo } else { &self.history };
         let at =
             stack.iter().rposition(|step| !step.inverses.is_empty() && self.is_in(step, root))?;
-        let inverses =
-            stack[at].inverses.iter().map(|(to, command)| (*to, command.clone_command())).collect();
-        Some((at, inverses))
+        Some((at, &stack[at]))
     }
 
     /// Whether `step` is in the history of the window whose root is `root`:
@@ -1837,7 +1870,8 @@ impl Runtime {
             }
             let Some(step) = self.take_step(at, redo) else { return Undone::Nothing };
             let reason = state.reason().cloned().unwrap_or_else(crate::text::no_answer);
-            return Undone::Gone { lead: step.lead, edit: step.edit, reason };
+            let edit = step.edit.map(|edit| edit.kind);
+            return Undone::Gone { lead: step.lead, edit, reason };
         }
         let Some(step) = self.take_step(at, redo) else { return Undone::Nothing };
         // The history changed under any run of edits: the next edit is a
@@ -2099,7 +2133,9 @@ impl Runtime {
         }
         if !outcome.stored.is_empty() {
             for (file, written) in outcome.stored {
-                self.store.wrote(file, written);
+                if let Some(news) = self.store.wrote(file, written) {
+                    self.stored_elsewhere(file, news);
+                }
             }
             self.show_stored_statuses();
         }
@@ -2279,7 +2315,9 @@ impl Runtime {
             self.recorded.push((window, Some(self.step)));
         }
         let (of, edit) = match edit_by {
-            Some(EditBy::Text { control, mark }) => (RunOf::Text(control), Some(mark.kind)),
+            Some(EditBy::Text { control, mark }) => {
+                (RunOf::Text(control), Some(TextEdit { kind: mark.kind, control }))
+            }
             _ => (RunOf::Value(lead.1.clone_command()), None),
         };
         let run = (merges && !inverses.is_empty()).then(|| Run { to: lead.0, of, at: self.began });
@@ -2417,7 +2455,7 @@ impl Runtime {
         if let Some(reason) = reason {
             let lead = replay.lead.as_ref().map(|lead| lead.clone_command());
             self.fell_short = Some(if left.is_empty() {
-                Undone::Gone { lead, edit: replay.edit, reason }
+                Undone::Gone { lead, edit: replay.edit.map(|edit| edit.kind), reason }
             } else {
                 let rest = UndoStep {
                     id: StepId::new(),
@@ -2530,6 +2568,7 @@ impl Runtime {
             life: self.tasks.life(me),
         };
         let mut core = CxCore::new(me, chain, self.now, self.rng.clone(), seam);
+        core.steady = self.began;
         core.clipboard.recent_input = self.clipboard.recent_input(self.began);
         core
     }
@@ -2810,6 +2849,7 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
+            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -2827,6 +2867,7 @@ impl Runtime {
         self.shortcuts.propose(proposals);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
+        self.take_administrator_asks(administrator_asks);
         chain.note_reads(&reads);
         chain.note_target(to);
         self.hand_on(&chain, handing);
@@ -3112,8 +3153,8 @@ impl Runtime {
         if !touched_all && touched.is_empty() && entry.reports_touched {
             return;
         }
-        if let Some(file) = self.stored_models.get(&model) {
-            self.store.changed(*file);
+        if let Some(stored) = self.stored_models.get(&model) {
+            self.store.changed(stored.file);
         }
         self.outdate_subscriptions(Address::Model(model));
         self.called.changed(Address::Model(model));
@@ -3323,6 +3364,7 @@ impl Runtime {
             links,
             shell_asks,
             window_asks,
+            administrator_asks,
             permission_calls,
             notices,
             sign_ins,
@@ -3337,6 +3379,7 @@ impl Runtime {
         self.shortcuts.propose(shortcuts);
         self.take_shell_asks(&chain, shell_asks);
         self.take_window_asks(&chain, window_asks);
+        self.take_administrator_asks(administrator_asks);
         self.feedback.extend(feedback);
         for link in links {
             self.open_link(me, &chain, WorkOf::start(), link);
@@ -3561,7 +3604,7 @@ impl Runtime {
         let (type_name, depth, window) = (found.type_name, found.depth, found.window);
         let began = self.recorder.is_some().then(Instant::now);
         if let Some(root) = self.roots.get(&window) {
-            crate::system::enter_window(root.class.0, root.class.1);
+            crate::system::enter_window(root.traits);
             keep::enter(&root.here);
         }
         context::set_memos(Some(std::mem::take(&mut found.memos)));
@@ -3615,10 +3658,10 @@ impl Runtime {
                 continue;
             }
             shown.push((part.id, place));
-            let PartNode { id: part_id, type_name: part_type, reach, on_command } = part;
+            let PartNode { id: part_id, type_name: part_type, group, reach, on_command } = part;
             let found = self.instances.entry(part_id).or_insert_with(|| {
                 new_parts.push(part_id);
-                Instance::new(Some(id), window, depth + 1, part_type)
+                Instance::new(Some(id), window, depth + 1, part_type, group)
             });
             found.parent = Some(id);
             found.window = window;
@@ -3654,7 +3697,8 @@ impl Runtime {
     /// Where a command a view holds goes: a component's own command to the
     /// component; a model's to the app's one model of its type, or else
     /// to the one the nearest `.model(&handle)` names; one of the window's
-    /// root component to that.
+    /// root component to that; a holder's to the nearest component around
+    /// it that has such commands.
     fn route(
         &self,
         act: &Act,
@@ -3681,6 +3725,30 @@ impl Runtime {
             Route::Window { group } => {
                 let root = self.instances.get(&id)?.window;
                 self.runs(root, group).then_some(Address::Instance(root))
+            }
+            Route::Holder { group, name } => {
+                let holder = |at: InstanceId| self.instances.get(&at)?.parent;
+                let mut holders = std::iter::successors(holder(id), |at| holder(*at)).peekable();
+                if holders.peek().is_none() {
+                    log::debug(format_args!(
+                        "{} in the view of {type_name} goes to a component that holds it, and \
+                         nothing does: it is shown by itself, and what offers the command does \
+                         nothing",
+                        act.command.id()
+                    ));
+                    return None;
+                }
+                let found = holders.find(|at| {
+                    self.instances.get(at).is_some_and(|instance| instance.group == group)
+                });
+                if found.is_none() {
+                    log::bug(format_args!(
+                        "{} in the view of {type_name} goes to a component with the commands \
+                         {name}, but none of those that hold it has them; it is not offered",
+                        act.command.id()
+                    ));
+                }
+                found.map(Address::Instance)
             }
         }
     }
@@ -3803,7 +3871,13 @@ impl Runtime {
             let Some(name) = call.name() else { continue };
             if found.names.contains(name) || found.defers {
                 match call {
-                    UiCall::Focus(name) => self.focus_asks.push((found.window, instance, name)),
+                    UiCall::Focus(name) => self.focus_asks.push(FocusAsk {
+                        window: found.window,
+                        instance,
+                        name,
+                        #[cfg(feature = "testing")]
+                        view: found.view.clone(),
+                    }),
                     UiCall::Reveal { list, key, to_top } => {
                         self.reveal_asks.push((found.window, instance, list, (key, to_top)));
                     }
@@ -3815,6 +3889,9 @@ impl Runtime {
                     }
                     UiCall::ShowMenu(name, at) => {
                         self.menu_asks.push((found.window, instance, name, at));
+                    }
+                    UiCall::Picture(name, take) => {
+                        self.picture_asks.push((found.window, instance, name, take));
                     }
                     UiCall::Announce(_)
                     | UiCall::Choose(_)
@@ -3839,6 +3916,7 @@ impl Runtime {
                 UiCall::ScrollTo { name, edge: None } => format!("scroll_into_sight({name:?})"),
                 UiCall::EditRow { list, key } => format!("edit_row({list:?}, {key:?})"),
                 UiCall::ShowMenu(name, _) => format!("show_menu({name:?})"),
+                UiCall::Picture(name, _) => format!("picture_of({name:?})"),
                 UiCall::Announce(_)
                 | UiCall::Choose(_)
                 | UiCall::Chosen(..)
@@ -3851,6 +3929,10 @@ impl Runtime {
                 }
             };
             log::debug(format_args!("cx.{what} in {} names nothing in its view", found.type_name));
+            #[cfg(feature = "testing")]
+            if let UiCall::Focus(name) = &call {
+                self.note_lost_focus(instance, name);
+            }
         }
     }
 }
@@ -4148,6 +4230,7 @@ impl Runtime {
     }
 }
 
+pub(crate) mod administrator;
 #[cfg(test)]
 mod asking_tests;
 #[cfg(test)]
@@ -4165,6 +4248,7 @@ mod recording;
 
 use recording::keep_reason;
 mod sign_in;
+mod stored;
 mod under_bar;
 
 use under_bar::{under_bar, without_bar};

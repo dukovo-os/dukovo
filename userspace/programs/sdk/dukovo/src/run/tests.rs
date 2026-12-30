@@ -55,6 +55,7 @@ impl Bench {
             program: None,
             target: self.folder.path().join("target"),
             asked: Some(Vec::new()),
+            what: FromFolder::Build,
         }
     }
 
@@ -202,6 +203,30 @@ fn an_app_that_never_started_is_an_error_that_names_the_machine() {
 }
 
 #[test]
+fn a_package_that_the_developer_did_not_sign_runs_apart_from_their_own_build() {
+    let bench = Bench::new("run-package");
+    let there = format!("{THERE_OF_APP}.dev-package");
+    let command = format!("env DUKUI_TELL=1 bundle develop {there} --news --package");
+    let run = |script| {
+        bench.server.script(&command, script);
+        let machine = machine::stand_in(client_of(&bench.server, &bench.folder), "alex@desk");
+        let app = App { what: FromFolder::Package, ..bench.app(Kind::App) };
+        hold(|| develop(&bench.env, machine.as_ref(), &app, &Options::default(), bench.making())).0
+    };
+    assert_eq!(run(script(&[started(), ended(0, None)], 0)).unwrap().code, None);
+    assert_eq!(bench.server.commands(), [command.as_str()]);
+    assert!(bench.server.path(&there).is_dir());
+    assert!(!bench.server.path(THERE_OF_APP).exists(), "the build there stays as it is");
+
+    // One that does not start for a reason of its own says that by itself.
+    let says = |err: &str| Script { out: Vec::new(), err: err.into(), code: Some(1) };
+    let error = run(says("bundle: alex is not signed in at this computer\n")).unwrap_err();
+    assert_eq!(error.hint, None);
+    let error = run(says("bundle: Usage: bundle new ID\n       bundle list\n")).unwrap_err();
+    assert!(error.hint.unwrap().contains("`system-update` there"));
+}
+
+#[test]
 fn a_command_with_words_gives_its_own_code_and_no_report() {
     let bench = Bench::new("run-command");
     let words = vec!["--verbose".to_string(), "a b".to_string()];
@@ -270,6 +295,49 @@ fn what_the_line_asks_reaches_bundle_develop_in_its_order() {
 }
 
 #[test]
+fn an_app_that_runs_in_this_terminal_is_given_text_and_no_news_is_asked() {
+    let bench = Bench::new("run-text");
+    let words = ["big board".to_string()];
+    let options = Options { text: true, no_color: true, words: &words, ..Options::default() };
+    let command = format!("env NO_COLOR=1 bundle develop {THERE_OF_APP} -- --text 'big board'");
+    let (code, _) = bench.run(Kind::App, &options, &command, Script::ok(""));
+    assert_eq!(code.unwrap(), None);
+    assert_eq!(bench.server.commands(), [command]);
+    let options = Options { text: true, ..Options::default() };
+    let command = format!("bundle develop {THERE_OF_APP} -- --text");
+    let script = Script { out: Vec::new(), err: Vec::new(), code: Some(3) };
+    let (code, _) = bench.run(Kind::App, &options, &command, script);
+    assert_eq!(code.unwrap(), Some(3));
+}
+
+#[test]
+fn text_is_refused_where_bundle_toml_does_not_say_the_app_works_in_a_terminal() {
+    let bench = Bench::new("run-text-refused");
+    let write = |more: &str| {
+        let text = format!(
+            "id = \"org.example.counter\"\nname = \"Counter\"\nicon = \"x\"\nsdk = \"1.1\"\n{more}"
+        );
+        std::fs::write(bench.folder.path().join("bundle.toml"), text).unwrap();
+        std::fs::write(
+            bench.folder.path().join("Cargo.toml"),
+            "[package]\nname = \"counter\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+    };
+    write("");
+    let why = drive(&bench.env, &given("run --text")).unwrap_err();
+    assert!(why.message.starts_with("--text runs an app that works in a terminal"), "{why}");
+    assert!(why.hint.unwrap().ends_with("[app]\nterminal = true"));
+    write("kind = \"command\"\n");
+    let why = drive(&bench.env, &given("run --text")).unwrap_err();
+    assert!(why.hint.unwrap().starts_with("A command runs in a terminal"));
+    let why = drive(&bench.env, &given("run --text --watch")).unwrap_err();
+    assert!(why.message.ends_with("does not go with --watch"), "{why}");
+    let why = drive(&bench.env, &given("run --text a.dkv")).unwrap_err();
+    assert!(why.message.ends_with("is given no file"), "{why}");
+}
+
+#[test]
 fn an_app_is_asked_for_a_recording_when_its_next_version_follows() {
     let given = |line: &str| {
         let words: Vec<String> = line.split(' ').map(String::from).collect();
@@ -308,7 +376,8 @@ fn an_app_is_traced_to_its_bad_end_with_the_data_that_was_asked_for() {
     let Ran { code, trace } = ran.unwrap();
     assert_eq!(code, Some(1));
     assert!(said.iter().any(|line| line.contains("it panicked")), "{said:?}");
-    let (file, trace) = trace.unwrap().finish(None).unwrap();
+    let (file, trace, wrong) = trace.unwrap().finish(None).unwrap();
+    assert!(wrong.is_none(), "{wrong:?}");
     assert_eq!(file, bench.kept(crate::trace::FILE));
     assert_eq!(trace.calls_made(), trace_model::sample::notes().calls_made());
 }
@@ -430,6 +499,10 @@ impl Machine for Scripted {
 
     fn read(&self, _: &str, _: u64) -> Result<Vec<u8>> {
         Ok(Vec::new())
+    }
+
+    fn terminal(&self, _: &[String]) -> Result<i32> {
+        Ok(self.code)
     }
 }
 

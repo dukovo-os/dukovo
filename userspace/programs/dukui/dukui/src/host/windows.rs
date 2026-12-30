@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
-    Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Look,
-    Modifiers, Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
+    Area, Claim, DragEnd, DragEvent, Event, EventLoop, HintKind, Hints, Key, Limits, Modifiers,
+    Named, PicturePlace, Platform, PlatformError, Presenter, WindowId, WindowOptions,
 };
 
 use super::clock::ClockWatch;
@@ -50,6 +50,7 @@ use crate::render::{RenderThread, Report};
 use crate::runtime::Runtime;
 #[cfg(feature = "testing")]
 use crate::runtime::frames::FramePace;
+use crate::system::{self, Feature};
 use crate::system_event::SystemEvent;
 #[cfg(feature = "testing")]
 use crate::time::FrameTime;
@@ -66,6 +67,9 @@ const PEEK: Duration = Duration::from_secs(1);
 pub(crate) enum AppAsk {
     /// Opens another window of the app's first kind (`app.new-window`).
     NewWindow,
+    /// Opens another beside the window, as a tab of its frame
+    /// (`window.new-tab`).
+    NewTab(PublicId),
     /// Opens the app's Preferences window, or brings it forward
     /// (`app.preferences`).
     Preferences,
@@ -95,6 +99,15 @@ pub(super) struct Opening {
     /// On whose behalf it comes forward; with none the window server
     /// shows it as a program's first.
     pub(super) claim: Option<Claim>,
+    /// The platform's window that it opens as the tab after.
+    pub(super) beside: Option<WindowId>,
+}
+
+impl Opening {
+    /// One on behalf of whom `claim` says.
+    pub(super) fn by(claim: Option<Claim>) -> Opening {
+        Opening { claim, ..Opening::default() }
+    }
 }
 
 impl<P: Platform> Common<P> {
@@ -138,12 +151,15 @@ impl<P: Platform> AppHost<P> {
         let event_loop = EventLoop::new()?;
         platform.wake_with(event_loop.waker());
         let (render, reports) = render_with(platform.presenter()?, &event_loop)?;
+        system::report(Feature::PointerLock, platform.holds_pointers());
         runtime.wake_with(event_loop.waker());
         runtime.measure_by(clock);
         shared.pictures.attach(event_loop.waker());
         runtime.attach_clipboard(platform.clipboard());
         runtime.set_app_name(options.title.clone());
-        let look = Look::default();
+        // Without it the first window would open in the built-in theme, which
+        // takes long to read, and the look would come before it is drawn.
+        let look = platform.look().cloned().unwrap_or_default();
         look::without_windows(&look, &mut shared);
         let app = Common {
             platform,
@@ -189,6 +205,7 @@ impl<P: Platform> AppHost<P> {
             session: Session::default(),
             leaving: None,
             serving: None,
+            waiting: Vec::new(),
             service: Service::default(),
             first: None,
             inspecting: None,
@@ -233,16 +250,20 @@ impl<P: Platform> AppHost<P> {
         public: PublicId,
         root: InstanceId,
         spec: &WindowSpec,
-        Opening { owner, returning, claim }: Opening,
+        Opening { owner, returning, claim, beside }: Opening,
     ) -> Result<(), PlatformError> {
+        let back = returning.is_some();
         let (lasting, place, here) = self.lasting(root, spec, returning);
         let named = self.window_name(&lasting);
         let owner = owner
             .and_then(|owner| self.windows.iter().find(|window| window.root == owner))
             .map(|window| (window.public, window.id));
         self.windows_changed();
-        let base = WindowOptions { name: named, claim, ..self.options.clone() };
-        let mut window = match WindowHost::open(&mut self.app, public, root, owner, (&base, spec)) {
+        let tabs = self.tab_group(root, spec, owner.is_some(), beside);
+        let base = WindowOptions { name: named, claim, tabs, ..self.options.clone() };
+        let full = spec.opens_full(place.full_screen, back);
+        let opened = WindowHost::open(&mut self.app, public, root, owner, (&base, spec), full);
+        let mut window = match opened {
             Ok(window) => window,
             Err(error) => {
                 self.app.runtime.note_close(root);
@@ -322,7 +343,7 @@ impl<P: Platform> AppHost<P> {
     pub(crate) fn queue_frames(&mut self, frame: u64, refresh: u64) {
         let slower = crate::system::power().frame_rate().map_or(1, |most| u64::from(60 / most));
         let runtime = &mut self.app.runtime;
-        for window in self.windows.iter().filter(|window| window.open && !window.state.suspended) {
+        for window in self.windows.iter().filter(|window| window.is_in_sight()) {
             let by_itself = runtime.frame_pace(window.root) == FramePace::ByItself;
             if !by_itself || frame.is_multiple_of(slower) {
                 runtime.queue_frame(window.root, FrameTime::at(frame * refresh));
@@ -628,6 +649,12 @@ impl<P: Platform> AppHost<P> {
                 self.tell_look();
             }
             Event::TitlePressed { window, at } => self.title_pressed(window, at),
+            Event::KeyPrints(prints) => {
+                if crate::widget::hold_key_prints(&prints) {
+                    // A view may show a key's label.
+                    self.app.runtime.system_changed(SystemValue::Look);
+                }
+            }
             Event::Clipboard(mimes) => self.app.runtime.clipboard_changed(mimes),
             Event::Drag { window, event } => self.drag_over(window, event),
             // A drop on a window of the app's came first, to that window.
@@ -644,9 +671,17 @@ impl<P: Platform> AppHost<P> {
                     if focused && self.app.inspector != Some(root) {
                         self.app.runtime.window_used(root);
                     }
+                    let public = self.windows[index].public;
                     let returned = focused && context::person_is_elsewhere();
-                    context::window_active(self.windows[index].public, focused);
+                    let left = !focused && context::is_active(public);
+                    context::window_active(public, focused);
+                    if left {
+                        self.app.runtime.tell_of_system(SystemEvent::Left);
+                    }
                     if returned {
+                        // The person may have been in another program of the
+                        // app's meanwhile, such as its command in a terminal.
+                        self.app.runtime.store().look();
                         self.app.runtime.tell_of_system(SystemEvent::Returned);
                     }
                     self.handle_at(index, event);
@@ -726,6 +761,7 @@ impl<P: Platform> AppHost<P> {
                 AppAsk::NewWindow => {
                     or_logged(self.open_own(OwnKind::First, Some(Claim::Person)));
                 }
+                AppAsk::NewTab(beside) => self.open_tab(beside),
                 AppAsk::Preferences => {
                     or_logged(self.open_own(OwnKind::Preferences, Some(Claim::Person)));
                 }
@@ -749,7 +785,7 @@ impl<P: Platform> AppHost<P> {
                 let root = make(&mut self.app.runtime);
                 let owner = from.filter(|_| spec.owned);
                 let claim = Some(claim_of(&origin));
-                let opening = Opening { owner, claim, returning: None };
+                let opening = Opening { owner, ..Opening::by(claim) };
                 or_logged(self.open_window(id, root, &spec, opening));
             }
             WindowCall::Focus { id, origin } => self.bring_forward(id, claim_of(&origin)),
@@ -782,6 +818,13 @@ impl<P: Platform> AppHost<P> {
                 {
                     window.enter();
                     window.replay(&mut self.app, false);
+                }
+            }
+            WindowCall::Standard(standard) => {
+                if let Some(window) =
+                    self.windows.iter_mut().find(|w| w.open && Some(w.root) == from)
+                {
+                    window.choose_standard(standard);
                 }
             }
             WindowCall::Close(None) => {
@@ -999,6 +1042,7 @@ impl<P: Platform> AppHost<P> {
                 Report::Failed(Some(window), _)
                 | Report::Settled { window, .. }
                 | Report::Wants(window, _)
+                | Report::Sent(window, _)
                 | Report::Drawn(window, _)
                 | Report::Spare(window, _) => *window,
             };
@@ -1082,10 +1126,10 @@ pub(super) fn or_logged(opened: Result<(), PlatformError>) {
 }
 
 impl WindowHost {
-    /// Puts the window's size class and idiom, and what it keeps of its
+    /// Puts what the window is to its views, and what it keeps of its
     /// views' arrangement, in place for what it builds or handles next.
     pub(super) fn enter(&self) {
-        crate::system::enter_window(self.class.0, self.class.1);
+        crate::system::enter_window(self.traits);
         keep::enter(&self.here);
     }
 
@@ -1143,7 +1187,10 @@ impl WindowHost {
             return;
         }
         match app.platform.set_full_screen(self.id, full) {
-            Ok(()) => self.full_screen = full,
+            Ok(()) => {
+                self.full_screen = full;
+                self.sync_window_traits(app);
+            }
             Err(error) => log::info(format_args!("full screen could not change: {error}")),
         }
     }
@@ -1156,6 +1203,7 @@ impl WindowHost {
             return;
         }
         self.full_screen = full;
+        self.sync_window_traits(app);
         self.full_screen_follows(app);
     }
 
@@ -1239,6 +1287,7 @@ impl WindowHost {
         let text_size = self.tree.env().text_size;
         if !self.configured {
             self.size = self.sizes.first(text_size, app.platform.window_most());
+            self.unfilled = self.size;
         }
     }
 
@@ -1296,15 +1345,20 @@ fn window_of(event: &Event) -> Option<WindowId> {
         | Event::TreeWanted { window, .. }
         | Event::Act { window, .. }
         | Event::Exported { window, .. }
-        | Event::Drag { window, .. } => Some(*window),
+        | Event::Drag { window, .. }
+        | Event::Tabs { window, .. }
+        | Event::PointerHold { window, .. } => Some(*window),
         Event::Close(window)
         | Event::Free(window)
+        | Event::NewTab(window)
         | Event::AboutToShow(window)
         | Event::ShowCanceled(window) => Some(*window),
         Event::Pointer(pointer) => Some(pointer.window),
+        Event::Motion(motion) => Some(motion.window),
         Event::Key(key) => Some(key.window),
         Event::Connected
         | Event::Look(_)
+        | Event::KeyPrints(_)
         | Event::Clipboard(_)
         | Event::Shortcut(_)
         | Event::DragEnded(_)

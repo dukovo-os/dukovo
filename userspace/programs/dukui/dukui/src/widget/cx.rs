@@ -36,10 +36,10 @@ use crate::modifiers::Modifiers;
 use crate::reconcile::{Retained, Stashed};
 use crate::render::Painter;
 use crate::standard::Standard;
-use crate::style::ControlSize;
+use crate::style::{ControlSize, Outline};
 use crate::widget::Constraints;
 use crate::window_tree::drawings::{Stamp, paint_or_repeat};
-use crate::window_tree::env::{Direction, Env, Inherited};
+use crate::window_tree::env::{Direction, Env, Inherited, Under};
 use crate::window_tree::paint::{self as painting, PaintWalk, Scrolls};
 use crate::window_tree::pass::{self, Measure, Pass};
 use crate::{Text, icon};
@@ -270,7 +270,7 @@ impl LayoutCx<'_> {
         expect(dead_code, reason = "a custom widget lays out its text through it")
     )]
     pub fn layout_text(&self, text: &str, style: &TextStyle, width: Option<f64>) -> TextLayout {
-        TextLayout::new(self.pass.env, self.inherited.direction, text, style, width)
+        TextLayout::within(self.pass.env, self.inherited.direction, (text, style, width))
     }
 
     /// The modifiers of child `index`: its lengths and its alignment.
@@ -339,6 +339,11 @@ impl LayoutCx<'_> {
         self.modifiers.spacing.unwrap_or(Gap::Space(default)).px(self.inherited.tokens)
     }
 
+    /// The widget's own `.spacing(..)`, if it says one.
+    pub(crate) fn said_spacing(&self) -> Option<f64> {
+        self.modifiers.spacing.map(|gap| gap.px(self.inherited.tokens))
+    }
+
     /// The widget's own `.line_spacing(..)`, or `default`.
     pub(crate) fn line_spacing(&self, default: Space) -> f64 {
         self.modifiers.line_spacing.unwrap_or(Gap::Space(default)).px(self.inherited.tokens)
@@ -385,16 +390,31 @@ pub struct TextLayout {
 }
 
 impl TextLayout {
-    fn new(
+    /// `text` in its style, wrapped at its width when it has one, set as
+    /// `options` say for `scale` device pixels a logical pixel.
+    pub(crate) fn new(
+        shaper: &Shaper,
+        options: &Options,
+        scale: f64,
+        (text, style, width): (&str, &TextStyle, Option<f64>),
+    ) -> TextLayout {
+        let width = width.filter(|width| width.is_finite() && *width >= 0.0);
+        TextLayout { laid: shaper.layout(text, style, options, width, scale) }
+    }
+
+    /// `text` as a widget of a region that reads in `direction` sets it.
+    fn within(
         env: &Env,
         direction: Direction,
-        text: &str,
-        style: &TextStyle,
-        width: Option<f64>,
+        text: (&str, &TextStyle, Option<f64>),
     ) -> TextLayout {
         let options = text_options(env, direction, &Options::default());
-        let width = width.filter(|width| width.is_finite() && *width >= 0.0);
-        TextLayout { laid: env.shaper.layout(text, style, &options, width, env.device_scale()) }
+        TextLayout::new(&env.shaper, &options, env.device_scale(), text)
+    }
+
+    /// Draws it with its top-left corner at `at`, in `color`.
+    pub(crate) fn paint(&self, painter: &mut Painter<'_>, at: Point, color: Color) {
+        self.laid.paint(painter, at, color, Antialias::Gray);
     }
 
     /// How wide the text is: its widest line.
@@ -483,6 +503,8 @@ pub struct PaintCx<'a> {
     pub(crate) stash: &'a [Stashed],
     /// Where the widget draws, in the window, on device pixels.
     pub(crate) bounds: Rect,
+    /// Where the whole element is: its bounds and the padding around them.
+    pub(crate) edges: Rect,
     pub(crate) inherited: Inherited<'a>,
     /// Whether the focus ring is drawn around the widget.
     pub(crate) ringed: bool,
@@ -495,6 +517,13 @@ impl PaintCx<'_> {
     /// its layout gave it, inside its padding.
     pub fn bounds(&self) -> Rect {
         self.bounds
+    }
+
+    /// Where the whole element is: its bounds and the padding around them,
+    /// which a widget that is a ground for its content fills, as its shadow
+    /// and its clip follow the same edges.
+    pub(crate) fn edges(&self) -> Rect {
+        self.edges
     }
 
     /// The device pixels a logical pixel.
@@ -522,7 +551,7 @@ impl PaintCx<'_> {
         flat: impl FnOnce(&PaintCx<'_>, &mut Painter<'_>),
     ) {
         let layers = self.walk.layers.filter(|layers| !layers.flat(self.serial, self.bounds));
-        let walk = PaintWalk { layers: None, over: layers, ..*self.walk };
+        let walk = PaintWalk { layers: None, raised: None, over: layers, ..*self.walk };
         let cx = PaintCx { walk: &walk, ..*self };
         match layers {
             Some(layers) => layered(&cx, painter, layers),
@@ -558,20 +587,20 @@ impl PaintCx<'_> {
     }
 
     /// The color for words of `token`, and for lines like them, that the
-    /// widget draws over whatever is behind it: the token's own, and on a
-    /// selected item one that reads there. In high contrast that is the
-    /// color for words on the accent, which is the ground; else it is the
-    /// token's, as much lighter or darker as reading it takes, so that a
-    /// caption stays fainter than its row's title. What a widget draws on a
-    /// ground of its own is in [`PaintCx::color`].
+    /// widget draws over whatever is behind it: the token's own, on a
+    /// prominent button that of the button's words, and on a selected item
+    /// one that reads there. In high contrast that is the color for words on
+    /// the accent, which is the ground; else it is the token's, as much
+    /// lighter or darker as reading it takes, so that a caption stays fainter
+    /// than its row's title. What a widget draws on a ground of its own is in
+    /// [`PaintCx::color`].
     pub fn ink(&self, token: Token) -> Color {
-        if !self.inherited.on_selected {
-            return self.color(token);
+        match self.inherited.under {
+            Under::Region => self.color(token),
+            Under::Highlight => self.color_named("button.prominent.text"),
+            Under::Selected if self.high_contrast() => self.color(Token::OnAccent),
+            Under::Selected => readable(self.color(token), self.color_named("selection")),
         }
-        if self.high_contrast() {
-            return self.color(Token::OnAccent);
-        }
-        readable(self.color(token), self.color_named("selection"))
     }
 
     /// The color of the color token `name` in this region's scheme.
@@ -585,10 +614,22 @@ impl PaintCx<'_> {
         self.inherited.direction
     }
 
+    /// Whether the context menu of the nearest element around that has one is
+    /// open.
+    pub(crate) fn menu_is_open(&self) -> bool {
+        self.inherited.menu_open
+    }
+
+    /// Where in the window the press was that opened that menu; none while it
+    /// is closed, and for one that a key or the reader opened.
+    pub(crate) fn menu_press(&self) -> Option<Point> {
+        self.inherited.menu_press.filter(|_| self.inherited.menu_open)
+    }
+
     /// `text` laid out as [`LayoutCx::layout_text`] lays it out, for a
     /// widget or a canvas that measures its text where it draws.
     pub fn layout_text(&self, text: &str, style: &TextStyle, width: Option<f64>) -> TextLayout {
-        TextLayout::new(self.walk.env, self.inherited.direction, text, style, width)
+        TextLayout::within(self.walk.env, self.inherited.direction, (text, style, width))
     }
 
     /// Draws `layout` with its top-left corner at `at`, in the window's
@@ -605,7 +646,7 @@ impl PaintCx<'_> {
         at: Point,
         color: Color,
     ) {
-        layout.laid.paint(painter, at, color, Antialias::Gray);
+        layout.paint(painter, at, color);
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -617,6 +658,12 @@ impl PaintCx<'_> {
     pub(crate) fn child_place(&self, index: usize) -> Option<Rect> {
         let child = self.children.get(index)?;
         child.laid.placed.then_some(child.place)
+    }
+
+    /// The outline that child `index` is clipped to, as a card is to its round
+    /// corners, if it has one.
+    pub(crate) fn child_outline(&self, index: usize) -> Option<Outline> {
+        self.children.get(index)?.modifiers.clip
     }
 
     /// Paints every child placed in the last layout, in order, so later
@@ -692,8 +739,7 @@ impl PaintCx<'_> {
     ///
     /// If the widget holds no child `index`.
     pub fn paint_child_of_item(&self, index: usize, selected: bool, painter: &mut Painter<'_>) {
-        let on_selected = selected || self.inherited.on_selected;
-        PaintCx { inherited: Inherited { on_selected, ..self.inherited }, ..*self }
+        PaintCx { inherited: self.inherited.on_item(selected), ..*self }
             .paint_child(index, painter);
     }
 
@@ -702,6 +748,32 @@ impl PaintCx<'_> {
         for index in 0..self.children.len() {
             self.paint_child_of_item(index, selected, painter);
         }
+    }
+
+    /// Paints every child on the theme's highlight, which the widget drew
+    /// before.
+    pub(crate) fn paint_children_on_highlight(&self, painter: &mut Painter<'_>) {
+        let inherited = Inherited { under: Under::Highlight, ..self.inherited };
+        PaintCx { inherited, ..*self }.paint_children(painter);
+    }
+
+    /// Paints every child on a pane of the widget's own, which it drew
+    /// before: a selected item's ground is not behind them.
+    pub(crate) fn paint_children_on_pane(&self, painter: &mut Painter<'_>) {
+        let inherited = Inherited { under: Under::Region, ..self.inherited };
+        PaintCx { inherited, ..*self }.paint_children(painter);
+    }
+
+    /// Paints every child of an element whose context menu is `open` or not,
+    /// and was opened by a press at `press` in the window.
+    pub(crate) fn paint_children_with_menu(
+        &self,
+        open: bool,
+        press: Option<Point>,
+        painter: &mut Painter<'_>,
+    ) {
+        let inherited = Inherited { menu_open: open, menu_press: press, ..self.inherited };
+        PaintCx { inherited, ..*self }.paint_children(painter);
     }
 
     /// Calls `draw` to draw `stamp` at `place`, or draws again what an
@@ -731,9 +803,7 @@ impl PaintCx<'_> {
     ) {
         let child = &self.children[index];
         if child.laid.placed {
-            let on_selected = selected || self.inherited.on_selected;
-            let inherited = Inherited { on_selected, ..self.inherited };
-            paint_or_repeat(self.walk, child, painter, inherited);
+            paint_or_repeat(self.walk, child, painter, self.inherited.on_item(selected));
         }
     }
 }
@@ -787,6 +857,11 @@ pub(crate) enum Effect {
     /// A menu item asks for the hover card of the element at this path of
     /// the view, once the menu has closed and the focus is back.
     Details(Vec<usize>),
+    /// The person asks for the hover card of the part of the widget that
+    /// their cursor is on.
+    OwnDetails,
+    /// A widget takes the keyboard's place.
+    FocusSelf,
     /// A menu moves the keyboard's place to its child with this index.
     FocusChild(usize),
     /// A menu item moves the keyboard's place to the item of its menu with
@@ -1037,6 +1112,19 @@ impl<C> EventCx<'_, C> {
         self.effects.push(Effect::Details(path));
     }
 
+    /// Opens the card of the part of this widget that
+    /// [`AnyWidget::part_card`](super::AnyWidget::part_card) gives after the
+    /// next layout, if any.
+    pub(crate) fn show_own_details(&mut self) {
+        self.effects.push(Effect::OwnDetails);
+    }
+
+    /// Moves the keyboard's place to this widget, which a finger or a
+    /// screen reader's action does not do.
+    pub(crate) fn focus_self(&mut self) {
+        self.effects.push(Effect::FocusSelf);
+    }
+
     /// Moves the keyboard's place to this widget's child `index`.
     pub(crate) fn focus_child(&mut self, index: usize) {
         self.effects.push(Effect::FocusChild(index));
@@ -1094,6 +1182,9 @@ pub struct AccessCx {
     pub(crate) bounds: Rect,
     /// The keys that reach the commands.
     pub(crate) keymap: Keymap,
+    /// Whether a context menu is around the widget, which the reader may ask
+    /// for on the parts it writes.
+    pub(crate) menu: bool,
 }
 
 impl AccessCx {

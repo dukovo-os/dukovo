@@ -25,6 +25,10 @@
 //! refuses every selection while middle-click paste is off
 //! ([`Headless::set_middle_click_paste`]).
 //!
+//! A window that holds the pointer has it at the next turn, unless
+//! [`Headless::refuse_pointer_holds`] says otherwise, and loses it with the
+//! keyboard, as on windowd (`pointer_lock`).
+//!
 //! A screen reader listens to a window once a test says so
 //! ([`Headless::listen`]): the window's tree is then written as the
 //! Wayland platform writes it, read back as the reader reads it, and kept
@@ -40,7 +44,6 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::mem;
-use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -54,14 +57,16 @@ use crate::present::{Canvas, Commit, Held, LARGEST, PIXEL, Presenter};
 use crate::shell::{PanelManner, PanelPlace, Pictured, ShellRequest};
 use crate::{
     Area, BarRoom, Claim, Clipboard, CursorShape, DragOut, DropEffect, Event, Frame, FrameAct,
-    FrameState, Hints, Interest, Limits, OverFrame, Placement, Platform, PlatformError, Rect, Role,
-    Shortcut, Size, Spots, TextInputEvent, TextInputState, Wait, Why, WindowAnswer, WindowId,
-    WindowOptions, WindowState,
+    FrameState, Hints, Interest, Limits, Look, OverFrame, Placement, Platform, PlatformError, Rect,
+    Role, Shortcut, Size, Spots, Stale, TabAct, TabGroup, TextInputEvent, TextInputState, Wait,
+    Why, WindowAnswer, WindowId, WindowOptions, WindowState, look_among,
 };
 
 mod drag;
 mod panels;
+mod pointer_lock;
 mod popups;
+mod tabs;
 
 pub use drag::Brought;
 
@@ -104,6 +109,9 @@ struct Screenless {
     /// filled the screen.
     size: Size,
     before_full: Option<Size>,
+    /// Whether it filled the screen before it first showed, so that the
+    /// window server has no size for it to go back to.
+    opened_full: bool,
     /// The scale a panel was last told, its screen's.
     scale: f64,
     /// How a panel is.
@@ -118,6 +126,8 @@ struct Screenless {
     shares_bar: bool,
     bar_rows: u32,
     over: OverFrame,
+    /// Which windows it goes with as tabs.
+    tabs: Option<TabGroup>,
     /// What its taskbar button was told.
     progress: Option<f64>,
     attention: bool,
@@ -211,7 +221,7 @@ struct Out {
     window: WindowId,
     slot: usize,
     shape: Shape,
-    behind: Range<u32>,
+    behind: Stale,
     pixels: Vec<u8>,
     last: Option<(usize, Vec<u8>)>,
 }
@@ -266,6 +276,8 @@ pub struct Headless {
     text_inputs: BTreeMap<WindowId, TextInputState>,
     /// The windows that hold the desktop's keys.
     every_key: BTreeSet<WindowId>,
+    /// The window that holds the pointer, and whether one may.
+    pointer_lock: pointer_lock::PointerLock,
     /// Where the app last said each window's focus and text cursor are,
     /// for the windows that said.
     spots: BTreeMap<WindowId, Spots>,
@@ -291,6 +303,9 @@ pub struct Headless {
     title_bars: Option<BarRoom>,
     /// What the apps asked for the frames of their windows.
     frame_acts: Vec<(WindowId, FrameAct)>,
+
+    /// The windows that share a frame as tabs.
+    frames: tabs::Frames,
 
     /// The drag that is under way, the app's or another program's.
     drag: Option<drag::Drag>,
@@ -353,6 +368,7 @@ impl Headless {
             primary: Arc::new(Memory::serving_later()),
             text_inputs: BTreeMap::new(),
             every_key: BTreeSet::new(),
+            pointer_lock: pointer_lock::PointerLock::default(),
             spots: BTreeMap::new(),
             spots_told: 0,
             shortcuts: BTreeMap::new(),
@@ -363,6 +379,7 @@ impl Headless {
             moves_popups: true,
             title_bars: None,
             frame_acts: Vec::new(),
+            frames: tabs::Frames::default(),
             drag: None,
             active: None,
             claims: BTreeMap::new(),
@@ -394,7 +411,14 @@ impl Headless {
     /// Has the app be told `event`, after what it was told already.
     pub fn push(&mut self, event: Event) {
         self.note_act(&event);
+        let unfocused = match event {
+            Event::Focus { window, focused: false } => Some(window),
+            _ => None,
+        };
         self.events.push_back(event);
+        if let Some(window) = unfocused {
+            self.end_pointer_hold(window);
+        }
     }
 
     /// Whether the window server said something the app has not read yet,
@@ -764,8 +788,17 @@ impl Headless {
     fn configure(&mut self, window: WindowId, size: Size) {
         let Some(screenless) = self.windows.get_mut(&window) else { return };
         screenless.size = size;
+        self.tell(window, Some(size));
+    }
+
+    /// Tells the state that `window` is in, and its `size`, or that the size
+    /// is for the app to choose.
+    fn tell(&mut self, window: WindowId, size: Option<Size>) {
+        let Some(screenless) = self.windows.get(&window) else { return };
+        let behind = self.frames.is_behind(window);
         let state = WindowState {
-            active: true,
+            active: !behind,
+            suspended: behind,
             above: screenless.above,
             fullscreen: screenless.before_full.is_some(),
             frame: FrameState {
@@ -775,8 +808,9 @@ impl Headless {
             },
             ..WindowState::default()
         };
-        let (size, scale) = (Some(size), self.scale);
+        let scale = self.scale;
         self.events.push_back(Event::Configure { window, size, state, scale, serial: None });
+        self.frame_changed(window);
     }
 
     fn window_mut(&mut self, window: WindowId) -> Result<&mut Screenless, PlatformError> {
@@ -846,6 +880,10 @@ impl Platform for Headless {
         self.events.drain(..).collect()
     }
 
+    fn look(&self) -> Option<&Look> {
+        look_among(&self.events)
+    }
+
     fn unsaved(&mut self, serial: u32, window: WindowId) {
         self.unsaved.push((serial, window));
     }
@@ -891,6 +929,7 @@ impl Platform for Headless {
             place: None,
             size: options.size,
             before_full: None,
+            opened_full: false,
             scale: self.scale,
             manner: PanelManner::default(),
             limits: options.limits,
@@ -900,6 +939,7 @@ impl Platform for Headless {
             shares_bar: false,
             bar_rows: 0,
             over: OverFrame::default(),
+            tabs: options.tabs.clone().filter(|_| options.role == Role::Toplevel),
             progress: None,
             attention: false,
         };
@@ -923,15 +963,19 @@ impl Platform for Headless {
             return Ok(window);
         }
         self.configure(window, options.size);
+        if options.role == Role::Toplevel {
+            self.open_as_tab(window, options.tabs.as_ref());
+        }
         Ok(window)
     }
 
     fn close(&mut self, window: WindowId) {
         self.drag_window_closed(window);
         self.return_keyboard(window);
-        self.windows.remove(&window);
+        self.leaves_tabs(window);
         self.text_inputs.remove(&window);
         self.every_key.remove(&window);
+        self.pointer_lock.forget(window);
         self.spots.remove(&window);
         self.claims.remove(&window);
         locked(&self.screen).windows.remove(&window);
@@ -985,6 +1029,7 @@ impl Platform for Headless {
 
     fn set_hints(&mut self, window: WindowId, hints: Hints) -> Result<(), PlatformError> {
         self.toplevel_mut(window)?.hints = hints;
+        self.part_strangers(window);
         Ok(())
     }
 
@@ -992,6 +1037,10 @@ impl Platform for Headless {
         self.toplevel_mut(window)?.asks_bar = share;
         self.settle_bar(window);
         Ok(())
+    }
+
+    fn act_on_tabs(&mut self, window: WindowId, act: TabAct) -> Result<(), PlatformError> {
+        self.ask_of_tabs(window, act)
     }
 
     fn set_over_frame(&mut self, window: WindowId, over: OverFrame) -> Result<(), PlatformError> {
@@ -1022,19 +1071,24 @@ impl Platform for Headless {
 
     fn set_full_screen(&mut self, window: WindowId, full: bool) -> Result<(), PlatformError> {
         let screen = self.screen().unwrap_or_default();
+        // It still has to hear of its first size.
+        let opens =
+            |event: &Event| matches!(event, Event::Configure { window: of, .. } if *of == window);
+        let is_opening = self.events.iter().any(opens);
         let screenless = self.toplevel_mut(window)?;
-        let size = match (full, screenless.before_full) {
+        match (full, screenless.before_full) {
             (true, None) => {
                 screenless.before_full = Some(screenless.size);
-                screen
+                screenless.opened_full = is_opening;
+                self.configure(window, screen);
             }
             (false, Some(before)) => {
-                screenless.before_full = None;
-                before
+                (screenless.before_full, screenless.size) = (None, before);
+                let known = (!screenless.opened_full).then_some(before);
+                self.tell(window, known);
             }
-            _ => return Ok(()),
-        };
-        self.configure(window, size);
+            _ => {}
+        }
         Ok(())
     }
 
@@ -1131,6 +1185,16 @@ impl Platform for Headless {
         Ok(())
     }
 
+    fn holds_pointers(&self) -> bool {
+        true
+    }
+
+    fn hold_pointer(&mut self, window: WindowId, holds: bool) -> Result<(), PlatformError> {
+        self.window_mut(window)?;
+        self.set_pointer_hold(window, holds);
+        Ok(())
+    }
+
     fn set_spots(&mut self, window: WindowId, spots: &Spots) -> Result<(), PlatformError> {
         self.window_mut(window)?;
         self.spots.insert(window, *spots);
@@ -1182,6 +1246,7 @@ impl Platform for Headless {
             self.push(Event::Focus { window: before, focused: false });
         }
         self.push(Event::Focus { window, focused: true });
+        self.frames.used(window);
         Ok(())
     }
 
@@ -1856,7 +1921,8 @@ mod tests {
     /// Draws `color` into every row of `canvas` the frame draws, and
     /// catches up the rest.
     fn draw(canvas: &mut Canvas<'_>, color: u32, rows: std::ops::Range<u32>) {
-        assert!(canvas.catch_up(rows.clone()));
+        let drawn = Rect { x: 0, y: rows.start, width: canvas.width, height: rows.len() as u32 };
+        assert!(canvas.catch_up(&[drawn]));
         let width = canvas.width as usize * PIXEL;
         for row in rows {
             let at = row as usize * canvas.stride;
@@ -1880,7 +1946,7 @@ mod tests {
         let whole = frame(1, &[0; 4], &[]);
         assert!(matches!(platform.present(window, &whole), Err(PlatformError::PresenterTaken)));
         let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
-        assert_eq!((canvas.behind.clone(), canvas.last), (0..2, None));
+        assert_eq!((canvas.behind.rows(), canvas.last), (0..2, None));
         draw(&mut canvas, 5, 0..2);
         presenter.commit(window, &commit(1, &[])).unwrap();
         platform.tick(Duration::from_millis(16));
@@ -1890,7 +1956,7 @@ mod tests {
         let row = [Rect { x: 0, y: 1, width: 2, height: 1 }];
         for (number, color) in [(2, 6), (3, 7)] {
             let mut canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
-            assert_eq!(canvas.behind, 0..2);
+            assert_eq!(canvas.behind.rows(), 0..2);
             draw(&mut canvas, color, 1..2);
             presenter.commit(window, &commit(number, &row)).unwrap();
         }
@@ -1910,7 +1976,7 @@ mod tests {
         // The buffer the second frame was in is behind by the row the
         // third changed; the first frame's, let go, by that row too.
         let canvas = presenter.canvas(window, 2, 2).unwrap().unwrap();
-        assert_eq!(canvas.behind, 1..2);
+        assert_eq!(canvas.behind.rows(), 0..2);
     }
 
     #[test]
@@ -1926,12 +1992,12 @@ mod tests {
         presenter.trim(window);
         assert_eq!(presenter.held(window).buffers, 1);
         let mut spare = presenter.spare(window).unwrap().unwrap();
-        assert_eq!(spare.behind, 0..2);
-        assert!(spare.catch_up(0..0));
+        assert_eq!(spare.behind.rows(), 0..2);
+        assert!(spare.catch_up(&[]));
         assert_eq!(spare.pixels[..8], [4_u32, 4].map(u32::to_ne_bytes).concat());
         presenter.caught_up(window).unwrap();
         assert!(presenter.spare(window).unwrap().is_none(), "the spare is free and whole");
-        assert_eq!(presenter.canvas(window, 2, 2).unwrap().unwrap().behind, 0..0);
+        assert!(presenter.canvas(window, 2, 2).unwrap().unwrap().behind.is_empty());
         presenter.free_spare(window);
         assert_eq!(presenter.held(window), Held { buffers: 1, bytes: 4096, free: 0, picture: 0 });
         presenter.configured(window, 7).unwrap();

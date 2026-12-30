@@ -10,6 +10,10 @@
 //! as: an elevated program's, and one that its program marked as a secret,
 //! as password managers do ([`SECRET_HINT`]).
 //!
+//! Of the other copies it is told the kinds of data that any program is
+//! told ([`super::kinds`]): it offers what it keeps in its own name, so what
+//! an app may tell nobody would else go on by it.
+//!
 //! What desktopd itself holds for the person is no news to it, and is not
 //! told. A picture of the screen, which windowd copies itself, is told as
 //! any program's copy is, of no app.
@@ -19,6 +23,7 @@ use std::os::fd::OwnedFd;
 use smithay::reexports::wayland_server::protocol::wl_data_source::WlDataSource;
 use window_protocols::shell::copied;
 
+use super::kinds::told;
 use super::{Clipboard, Copied, Source};
 
 /// The kind that a program offers with a copy that no history is to keep,
@@ -80,6 +85,13 @@ impl Copied {
     fn hidden(&self) -> bool {
         self.by.elevated() || self.source.secret()
     }
+
+    /// The kinds of data it has that desktopd is told of.
+    fn kinds(&self) -> Vec<String> {
+        let mut kinds = self.source.kinds();
+        kinds.retain(|kind| told(kind, &self.by));
+        kinds
+    }
 }
 
 impl Clipboard {
@@ -94,7 +106,7 @@ impl Clipboard {
         if copied.hidden() {
             return Some(Last::Hidden);
         }
-        let has = copied.source.kinds();
+        let has = copied.kinds();
         let kinds = READS.iter().filter(|(bit, _)| read_as(&has, *bit).is_some());
         let kinds = kinds.fold(0, |all, (bit, _)| all | bit);
         Some(Last::Held { number, app: copied.app.clone(), kinds })
@@ -106,7 +118,7 @@ impl Clipboard {
     pub fn read_last(&self, number: u32, what: u32, pipe: &OwnedFd) {
         let its = |copied: &&Copied| copied.number == Some(number) && !copied.hidden();
         let Some(copied) = self.copied.as_ref().filter(its) else { return };
-        if let Some(kind) = read_as(&copied.source.kinds(), what) {
+        if let Some(kind) = read_as(&copied.kinds(), what) {
             copied.source.write(kind.clone(), pipe);
         }
     }

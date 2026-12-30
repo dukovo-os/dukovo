@@ -172,6 +172,18 @@ flags MemoryFileFlags: u32 {
     no_exec = 2;
 }
 
+/// What `confine` leaves a process beyond what it leaves every one. (Since
+/// version 22, ADR 1400.)
+flags ConfineFlags: u32 {
+    /// It may go on making memory of its own executable, as it could
+    /// before, for a program that generates machine code as it runs.
+    keep_code = 0;
+    /// It may go on making sockets, with `socket` and `datagram_socket`,
+    /// for a program that speaks to the network. Where they reach is the
+    /// network capability's to say (radix-network(2)).
+    keep_sockets = 1;
+}
+
 /// How `exec_filter` sets a filter. (Since version 15, ADR 0634.)
 flags ExecFilterFlags: u32 {
     /// The calls the filter refuses are logged, as seccomp(2)'s
@@ -451,7 +463,7 @@ enum LoginKind: u8 {
 }
 
 /// A process.
-interface process = 0x000a version 21 {
+interface process = 0x000a version 22 {
     kind = process;
     /// Makes a kernel object, charged to this process's resource domain,
     /// and puts its capability, with every right, in slot `to`: a process
@@ -558,9 +570,15 @@ interface process = 0x000a version 21 {
     /// started, the process starts. The process keeps its name
     /// (radix-names(2)). Needs the control right, the read right on the
     /// file, and execute permission on it for the name it acts for, and
-    /// on its interpreter for that of SLOT_ROOT (denied), which the
-    /// bypass right gives only if one of the file's execute bits is set
-    /// (radix-directory(2)).
+    /// both permissions on its interpreter for the name of SLOT_ROOT
+    /// (denied); the bypass right gives execute permission only if one of
+    /// the file's execute bits is set (radix-directory(2)). Through a user
+    /// map, the process that runs the program is asked, with its
+    /// credentials, not the one that made it. A process in the user map
+    /// that the file was reached through runs a Linux program that it may
+    /// not read, from a capability without the read right, and with such an
+    /// interpreter, if the person who made the map may read it and the
+    /// caller does not have no_new_privs (ADR 1346).
     method exec = 12 (file: slot, block: in bytes) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 no_memory, bad_address, gone, is_directory, io, corrupt, not_executable,
@@ -1386,5 +1404,65 @@ interface process = 0x000a version 21 {
     /// 21, ADR 1245.)
     method trace_new = 89 (process: slot, flags: TraceFlags, to: slot) -> ()
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument, occupied,
-                busy, no_memory];
+                not_permitted, busy, no_memory];
+    /// Confines the caller for good to its own threads, its memory and what
+    /// it holds: for a process that reads what strangers wrote, as a web
+    /// page's does, once it has let go of what it can do without
+    /// (radix-capability(2)'s `delete`, and `keep`).
+    ///
+    /// From then on this interface answers it `info`, `ids`, `identity`,
+    /// `keep`, `start`, `exit`, `exit_thread`, `exit_thread_waking`,
+    /// `thread_id`, `set_thread_pointer`, `set_thread_name`, `thread_name`,
+    /// `priority`, `scheduling`, `affinity`, `signal_action`,
+    /// `signal_return`, `signal_mask`, `signal_pending`, `signal_stack`,
+    /// `signal_suspend`, `signal_wait`, `signal_thread`, `poll`, `clock`,
+    /// `times`, `cpu_time`, `limits` without `set`, `slots_used`, `grow`,
+    /// `pipe`, `socket_pair`, `datagram_pair`, `memory_file`,
+    /// `event_queue`, `event_counter`, `timer_file` and `confine`, and with
+    /// `keep_sockets` `socket` and `datagram_socket`. Every other method,
+    /// those of later versions too, fails with not_permitted, as every
+    /// method does on another process, even one it holds a capability to.
+    /// So it has no children, runs no program and is told nothing of other
+    /// processes: a number that is not its own or one of its threads'
+    /// fails with no_such_process, whether or not a process has it, and so
+    /// does making another the owner of a file (radix-file(2)'s `owner`).
+    /// A terminal it holds, it reads, writes and drains, and asks for its
+    /// settings and size: every other request of radix-terminal(2) fails
+    /// with not_permitted, and a read or write that job control would stop
+    /// its process group for fails with io. What it types on a
+    /// pseudo-terminal's master signals nobody, as a control character
+    /// would. The terminal still hangs up once its last master closes,
+    /// whoever held it.
+    ///
+    /// Without `keep_code` nothing in its address space becomes executable
+    /// any more, not even what it could have made so without memory.jit
+    /// (radix-jit(2)), whoever asks: not_permitted. What is executable stays
+    /// so, may move or shrink, and neither grows nor is mapped twice. While
+    /// something executable could still be written, `confine` without
+    /// `keep_code` fails with busy, and nothing changes: a page that is
+    /// writable too, a frame, a memory file mapped shared or private that is
+    /// not sealed with `write` (radix-file(2)), a System V segment, and, for
+    /// that moment, any memory that a device is filling or reading. A private
+    /// mapping of a file reads a page of it as the page is first touched, so
+    /// a process must hold no other file it runs with the write right, nor a
+    /// directory by which it could open one to write. A program that the
+    /// kernel itself loaded at boot runs from frames, so it can never confine
+    /// itself without `keep_code`.
+    ///
+    /// What it holds stays its own, and it can be sent more, by those who
+    /// mean it to have it; others reach it as before. What other
+    /// capabilities allow, they still do, a network capability its sockets
+    /// (radix-network(2)) and a domain capability its processes: it lets go
+    /// of those first. Nothing takes the confinement away, and a second
+    /// call can only add to it: what either refuses is refused. It holds
+    /// for all threads once the call returns; a call that another thread
+    /// was in by then may still finish, so it is best made while there is
+    /// one thread, or none that forks. `poll` on another process fails with
+    /// invalid_argument as ever, and missing_rights comes before
+    /// not_permitted. It is in
+    /// `/processes/<n>/status`, and a restored process has it again. Needs
+    /// the control right on the caller's own process. (Since version 22,
+    /// ADR 1400.)
+    method confine = 90 (flags: ConfineFlags) -> ()
+        raises [no_such_slot, missing_rights, invalid_argument, busy];
 }

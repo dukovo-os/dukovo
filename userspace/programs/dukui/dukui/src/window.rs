@@ -53,18 +53,32 @@ pub enum WindowKind {
     /// A window whose title is a document's name, and which shows whether
     /// the document has unsaved changes.
     Document,
-    /// Full screen when it opens, shown straight to the display, with the
-    /// system's help for games while it is in front (section 22.10).
+    /// A game's: it opens full screen, or in a window when it has a
+    /// [`size`](Window::size), and from then on as the person left it
+    /// (section 22.10). [`full_screen_when`](Window::full_screen_when) says
+    /// otherwise.
     Game,
+}
+
+/// What the press that gives a window the keyboard does in it: the click with
+/// which a person comes back from another program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FirstClick {
+    /// What every other press does.
+    #[default]
+    Acts,
+    /// Nothing but that.
+    Ignored,
 }
 
 /// Whether a window opens as a tab of another (section 7.8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Tabbing {
-    /// Follows the person's setting for opening windows as tabs: never, in
-    /// full screen, or always. The default of `Normal` and `Document`
-    /// windows.
+    /// Follows the person: the window has a frame of its own until they open
+    /// a new tab beside it or merge the app's windows. The default of
+    /// `Normal` and `Document` windows.
     Automatic,
     /// Opens as a tab of the window the person is working in.
     Preferred,
@@ -174,13 +188,18 @@ pub(crate) struct WindowSpec {
     pub(crate) aspect_ratio: Option<f64>,
     pub(crate) keep_above: bool,
     pub(crate) kind: WindowKind,
+    /// Whether it opens full screen, if the app says.
+    pub(crate) full_screen: Option<bool>,
     /// Never saved, as no private window is.
     #[serde(skip)]
     pub(crate) private: bool,
+    pub(crate) first_click: FirstClick,
     pub(crate) extend_glass: bool,
     pub(crate) tabbing: Tabbing,
-    /// The group it tabs with; none for the windows of its factory.
+    /// The group it tabs with; none for the windows of its component.
     pub(crate) tab_group: Option<String>,
+    /// Whether the bar of tabs shows for one tab too.
+    pub(crate) tab_bar: bool,
     pub(crate) unique: Option<UniqueKey>,
     /// Whether it belongs to the window that opens it.
     pub(crate) owned: bool,
@@ -209,6 +228,14 @@ impl WindowSpec {
             ..self
         }
     }
+
+    /// Whether the window opens full screen, where the last one the person
+    /// left was full screen or not as `kept` says. One that is `back` from
+    /// the app's last run is as it was, whatever the app says of a new one.
+    pub(crate) fn opens_full(&self, kept: Option<bool>, back: bool) -> bool {
+        let said = if back { kept.or(self.full_screen) } else { self.full_screen.or(kept) };
+        said.unwrap_or(self.kind == WindowKind::Game && self.size.is_none())
+    }
 }
 
 impl Default for WindowSpec {
@@ -219,11 +246,14 @@ impl Default for WindowSpec {
             max_size: None,
             aspect_ratio: None,
             keep_above: false,
+            full_screen: None,
             kind: WindowKind::Normal,
             private: false,
+            first_click: FirstClick::Acts,
             extend_glass: false,
             tabbing: Tabbing::Automatic,
             tab_group: None,
+            tab_bar: false,
             unique: None,
             owned: false,
             panel: None,
@@ -313,6 +343,40 @@ impl<C: Component> Window<C> {
         self
     }
 
+    /// Whether the window opens full screen, for an app that keeps the
+    /// person's choice in its preferences. Without this a game's window opens
+    /// as the person left the last one, and every other in a window. F11 and
+    /// Escape lead out of full screen whatever this says.
+    #[must_use]
+    pub fn full_screen_when(mut self, value: bool) -> Window<C> {
+        self.options.full_screen = Some(value);
+        self
+    }
+
+    /// What the press does that brings the window back from behind another
+    /// program's: [`FirstClick::Ignored`] has it give the window the keyboard
+    /// and nothing else, for a window in which a press in a wrong place costs
+    /// something, as it opens a tile or fires. Every press acts unless this
+    /// says otherwise. A finger's touch is a press.
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # #[derive(Commands)]
+    /// # enum BoardCommand {}
+    /// # struct Board;
+    /// # impl Component for Board {
+    /// #     type Command = BoardCommand;
+    /// #     fn view(&self) -> Element<BoardCommand> { text(Text::verbatim("Nine")).into_element() }
+    /// #     fn run(&mut self, _command: BoardCommand, _cx: &mut Cx<Self>) {}
+    /// # }
+    /// let window = Window::new(Board).first_click(FirstClick::Ignored);
+    /// ```
+    #[must_use]
+    pub fn first_click(mut self, does: FirstClick) -> Window<C> {
+        self.options.first_click = does;
+        self
+    }
+
     /// Taskbar previews and screen sharing show the app icon instead of the
     /// contents, and no script or client reaches the window.
     #[must_use]
@@ -336,12 +400,22 @@ impl<C: Component> Window<C> {
         self
     }
 
-    /// The group of windows this one tabs with, for an app that makes one
-    /// kind of window from several factories. Without one, windows made by
-    /// the same factory tab together.
+    /// The group of windows this one tabs with, for an app whose windows of
+    /// several components go together. Without one, windows of the same
+    /// component tab together.
     #[must_use]
     pub fn tab_group(mut self, name: impl Into<String>) -> Window<C> {
         self.options.tab_group = Some(name.into());
+        self
+    }
+
+    /// The bar of tabs shows while the window is the only tab of its frame
+    /// too, for an app whose windows are the documents of one place, as an
+    /// editor's are: its button for a new tab is there from the first, and
+    /// the window goes among others by its tab.
+    #[must_use]
+    pub fn tab_bar(mut self) -> Window<C> {
+        self.options.tab_bar = true;
         self
     }
 
@@ -376,7 +450,8 @@ impl<C: Component> Window<C> {
     ///
     /// The window server takes this from the person's own programs, and from
     /// no app in a sandbox. Without it, and once the other window is gone,
-    /// the window stands by itself.
+    /// the window stands by itself. One of a name that no window has is asked
+    /// to close, as with its close button.
     #[must_use]
     pub fn over(mut self, name: impl Into<String>) -> Window<C> {
         self.options.over = Some(name.into());
@@ -452,7 +527,7 @@ pub(crate) enum WindowCall {
     /// Opens the window `id`, whose root `make` starts. Its owner, for an
     /// `.owned()` window, is the window of the component that asked; a
     /// model has none.
-    Open { id: WindowId, make: MakeRoot, spec: WindowSpec, origin: Origin },
+    Open { id: WindowId, make: MakeRoot, spec: Box<WindowSpec>, origin: Origin },
     /// Brings the open window `id` forward. In front only in a chain
     /// the person began, as a window that opens
     /// ([`claim_of`]).
@@ -467,6 +542,9 @@ pub(crate) enum WindowCall {
     /// Undoes the last step of the asking component's window, as the
     /// person's Undo does.
     Undo,
+    /// Runs a standard command where the keyboard is in the asking
+    /// component's window, as its key does.
+    Standard(crate::Standard),
     /// Closes the window `id` as the person's close does, through its
     /// Close command if it has one; or, with `None`, the asking
     /// component's own window, at once, as that command does.
@@ -495,6 +573,7 @@ impl fmt::Debug for WindowCall {
             WindowCall::Palette => f.write_str("Palette"),
             WindowCall::Rekey(key) => f.debug_tuple("Rekey").field(key).finish(),
             WindowCall::Undo => f.write_str("Undo"),
+            WindowCall::Standard(standard) => f.debug_tuple("Standard").field(standard).finish(),
             WindowCall::TakeKeyboard { origin } => {
                 f.debug_struct("TakeKeyboard").field("origin", origin).finish()
             }

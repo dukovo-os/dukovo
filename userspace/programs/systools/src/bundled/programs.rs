@@ -29,6 +29,7 @@ use std::fs;
 use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -76,6 +77,8 @@ pub(super) struct Programs {
     /// The people's runtime folders, each named by its person's number.
     runtime: PathBuf,
     waiting: Mutex<Vec<Waiting>>,
+    /// How many waits there were, by which each has a number of its own.
+    waits: AtomicU64,
 }
 
 /// One that was knocked at and has not connected.
@@ -116,6 +119,7 @@ impl Programs {
             image: (offered.into(), launchers.into()),
             runtime: runtime.into(),
             waiting: Mutex::default(),
+            waits: AtomicU64::default(),
         }
     }
 
@@ -176,16 +180,20 @@ impl Programs {
         self.reach_within(uid, id, CONNECTS_WITHIN)
     }
 
+    /// Has `reached` wait for the program `id` of `uid`'s. The number is that
+    /// of no other wait, also of none that is over: `connected` takes one off
+    /// the list before its caller does, who then takes off none but its own.
+    fn wait(&self, uid: u32, id: &str, reached: Sender<Result<UnixStream, String>>) -> u64 {
+        let number = self.waits.fetch_add(1, Ordering::Relaxed);
+        self.waiting().push(Waiting { number, uid, id: id.to_owned(), reached });
+        number
+    }
+
     fn reach_within(&self, uid: u32, id: &str, within: Duration) -> Result<UnixStream, Unreached> {
         let gone = |why: &str| Unreached::Gone(format!("{id} {why}"));
         let (reached, connects) = mpsc::channel();
         // Before the knock: the program may be there at once.
-        let number = {
-            let mut waiting = self.waiting();
-            let number = waiting.last().map_or(0, |last| last.number + 1);
-            waiting.push(Waiting { number, uid, id: id.to_owned(), reached });
-            number
-        };
+        let number = self.wait(uid, id, reached);
         let connected = match self.knock(uid, id) {
             Ok(()) => connects.recv_timeout(within).map_err(|_| gone("does not answer")),
             Err(why) => Err(gone(&format!("takes nothing now: {why}"))),
@@ -399,6 +407,19 @@ mod tests {
                 "nobody waits for org.dukovo.atlas",
             ]
         );
+    }
+
+    #[test]
+    fn a_wait_that_is_over_leaves_its_number_to_no_other() {
+        let image = Image::new("numbers").offers("atlas", Some(OFFERS));
+        let programs = image.programs();
+        let (reached, _connects) = mpsc::channel();
+        let first = programs.wait(1000, ATLAS_ID, reached.clone());
+        // It connects, and who waited for it has not heard so.
+        let (_ours, theirs) = UnixStream::pair().unwrap();
+        let atlas = programs.get(ATLAS_ID).unwrap();
+        programs.connected(&theirs, (1000, atlas), Is::Theirs).unwrap();
+        assert_ne!(programs.wait(1000, ATLAS_ID, reached), first);
     }
 
     #[test]

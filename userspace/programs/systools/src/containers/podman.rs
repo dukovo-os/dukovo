@@ -27,6 +27,7 @@
 //! account's leads.
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use manifest::service::{PODMAN, live_folder, state_folder};
@@ -173,12 +174,16 @@ pub enum Standing {
     Allowed,
     /// Installed, but its first-run question is not answered yes.
     NotAllowed,
-    /// Not installed for the caller or for everyone.
+    /// Not installed for everyone, though perhaps for the caller alone.
     Missing,
 }
 
 /// What bundled says of Podman for the caller, asking nobody.
 pub fn standing() -> Standing {
+    // A Podman the caller installed for themselves has no command here.
+    if !Path::new(COMMAND).exists() {
+        return Standing::Missing;
+    }
     match locate(&Find::Id(BUNDLE_ID.into())) {
         Ok(Target::Bundle(found, said)) if allowed_your_access(&found, &said) => Standing::Allowed,
         Ok(Target::Bundle(..)) => Standing::NotAllowed,
@@ -191,8 +196,8 @@ pub fn refusal(standing: Standing) -> Option<Fail> {
     match standing {
         Standing::Allowed => None,
         Standing::Missing => Some(fail(
-            "Podman is not installed. Install it for everyone with: bundle install \
-             io.podman.podman --for-everyone (CTR-101)"
+            "Podman is not installed for everyone. Install it with: elevate bundle install \
+             --for-everyone io.podman.podman (CTR-101)"
                 .into(),
         )),
         Standing::NotAllowed => Some(fail(
@@ -398,7 +403,8 @@ mod tests {
     fn the_refusals_end_with_their_ids() {
         assert!(refusal(Standing::Allowed).is_none());
         let missing = refusal(Standing::Missing).unwrap().message;
-        assert!(missing.ends_with("--for-everyone (CTR-101)"), "{missing}");
+        assert!(missing.starts_with("Podman is not installed for everyone. "), "{missing}");
+        assert!(missing.ends_with("--for-everyone io.podman.podman (CTR-101)"), "{missing}");
         let not_allowed = refusal(Standing::NotAllowed).unwrap().message;
         assert!(not_allowed.contains("at the machine's own console"), "{not_allowed}");
         assert!(not_allowed.ends_with("runs-with-your-access (CTR-102)"), "{not_allowed}");

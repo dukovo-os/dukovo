@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use file_work::split;
-use finding::ask::{Answer, Ask, Find, Inside, LINES_MOST, Row as File};
+use finding::ask::{Answer, Ask, Done, Find, Inside, LINES_MOST, Row as File};
 use finding::client::{Answers, Asks, connect};
 use finding::lines::Line;
 use finding::order::{Rank, Why};
@@ -35,7 +35,8 @@ const WALKS: Duration = Duration::from_secs(7);
 pub struct Firsts {
     /// The files, the best first.
     pub rows: Vec<Arc<Item>>,
-    /// Whether there was the time to look at all of the folder.
+    /// Whether all of the folder was looked at: there was the time for it,
+    /// and findd read each folder and file that it had to.
     pub whole: bool,
 }
 
@@ -49,24 +50,20 @@ impl Finder {
     /// # Errors
     ///
     /// When there is no findd, or it does not answer.
-    pub fn first(
-        &self,
-        typed: &str,
-        most: u32,
-        goes_on: impl Fn() -> bool,
-    ) -> io::Result<Vec<Arc<Item>>> {
+    pub fn first(&self, typed: &str, most: u32, goes_on: impl Fn() -> bool) -> io::Result<Firsts> {
         let question = Question::read(typed);
         if question.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Firsts { rows: Vec::new(), whole: true });
         }
         let (inside, asks) = (Inside::Index, question.clone());
         let find = Find { question: asks, folders: Vec::new(), inside, hidden: false, most };
         let mut asked = Asked::new(self, PATIENCE)?;
         let found = asked.files(find, &goes_on)?;
-        if found.files.is_empty() && !found.whole && goes_on() {
+        if found.files.is_empty() && found.end.is_none() && goes_on() {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        Ok(rows(&question, found, &[], &goes_on))
+        let whole = found.end.as_ref().is_some_and(|done| !done.has_missed());
+        Ok(Firsts { rows: rows(&question, found, &[], &goes_on), whole })
     }
 
     /// The files in `folder`, however deep, that `typed` finds, the best
@@ -92,14 +89,14 @@ impl Finder {
         };
         let mut asked = Asked::new(self, WALKS)?;
         let found = asked.files(find, &|| true)?;
-        let whole = found.whole;
+        let (whole, has_time) = (found.is_whole(), found.end.is_some());
         let mut rows = rows(&question, found, &folders, &|| true);
         let inside = |row: &&mut Arc<Item>| {
             row.found.as_ref().is_some_and(|found| found.at == FoundIn::Inside)
         };
         let mut read: Vec<&mut Arc<Item>> =
             rows.iter_mut().filter(inside).take(LINES_MOST).collect();
-        if whole && !read.is_empty() {
+        if has_time && !read.is_empty() {
             let paths = read.iter().map(|row| row.key.to_string()).collect();
             // A file whose line is not known was found all the same.
             let lines = asked.lines(question, paths).unwrap_or_default();
@@ -135,7 +132,18 @@ fn rows(
 #[derive(Default)]
 struct Files {
     files: Vec<File>,
-    whole: bool,
+    /// What it said at the end; none if the time was over before.
+    end: Option<Done>,
+}
+
+impl Files {
+    /// Whether findd looked at all that it was asked for, from the inside too.
+    /// A folder that it walked through is whole all the same.
+    fn is_whole(&self) -> bool {
+        self.end.as_ref().is_some_and(|done| {
+            !done.half && done.unread == 0 && done.by_name.is_empty() && !done.has_missed()
+        })
+    }
 }
 
 /// A connection to findd that asks one thing after the other until its time
@@ -170,7 +178,7 @@ impl Asked {
             let Some(answer) = self.next()? else { return Ok(found) };
             match answer {
                 Answer::Found(files) => found.files.extend(files),
-                Answer::Done(_) => return Ok(Files { whole: true, ..found }),
+                Answer::Done(done) => return Ok(Files { end: Some(done), ..found }),
                 Answer::Refused => return Err(io::ErrorKind::InvalidInput.into()),
                 Answer::Looking { .. } | Answer::Lines(_) | Answer::Status(_) => {}
             }
@@ -241,7 +249,7 @@ mod tests {
             let inside = vec![row(&top, "notes.txt", Why::Inside), row(&top, "tax.txt", Why::Same)];
             vec![(0, Answer::Found(names)), (0, Answer::Found(inside)), done(9)]
         });
-        let first = finder.first("tax", 5, || true).unwrap();
+        let first = finder.first("tax", 5, || true).unwrap().rows;
         let said: Vec<_> = first
             .iter()
             .map(|item| (&*item.name, item.what, item.found.as_ref().unwrap().at, item.size()))
@@ -289,16 +297,31 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_is_whole_once_all_in_it_was_looked_at() {
+        let is_whole = |end| Files { files: Vec::new(), end }.is_whole();
+        let walked = Done { found: 3, walked: vec!["/a".into()], ..Done::default() };
+        assert!(is_whole(Some(Done::default())) && is_whole(Some(walked)));
+        assert!(!is_whole(None));
+        for done in [
+            Done { half: true, ..Done::default() },
+            Done { unread: 1, ..Done::default() },
+            Done { by_name: vec!["/a".into()], ..Done::default() },
+        ] {
+            assert!(!is_whole(Some(done.clone())), "{done:?}");
+        }
+    }
+
+    #[test]
     fn nothing_is_asked_for_no_words_or_once_nobody_waits_and_no_findd_is_an_error() {
         let folder = Scratch::new();
         let nobody = Finder::at(folder.path(".none"), folder.path(""));
-        assert_eq!(nobody.first("  ", 5, || true).unwrap(), Vec::new());
+        assert_eq!(nobody.first("  ", 5, || true).unwrap().rows, Vec::new());
         assert!(nobody.first("tax", 5, || true).is_err());
         let top = folder.path("");
         let slow = finder(&folder, move |_| {
             vec![(60_000, Answer::Found(vec![row(&top, "a", Why::Same)]))]
         });
-        assert_eq!(slow.first("tax", 5, || false).unwrap(), Vec::new());
+        assert_eq!(slow.first("tax", 5, || false).unwrap().rows, Vec::new());
     }
 
     #[test]
@@ -309,6 +332,6 @@ mod tests {
         let half = finder(&folder, move |_| {
             vec![(0, Answer::Found(vec![row(&top, "tax.txt", Why::Same)])), (60_000, done(1).1)]
         });
-        assert_eq!(half.first("tax", 5, || true).unwrap().len(), 1);
+        assert_eq!(half.first("tax", 5, || true).unwrap().rows.len(), 1);
     }
 }

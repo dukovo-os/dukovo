@@ -23,6 +23,7 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use manifest::bundle::FromFolder;
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Display, Resource};
@@ -86,10 +87,11 @@ impl Kind {
         *self == Kind::Elevated
     }
 
-    /// Whether the program is of an app that runs from its developer's
-    /// folder, and not of an installed one (ADR 1244).
-    pub fn developed(&self) -> bool {
-        matches!(self, Kind::App(app) if manifest::bundle::is_developed(&app.id))
+    /// What the program's app is, if it runs from its developer's folder
+    /// and is not an installed one (ADR 1244).
+    pub fn developed(&self) -> Option<FromFolder> {
+        let Kind::App(app) = self else { return None };
+        FromFolder::of(&app.id)
     }
 }
 

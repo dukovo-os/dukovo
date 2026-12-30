@@ -130,7 +130,7 @@ dependencies = [
 
 [[package]]
 name = "accounts"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "argon2 0.5.3",
  "base64ct",
@@ -142,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "acl"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -150,7 +150,7 @@ dependencies = [
 
 [[package]]
 name = "actions"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "mcp",
@@ -161,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "actionsd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "actions",
  "consent",
@@ -346,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "aids"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "toml 0.9.12+spec-1.1.0",
@@ -412,21 +412,23 @@ dependencies = [
 
 [[package]]
 name = "app-build"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "fluent-syntax 0.12.0",
  "manifest",
  "proc-macro2",
+ "sdk-index",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "app-icon"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "launchers",
@@ -437,7 +439,7 @@ dependencies = [
 
 [[package]]
 name = "app-watch"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "dukui-host",
@@ -536,6 +538,12 @@ name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d62b7694a562cdf5a74227903507c56ab2cc8bdd1f781ed5cb4cf9c9f810bfc"
+
+[[package]]
+name = "arraydeque"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
 
 [[package]]
 name = "arrayref"
@@ -727,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "atlas"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -799,7 +807,7 @@ dependencies = [
 
 [[package]]
 name = "audio"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "md-5",
  "serde",
@@ -808,7 +816,7 @@ dependencies = [
 
 [[package]]
 name = "authenticode"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ring",
  "startup-image",
@@ -1065,7 +1073,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "bundle-feed"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "manifest",
@@ -1242,7 +1250,7 @@ dependencies = [
 
 [[package]]
 name = "catalog-repo"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "bundle-feed",
  "dkv",
@@ -1442,6 +1450,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
+name = "code-parser"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "coded",
+ "dukui",
+ "dukui-code",
+ "dukui-code-protocol",
+ "libc",
+ "sysapi",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-css",
+ "tree-sitter-diff",
+ "tree-sitter-html",
+ "tree-sitter-ini",
+ "tree-sitter-json",
+ "tree-sitter-md",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-yaml",
+]
+
+[[package]]
+name = "code-test"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "dukui-code",
+]
+
+[[package]]
+name = "coded"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui-code-protocol",
+ "libc",
+ "radix-abi",
+ "sysapi",
+]
+
+[[package]]
 name = "color"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1486,7 +1536,7 @@ dependencies = [
 
 [[package]]
 name = "consent"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "manifest",
  "serde",
@@ -1495,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "consoled"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "aids",
@@ -2136,14 +2186,14 @@ dependencies = [
 
 [[package]]
 name = "desktop-keys"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "window-protocols",
 ]
 
 [[package]]
 name = "desktop-reader"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "display",
  "libc",
@@ -2156,7 +2206,7 @@ dependencies = [
 
 [[package]]
 name = "desktopd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "app-icon",
@@ -2188,7 +2238,7 @@ dependencies = [
 
 [[package]]
 name = "dev-pages"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde_json",
 ]
@@ -2237,7 +2287,7 @@ dependencies = [
 
 [[package]]
 name = "disk"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-btrfs",
@@ -2268,7 +2318,7 @@ dependencies = [
 
 [[package]]
 name = "display"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-display",
@@ -2276,11 +2326,11 @@ dependencies = [
 
 [[package]]
 name = "display-pattern"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "display-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "display",
  "display-pattern",
@@ -2303,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "dkv"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "blake2 0.10.6",
  "ed25519-compact",
@@ -2330,7 +2380,7 @@ dependencies = [
 
 [[package]]
 name = "docd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -2384,7 +2434,7 @@ checksum = "edf234dd1594d6dd434a8fb8cada51ddbbc593e40e4a01556a0b31c62da2775b"
 
 [[package]]
 name = "dukovo"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "app-watch",
@@ -2426,7 +2476,7 @@ dependencies = [
 
 [[package]]
 name = "dukovo-install"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "disk",
@@ -2448,7 +2498,7 @@ dependencies = [
 
 [[package]]
 name = "dukovo-preview"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "app-build",
@@ -2463,7 +2513,7 @@ dependencies = [
 
 [[package]]
 name = "dukovo-trace"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "dkv",
@@ -2474,7 +2524,7 @@ dependencies = [
 
 [[package]]
 name = "dukui"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "consent",
@@ -2511,6 +2561,8 @@ dependencies = [
  "manifest",
  "notifications",
  "reading",
+ "regex-automata",
+ "regex-syntax",
  "ropey",
  "screen-colors",
  "serde",
@@ -2522,11 +2574,12 @@ dependencies = [
  "toml 0.9.12+spec-1.1.0",
  "unic-langid",
  "window-protocols",
+ "writeable",
 ]
 
 [[package]]
 name = "dukui-actions-protocol"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "serde",
@@ -2535,8 +2588,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "dukui-driver"
+name = "dukui-code"
 version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "dukui-code-protocol",
+ "libc",
+ "sysapi",
+]
+
+[[package]]
+name = "dukui-code-protocol"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "sysapi",
+]
+
+[[package]]
+name = "dukui-driver"
+version = "1.0.0-alpha.2"
 dependencies = [
  "input",
  "serde_json",
@@ -2547,23 +2617,24 @@ dependencies = [
 
 [[package]]
 name = "dukui-examples"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "reqwest",
  "rustls",
+ "serde",
 ]
 
 [[package]]
 name = "dukui-gallery"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
 ]
 
 [[package]]
 name = "dukui-host"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -2585,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-macros"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fluent-syntax 0.12.0",
  "heck",
@@ -2598,7 +2669,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-notes"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "tokio",
@@ -2607,7 +2678,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-pdf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-pdf",
  "dukui-render",
@@ -2619,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-platform"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "dukui-platform",
@@ -2636,7 +2707,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-render"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "arrayvec",
  "dukui-render",
@@ -2650,6 +2721,7 @@ dependencies = [
  "peniko",
  "png",
  "resvg",
+ "serde",
  "skrifa 0.50.0",
  "tiff",
  "usvg",
@@ -2660,7 +2732,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-speed"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "app-icon",
@@ -2690,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accesskit",
  "dukui",
@@ -2702,7 +2774,7 @@ dependencies = [
 
 [[package]]
 name = "dukui-text"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui-render",
  "font-index",
@@ -2714,14 +2786,14 @@ dependencies = [
 
 [[package]]
 name = "dukui-tokens"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "dukui-tool"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-build",
  "toml 0.9.12+spec-1.1.0",
@@ -3072,7 +3144,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "file-inside"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "libc",
@@ -3084,7 +3156,7 @@ dependencies = [
 
 [[package]]
 name = "file-job"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "acl",
  "aes 0.9.3",
@@ -3108,7 +3180,7 @@ dependencies = [
 
 [[package]]
 name = "file-kit"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -3136,7 +3208,7 @@ dependencies = [
 
 [[package]]
 name = "file-types"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "serde",
@@ -3146,18 +3218,19 @@ dependencies = [
 
 [[package]]
 name = "file-versions"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-job",
  "file-work",
  "serde",
  "sysapi",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
 [[package]]
 name = "file-work"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -3166,7 +3239,7 @@ dependencies = [
 
 [[package]]
 name = "file-worker"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.9.3",
  "bzip2",
@@ -3227,7 +3300,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 
 [[package]]
 name = "findd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "file-inside",
@@ -3245,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "finding"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "icu_casemap",
@@ -3331,8 +3404,6 @@ dependencies = [
 [[package]]
 name = "fluent-bundle"
 version = "0.16.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01203cb8918f5711e73891b347816d932046f95f54207710bda99beaeb423bf4"
 dependencies = [
  "fluent-langneg",
  "fluent-syntax 0.12.0",
@@ -3387,7 +3458,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "folder-server"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -3408,7 +3479,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
 name = "font-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "read-fonts 0.47.0",
 ]
@@ -3495,8 +3566,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "fuse-test"
+name = "function-names"
 version = "1.0.0-alpha.1"
+dependencies = [
+ "zstd",
+]
+
+[[package]]
+name = "fuse-test"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -3619,20 +3697,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "game-kit"
-version = "1.0.0-alpha.1"
-dependencies = [
- "serde",
- "serde_json",
- "sysapi",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
- "window-frame",
- "window-protocols",
-]
-
-[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3725,7 +3789,7 @@ dependencies = [
 
 [[package]]
 name = "git-https-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "rustls",
 ]
@@ -4679,7 +4743,7 @@ dependencies = [
 
 [[package]]
 name = "input"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-input",
@@ -4687,7 +4751,7 @@ dependencies = [
 
 [[package]]
 name = "inputd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "input",
@@ -5025,7 +5089,7 @@ dependencies = [
 
 [[package]]
 name = "kerberos"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.9.3",
  "hmac 0.13.0",
@@ -5037,7 +5101,7 @@ dependencies = [
 
 [[package]]
 name = "keymap"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
@@ -5102,7 +5166,7 @@ dependencies = [
 
 [[package]]
 name = "launchers"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "manifest",
  "serde_json",
@@ -5194,7 +5258,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "linuxd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "fuser",
  "libc",
@@ -5298,7 +5362,7 @@ checksum = "0ca88d725a0a943b096803bd34e73a4437208b6077654cc4ecb2947a5f91618d"
 
 [[package]]
 name = "manifest"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "schemars 1.2.3",
@@ -5309,7 +5373,7 @@ dependencies = [
 
 [[package]]
 name = "mcp"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -5354,15 +5418,6 @@ dependencies = [
  "mio",
  "socket-pktinfo",
  "socket2",
-]
-
-[[package]]
-name = "meander"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
 ]
 
 [[package]]
@@ -5478,18 +5533,9 @@ dependencies = [
 
 [[package]]
 name = "monitoring-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "rustls",
-]
-
-[[package]]
-name = "mosaic"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
 ]
 
 [[package]]
@@ -5550,14 +5596,14 @@ dependencies = [
 
 [[package]]
 name = "netproto"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes-siv",
 ]
 
 [[package]]
 name = "netservices-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "netproto",
  "ring",
@@ -5566,7 +5612,7 @@ dependencies = [
 
 [[package]]
 name = "nfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "folder-server",
@@ -5579,7 +5625,7 @@ dependencies = [
 
 [[package]]
 name = "nfsd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "kerberos",
@@ -5629,7 +5675,7 @@ dependencies = [
 
 [[package]]
 name = "notifications"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "manifest",
@@ -5678,7 +5724,7 @@ dependencies = [
 
 [[package]]
 name = "nukesh"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "crossterm",
  "indexmap 2.14.2",
@@ -5687,6 +5733,7 @@ dependencies = [
  "radix-elf",
  "reedline",
  "sysapi",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
 ]
 
@@ -6532,7 +6579,7 @@ dependencies = [
 
 [[package]]
 name = "phone-files"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "folder-server",
@@ -6930,14 +6977,14 @@ checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
 
 [[package]]
 name = "radix-abi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ridlc",
 ]
 
 [[package]]
 name = "radix-bitlocker"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.8.4",
  "ccm 0.5.0",
@@ -6947,7 +6994,7 @@ dependencies = [
 
 [[package]]
 name = "radix-block"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-mm",
@@ -6956,15 +7003,15 @@ dependencies = [
 
 [[package]]
 name = "radix-bootfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-bpf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-btrfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -6974,7 +7021,7 @@ dependencies = [
 
 [[package]]
 name = "radix-checkpoint"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-posix",
@@ -6982,18 +7029,18 @@ dependencies = [
 
 [[package]]
 name = "radix-display"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-elf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-fat"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7003,7 +7050,7 @@ dependencies = [
 
 [[package]]
 name = "radix-fbcon"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hal",
  "radix-klog",
@@ -7012,7 +7059,7 @@ dependencies = [
 
 [[package]]
 name = "radix-hal"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-pstate",
@@ -7022,18 +7069,18 @@ dependencies = [
 
 [[package]]
 name = "radix-hw"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-input"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-intel-net"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-nic",
@@ -7041,7 +7088,7 @@ dependencies = [
 
 [[package]]
 name = "radix-iso9660"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7051,32 +7098,32 @@ dependencies = [
 
 [[package]]
 name = "radix-klog"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-sync",
 ]
 
 [[package]]
 name = "radix-linux"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
 
 [[package]]
 name = "radix-look"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-mm"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-sync",
 ]
 
 [[package]]
 name = "radix-nic"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
  "radix-packet",
@@ -7084,7 +7131,7 @@ dependencies = [
 
 [[package]]
 name = "radix-ntfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7094,11 +7141,11 @@ dependencies = [
 
 [[package]]
 name = "radix-packet"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-posix"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "radix-sync",
@@ -7106,30 +7153,30 @@ dependencies = [
 
 [[package]]
 name = "radix-pstate"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-sensors"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-hw",
 ]
 
 [[package]]
 name = "radix-smbios"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-spd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-sync"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "radix-udf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-hw",
@@ -7139,7 +7186,7 @@ dependencies = [
 
 [[package]]
 name = "radix-vfs"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-block",
  "radix-bootfs",
@@ -7149,7 +7196,7 @@ dependencies = [
 
 [[package]]
 name = "radix-vmware"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "rand"
@@ -7394,7 +7441,7 @@ dependencies = [
 
 [[package]]
 name = "reading"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
  "serde",
@@ -7474,6 +7521,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "regex"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "regex-automata"
 version = "0.4.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7492,7 +7551,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "remote-files"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "file-work",
  "folder-server",
@@ -7512,7 +7571,7 @@ dependencies = [
 
 [[package]]
 name = "report-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde_json",
  "sysapi",
@@ -7588,7 +7647,7 @@ dependencies = [
 
 [[package]]
 name = "ridlc"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "ring"
@@ -7640,15 +7699,6 @@ dependencies = [
  "signature",
  "spki",
  "zeroize",
-]
-
-[[package]]
-name = "rubble"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
 ]
 
 [[package]]
@@ -8051,6 +8101,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "saphyr-parser"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8af5472a0fd13242ab1e30a2ae6290d5b875a095dd17b21c26d01d556cf766bd"
+dependencies = [
+ "arraydeque",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8110,7 +8170,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "screen-check"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "keymap",
  "radix-abi",
@@ -8124,11 +8184,11 @@ dependencies = [
 
 [[package]]
 name = "screen-colors"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "screen-loan"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "display",
  "radix-abi",
@@ -8173,7 +8233,7 @@ dependencies = [
 
 [[package]]
 name = "sdk-index"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -8389,7 +8449,7 @@ dependencies = [
 
 [[package]]
 name = "session-screens"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "png",
@@ -8399,7 +8459,7 @@ dependencies = [
 
 [[package]]
 name = "sessiond"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "aids",
@@ -8418,6 +8478,7 @@ dependencies = [
  "spark-api",
  "supplies",
  "sysapi",
+ "text-checks",
  "toml 0.9.12+spec-1.1.0",
  "window-frame",
  "window-pointers",
@@ -8425,7 +8486,7 @@ dependencies = [
 
 [[package]]
 name = "settings"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -8455,13 +8516,14 @@ dependencies = [
 
 [[package]]
 name = "settings-file"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "desktop-keys",
  "jiff",
  "libc",
  "serde_json",
  "sysapi",
+ "text-checks",
 ]
 
 [[package]]
@@ -8484,7 +8546,7 @@ dependencies = [
 
 [[package]]
 name = "sftp"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "folder-server",
  "libc",
@@ -8694,7 +8756,7 @@ dependencies = [
 
 [[package]]
 name = "slots"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 
 [[package]]
 name = "smallvec"
@@ -8704,7 +8766,7 @@ checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
 
 [[package]]
 name = "smb"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "folder-server",
  "libc",
@@ -8718,8 +8780,6 @@ dependencies = [
 [[package]]
 name = "smb2"
 version = "0.39.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fdf2efe6ebfe83abf0813ef2de818ed1095cb36a19e7b2f6d44b3226238b202f"
 dependencies = [
  "aes 0.9.3",
  "aes-gcm",
@@ -8745,7 +8805,7 @@ dependencies = [
 
 [[package]]
 name = "smbd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -8897,7 +8957,7 @@ dependencies = [
 
 [[package]]
 name = "spark-api"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -8930,7 +8990,7 @@ checksum = "3a0219bd7d979d58245a4f41f695e1ac9f8befdffadd7f61f1bae9e39abc6620"
 
 [[package]]
 name = "sqlite-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "rusqlite",
 ]
@@ -8994,7 +9054,7 @@ dependencies = [
 
 [[package]]
 name = "sshd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "libc",
@@ -9011,7 +9071,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "startup-image"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "sha2 0.10.9",
 ]
@@ -9024,7 +9084,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "std-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "mio",
@@ -9037,6 +9097,12 @@ name = "str_indices"
 version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d08889ec5408683408db66ad89e0e1f93dff55c73a4ccc71c427d5b277ee47e6"
+
+[[package]]
+name = "streaming-iterator"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
 
 [[package]]
 name = "strict-num"
@@ -9102,17 +9168,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
-name = "suits"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
-]
-
-[[package]]
 name = "supplies"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -9203,7 +9260,7 @@ dependencies = [
 
 [[package]]
 name = "sysapi"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -9216,7 +9273,7 @@ dependencies = [
 
 [[package]]
 name = "system-release"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "authenticode",
  "base64 0.22.1",
@@ -9235,7 +9292,7 @@ dependencies = [
 
 [[package]]
 name = "systools"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
@@ -9255,6 +9312,7 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "function-names",
  "getrandom 0.4.3",
  "gimli",
  "http",
@@ -9311,6 +9369,7 @@ dependencies = [
  "supplies",
  "sysapi",
  "system-release",
+ "text-checks",
  "time",
  "tokio",
  "tokio-rustls",
@@ -9363,12 +9422,38 @@ dependencies = [
 
 [[package]]
 name = "test-machine"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "manifest",
  "radix-abi",
  "sysapi",
+]
+
+[[package]]
+name = "text-checks"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "fluent-bundle 0.16.0",
+ "manifest",
+ "regex",
+ "saphyr-parser",
+ "serde_json",
+ "text-checks",
+ "toml 0.9.12+spec-1.1.0",
+ "toml_datetime 0.7.5+spec-1.1.0",
+ "toml_parser",
+]
+
+[[package]]
+name = "text-editor"
+version = "1.0.0-alpha.1"
+dependencies = [
+ "dukui",
+ "dukui-code",
+ "file-kit",
+ "serde_json",
+ "text-checks",
 ]
 
 [[package]]
@@ -9538,7 +9623,7 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tls-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "ring",
  "rustls",
@@ -9686,7 +9771,7 @@ checksum = "06bdbd8cfc056b8d2e2e85f29b56a3bdbecb527cef81eb39e3e7b98af4652770"
 
 [[package]]
 name = "touchpad"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "radix-abi",
 ]
@@ -9738,7 +9823,7 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "trace-model"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "serde",
@@ -9747,7 +9832,7 @@ dependencies = [
 
 [[package]]
 name = "trace-told"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dkv",
  "trace-model",
@@ -9786,6 +9871,134 @@ dependencies = [
 ]
 
 [[package]]
+name = "tree-sitter"
+version = "0.27.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8221f172d73e6d0f86fda99359d832340b3d96fa9e7a16893dd3dba485621efc"
+dependencies = [
+ "cc",
+ "regex",
+ "streaming-iterator",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-bash"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5ec769279cc91b561d3df0d8a5deb26b0ad40d183127f409494d6d8fc53062"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-css"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5cbc5e18f29a2c6d6435891f42569525cf95435a3e01c2f1947abcde178686f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-diff"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dfe1e5ca280a65dfe5ba4205c1bcc84edf486464fed315db53dee6da9a335889"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-html"
+version = "0.23.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "261b708e5d92061ede329babaaa427b819329a9d427a1d710abb0f67bbef63ee"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-ini"
+version = "1.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "387f79682cd53b7c0a5777c96e601a02b9965a787984ef86dbb8952bdab2d62f"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-json"
+version = "0.24.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4d727acca406c0020cffc6cf35516764f36c8e3dc4408e5ebe2cb35a947ec471"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-language"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0af592be68c579aa78a16846bd19422978c3c52e438523d45ff5d1bff1f9d4a"
+
+[[package]]
+name = "tree-sitter-md"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8ed661bfe3c264961425f77cd89ad2998bf5d629e71ce8bab1e5d7e940d6246e"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-python"
+version = "0.25.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6bf85fd39652e740bf60f46f4cda9492c3a9ad75880575bf14960f775cb74a1c"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-rust"
+version = "0.24.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "439e577dbe07423ec2582ac62c7531120dbfccfa6e5f92406f93dd271a120e45"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-toml-ng"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e9adc2c898ae49730e857d75be403da3f92bb81d8e37a2f918a08dd10de5ebb1"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
+name = "tree-sitter-yaml"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53c223db85f05e34794f065454843b0668ebc15d240ada63e2b5939f43ce7c97"
+dependencies = [
+ "cc",
+ "tree-sitter-language",
+]
+
+[[package]]
 name = "tree_magic_mini"
 version = "3.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9813,7 +10026,7 @@ dependencies = [
 
 [[package]]
 name = "tuf"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
  "ring",
@@ -9935,7 +10148,7 @@ checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
 name = "uninstall"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "serde_json",
@@ -10388,7 +10601,7 @@ checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "window-frame"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
@@ -10400,7 +10613,7 @@ dependencies = [
 
 [[package]]
 name = "window-parts"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "app-watch",
  "dukui",
@@ -10408,7 +10621,7 @@ dependencies = [
 
 [[package]]
 name = "window-pointers"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "resvg",
  "serde",
@@ -10417,7 +10630,7 @@ dependencies = [
 
 [[package]]
 name = "window-protocols"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "quick-xml",
  "serde",
@@ -10427,7 +10640,7 @@ dependencies = [
 
 [[package]]
 name = "window-test"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "consent",
  "display",
@@ -10445,7 +10658,7 @@ dependencies = [
 
 [[package]]
 name = "windowd"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "aids",
  "consent",
@@ -10474,6 +10687,7 @@ dependencies = [
  "smithay",
  "supplies",
  "sysapi",
+ "text-checks",
  "touchpad",
  "window-frame",
  "window-pointers",
@@ -10767,7 +10981,7 @@ dependencies = [
 
 [[package]]
 name = "wire-times"
-version = "1.0.0-alpha.1"
+version = "1.0.0-alpha.2"
 dependencies = [
  "libc",
  "sysapi",
@@ -11004,15 +11218,6 @@ dependencies = [
  "quote",
  "syn 3.0.9",
  "synstructure 0.14.0",
-]
-
-[[package]]
-name = "zappers"
-version = "1.0.0"
-dependencies = [
- "game-kit",
- "serde",
- "window-frame",
 ]
 
 [[package]]

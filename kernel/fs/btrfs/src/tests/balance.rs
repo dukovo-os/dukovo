@@ -17,8 +17,12 @@ use radix_vfs::{BALANCE_SINGLE, Balance, BalanceArgs, Error, FileSystem, Kind};
 
 use super::compressed::compressible_tree;
 use super::files::noise;
-use super::raid::{assert_checks, disks_of, images_of, mkfs_disks, mount_all, write_file};
-use super::rw::{Model, mkfs_with, mount_rw, put, snapshot as model_of, synced};
+use super::full::made;
+use super::raid::{
+    DISK, assert_checks, assert_reads, blank, disks_of, images_of, mkfs_disks, mount_all,
+    write_file,
+};
+use super::rw::{Model, fill_up, mkfs_with, mount_rw, put, snapshot as model_of, synced};
 use super::write::{image_of, writable};
 use super::{DIR, FILE};
 use crate::BtrfsFs;
@@ -252,6 +256,32 @@ fn a_missing_disk_is_removed_from_the_copies_on_the_others() {
 }
 
 #[test]
+fn a_mirror_with_a_disk_missing_is_balanced_and_then_gets_another_disk() {
+    let disks = disks_of(&mkfs_disks(2, &["-d", "raid1", "-m", "raid1"]));
+    let fs = mount_all(&disks[..1], true, true).unwrap();
+    let mut model = Model::new();
+    write_file(&fs, &mut model, "alone", 1, 3 << 20);
+    fs.sync().unwrap();
+    balanced_all(&fs, &every(0), "with a disk missing");
+    assert!(chunks(&fs).iter().all(|c| c.1 & kind::RAID1 != 0), "{:?}", chunks(&fs));
+    // Too few disks are left to take the missing one out, until there is
+    // another.
+    assert_eq!(fs.remove_disk(2).err(), Some(Error::InvalidArgument));
+    let added = blank(DISK);
+    assert_eq!(fs.add_disk(added.clone()), Ok(3));
+    fs.remove_disk(2).unwrap();
+    assert_eq!(fs.disks(), (2, 0));
+    fs.sync().unwrap();
+    drop(fs);
+    let images = images_of(&[disks[0].clone(), added]);
+    assert_checks(&images, "the missing disk removed");
+    for i in 0..2 {
+        let fs = mount_all(&disks_of(&images[i..=i]), false, true).unwrap();
+        assert_reads(&fs, &model, "one of the two alone");
+    }
+}
+
+#[test]
 fn a_disk_put_in_the_place_of_a_missing_one_takes_chunks() {
     let disks = disks_of(&mkfs_disks(2, &["-d", "raid1", "-m", "raid1"]));
     let fs = mount_all(&disks, true, false).unwrap();
@@ -308,6 +338,27 @@ fn a_removal_the_other_disks_have_no_room_for_fails_and_leaves_them_writable() {
     }
     drop(fs);
     assert_checks(&images_of(&disks), "a removal that failed");
+}
+
+/// A mirror with a disk missing keeps the copies it has when another disk
+/// is taken out: what the disks left have no room for is not left with one.
+#[test]
+fn a_removal_leaves_no_copy_to_a_missing_disk() {
+    let sizes = [256 << 20, 128 << 20, 256 << 20, 256 << 20];
+    let mut disks = made(&sizes, kind::RAID1);
+    disks.pop();
+    let fs = mount_all(&disks, true, true).unwrap();
+    let mut model = Model::new();
+    for n in 0..8 {
+        write_file(&fs, &mut model, &format!("full{n}"), n, 10 << 20);
+        fs.sync().unwrap();
+    }
+    assert_eq!(fs.remove_disk(3).err(), Some(Error::NoSpace));
+    assert_eq!(fs.disks(), (4, 1));
+    // Refused, it goes on being filled, in the missing disk's room too.
+    fill_up(&fs.root(), &mut model, 0);
+    fs.sync().unwrap();
+    assert_reads(&fs, &model, "after the removal failed");
 }
 
 #[test]

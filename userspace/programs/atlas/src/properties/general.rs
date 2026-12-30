@@ -16,6 +16,7 @@ use file_kit::names;
 use file_kit::naming;
 use file_kit::paste::path_of;
 use file_kit::places::{Place, Where};
+use file_kit::work::Asked;
 use file_types::marks;
 use file_work::plan::{Act, Item};
 use file_work::{join, split};
@@ -27,7 +28,7 @@ use super::work::After;
 use super::{Properties, PropertiesCommand, Sum, checksum};
 use crate::look::{Sign, app_icon, sign, sized};
 use crate::pane::Left;
-use crate::questions::Question;
+use crate::questions::{Question, SharesEnded};
 use crate::window::Atlas;
 use crate::words;
 
@@ -107,9 +108,23 @@ impl Properties {
         let item = thing.item(Some(join(thing.folder().unwrap_or("/"), typed)));
         let place = self.common.get().places().place(&item.path);
         if let Some(warning) = place.and_then(Place::before_renaming) {
-            self.front = Some(Front::Asks(Question::RenamePlace { warning, item }));
+            self.front = Some(Front::Asks(Question::RenamePlace { warning, items: vec![item] }));
         } else {
-            self.give_name(item, cx);
+            self.ask_to_give_name(item, cx);
+        }
+    }
+
+    /// Has `item` moved to the path that it is to have, once the person agrees
+    /// if it is shared on the network.
+    pub(super) fn ask_to_give_name(&mut self, item: Item, cx: &mut Cx<Properties>) {
+        let items = vec![item];
+        let shares = SharesEnded::by(&Act::Rename, &items, self.common.get().shares_file());
+        if let Some(shares) = shares {
+            let place = Where::Folder(items[0].path.clone());
+            let asked = Box::new(Asked::new(&Act::Rename, &items, place));
+            self.front = Some(Front::Asks(Question::SharesEnd { asked, items, shares }));
+        } else {
+            items.into_iter().for_each(|item| self.give_name(item, cx));
         }
     }
 

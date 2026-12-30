@@ -22,9 +22,10 @@
 //! `gather_device_info` picks them (ADR 0153): one for single, two on one
 //! disk for DUP, one on each of two, three or four disks for RAID1,
 //! RAID1C3 and RAID1C4, and on as many disks as have room for RAID0 and,
-//! in pairs, RAID10. Missing disks get none: on a filesystem that lacks
-//! one, a profile that needs it makes no chunk, rather than one with
-//! fewer copies than asked for.
+//! in pairs, RAID10. Disks that are missing get one only when too few of
+//! those that are there have room (ADR 1344). Such a chunk is as the ones
+//! made before the disk was lost: it lacks a copy until the disk is
+//! replaced or comes back, and a scrub then writes it as it does theirs.
 
 use radix_vfs::mem::{self, KVec};
 use radix_vfs::{Error, Result};
@@ -32,9 +33,9 @@ use radix_vfs::{Error, Result};
 use crate::chunk::{Chunk, Stripe, kind};
 use crate::cow::Writer;
 use crate::format::{Key, item, tree, u64_at};
-use crate::space::{self, Ranges, Space};
+use crate::space::{self, Ranges};
 use crate::tree::{Cursor, MAX_LEVEL};
-use crate::volume::{DEV_ITEMS, MAX_DISKS, Volume};
+use crate::volume::{DEV_ITEMS, Disk, MAX_DISKS, Volume};
 
 /// The start of every device, never allocated, as on Linux: room for a
 /// boot loader and the first superblock.
@@ -91,6 +92,10 @@ const MAX_NEW: usize = 4;
 /// that in leaves that have just split.
 const DATA_SHARE: u64 = 8;
 
+/// The bytes of data for each byte kept for its items where data and
+/// metadata share block groups.
+const MIXED_SHARE: u64 = 32;
+
 /// What a change needs metadata's room for, so that whatever was accepted
 /// before still finds room after it (ADRs 0131 and 1262).
 #[derive(Clone, Copy, Debug)]
@@ -112,8 +117,8 @@ fn put_u64(bytes: &mut [u8], at: usize, value: u64) {
 /// A disk as chunks use it.
 pub(crate) struct Device {
     devid: u64,
-    /// Whether chunks may go on it: it is there, and writable.
-    usable: bool,
+    /// Whether its chunks move off it, for it to be removed (ADR 0159).
+    leaving: bool,
     /// Its size, as its device item says.
     total: u64,
     /// The ranges its device extents take, and those of chunks made.
@@ -121,10 +126,30 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    /// Its bytes no chunk takes.
-    fn unallocated(&self) -> u64 {
-        let used: u64 = self.used.iter().map(|&(s, e)| e - s).sum();
-        self.total.saturating_sub(RESERVED).saturating_sub(used)
+    /// Whether chunks may go on it, and it is there to be written, now, and
+    /// will be after a power cut.
+    fn is_there(&self, volume: &Volume) -> bool {
+        let there = |d: &Disk| d.devid == self.devid && d.present() && !d.rebuilding();
+        !self.leaving && !volume.read_only() && volume.disks().iter().any(there)
+    }
+
+    /// The ranges no chunk takes, past the [`RESERVED`] start: where each
+    /// starts and ends.
+    fn holes(&self) -> impl Iterator<Item = (u64, u64)> {
+        let mut from = RESERVED;
+        let taken = self.used.iter().copied().chain(core::iter::once((self.total, self.total)));
+        taken.filter_map(move |(start, end)| {
+            let hole = (from, start.min(self.total));
+            from = from.max(end);
+            (hole.0 < hole.1).then_some(hole)
+        })
+    }
+
+    /// Its bytes that chunks with `stripes` stripes on it could still take:
+    /// a range too short for the smallest stripes is no room.
+    fn unallocated(&self, stripes: usize) -> u64 {
+        let lengths = self.holes().map(|(start, end)| end - start);
+        lengths.filter(|&len| len >= MIN_STRIPE * stripes as u64).sum()
     }
 }
 
@@ -133,6 +158,15 @@ pub(crate) struct Devices {
     list: KVec<Device>,
     /// The chunk tree's UUID, which every device extent names.
     chunk_tree_uuid: [u8; 16],
+}
+
+impl Devices {
+    /// Whether chunks may go on `device`, though it is missing, or as good
+    /// as missing until it is rebuilt: not while a disk is being removed,
+    /// whose data is to have as many copies on the disks left.
+    fn may_lack(&self, device: &Device, volume: &Volume) -> bool {
+        !device.is_there(volume) && !self.list.iter().any(|d| d.leaving)
+    }
 }
 
 /// The chunks a transaction made, and what they change that the commit
@@ -198,7 +232,7 @@ pub(crate) fn capacity(volume: &Volume, flags: u64) -> Result<u64> {
             crate::replace::total_bytes(volume, disk.devid)?;
         n += 1;
     }
-    Ok(layout.room(&mut totals[..n]))
+    Ok(layout.room(&mut totals[..n], &mut []))
 }
 
 /// How a profile lays a chunk's stripes out: on how few and how many
@@ -243,25 +277,56 @@ impl Layout {
         (disks * self.per_disk / self.copies).max(1) as u64
     }
 
-    /// The bytes chunks of this layout could still hold on disks with
-    /// `free` bytes each, its copies of each byte on distinct disks: the
-    /// least, over `j` below `copies`, of the sum without the `j` largest
-    /// over `copies - j`, as Linux's `btrfs_calc_avail_data_space`
-    /// reckons it.
-    fn room(&self, free: &mut [u64]) -> u64 {
-        let sum: u64 = free.iter().sum();
-        if self.per_disk > 1 {
-            return sum / self.per_disk as u64;
-        }
-        free.sort_unstable_by(|a, b| b.cmp(a));
-        let mut room = sum / self.copies as u64;
-        let mut top = 0;
-        for (j, &largest) in free.iter().enumerate().take(self.copies - 1) {
-            top += largest;
-            room = room.min((sum - top) / (self.copies - j - 1) as u64);
-        }
-        room
+    /// Whether its copies of a byte are on as many disks, so that a chunk
+    /// may lack a disk and still hold every byte.
+    fn mirrored(&self) -> bool {
+        self.copies > 1 && self.per_disk == 1
     }
+
+    /// The bytes chunks of this layout could still hold on disks with
+    /// `there` bytes free each, and on missing ones with `missing`, taken
+    /// as [`pick_disks`] takes them: the disks that are there alone, then
+    /// what is left on those with missing ones for the other copies. Where
+    /// it takes two missing disks or more to go on, it may be more than
+    /// this says, but never less; it is counted again after each change.
+    fn room(&self, there: &mut [u64], missing: &mut [u64]) -> u64 {
+        if self.per_disk > 1 {
+            return there.iter().sum::<u64>() / self.per_disk as u64;
+        }
+        let room = spread(there, self.copies);
+        if !self.mirrored() {
+            return room;
+        }
+        // A byte has one copy at most on each disk, so each disk has then
+        // used `room` of its bytes, or all of them.
+        let (mut left, mut least) = (0, u64::MAX);
+        for rest in there.iter().map(|free| free.saturating_sub(room)) {
+            if rest >= MIN_STRIPE {
+                left += 1;
+                least = least.min(rest);
+            }
+        }
+        if left == 0 || left >= self.copies {
+            return room;
+        }
+        room + least.min(spread(missing, self.copies - left))
+    }
+}
+
+/// The bytes that `copies` copies of each could take on disks with `free`
+/// bytes each, the copies of a byte on distinct disks: the least, over `j`
+/// below `copies`, of the sum without the `j` largest over `copies - j`, as
+/// Linux's `btrfs_calc_avail_data_space` reckons it.
+fn spread(free: &mut [u64], copies: usize) -> u64 {
+    let sum: u64 = free.iter().sum();
+    free.sort_unstable_by(|a, b| b.cmp(a));
+    let mut room = sum / copies as u64;
+    let mut top = 0;
+    for (j, &largest) in free.iter().enumerate().take(copies - 1) {
+        top += largest;
+        room = room.min((sum - top) / (copies - j - 1) as u64);
+    }
+    room
 }
 
 impl Writer {
@@ -270,30 +335,17 @@ impl Writer {
     ///
     /// Fails with [`Error::NoSpace`], changing nothing, when no free range
     /// is large enough on as many disks as its profile needs, or there is
-    /// no group of `want` to take a profile from.
+    /// no group of metadata or system blocks to take a profile from.
     #[inline(never)]
     pub(crate) fn new_chunk(&mut self, volume: &Volume, want: u64, size: u64) -> Result<()> {
-        let flags = match self.grown.targets[Grown::target_at(want)] {
-            Some(flags) => flags,
-            None => self.space.flags_for(want).ok_or(Error::NoSpace)?,
-        };
+        let flags = self.new_flags(want).ok_or(Error::NoSpace)?;
         let layout = Layout::of(flags & kind::PROFILE).ok_or(Error::NoSpace)?;
         if self.grown.devices.is_none() {
             self.grown.devices = Some(read_devices(volume)?);
         }
         let devices = self.grown.devices.as_ref().ok_or(Error::Corrupt)?;
-        let usable = devices.list.iter().filter(|d| d.usable).count();
-        if flags & kind::SYSTEM != 0 {
-            let written = crate::format::u32_at(&volume.superblock_bytes()?, SYS_ARRAY_SIZE_AT);
-            let array = written as usize + self.grown.sys_chunks.len();
-            let stripes = usable.min(layout.max) * layout.per_disk;
-            let entry = Key::SIZE + Chunk::item_size(stripes);
-            let pending = self.grown.made.iter().filter(|c| c.kind & kind::SYSTEM != 0).count();
-            if array + entry * (pending + 1) > SYS_ARRAY_MAX {
-                return Err(Error::NoSpace);
-            }
-        }
-        let total: u64 = devices.list.iter().filter(|d| d.usable).map(|d| d.total).sum();
+        let there = |d: &&Device| d.is_there(volume);
+        let total: u64 = devices.list.iter().filter(there).map(|d| d.total).sum();
         let usual: u64 = if flags & kind::DATA != 0 {
             1 << 30
         } else if flags & kind::METADATA != 0 {
@@ -302,7 +354,16 @@ impl Writer {
             32 << 20
         };
         let length = usual.min((total / 10).next_multiple_of(ROUND));
-        let (picked, stripe, disks) = pick_disks(devices, layout, length, size)?;
+        let (picked, stripe, disks) = pick_disks(volume, devices, layout, length, size)?;
+        if flags & kind::SYSTEM != 0 {
+            let written = crate::format::u32_at(&volume.superblock_bytes()?, SYS_ARRAY_SIZE_AT);
+            let array = written as usize + self.grown.sys_chunks.len();
+            let entry = Key::SIZE + Chunk::item_size(disks * layout.per_disk);
+            let pending = self.grown.made.iter().filter(|c| c.kind & kind::SYSTEM != 0).count();
+            if array + entry * (pending + 1) > SYS_ARRAY_MAX {
+                return Err(Error::NoSpace);
+            }
+        }
         let start = volume.with_chunks(crate::chunk::ChunkMap::end);
         // From here on only memory runs short, and a half made chunk
         // leaves the writer refusing changes.
@@ -349,10 +410,19 @@ impl Writer {
     /// What needs the least, freeing space, can always be done on a full
     /// filesystem, as on Linux.
     ///
+    /// Data that is to wait gets its chunks here too, so that what a write
+    /// was told it has is there, however the disks' free ranges fall (ADR
+    /// 1343).
+    ///
     /// Fails with [`Error::NoSpace`] when there is no room, before the
     /// change starts, so it fails whole.
     pub(crate) fn make_room(&mut self, volume: &Volume, wants: Wants) -> Result<()> {
-        let need = self.room_needed(volume, wants);
+        self.make_metadata_room(volume, self.room_needed(volume, wants))?;
+        if matches!(wants, Wants::Wait(_)) { self.keep_promises(volume) } else { Ok(()) }
+    }
+
+    /// Makes sure metadata has `need` bytes free.
+    fn make_metadata_room(&mut self, volume: &Volume, need: u64) -> Result<()> {
         for _ in 0..MAX_NEW {
             if self.space.free_bytes(kind::METADATA) >= need {
                 return Ok(());
@@ -373,10 +443,12 @@ impl Writer {
     }
 
     /// Makes the data chunks that the data which waits will need, before a
-    /// metadata chunk takes the device's last unallocated bytes.
+    /// metadata chunk takes the device's last unallocated bytes; but none
+    /// that metadata has no room to record.
     fn keep_promises(&mut self, volume: &Volume) -> Result<()> {
-        let holds = |space: &Space| space.free_bytes(kind::DATA) + space.pinned_bytes(kind::DATA);
-        while holds(&self.space) < self.waiting {
+        while self.data_room(volume) < self.waiting
+            && self.space.free_bytes(kind::METADATA) >= self.room_needed(volume, Wants::Free)
+        {
             match self.new_chunk(volume, kind::DATA, 0) {
                 Ok(()) => {}
                 Err(Error::NoSpace) => break,
@@ -414,48 +486,86 @@ impl Writer {
             + match wants {
                 Wants::Free => 0,
                 Wants::WriteBack => path * CHANGE_PATHS,
-                Wants::Change => 2 * path * CHANGE_PATHS + self.waiting / DATA_SHARE,
-                Wants::Wait(bytes) => 2 * path * CHANGE_PATHS + bytes / DATA_SHARE,
+                Wants::Change => 2 * path * CHANGE_PATHS + self.kept_for(self.waiting),
+                Wants::Wait(bytes) => 2 * path * CHANGE_PATHS + self.kept_for(bytes),
             }
     }
 
-    /// The bytes of data that may wait to be written back: those that the
-    /// metadata block groups there are have room for the items of. Where
-    /// data and metadata share block groups, [`Writer::room`] leaves that
-    /// room, and this is no limit.
-    pub(crate) fn may_wait(&self, volume: &Volume) -> u64 {
-        if self.space.flags_for(kind::DATA).is_some_and(|flags| flags & kind::METADATA != 0) {
-            return u64::MAX;
-        }
-        let room = self.space.free_bytes(kind::METADATA) + self.space.pinned_bytes(kind::METADATA);
-        room.saturating_sub(self.room_needed(volume, Wants::Wait(0))).saturating_mul(DATA_SHARE)
+    /// What the write-back of `bytes` of data needs of metadata's block
+    /// groups: room for its items and, where data shares them, for itself.
+    fn kept_for(&self, bytes: u64) -> u64 {
+        if self.shares_groups() { bytes + bytes / MIXED_SHARE } else { bytes / DATA_SHARE }
     }
 
-    /// The bytes `want` may still take: free now, free once the commit is
-    /// durable, and what new chunks could hold of the device's unallocated
-    /// bytes. Where data and metadata share block groups (`--mixed`),
-    /// data's room leaves metadata what writing it back needs: room for
-    /// two changes, and a 32nd of the data for its items.
-    pub(crate) fn room(&mut self, volume: &Volume, want: u64) -> Result<u64> {
-        let room = self.space.free_bytes(want) + self.space.pinned_bytes(want);
-        let flags = self.space.flags_for(want).unwrap_or(0);
-        let Some(layout) = Layout::of(flags & kind::PROFILE) else { return Ok(room) };
+    /// Whether data and metadata share block groups (`mkfs.btrfs --mixed`).
+    fn shares_groups(&self) -> bool {
+        self.space.flags_for(kind::DATA).is_some_and(|flags| flags & kind::METADATA != 0)
+    }
+
+    /// The bytes of data that may wait to be written back: as many as the
+    /// metadata block groups there are have room for, with what they need
+    /// there ([`Writer::kept_for`]).
+    pub(crate) fn may_wait(&self, volume: &Volume) -> u64 {
+        let room = self.space.free_bytes(kind::METADATA) + self.space.pinned_bytes(kind::METADATA);
+        let room = room.saturating_sub(self.room_needed(volume, Wants::Wait(0)));
+        if self.shares_groups() {
+            return room / (MIXED_SHARE + 1) * MIXED_SHARE;
+        }
+        room.saturating_mul(DATA_SHARE)
+    }
+
+    /// The flags a new chunk for `want` takes: those a balance converts to,
+    /// or those of the block groups there are; data without any is single.
+    fn new_flags(&self, want: u64) -> Option<u64> {
+        let target = self.grown.targets[Grown::target_at(want)];
+        let flags = target.or_else(|| self.space.flags_for(want));
+        flags.or((want == kind::DATA).then_some(kind::DATA))
+    }
+
+    /// The bytes the data that waits may take of the block groups there
+    /// are: free now, or free once the commit is durable.
+    pub(crate) fn data_room(&self, volume: &Volume) -> u64 {
+        self.data_room_with(volume, 0)
+    }
+
+    /// The bytes data may take of its block groups with `more` bytes free
+    /// in them. Where data and metadata share block groups (`--mixed`),
+    /// that leaves metadata what writing it back needs: room for two
+    /// changes, and a 32nd of the data for its items.
+    fn data_room_with(&self, volume: &Volume, more: u64) -> u64 {
+        let room = self.space.free_bytes(kind::DATA) + self.space.pinned_bytes(kind::DATA) + more;
+        if self.shares_groups() {
+            let kept = 2 * self.room_needed(volume, Wants::WriteBack) + room / MIXED_SHARE;
+            return room.saturating_sub(kept);
+        }
+        room
+    }
+
+    /// The bytes data could still take, new chunks on the disks'
+    /// unallocated bytes with it, as `df` reports them. It is reckoned from
+    /// how much each disk has left, as Linux does it, and chunks may come
+    /// to a little less; so a write counts on [`Writer::data_room`].
+    pub(crate) fn free_for_data(&mut self, volume: &Volume) -> Result<u64> {
+        let flags = self.new_flags(kind::DATA).unwrap_or(kind::DATA);
+        let Some(layout) = Layout::of(flags & kind::PROFILE) else {
+            return Ok(self.data_room(volume));
+        };
         if self.grown.devices.is_none() {
             self.grown.devices = Some(read_devices(volume)?);
         }
         let devices = self.grown.devices.as_ref().ok_or(Error::Corrupt)?;
-        let mut free = [0; MAX_DISKS];
-        let mut n = 0;
-        for device in devices.list.iter().filter(|d| d.usable) {
-            free[n] = device.unallocated();
-            n += 1;
+        let (mut there, mut missing) = ([0; MAX_DISKS], [0; MAX_DISKS]);
+        for (i, device) in devices.list.iter().enumerate() {
+            let free = if device.is_there(volume) {
+                &mut there
+            } else if devices.may_lack(device, volume) {
+                &mut missing
+            } else {
+                continue;
+            };
+            *free.get_mut(i).ok_or(Error::Corrupt)? = device.unallocated(layout.per_disk);
         }
-        let room = room + if n >= layout.min { layout.room(&mut free[..n]) } else { 0 };
-        if want == kind::DATA && flags & kind::METADATA != 0 {
-            let kept = 2 * self.room_needed(volume, Wants::WriteBack) + room / 32;
-            return Ok(room.saturating_sub(kept));
-        }
-        Ok(room)
+        Ok(self.data_room_with(volume, layout.room(&mut there, &mut missing)))
     }
 
     /// Whether the chunk of block group `start` waits to be recorded.
@@ -568,16 +678,9 @@ impl Writer {
         }
         let devices = self.grown.devices.as_ref().ok_or(Error::Corrupt)?;
         let mut out = mem::vec();
-        for device in devices.list.iter().filter(|d| d.usable) {
-            let mut from = RESERVED;
-            let ends =
-                device.used.iter().copied().chain(core::iter::once((device.total, device.total)));
-            for (s, e) in ends {
-                let end = s.min(device.total);
-                if end > from {
-                    mem::push(&mut out, (device.devid, from, end))?;
-                }
-                from = from.max(e);
+        for device in devices.list.iter().filter(|d| d.is_there(volume)) {
+            for (start, end) in device.holes() {
+                mem::push(&mut out, (device.devid, start, end))?;
             }
         }
         Ok(out)
@@ -642,32 +745,26 @@ impl Writer {
         volume.remove_chunk(start)
     }
 
-    /// Lets no new chunk go on disk `devid`, or lets them again, as a
-    /// removal of the disk moves its chunks off it (ADR 0159).
+    /// Lets no new chunk go on disk `devid`, nor on a missing one, or lets
+    /// them again, as a removal of the disk moves its chunks off it (ADR
+    /// 0159).
     pub(crate) fn keep_chunks_off(&mut self, volume: &Volume, devid: u64, off: bool) -> Result<()> {
         if self.grown.devices.is_none() {
             self.grown.devices = Some(read_devices(volume)?);
         }
         let devices = self.grown.devices.as_mut().ok_or(Error::Corrupt)?;
         let device = devices.list.iter_mut().find(|d| d.devid == devid).ok_or(Error::NotFound)?;
-        device.usable = !off && !volume.read_only();
+        device.leaving = off;
         Ok(())
-    }
-
-    /// Lets new chunks go on disk `devid`, put in the place of a missing
-    /// one and rebuilt (ADR 0155): the disks may have been counted while
-    /// it was missing.
-    pub(crate) fn disk_rebuilt(&mut self, volume: &Volume, devid: u64) {
-        let devices = self.grown.devices.as_mut();
-        if let Some(device) = devices.and_then(|d| d.list.iter_mut().find(|d| d.devid == devid)) {
-            device.usable = !volume.read_only();
-        }
     }
 
     /// Notes disk `devid`, of `total` bytes, added with no chunk on it yet.
     pub(crate) fn device_added(&mut self, devid: u64, total: u64) -> Result<()> {
         if let Some(devices) = self.grown.devices.as_mut() {
-            mem::push(&mut devices.list, Device { devid, usable: true, total, used: mem::vec() })?;
+            mem::push(
+                &mut devices.list,
+                Device { devid, leaving: false, total, used: mem::vec() },
+            )?;
         }
         self.grown.disks.0 += 1;
         self.grown.disks.1 += total as i64;
@@ -731,7 +828,6 @@ fn drop_sys_chunk(sb: &mut [u8], start: u64) -> Result<()> {
 fn read_devices(volume: &Volume) -> Result<Devices> {
     let mut list = mem::vec_with_capacity(volume.disks().len())?;
     let mut chunk_tree_uuid = None;
-    let read_only = volume.read_only();
     let chunk_root = volume.chunk_root();
     let dev_root = Writer::tree_root(volume, tree::DEV)?;
     for disk in volume.disks().iter().filter(|d| !d.gone()) {
@@ -759,8 +855,7 @@ fn read_devices(volume: &Volume) -> Result<Devices> {
             chunk_tree_uuid.get_or_insert_with(|| crate::format::uuid_at(data, 32));
             cursor.advance()?;
         }
-        let usable = disk.present() && !read_only;
-        mem::push(&mut list, Device { devid: disk.devid, usable, total, used })?;
+        mem::push(&mut list, Device { devid: disk.devid, leaving: false, total, used })?;
     }
     let chunk_tree_uuid = chunk_tree_uuid.ok_or(Error::Corrupt)?;
     Ok(Devices { list, chunk_tree_uuid })
@@ -770,41 +865,41 @@ fn read_devices(volume: &Volume) -> Result<Devices> {
 /// where its stripes start; the length of each stripe; and how many disks.
 type Picked = ([(usize, u64); MAX_DISKS], u64, usize);
 
+/// Room for a stripe on a disk: its place among the devices, where the
+/// stripe starts, its length, and the bytes of the disk no chunk takes.
+type Spot = (usize, u64, u64, u64);
+
 /// The disks a chunk of `layout` goes on, with room for at least `size`
-/// bytes and, where they have it, `length`. The disks with the largest
-/// free ranges come first, as Linux's `gather_device_info` sorts them.
-fn pick_disks(devices: &Devices, layout: Layout, length: u64, size: u64) -> Result<Picked> {
+/// bytes and, where they have it, `length`.
+///
+/// Those that are there come first. When too few of them have room for the
+/// copies `layout` keeps, missing disks take the rest, as long as one that
+/// is there holds a copy (ADR 1344).
+///
+/// In a frame of its own: with [`Writer::new_chunk`]'s it would be past the
+/// kernel's budget.
+#[inline(never)]
+fn pick_disks(
+    volume: &Volume,
+    devices: &Devices,
+    layout: Layout,
+    length: u64,
+    size: u64,
+) -> Result<Picked> {
     let pairs = |n: usize| if layout.paired() { n - n % 2 } else { n };
-    let mut disks = pairs(devices.list.iter().filter(|d| d.usable).count().min(layout.max));
-    while disks >= layout.min {
+    // How long a stripe is to be on so many disks, and the least it may be.
+    let lengths = |disks: usize| {
         let data = layout.data_stripes(disks);
         let least = size.div_ceil(data).next_multiple_of(STRIPE_LEN).max(MIN_STRIPE);
-        let want = length.div_ceil(data).next_multiple_of(STRIPE_LEN).max(least);
-        let per = layout.per_disk as u64;
-        let mut found = [(0, 0, 0); MAX_DISKS];
-        let mut n = 0;
-        for (i, device) in devices.list.iter().enumerate().filter(|(_, d)| d.usable) {
-            if let Ok((at, len)) = find_room(&device.used, device.total, want, least, per) {
-                found[n] = (i, at, len);
-                n += 1;
-            }
-        }
-        // The largest first; the disks' own order else.
-        let found = &mut found[..n];
-        for i in 1..found.len() {
-            let mut j = i;
-            while j > 0 && found[j - 1].2 < found[j].2 {
-                found.swap(j - 1, j);
-                j -= 1;
-            }
-        }
+        (length.div_ceil(data).next_multiple_of(STRIPE_LEN).max(least), least)
+    };
+    let mut spots = [(0, 0, 0, 0); MAX_DISKS];
+    let there = devices.list.iter().filter(|d| d.is_there(volume)).count();
+    let mut disks = pairs(there.min(layout.max));
+    while disks >= layout.min {
+        let n = find_spots(devices, |d| d.is_there(volume), layout, lengths(disks), &mut spots);
         if n >= disks {
-            let stripe = found[..disks].iter().map(|f| f.2).min().unwrap_or(0);
-            let mut picked = [(0, 0); MAX_DISKS];
-            for (slot, &(i, at, _)) in picked.iter_mut().zip(&found[..disks]) {
-                *slot = (i, at);
-            }
-            return Ok((picked, stripe, disks));
+            return Ok(picked(&spots[..disks]));
         }
         // Fewer disks have room: a profile that may, tries with those.
         if layout.min == layout.max {
@@ -812,34 +907,80 @@ fn pick_disks(devices: &Devices, layout: Layout, length: u64, size: u64) -> Resu
         }
         disks = pairs(n);
     }
-    Err(Error::NoSpace)
-}
-
-/// Where on a device of `total` bytes, whose ranges `used` are taken,
-/// `copies` stripes of `want` bytes fit one after another: the first free
-/// range large enough, or else the largest, with stripes as long as it
-/// allows, but no shorter than `least`. Returns the first stripe's offset
-/// and the stripes' length.
-fn find_room(used: &Ranges, total: u64, want: u64, least: u64, copies: u64) -> Result<(u64, u64)> {
-    let mut best = (0, 0);
-    let mut from = RESERVED;
-    let ends = used.iter().map(|&(s, e)| (s, e)).chain(core::iter::once((total, total)));
-    for (s, e) in ends {
-        let hole_end = s.min(total);
-        if hole_end > from {
-            let len = hole_end - from;
-            if len >= want * copies {
-                return Ok((from, want));
-            }
-            if len > best.1 {
-                best = (from, len);
-            }
-        }
-        from = from.max(e);
-    }
-    let stripe = (best.1 / copies) / STRIPE_LEN * STRIPE_LEN;
-    if stripe < least {
+    if !layout.mirrored() {
         return Err(Error::NoSpace);
     }
-    Ok((best.0, stripe))
+    let want = lengths(layout.min);
+    let there = find_spots(devices, |d| d.is_there(volume), layout, want, &mut spots);
+    if there == 0 {
+        return Err(Error::NoSpace);
+    }
+    let rest = &mut spots[there..];
+    let missing = find_spots(devices, |d| devices.may_lack(d, volume), layout, want, rest);
+    if there + missing < layout.min {
+        return Err(Error::NoSpace);
+    }
+    Ok(picked(&spots[..layout.min]))
+}
+
+/// What `spots` give a chunk, all its stripes as long as the shortest.
+fn picked(spots: &[Spot]) -> Picked {
+    let mut places = [(0, 0); MAX_DISKS];
+    for (place, &(device, at, _, _)) in places.iter_mut().zip(spots) {
+        *place = (device, at);
+    }
+    (places, spots.iter().map(|spot| spot.2).min().unwrap_or(0), spots.len())
+}
+
+/// Finds room for a chunk of `layout` on each disk `may` lets, its stripes
+/// of the first of `lengths`, or as long as the disk allows but no shorter
+/// than the second; puts it in `spots` and returns how many disks have
+/// some. The disks come as Linux's `gather_device_info` sorts them: the
+/// one with the longest stripe first, then the one with the most bytes no
+/// chunk takes, so that disks alike fill alike and none is left with room
+/// that the others lack the copies for.
+fn find_spots(
+    devices: &Devices,
+    may: impl Fn(&Device) -> bool,
+    layout: Layout,
+    (want, least): (u64, u64),
+    spots: &mut [Spot],
+) -> usize {
+    let mut n = 0;
+    for (i, device) in devices.list.iter().enumerate().filter(|(_, d)| may(d)) {
+        let Ok((at, len)) = find_room(device, want, least, layout.per_disk as u64) else {
+            continue;
+        };
+        let Some(spot) = spots.get_mut(n) else { break };
+        *spot = (i, at, len, device.unallocated(layout.per_disk));
+        n += 1;
+    }
+    // The disks' own order where they are alike.
+    let found = &mut spots[..n];
+    for i in 1..n {
+        let mut j = i;
+        while j > 0 && (found[j - 1].2, found[j - 1].3) < (found[j].2, found[j].3) {
+            found.swap(j - 1, j);
+            j -= 1;
+        }
+    }
+    n
+}
+
+/// Where on `device` `copies` stripes of `want` bytes fit one after
+/// another: the first free range large enough, or else the largest, with
+/// stripes as long as it allows, but no shorter than `least`. Returns the
+/// first stripe's offset and the stripes' length.
+fn find_room(device: &Device, want: u64, least: u64, copies: u64) -> Result<(u64, u64)> {
+    let mut best = (0, 0);
+    for (start, end) in device.holes() {
+        let stripe = (end - start) / copies / STRIPE_LEN * STRIPE_LEN;
+        if stripe >= want {
+            return Ok((start, want));
+        }
+        if stripe > best.1 {
+            best = (start, stripe);
+        }
+    }
+    if best.1 < least { Err(Error::NoSpace) } else { Ok(best) }
 }

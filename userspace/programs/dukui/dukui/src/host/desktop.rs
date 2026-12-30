@@ -18,9 +18,10 @@ use dukui_platform::{Area, Edge, Placement, Platform, Size};
 
 use super::input::Lent;
 use super::opening::MadeWindow;
-use super::windows::or_logged;
+use super::windows::{Opening, or_logged};
 use super::{AppHost, Common, WindowHost};
 use crate::access::Politeness;
+use crate::clipboard::with_ticket;
 use crate::log;
 
 /// Makes a panel of one kind for a screen.
@@ -180,13 +181,21 @@ impl<P: Platform> AppHost<P> {
         let made: Vec<MadeWindow> =
             new.flat_map(|screen| desktop.panels.iter().map(|make| make(screen))).collect();
         for panel in made {
-            or_logged(self.open_made(panel, None, None));
+            or_logged(self.open_made(panel, Opening::default(), None).map(drop));
         }
     }
 
     /// Asks the window server for what the app asked of it.
     pub(super) fn ask_shell(&mut self) {
         for (request, by_person) in self.app.runtime.shell_asked() {
+            let ticket = |offer| with_ticket(offer, self.app.runtime.service());
+            let request = match request {
+                ShellRequest::OfferCopy { offer, instead } => {
+                    ShellRequest::OfferCopy { offer: ticket(offer), instead }
+                }
+                ShellRequest::Paste(offer) => ShellRequest::Paste(ticket(offer)),
+                other => other,
+            };
             if let Err(error) = self.app.platform.ask_shell(&request, by_person) {
                 log::info(format_args!("{request:?} was refused: {error}"));
             }

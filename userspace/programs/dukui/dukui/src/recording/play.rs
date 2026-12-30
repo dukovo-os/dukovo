@@ -44,7 +44,7 @@ pub(crate) enum Misfit {
     /// The command of this name is another now.
     Command(String, Unfit),
     /// The command of this name carried something of a type that no
-    /// recording holds.
+    /// recording holds, or that these words say.
     Lost(String, String),
     /// The app has no component or model of this type where this command
     /// needs one.
@@ -104,6 +104,9 @@ impl fmt::Display for Misfit {
             Misfit::Command(name, Unfit::NoCommand) => write!(f, "there is no `{name}` any more"),
             Misfit::Command(name, Unfit::Missing(_)) => write!(f, "`{name}` takes one thing more"),
             Misfit::Command(name, Unfit::Other) => write!(f, "`{name}` takes something else now"),
+            Misfit::Lost(name, words) if words.starts_with("a ") => {
+                write!(f, "`{name}` carried {words}, which no recording holds")
+            }
             Misfit::Lost(name, kind) => {
                 write!(f, "`{name}` carried a `{kind}`, which no recording holds")
             }

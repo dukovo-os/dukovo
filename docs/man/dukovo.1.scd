@@ -39,23 +39,27 @@ app's name, version and SDK.
 	Writes a project that builds, runs and passes its test, in the new folder
 	_name_, and makes a Git repository of it, unless there is no Git or the
 	folder is in a repository already. _kind_ is *app* (a window, the
-	default), *command* (a program for the terminal), *service* (a network
-	service) or *files* (fonts, pictures and other files, with no program).
+	default), *game* (a small game in a window, with its rules and tests),
+	*command* (a program for the terminal), *service* (a network service) or
+	*files* (fonts, pictures and other files, with no program).
 	*--from* copies a sample instead: *counter*, *notes*, *tasks*,
-	*preferences*, *clock*, *pictures*, *markdown*, *wordcount* or
+	*preferences*, *clock*, *pictures*, *markdown*, *wordcount*, *comet* or
 	*hello-http*. *new --list* says what each kind and each sample is, and
 	writes nothing.
 	*--editor* adds tasks to run and test the app for *code* or *zed*,
 	*--github* the files with which GitHub tests, packs and publishes it,
 	for an app at the top of its repository. The app's ID is
-	_org.example.name_ unless *--id* gives one. *--sdk* picks another SDK
+	_org.example.name_ unless *--id* gives one. The last part of the ID names
+	the app's command, so one of the system's own, such as *search*, is
+	refused. *--sdk* picks another SDK
 	than the one *sdk use* chose, or than the one of this release of
 	*dukovo*.
 
 *init* [*--kind* _kind_] [*--editor* _editor_] [*--github*] [*--id* _id_] [*--sdk* _number_]
 	Makes an app of the project in this folder: writes _bundle.toml_ and
 	_rust-toolchain.toml_, shows what it would add to _Cargo.toml_, and
-	changes no file without a yes. The options are those of *new*.
+	changes no file without a yes. The options are those of *new*, but
+	there is no _kind_ *game*.
 
 *preview* [_name_] [*--png* _folder_]
 	Opens a window with the app's previews: the functions marked
@@ -70,7 +74,7 @@ app's name, version and SDK.
 	written into _folder_ as a picture for each theme, language and size,
 	such as _editor-long_titles-dark.png_.
 
-*run* [*--watch*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
+*run* [*--watch*] [*--text*] [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--release-id*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_] [_file_.dkv] [*--* _words_]
 	Builds the app and runs it from its folder on the test machine, which
 	starts while Cargo builds, or on the one *--on* names: a computer
 	*machine add* kept, or a test machine of another name. *--here* runs it
@@ -81,7 +85,7 @@ app's name, version and SDK.
 	Its log comes with the time of each line, and a refused permission is
 	said once, when it happens. Ctrl+C stops the app, and then *run* says
 	what it was refused and did not ask for, and what it asks for and has
-	not used. While the app runs, the _commands_ folder is brought up to
+	not used in its last five runs. While the app runs, the _commands_ folder is brought up to
 	date with the code. An app that ends badly leaves its message, the
 	lines of its code and the end of the log in
 	_target/dukovo/report-\*.txt_, of which the last five are kept. A second
@@ -97,6 +101,16 @@ app's name, version and SDK.
 	*Make a Test of This* in the app's inspector writes a test that begins
 	at the chosen step, with its recording in _tests/recordings/_.
 
+	*--text* is for an app that also works in a terminal, which
+	_bundle.toml_ says with *terminal* = _true_ in *[app]*
+	(*bundle.toml*(5)): the app is built and sent in the same way, and
+	then its standard input, output and error are those of this terminal,
+	on the test machine and wherever else *run* runs it. It is given
+	*--text* before the words after *--*, and *run* ends with its exit
+	status. No news of the run comes between: there is no log with times,
+	no advice and no report. *NO_COLOR* is passed to it. Without the key,
+	*run* says which lines to add.
+
 	*--fresh* begins with no data, and *--open* hands the app _file_, up to
 	32 of them, as the desktop does. The words after *--* go to the program.
 	*--release-id* runs it under its own ID, *--headless* shows no window,
@@ -105,9 +119,12 @@ app's name, version and SDK.
 	this computer is 10.0.2.2. A command ends *run* with its own exit
 	status.
 
-	With _file_.dkv it runs a package somebody made: it says who signed it,
-	asks, signs it with your key and runs it in the same way. A bundle of
-	files has nothing to run.
+	With _file_.dkv it runs a package somebody made: it says what it is and
+	who signed it, asks, signs it with your key and runs it in the same way.
+	One that your key did not sign runs apart from your own build: its ID
+	has _.dev-package_ behind it, it starts with nothing that another package
+	left, and *--release-id* is refused. A bundle of files has nothing to
+	run.
 
 *test* [_name_] [*--on* _machine_] [*--junit* _file_] [*--explore* _time_] [*--* _words_]
 	Runs the app's tests on this computer, with no machine and no screen,
@@ -115,7 +132,9 @@ app's name, version and SDK.
 	starts clean from its snapshot. _name_ runs the tests whose names
 	contain it, and the words after *--* go to the test programs. A
 	person's computer named with *--on* lets no program type for it, so
-	those tests still run on the test machine. The end says what ran, how
+	those tests still run on the test machine. A _name_ that no test has in
+	its name is an error, and an app without tests is told that it has none
+	yet. The end says what ran, how
 	long it took, which was slowest and which golden pictures differ, and
 	*--junit* writes the results as JUnit XML. What differs is in
 	_target/dukovo/pictures/_ and _target/dukovo/golden/_, as it is now and
@@ -146,10 +165,19 @@ app's name, version and SDK.
 	no Fluent file holds, and for what would keep the app from being packed
 	or installed. Then it shows every preview in each theme, size and
 	language, and says what a person could not read, reach or make out.
-	*dukovo-check*(7) has every rule. *--fix* corrects what has one right
+	*dukovo-check*(7) has every rule. An app that says it works in a
+	terminal is also started with no display and given *--help*, which it
+	must answer without a window. *--fix* corrects what has one right
 	answer, and says each change before it makes it. *--sarif* writes the
 	findings as SARIF, with the paths that the files have in the Git
-	repository, and code hosts show them beside the code.
+	repository, and code hosts show them beside the code. A check that ends
+	early, as where the app does not build, writes those it had by then.
+
+	What the _commands_ folder says may be of older code. Where every error
+	is of that, *check*, *run* and *pack* build the app first, write the
+	folder as the code declares it, and stop only for what is still wrong.
+	With *CI* set they stop at once and write nothing: *test* on your
+	computer writes the folder.
 
 *trace* [*--on* _machine_] [*--here*] [*--fresh*] [*--open* _file_]... [*--profile trace*] [*--data*] [*--summary*] [*--save* _file_] [*--export chrome*] [*--headless*] [*--name* _name_] [*--memory* _mb_] [*--cpus* _n_]
 	Runs the app as *run* does, taking the place of one that runs, and
@@ -164,6 +192,7 @@ app's name, version and SDK.
 	The names of files and services and the addresses the app reached are
 	in a trace. What it read and wrote is not: it is left out where the
 	calls are written down, and *--data* asks for the first bytes of each.
+	A trace with them is a file that only you may read.
 	The app is slower for being watched, and the trace says by how much.
 
 	An app is built as *run* builds it. *--profile trace* builds it as
@@ -238,7 +267,8 @@ app's name, version and SDK.
 	Looks for what *check* does, builds the app for release and writes the
 	signed _.dkv_. If the code offers scripts and AI clients something else
 	than the _commands_ folder says, it writes the folder first, or refuses
-	where the *CI* variable is set. For an app that is published with a
+	where the *CI* variable is set. A command that the folder has and the
+	program to be packed lacks, or the other way around, is an error. For an app that is published with a
 	page, the pictures of its previews marked *#[dukui::preview(page)]* are
 	beside it, in _target/dukovo/page/_.
 
@@ -247,7 +277,17 @@ app's name, version and SDK.
 	otherwise chooses other instructions for some functions. The app then
 	costs the processor a little more, most of all where it reads pictures.
 
-*publish* [*--notes* _file_] [*--test*] [*--first*] [*--built* _folder_] [*--key* _file_]
+	It says which files of the package Git does not know: they are in no
+	commit, and may be some that were never meant to leave the computer.
+	Where the *CI* variable is set, the app is built from the crates that
+	the _Cargo.lock_ of the commit names and no others. A job whose build
+	has to change that file fails, and one at the version's tag also where
+	there is none; it says what to type.
+
+	A job without the app's key signs the package with one it makes, for
+	people who try it and for *publish --built*.
+
+*publish* [*--notes* _file_] [*--test*] [*--first*] [*--built* _folder_] [*--reproducible*] [*--key* _file_]
 	Puts out the version _Cargo.toml_ names, where *[publish]* in
 	_bundle.toml_ says (*bundle.toml*(5)): in a folder that a web server
 	serves, or on the pages of the repository on GitHub, with a release for
@@ -255,11 +295,16 @@ app's name, version and SDK.
 	newest version as one file to install, its page, and its update feed,
 	where computers that have it look once a day.
 
-	It wants everything committed, the files that Git ignores and the bundle
-	holds too, and a version higher than the last one. Then it checks, tests
-	and packs the app. It says what the version asks
-	people for that the last one did not, and asks before anything is
-	public: a version can be withdrawn, and never replaced. GitHub is
+	It wants everything committed, the files that Git ignores too when the
+	bundle holds them or the program is built from them, and a version
+	higher than the last one. Then it checks, tests and packs the app, with
+	*--reproducible* as *pack* does. The project has to be at the same
+	commit after that as before, and no file that the program is built from
+	may have been written meanwhile, by a test for example, also when it is
+	as it was. It says what the version asks people for that the last one
+	did not, and asks before anything is
+	public: a version can be withdrawn, and never replaced. One whose
+	release on GitHub has another file already is refused. GitHub is
 	reached with *git*(1) and GitHub's own command *gh*, as the account that
 	is signed in there.
 
@@ -276,13 +321,17 @@ app's name, version and SDK.
 	nothing, since the code of each crate could read it. *--built* takes the
 	package that *pack* left in _folder_ in a job without the key, checks
 	that it is of the commit that is checked out, signs it and puts it out.
+	In a project of *new --github*, *--reproducible* belongs on the line of
+	_.github/workflows/dukovo.yml_ that has *dukovo pack*.
 	In such a job the version's tag has to be at that commit, and the app
 	has to have a version that was published before, from a computer.
 
 	A feed that begins anew says nothing of the versions and withdrawals
-	before it. Where the folder has none and the address cannot be reached
-	to see whether it serves one, *publish* therefore asks. *--yes* does not
-	answer that. *--first* says that no version was ever published there.
+	before it. *publish* therefore asks where the folder has none and the
+	address cannot be reached to see whether it serves one, and where the
+	pages of the repository have none and its releases have versions of the
+	app. *--yes* does not answer that. *--first* says that the version is
+	the app's first one there.
 
 *publish* *--withdraw* _version_ *--because* _words_ [*--harmful*] [*--key* _file_]
 	Takes a version back. People who have it are told why, in _words_, and
@@ -344,7 +393,8 @@ app's name, version and SDK.
 
 *machine add* _user_*@*_host_ [_name_]
 	Keeps a Dukovo computer by a name, over SSH as you use it, and lets it
-	run your apps from their folders.
+	run your apps from their folders. That computer calls yours by the name
+	that it has here, the first part of what *uname -n* says.
 
 *machine start* [*--headless*] [*--memory* _mb_] [*--cpus* _n_] [*--name* _name_] [*--sdk* _number_]
 	Starts a test machine: that of the app's SDK, or, outside an app, of

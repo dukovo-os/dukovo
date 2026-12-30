@@ -17,8 +17,8 @@ use settings_file::files::Look;
 
 use super::{address, drops, earlier, name_of, search, trouble};
 use crate::bring_in;
-use crate::commands::{About, AtlasCommand, MenuOf};
-use crate::look::{Face, Ground, Sign, ground, press, sign};
+use crate::commands::{AtlasCommand, MenuOf, Said};
+use crate::look::{Face, Ground, Sign, ground, press, sign, turning};
 use crate::menu::put;
 use crate::network::page;
 use crate::pane::Pane;
@@ -31,7 +31,9 @@ use crate::words;
 /// The folder of `pane`, which is one of `two`, or alone. Over the home
 /// folder are the `recent` files, where they have room.
 pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<AtlasCommand> {
-    let address = two.then(|| address::address(atlas, pane).padding(Inset::of(4.0, 6.0)));
+    // The address keeps its own height, with the room around it.
+    let address = two
+        .then(|| row![address::address(atlas, pane)].padding(Inset::vertical(4.0).horizontal(6.0)));
     let content = match (&pane.photos, pane.search()) {
         (Some(photos), _) => bring_in::page(atlas, pane, photos),
         (None, Some(search)) => found(atlas, pane, search),
@@ -40,7 +42,8 @@ pub fn half(atlas: &Atlas, pane: &Pane, two: bool, recent: bool) -> Element<Atla
     let half = col![address, content.height(Length::Fill)].spacing(0.0);
     if two {
         let used = pane.id() == atlas.used().id();
-        ground(Ground::Half { used }, half)
+        let turned = (!used).then(|| AtlasCommand::Pane(pane.id(), Said::Turned));
+        turning(ground(Ground::Half { used }, half), turned)
     } else {
         half
     }
@@ -104,7 +107,7 @@ fn head(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let sorts = has_rows.then(|| sorts(atlas, pane));
     let below = row![line, sorts].spacing(Space::Related).align(Align::End);
     let head = col![name.into_element().heading_level(1), below].spacing(Space::Tight);
-    ground(Ground::Head, head.padding(Inset::of(8.0, 14.0).bottom(6.0)))
+    ground(Ground::Head, head.padding(Inset::vertical(8.0).horizontal(14.0).bottom(6.0)))
 }
 
 /// "Sort: Name", which opens the orders.
@@ -113,7 +116,7 @@ fn sorts(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
     let around = atlas.around(&common, pane, &[], &[]);
     let orders = menu::Menu::untitled(|entries| {
         if let Part::More { parts, .. } = around.sorts() {
-            put(&parts, &About::Chosen, entries);
+            put(&parts, &pane.about(), entries);
         }
     });
     let words = t!("atlas-sort", by = pane.view().order.by.words());

@@ -214,6 +214,16 @@ impl Chosen {
         }
     }
 
+    /// Takes the profile `name` and the charge `saver`, where they are given.
+    fn take(&mut self, name: Option<&str>, saver: Option<u8>) {
+        if let Some(name) = name {
+            self.profile = Some(name.to_string());
+        }
+        if saver.is_some() {
+            self.saver_below = saver;
+        }
+    }
+
     /// The file's text.
     fn text(&self) -> String {
         let mut text =
@@ -632,6 +642,17 @@ pub(crate) fn chosen_profile() -> Option<String> {
     chosen().ok()?.profile
 }
 
+/// Whether a [`CHOSEN`] that says `text` has the profile `name` and the
+/// charge `saver` already, where they are given, so that `tune set` leaves
+/// it as it is: what the web console's check mode tells. One that does not
+/// read is written afresh.
+pub(crate) fn keeps(name: Option<&str>, saver: Option<u8>, text: &str) -> bool {
+    Chosen::parse(text).is_ok_and(|mut chosen| {
+        chosen.take(name, saver);
+        chosen.text() == text
+    })
+}
+
 /// `elevate tune set [NAME] [--saver-below PERCENT]`: chooses a profile, or
 /// the charge at which a low battery has [`SAVER`] in use, and has the
 /// `tune` service apply what that comes to.
@@ -644,16 +665,15 @@ fn set(name: Option<&str>, saver: Option<u8>) -> Result<i32, Fail> {
     let mut done = Vec::new();
     if let Some(name) = name {
         profile(name)?;
-        chosen.profile = Some(name.to_string());
         done.push(format!("the profile is {name}"));
     }
     if let Some(percent) = saver {
-        chosen.saver_below = Some(percent);
         done.push(match percent {
             0 => "a low battery changes no profile".to_string(),
             _ => format!("{SAVER} is in use while the battery is at {percent}% or less"),
         });
     }
+    chosen.take(name, saver);
     write_chosen(&chosen)?;
     if name.is_some() {
         // The notice about virtual machines is for those who chose nothing.
@@ -849,6 +869,9 @@ fn tell_virtual_machine(chosen: bool) {
         eprintln!("cannot mark the notice as given in {NOTICE_GIVEN}: {err}");
     }
 }
+
+#[cfg(test)]
+mod known;
 
 #[cfg(test)]
 mod tests {

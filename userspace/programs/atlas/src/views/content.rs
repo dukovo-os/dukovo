@@ -100,6 +100,7 @@ fn wide(atlas: &Atlas, id: ListId, key: &Name, size: f64) -> Element<AtlasComman
         start.spacing(0.0).width(Length::Fill).shrink_priority(1),
         end.spacing(0.0),
     ];
-    let line = line.spacing(12.0).align(Align::Center).padding(Inset::of(4.0, 8.0));
+    let line =
+        line.spacing(12.0).align(Align::Center).padding(Inset::vertical(4.0).horizontal(8.0));
     line.tooltip(cells::tip(atlas, id, item))
 }

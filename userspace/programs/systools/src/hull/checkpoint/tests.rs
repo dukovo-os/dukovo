@@ -19,8 +19,9 @@ use std::time::Duration;
 
 use radix_abi::address_space::PAGE_SIZE;
 use radix_abi::capability::Rights;
-use radix_abi::checkpoint::{PageRun, PageRunKind, RecordKind, RegionKind};
+use radix_abi::checkpoint::{PageRun, PageRunKind, RecordKind, RegionFlags, RegionKind};
 use radix_abi::directory::OpenFlags;
+use radix_abi::file::Seals;
 use radix_abi::network::SocketType;
 use radix_abi::process::IN_FLIGHT;
 use radix_abi::startup::{self, SLOT_FD_BASE};
@@ -1502,6 +1503,8 @@ fn sharing() -> Vec<Proc> {
     shared.token = SHARED_TOKEN;
     let mut memory_file = area(MEMORY_FILE, 2, RegionKind::MemoryFile, b"/memfd:cache (deleted)");
     memory_file.token = MEMORY_FILE_TOKEN;
+    memory_file.rights = 1;
+    memory_file.flags = RegionFlags::SEALED.bits();
     first.areas.extend([shared, memory_file]);
     let mut second = Proc::new(2, 1);
     second.forked = true;
@@ -1848,7 +1851,8 @@ fn a_chain_restores_shared_pages_a_forks_heap_and_a_memory_file_no_process_holds
     let made = fake.at("make MemoryFile");
     let slot = fake.calls()[made].rsplit(' ').next().unwrap().to_string();
     fake.after(made, &format!("write_file {slot} 0 0 {size}"));
-    fake.after(made, &format!("set_size {slot} {size}"));
+    let sized = fake.after(made, &format!("set_size {slot} {size}"));
+    fake.after(sized, &format!("seal {slot} {}", Seals::WRITE.bits()));
 }
 
 #[test]

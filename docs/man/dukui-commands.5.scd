@@ -39,6 +39,9 @@ with the enum and with what the group's owner declares:
 - With *CI* set (to anything but *false*, *0* or nothing), a missing
   file is not written: it fails as a difference does. These two still
   write it.
+- The commands of a test's own component are no part of the app: no file is
+  written for a group in a module whose name is *tests* or ends so, nor in a
+  crate of the _tests_ folder. A file that is there is compared all the same.
 - A file is written whole or not at all, so a test that reads the folder
   while another writes it never sees half a file.
 
@@ -46,7 +49,9 @@ A developer has *dukovo*(1) for this. *dukovo test* writes the files. *dukovo
 run* does so beside the app when the program it built declares something
 else than they hold, and *dukovo pack* and *dukovo publish* before they make
 the bundle, so an app never leaves without a command that its code offers.
-With *CI* set they write nothing, and refuse a folder that differs.
+With *CI* set they write nothing, and refuse a folder that differs. The
+commands of another crate than the app's own, such as a library of its
+workspace, are offered to no script or AI client, and *dukovo check* says so.
 
 Where a type is written depends on the other files (see *TYPES*), and
 each group's test reads them as it finds them. So when two new groups use
@@ -222,8 +227,8 @@ type = "u64"
 
 The built-in types are *bool*, *i8* to *i128*, *u8* to *u128*, *f32*,
 *f64*, *decimal*, *string*, *char*, *duration*, *date*, *time*,
-*date-time*, *time-zone*, *weekday*, *hour-cycle*, *color*, *point*,
-*vector*, *url*, *secret*, *quoted*, *file-ref*, *keys*, *edit*,
+*date-time*, *time-zone*, *weekday*, *hour-cycle*, *key-code*, *color*,
+*point*, *vector*, *url*, *secret*, *quoted*, *file-ref*, *keys*, *edit*,
 *rich-text*, *rich-edit*, *option*, *list*, *tuple* and *native*, and the
 types DukUI's own controls and calls hand a command.
 
@@ -299,6 +304,8 @@ same meaning, such as *"#FFF"* for the color:
 :  Its English name, *"Friday"*
 |  *hour-cycle*
 :  *"H12"* or *"H23"*
+|  *key-code*
+:  The web's name of a key's place, *"KeyW"*
 
 *Text*, which is JSON and the TOML of this folder, holds the same values
 with these differences. So does a stored file for the types that a command
@@ -472,7 +479,7 @@ the build, a *warning* or a *note* does not.
 
 *shortcut-unread*, *shortcut-shared*
 	Error: a shortcut does not read. Warning: commands of two groups have
-	the same one.
+	the same one. Escape may be the way out of each.
 
 *short-name*
 	Error: the last part of the app's ID is not lowercase letters and

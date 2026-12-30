@@ -137,13 +137,13 @@ impl Watch {
     /// and tells of a file in it once a program that wrote to it is done,
     /// and of new times and rights: for one who reads the files again. A
     /// file that a program keeps open, as a log, tells nothing of what is
-    /// written to it.
+    /// written to it. A link to a folder is no folder here.
     ///
     /// # Errors
     ///
     /// As [`Watch::folder`].
     pub fn folder_and_written_files(&self, path: &Path) -> io::Result<Watched> {
-        self.add(path, OF_FOLDER | IN_CLOSE_WRITE | IN_ATTRIB | IN_ONLYDIR)
+        self.add(path, OF_FOLDER | IN_CLOSE_WRITE | IN_ATTRIB | IN_ONLYDIR | IN_DONT_FOLLOW)
     }
 
     /// Watches what is at `path` itself, a symbolic link and not what it

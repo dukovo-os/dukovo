@@ -331,8 +331,11 @@ fn what_goes_from_the_phone_is_read_back_first_and_chosen_each_time() {
     let to = stage.home.path("pictures/Camera/PXL_21_0.jpg");
     assert_eq!(asked.items.items[0].to.as_deref(), Some(&*to));
 
-    // The next page has the folders of this one, and deletes nothing.
+    // Nor does the next round on this page delete anything.
     stage.until(|stage| stage.app.find(Role::Grid, "Photos").items().is_empty());
+    stage.until(|stage| !stage.app.find(Role::CheckBox, delete).is_checked());
+
+    // The next page has the folders of this one, and deletes nothing.
     stage.go(Where::Folder(stage.home.path("pictures")));
     stage.go(Where::Photos(PIXEL.into()));
     stage.finds(1, photos(20, 1));
@@ -379,6 +382,24 @@ fn a_fault_of_the_phone_can_be_tried_again() {
     stage.click(Role::Button, "Look again");
     stage.finds(3, photos(21, 3));
     stage.app.expect(Role::Button, "Bring in 3");
+}
+
+#[test]
+fn photos_that_the_phone_could_not_read_are_counted_and_looked_for_again() {
+    let mut stage = Stage::new(&[]);
+    stage.phone(phone(Kind::Phone, true));
+    stage.looks(1, Vec::new(), Look::AllBut(3));
+    stage.app.expect(Role::Heading, "The photos could not be read");
+    stage.shows("3 could not be read");
+    stage.click(Role::Button, "Look again");
+    stage.looks(2, photos(21, 2), Look::AllBut(1));
+    stage.shows("1 could not be read");
+    stage.click(Role::Button, "Bring in 2");
+    stage.until(|stage| stage.app.find(Role::Grid, "Photos").items().is_empty());
+    stage.app.expect(Role::Heading, "No other new photos were found");
+    stage.click(Role::Button, "Look again");
+    stage.finds(3, photos(21, 3));
+    stage.app.expect(Role::Button, "Bring in 1");
 }
 
 #[test]
@@ -434,4 +455,13 @@ fn a_phone_is_found_in_the_sidebar_and_in_this_computer() {
     stage.app.run(AtlasCommand::Key(Does::Disconnect));
     stage.app.settle();
     stage.app.find_containing(Role::Alert, "Pixel 9 was not disconnected.");
+}
+
+#[test]
+fn the_button_that_brings_in_stands_first_and_cancel_last() {
+    let mut stage = as_drawn();
+    stage.shows("38 new since December 1, 163 MB");
+    let bring = stage.app.find(Role::Button, "Bring in 38").place().unwrap();
+    let cancel = stage.app.find(Role::Button, "Cancel").place().unwrap();
+    assert!(bring[0] < cancel[0], "{bring:?} {cancel:?}");
 }

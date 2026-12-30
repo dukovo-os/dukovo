@@ -18,8 +18,15 @@ use crate::{Context, Ctx, Error, Result, process, userspace};
 const FORMAT: u64 = 61;
 
 /// The crate an app uses, and those whose items it gives out as its own.
-pub const CRATES: [&str; 6] =
-    ["dukui", "dukui-macros", "dukui-platform", "dukui-render", "dukui-text", "dukui-tokens"];
+pub const CRATES: [&str; 7] = [
+    "dukui",
+    "dukui-actions-protocol",
+    "dukui-macros",
+    "dukui-platform",
+    "dukui-render",
+    "dukui-text",
+    "dukui-tokens",
+];
 
 /// One crate's items.
 #[derive(Deserialize)]

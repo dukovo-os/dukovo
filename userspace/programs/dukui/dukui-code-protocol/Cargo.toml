@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "dukui-code-protocol"
+description = "What an app's code editor, coded(8) and code-parser(8) tell each other: a text and its edits, and the colors, folds and brackets in it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+sysapi = { path = "../../sysapi" }
+
+[lints]
+workspace = true

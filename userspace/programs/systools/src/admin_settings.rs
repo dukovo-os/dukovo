@@ -496,6 +496,9 @@ pub fn sign_in(args: &mut Args) -> Result<i32, Fail> {
 }
 
 #[cfg(test)]
+mod known;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

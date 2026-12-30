@@ -25,15 +25,15 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use folder_server::{
-    Changes, Errno, FileAttr, FileType, Files, Kept, Known, Links, Listed, Made, Paths, Space,
-    TimeOrNow, Who,
+    Changes, Errno, FileAttr, FileType, Files, Kept, Known, Links, Listed, Made, Paths, Said,
+    Space, TimeOrNow, Who,
 };
 use smb2::msg::create::CreateDisposition;
 use smb2::pack::FileTime;
 use smb2::types::flags::FileAttributes;
 use smb2::{DirectoryEntry, FileInfo, FileTimes};
 
-use crate::share::{self, Share};
+use crate::share::{self, Look, Share};
 
 /// The longest name SMB takes.
 const NAME_MAX: u32 = 255;
@@ -58,10 +58,12 @@ pub struct Shown {
     pub dir_mode: u16,
 }
 
-/// An open file: its node, and the share's handle.
+/// An open file: its node, the share's handle, and what the server said of it
+/// as it was opened.
 struct Open {
     node: u64,
     file: share::File,
+    said: Said<FileAttr>,
 }
 
 /// A share's files.
@@ -253,6 +255,12 @@ impl SmbFs {
         self.shown_as(entry.is_directory, entry.is_link(), entry.size, entry.attributes.0, times)
     }
 
+    /// An open file is no link: the server follows one before it opens.
+    fn of_look(&self, look: &Look) -> FileAttr {
+        let times = [look.accessed, look.modified, look.changed, look.created];
+        self.shown_as(false, false, look.size, look.attributes, times)
+    }
+
     fn stat(&mut self, path: &str) -> Result<FileAttr, Errno> {
         let info = self.share.stat(path).map_err(failed)?;
         Ok(self.of_info(&info))
@@ -281,15 +289,37 @@ impl SmbFs {
 
     /// Node `node` changes, as by [`SmbFs::name_changes`].
     fn changes(&mut self, node: u64) {
+        let open = self.files.values_mut().filter(|open| open.node == node);
+        open.for_each(|open| open.said.forget());
         if let Some((folder, name)) = self.paths.place(node) {
             self.kept.changed(|listed| *listed == folder, name);
         }
     }
 
-    fn keep_open(&mut self, node: u64, file: share::File) -> u64 {
+    /// Looks at `path`, where node `node` was found, which is open. If that is
+    /// another file, or one that somebody else wrote to, it gets a number of
+    /// its own, so that the kernel opens it and does not take the open one
+    /// for it.
+    fn find_again(&mut self, node: u64, path: &str) -> Result<FileAttr, Errno> {
+        let info = self.share.stat(path).map_err(failed)?;
+        let now = Known::new(Some(info.size), Some(info.modified.0), Some(info.created.0));
+        let mut is_other = info.is_directory || info.is_link();
+        for open in self.files.values_mut().filter(|open| open.node == node) {
+            open.said.forget();
+            is_other |= open.file.known.clone().is_again(&now).is_err();
+        }
+        if is_other && let Some((folder, name)) = self.paths.place(node) {
+            let name = name.to_owned();
+            self.paths.removed(folder, &name);
+        }
+        Ok(self.of_info(&info))
+    }
+
+    fn keep_open(&mut self, node: u64, file: share::File, said: FileAttr) -> u64 {
         let handle = self.next_handle;
         self.next_handle += 1;
-        self.files.insert(handle, Open { node, file });
+        let said = Said::new(said, self.keeps);
+        self.files.insert(handle, Open { node, file, said });
         handle
     }
 
@@ -316,7 +346,7 @@ impl SmbFs {
         if let Some(handle) = handle.filter(|handle| self.files.contains_key(handle)) {
             return self.on_file(handle, |share, file, path| share.set_size(file, path, size));
         }
-        let mut file =
+        let (mut file, _) =
             self.share.open(path, true, CreateDisposition::FileOpen, false).map_err(failed)?;
         let set = self.share.set_size(&mut file, Some(path), size);
         // The size is set or not, whatever the close says.
@@ -348,11 +378,18 @@ impl Files for SmbFs {
 
     fn look_up(&mut self, _: Who, folder: u64, name: &OsStr) -> Result<FileAttr, Errno> {
         let path = self.child(folder, name)?;
-        let kept = self.kept_file(folder, name);
+        // What is open is asked for, however newly it was listed: whoever
+        // opens the name from here on may get the file that is open.
+        let open = self.paths.at(folder, name);
+        let open = open.filter(|node| self.files.values().any(|open| open.node == *node));
+        let kept = self.kept_file(folder, name).filter(|_| open.is_none());
         let found = match kept.or_else(|| self.kept.way(&folder, name).copied()) {
             Some(kept) => kept,
             None => {
-                let found = self.stat(&path)?;
+                let found = match open {
+                    Some(node) => self.find_again(node, &path)?,
+                    None => self.stat(&path)?,
+                };
                 if found.kind == FileType::Directory {
                     self.kept.put_way(folder, name, found);
                 }
@@ -377,6 +414,18 @@ impl Files for SmbFs {
         let found = match kept {
             Some(kept) => kept,
             None => self.stat(&path)?,
+        };
+        Ok(FileAttr { ino: node, ..found })
+    }
+
+    fn look_through(&mut self, who: Who, node: u64, handle: u64) -> Result<FileAttr, Errno> {
+        let Some(open) = self.files.get(&handle) else { return self.attributes(who, node) };
+        let found = match open.said.get() {
+            Some(said) => said,
+            None => {
+                let look = self.on_file(handle, Share::look)?;
+                self.of_look(&look)
+            }
         };
         Ok(FileAttr { ino: node, ..found })
     }
@@ -481,6 +530,9 @@ impl Files for SmbFs {
             self.writable()?;
         }
         let path = self.path(node)?;
+        if let Some((folder, name)) = self.paths.place(node) {
+            self.kept.ask_again(|listed| *listed == folder, name);
+        }
         let disposition = if flags & libc::O_TRUNC != 0 && write {
             self.changes(node);
             self.note(node, |known| known.resizes(0));
@@ -488,8 +540,9 @@ impl Files for SmbFs {
         } else {
             CreateDisposition::FileOpen
         };
-        let file = self.share.open(&path, write, disposition, false).map_err(failed)?;
-        Ok(self.keep_open(node, file))
+        let (file, look) = self.share.open(&path, write, disposition, false).map_err(failed)?;
+        let said = self.of_look(&look);
+        Ok(self.keep_open(node, file, said))
     }
 
     fn create(
@@ -513,7 +566,7 @@ impl Files for SmbFs {
         // server marks it read-only.
         let read_only = mode & 0o222 == 0;
         self.name_changes(folder, name);
-        let file = self.share.open(&path, true, disposition, read_only).map_err(failed)?;
+        let (file, _) = self.share.open(&path, true, disposition, read_only).map_err(failed)?;
         let found = match self.stat(&path) {
             Ok(found) => found,
             Err(err) => {
@@ -523,10 +576,11 @@ impl Files for SmbFs {
             }
         };
         let made = self.entry(folder, name, found);
-        Ok((made, self.keep_open(made.ino, file)))
+        Ok((made, self.keep_open(made.ino, file, found)))
     }
 
     fn read(&mut self, handle: u64, offset: u64, size: u32) -> Result<Vec<u8>, Errno> {
+        self.files.get_mut(&handle).ok_or(libc::EBADF)?.said.forget();
         self.on_file(handle, |share, file, path| share.read(file, path, offset, size))
     }
 

@@ -1,0 +1,85 @@
+format = 1
+prefix = "builder"
+uses = ["rubble"]
+
+[commands.material]
+flags = ["not-scriptable"]
+description = "Chooses the material that is laid."
+args = [{ name = "value", type = "material" }]
+value = "value"
+
+[commands.place]
+flags = ["not-scriptable"]
+description = "Chooses the place that is behind the wall."
+args = [{ name = "value", type = "place" }]
+value = "value"
+
+[commands.mirror]
+flags = ["not-scriptable"]
+description = "Draws both sides at once, or one."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["M"]
+
+[commands.show-holds]
+flags = ["not-scriptable"]
+description = "Marks the bricks that keep others up, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+shortcut = ["H"]
+
+[commands.show-faults]
+flags = ["not-scriptable"]
+description = "Rings the bricks with a fault."
+
+[commands.undo]
+flags = ["not-scriptable"]
+description = "Takes the last change back."
+shortcut = ["Ctrl+Z"]
+
+[commands.redo]
+flags = ["not-scriptable"]
+description = "Makes the change again that was taken back."
+shortcut = ["Ctrl+Y", "Ctrl+Shift+Z"]
+
+[commands.rename]
+flags = ["not-scriptable"]
+description = "Asks for the wall's name."
+shortcut = ["F2"]
+
+[commands.take-name]
+flags = ["not-scriptable"]
+description = "Gives the wall the typed name."
+
+[internal.press]
+args = [{ name = "cell", type = "native" }, { name = "takes", type = "bool" }]
+
+[internal.over]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.draw-to]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.press-beside]
+
+[internal.move]
+args = [{ name = "across", type = "i8" }, { name = "down", type = "i8" }]
+
+[internal.here]
+args = [{ name = "takes", type = "bool" }]
+
+[internal.typed]
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[internal.keep-name]
+
+[internal.take-focus]
+
+[types.material]
+variants = ["clay", "sandstone", "stone", "mossy-stone", "glass", "iron"]
+
+[types.place]
+variants = ["quarry", "old-town", "glassworks", "summit"]

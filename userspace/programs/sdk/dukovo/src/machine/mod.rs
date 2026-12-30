@@ -22,6 +22,7 @@ mod terminal;
 #[cfg(test)]
 pub mod testing;
 
+use std::io::IsTerminal;
 use std::path::Path;
 use std::time::Duration;
 
@@ -47,6 +48,8 @@ const ROOM_LEAST: u64 = 16 * 1024 * 1024;
 /// The longest name of a machine: the folder of a test machine holds it,
 /// and a socket below it.
 const NAME_MAX: usize = 24;
+/// The longest name of this computer that a Dukovo is told.
+const SHOWN_NAME_MAX: usize = 64;
 /// The longest number of an SDK.
 const SDK_MAX: usize = 16;
 
@@ -115,6 +118,15 @@ pub trait Machine: Send + Sync {
 
     /// Whether the last [`Self::run`] was told to end.
     fn interrupted(&self) -> bool;
+
+    /// Runs `words` there with this program's own standard input, output and
+    /// error, and gives its exit code. Where those are a terminal, it has one
+    /// too, and Ctrl+C is the program's.
+    ///
+    /// # Errors
+    ///
+    /// If it cannot be started, or the machine is gone.
+    fn terminal(&self, words: &[String]) -> Result<i32>;
 
     /// The file `path` there, of at most `most` bytes.
     ///
@@ -349,9 +361,37 @@ fn files_of(home: &Home, sdk: &str, name: Option<&str>) -> Files {
 }
 
 /// The public half of the developer key, which a machine takes to run apps
-/// signed with it. The key is made if there is none yet.
+/// signed with it. The key is made if there is none yet. It comes with this
+/// computer's name, by which a person tells the keys of theirs apart there.
 fn developer_key(env: &Env) -> Result<String> {
-    Ok(key::get(env)?.public.file())
+    Ok(key_of(&key::get(env)?.public.encoded(), computer_name().as_deref()))
+}
+
+/// The file of the public key `encoded` of the computer `name`: `bundle
+/// develop --add-key` takes the comment for the computer's name, unless it is
+/// the one that minisign writes.
+fn key_of(encoded: &str, name: Option<&str>) -> String {
+    // `localhost` is every computer that was given no name.
+    let name = name.map(shown_name).filter(|name| !name.is_empty() && name != "localhost");
+    let comment = name.unwrap_or_else(|| "minisign public key".to_string());
+    format!("untrusted comment: {comment}\n{encoded}\n")
+}
+
+/// The computer's name `name` as a Dukovo takes it: its first label, in one
+/// line of characters that show.
+fn shown_name(name: &str) -> String {
+    let label = name.trim().split('.').next().unwrap_or_default();
+    let shown: String = manifest::unseen::seen(label).chars().take(SHOWN_NAME_MAX).collect();
+    shown.trim().to_string()
+}
+
+/// What this computer is called, if it says so.
+fn computer_name() -> Option<String> {
+    if cfg!(windows) {
+        return std::env::var("COMPUTERNAME").ok();
+    }
+    let said = std::process::Command::new("uname").arg("-n").output().ok()?;
+    String::from_utf8(said.stdout).ok().filter(|_| said.status.success())
 }
 
 /// That this system can run a test machine.
@@ -472,8 +512,14 @@ impl Machine for Reached {
     }
 
     fn send(&self, from: &Path, to: &str) -> Result<u64> {
-        let sent = self.client.with_sftp(async |sftp| list::send(sftp, from, to).await);
-        sent.map_err(|why| self.why_not_sent(why))
+        let send = || {
+            // A watch may send its next build after this computer slept.
+            if let Some((files, _)) = &self.test {
+                snapshot::keep_time(files, &self.client)?;
+            }
+            self.client.with_sftp(async |sftp| list::send(sftp, from, to).await)
+        };
+        send().map_err(|why| self.why_not_sent(why))
     }
 
     fn run(
@@ -487,6 +533,11 @@ impl Machine for Reached {
 
     fn interrupted(&self) -> bool {
         self.client.stopped()
+    }
+
+    fn terminal(&self, words: &[String]) -> Result<i32> {
+        let pty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+        terminal::run(&self.client, words, pty)
     }
 
     fn read(&self, path: &str, most: u64) -> Result<Vec<u8>> {
@@ -642,6 +693,25 @@ mod tests {
         assert!(!has_display("linux", &none));
         assert!(has_display("linux", &|name| name == "WAYLAND_DISPLAY"));
         assert!(has_display("macos", &none));
+    }
+
+    #[test]
+    fn a_key_goes_to_a_machine_with_this_computers_name() {
+        let comment = |name: Option<&str>| {
+            let file = key_of("RWkey", name);
+            let (first, rest) = file.split_once('\n').unwrap();
+            assert_eq!(rest, "RWkey\n");
+            first.strip_prefix("untrusted comment: ").unwrap().to_string()
+        };
+        assert_eq!(comment(Some("laptop\n")), "laptop");
+        assert_eq!(comment(Some("Alexs-MacBook.local")), "Alexs-MacBook");
+        assert_eq!(comment(Some("lap\u{202e}top\u{ad}\nx")), "laptopx");
+        assert_eq!(comment(Some(&"n".repeat(200))).len(), SHOWN_NAME_MAX);
+        // One without a name is told as another computer there.
+        for none in [None, Some(""), Some(" \n"), Some("\u{3164}"), Some("localhost\n")] {
+            assert_eq!(comment(none), "minisign public key");
+        }
+        assert!(computer_name().is_some_and(|name| !name.trim().is_empty()));
     }
 
     #[test]

@@ -108,8 +108,8 @@ jobs:
       - name: ./ob lint
         run: ./ob lint
 
-      # Each release's default settings are in the image of those after it
-      # (ADR 1362): a new tag's are missing until they are added.
+      # The default settings of the releases that kept no record of them are
+      # in the image (ADR 1362).
       - name: ./ob earlier-settings --check
         run: |
           git fetch --depth 1 origin 'refs/tags/v*:refs/tags/v*'
@@ -331,6 +331,7 @@ jobs:
             udftools udfclient genisoimage
             sbsigntool osslsigncode efitools python3-cryptography
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       # The tests of the web console's scripts run on Node.
       - uses: actions/setup-node@v4
@@ -759,7 +760,7 @@ jobs:
 
   # A pull request runs the boot tests its changes reach (ADR 0421), on
   # as many machines as they need; main and the nightly run run them all
-  # on thirty-two. --shard gives each the same amount of work by the
+  # on thirty-six. --shard gives each the same amount of work by the
   # times in tools/xtask/src/test/times.txt.
   boot:
     name: Boot tests (${{ matrix.shard }}/${{ needs.scope.outputs.boot-parts }})
@@ -1372,7 +1373,7 @@ jobs:
             # speaks, to the developer site it holds, or to `ob sdk`. What
             # else the packages hold, such as the C library, changes often
             # and seldom breaks them: the nightly run tries it.
-            echo "sdk=$(needs '^(userspace/programs/(sdk|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
+            echo "sdk=$(needs '^(userspace/programs/(sdk|games|bundle-feed|dkv|manifest|mcp|tuf|dukui|patches)/|userspace/targets/|ports/rust-|docs/developer/|tools/xtask/src/(sdk|developer)|rust-toolchain\.toml)')"
             # A pull request of documentation alone builds the developer site
             # when it changes a chapter of the handbook that is a page there.
             # Every other one builds it in the unit job.
@@ -1405,7 +1406,7 @@ jobs:
       # A pull request's boot tests are those its changes reach, compared
       # with main's commit under the merge commit, and the number of
       # machines they need; ob lists each changed file and what it adds.
-      # Everything else runs all of them on thirty-two (MOST_PARTS in
+      # Everything else runs all of them on thirty-six (MOST_PARTS in
       # test/affected.rs, whose unit test reads the number here), and a
       # pull request of documentation alone runs none.
       - name: Choose the boot tests
@@ -1418,7 +1419,7 @@ jobs:
           elif [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             ./ob test boot --affected HEAD^1 --plan | tee -a "$GITHUB_OUTPUT"
           else
-            printf 'parts=32\nshards=[%s]\n' "$(seq -s, 1 32)" | tee -a "$GITHUB_OUTPUT"
+            printf 'parts=36\nshards=[%s]\n' "$(seq -s, 1 36)" | tee -a "$GITHUB_OUTPUT"
           fi
 
       # A pull request runs the benchmarks when its changes reach what
@@ -1835,9 +1836,10 @@ jobs:
           - name: Windows
             os: windows-2025
     runs-on: ${{ matrix.os }}
-    # Windows takes about an hour: DukUI is built for each profile, for
-    # Dukovo and for the host, and once more with the Action's own SDK.
-    timeout-minutes: 90
+    # Windows takes about an hour and a half: DukUI is built for each
+    # profile, for Dukovo and for the host, and once more with the Action's
+    # own SDK.
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
@@ -1894,10 +1896,14 @@ jobs:
             --no-fail-fast -p app-watch -p dukui-host --features dukui-host/window \
             --config "resolver.lockfile-path='$lock'" --target-dir "$RUNNER_TEMP/dukovo-target"
 
-      # The Action is used further down, as an app's own workflow does it.
+      # The Action is used further down, as an app's own workflow does it,
+      # and the games are taken without the file that gives them the tree's
+      # DukUI.
       - name: Remove the source tree
         run: |
           mv tree/userspace/programs/sdk/setup-dukovo setup-dukovo
+          mkdir "$RUNNER_TEMP/games"
+          mv tree/userspace/programs/games/* "$RUNNER_TEMP/games/"
           rm -rf tree
 
       - name: Set up the SDK
@@ -1940,7 +1946,8 @@ jobs:
           cd "$RUNNER_TEMP/apps"
           dukovo new fresh-app
           dukovo new fresh-command --kind command
-          for sample in clock hello-http markdown notes pictures preferences tasks wordcount; do
+          dukovo new fresh-game --kind game
+          for sample in clock comet hello-http markdown notes pictures preferences tasks wordcount; do
             dukovo new "$sample" --from "$sample"
           done
           for app in *; do
@@ -1954,6 +1961,22 @@ jobs:
               # are left out: the macro of #[dukui::test(machine)] names each
               # on_a_dukovo.
               dukovo test -- --skip on_a_dukovo
+            )
+            echo "::endgroup::"
+          done
+
+      # The catalog's games are projects of this repository that name nothing
+      # of it (ADR 1320): out of it, each is built as anyone's app is.
+      - name: The games
+        if: matrix.name == 'Linux'
+        run: |
+          for game in "$RUNNER_TEMP"/games/*; do
+            echo "::group::$(basename "$game")"
+            (
+              cd "$game"
+              dukovo check
+              dukovo pack
+              dukovo test
             )
             echo "::endgroup::"
           done

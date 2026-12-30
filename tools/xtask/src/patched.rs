@@ -191,10 +191,12 @@ mod tests {
             "resvg",
             "simplecss",
             "tiny-skia",
+            "fluent-bundle",
             "fluent-syntax",
             "parley",
             "reedline",
             "image-webp",
+            "smb2",
         ] {
             assert!(crates.iter().any(|krate| krate.name == name), "{name}");
         }

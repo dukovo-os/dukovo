@@ -27,10 +27,10 @@ with made-up arguments would change the machine as it pleased; after each
 example the change's undo is called, and the service the examples use is put
 back as it was found (console.py). It leaves alone the changes at
 LEFT_ALONE: renewing the certificate, the changes that are tried, installing
-an app from the catalogs, the changes of a RAID controller, which the machine
-may have, and those whose examples need what only their own tests set up, as
-the databases', the changes to another account and the others that
-web-console/ansible leaves out do.
+an app from the catalogs, the changes of a RAID controller or a management
+controller, which the machine may have, those of containers, and those whose
+examples need what only their own tests set up, as the databases', the changes
+to another account and the others that web-console/ansible leaves out do.
 
 A request that is refused changes nothing, so the first two runs leave the
 machine as it was. What each run checks of every answer: it is not a 5xx,
@@ -230,11 +230,26 @@ RAID = {
     "storage.raid-clear", "storage.raid-test",
 }
 # Lets a disk go until someone puts it back in or asks for it to be looked for: the example's name may be a
-# disk of the machine.
-DISKS = {"storage.disk-remove"}
+# disk of the machine. Its light can only be put out again where the machine has the disk.
+DISKS = {"storage.disk-remove", "storage.disk-blink"}
+# The changes of a server's management controller: its address, its accounts and its log are the machine's own,
+# and most have no undo. Without a controller they are refused.
+BMC = {
+    "hardware.bmc-address", "hardware.bmc-clock", "hardware.bmc-reset", "hardware.bmc-events-clear",
+    "hardware.bmc-user-add", "hardware.bmc-user-password", "hardware.bmc-user-on", "hardware.bmc-user-off",
+    "hardware.boot-next", "hardware.power-cap", "hardware.asset-tag",
+}
+# The changes to containers, and to the services that run one, need Podman and a container of the example's
+# name. web-console/ansible tries them in a round of their own, and so do the boot test admin-containers and
+# the browser test web-console/containers.
+CONTAINER_OWNERS = ("containers.", "containers-machine.")
+CONTAINER_SERVICES = {
+    "service.container", "service.container-flaws", "service.plan-container", "service.container-check", "service.add-container",
+    "service.remove",
+}
 LEFT_ALONE = (
     {"certificate.renew"} | CATALOG_CHANGES | TRIED | SET_UP | DATABASES | WEBSITES | ACCOUNTS | OTHERS_SET_UP | RAID
-    | DISKS | LINKS
+    | DISKS | BMC | LINKS | CONTAINER_SERVICES
 )
 # The reads the second run leaves alone: lab.missing, which a lab machine offers, runs a command
 # no image has, and is answered 501 (ADM-129) by design, which Schemathesis takes for a server error.
@@ -460,7 +475,7 @@ def main():
             ran = []
             own = set()
             for action in actions:
-                if not action["changes"] or action["id"] in LEFT_ALONE:
+                if not action["changes"] or action["id"] in LEFT_ALONE or action["id"].startswith(CONTAINER_OWNERS):
                     continue
                 output = run_schemathesis(
                     command, folder, document, origin, f"a token that changes, {action['id']}", seed,

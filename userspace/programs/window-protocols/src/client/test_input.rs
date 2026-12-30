@@ -5,7 +5,10 @@
 //! windows the window server told of, and the input it is asked for.
 
 use std::collections::HashMap;
+use std::fs::File;
+use std::io;
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::FileExt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -15,8 +18,8 @@ use wayland_backend::protocol::{Argument, Message};
 use super::{Global, NotSent, bind_with, request, string, text, version};
 use crate::power::State;
 use crate::test_input::{
-    Axis, FINGERS_SINCE, FRAMES_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE, TREE_SINCE,
-    event, request as asks,
+    Axis, FINGERS_SINCE, FRAMES_SINCE, MOUSE_SINCE, POWER_SINCE, TEST_INPUT, TEXT_INPUT_SINCE,
+    TREE_SINCE, event, request as asks,
 };
 
 /// A window the window server told of.
@@ -103,7 +106,7 @@ struct Sees(Mutex<Seen>);
 struct Seen {
     said: WindowsSaid,
     batch: Vec<Change>,
-    /// The pieces of each tree that is being sent.
+    /// Each tree that is being sent, as far as it came.
     parts: HashMap<u32, String>,
     /// The trees that were sent whole, or none for a window that has
     /// none, until the program takes them.
@@ -160,6 +163,17 @@ impl ObjectData for Sees {
                 return None;
             }
             (
+                event::TREE_FILE,
+                [Argument::Uint(number), Argument::Fd(file), Argument::Uint(size)],
+            ) => {
+                // A tree that cannot be read is none, which the test says.
+                if let Ok(tree) = read(file, *size) {
+                    let mut seen = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                    seen.parts.insert(*number, tree);
+                }
+                return None;
+            }
+            (
                 event::TREE,
                 &[
                     Argument::Uint(number),
@@ -210,6 +224,13 @@ impl ObjectData for Sees {
     }
 
     fn destroyed(&self, _object: ObjectId) {}
+}
+
+/// The text that the first `size` bytes of `file` are.
+fn read(file: &OwnedFd, size: u32) -> io::Result<String> {
+    let mut bytes = vec![0; size as usize];
+    File::from(file.try_clone()?).read_exact_at(&mut bytes, 0)?;
+    String::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData.into())
 }
 
 /// `value` in Wayland's fixed point, which has 8 bits after the point;
@@ -352,6 +373,22 @@ impl TestInput {
         self.ask(asks::FINGERS, [distance(dx), distance(dy)])
     }
 
+    /// Has a mouse report that it moved by `dx` counts to the right and
+    /// `dy` down. The window server refuses more than
+    /// [`COUNTS_MOST`](crate::test_input::COUNTS_MOST) either way: the
+    /// error `invalid` ends the connection.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone, or the window server speaks a version
+    /// before the mouse.
+    pub fn mouse(&self, dx: i32, dy: i32) -> Result<(), NotSent> {
+        if version(&self.backend, &self.object) < MOUSE_SINCE {
+            return Err(NotSent::Older);
+        }
+        self.ask(asks::MOUSE, [Argument::Int(dx), Argument::Int(dy)])
+    }
+
     /// Says whether the test wants the windows' trees, which it does until
     /// it says so: while no test does, a window's program does not pay for
     /// describing itself, and [`TestInput::ask_tree`] finds no tree.
@@ -490,7 +527,10 @@ impl TestInput {
 #[cfg(test)]
 mod tests {
     use std::ffi::CString;
+    use std::io::Write;
     use std::os::unix::net::UnixStream;
+
+    use sysapi::memory::MemoryFile;
 
     use super::*;
 
@@ -595,6 +635,27 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_in_a_file_is_as_much_of_it_as_the_event_says() {
+        let file = |held: &str, size: u32| {
+            let mut file = File::from(MemoryFile::new().unwrap().into_fd().unwrap());
+            file.write_all(held.as_bytes()).unwrap();
+            Message {
+                sender_id: ObjectId::null(),
+                opcode: event::TREE_FILE,
+                args: [Argument::Uint(3), Argument::Fd(file.into()), Argument::Uint(size)]
+                    .into_iter()
+                    .collect(),
+            }
+        };
+        let sees = trees_heard(vec![file("{\"root\":1} and more", 10), ended(3, 1, (40, -7))]);
+        let tree = TreeSaid { json: "{\"root\":1}".to_owned(), at: (40, -7) };
+        assert_eq!(taken(&sees, 3), Some(Some(tree)));
+        // One that is shorter than it says is no tree.
+        let sees = trees_heard(vec![file("{}", 10), ended(3, 1, (40, -7))]);
+        assert_eq!(taken(&sees, 3), Some(None));
+    }
+
+    #[test]
     fn a_window_with_no_tree_is_answered_with_none() {
         let sees = trees_heard(vec![ended(9, 0, (0, 0))]);
         assert_eq!(taken(&sees, 9), Some(None));
@@ -652,6 +713,7 @@ mod tests {
         assert_eq!(input.power(State::default()), Err(NotSent::Older));
         assert_eq!(input.fingers(0.0, 4.0), Err(NotSent::Older));
         assert_eq!(input.ask_frames(), Err(NotSent::Older));
+        assert_eq!(input.mouse(1, 0), Err(NotSent::Older));
     }
 
     #[test]

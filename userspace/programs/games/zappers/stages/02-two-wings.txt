@@ -1,0 +1,19 @@
+name: Two Wings
+moves: dips 30
+dives: sides 1
+
+star A 40 215 Kite
+star B 95 125 Dart
+star C 175 135 Dart
+star D 240 235 Prism
+star E 305 135 Dart
+star F 385 125 Dart
+star G 440 215 Kite
+line A B Dart Dart
+line B C Kite
+line C D Dart Dart
+line D E Dart Dart
+line E F Kite
+line F G Dart Dart
+wave loop left D D-C C C-B B B-A A
+wave loop right D-E E E-F F F-G G

@@ -133,7 +133,7 @@ const USAGE: &str =
        bundle forget ID [--for-everyone]
        bundle run [--command NAME | --launcher ID [--task ID]] ID [ARGUMENT...]
        bundle develop FOLDER [--news] [--trace [--data]] [--fresh] [--open FILE]...
-                      [--command NAME] [--release-id] [-- ARGUMENT...]
+                      [--command NAME] [--package | --release-id] [-- ARGUMENT...]
        bundle develop --add-key [--from NAME]
        bundle develop --keys [--json]
        bundle develop --remove-key KEY
@@ -147,6 +147,7 @@ pub(crate) use dkv::MANIFEST;
 
 /// A packed bundle's extension.
 use dkv::EXTENSION;
+use dkv::develop::FromFolder;
 
 /// How many days a feed `bundle feed` signs is good for, unless `--days`
 /// says, and the most it may say; its root is good for a year.
@@ -1439,7 +1440,7 @@ fn list(json: bool) -> Result<i32, Fail> {
         // Only an app of everyone's is asked for tonight.
         let tonight = if row.tonight.is_some() { ", installs tonight" } else { "" };
         let withdrawn = row.withdrawn.as_ref().map_or_default(|w| format!(", {}", w.line(&row.id)));
-        let from = row.developed.as_ref().map_or_default(from_folder);
+        let from = row.developed.as_ref().map_or_default(|in_it| from_folder(&row.id, in_it));
         println!(
             "{:width$}  {:folder_width$}  {:version_width$}  {whose:9}  {:flaws_width$}  \
              {}{from}{}{tonight}{withdrawn}",
@@ -1454,11 +1455,12 @@ fn list(json: bool) -> Result<i32, Fail> {
     Ok(0)
 }
 
-/// What `bundle list` says behind the name of an app that runs from its
-/// developer's folder.
-fn from_folder(developed: &protocol::DevelopedIn) -> String {
+/// What `bundle list` says behind the name of the app `id`, which runs from a
+/// folder.
+fn from_folder(id: &str, developed: &protocol::DevelopedIn) -> String {
     let gone = if developed.there { "" } else { ", which is gone" };
-    format!("{}, from {}{gone}", dkv::develop::DEVELOPING, developed.path)
+    let mark = FromFolder::of(id).unwrap_or(FromFolder::Build).mark();
+    format!("{mark}, from {}{gone}", developed.path)
 }
 
 /// `bundle search WORD...`: the newest version of each bundle the
@@ -2097,9 +2099,13 @@ mod tests {
     #[test]
     fn an_app_that_runs_from_a_folder_is_listed_with_it() {
         let developed = |there| protocol::DevelopedIn { path: "/users/alex/notes".into(), there };
-        assert_eq!(from_folder(&developed(true)), " (developing), from /users/alex/notes");
-        let gone = from_folder(&developed(false));
-        assert_eq!(gone, " (developing), from /users/alex/notes, which is gone");
+        let said = |id: &str, there| from_folder(id, &developed(there));
+        // On a test machine it may have the ID of its release.
+        for id in ["org.example.notes.dev", "org.example.notes"] {
+            assert_eq!(said(id, true), " (developing), from /users/alex/notes");
+        }
+        let gone = said("org.example.notes.dev-package@2", false);
+        assert_eq!(gone, " (package), from /users/alex/notes, which is gone");
     }
 
     #[test]

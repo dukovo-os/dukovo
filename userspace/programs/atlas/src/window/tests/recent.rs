@@ -201,3 +201,14 @@ fn the_row_has_what_fits_and_goes_when_somebody_hides_it() {
     app.settle();
     app.expect(Role::GridCell, "plan.txt");
 }
+
+#[test]
+fn where_each_file_is_has_the_room_that_is_free() {
+    let home = home();
+    let (mut app, ..) = recent(&home);
+    app.resize(1400, 700);
+    app.settle();
+    let mut width = |column| app.find(Role::ColumnHeader, column).place().unwrap()[2];
+    let (folder, opened) = (width("In"), width("Opened"));
+    assert!(folder > 2 * opened, "{folder} and {opened}");
+}

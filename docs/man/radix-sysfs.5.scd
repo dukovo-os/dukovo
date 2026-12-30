@@ -34,7 +34,7 @@ add devices and settings, and settings that can be changed.
 
 _/kernel/version_
 	The kernel's name and version, and the Dukovo release it is part
-	of: *Radix 1.0.0-alpha.1 (Dukovo Server 1.0.0-alpha.1)*. The C library gives the
+	of: *Radix 1.0.0-alpha.2 (Dukovo Server 1.0.0-alpha.2)*. The C library gives the
 	second word as the release, and the whole line as the version, in
 	uname(3)'s *struct utsname*.
 
@@ -584,14 +584,15 @@ _/kernel/firmware/memmap/_*n*_/start_, _end_, _type_
 	*System RAM*, *Reserved*, *ACPI Tables*, *ACPI Non-volatile Storage*
 	or *Unusable memory*. *lsmem*(1) reads it.
 
-_/kernel/fs/btrfs/_*uuid*_/label_, _disks_, _missing_, _behind_, _profiles_, _devices_
+_/kernel/fs/btrfs/_*uuid*_/label_, _disks_, _missing_, _missing\_disks_, _behind_, _profiles_, _devices_
 	A directory for each Btrfs filesystem mounted, named by its ID as
 	Linux's _/sys/fs/btrfs_ names it (*2f3c9a61-0b7e-4d2a-9c11-5e8f0a7d4b23*),
 	and read anew each time a file is opened (ADR 0484): its label, or an
 	empty line; how many disks it has; how many of them are missing,
 	missing at the mount or failed since (ADR 0153), so that it holds a
-	second copy of nothing they held until each is replaced; how many
-	missed changes, which are read last until a scrub catches them up;
+	second copy of nothing they held until each is replaced; the device
+	ID of each of those, one a line, by which *replace*(8) takes it; how
+	many missed changes, which are read last until a scrub catches them up;
 	how its block groups keep their copies; and the disks and partitions
 	it is on now, a name of _/devices_ a line, as Linux's _devices_
 	folder has them, so that anyone may tell which disks a volume uses

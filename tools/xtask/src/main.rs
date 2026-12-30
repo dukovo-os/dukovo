@@ -35,6 +35,8 @@ mod elf;
 mod fixture;
 mod frames;
 mod golang;
+#[cfg(test)]
+mod golden_sizes;
 mod grub;
 mod grub_theme;
 mod identity;
@@ -54,6 +56,7 @@ mod linux_twins;
 mod look;
 mod manuals;
 mod memtest;
+mod names;
 mod npm;
 mod patched;
 mod performance;
@@ -198,8 +201,8 @@ patches."
         "sdk" => {
             "Usage: ./ob sdk
        ./ob sdk --machine
-       ./ob sdk --index --keys <folder> [--serial <number>] [--channel stable|beta]
-       ./ob sdk --local <folder> [--channel stable|beta]
+       ./ob sdk --index --keys <folder> [--serial <number>] [--first | --renew]
+       ./ob sdk --local <folder>
        ./ob sdk --action <folder>
 
 Makes the SDK's packages, which `dukovo` builds apps with where there is no
@@ -215,9 +218,11 @@ developer in with no password. It needs qemu-img. Never use it as a release.
 --index signs the list of what is packed, and of the programs of dukovo in
 out/sdk/programs, into out/sdk/repository, with the keys in the folder:
 root.json, signed by a person, and ROLE.key for each role whose secret is a
-file; --serial adds a YubiKey's release key. --local makes a repository in
-the folder signed with keys made for it, for trying things, and prints the
-variables that have dukovo use it.
+file; --serial adds a YubiKey's release key. The index that is out has to be
+there; --first begins one that lists nothing yet, and --renew signs the one
+that is out for another month. --local makes a repository in the folder,
+signed with keys made for it, for trying things, and prints the variables
+that have dukovo use it.
 
 --action lays out the GitHub Action setup-dukovo in the folder, with the
 SHA-256 of each dukovo in out/sdk/programs, which a job then brings."
@@ -267,8 +272,8 @@ out/sysroot/system/include/radix, builds the ports that changed (see
 (userspace/, for userspace/targets/), places their test image in
 out/sysroot/boot/usertests, and writes the boot archive.
 
-  --debug      Build without optimisation
-  --release    Build with optimisation (the default from dukovo.toml)"
+  --debug      Build with assertions, overflow checks and the lock checker on
+  --release    Build with optimization (the default from dukovo.toml)"
         }
         "wheels" => {
             "Usage: ./ob wheels [<project>]...
@@ -982,10 +987,11 @@ the code of every page and takes the pages' pictures from it.
         "earlier-settings" => {
             "Usage: ./ob earlier-settings [--check]
 
-Writes the default settings that each release from 0.15.0 on shipped, from its
-tag, to userspace/earlier-settings/VERSION. They go with the image, so that an
-update knows a setting that nobody edited from one that the administrator did
-(ADR 1362). Run it after a release is tagged, and commit what it writes.
+Writes the default settings that each release from 0.15.0 to 1.0.0-alpha.1
+shipped, from its tag, to userspace/earlier-settings/VERSION. They go with the
+image, so that an update knows a setting that nobody edited from one that the
+administrator did (ADR 1362). A system of a later release keeps a record of what
+it was shipped, so a new release adds none.
 
 Options:
     --check    Write nothing, and fail if a tag's are missing"

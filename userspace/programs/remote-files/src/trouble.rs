@@ -5,8 +5,9 @@
 //! what went wrong.
 
 use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use file_work::network::{Say, Why};
+use file_work::network::{Say, State, Why};
 use folder_server::Errno;
 
 /// Why there is no connection.
@@ -83,6 +84,13 @@ impl Trouble {
         !matches!(self, Trouble::Failed(_))
     }
 
+    /// How a place stands that this keeps from being reached. Another key
+    /// than the computer had is told to who asks to connect again.
+    #[must_use]
+    pub fn state(&self) -> State {
+        if self.asks_who() { State::AsksWho } else { State::Unreachable }
+    }
+
     /// What is answered to who asked to connect: `name` is the one to sign in
     /// with, and `guests` whether the computer lets guests in.
     #[must_use]
@@ -95,5 +103,24 @@ impl Trouble {
             }
             Trouble::Failed(why) => Say::Failed(why),
         }
+    }
+}
+
+/// The trouble that a place's files had when they connected again by
+/// themselves, which the error of their call does not tell. A clone is the
+/// same.
+#[derive(Clone, Default)]
+pub struct Again(Arc<Mutex<Option<Trouble>>>);
+
+impl Again {
+    /// Notes how the last try ended.
+    pub fn note(&self, trouble: Option<Trouble>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = trouble;
+    }
+
+    /// The trouble of the last try, once.
+    #[must_use]
+    pub fn take(&self) -> Option<Trouble> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 }

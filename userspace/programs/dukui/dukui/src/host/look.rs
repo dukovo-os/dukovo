@@ -2,8 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 //! The person's look as a window's environment: the tokens of the scheme
-//! that shows, as windowd resolved them, and the built-in theme's tokens
-//! of the other two for `.scheme(..)` regions; the text size; the reading
+//! that shows, as windowd resolved them; the text size; the reading
 //! direction of the person's first language; and the desktop style,
 //! Horizon until the look carries one.
 //!
@@ -16,7 +15,7 @@ use dukui_platform::Look;
 use dukui_tokens::Resolved;
 
 use crate::log;
-use crate::style::Scheme;
+use crate::style::built_in;
 use crate::time::settings;
 use crate::window_tree::env::{Env, Shared};
 
@@ -26,11 +25,6 @@ use crate::window_tree::env::{Env, Shared};
 pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     hold(look, shared);
     let mut env = Env::new(look.scheme, Rc::new(tokens(look)), shared);
-    for scheme in [Scheme::Dark, Scheme::Light, Scheme::HighContrast] {
-        if scheme != look.scheme {
-            env.add_scheme(scheme, Rc::new(built_in(scheme).clone()));
-        }
-    }
     env.scale = scale;
     env.window_color = look.window_color;
     env.text_size = text_size(look);
@@ -51,7 +45,10 @@ pub(super) fn without_windows(look: &Look, shared: &mut Shared) {
 pub(super) fn hold(look: &Look, shared: &mut Shared) {
     shared.set_languages(&look.languages);
     shared.set_formats(&look.formats);
-    settings::report(&look.formats, look.measurement, look.temperature);
+    // As for the formats themselves, the first language says what they don't.
+    let formats = Some(&look.formats).filter(|formats| !formats.is_empty());
+    let formats = formats.or(look.languages.first()).map_or("", String::as_str);
+    settings::report(formats, look.measurement, look.temperature);
     crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency, text_size(look));
 }
 
@@ -76,18 +73,11 @@ fn tokens(look: &Look) -> Resolved {
     })
 }
 
-fn built_in(scheme: Scheme) -> &'static Resolved {
-    match scheme {
-        Scheme::Dark => Resolved::built_in(),
-        Scheme::Light => Resolved::built_in_light(),
-        Scheme::HighContrast => Resolved::built_in_high_contrast(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use dukui_tokens::Token;
 
+    use crate::style::Scheme;
     use crate::window_tree::env::Direction;
 
     use super::*;

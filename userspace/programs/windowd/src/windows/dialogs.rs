@@ -174,20 +174,21 @@ impl Windows {
     }
 
     /// The window `window` is fastened to, and the one that is fastened
-    /// to, and so on: the window that comes forward, moves and
-    /// minimizes for it. A window that is not attached is its own.
+    /// to, and so on, or the tab in front of the frame that is in: the
+    /// window that comes forward, moves and minimizes for it. A window that
+    /// is not attached and alone in its frame is its own.
     pub fn holder(&self, window: &Window) -> Window {
         let mut holder = window.clone();
         while let Some(framed) = self.framed(&holder).filter(|framed| framed.attached()) {
             let Some(parent) = framed.parent.clone() else { break };
             holder = parent;
         }
-        holder
+        self.front_tab(&holder).clone()
     }
 
     /// The first of the windows that `window` is a dialog of, and is a
     /// dialog of, and so on.
-    pub(super) fn root(&self, window: &Window) -> Window {
+    pub fn root(&self, window: &Window) -> Window {
         let mut root = window.clone();
         while let Some(parent) = self.parent(&root) {
             root = parent.clone();
@@ -301,11 +302,13 @@ impl Windows {
         }
     }
 
-    /// Shows `window` again, with the windows it is a dialog of and
+    /// Shows `window` again, or the tab in front of its frame, with the
+    /// windows it is a dialog of and
     /// their dialogs, each that is minimized where it was, the dialogs
     /// in front of their windows.
     pub(super) fn unminimize_family(&mut self, window: &Window) {
-        for window in self.family_of(&self.root(window)) {
+        let root = self.root(window);
+        for window in self.family_of(self.front_tab(&root)) {
             let Some(index) = self.framed.iter().position(|framed| framed.window == window) else {
                 continue;
             };
@@ -317,7 +320,7 @@ impl Windows {
 
     /// Brings to the front the window `window` is fastened to, and its
     /// dialogs in front of it.
-    pub(super) fn raise_family(&mut self, window: &Window) {
+    pub fn raise_family(&mut self, window: &Window) {
         for window in self.family_of(&self.holder(window)) {
             self.space.raise_element(&window, false);
         }

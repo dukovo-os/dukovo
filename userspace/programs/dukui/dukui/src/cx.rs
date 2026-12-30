@@ -31,7 +31,7 @@ use crate::chain::{Chain, DialogKind};
 use crate::clipboard::{self, Calls, ClipboardData, DataKind, PasteError};
 use crate::command::{AnyCommand, Returns};
 use crate::context;
-use crate::document::ToOpen;
+use crate::document::{Document, ToOpen};
 use crate::drag::DropData;
 use crate::emoji::Pick;
 use crate::feedback::{Feedback, Haptic, Sound};
@@ -52,10 +52,13 @@ use crate::print::PrintOutcome;
 use crate::rng::Rng;
 use crate::runtime::{Ask, PrintAsk};
 use crate::sign_in::SignInCall;
+use crate::stored::{self, StoredFile, Turn};
 use crate::task::{Handing, Inbox, MadeIn, Progress, Sender, Spawning, TaskRecord};
 use crate::time::{Date, settings::time_settings};
 use crate::window::{IntoWindow, MakeRoot, UniqueKey, WindowCall, WindowId};
-use crate::{Commands, Component, DateTime, NewId, Origin, Priority, Reason, Report, Text, Url};
+use crate::{
+    Commands, Component, DateTime, FileError, NewId, Origin, Priority, Reason, Report, Text, Url,
+};
 
 /// What a `cx` holds for one `run` or `start`, and what it gathers.
 pub(crate) struct CxCore {
@@ -65,6 +68,8 @@ pub(crate) struct CxCore {
     pub(crate) command: Option<&'static str>,
     pub(crate) returns: Option<Returns>,
     pub(crate) now: DateTime,
+    /// The clock of spans as the batch began.
+    pub(crate) steady: std::time::Duration,
     pub(crate) rng: Rng,
     /// The priority of the tasks spawned here that ask for none.
     pub(crate) priority: Priority,
@@ -101,6 +106,8 @@ pub(crate) struct CxCore {
     pub(crate) shell_asks: Vec<ShellRequest>,
     /// What was asked about the windows of other programs.
     pub(crate) window_asks: Vec<WindowAsk>,
+    /// What docd is to ask an administrator or a program of the system.
+    pub(crate) administrator_asks: Vec<crate::runtime::administrator::Asks>,
     /// What was asked of the permissions and of Settings.
     pub(crate) permission_calls: Vec<PermissionCall>,
     /// The kinds of permission asked for, those answered at once included,
@@ -139,6 +146,7 @@ impl CxCore {
             command: None,
             returns: None,
             now,
+            steady: std::time::Duration::ZERO,
             rng,
             priority,
             inbox,
@@ -162,6 +170,7 @@ impl CxCore {
             links: Vec::new(),
             shell_asks: Vec::new(),
             window_asks: Vec::new(),
+            administrator_asks: Vec::new(),
             permission_calls: Vec::new(),
             #[cfg(feature = "testing")]
             permissions_asked: Vec::new(),
@@ -273,6 +282,8 @@ pub(crate) enum UiCall {
     /// With the point of the window to open it at, if it is not to open as
     /// the Menu key opens it.
     ShowMenu(ElementKey, Option<Point>),
+    /// Record what the element draws, for its picture.
+    Picture(ElementKey, picture::Take),
     Announce(Text),
     PickEmoji(Pick),
     Choose(Box<Ask>),
@@ -292,7 +303,8 @@ impl UiCall {
             | UiCall::Reveal { list: name, .. }
             | UiCall::ScrollTo { name, .. }
             | UiCall::EditRow { list: name, .. }
-            | UiCall::ShowMenu(name, _) => Some(name),
+            | UiCall::ShowMenu(name, _)
+            | UiCall::Picture(name, _) => Some(name),
             UiCall::Announce(_)
             | UiCall::Choose(_)
             | UiCall::Chosen(..)
@@ -458,9 +470,29 @@ macro_rules! shared_calls {
 
             /// The instant the current batch began, the same for every
             /// command of the batch.
+            ///
+            /// It is the computer's clock, which the person or the network
+            /// sets, forward and back: right for the date of a note, and wrong
+            /// for how long something took or is to last. For how long it took
+            /// compare two of [`steady`](Self::steady); for a thing to happen
+            /// after a while give `subscriptions` an [`after`](crate::after)
+            /// or an [`every`](crate::every).
             #[must_use]
             pub fn now(&self) -> DateTime {
                 self.core.now
+            }
+
+            /// The instant the current batch began on a clock that only goes
+            /// forward, which nobody sets: what one of them takes from a
+            /// later one is how long went by between their batches, such as
+            /// the time a game took. It counts from a start that says
+            /// nothing, so it is not kept beyond the app's run. In a test
+            /// [`TestApp::advance`](crate::testing::TestApp::advance) moves
+            /// it and [`TestApp::set_now`](crate::testing::TestApp::set_now)
+            /// does not.
+            #[must_use]
+            pub fn steady(&self) -> std::time::Duration {
+                self.core.steady
             }
 
             /// The person's local date at the instant the current batch
@@ -595,12 +627,26 @@ macro_rules! shared_calls {
                 self.core.chain.origin()
             }
 
+            /// The app that the client is or runs in whose call began the
+            /// chain, as the system knows it: none for another program, and
+            /// for a chain that no client's call began. Only a program of
+            /// the system is told. What it does for an app beyond its
+            /// sandbox it holds to what that app may do itself.
+            #[must_use]
+            pub fn client_app(&self) -> Option<&crate::ClientApp> {
+                self.core.chain.call()?.client.app.as_ref()
+            }
+
             /// Runs `future` on DukUI's async runtime, after the frame
             /// that shows this command's change (at once in `start`), and
             /// sends its output back here as the command `make` builds
             /// from it, or from anything the output converts into with
             /// `Into`, as a `Carried<T>` field takes a `T`. The future
             /// is `Send + 'static`: what it uses moves into it.
+            ///
+            /// The task is canceled when the component or model that spawned
+            /// it ends and when the app quits, unless it has
+            /// [`latest`](crate::Spawning::latest).
             pub fn spawn<F, V>(
                 &mut self,
                 future: F,
@@ -660,6 +706,11 @@ macro_rules! shared_calls {
             /// call that blocks, a library doing its own input and
             /// output), on the app's blocking pool, and sends its output
             /// back as [`spawn`](Self::spawn) does.
+            ///
+            /// An app that quits waits only for tasks with
+            /// [`latest`](crate::Spawning::latest), so what must not be
+            /// lost, such as a file that `work` writes, has it:
+            /// `cx.spawn_blocking(work, make).latest("save")`.
             pub fn spawn_blocking<W, O, V>(
                 &mut self,
                 work: W,
@@ -717,6 +768,49 @@ macro_rules! shared_calls {
             ) {
                 let spawned = self.core.tasks.len();
                 self.core.cancels.push((spawned, ElementKey::new(key), Some(reason.reason())));
+            }
+
+            /// Writes `value` as its type's file in `folder`, such as
+            /// [`app::data_folder()`](crate::app::data_folder), off the UI
+            /// thread, and sends the command `make` builds from how it went.
+            /// The app does not quit before it is written.
+            ///
+            /// A file is written once at a time. A value that waits for that
+            /// gives way to a newer one of the same file, and no command
+            /// tells of it.
+            ///
+            /// [`stored::write`](crate::stored::write) says what stays in
+            /// the file and what can go wrong. A model of
+            /// [`App::stored`](crate::App::stored) is written by itself.
+            pub fn write_stored<V: StoredFile>(
+                &mut self,
+                folder: impl Into<PathBuf>,
+                value: V,
+                make: impl FnOnce(Result<(), FileError>) -> T::Command + 'static,
+            ) {
+                let folder = folder.into();
+                let (file, today) = ((V::NAME, folder.clone()), self.today());
+                let refused = context::refused_writes();
+                let write = move || match refused {
+                    Some(kind) => Err(FileError::of(kind)),
+                    None => stored::write_on(today, &folder, &value),
+                };
+                self.spawn_blocking(write, make).latest(file);
+            }
+
+            /// Has the app's stored models take what another program wrote in
+            /// their files. DukUI looks by itself before it writes one and
+            /// when the person comes back to the app, so this is for a time
+            /// that only the app knows of: it took a
+            /// [`Turn`](crate::stored::Turn).
+            pub fn read_stored_again(&mut self) {
+                context::look_at_stored();
+            }
+
+            /// Lets go of `turn` once everything the app still writes is on
+            /// the disk, its stored models too, or could not be written.
+            pub fn let_go(&mut self, turn: Turn) {
+                context::let_go(turn);
             }
 
             /// Reports how far this command's own work has come, from 0
@@ -884,6 +978,13 @@ impl CxCore {
         self.open_made(MadeWindow::of(window.into_window()))
     }
 
+    /// Opens a window with a new document that holds `value`.
+    fn open_new<D: Document>(&mut self, value: D) {
+        let window = context::desk().and_then(|desk| desk.window_with(Box::new(value), self.now));
+        let window = window.expect("the app has documents of this type: `App::documents` in main");
+        self.open_made(window);
+    }
+
     /// Opens a window whose component's type is not known, as
     /// [`Core::open_window`] does.
     fn open_made(&mut self, MadeWindow { component, make, spec }: MadeWindow) -> WindowId {
@@ -899,7 +1000,7 @@ impl CxCore {
         // What a client's command makes a window of is the client's.
         let marks = self.chain.leaves(self.what(), self.now);
         let make: MakeRoot = Box::new(move |runtime| runtime.made_with(marks, make));
-        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec, origin }));
+        self.ui.push(UiCall::Window(WindowCall::Open { id, make, spec: Box::new(spec), origin }));
         id
     }
 }
@@ -933,6 +1034,17 @@ impl<T: Component> Cx<T> {
     pub fn new_document(&mut self) {
         let desk = context::desk().expect("the app has documents: `App::documents` in main");
         self.core.open_made(desk.window_of_new());
+    }
+
+    /// Opens a window with a new document that holds `value`, which no file
+    /// has yet: what the app made of another document, say.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
     }
 
     /// Brings the window `id` forward, if it is open.
@@ -999,6 +1111,17 @@ impl<T: Component> Cx<T> {
         self.core.ui.push(UiCall::Window(WindowCall::Undo));
     }
 
+    /// Runs `standard` where the keyboard is in the window this component
+    /// is in, as its key does: for a button that opens the find bar of the
+    /// editor that `cx.focus` names. Nothing happens where nothing takes it.
+    /// It is the person's to ask for, so a command no person began asks for
+    /// nothing.
+    pub fn run_standard(&mut self, standard: crate::Standard) {
+        if self.core.chain.origin().is_person() {
+            self.core.ui.push(UiCall::Window(WindowCall::Standard(standard)));
+        }
+    }
+
     /// Closes the window this component is in, once the batch is done and
     /// with nothing asked: the window's Close command, which may ask about
     /// changes not saved, calls it when the window may go.
@@ -1025,7 +1148,9 @@ impl<T: Component> Cx<T> {
     }
 
     /// Moves the keyboard focus to the element named `name` with `.id`,
-    /// in the rebuilt view.
+    /// in the rebuilt view of this component. A part names its own: send it
+    /// a command that calls this. A name that nothing has leaves the focus
+    /// where it is, and fails a test.
     pub fn focus<N: Hash + Eq + fmt::Debug + 'static>(&mut self, name: N) {
         self.core.ui.push(UiCall::Focus(ElementKey::new(name)));
     }
@@ -1192,6 +1317,17 @@ impl<T: Model> ModelCx<T> {
         self.core.open_window(window)
     }
 
+    /// Opens a window with a new document that holds `value`, as
+    /// [`Cx::new_document_with`] does: for a command that a client sends.
+    ///
+    /// # Panics
+    ///
+    /// In an app whose [`App::documents`](crate::App::documents) are of
+    /// another type.
+    pub fn new_document_with<D: Document>(&mut self, value: D) {
+        self.core.open_new(value);
+    }
+
     /// Says this command changed the item of `key`, for `changed_keys`
     /// subscribers and for a client's mark (section 18.2).
     pub fn touched<K>(&mut self, key: K)
@@ -1232,7 +1368,9 @@ impl<T: Model> ModelCx<T> {
     }
 }
 
+mod administrator;
 mod chooser;
+pub(crate) mod picture;
 mod print;
 #[cfg(test)]
 mod tests;

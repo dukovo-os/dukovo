@@ -49,8 +49,9 @@ turn:
 
 . what you chose
 . what an administrator chose for everyone
-. the programs of Dukovo's own: *atlas*(1) shows pictures, texts and archives in
-  its preview
+. the programs of Dukovo's own, one that changes such files before one that only
+  shows them: *text-editor*(1) opens texts, and *atlas*(1) shows pictures and
+  archives in its preview
 . of your apps, the one that was installed first
 
 An app that opens the very kind goes before one that opens what it is a kind
@@ -63,7 +64,8 @@ a program of the terminal opens files by itself only if you chose it.
 *--with* _app_
 	Open all of them with _app_, whichever app they would open with. _app_ is
 	a bundle's ID or its last part, the name people call the app, or, of a
-	bundle with several, _ID/LAUNCHER_. A program of Dukovo's is named by
+	bundle with several, _ID/LAUNCHER_. One that runs from its developer's
+	folder is _notes-dev_ (*bundle*(1), DEVELOPING). A program of Dukovo's is named by
 	its word, as *nano*. An app that does not say that it opens the kind gets
 	the files all the same.
 
@@ -121,5 +123,5 @@ $ open --with nano /users/dana/backup.sh
 
 # SEE ALSO
 
-*atlas*(1), *bundle*(1), *nano*(1), *trash*(1), *manifest.json*(5), *types*(5),
+*atlas*(1), *bundle*(1), *nano*(1), *text-editor*(1), *trash*(1), *manifest.json*(5), *types*(5),
 *bundled*(8), *docd*(8)

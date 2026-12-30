@@ -42,6 +42,26 @@ fn walks() -> Walks {
     walks
 }
 
+/// Has docd find all of the text of notes.txt, which is short: no line at
+/// its end says that it goes on.
+fn short_notes(walks: &Walks) {
+    let text = Colored { text: "Take the bus at ten\n".into(), ..Colored::default() };
+    let path = format!("{}/notes.txt", walks.home.path("walks"));
+    walks.insides.put(path, Preview { text: Some(text), ..Preview::default() }, Vec::new());
+    walks.home.long_ago("walks/notes.txt");
+}
+
+/// Waits until the text of notes.txt shows in the window of files.
+fn shows_the_notes(walks: &mut Walks) {
+    let begun = Instant::now();
+    while !walks.app.has(Role::TextField, "notes.txt") {
+        assert!(begun.elapsed() < PATIENCE, "the text of the file does not show");
+        thread::sleep(Duration::from_millis(10));
+        walks.app.settle();
+    }
+    walks.app.check_accessibility();
+}
+
 /// Chooses the file `name` and opens its preview.
 fn preview(walks: &mut Walks, name: &str) {
     walks.app.click(Role::Row, name);
@@ -191,18 +211,24 @@ fn the_wheel_zooms_to_the_pointer_and_a_large_photo_is_moved_with_it() {
 #[test]
 fn the_last_column_is_the_preview() {
     let mut walks = walks();
-    walks.home.long_ago("walks/notes.txt");
+    short_notes(&walks);
     walks.app.press("ctrl+9");
     walks.app.settle();
     walks.app.click(Role::ListItem, "notes.txt");
-    walks.app.settle();
-    let begun = Instant::now();
-    while !walks.app.has(Role::TextField, "notes.txt") {
-        assert!(begun.elapsed() < PATIENCE, "the text of the file does not show");
-        thread::sleep(Duration::from_millis(10));
-        walks.app.settle();
-    }
-    walks.app.check_accessibility();
+    shows_the_notes(&mut walks);
+    // It takes the room of the column.
+    let [_, _, width, height] = walks.app.find(Role::TextField, "notes.txt").place().unwrap();
+    assert!(width > 300 && height > 200, "the text has {width} by {height}");
+}
+
+#[test]
+fn the_pane_at_the_side_shows_a_text_that_does_not_go_on() {
+    let mut walks = walks();
+    short_notes(&walks);
+    walks.app.press("F7");
+    walks.app.click(Role::Row, "notes.txt");
+    shows_the_notes(&mut walks);
+    walks.app.find(Role::Group, "Preview").snapshot("preview-pane-text");
 }
 
 #[test]

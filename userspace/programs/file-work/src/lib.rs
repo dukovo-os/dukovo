@@ -42,6 +42,7 @@ pub mod versions;
 // DukUI needs the other modules on every system that previews an app.
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod wire;
+pub mod write;
 
 /// The folder a path is in and its last part. None for `/`, for a path that
 /// is not absolute, and for one with an empty, `.` or `..` part: such a

@@ -9,13 +9,17 @@ use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 use std::time::Instant;
 
-use dukui_platform::{Claim, Event, Look, PlatformError, WindowColor};
+use dukui_platform::{Claim, Event, Look, Offer, PlatformError, WindowColor};
 use dukui_render::golden;
 use dukui_render::tiles::{CallingThread, Renderer};
+use window_protocols::drag::FILES_KIND;
 
 use super::{TestApp, screen};
 use crate::access::Role;
+use crate::clipboard::ClipboardData;
 use crate::element::{Element, IntoElement};
+use crate::file::FileRef;
+use crate::file::service::stand_in::StandIn;
 use crate::layout::{Length, Point, Rect, Size};
 use crate::menu::item;
 use crate::render::Painter;
@@ -90,6 +94,7 @@ enum BarCommand {
     Told(ShellEvent),
     Raise,
     Quiet,
+    Offer(Arc<Offer>),
 }
 
 impl Commands for BarCommand {
@@ -101,6 +106,7 @@ impl Commands for BarCommand {
             BarCommand::Told(_) => "bar.told",
             BarCommand::Raise => "bar.raise",
             BarCommand::Quiet => "bar.quiet",
+            BarCommand::Offer(_) => "bar.offer",
         }
     }
 
@@ -167,6 +173,9 @@ impl Component for Bar {
             // Of the app's own work, which may not.
             BarCommand::Told(ShellEvent::Launched { .. }) => cx.run_next(BarCommand::Raise),
             BarCommand::Raise => cx.ask_shell(ShellRequest::Activate(9)),
+            BarCommand::Offer(offer) => {
+                cx.ask_shell(ShellRequest::OfferCopy { offer, instead: Some(4) });
+            }
             BarCommand::Told(ShellEvent::Windows(_)) => {
                 cx.announce(Text::verbatim("Other windows"));
             }
@@ -345,6 +354,32 @@ fn what_the_window_server_tells_shows_and_what_the_person_presses_asks_it() {
     let lines = log::take();
     let refused = |line: &String| line.starts_with("Activate(9) was refused");
     assert!(lines.iter().any(refused), "{lines:?}");
+}
+
+#[test]
+fn files_that_the_desktop_offers_again_go_by_a_ticket() {
+    let docd = StandIn::new(false);
+    let file = docd.file("notes.txt", b"notes");
+    let mut app = desktop();
+    app.start();
+    app.engine_mut().host.runtime_mut().hand_over_by(Some(docd.service.clone()));
+    app.shell_asked();
+    let mut offered = |data: ClipboardData| {
+        // What the desktop keeps of a copy is its bytes.
+        app.run(BarCommand::Offer(Arc::new(data.offer())));
+        match app.shell_asked().remove(0).0 {
+            ShellRequest::OfferCopy { offer, instead: Some(4) } => offer,
+            other => panic!("{other:?}"),
+        }
+    };
+    let offer = offered(ClipboardData::files([FileRef::at(&file)]));
+    assert_eq!(offer.kinds(), [FILES_KIND, "text/uri-list"]);
+    assert_eq!(docd.asked(), [], "a ticket is made when it is asked for");
+    let ticket = String::from_utf8(offer.bytes(FILES_KIND).unwrap().get().to_vec()).unwrap();
+    let taken = docd.service.take(ticket, false).unwrap();
+    assert_eq!(taken[0].place(), file);
+    let text = offered(ClipboardData::text("a note"));
+    assert!(!text.kinds().contains(&FILES_KIND.to_owned()));
 }
 
 #[test]

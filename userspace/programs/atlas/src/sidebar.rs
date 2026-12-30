@@ -15,7 +15,7 @@ use dukui::prelude::*;
 use file_kit::drives::Drive;
 use file_kit::list::{Folder, News, Phase};
 use file_kit::order::Order;
-use file_kit::places::{Where, phone_of};
+use file_kit::places::{self, Where, phone_of};
 use file_kit::search::Search;
 use file_kit::views::View;
 use file_work::join;
@@ -67,8 +67,14 @@ pub enum OnSidebar {
     News(String, News),
     /// A reader of the Trash did.
     TrashNews(News),
-    /// A row was pressed.
+    /// A row was pressed, or Enter or Space opens it.
     Press(Row),
+    /// The keyboard came to a row.
+    Walk(Row),
+    /// The keyboard came into the sidebar, or left it.
+    Keyboard(bool),
+    /// The favorites with these paths have no folder there.
+    Gone(Vec<String>),
     /// A row was pressed with the middle button.
     Middle(Row),
     /// These rows show what is beneath them.
@@ -88,13 +94,25 @@ pub struct Sidebar {
     read: BTreeMap<String, Folder>,
     /// The Trash, for how many things are in it.
     trash: Option<Folder>,
+    /// The row that the keyboard came to last.
+    pub at: Option<Row>,
+    /// Whether the sidebar has the keyboard.
+    pub has_keyboard: bool,
+    /// The paths of the favorites whose folder is not there.
+    pub gone: Vec<String>,
 }
 
 impl Sidebar {
     /// One that knows nothing yet.
     #[must_use]
     pub fn new() -> Sidebar {
-        Sidebar { read: BTreeMap::new(), trash: None }
+        Sidebar {
+            read: BTreeMap::new(),
+            trash: None,
+            at: None,
+            has_keyboard: false,
+            gone: Vec::new(),
+        }
     }
 
     /// Reads the home and the Trash, and follows them.
@@ -245,6 +263,10 @@ pub fn row_of(at: &Where, common: &Common) -> Option<Row> {
     }
     if common.others().place(path).is_some() {
         return Some(Row::Place(path.as_str().into()));
+    }
+    // A computer has no row of its own, and belongs under Network.
+    if places::computer_of(path).is_some() {
+        return Some(Row::Network);
     }
     let drive = common.drives().all().iter().find(|drive| drive.path() == Some(path));
     if let Some(drive) = drive {

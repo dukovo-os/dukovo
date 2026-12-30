@@ -456,6 +456,43 @@ fn fingers_that_go_too_far_or_by_no_number_end_the_connection() {
 }
 
 #[test]
+fn a_mouse_that_reports_often_is_heard_report_by_report() {
+    let (mut world, program, tester) = with_window();
+    let (left, top) = middle((320, 200));
+    let (x, y) = (f64::from(left + 10), f64::from(top + 10));
+    send(&mut world, &tester, move |driver| driver.input().pointer_to(x, y).unwrap()).unwrap();
+    world.heard(&program, |heard| matches!(heard, Heard::Enter(..)));
+    world.ask(&program, window_test::Client::hear_mouse).unwrap();
+    world.told(&program);
+    send(&mut world, &tester, |driver| {
+        for _ in 0..100 {
+            driver.input().mouse(1, 0).unwrap();
+        }
+    })
+    .unwrap();
+    let told = world.told(&program);
+    let counts = |heard: &Heard| match heard {
+        Heard::Mouse { counts, .. } => Some(*counts),
+        _ => None,
+    };
+    assert_eq!(told.iter().filter_map(counts).collect::<Vec<_>>(), [(256, 0); 100]);
+}
+
+#[test]
+fn a_mouse_that_reports_more_than_a_mouse_can_ends_the_connection() {
+    let sends: [Ask; 2] = [
+        |driver| driver.input().mouse(32_768, 0).unwrap(),
+        |driver| driver.input().mouse(0, i32::MIN).unwrap(),
+    ];
+    for send_it in sends {
+        let (mut world, _program, tester) = with_window();
+        let refused = send(&mut world, &tester, send_it);
+        let Err(Error::Refused(why)) = refused else { panic!("not refused: {refused:?}") };
+        assert!(why.contains("a mouse reports"), "{why}");
+    }
+}
+
+#[test]
 fn a_second_driver_is_told_of_the_windows_that_are_there_and_the_first_still_hears() {
     let (mut world, _program, tester) = with_window();
     let other = start(&mut world);
@@ -748,22 +785,30 @@ fn a_window_that_comes_after_the_test_is_asked_for_its_tree_once_described() {
 }
 
 #[test]
-fn a_big_tree_comes_in_parts_that_fit_a_message_and_is_joined_by_the_driver() {
+fn a_tree_that_is_more_than_a_socket_holds_comes_whole() {
     let mut world = World::one_screen();
     let program = world.describing(7);
     let tester = start(&mut world);
     world.settle();
-    // A name of multi-byte characters, so that a part ends at the end
-    // of one.
-    let name = "é".repeat(3000);
-    let update = format!(
-        r#"{{"root":1,"nodes":[{{"id":1,"role":"window","name":"{name}","at":[0,0,1,1]}}]}}"#
+    let name = "n".repeat(200);
+    let ids: Vec<u32> = (2..3002).collect();
+    let node = |id: &u32| format!(r#"{{"id":{id},"role":"label","name":"{name}"}}"#);
+    let window = format!(
+        r#"{{"id":1,"role":"window","name":"Notes","at":[0,0,320,200],"children":{ids:?}}}"#
     );
-    world.ask(&program, move |client| client.update(&update, None).unwrap());
+    // As many updates as it takes, since each file has at most 256 KiB.
+    let mut updates = vec![format!(r#"{{"root":1,"nodes":[{window}]}}"#)];
+    updates.extend(ids.chunks(1000).map(|ids| {
+        let nodes: Vec<String> = ids.iter().map(node).collect();
+        format!(r#"{{"nodes":[{}]}}"#, nodes.join(","))
+    }));
+    for update in updates {
+        world.ask(&program, move |client| client.update(&update, None).unwrap());
+    }
     world.settle();
     windows_of(&mut world, &tester, 1);
     let tree = tree_of(&mut world, &tester, 1).unwrap().expect("no tree");
-    assert_eq!(nodes(&tree.json)[0]["name"], name.as_str());
+    assert_eq!(nodes(&tree.json).len(), 3001);
 }
 
 #[test]

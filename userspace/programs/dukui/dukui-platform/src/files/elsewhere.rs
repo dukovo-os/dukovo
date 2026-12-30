@@ -29,15 +29,15 @@ pub(super) fn attribute(_path: &Path, _name: &str) -> io::Result<Option<Vec<u8>>
 }
 
 /// What of a file's permissions a new one in its place keeps: nothing.
-#[derive(Clone, Copy)]
 pub(super) struct Mode;
 
-pub(super) fn mode_of(_file: &Metadata) -> Mode {
-    Mode
+#[expect(clippy::unnecessary_wraps, reason = "Dukovo's can fail")]
+pub(super) fn mode_of(_path: &Path, _metadata: &Metadata) -> io::Result<Mode> {
+    Ok(Mode)
 }
 
 #[expect(clippy::unnecessary_wraps, reason = "Dukovo's can fail")]
-pub(super) fn set_mode(_file: &File, _mode: Mode) -> io::Result<()> {
+pub(super) fn set_mode(_file: &File, _mode: &Mode) -> io::Result<()> {
     Ok(())
 }
 
@@ -50,10 +50,10 @@ pub(super) fn keep_time(written: &File) {
     let _ = written.set_modified(SystemTime::now());
 }
 
-/// What the system says of `file`, which took another's place, where `new`
-/// is what it said before. Windows gives it the age of the other as well.
-pub(super) fn in_place(file: &File, new: Metadata) -> Metadata {
-    file.metadata().unwrap_or(new)
+/// Whether what the system says of `one` and `other` is of the same file, as
+/// far as the standard library tells on Windows, which has no number of it.
+pub(super) fn has_same_number(_one: &Metadata, _other: &Metadata) -> bool {
+    true
 }
 
 /// Makes the file `path`, which must not be there.

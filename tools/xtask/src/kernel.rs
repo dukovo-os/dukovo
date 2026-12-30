@@ -102,18 +102,26 @@ pub fn installed(ctx: &Ctx) -> PathBuf {
     ctx.out.join("sysroot/boot/radix")
 }
 
+/// The Cargo profile the kernel is built with, whose name its output
+/// directory has too. A debug kernel is optimized as the release one is, and
+/// has its assertions and overflow checks on (ADR 1345).
+fn cargo_profile(profile: Profile) -> &'static str {
+    match profile {
+        Profile::Debug => "checked",
+        Profile::Release => "release",
+    }
+}
+
 /// Builds the kernel, writes its symbol and relocation tables into it, and
 /// installs it as `out/sysroot/boot/radix`.
 pub fn build(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
     step(&format!("Building the Radix kernel ({profile})"));
     let mut cmd = cargo(ctx, "build")?;
-    cmd.args(["-p", "radix"]).args(target_args(ctx));
-    if profile == Profile::Release {
-        cmd.arg("--release");
-    }
+    let cargo_profile = cargo_profile(profile);
+    cmd.args(["-p", "radix", "--profile", cargo_profile]).args(target_args(ctx));
     process::run(ctx, &mut cmd)?;
 
-    let built = target_dir(ctx).join(TARGET_NAME).join(profile.dir()).join("radix");
+    let built = target_dir(ctx).join(TARGET_NAME).join(cargo_profile).join("radix");
     let installed = installed(ctx);
     install(ctx, &built, &installed, profile)?;
     Ok(installed)
@@ -121,15 +129,11 @@ pub fn build(ctx: &Ctx, profile: Profile) -> Result<PathBuf> {
 
 fn install(ctx: &Ctx, built: &Path, installed: &Path, profile: Profile) -> Result<()> {
     let mut bytes = std::fs::read(built).context(|| format!("reading {}", built.display()))?;
-    // Only the optimised kernel, which CI tests and images carry, is held
-    // to the frame budget: without optimisation, frames are several times
-    // larger.
-    let frames = match profile {
-        Profile::Release => {
-            format!("; {} stack frames held to {} bytes", frames::check(&bytes)?, frames::BUDGET)
-        }
-        Profile::Debug => String::new(),
+    let budget = match profile {
+        Profile::Debug => frames::CHECKED_BUDGET,
+        Profile::Release => frames::BUDGET,
     };
+    let frames = frames::check(&bytes, budget)?;
     let functions = ksyms::embed(&mut bytes)?;
     let relocations = krelocs::embed(&mut bytes)?;
     let thunk_sites = kthunks::embed(&mut bytes)?;
@@ -148,7 +152,7 @@ fn install(ctx: &Ctx, built: &Path, installed: &Path, profile: Profile) -> Resul
     )?;
     step(&format!(
         "Kernel installed at {} (symbol table of {functions} functions, {relocations} \
-         relocations, {thunk_sites} thunk sites{frames})",
+         relocations, {thunk_sites} thunk sites; {frames} stack frames held to {budget} bytes)",
         ctx.display(installed)
     ));
     Ok(())

@@ -23,7 +23,7 @@ pub mod rows;
 
 use std::cell::Cell;
 use std::fs::File;
-use std::io;
+use std::io::{self, Seek, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::ptr::NonNull;
 #[cfg(not(target_os = "radix"))]
@@ -366,6 +366,26 @@ impl MemoryFile {
         Ok(OwnedFd::from(self.file))
     }
 
+    /// A memory file that holds `parts`, one after another, to hand to
+    /// another program that reads it from its start. Nobody can change its
+    /// bytes or its length, so the one that has it takes no more memory at
+    /// this program's cost.
+    ///
+    /// # Errors
+    ///
+    /// As [`MemoryFile::new`]; what write(2) fails with, ENOSPC when the
+    /// system has no room; what fcntl(2)'s F_ADD_SEALS fails with.
+    pub fn sealed_with<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> io::Result<OwnedFd> {
+        let mut file = MemoryFile::new()?.file;
+        for part in parts {
+            file.write_all(part)?;
+        }
+        file.rewind()?;
+        let seals = libc::F_SEAL_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW;
+        seal(&file, seals | libc::F_SEAL_SEAL)?;
+        Ok(OwnedFd::from(file))
+    }
+
     /// Maps its first `len` bytes, as [`MemoryFile::map`] does, and
     /// gives its descriptor as well, as [`MemoryFile::into_fd`] does:
     /// for a program that changes what a library drew in the pages
@@ -405,14 +425,17 @@ impl MemoryFile {
     pub fn seal_and_give(mut self, len: usize) -> io::Result<(SealedMapping, OwnedFd)> {
         let mapping = self.map(len)?;
         let seals = SEAL_FUTURE_WRITE | libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_SEAL;
-        // SAFETY: F_ADD_SEALS reads its third argument as an int and
-        // touches no memory of the process; the descriptor is the file's
-        // own, open while `self` is.
-        if unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_ADD_SEALS, seals) } == -1 {
-            return Err(io::Error::last_os_error());
-        }
+        seal(&self.file, seals)?;
         Ok((SealedMapping(mapping), OwnedFd::from(self.file)))
     }
+}
+
+/// Adds `seals` to `file`, which nobody can take off again.
+fn seal(file: &File, seals: libc::c_int) -> io::Result<()> {
+    // SAFETY: F_ADD_SEALS reads its third argument as an int and touches no
+    // memory of the process; the descriptor is open while it is borrowed.
+    crate::checked(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_ADD_SEALS, seals) })?;
+    Ok(())
 }
 
 /// The seal that refuses every way to write a file's pages made after
@@ -787,6 +810,21 @@ mod tests {
         }
         let (reads, _writes) = io::pipe().unwrap();
         assert!(!is_sealed(reads.as_fd()), "a pipe takes no seals");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_sealed_with_its_text_is_read_and_never_changed() {
+        use std::io::Read;
+        let mut file = File::from(MemoryFile::sealed_with([&b"ab"[..], b"", b"c"]).unwrap());
+        let refused = |result: io::Result<()>| result.unwrap_err().raw_os_error();
+        assert_eq!(refused(file.set_len(1 << 30)), Some(libc::EPERM));
+        assert_eq!(refused(file.set_len(0)), Some(libc::EPERM));
+        let mut text = String::new();
+        file.read_to_string(&mut text).unwrap();
+        assert_eq!(text, "abc");
+        assert_eq!(refused(file.write_all(b"d")), Some(libc::EPERM));
+        assert!(is_sealed(file.as_fd()));
     }
 
     #[cfg(target_os = "linux")]

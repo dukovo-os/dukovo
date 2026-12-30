@@ -23,6 +23,7 @@
 //! (`job.rs`), and a blocking twin for code already on that pool. Neither
 //! is called from `view` or `run`.
 
+pub(crate) mod administrator;
 mod error;
 mod follow;
 mod handle;
@@ -46,15 +47,20 @@ pub(crate) mod within;
 use std::fmt;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::hash::{Hash, Hasher};
-use std::io;
+use std::io::{self, Write as _};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::UNIX_EPOCH;
 
-use dukui_platform::files::write_whole;
+use dukui_platform::files::{Written, write_whole, write_whole_unless};
 use file_work::apps::Handed;
+use file_work::write::TEXT_MAX;
 
 use crate::DateTime;
+pub use administrator::{
+    FileCheck, FileMistake, FileSaving, NeverSaved, NotChecked, NotSaved, SavedAsAdministrator,
+};
 pub use dukui_platform::files::FileErrorKind;
 pub use error::FileError;
 pub use handle::{Access, FileHandle};
@@ -82,7 +88,7 @@ const DIRECT_FROM: u64 = 1 << 20;
 /// What tells one file from every other: its filesystem's device, its
 /// number there, and when it was made, since a filesystem gives the number
 /// of a removed file to a new one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct Identity {
     device: u64,
     number: u64,
@@ -105,7 +111,7 @@ impl Identity {
 
 /// What a call saw of a file without reading it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Seen {
+pub(crate) struct Seen {
     identity: Identity,
     is_folder: bool,
     size: u64,
@@ -114,7 +120,7 @@ struct Seen {
 }
 
 impl Seen {
-    fn of(metadata: &Metadata) -> Seen {
+    pub(crate) fn of(metadata: &Metadata) -> Seen {
         Seen {
             identity: Identity::of(metadata),
             is_folder: metadata.is_dir(),
@@ -161,6 +167,9 @@ struct State {
     held: Option<Held>,
     /// What docd gave to read the file itself by, for one that it serves.
     direct: Option<Held>,
+    /// The hash of what the last whole read or write of one that docd has a
+    /// say in the saving of left it with, by which an administrator's save finds it unchanged.
+    read: Option<file_work::write::Hash>,
 }
 
 impl State {
@@ -289,7 +298,7 @@ impl FileRef {
             (Some(seen), _) => Key::File(Known::of(seen.identity)),
             (None, At::Path(path) | At::Under(_, path)) => Key::Path(path.clone()),
         };
-        let state = State { at, seen, changes: 0, held, direct: None };
+        let state = State { at, seen, changes: 0, held, direct: None, read: None };
         FileRef(Arc::new(Inner { key, made: seen, handed, given, state: Mutex::new(state) }))
     }
 
@@ -581,6 +590,47 @@ impl FileRef {
         self.read_at_most(READ_MOST)
     }
 
+    /// The bytes of `range` alone, for a file too large to hold and for what
+    /// was added to one: fewer when the file ends before, and none past its
+    /// end.
+    ///
+    /// # Errors
+    ///
+    /// [`FileError`] when the file cannot be read, and of the kind
+    /// [`FileErrorKind::TooLarge`] for a part of over [`READ_MOST`] bytes.
+    pub async fn read_part(&self, range: Range<u64>) -> Result<Vec<u8>, FileError> {
+        let file = self.clone();
+        on_pool(move || file.read_part_blocking(range)).await
+    }
+
+    /// [`FileRef::read_part`], on a thread of the blocking pool.
+    ///
+    /// # Errors
+    ///
+    /// As [`FileRef::read_part`].
+    pub fn read_part_blocking(&self, range: Range<u64>) -> Result<Vec<u8>, FileError> {
+        let file = self.open_for_reading()?;
+        let end = range.end.min(file.metadata()?.len());
+        let length = end.saturating_sub(range.start);
+        let full = || FileError::of(FileErrorKind::TooLarge);
+        let length = usize::try_from(length).ok().filter(|_| length <= READ_MOST);
+        let length = length.ok_or_else(full)?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(|_| full())?;
+        bytes.resize(length, 0);
+        let mut read = 0;
+        while read < bytes.len() {
+            match system::read_at(&file, &mut bytes[read..], range.start + read as u64) {
+                Ok(0) => break,
+                Ok(more) => read += more,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        bytes.truncate(read);
+        Ok(bytes)
+    }
+
     /// The whole file, refused past `most` bytes.
     pub(crate) fn read_at_most(&self, most: u64) -> Result<Vec<u8>, FileError> {
         let file = self.open_for_reading()?;
@@ -588,7 +638,13 @@ impl FileRef {
         if size > most {
             return Err(FileError::of(FileErrorKind::TooLarge));
         }
-        read_whole(&file, size, most)
+        let bytes = read_whole(&file, size, most)?;
+        if bytes.len() as u64 <= TEXT_MAX
+            && self.service().is_some_and(|service| service.saves(&self.path()).is_some())
+        {
+            self.state().read = Some(administrator::hash(&bytes));
+        }
+        Ok(bytes)
     }
 
     /// Writes `bytes` as the whole file: a new copy, renamed into its
@@ -615,7 +671,34 @@ impl FileRef {
         // from here on.
         let metadata = fs::metadata(&path)?;
         self.take(&path, &metadata);
+        let mut state = self.state();
+        state.read = state.read.map(|_| administrator::hash(bytes));
         Ok(())
+    }
+
+    /// [`FileRef::write_blocking`], which leaves the file as it was where
+    /// `called_off` says so. It is asked once the new copy is written and
+    /// synced, right before the copy takes the file's place. It gives whether
+    /// the file was written.
+    pub(crate) fn write_unless(
+        &self,
+        bytes: &[u8],
+        called_off: impl FnOnce() -> bool,
+    ) -> Result<bool, FileError> {
+        let path = self.locate_for_change()?;
+        only_a_file(&path)?;
+        let fill = |copy: &mut File| copy.write_all(bytes);
+        let rename = |made: &Path, path: &Path| fs::rename(made, path);
+        let written = write_whole_unless(&path, fill, |_| !called_off(), rename);
+        match written.map_err(|error| self.refused(error))? {
+            Written::Whole(new) => self.take(&path, &new),
+            Written::Unsure(new, error) => {
+                self.take(&path, &new);
+                return Err(self.refused(error));
+            }
+            Written::Not => return Ok(false),
+        }
+        Ok(true)
     }
 
     /// Opens the file to be read, written or appended to in parts.
@@ -656,17 +739,29 @@ impl FileRef {
     /// would hold a pool thread for good, so it is refused before it is
     /// opened.
     fn open_for_reading(&self) -> Result<Arc<File>, FileError> {
-        let file = match self.locate()? {
+        Ok(self.open_and_look()?.0)
+    }
+
+    /// [`FileRef::open_for_reading`], with what the system says of the file
+    /// as the app finds it: the descriptor that docd gives of a file it
+    /// serves has the number that the file has on its drive.
+    fn open_and_look(&self) -> Result<(Arc<File>, Metadata), FileError> {
+        match self.locate()? {
             follow::Located::Path(path, metadata) if metadata.is_file() => {
-                match self.direct(&path, &metadata) {
-                    Some(file) => file,
-                    None => Arc::new(File::open(path)?),
+                if let Some(file) = self.direct(&path, &metadata) {
+                    return Ok((file, metadata));
                 }
+                // Another file may have the name since the look.
+                let file = File::open(path)?;
+                let metadata = file.metadata()?;
+                Ok((Arc::new(file), metadata))
             }
-            follow::Located::Held(handle) if handle.metadata()?.is_file() => handle,
-            _ => return Err(FileError::of(FileErrorKind::Other)),
-        };
-        Ok(file)
+            follow::Located::Held(handle) => match handle.metadata()? {
+                metadata if metadata.is_file() => Ok((handle, metadata)),
+                _ => Err(FileError::of(FileErrorKind::Other)),
+            },
+            follow::Located::Path(..) => Err(FileError::of(FileErrorKind::Other)),
+        }
     }
 
     /// The files and folders in this folder, in no set order.
@@ -829,18 +924,20 @@ fn only_a_file(path: &Path) -> Result<(), FileError> {
 /// Renames `from` to `to`, unless something is there. A second link to a
 /// file refuses a taken name in one step; a folder, and a filesystem
 /// without links, can only look first.
-pub(crate) fn rename_to_a_free_name(from: &Path, to: &Path) -> io::Result<()> {
+pub(crate) fn rename_to_a_free_name(from: &Path, to: &Path) -> Result<(), FileError> {
+    within::reaches(from)?;
+    within::reaches(to)?;
     if fs::symlink_metadata(from)?.is_file() {
         match fs::hard_link(from, to) {
-            Ok(()) => return fs::remove_file(from),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error),
+            Ok(()) => return Ok(fs::remove_file(from)?),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(error.into()),
             Err(_) => {}
         }
     }
     match fs::symlink_metadata(to) {
-        Ok(_) => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => fs::rename(from, to),
-        Err(error) => Err(error),
+        Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists).into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(fs::rename(from, to)?),
+        Err(error) => Err(error.into()),
     }
 }
 
