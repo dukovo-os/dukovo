@@ -436,7 +436,7 @@ pub fn of_file(file: &FileObject, bits: u32) {
 }
 
 /// The name of an entry, in memory its events share.
-fn named(bytes: &[u8]) -> Result<Name, Status> {
+pub fn named(bytes: &[u8]) -> Result<Name, Status> {
     let mut copy = Vec::new_in(heap());
     radix_mm::bytes::extend(&mut copy, bytes).map_err(|_| no_memory())?;
     mem::arc(copy).map_err(|_| no_memory())

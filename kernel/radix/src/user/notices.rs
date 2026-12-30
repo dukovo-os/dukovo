@@ -167,7 +167,7 @@ pub fn opened(object: &mut FileRef, opening: &Opening, for_writing: bool, trunca
     if truncated && *existed {
         tell_node(&node, Some(entry), IN_MODIFY, false);
     }
-    object.open_told(Some(entry.directory.clone()), for_writing);
+    object.open_told(Some(entry.directory.clone()), &entry.name, for_writing);
 }
 
 /// What a removal found before it removed.

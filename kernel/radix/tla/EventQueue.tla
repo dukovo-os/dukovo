@@ -12,8 +12,9 @@
 (* times: each change makes the object ready and leaves something for a    *)
 (* look to see (`dirty`). After a change, `Polled::changed` calls          *)
 (* `changed`: if the watch has neither mark, it is marked queued, pushed   *)
-(* on the ring, and, if a waiter is counted (`WaitCount`), every waiter is *)
-(* woken. A waiter's call finds the ring empty without the lock, or takes  *)
+(* on the ring, and, if the ring was empty and a waiter is counted         *)
+(* (`WaitCount`), every waiter is woken.                                   *)
+(* A waiter's call finds the ring empty without the lock, or takes         *)
 (* the queue's lock, notes how many watches are on the ring, and takes     *)
 (* that many off, one at a time, until it has reported Capacity of them:   *)
 (* it clears a watch's queued mark, and drops a deleted one, giving back   *)
@@ -213,7 +214,7 @@ Look(p) ==
        /\ marks' = IF again THEN [marks EXCEPT ![w] = {"queued"}] ELSE marks
        /\ ring' = IF again THEN Append(ring, w) ELSE ring
        /\ hand' = [hand EXCEPT ![p] = None]
-       /\ wpc' = [wpc EXCEPT ![p] = IF again THEN "rcheck" ELSE "pop"]
+       /\ wpc' = [wpc EXCEPT ![p] = IF again /\ ring = <<>> THEN "rcheck" ELSE "pop"]
     /\ UNCHANGED <<counted, room, owner, queuedW, asleep, pending, left, made, cpc, victim, deleted,
                    dpc>>
 
@@ -328,7 +329,7 @@ Mark(w) ==
 Push(w) ==
     /\ cpc[w] = "push"
     /\ ring' = Append(ring, w)
-    /\ cpc' = [cpc EXCEPT ![w] = "check"]
+    /\ cpc' = [cpc EXCEPT ![w] = IF ring = <<>> THEN "check" ELSE "next"]
     /\ UNCHANGED <<counted, ready, dirty, marks, room, owner, queuedW, asleep, pending, hand, left, found,
                    wpc, made, victim, deleted, badReport, dpc>>
 

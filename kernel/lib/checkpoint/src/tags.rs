@@ -87,9 +87,13 @@ pub mod process {
     /// give it ([`super::file::TERMINAL`]), for a process whose session
     /// has one.
     pub const TERMINAL: u32 = 22;
+    /// How it confined itself (radix-process(2)'s `confine`): a `u32`, 1
+    /// with 2 if it kept the making of code and 4 of sockets. Left out if it
+    /// did not.
+    pub const CONFINEMENT: u32 = 23;
 
     /// Every tag, in order.
-    pub const ALL: [u32; 22] = [
+    pub const ALL: [u32; 23] = [
         NUMBERS,
         NAME,
         IMAGE,
@@ -112,6 +116,7 @@ pub mod process {
         CHILDREN_TIMES,
         IO_PRIORITY,
         TERMINAL,
+        CONFINEMENT,
     ];
 
     /// The tags that may appear more than once.

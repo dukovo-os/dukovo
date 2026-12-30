@@ -1,0 +1,141 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Apache-2.0 OR MIT
+
+What a program is to free() comes from malloc(): the lines of getline() and
+getdelim(), the text of open_memstream() and the path that realpath() makes.
+They came from the C library's own heap, which is not malloc()'s in a program
+that has a malloc() of its own. realpath() also says when there is no memory
+for the path. The allocator's own functions are weak, so that such a program
+links with the static library too. Meant for upstream.
+
+--- a/options/ansi/generic/stdio.cpp
++++ b/options/ansi/generic/stdio.cpp
+@@ -2090,7 +2090,7 @@
+ 
+ 		// Double the size of the buffer (but make sure it's at least 1024)
+ 		capacity = (capacity >= 1024) ? capacity * 2 : 1024;
+-		buffer = reinterpret_cast<char *>(getAllocator().reallocate(*line, capacity));
++		buffer = reinterpret_cast<char *>(realloc(*line, capacity));
+ 		if (!buffer) {
+ 			errno = ENOMEM;
+ 			return -1;
+--- a/options/ansi/generic/stdlib.cpp
++++ b/options/ansi/generic/stdlib.cpp
+@@ -124,7 +124,9 @@
+ 	__mlibc_rand_engine.seed(s);
+ }
+ 
+-void *aligned_alloc(size_t alignment, size_t size) {
++// The allocator is weak: a program that is linked with the static library may
++// have one of its own.
++[[gnu::weak]] void *aligned_alloc(size_t alignment, size_t size) {
+ 	void *ptr;
+ 
+ 	// The alignment must be a power of two; the size may be any, as C17
+@@ -146,7 +148,7 @@
+ 	return ptr;
+ 
+ }
+-void *calloc(size_t count, size_t size) {
++[[gnu::weak]] void *calloc(size_t count, size_t size) {
+ 	// we want to ensure that count*size > SIZE_MAX doesn't happen
+ 	// to prevent overflowing, we divide both sides of the inequality by size and check with that
+ 	if(size && count > (SIZE_MAX / size)) {
+@@ -974,7 +976,7 @@
+ 
+ } // namespace
+ 
+-void free(void *ptr) {
++[[gnu::weak]] void free(void *ptr) {
+ #if !MLIBC_DEBUG_ALLOCATOR
+ 	if(cachePut(ptr))
+ 		return;
+@@ -982,7 +984,7 @@
+ 	freeToPool(ptr, __builtin_return_address(0));
+ }
+ 
+-void *malloc(size_t size) {
++[[gnu::weak]] void *malloc(size_t size) {
+ #if !MLIBC_DEBUG_ALLOCATOR
+ 	if(auto block = cacheTake(size))
+ 		return block;
+@@ -990,7 +992,7 @@
+ 	return mallocFromPool(size);
+ }
+ 
+-void *realloc(void *ptr, size_t size) {
++[[gnu::weak]] void *realloc(void *ptr, size_t size) {
+ 	auto nptr = getAllocator().reallocate(ptr, size);
+ 	// realloc(ptr, 0) frees ptr and returns a null pointer; any other
+ 	// null pointer means memory ran out.
+@@ -1003,7 +1005,7 @@
+ 	return nptr;
+ }
+ 
+-int posix_memalign(void **out, size_t align, size_t size) {
++[[gnu::weak]] int posix_memalign(void **out, size_t align, size_t size) {
+ 	if(align < sizeof(void *))
+ 		return EINVAL;
+ 	if(align & (align - 1)) // Make sure that align is a power of two.
+--- a/options/posix/generic/posix_stdlib.cpp
++++ b/options/posix/generic/posix_stdlib.cpp
+@@ -269,7 +269,7 @@
+ 			return nullptr;
+ 		}
+ 		if(!out) {
+-			out = reinterpret_cast<char *>(getAllocator().allocate(strlen(resolved) + 1));
++			out = reinterpret_cast<char *>(malloc(strlen(resolved) + 1));
+ 			if(!out) {
+ 				errno = ENOMEM;
+ 				return nullptr;
+@@ -477,8 +477,13 @@
+ 		return nullptr;
+ 	}
+ 
+-	if(!out)
+-		out = reinterpret_cast<char *>(getAllocator().allocate(resolv.size()));
++	if(!out) {
++		out = reinterpret_cast<char *>(malloc(resolv.size()));
++		if(!out) {
++			errno = ENOMEM;
++			return nullptr;
++		}
++	}
+ 	strcpy(out, resolv.data());
+ 	return out;
+ }
+--- a/options/posix/include/mlibc/posix-file-io.hpp
++++ b/options/posix/include/mlibc/posix-file-io.hpp
+@@ -1,6 +1,8 @@
+ #ifndef MLIBC_POSIX_FILE_IO_HPP
+ #define MLIBC_POSIX_FILE_IO_HPP
+ 
++#include <stdlib.h>
++
+ #include <frg/span.hpp>
+ #include <frg/vector.hpp>
+ #include <mlibc/file-io.hpp>
+@@ -25,6 +27,14 @@
+ 	off_t _max_size = 0;
+ };
+ 
++// Memory that the program frees with free(): it comes from the program's
++// malloc(), which may be one of its own.
++struct ProgramAllocator {
++	void *allocate(size_t size) { return malloc(size); }
++	void free(void *ptr) { ::free(ptr); }
++	void deallocate(void *ptr, size_t) { ::free(ptr); }
++};
++
+ struct memstream_mem_file final : public mem_file {
+ 	memstream_mem_file(char **ptr, size_t *sizeloc, int flags, void (*do_dispose)(abstract_file *) = nullptr);
+ 
+@@ -50,7 +60,7 @@
+ 	char **_bufloc;
+ 	size_t *_sizeloc;
+ 
+-	frg::vector<char, MemoryAllocator> _buf = {getAllocator()};
++	frg::vector<char, ProgramAllocator> _buf = {ProgramAllocator{}};
+ };
+ 
+ struct fmemopen_mem_file final : public mem_file {

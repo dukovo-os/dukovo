@@ -366,15 +366,32 @@ impl SharedPages {
         matches!(self.charge, Charge::Mapping(_))
     }
 
-    /// The seals of the memory file whose pages these are.
+    /// The seals of the memory file whose pages these are, with the write
+    /// seal while it is on trial ([`try_write_seal`](Self::try_write_seal)).
     pub fn seals(&self) -> Seals {
-        Seals(self.seals.load(Ordering::Acquire))
+        Seals(self.seals.load(Ordering::Acquire) & !WRITE_ON_TRIAL)
     }
 
     /// Gives the memory file the seals `seals`, which its caller has
     /// checked and serialised with the file's other changes.
     pub fn set_seals(&self, seals: Seals) {
         self.seals.store(seals.bits(), Ordering::Release);
+    }
+
+    /// Adds the write seal to the memory file's `seals` on trial, while its
+    /// caller looks for mappings that may still write it: nothing can make
+    /// a new one meanwhile. [`set_seals`](Self::set_seals) keeps the seal or
+    /// takes it back.
+    pub fn try_write_seal(&self, seals: Seals) {
+        let bits = seals.union(Seals::WRITE).bits() | WRITE_ON_TRIAL;
+        self.seals.store(bits, Ordering::Release);
+    }
+
+    /// Whether nobody can write them ever again: they are a memory file's
+    /// with the write seal, and not on trial.
+    pub(super) fn never_change(&self) -> bool {
+        let seals = self.seals.load(Ordering::Acquire);
+        seals & Seals::WRITE.bits() != 0 && seals & WRITE_ON_TRIAL == 0
     }
 
     /// Whether a shared mapping of the pages may not be written: the file
@@ -704,6 +721,10 @@ const SHORT_LENDING: usize = 16;
 /// fork waiting for them sets.
 const FORK_WAITS: u64 = 1 << 63;
 
+/// The bit of the seals of a memory file's pages that says that its write
+/// seal may yet be taken back ([`SharedPages::try_write_seal`]).
+const WRITE_ON_TRIAL: u32 = 1 << 31;
+
 /// What [`SpaceObject::pin_pages`] did.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Pins {
@@ -836,6 +857,7 @@ impl SpaceObject {
             return Err(Kernel::InvalidArgument.status(1));
         }
         let mut regions = self.regions.lock();
+        self.check_new_code(anon.access)?;
         // Read with the regions locked, so that a seal that forbids writing
         // either is seen here, or finds this mapping when it looks for
         // writable ones (`has_writable_mapping`). As on Linux, a
@@ -898,6 +920,7 @@ impl SpaceObject {
         let end =
             radix_ipc::range::user_pages(start, pages).ok_or(Kernel::InvalidArgument.status(0))?;
         let mut regions = self.regions.lock();
+        self.check_new_code(access)?;
         // All of it anonymous, with no gap.
         let mut covered = start;
         let mut read_only = false;
@@ -1010,7 +1033,10 @@ impl SpaceObject {
     /// as they are, their frames, swap slots and access, by moving their
     /// entries: nothing is copied, and they stay charged to the space.
     /// `pages` 0 maps a shared mapping's pages a second time, from
-    /// `start` on.
+    /// `start` on. Where no new code may be made
+    /// ([`deny_new_code`](Self::deny_new_code)), what is executable is
+    /// neither grown nor mapped twice, nor is its old place kept, which
+    /// would fill again (not_permitted).
     pub fn remap(&self, start: u64, pages: u64, new_pages: u64, how: Remap) -> Result<u64> {
         let invalid = |at| Err(Kernel::InvalidArgument.status(at));
         if new_pages == 0 {
@@ -1043,6 +1069,9 @@ impl SpaceObject {
         let Backing::Anon(anon) = &region.backing else {
             return Err(error(Kernel::WrongKind));
         };
+        if pages == 0 || new_pages > pages || how.keep_old {
+            self.check_new_code(anon.access)?;
+        }
         let private = anon.shared.is_none() && anon.segment.is_none();
         // A private mapping has no pages to map twice, and the old place
         // of a shared one would not be empty.
@@ -1588,6 +1617,11 @@ impl SpaceObject {
         Pins::All
     }
 
+    /// Whether any of its pages is lent to a device now.
+    pub(super) fn is_lent(&self) -> bool {
+        self.lending.load(Ordering::Acquire) & !FORK_WAITS != 0
+    }
+
     /// What a fork waits on for lendings to finish.
     fn lending_key(&self) -> usize {
         core::ptr::from_ref(&self.lending) as usize
@@ -1783,6 +1817,7 @@ impl SpaceObject {
             // The child maps what this space does, shared memory included.
             child.may_share.store(self.may_share.load(Ordering::Relaxed), Ordering::Release);
             child.vdso.store(self.vdso.load(Ordering::Relaxed), Ordering::Relaxed);
+            child.no_new_code.store(self.denies_new_code(), Ordering::Release);
             // The child's program knows the same old vDSO table this one's
             // does, and a checkpoint of it names that table's entries.
             child.vdso_moved.store(self.vdso_moved.load(Ordering::Relaxed), Ordering::Relaxed);

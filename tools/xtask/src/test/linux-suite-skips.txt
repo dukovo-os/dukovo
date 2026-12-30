@@ -31,12 +31,6 @@ prctl08 asks prctl or sysinfo for what they do not keep: "`prctl`'s timer slack 
 prctl10 asks prctl or sysinfo for what they do not keep: "`prctl`'s timer slack is taken and not kept"
 sysinfo01 asks prctl or sysinfo for what they do not keep: "`prctl`'s timer slack is taken and not kept"
 
-epoll_ctl04 nests epoll instances: "an epoll instance cannot watch another"
-epoll_ctl05 nests epoll instances: "an epoll instance cannot watch another"
-epoll_ctl07 nests epoll instances: "an epoll instance cannot watch another"
-epoll_pwait06 nests epoll instances: "an epoll instance cannot watch another"
-epoll_wait09 nests epoll instances: "an epoll instance cannot watch another"
-
 rt_tgsigqueueinfo01 queues a signal to a thread: "`rt_tgsigqueueinfo` (`pthread_sigqueue`) is ENOSYS"
 
 clone05 needs a vfork child to share its parent's memory: "`vfork` shares no memory, by design"

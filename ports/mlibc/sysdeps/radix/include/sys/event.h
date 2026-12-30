@@ -27,8 +27,8 @@
  * - EV_DELETE removes a watch whether or not its descriptor is still
  *   open, where the BSDs fail with EBADF for a closed one.
  * - Files and directories, which are always ready, cannot be watched:
- *   EV_ADD fails with EPERM, as epoll_ctl does. Nor can another queue
- *   (EINVAL).
+ *   EV_ADD fails with EPERM, as epoll_ctl does. Another queue is
+ *   watched for reading alone, up to five deep (ELOOP past that).
  * - fork shares the queue with the child, as Linux shares an epoll
  *   descriptor; the BSDs do not inherit one. kqueue() sets no
  *   close-on-exec: set it with fcntl. */

@@ -142,7 +142,7 @@ kernel object of this kind under them.
   are new filters of the same queue. `docs/deferred.md` lists the rest
   left out: the `data` of read and write events, which nginx's kqueue
   module reads, the BSDs' end of a watch at the close of one
-  descriptor, and a queue watching another.
+  descriptor. A queue watches another since ADR 1402.
 
 ## Alternatives considered
 

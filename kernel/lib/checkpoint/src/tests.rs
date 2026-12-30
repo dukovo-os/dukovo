@@ -11,6 +11,7 @@ use radix_abi::address_space::USER_TOP;
 use radix_abi::checkpoint::{RECORD_VERSION, RecordKind};
 use radix_abi::process::{ClockKind, LimitKind, TimerNotify};
 use radix_abi::signal::StackFlags;
+use radix_posix::confine::Confinement;
 use radix_posix::signal::{Action, Info};
 use radix_posix::status::Ended;
 
@@ -258,6 +259,7 @@ fn a_process_record_reads_back_whole() {
         timer.write(writer);
         tree.write(writer);
         writer.words(process::JIT, &[0, 1]);
+        writer.u32(process::CONFINEMENT, 3);
         Filter::write(writer, None, false, 1, [[6, 0, 0, 0, 0, 0, 0xff, 0x7f]].into_iter());
         Filter::write(writer, Some(0), true, 2, [[1; 8], [2; 8]].into_iter());
         ending.write(writer);
@@ -282,6 +284,7 @@ fn a_process_record_reads_back_whole() {
     assert_eq!(record.posix_timers().collect::<Vec<_>>(), [timer]);
     assert_eq!(record.tree, tree);
     assert!(!record.jit && record.jit_refused);
+    assert_eq!(record.confinement, Confinement::new(true, false));
     let filters: Vec<_> = record.filters().collect();
     assert_eq!(filters.len(), 2);
     assert_eq!((filters[0].parent, filters[0].log), (None, false));
@@ -433,6 +436,13 @@ fn a_process_record_with_a_value_no_call_sets_is_refused() {
         process_refusal(|writer| writer.words(process::JIT, &[2, 0])),
         invalid(process::JIT)
     );
+    // Code kept by a process that is not confined, and an unknown bit.
+    for bits in [2, 9] {
+        assert_eq!(
+            process_refusal(|writer| writer.u32(process::CONFINEMENT, bits)),
+            invalid(process::CONFINEMENT)
+        );
+    }
     assert_eq!(
         process_refusal(|writer| writer.bytes(process::CREDENTIALS, &[0; 8])),
         Some(RecordError::Size(process::CREDENTIALS))

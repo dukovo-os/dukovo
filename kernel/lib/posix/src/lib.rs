@@ -29,6 +29,8 @@
 //!   threads, as Linux's PID namespaces do (ADR 0631);
 //! - [`clocks`]: how far a number space's clocks are from the machine's,
 //!   as Linux's time namespaces have them (ADR 0956);
+//! - [`confine`]: what a process that confined itself may still ask
+//!   (ADR 1400);
 //! - [`timers`]: when a timer that expires again and again does, and when
 //!   the kernel's threads must look at it;
 //! - [`trace`]: what a trace of refusals records (ADR 1245);
@@ -49,6 +51,7 @@ extern crate alloc;
 
 pub mod claims;
 pub mod clocks;
+pub mod confine;
 pub mod exec;
 pub mod ipc;
 pub mod numbers;
