@@ -91,6 +91,18 @@ why = "The highest of its counts, one in four of which is 8 percent over the oth
 machine = 29_381_196
 window = 29_191_229
 
+[rows.game]
+why = "The busiest frame a game is expected to have, ten of them"
+[rows.game.counted]
+machine = 147_163_795
+window = 146_927_849
+
+[rows.game_full]
+why = "The busiest frame a game is expected to have, ten of them, over the whole screen"
+[rows.game_full.counted]
+machine = 192_352_057
+window = 192_104_567
+
 [rows.hidden]
 [rows.hidden.counted]
 machine = 3_398_779
