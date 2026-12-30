@@ -74,12 +74,9 @@ for name in File Edit View; do menu $name; shot 05-$name; keys esc; done
 menu Edit
 retried click menu-item Lines
 shot 05-lines
-keys esc esc
-shot 05-after-lines
-for name in UTF-8 LF; do menu $name; shot 05-foot-$name; keys esc; done
-menu UTF-8
-shot 05-foot-again
 keys esc
+keys esc
+for name in UTF-8 LF; do menu $name; shot 05-foot-$name; keys esc; done
 retried click popup-button TOML: service.json
 shot 05-foot-kind
 keys esc

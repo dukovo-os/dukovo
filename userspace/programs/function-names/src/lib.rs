@@ -16,6 +16,8 @@
 //! is written seven bits to a byte, the lowest first, with the eighth bit
 //! set in all bytes but its last.
 
+#![forbid(unsafe_code)]
+
 /// The section of a program that has the names.
 pub const SECTION: &str = ".dukovo.names";
 
