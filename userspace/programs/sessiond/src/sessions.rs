@@ -213,6 +213,9 @@ pub enum Do {
         folder: Option<String>,
         /// How it starts.
         how: Launches,
+        /// The activation token by which its window comes forward, if the
+        /// window server gave one.
+        activation: Option<String>,
     },
     /// Ask authd to start the command of the person's own that came with a
     /// `run` line (`screen-run`).
@@ -227,6 +230,8 @@ pub enum Do {
         administrator: bool,
         /// The person's own launcher it is of, if it is of one.
         launcher: Option<String>,
+        /// As that of [`Do::Launch`].
+        activation: Option<String>,
     },
     /// Ask authd to end the program that this process is of, in the session
     /// (`end-program`).
@@ -615,11 +620,13 @@ impl Sessions {
                 let process = Err(NOT_IN_FRONT.to_owned());
                 return Ok(vec![Do::Say(number, Said::Started { serial, process })]);
             }
-            Says::Launch { serial, launcher, task, folder, how } => {
-                return Ok(vec![Do::Launch { number, serial, launcher, task, folder, how }]);
+            Says::Launch { serial, launcher, task, folder, how, activation } => {
+                let launch = Do::Launch { number, serial, launcher, task, folder, how, activation };
+                return Ok(vec![launch]);
             }
-            Says::Run { serial, terminal, administrator, launcher } => {
-                return Ok(vec![Do::Run { number, serial, terminal, administrator, launcher }]);
+            Says::Run { serial, terminal, administrator, launcher, activation } => {
+                let run = Do::Run { number, serial, terminal, administrator, launcher, activation };
+                return Ok(vec![run]);
             }
             // The person's press on the box over its window, which may have
             // come just before a lock, too.
@@ -1408,6 +1415,7 @@ mod tests {
     fn a_launcher_starts_in_the_session_in_front_and_any_other_hears_why_not() {
         let mut sessions = ana_in_front();
         let (launcher, how) = ("logs".to_owned(), Launches::InFront);
+        let activation = Some("a1".to_owned());
         let (task, folder) = (Some("boot".to_owned()), Some("/volumes/stick".to_owned()));
         let launch = Says::Launch {
             serial: 2,
@@ -1415,14 +1423,22 @@ mod tests {
             task: task.clone(),
             folder: folder.clone(),
             how,
+            activation: activation.clone(),
         };
-        let asks = Do::Launch { number: 40, serial: 2, launcher, task, folder, how };
+        let number = 40;
+        let asks = Do::Launch { number, serial: 2, launcher, task, folder, how, activation };
         assert_eq!(sessions.said(40, launch.clone(), 2 * S), Ok(vec![asks]));
         // So does a command of the person's own.
-        let (terminal, administrator) = (true, false);
-        let launcher = Some("own/backup".to_owned());
-        let run = Says::Run { serial: 2, terminal, administrator, launcher: launcher.clone() };
-        let asks = Do::Run { number: 40, serial: 2, terminal, administrator, launcher };
+        let (terminal, administrator) = (false, false);
+        let (launcher, activation) = (Some("own/backup".to_owned()), Some("a2".to_owned()));
+        let run = Says::Run {
+            serial: 2,
+            terminal,
+            administrator,
+            launcher: launcher.clone(),
+            activation: activation.clone(),
+        };
+        let asks = Do::Run { number, serial: 2, terminal, administrator, launcher, activation };
         assert_eq!(sessions.said(40, run.clone(), 2 * S), Ok(vec![asks]));
         let refused = |told: Result<Vec<Do>, OutOfTurn>, of: Number| {
             let told = told.unwrap();

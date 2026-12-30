@@ -104,13 +104,16 @@ pub enum Told {
     Pasted(Pasted),
     /// Where the person types, before the key that opens the copies.
     Caret(Option<Caret>),
-    /// How what a program asked for with [`Shell::open_for`] opens.
+    /// How what was asked about with [`Shell::open_for`] or
+    /// [`Shell::open_here`] opens.
     OpensFor {
         /// The request's token.
         token: u32,
-        /// Whether a press of the person's in that program led to it.
+        /// Whether a press of the person's in that program, or in the desktop,
+        /// led to it.
         pressed: bool,
-        /// The activation token for the program that is started.
+        /// The activation token for the program that is started. Empty where
+        /// no press in the desktop led to it.
         activation: String,
     },
     /// What came of a [`Shell::act`].
@@ -403,6 +406,21 @@ impl Shell {
         }
         let args = [Argument::Uint(token), text(launcher), text(app), text(press)];
         self.send(manager::OPEN_FOR, args)
+    }
+
+    /// Asks how `launcher` opens, which the desktop is about to start itself
+    /// for the person's `serial`. [`Told::OpensFor`] with `token` answers.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the ID is over [`ID_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn open_here(&self, token: u32, launcher: &str, serial: u32) -> Result<(), NotSent> {
+        if launcher.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [Argument::Uint(token), text(launcher), Argument::Uint(serial)];
+        self.send(manager::OPEN_HERE, args)
     }
 
     /// Has `run`, a command of the person's own, started for the person's

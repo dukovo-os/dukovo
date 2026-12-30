@@ -463,15 +463,26 @@ impl Model for Clients {
     }
 
     /// Which aids a person uses says something of them, so a client that wants
-    /// to know what they are set to is asked about.
+    /// to know what they are set to is asked about. The card calls each setting
+    /// what the pages call it. A name that is none stands there as the client
+    /// wrote it, and so does that of a setting that is never offered.
     fn reads(&self, query: &str, arguments: &Arguments, on: &mut ActsOn) {
-        if query != "settings.get" {
+        let names = arguments.get("settings").and_then(Value::as_array);
+        // Of more than that nothing is read.
+        let Some(names) = names.filter(|names| query == "settings.get" && names.len() <= MOST)
+        else {
             return;
-        }
-        let names = arguments.get("settings").and_then(Value::as_array).into_iter().flatten();
-        let mut asked = names.filter_map(Value::as_str).filter_map(|name| self.offered(name));
-        if asked.any(|its| its.reads) {
+        };
+        let asked: Vec<(&str, Option<&Setting>)> =
+            names.iter().filter_map(Value::as_str).map(|name| (name, self.offered(name))).collect();
+        if asked.iter().any(|(_, its)| its.is_some_and(|its| its.reads)) {
             on.stricter(Stricter::Reads);
+        }
+        on.instead_of("settings");
+        for (name, its) in asked {
+            let called =
+                its.map_or_else(|| Text::data(&as_written(name)), |its| its.called.clone());
+            on.text(t!("client-setting"), called);
         }
     }
 
@@ -593,6 +604,15 @@ impl Clients {
             Ok(ClientValue { setting: its.name.clone(), now: now(its, &store) })
         };
         settings.into_iter().map(one).collect()
+    }
+}
+
+/// The name `name` of a client's for a card: a longer one than any setting has
+/// ends after [`ASKED_MOST`] characters.
+fn as_written(name: &str) -> String {
+    match name.char_indices().nth(ASKED_MOST) {
+        Some((end, _)) => format!("{}…", &name[..end]),
+        None => name.to_owned(),
     }
 }
 

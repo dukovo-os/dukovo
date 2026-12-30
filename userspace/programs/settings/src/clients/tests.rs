@@ -352,6 +352,37 @@ fn a_search_tells_all_that_a_change_needs_but_not_which_aids_are_on() {
     assert_eq!(call.result().structured().unwrap()[1]["now"], "off");
 }
 
+/// As the card for a change says them: a title that two settings have, with
+/// its page.
+#[test]
+fn the_card_for_reading_calls_a_setting_what_its_page_calls_it() {
+    let mut stage = Stage::new();
+    let long = "x".repeat(ASKED_MOST + 1);
+    let cut = format!("{}…", "x".repeat(ASKED_MOST));
+    let on = "Magnify the screen";
+    let size = "Size (Taskbar, Place and look)";
+    for (names, said) in [
+        (["magnifier.on"].as_slice(), [on].as_slice()),
+        (&["taskbar.size", "magnifier.on"], &[size, on]),
+        (&["magnifier.on", "no.such"], &[on, "no.such"]),
+        (&["magnifier.on", "session.lock_after"], &[on, "session.lock_after"]),
+        (&["magnifier.on", &long], &[on, &cut]),
+    ] {
+        let call = stage.app.mcp_call("settings.get", json!({ "settings": names }));
+        let text = stage.app.card().unwrap().text.replace(['\u{2068}', '\u{2069}'], "");
+        let lines: Vec<&str> =
+            text.lines().filter_map(|line| line.trim().strip_prefix("Setting: ")).collect();
+        assert_eq!(lines, said, "{text}");
+        assert!(!text.contains("magnifier.on"), "{text}");
+        stage.app.answer_card(Says::Deny);
+        stage.app.settle();
+        assert!(!call.result().is_ok());
+    }
+    let many = vec!["magnifier.on"; MOST + 1];
+    let why = stage.refused("settings.get", json!({ "settings": many }));
+    assert_eq!(why, "Give from 1 to 20 settings in one call.");
+}
+
 /// A client asks in words of its own.
 #[test]
 fn a_search_finds_what_has_most_of_the_words() {

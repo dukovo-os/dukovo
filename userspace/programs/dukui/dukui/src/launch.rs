@@ -77,8 +77,8 @@ impl Default for Request {
 
 impl Request {
     /// What this process was started with, whose app `takes_line` or not.
-    /// Called while the process has one thread, for it takes [`STARTED_FOR`]
-    /// and [`SENT_BY`] out of the environment.
+    /// Called while the process has one thread, for it takes what the
+    /// environment says of this start alone out of it.
     pub(crate) fn of_this_process(takes_line: bool) -> Request {
         let token = std::env::var(ACTIVATION_TOKEN).ok().filter(|token| !token.is_empty());
         let quiet = is_for_client(std::env::var_os(STARTED_FOR).as_deref());
@@ -86,10 +86,11 @@ impl Request {
         // person's.
         let sent = std::env::var_os(SENT_BY).map(|sent| sent.to_string_lossy().into_owned());
         #[cfg(any(target_os = "linux", target_os = "radix"))]
-        for name in [STARTED_FOR, SENT_BY] {
+        for name in [ACTIVATION_TOKEN, STARTED_FOR, SENT_BY] {
             if let Err(error) = sysapi::process::remove_env(name.as_ref()) {
-                // What the app starts then opens no window either, or takes
-                // a link for another's, if it is made with DukUI.
+                // What the app starts then comes in front in its place, opens
+                // no window either, or takes a link for another's, if it is
+                // made with DukUI.
                 crate::log::debug(format_args!("{name} stays in the environment: {error}"));
             }
         }

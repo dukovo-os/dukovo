@@ -42,6 +42,7 @@ use radix_abi::{Status, names, network, process, resource_domain, startup};
 
 use accounts::User;
 use accounts::request::{Launched, Opens, StartedFor};
+use file_work::links::ACTIVATION_TOKEN;
 use launchers::run::Command;
 pub use sysapi::desktop::SCREENS;
 use sysapi::desktop::WINDOW_SERVER_SOCKET;
@@ -1206,6 +1207,9 @@ pub struct InScreen<'a> {
     pub command: &'a [&'a str],
     /// Whom it is started for: it is told of a client, and of nobody else.
     pub whom: StartedFor,
+    /// The token by which its window comes in front, for one the person
+    /// started.
+    pub activation: Option<&'a str>,
     /// The folder it starts in, an absolute path: the person's home folder
     /// where they may not enter it.
     pub folder: &'a str,
@@ -1224,16 +1228,35 @@ pub fn start_in_screen(
     groups: &[u32],
     runs: &InScreen<'_>,
 ) -> Result<u64, String> {
-    let InScreen { number, null, domain, divides, command, whom, folder } = *runs;
+    let InScreen { number, null, domain, divides, command, whom, activation, folder } = *runs;
     let (path, arguments) = command.split_first().ok_or("there is no command to start")?;
     // It is run by its file name, as a shell runs a command.
     let name = path.rsplit('/').next().unwrap_or(path);
     let args = [&[name], arguments].concat();
     let args: Vec<&[u8]> = args.iter().map(|argument| argument.as_bytes()).collect();
     let mut env = screen_environment(user, number);
-    env.extend((whom == StartedFor::Client).then(|| STARTED_FOR_CLIENT.to_owned()));
+    env.extend(of_start(path, whom, activation));
     let command = (*path, &*args, Some(folder));
     in_screen(names, user, groups, (number, env), (domain, divides), command, &standard(null))
+}
+
+/// What the program at `path` finds in its environment of being started for
+/// `whom`: that a client did, or `activation`, the token of the person's
+/// start. A terminal gets none, and so nothing that runs as the
+/// administrator in one: its window is always one of its own process, which
+/// comes in front by that, and every command typed in it would find the
+/// token.
+fn of_start(path: &str, whom: StartedFor, activation: Option<&str>) -> Option<String> {
+    match whom {
+        StartedFor::Client => Some(STARTED_FOR_CLIENT.to_owned()),
+        StartedFor::Person if path != TERMINAL => activation.map(in_front),
+        StartedFor::Person | StartedFor::Administrator => None,
+    }
+}
+
+/// The setting that hands a program the activation token `token`.
+fn in_front(token: &str) -> String {
+    format!("{ACTIVATION_TOKEN}={token}")
 }
 
 /// `null` as a program's 0, 1 and 2.
@@ -1245,12 +1268,25 @@ fn standard(null: BorrowedFd<'_>) -> [(BorrowedFd<'_>, u32); 3] {
 /// start. It closes as the command starts, with nothing said.
 pub const RUN_SAYS: u32 = 3;
 
+/// How a command of the person's own runs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Ran<'a> {
+    /// In the system's terminal.
+    pub terminal: bool,
+    /// As the administrator, which is always in the terminal: elevate says
+    /// its answer where it was typed.
+    pub administrator: bool,
+    /// The token by which its window comes in front. A command in the
+    /// terminal is given none, as [`of_start`] gives none to a terminal.
+    pub activation: Option<&'a str>,
+}
+
 /// The arguments of the `login --run` that starts `command` (launchers(5)):
 /// in the system's terminal, or as the administrator in it, where asked.
-fn run_arguments(command: &Command, terminal: bool, administrator: bool) -> Vec<&[u8]> {
+fn run_arguments<'a>(command: &'a Command, how: Ran<'_>) -> Vec<&'a [u8]> {
     let mut args: Vec<&[u8]> = vec![b"login", b"--run", command.folder.as_bytes()];
-    args.extend(terminal.then_some(&b"--terminal"[..]));
-    args.extend(administrator.then_some(&b"--administrator"[..]));
+    args.extend(how.terminal.then_some(&b"--terminal"[..]));
+    args.extend(how.administrator.then_some(&b"--administrator"[..]));
     args.push(b"--");
     args.extend(command.words.iter().map(String::as_bytes));
     args
@@ -1270,14 +1306,16 @@ pub fn run_in_screen(
     number: u64,
     null: BorrowedFd<'_>,
     domain: Option<u32>,
-    (command, terminal, administrator): (&Command, bool, bool),
+    (command, how): (&Command, Ran<'_>),
     says: BorrowedFd<'_>,
 ) -> Result<u64, String> {
-    let args = run_arguments(command, terminal, administrator);
+    let args = run_arguments(command, how);
     let [input, output, error] = standard(null);
     let descriptors = [input, output, error, (says, RUN_SAYS)];
     // `login --run` enters the command's folder itself.
-    let place = (number, screen_environment(user, number));
+    let mut env = screen_environment(user, number);
+    env.extend(how.activation.filter(|_| !how.terminal).map(in_front));
+    let place = (number, env);
     let command = (FIRST_PROGRAM, &*args, None);
     in_screen(names, user, groups, place, (domain, true), command, &descriptors)
 }
@@ -1391,6 +1429,9 @@ pub struct Runner<'a> {
     /// Where the app shows its windows, and how it opens.
     pub shows: Shows,
     pub opens: Opens,
+    /// The token by which its window comes in front, for an app that a
+    /// desktop starts.
+    pub activation: Option<&'a str>,
     /// The launcher whose program runs, for an app nobody waits for.
     pub launched: Option<&'a Launched>,
     /// The program that asked, beside which the runner starts.
@@ -1425,6 +1466,7 @@ pub fn start_runner(
     let mut args: Vec<&[u8]> = vec![b"bundle", RUNNER_WORD.as_bytes()];
     let mut env = environment(user, "");
     env.retain(|setting| !setting.starts_with("TERM="));
+    env.extend(runner.activation.map(in_front));
     let (asks, lends) = (format!("--{RUNNER_ASKS}"), format!("--{RUNNER_LENDS}"));
     if runner.lends {
         args.push(lends.as_bytes());
@@ -1839,6 +1881,22 @@ mod tests {
         assert!(!DIVIDE.contains(Rights::CONTROL));
         // Kept through fork and exec, as every capability of a session is.
         assert!(DIVIDE.contains(Rights::COPY) && DIVIDE.contains(Rights::TRANSFER));
+    }
+
+    #[test]
+    fn a_program_the_person_starts_is_handed_the_token_of_that_and_a_terminal_none() {
+        let token = "aB3".repeat(10) + "xy";
+        let given = |path, whom| of_start(path, whom, Some(&token));
+        let settings = "/system/commands/settings";
+        assert_eq!(
+            given(settings, StartedFor::Person),
+            Some(format!("XDG_ACTIVATION_TOKEN={token}"))
+        );
+        assert_eq!(of_start(settings, StartedFor::Person, None), None);
+        assert_eq!(given(TERMINAL, StartedFor::Person), None);
+        assert_eq!(given(TERMINAL, StartedFor::Administrator), None);
+        let of_a_client = Some("DUKUI_STARTED_FOR=client".to_owned());
+        assert_eq!(given(settings, StartedFor::Client), of_a_client);
     }
 
     #[test]

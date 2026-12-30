@@ -146,6 +146,7 @@ pub static MANAGER: Interface = Interface {
         message("open_for", &[Uint, Str(AllowNull::No), Str(AllowNull::No), Str(AllowNull::No)]),
         about("get_shots", &[NewId], Some(&SHOTS), &[]),
         message("act", &[Uint]),
+        message("open_here", &[Uint, Str(AllowNull::No), Uint]),
     ],
     events: &[
         message("ping", &[Uint]),
@@ -376,6 +377,8 @@ pub mod manager {
     pub const GET_SHOTS: u16 = 16;
     /// The request `act`: the serial.
     pub const ACT: u16 = 17;
+    /// The request `open_here`: token, launcher, serial.
+    pub const OPEN_HERE: u16 = 18;
     /// The event `ping`: serial.
     pub const PING: u16 = 0;
     /// The event `session`: state.
@@ -1331,6 +1334,7 @@ mod tests {
         assert_eq!(MANAGER.requests[usize::from(manager::OFFER_COPY)].name, "offer_copy");
         assert_eq!(MANAGER.requests[usize::from(manager::PASTE)].name, "paste");
         assert_eq!(MANAGER.requests[usize::from(manager::OPEN_FOR)].name, "open_for");
+        assert_eq!(MANAGER.requests[usize::from(manager::OPEN_HERE)].name, "open_here");
         assert_eq!(MANAGER.requests[usize::from(manager::GET_SHOTS)].name, "get_shots");
         assert_eq!(MANAGER.events[usize::from(manager::PING)].name, "ping");
         assert_eq!(MANAGER.events[usize::from(manager::SESSION)].name, "session");

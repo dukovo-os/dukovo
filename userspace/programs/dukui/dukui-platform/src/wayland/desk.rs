@@ -485,6 +485,7 @@ impl Told {
                 let [app, press] = [app, press].map(|text| text.as_deref().unwrap_or_default());
                 shell.open_for(*token, launcher, app, press)
             }
+            ShellRequest::OpenHere { token, launcher } => shell.open_here(*token, launcher, serial),
             ShellRequest::Say(words) => shell.say(words, false),
             ShellRequest::SayNow(words) => shell.say(words, true),
             ShellRequest::Notifications => area.get_notifications(),

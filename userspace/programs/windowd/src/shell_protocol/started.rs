@@ -10,12 +10,18 @@
 //! program so says whose its windows are ([`super::belongs`]), which the
 //! program itself has no part in.
 //!
+//! The program that is started may run already in another process, whose
+//! window it is then. So a start that the person asked for has a token, which
+//! the program finds in its environment and hands over ([`First::token`]).
+//!
 //! What desktopd starts itself, as a page of Help or a file that another
 //! program had opened, is answered by nobody. desktopd says before which
 //! launcher it starts, and gives the program the token that it is told
-//! ([`Started::expect`]). A program of the system's that names that token for
-//! its window is that launcher's then ([`Started::came`]): once, as the token
-//! is good for one.
+//! ([`Started::expect`]).
+//!
+//! A program of the system's that names the token of a start for its window is
+//! that launcher's then ([`Started::came`]): once, as the token is good for
+//! one.
 //!
 //! In a screen session a window server that takes another's place started
 //! none of the programs whose windows come back to it. sessiond, which has
@@ -42,12 +48,22 @@ const EXPECTED_NS: u64 = 120_000_000_000;
 const EXPECTED_MOST: usize = 64;
 
 /// How the first window of a program that was started is to open.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct First {
     /// Whether the person asked for the start.
     pub by_person: bool,
     /// When it was asked for, on the monotonic clock.
     pub at_ns: u64,
+    /// The token that the program is given, if it is given one. The window it
+    /// is named for is that of the start, whichever program's, and there is no
+    /// other: this goes as the token is named, and the token with this.
+    pub token: Option<String>,
+}
+
+impl First {
+    fn has(&self, token: &str) -> bool {
+        self.token.as_deref() == Some(token)
+    }
 }
 
 /// A program that was started.
@@ -66,9 +82,7 @@ struct Program {
 #[derive(Debug)]
 struct Expected {
     launcher: String,
-    /// The token that it is given. A program of the system's names it, and an
-    /// app in a sandbox may.
-    token: String,
+    /// A program of the system's names its token, and an app in a sandbox may.
     first: First,
 }
 
@@ -108,31 +122,46 @@ impl Started {
         if self.programs.len() == STARTED_MOST {
             self.programs.pop_front();
         }
-        let quiet = first.is_some_and(|first| !first.by_person);
+        let quiet = first.as_ref().is_some_and(|first| !first.by_person);
         self.programs.push_back(Program { process, launcher: launcher.to_owned(), first, quiet });
     }
 
-    /// desktopd is about to start `launcher` with the token `token`. The next
-    /// window of an app in a sandbox that names no token opens as `first`
+    /// desktopd is about to start `launcher` with the token of `first`. The
+    /// next window of an app in a sandbox that names no token opens as `first`
     /// says. The system's own programs name the one they are given.
-    pub fn expect(&mut self, launcher: &str, token: &str, first: First) {
+    pub fn expect(&mut self, launcher: &str, first: First) {
         self.expected.retain(|one| one.is_waited_for(first.at_ns));
         if self.expected.len() == EXPECTED_MOST {
             self.expected.pop_front();
         }
-        let (launcher, token) = (launcher.to_owned(), token.to_owned());
-        self.expected.push_back(Expected { launcher, token, first });
+        self.expected.push_back(Expected { launcher: launcher.to_owned(), first });
     }
 
-    /// The program that was given `token` named it for a window: `process`, if
-    /// it is one of the person's own outside a sandbox. That process is of the
-    /// launcher that the token was made for from here on, if that is one of the
-    /// system's, the process is known as no other's and what was started is
-    /// waited for still at `now_ns`: a token that is found later, as in what a
-    /// program left behind, names nobody. Returns whether it is.
+    /// Whether `token` is that of a start whose window has not come.
+    pub fn waits_for(&self, token: &str) -> bool {
+        let started = self.programs.iter().filter_map(|program| program.first.as_ref());
+        let expected = self.expected.iter().map(|expected| &expected.first);
+        started.chain(expected).any(|first| first.has(token))
+    }
+
+    /// The window of the start that `token` was made for came, by a program
+    /// that named the token: `process`, if it is one of the person's own
+    /// outside a sandbox. That process is of the start's launcher from here
+    /// on, if that is one of the system's, the process is known as no other's
+    /// and what was started is waited for still at `now_ns`: a token that is
+    /// found later, as in what a program left behind, names nobody. Returns
+    /// whether it is.
     pub fn came(&mut self, token: &str, process: Option<u64>, now_ns: u64) -> bool {
-        let at = self.expected.iter().position(|expected| expected.token == token);
-        let Some(expected) = at.and_then(|at| self.expected.remove(at)) else { return false };
+        let is_its = |first: &mut First| first.has(token);
+        let started = self.programs.iter_mut().find_map(|program| {
+            let first = program.first.take_if(is_its)?;
+            Some(Expected { launcher: program.launcher.clone(), first })
+        });
+        let expected = started.or_else(|| {
+            let at = self.expected.iter().position(|expected| expected.first.has(token))?;
+            self.expected.remove(at)
+        });
+        let Some(expected) = expected.filter(|one| !one.launcher.is_empty()) else { return false };
         let is_systems = !expected.launcher.contains('/') && expected.is_waited_for(now_ns);
         let process = process.filter(|process| is_systems && self.launcher_of(*process).is_none());
         if let Some(process) = process {
@@ -212,6 +241,10 @@ mod tests {
 
     const NOTES: &str = "org.example.notes";
 
+    fn first(by_person: bool, at_ns: u64, token: Option<&str>) -> First {
+        First { by_person, at_ns, token: token.map(str::to_owned) }
+    }
+
     #[test]
     fn a_process_is_the_launcher_s_it_was_started_for_until_it_ends() {
         let mut started = Started::default();
@@ -225,10 +258,10 @@ mod tests {
         started.add(43, "help", None);
         assert_eq!(started.programs.len(), 2);
         // A command that is no launcher's has none, and opens as it is to.
-        let first = First { by_person: true, at_ns: 1 };
-        started.add(44, "", Some(first));
+        let first = Some(first(true, 1, None));
+        started.add(44, "", first.clone());
         assert_eq!(started.launcher_of(44), None);
-        assert_eq!(started.first_of(44, None), Some(first));
+        assert_eq!(started.first_of(44, None), first);
         started.running_as(|process| process != 44);
         // One started again under the same number is the newer's alone.
         started.add(41, TERMINAL, None);
@@ -267,13 +300,14 @@ mod tests {
     #[test]
     fn how_the_first_window_opens_is_said_once_for_each_start() {
         let mut started = Started::default();
-        let first = |at_ns| Some(First { by_person: true, at_ns });
+        let quietly = first(false, 4, None);
+        let first = |at_ns| Some(first(true, at_ns, None));
         started.add(40, TERMINAL, first(1));
         started.add(41, "org.example.notes/main", first(2));
         started.add(42, "org.example.notes/main", first(3));
         assert_eq!(started.first_of(40, None), first(1));
         assert_eq!(started.first_of(40, None), None);
-        started.add(43, TERMINAL, Some(First { by_person: false, at_ns: 4 }));
+        started.add(43, TERMINAL, Some(quietly));
         assert!(started.first_of(43, None).is_some());
         assert_eq!([40, 43, 44].map(|process| started.is_quiet(process)), [false, true, false]);
         // The processes of a bundle's windows are not its runners'.
@@ -285,33 +319,32 @@ mod tests {
     #[test]
     fn a_window_of_what_desktopd_starts_opens_as_was_said_once_or_as_the_token_it_names() {
         let mut started = Started::default();
-        let first = |at_ns| First { by_person: false, at_ns };
-        started.expect("org.example.notes/main", "a1", first(1));
-        started.expect("org.example.notes/main", "a2", first(2));
-        started.expect("settings", "a3", first(3));
+        let first = |at_ns, token| first(false, at_ns, Some(token));
+        started.expect("org.example.notes/main", first(1, "a1"));
+        started.expect("org.example.notes/main", first(2, "a2"));
+        started.expect("settings", first(3, "a3"));
         assert_eq!(started.first_of(90, None), None, "a program of the system's names its token");
         assert_eq!(started.first_of(90, Some("org.example.other")), None);
         started.came("a1", None, 2);
-        assert_eq!(started.first_of(90, Some(NOTES)), Some(first(2)));
+        assert_eq!(started.first_of(90, Some(NOTES)), Some(first(2, "a2")));
         assert_eq!(started.first_of(90, Some(NOTES)), None);
-        started.expect("org.example.notes/main", "a4", first(4));
-        started.expect("settings", "a5", first(5 + EXPECTED_NS));
+        started.expect("org.example.notes/main", first(4, "a4"));
+        started.expect("settings", first(5 + EXPECTED_NS, "a5"));
         assert_eq!(started.first_of(90, Some(NOTES)), None, "it never came");
         for at_ns in 0..=EXPECTED_MOST as u64 {
-            started.expect("org.example.notes/main", "", first(at_ns));
+            started.expect("org.example.notes/main", first(at_ns, ""));
         }
-        assert_eq!(started.first_of(90, Some(NOTES)), Some(first(1)));
+        assert_eq!(started.first_of(90, Some(NOTES)), Some(first(1, "")));
         assert_eq!(started.expected.len(), EXPECTED_MOST - 1);
     }
 
     #[test]
     fn a_program_of_the_system_s_is_the_launcher_s_whose_token_it_names_once() {
         let mut started = Started::default();
-        let first = First { by_person: true, at_ns: 1 };
         for (launcher, token) in
             [("help", "a1"), ("atlas", "a2"), ("org.example.notes/main", "a3"), ("help", "a4")]
         {
-            started.expect(launcher, token, first);
+            started.expect(launcher, first(true, 1, Some(token)));
         }
         assert!(!started.came("made up", Some(40), 2));
         assert!(started.came("a1", Some(40), 2));
@@ -324,9 +357,29 @@ mod tests {
         assert!(!started.came("a3", Some(42), 2) && !started.came("a4", None, 2));
         assert_eq!(started.launcher_of(42), None);
         // What was started never opened a window, and another finds its token.
-        started.expect("settings", "a5", first);
+        started.expect("settings", first(true, 1, Some("a5")));
         assert!(!started.came("a5", Some(42), 2 + EXPECTED_NS));
         assert_eq!(started.launcher_of(42), None);
+    }
+
+    #[test]
+    fn a_start_has_one_window_the_first_of_its_process_or_the_one_its_token_is_named_for() {
+        let mut started = Started::default();
+        started.add(40, "settings", Some(first(true, 1, Some("a1"))));
+        started.add(41, "help", Some(first(true, 1, Some("a2"))));
+        assert!(started.waits_for("a1") && !started.waits_for("a3"));
+        // The program that ran already names it.
+        assert!(started.came("a1", Some(39), 2));
+        assert_eq!(started.launcher_of(39), Some("settings"));
+        assert!(!started.waits_for("a1"));
+        assert_eq!(started.first_of(40, None), None);
+        // The one that was started opens a window itself, and names none.
+        assert_eq!(started.first_of(41, None), Some(first(true, 1, Some("a2"))));
+        assert!(!started.waits_for("a2") && !started.came("a2", Some(38), 2));
+        // A command of nobody's launcher makes no program one's.
+        started.add(42, "", Some(first(true, 1, Some("a4"))));
+        assert!(!started.came("a4", Some(37), 2));
+        assert_eq!(started.first_of(42, None), None);
     }
 
     #[test]

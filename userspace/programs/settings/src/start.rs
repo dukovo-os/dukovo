@@ -124,6 +124,7 @@ impl Starter {
                 task: Some(task.to_owned()),
                 folder: None,
                 whom: StartedFor::Administrator,
+                activation: None,
             };
             return asks(authd, &request);
         }
@@ -190,6 +191,7 @@ fn run(number: u64, command: &Command) -> Result<Request, String> {
         shown: true,
         terminal: false,
         administrator: false,
+        activation: None,
         folder,
         words: words.collect::<Result<_, _>>()?,
     })
@@ -204,6 +206,7 @@ fn atlas_task(number: u64, task: &str, folder: Option<&str>) -> Request {
         task: Some(task.to_owned()),
         folder: folder.map(str::to_owned),
         whom: StartedFor::Person,
+        activation: None,
     }
 }
 
@@ -340,6 +343,7 @@ mod tests {
             shown: true,
             terminal: false,
             administrator: false,
+            activation: None,
             folder: folder.into(),
             words: words.iter().map(|&word| word.into()).collect(),
         };
@@ -354,6 +358,7 @@ mod tests {
             task: Some("restart".into()),
             folder: None,
             whom: StartedFor::Administrator,
+            activation: None,
         };
         assert_eq!(heard[4], restarts);
         let launcher = launchers::system_launcher(&launchers, "updates").unwrap();

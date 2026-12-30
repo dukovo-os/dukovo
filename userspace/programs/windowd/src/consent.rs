@@ -757,7 +757,7 @@ impl Shell {
         let Some(ours) = ours else {
             return self.consents.tell_started(theirs, Err("There is no such app."));
         };
-        let first = First { by_person: false, at_ns: now_ns };
+        let first = First { by_person: false, at_ns: now_ns, token: None };
         let launcher = launcher.map(|launcher| (launcher, first));
         self.consents.starts.push(Start { question: Question { ours, theirs }, launcher });
     }

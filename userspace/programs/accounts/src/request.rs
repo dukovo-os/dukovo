@@ -1091,7 +1091,7 @@ pub enum Request {
     /// The desktop of screen session `number` starts the app `id` in it,
     /// as it starts a terminal: with no program of the person's between
     /// (ADR 1098). One started for a call an AI client made does not open
-    /// in front.
+    /// in front, and has no `activation`.
     ScreenApp {
         /// The session.
         number: u64,
@@ -1102,6 +1102,9 @@ pub enum Request {
         /// What of it starts: a launcher the person chose, or with none its
         /// first command.
         launched: Option<Launched>,
+        /// The activation token of the window server's, by which its window
+        /// comes forward, also one of the app that runs already.
+        activation: Option<String>,
     },
     /// The person in screen session `number` chose a launcher of the
     /// system's own (launchers(5)): authd starts its program as it starts a
@@ -1119,6 +1122,9 @@ pub enum Request {
         folder: Option<String>,
         /// Whom it is started for.
         whom: StartedFor,
+        /// As that of [`Request::ScreenApp`]. The system's terminal is given
+        /// none, as all that is typed in it would have it.
+        activation: Option<String>,
     },
     /// The person in screen session `number` chose a command of their own on
     /// the desktop (launchers(5)): authd starts it as them, in no shell.
@@ -1135,6 +1141,8 @@ pub enum Request {
         /// Whether it runs as the administrator, through elevate(8) in the
         /// terminal.
         administrator: bool,
+        /// As that of [`Request::ScreenApp`], for one with windows of its own.
+        activation: Option<String>,
         /// The folder it starts in: a whole path, or empty for the person's
         /// home.
         folder: String,
@@ -2176,6 +2184,24 @@ fn password_fields(password: &Option<Vec<u8>>, ask: bool) -> [&[u8]; 2] {
     }
 }
 
+/// `texts` as the last fields of a request, no more of them than up to the
+/// last that is there. One before that which is not there is an empty field.
+fn up_to_the_last(texts: [Option<&String>; 3]) -> impl Iterator<Item = &[u8]> {
+    let there = texts.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
+    texts.into_iter().take(there).map(|text| text.map_or(&[][..], |text| text.as_bytes()))
+}
+
+/// The texts that [`up_to_the_last`] made `fields` of; none if they are no
+/// such.
+fn those_there(fields: &[&[u8]]) -> Option<[Option<String>; 3]> {
+    let mut texts = [None, None, None];
+    for (at, field) in fields.iter().enumerate() {
+        let text = std::str::from_utf8(field).ok()?;
+        *texts.get_mut(at)? = Some(text.to_owned()).filter(|text| !text.is_empty());
+    }
+    Some(texts)
+}
+
 /// Whether `name` is an AI client's as a manager reads it: a text there
 /// is, of at most [`INSTALL_FIELD_MAX`] bytes, with no control character.
 fn is_client_name(name: &str) -> bool {
@@ -2641,24 +2667,21 @@ impl Request {
                 number = session.to_string();
                 vec![b"screen-notifications", number.as_bytes()]
             }
-            Request::ScreenApp { number: session, id, opens, launched } => {
+            Request::ScreenApp { number: session, id, opens, launched, activation } => {
                 number = session.to_string();
                 let mut fields =
                     vec![b"screen-app", number.as_bytes(), id.as_bytes(), opens.word()];
-                if let Some(Launched { launcher, task }) = launched {
-                    fields.push(launcher.as_bytes());
-                    fields.extend(task.as_ref().map(String::as_bytes));
-                }
+                let launcher = launched.as_ref().map(|launched| &launched.launcher);
+                let task = launched.as_ref().and_then(|launched| launched.task.as_ref());
+                fields.extend(up_to_the_last([launcher, task, activation.as_ref()]));
                 fields
             }
-            Request::ScreenProgram { number: session, name, task, folder, whom } => {
+            Request::ScreenProgram { number: session, name, task, folder, whom, activation } => {
                 number = session.to_string();
                 let mut fields =
                     vec![b"screen-program", number.as_bytes(), whom.word(), name.as_bytes()];
-                // An empty task before a folder is none: no ID is empty.
-                let task = task.as_deref().or(folder.as_ref().map(|_| ""));
-                fields.extend(task.map(str::as_bytes));
-                fields.extend(folder.as_ref().map(String::as_bytes));
+                let more = [task.as_ref(), folder.as_ref(), activation.as_ref()];
+                fields.extend(up_to_the_last(more));
                 fields
             }
             Request::ScreenRun {
@@ -2666,6 +2689,7 @@ impl Request {
                 shown,
                 terminal,
                 administrator,
+                activation,
                 folder,
                 words,
             } => {
@@ -2674,6 +2698,7 @@ impl Request {
                 let place: &[u8] = if *terminal { b"terminal" } else { b"window" };
                 let whose: &[u8] = if *administrator { b"administrator" } else { b"person" };
                 let mut fields = vec![b"screen-run", number.as_bytes(), opens, place, whose];
+                fields.push(activation.as_deref().unwrap_or_default().as_bytes());
                 fields.push(folder.as_bytes());
                 fields.extend(words.iter().map(String::as_bytes));
                 fields
@@ -3275,33 +3300,28 @@ impl Request {
             [b"screen-notifications", number] => Ok(Request::ScreenNotifications {
                 number: text(number)?.parse().map_err(|_| malformed())?,
             }),
-            [b"screen-app", number, id, how, ref launched @ ..] => Ok(Request::ScreenApp {
-                number: text(number)?.parse().map_err(|_| malformed())?,
-                id: text(id)?,
-                opens: Opens::of(how).ok_or_else(malformed)?,
-                launched: match launched {
-                    [] => None,
-                    [launcher] => Some(Launched { launcher: text(launcher)?, task: None }),
-                    [launcher, task] => {
-                        Some(Launched { launcher: text(launcher)?, task: Some(text(task)?) })
-                    }
-                    _ => return Err(malformed()),
-                },
-            }),
+            [b"screen-app", number, id, how, ref more @ ..] => {
+                let [launcher, task, activation] = those_there(more).ok_or_else(malformed)?;
+                if launcher.is_none() && task.is_some() {
+                    return Err(malformed());
+                }
+                Ok(Request::ScreenApp {
+                    number: text(number)?.parse().map_err(|_| malformed())?,
+                    id: text(id)?,
+                    opens: Opens::of(how).ok_or_else(malformed)?,
+                    launched: launcher.map(|launcher| Launched { launcher, task }),
+                    activation,
+                })
+            }
             [b"screen-program", number, whom, name, ref more @ ..] => {
-                let (task, folder) = match more {
-                    [] => (None, None),
-                    [task] => (Some(text(task)?), None),
-                    [b"", folder] => (None, Some(text(folder)?)),
-                    [task, folder] => (Some(text(task)?), Some(text(folder)?)),
-                    _ => return Err(malformed()),
-                };
+                let [task, folder, activation] = those_there(more).ok_or_else(malformed)?;
                 Ok(Request::ScreenProgram {
                     number: text(number)?.parse().map_err(|_| malformed())?,
                     name: text(name)?,
                     task,
                     folder,
                     whom: StartedFor::of(whom).ok_or_else(malformed)?,
+                    activation,
                 })
             }
             [
@@ -3310,6 +3330,7 @@ impl Request {
                 opens @ (b"shown" | b"quiet"),
                 place @ (b"terminal" | b"window"),
                 whose @ (b"person" | b"administrator"),
+                activation,
                 folder,
                 ref words @ ..,
             ] => Ok(Request::ScreenRun {
@@ -3317,6 +3338,7 @@ impl Request {
                 shown: opens == b"shown",
                 terminal: place == b"terminal",
                 administrator: whose == b"administrator",
+                activation: Some(text(activation)?).filter(|text| !text.is_empty()),
                 folder: text(folder)?,
                 words: words.iter().map(|word| text(word)).collect::<Result<_, _>>()?,
             }),
@@ -3748,21 +3770,35 @@ impl std::fmt::Debug for Request {
             Request::ScreenNotifications { number } => {
                 write!(f, "ScreenNotifications {{ number: {number} }}")
             }
-            Request::ScreenApp { number, id, opens, launched } => write!(
+            // Whoever reads a token first has the window come forward by it,
+            // so only that there is one shows.
+            Request::ScreenApp { number, id, opens, launched, activation } => write!(
                 f,
                 "ScreenApp {{ number: {number}, id: {id:?}, opens: {opens:?}, launched: \
-                 {launched:?} }}"
+                 {launched:?}, activation: {} }}",
+                activation.is_some()
             ),
-            Request::ScreenProgram { number, name, task, folder, whom } => write!(
+            Request::ScreenProgram { number, name, task, folder, whom, activation } => write!(
                 f,
                 "ScreenProgram {{ number: {number}, name: {name:?}, task: {task:?}, \
-                 folder: {folder:?}, whom: {whom:?} }}"
+                 folder: {folder:?}, whom: {whom:?}, activation: {} }}",
+                activation.is_some()
             ),
             // The arguments may hold a secret, so only their number shows.
-            Request::ScreenRun { number, shown, terminal, administrator, folder, words } => write!(
+            Request::ScreenRun {
+                number,
+                shown,
+                terminal,
+                administrator,
+                activation,
+                folder,
+                words,
+            } => write!(
                 f,
                 "ScreenRun {{ number: {number}, shown: {shown}, terminal: {terminal}, \
-                 administrator: {administrator}, folder: {folder:?}, program: {:?}, words: {} }}",
+                 administrator: {administrator}, activation: {}, folder: {folder:?}, \
+                 program: {:?}, words: {} }}",
+                activation.is_some(),
                 words.first(),
                 words.len()
             ),

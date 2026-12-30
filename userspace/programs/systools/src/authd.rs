@@ -92,6 +92,7 @@ use accounts::request::{
 use accounts::rescue;
 use accounts::signins::{self, Event, Latest, Place, Record, Seat};
 use accounts::{DISABLED, Group, Password, Table, User, shown};
+use display::screen_link::is_activation;
 use file_work::allow;
 use launchers::run::Command;
 use radix_abi::names;
@@ -1131,16 +1132,38 @@ impl Authd {
                 Request::ScreenTerminal { number, shows } => {
                     (self.screen_terminal(&files, *number, shows, peer), now)
                 }
-                Request::ScreenApp { number, id, opens, launched } => {
-                    (self.screen_app(&files, *number, id, *opens, launched.as_ref(), peer), now)
+                Request::ScreenApp { activation: Some(token), .. }
+                | Request::ScreenProgram { activation: Some(token), .. }
+                | Request::ScreenRun { activation: Some(token), .. }
+                    if !is_activation(token) =>
+                {
+                    (screens::failed("what is to bring its window forward is no token"), now)
                 }
-                Request::ScreenProgram { number, name, task, folder, whom } => {
+                Request::ScreenApp { number, id, opens, launched, activation } => {
+                    let launcher = (&**id, launched.as_ref());
+                    let opens = (*opens, activation.as_deref());
+                    (self.screen_app(&files, *number, launcher, opens, peer), now)
+                }
+                Request::ScreenProgram { number, name, task, folder, whom, activation } => {
                     let launcher = (&**name, task.as_deref(), folder.as_deref());
-                    (self.screen_program(&files, *number, launcher, *whom, peer), now)
+                    let start = (*whom, activation.as_deref());
+                    (self.screen_program(&files, *number, launcher, start, peer), now)
                 }
-                Request::ScreenRun { number, terminal, administrator, folder, words, .. } => {
+                Request::ScreenRun {
+                    number,
+                    terminal,
+                    administrator,
+                    folder,
+                    words,
+                    activation,
+                    ..
+                } => {
                     let command = Command { folder: folder.clone(), words: words.clone() };
-                    let how = (*terminal, *administrator);
+                    let how = signin::Ran {
+                        terminal: *terminal || *administrator,
+                        administrator: *administrator,
+                        activation: activation.as_deref(),
+                    };
                     (self.screen_run(i, &files, *number, &command, how, peer, now), now)
                 }
                 Request::ScreenAiService { number } => {

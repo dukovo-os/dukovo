@@ -416,6 +416,19 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <arg name="serial" type="uint"/>
     </request>
 
+    <request name="open_here">
+      <description summary="say how what the person opens in the desktop opens">
+        The desktop is about to start the launcher `launcher` itself, with a
+        file or with words that the person chose in the desktop, which `launch`
+        takes none of. `serial` is that of the input event that led to it, and
+        counts as for `launch`. The answer is `opens_for` with the same token,
+        with no `activation` where the serial does not count.
+      </description>
+      <arg name="token" type="uint"/>
+      <arg name="launcher" type="string"/>
+      <arg name="serial" type="uint"/>
+    </request>
+
     <event name="ping">
       <description summary="ask whether the desktop runs">
         The desktop answers with `pong` at once. One that has not
@@ -485,7 +498,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
     <event name="opens_for">
       <description summary="how what a program asked for opens">
-        The answer to `open_for`. `pressed` is 1 where the press counted.
+        The answer to `open_for` and to `open_here`. `pressed` is 1 where the
+        press counted.
         `activation` is an activation token for the program that is started,
         which brings its window in front for a press and behind the person's
         work without one.

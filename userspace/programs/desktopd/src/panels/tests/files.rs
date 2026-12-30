@@ -21,6 +21,7 @@ use launchers::openers::{Opener, Openers};
 use settings_file::files::PERSONAL;
 
 use super::quick::drives;
+use super::work::opens_here;
 use super::*;
 use crate::desk::WorkCommand;
 use crate::desktop_files::DesktopFilesCommand;
@@ -460,10 +461,11 @@ fn many_folders_wait_for_atlas_s_question_and_none_is_left_out() {
     files.stage.app.press("Ctrl+A");
     files.stage.app.press("Enter");
     files.stage.app.settle();
+    let asked = files.stage.asked();
+    assert_eq!(opens_here(&mut files.stage, &asked), "atlas");
     // There is no Atlas where the tests run.
     files.stage.app.window(DESKTOP + 1);
     files.stage.app.find_containing(Role::Label, "Atlas could not be started");
-    let asked = files.stage.asked();
     let opens = |asked: &ShellRequest| matches!(asked, ShellRequest::Launch { .. });
     assert!(!asked.iter().any(opens), "{asked:?}");
 }

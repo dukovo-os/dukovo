@@ -609,7 +609,7 @@ From the window server:
 	Start the app _ID_ in the session: sessiond has *authd*(8) start
 	it (*screen-app*) and answers *started* or *not-started*.
 
-*launch* _SERIAL_ *shown*|*quiet*|*windowless*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>_FOLDER_]
+*launch* _SERIAL_ *shown*|*quiet*|*windowless*|*terminal*|*administrator* _LAUNCHER_ [_TASK_] [<tab>[_FOLDER_][<tab>_ACTIVATION_]]
 	The person chose a launcher on the desktop, or one of its tasks
 	(*launchers*(5), ADR 1203): _BUNDLE/ID_ for an app's, which *authd*(8)
 	starts with *screen-app*, and one word for one of the system's own,
@@ -621,16 +621,20 @@ From the window server:
 	own alone too, starts one for an AI client's call: it opens no window
 	until it is asked for one. One of the system's own starts
 	in _FOLDER_, the rest of the line after a tab, if the person may enter
-	it; an app's takes none. The answer is *started* or
+	it; an app's takes none. _ACTIVATION_, after a second tab, is the
+	activation token by which its window comes in front (*windowd*(1), *THE
+	DESKTOP'S SHELL*), 32 letters and digits, for a *shown* one
+	alone: any other line with one is malformed. The answer is *started* or
 	*not-started*: a session that is locked or not in front starts nothing.
 
-*run* _SERIAL_ *window*|*terminal* *person*|*administrator* [_LAUNCHER_]
+*run* _SERIAL_ *window*|*terminal* *person*|*administrator* [_LAUNCHER_][<tab>_ACTIVATION_]
 	The person started a command of their own on the desktop: one they
 	typed, or a launcher they made (*launchers*(5)), whose ID is then the
 	last word, *own/backup-photos*. The command comes with
 	the line, as a descriptor of a memory file that is sealed against every
 	change and holds the folder it starts in and its words. sessiond checks
 	the seals and the bounds, and has *authd*(8) start it (*screen-run*).
+	_ACTIVATION_ is as for *launch*, for one in a *window* as the *person*.
 	The answer is *started* or *not-started*, as for *launch*. At most 16
 	commands wait at once, and one whose descriptor is missing is refused.
 

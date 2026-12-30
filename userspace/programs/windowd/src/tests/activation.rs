@@ -31,14 +31,14 @@ impl World {
     }
 
     /// `program` asks for its window to come forward, by `token`.
-    fn comes_forward(&mut self, program: &Program, token: String) {
+    pub(super) fn comes_forward(&mut self, program: &Program, token: String) {
         self.ask(program, move |client| client.come_forward(&token).unwrap());
         self.settle();
     }
 
     /// `program` opens a window of `seed` that names `token` before it
     /// first shows.
-    fn opens_with(&mut self, program: &Program, token: String, seed: u32) {
+    pub(super) fn opens_with(&mut self, program: &Program, token: String, seed: u32) {
         self.ask(program, move |client| {
             client.open(Open::default()).unwrap();
             client.come_forward(&token).unwrap();
@@ -48,7 +48,7 @@ impl World {
     }
 
     /// Whether the window of `program` is the one the person works in.
-    fn works_in(&mut self, program: &Program) -> bool {
+    pub(super) fn works_in(&mut self, program: &Program) -> bool {
         self.settle();
         self.ask(program, |client| {
             client.caught_up().unwrap();
@@ -293,6 +293,19 @@ fn what_an_app_has_opened_by_a_press_in_it_comes_in_front() {
     world.opens_with(&notes, token, 3);
     assert!(world.works_in(&notes) && !world.works_in(&draw));
     world.types_into(&notes);
+}
+
+#[test]
+fn a_quiet_app_whose_window_only_came_up_behind_still_opens_the_next_one_behind() {
+    let (mut world, _desktopd, [draw, _other]) = at_work();
+    let notes = world.program_as(quiet_app(NOTES));
+    world.show(&notes, SIZE, 3);
+    let of_nothing = world.ask(&notes, |client| client.token(None).unwrap());
+    world.comes_forward(&notes, of_nothing);
+    assert!(world.works_in(&draw) && !world.works_in(&notes));
+    world.ask(&notes, |client| client.open(Open::default()).unwrap());
+    world.show(&notes, SIZE, 4);
+    assert!(world.works_in(&draw) && !world.works_in(&notes));
 }
 
 #[test]

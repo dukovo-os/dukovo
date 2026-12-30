@@ -744,7 +744,8 @@ impl Session {
         let socket = self.listening.listener.local_addr().ok();
         let path = socket.as_ref().and_then(|socket| socket.as_pathname());
         let path = path.ok_or("The desktop's socket has no path.")?;
-        let started = terminal::start_program(&command, folder.as_deref(), path);
+        let activation = start.activation.as_deref();
+        let started = terminal::start_program(&command, folder.as_deref(), path, activation);
         started.map(u64::from).map_err(|why| format!("The app could not be started: {why}"))
     }
 

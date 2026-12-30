@@ -1478,9 +1478,19 @@ once. Going to another desktop needs one as well, or a step of the wheel
 over a panel of desktopd's within the last second, which lets that once and
 nothing else. A start of an app without one is done, and the app's first window
 opens behind the others; with one it opens in front, unless the person
-pressed something in another program since. The list of what AI clients do
-now opens, as with Super+A, for such an event alone. No app is started while the
-session is locked or not in front.
+pressed something in another program since. The program of such a start is
+given an activation token (*xdg-activation-v1*) in _XDG_ACTIVATION_TOKEN_,
+by which the window comes in front whichever program shows it: an app that
+runs already takes over what the new process was started with, and that ends.
+Its window comes back out of the minimized ones, and one on another desktop
+takes the person there. One start brings one window in front, by the token or
+as the first of its process. A terminal gets no token, nor does what runs in
+one or as the administrator, and neither does a start that no press led to or
+that is for an AI client: a window that came up behind so is not one that the
+person used. What desktopd starts itself, as a file that the person opened in
+the Super menu, has a token for the press as well. The list of what AI clients
+do now opens, as with Super+A, for such an event alone. No app is started
+while the session is locked or not in front.
 
 # THE PERSON'S TYPING
 

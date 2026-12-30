@@ -4,6 +4,8 @@
 //! The views beside each other: what a change from one to another keeps,
 //! how each lays its files out, and what their folders are called.
 
+use std::time::Instant;
+
 use dukui::access::Role;
 use dukui::layout::Vector;
 use dukui::prelude::*;
@@ -74,6 +76,23 @@ fn show(app: &mut TestApp, view: &str) {
     app.settle();
 }
 
+/// Waits until all 300 files are read and in the order of their names, which
+/// is made beside the window: until then the list keeps the file at its top
+/// there while others come in above it, so its place is no measure.
+fn whole(app: &mut TestApp) {
+    app.expect(Role::Label, "300 items");
+    let begun = Instant::now();
+    app.press("End");
+    while !app.has(Role::Row, "n299.txt") || !app.has(Role::Row, "n290.txt") {
+        assert!(begun.elapsed() < Duration::from_secs(10), "the files are not in order");
+        std::thread::sleep(Duration::from_millis(5));
+        app.press("End");
+    }
+    app.press("Home");
+    app.settle();
+    app.expect(Role::Row, "n000.txt");
+}
+
 #[test]
 fn a_list_at_its_top_is_at_the_top_in_every_view() {
     let home = home(300);
@@ -108,18 +127,17 @@ fn a_chosen_file_stays_in_sight_in_every_view() {
 fn the_first_file_in_sight_is_the_first_in_the_next_view() {
     let home = home(300);
     let mut app = atlas(&home, "documents");
-    app.expect(Role::Row, "n000.txt");
+    whole(&mut app);
     show(&mut app, "Ctrl+8");
-    let [_, top, ..] = place(&mut app, Role::ListItem, "n000.txt");
+    // A little lower than the list, so the end of a file shows above it.
+    let [_, y, _, height] = place(&mut app, Role::ListItem, "n000.txt");
+    let [_, top, ..] = place(&mut app, Role::List, "Documents");
     app.scroll(Role::ListItem, "n002.txt", Vector::new(0.0, 1_000.0));
     app.settle();
-    let names = app.find(Role::List, "Documents").items().into_iter();
-    let first = names.skip_while(|name| {
-        let [_, y, _, height] = place(&mut app, Role::ListItem, name);
-        y + height <= top
-    });
-    let first = first.into_iter().next().expect("files show");
-    assert_ne!(first, "n000.txt", "the list was scrolled");
+    // Counted, not looked for: to look for a file that is far out of sight
+    // scrolls to it.
+    let first = format!("n{:03}.txt", (1_000 + top - y) / height);
+    assert!(place(&mut app, Role::ListItem, &first)[1] <= top, "{first} is not the first");
     show(&mut app, "Ctrl+6");
     let [_, y, _, height] = place(&mut app, Role::Row, &first);
     let under = y - top_in_details(&mut app);

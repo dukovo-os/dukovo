@@ -294,6 +294,12 @@ fn signal_line(signal: libc::c_int) -> String {
 /// pipe its loop waits on.
 static ASKER_SENT: Caught = Caught::new();
 
+/// The setting of `caller`, an environment, that brings the app's first
+/// window in front.
+fn token_of(caller: &[(String, String)]) -> Option<(String, String)> {
+    run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()))
+}
+
 /// Has authd run the app `found` names for this program, with its
 /// descriptors 0 to 2 and what its environment, `caller`, has for an app,
 /// and waits for it: its exit status. What `hearing` wants of an app that
@@ -305,9 +311,8 @@ pub(super) fn ask(
     caller: &[(String, String)],
     hearing: Option<Hearing<'_>>,
 ) -> Result<i32, Fail> {
-    let token = run::activation_token(caller).map(|token| (ACTIVATION_TOKEN.into(), token.into()));
     let mut order = Order { choice: choice.clone(), args, ..Order::here(caller) };
-    order.env.extend(token);
+    order.env.extend(token_of(caller));
     order.env.extend(asks::of(found, caller));
     order.hears =
         hearing.map_or(Hears::Nothing, |hearing| hearing.trace.map_or(Hears::News, Hears::Trace));
@@ -855,7 +860,10 @@ fn started(id: &str, run: &mut Run, choice: Choice, shows: Option<Shows>) -> Res
         // Started by a desktop: out of authd's process group.
         None => {
             let _ = process::new_session();
-            (Order { choice, folder: "/".into(), ..Order::default() }, None)
+            // Of its environment, which authd made, the app gets the token
+            // of the person's start and nothing else.
+            let env = token_of(&run::caller_environment()).into_iter().collect();
+            (Order { choice, folder: "/".into(), env, ..Order::default() }, None)
         }
     };
     // The handler does not wait for room, as the asker's does not.
@@ -985,6 +993,16 @@ mod tests {
         {
             assert_eq!(Order::read(&mut bad.as_bytes()), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn an_app_a_desktop_starts_gets_the_token_of_the_press_and_nothing_else_of_the_environment() {
+        let set = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let token = set("XDG_ACTIVATION_TOKEN", &"a1".repeat(16));
+        let environment = [set("HOME", "/users/ana"), token.clone(), set("LANG", "de")];
+        assert_eq!(token_of(&environment), Some(token));
+        assert_eq!(token_of(&environment[..1]), None);
+        assert_eq!(token_of(&[set("XDG_ACTIVATION_TOKEN", "a b\nLD_PRELOAD=x")]), None);
     }
 
     #[test]

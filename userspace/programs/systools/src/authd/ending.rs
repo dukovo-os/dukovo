@@ -223,7 +223,7 @@ impl System for Machine<'_> {
         let named = if self.signal == libc::SIGCONT { "-CONT" } else { "-KILL" };
         let mut command = vec![KILL, named];
         command.extend(numbers.iter().map(String::as_str));
-        let command = (&*command, StartedFor::Person);
+        let command = (&*command, StartedFor::Person, None);
         let (files, number, user) = (self.files, self.number, self.user);
         self.authd.start_in_screen(files, number, user, command, Within::OwnDomain)?;
         // From there it reaches nothing that runs apart from it.

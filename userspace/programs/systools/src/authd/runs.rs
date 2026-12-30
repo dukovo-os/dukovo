@@ -177,6 +177,8 @@ impl Authd {
             link: Some(&link),
             shows: if help.is_none() { shows } else { Shows::Nowhere },
             opens: Opens::InFront,
+            // One that waits for the app has said by the link what it is given.
+            activation: None,
             launched: None,
             beside: Some(peer.process),
             login: peer.login,
@@ -192,9 +194,8 @@ impl Authd {
         &mut self,
         files: &Files,
         number: u64,
-        id: &str,
-        opens: Opens,
-        launched: Option<&Launched>,
+        (id, launched): (&str, Option<&Launched>),
+        (opens, activation): (Opens, Option<&str>),
         peer: Peer,
     ) -> Answer {
         let user = match self.running_screen(files, number, peer) {
@@ -219,6 +220,7 @@ impl Authd {
             link: None,
             shows: Shows::Screen(number),
             opens,
+            activation: activation.filter(|_| opens == Opens::InFront),
             launched,
             beside: None,
             login: number,
@@ -253,7 +255,7 @@ impl Authd {
             command.extend(task.iter().flat_map(|task| ["--task", task]));
         }
         command.push(id);
-        let command = (&*command, StartedFor::Person);
+        let command = (&*command, StartedFor::Person, None);
         match self.start_in_screen(files, number, user, command, Within::OwnDomain) {
             Ok(process) => {
                 audit!(
@@ -292,6 +294,7 @@ impl Authd {
             proof: proof.as_fd(),
             shows: app.shows,
             opens: app.opens,
+            activation: app.activation,
             launched: app.launched,
             beside: app.beside,
             login: app.login,
@@ -473,6 +476,7 @@ struct App<'a> {
     link: Option<&'a OwnedFd>,
     shows: Shows,
     opens: Opens,
+    activation: Option<&'a str>,
     launched: Option<&'a Launched>,
     beside: Option<u64>,
     login: u64,
@@ -627,6 +631,7 @@ mod tests {
                 link: None,
                 shows: Shows::Nowhere,
                 opens: Opens::InFront,
+                activation: None,
                 launched: None,
                 beside,
                 login: 9,

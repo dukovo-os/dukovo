@@ -59,7 +59,9 @@ pub const CASE: Case = Case {
 /// JSON` has `answer` be the value of a call, or the words of one that failed,
 /// and `says WORD TOOL JSON` has the log say it. The service writes the members
 /// of an object in the order of their names, so an answer begins with its number
-/// and ends with its value.
+/// and ends with its value. A value with texts that other people wrote comes as
+/// text alone, with a mark in the place of each: `mark TEXT` is that of a text
+/// in the last answer, and fails where it has none. `line` is the whole answer.
 const HOLDS: &str = r#"mkfifo asks answers
 actions mcp < asks > answers &
 exec 3> asks 4< answers
@@ -68,11 +70,13 @@ none={}
 sends() { printf '%s\n' "{\"jsonrpc\":\"2.0\",$1}" >&3; }
 request() { number=$((number + 1)); sends "\"id\":$number,\"method\":\"$1\",\"params\":$2"
 while read -r answer <&4; do case $answer in "{\"id\":$number,"*) return;; esac; done; }
-ask() { request tools/call "{\"name\":\"$1\",\"arguments\":${2:-$none}}"
+ask() { request tools/call "{\"name\":\"$1\",\"arguments\":${2:-$none}}"; line=$answer; texts=
 case $answer in
 *'"structuredContent":'*) answer=${answer#*'"structuredContent":'}; answer=${answer%'}}'};;
-*'"text":"'*) answer=${answer#*'"text":"'}; answer=${answer%%'"'*};;
+*'"text":"'*) answer=${answer#*'"text":"'}; texts=${answer#*'","type":"text"}'}
+answer=$(printf '%s\n' "${answer%%'","type":"text"}'*}" | sed 's/\\"/"/g');;
 esac; }
+mark() { before=${texts%%" = \\\"$1\\\""*}; [ "$before" != "$texts" ] && echo "quoted:${before##*quoted:}"; }
 says() { word=$1; shift; ask "$@"; logger "$word: $answer"; }
 has() { case $answer in *"$1"*) ;; *) return 1;; esac; }
 request initialize '{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"client.sh","version":"1"}}'
@@ -81,19 +85,19 @@ sends '"method":"notifications/initialized"'
 
 /// What the client does. It begins once Atlas is there, the last of the three.
 /// Its lists of windows are lines of JSON.
-const CLIENT: &str = r#"of() { echo "$windows" | tr '}' '\n' | grep "\"app\":\"$1\""; }
+const CLIENT: &str = r#"of() { mark=$(mark "$1") && printf '%s\n' "$answer" | tr '}' '\n' | grep "\"app\":\"$mark\""; }
 number() { of "$1" | sed 's/.*"window":\([0-9]*\).*/\1/'; }
 place() { of "$1" | sed 's/.*"place":\[\([-0-9]*\),\([-0-9]*\),.*/\1 \2/'; }
 until pgrep -x atlas > /devices/null; do sleep 1; done
 says may request_access '{"app":"desktop"}'
-ask desktop_windows; windows=$answer
+ask desktop_windows; logger "told: $line"
 terminal=$(number Terminal); settings=$(number Settings); atlas=$(number Atlas)
 logger "windows: $terminal $settings $atlas"
 says arranged desktop_arrange_windows "{\"layout\":\"quarters\",\"windows\":[$terminal,$settings,$atlas]}"
-ask desktop_windows; windows=$answer
+ask desktop_windows
 logger "places: $(place Terminal) $(place Settings) $(place Atlas)"
 says closes desktop_close_window "{\"window\":$settings}"
-while ask desktop_windows; has '"app":"Settings"'; do sleep 1; done
+until ask desktop_windows; [ -n "$(mark Terminal)" ] && [ -z "$(mark Settings)" ]; do sleep 1; done
 logger "Settings is closed"
 says volume desktop_set_volume '{"percent":40}'
 until ask desktop_quick_settings; has '"volume":40'; do sleep 1; done
@@ -144,7 +148,11 @@ pub fn make_disk(disk: &Disk, path: &Path) -> Result<(), String> {
 /// Has alice, at her console's prompt, take `script` home as `client.sh`.
 pub(super) fn takes_home(vm: &mut Vm, script: &str) -> Result<(), String> {
     vm.expect_anywhere("spark: mounted the FAT filesystem of vdb at /volumes/vdb")?;
-    answer_prompt(vm, "$", &format!("clear; cp /volumes/vdb/{script} client.sh; echo \"took $?\""))?;
+    answer_prompt(
+        vm,
+        "$",
+        &format!("clear; cp /volumes/vdb/{script} client.sh; echo \"took $?\""),
+    )?;
     vm.expect_screen(&["took 0"])
 }
 
@@ -294,6 +302,11 @@ fn is_stopped(vm: &mut Vm) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+    use std::time::Instant;
+
     use super::*;
 
     const CARDS: &str =
@@ -305,6 +318,113 @@ mod tests {
     const DESKTOP: &str =
         include_str!("../../../../../userspace/programs/desktopd/i18n/en-US/desktopd.ftl");
     const HEARD: &str = include_str!("../../../../../userspace/programs/actionsd/src/told.rs");
+    /// What the service answers, which a test of actionsd(8) holds to its code.
+    const ANSWERS: &str =
+        include_str!("../../../../../userspace/programs/actionsd/src/serve/recorded/desktop.jsonl");
+
+    /// `actions mcp` for the script: it notes each request, and answers with
+    /// the line of the file `recorded` that the state of the desktop asks for.
+    const ACTIONS: &str = r#"#!/bin/sh
+dark=$HOME/.config/windowd.json
+while read -r request; do
+printf '%s\n' "$request" >> requests
+case $request in
+*'"id":'*) ;;
+*) continue;;
+esac
+case $request in
+*'"desktop_windows"'*) line=1; [ ! -e arranged ] || line=2; [ ! -e closed ] || line=3;;
+*'"desktop_arrange_windows"'*) : > arranged; line=4;;
+*'"desktop_close_window"'*'"window":12}'*) : > closed; line=4;;
+*'"desktop_quick_settings"'*) line=5; [ ! -e stopped ] || line=7;;
+*'"desktop_close_window"'*) line=6; if [ -e on ]; then : > stopped; echo '{}' > "$dark"; line=7; fi;;
+*'"desktop_set_dark"'*) : > on; echo '{"theme":"light"}' > "$dark"; line=4;;
+*) line=4;;
+esac
+number=${request#*'"id":'}
+sed -n "${line}s/\"id\":[0-9]*/\"id\":${number%%,*}/p" recorded
+done
+"#;
+
+    /// Runs `script` as a client of the host, whose desktop is [`ACTIONS`]
+    /// with `answers`: what it had the log say, and its requests.
+    fn runs(name: &str, script: &str, answers: &str) -> (Vec<String>, String) {
+        let folder = std::env::temp_dir().join(format!("client-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join(".config")).unwrap();
+        let commands = [
+            ("actions", ACTIONS),
+            ("logger", "#!/bin/sh\nprintf '%s\\n' \"$*\" >> said\n"),
+            ("pgrep", "#!/bin/sh\n"),
+            ("session", "#!/bin/sh\necho ' 3 alice locked, in front'\n"),
+        ];
+        for (command, does) in commands {
+            fs::write(folder.join(command), does).unwrap();
+            fs::set_permissions(folder.join(command), fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(folder.join("recorded"), answers).unwrap();
+        fs::write(folder.join("client.sh"), script.replace("/devices/null", "/dev/null")).unwrap();
+        let path = format!("{}:{}", folder.display(), std::env::var("PATH").unwrap());
+        let mut client = Command::new("sh");
+        client.arg("client.sh").current_dir(&folder).env("PATH", path).env("HOME", &folder);
+        let mut client = client.spawn().unwrap();
+        let until = Instant::now() + Duration::from_secs(60);
+        while client.try_wait().unwrap().is_none() {
+            if Instant::now() > until {
+                client.kill().unwrap();
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let read = |file| fs::read_to_string(folder.join(file)).unwrap_or_default();
+        let (said, requests) = (read("said"), read("requests"));
+        fs::remove_dir_all(&folder).unwrap();
+        (said.lines().map(str::to_owned).collect(), requests)
+    }
+
+    #[test]
+    fn the_client_understands_what_the_service_answers() {
+        let (said, requests) = runs("desktop", &format!("{HOLDS}{CLIENT}"), ANSWERS);
+        let told = said.iter().position(|line| line.starts_with("told: ")).unwrap();
+        assert!(said[told].contains("quoted:1 = "), "{}", said[told]);
+        let done = "{\"done\":true}";
+        assert_eq!(
+            said[told + 1..],
+            [
+                "windows: 3 12 9",
+                &format!("arranged: {done}"),
+                "places: 0 0 640 0 0 376",
+                &format!("closes: {done}"),
+                "Settings is closed",
+                &format!("volume: {done}"),
+                "the volume is 40",
+                "locked: The screen is locked.",
+                &format!("dark: {done}"),
+                &format!("stopped: {STOPPED} Do nothing more until they say that you may."),
+                &format!("after: {STOPPED} Do nothing more until they say that you may."),
+            ]
+        );
+        assert!(requests.contains("\"windows\":[3,12,9]"), "{requests}");
+    }
+
+    #[test]
+    fn the_client_of_the_settings_understands_what_the_service_answers() {
+        let script = format!("{HOLDS}{}", super::super::ai_settings::CLIENT);
+        let always = |line: &str| format!("{line}\n").repeat(4);
+        let found = r#"{"value":[{"setting":"taskbar.size"}]}"#;
+        let holds = "\"structuredContent\":";
+        let (before, _) = ANSWERS.lines().nth(4).unwrap().split_once(holds).unwrap();
+        let answers = always(&format!("{before}{holds}{found}}}}}"));
+        let (said, requests) = runs("settings", &script, &answers);
+        for words in ["found: 1", "hidden: 0", &format!("magnifier: {found}")] {
+            assert!(said.iter().any(|line| line == words), "{words}: {said:?}");
+        }
+        assert!(requests.contains(&format!("\"name\":\"settings_undo\",\"arguments\":{found}")));
+        // A call that failed is no list with nothing in it.
+        let refusal = always(ANSWERS.lines().nth(5).unwrap());
+        let (said, _) = runs("settings-refused", &script, &refusal);
+        assert!(said.iter().any(|line| line == "hidden: The screen is locked."), "{said:?}");
+    }
 
     #[test]
     fn the_test_waits_for_the_words_of_the_cards() {

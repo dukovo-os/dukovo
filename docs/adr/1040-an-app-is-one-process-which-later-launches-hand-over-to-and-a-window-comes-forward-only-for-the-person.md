@@ -68,6 +68,11 @@ password.
   and the desktop asks the window server what it is worth before it starts
   the other app (`open_for`): only a token that was given to that very app
   counts, so that no app opens windows in front with the press in another.
+- What the person starts in the desktop has a token as well, which the window
+  server makes for that press and hands down with the start (`launch`, `run`,
+  and `open_here` for what the desktop starts itself): the process that is
+  started may only hand over to the app that runs, whose window the press was
+  for. A terminal gets none, as all that is typed in it would find it.
 - A program can still open a new window in front by naming no token, as
   any Wayland program can. Taking that away waits until every toolkit in
   the catalog names one.

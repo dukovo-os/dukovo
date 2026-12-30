@@ -581,7 +581,7 @@ closes the connection, but for a session (below):
 	and the new process's number, and the start is in the audit log. Refused
 	for a session that is not ready or is ending. Only *sessiond* may ask.
 
-*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*|*terminal* [_launcher_ [_task_]]
+*screen-app* _N_ _id_ *shown*|*quiet*|*windowless*|*terminal* [_launcher_ [_task_ [_activation_]]]
 	Starts the app _id_ in session _N_, for the session's window
 	server (APPS): its first command, or what the _launcher_ of its
 	manifest that the person chose starts, or the launcher's _task_
@@ -593,10 +593,13 @@ closes the connection, but for a session (below):
 	authd starts _/system/commands/terminal_, which runs *bundle run* on
 	it. The answer is *ok* and the process number of the app's runner, or
 	of the terminal and the word *terminal*, and the start is in the audit
-	log. Refused for a session that is not ready or is ending. Only
+	log. A *shown* one's environment has _activation_ as
+	*XDG_ACTIVATION_TOKEN*: the token by which its window comes in front,
+	whichever program shows it (*windowd*(1), *THE DESKTOP'S SHELL*). What is
+	not 32 letters and digits is refused. Refused for a session that is not ready or is ending. Only
 	*sessiond* may ask.
 
-*screen-program* _N_ *person*|*administrator*|*client* _name_ [_task_ [_folder_]]
+*screen-program* _N_ *person*|*administrator*|*client* _name_ [_task_ [_folder_ [_activation_]]]
 	Starts what the system's own launcher _name_ starts in session _N_, or
 	its _task_, as *screen-terminal* starts a terminal. The command is the
 	one in _/system/resources/launchers/NAME.toml_ (*launchers*(5)): the
@@ -607,20 +610,21 @@ closes the connection, but for a session (below):
 	opens no window until it is asked for one. It
 	starts in _folder_, an absolute path of at most 1024 bytes, which is
 	entered with the person's own rights, and in their home folder without
-	one or where they may not enter it. The answer is *ok* and the process
+	one or where they may not enter it. _activation_ is as for *screen-app*,
+	for a *person* and for what runs in no terminal. The answer is *ok* and the process
 	number, with the word *terminal* after the number of a terminal, and
 	the start is in the audit log. Refused
 	as *screen-terminal* is, and for a launcher or a task there is not.
 	Only *sessiond* may ask, and a program of the session that runs in
 	a domain of its own (AN ADMINISTRATOR'S WORK).
 
-*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _folder_ _words_
+*screen-run* _N_ *shown*|*quiet* *window*|*terminal* *person*|*administrator* _activation_ _folder_ _words_
 	Starts a command that the person typed on the desktop, or one of the
 	launchers they made (*launchers*(5)), in session _N_: the program that
 	the first of the _words_ names, found on the person's _PATH_ when it is
 	no path, with the others as its arguments, and no shell in between. It
 	starts in _folder_, a whole path, or in the person's home when that is
-	empty. The program is looked for and the folder entered as the person,
+	empty. _activation_ is as for *screen-program*, or empty. The program is looked for and the folder entered as the person,
 	never as root, by *login --run* (*login*(1)). With *terminal* it runs
 	in a terminal's window that stays once it ended (*terminal --stay*);
 	as *administrator* it runs there too, through *elevate*(8), which has

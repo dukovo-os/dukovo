@@ -219,6 +219,9 @@ settings-query-get = Read settings
     .card = what these settings are
     .arg-settings = Settings
 
+# What stands before each setting that a client wants to read, on the card:
+# "Setting: Magnify the screen".
+client-setting = Setting
 # A line of the card after the setting's name: "Text size: 100% to 125%".
 client-from-to = { $from } to { $to }
 client-none = There is no such setting.

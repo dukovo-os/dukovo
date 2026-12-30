@@ -139,6 +139,39 @@ fn letters() -> App {
     app("letters", "Letters", false, &[list])
 }
 
+/// The desktop's query of the open windows, whose apps' names are quoted, and
+/// its other actions, as `for_clients.rs` of desktopd(8) has them.
+fn desktop() -> App {
+    let mut windows = action("desktop.windows", "query", "read", &json!({}));
+    windows["name"] = "windows".into();
+    windows["output_wrapped"] = true.into();
+    let number = json!({"type": "integer"});
+    let yes_or_no = json!({"type": "boolean"});
+    windows["output_schema"] = json!({
+        "type": "object",
+        "properties": {"value": {"type": "array", "items": {"$ref": "#/$defs/client-window"}}},
+        "required": ["value"], "additionalProperties": false,
+        "$defs": {"client-window": {
+            "type": "object",
+            "properties": {
+                "window": number,
+                "app": {"type": "string", "x-dukovo-quoted": true},
+                "screen": {"type": "string"},
+                "desktop": number,
+                "place": {"type": "array", "items": number},
+                "minimized": yes_or_no,
+                "in-front": yes_or_no,
+            },
+            "required":
+                ["window", "app", "screen", "desktop", "place", "minimized", "in-front"],
+            "additionalProperties": false,
+        }},
+    });
+    let mut quick = action("desktop.quick-settings", "query", "read", &json!({}));
+    quick["name"] = "quick_settings".into();
+    app("desktop", "The desktop", false, &[windows, quick])
+}
+
 struct Client {
     state: State,
     open: Open,
@@ -887,6 +920,58 @@ fn what_somebody_else_wrote_stands_apart_from_the_answer() {
     let (number, _) = client.tool_call("letters_letter_list", json!({}));
     client.came(number, Came::Value(json!([{"number": 1, "subject": 5, "label": ""}])));
     assert_eq!(client.line()["result"]["isError"], true);
+}
+
+/// The answers that the script of the boot test ai-desktop is given on the
+/// host, one in a line: three windows; the same in quarters; those left
+/// without Settings; a command that ran; the quick settings; and two refusals.
+/// To write them anew: `RECORD=1`.
+const TO_A_SCRIPT: &str = include_str!("recorded/desktop.jsonl");
+
+#[test]
+fn the_answers_that_the_boot_test_s_script_is_tried_with_are_the_service_s_own() {
+    let mut client = Client::new("recorded");
+    client.state.catalog = Catalog::of(vec![desktop()]);
+    client.grant(&["desktop"]);
+    let window = |number: u64, app: &str, place: [i64; 4]| {
+        json!({
+            "window": number, "app": app, "screen": "Virtual-1", "desktop": 1, "place": place,
+            "minimized": false, "in-front": number == 9,
+        })
+    };
+    let quarter = |x, y| [x, y, 640, 376];
+    let (terminal, atlas) =
+        (window(3, "Terminal", quarter(0, 0)), window(9, "Atlas", quarter(0, 376)));
+    let before = json!([
+        window(3, "Terminal", [40, 40, 800, 480]),
+        window(12, "Settings", [80, 60, 960, 640]),
+        window(9, "Atlas", [120, 80, 960, 640]),
+    ]);
+    let quick = json!({
+        "volume": 40, "muted": false, "brightness": null, "power-mode": null, "dark": true,
+        "do-not-disturb": false, "desktops": 1, "layouts": ["halves", "quarters"],
+    });
+    let came = [
+        ("windows", Came::Value(before)),
+        ("windows", Came::Value(json!([terminal, window(12, "Settings", quarter(640, 0)), atlas]))),
+        ("windows", Came::Value(json!([terminal, atlas]))),
+        ("windows", Came::Done { undo: None }),
+        ("quick_settings", Came::Value(quick)),
+        ("windows", Came::Told(Told::App("The screen is locked.".into()))),
+        ("windows", Came::Told(Told::StoppedByThePerson)),
+    ];
+    let mut lines = String::new();
+    for (tool, came) in came {
+        let (number, _) = client.tool_call(&format!("desktop_{tool}"), json!({}));
+        client.came(number, came);
+        lines += client.desk.next_line().unwrap().trim_end();
+        lines.push('\n');
+    }
+    if std::env::var_os("RECORD").is_some() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/serve/recorded/desktop.jsonl");
+        return std::fs::write(file, lines).unwrap();
+    }
+    assert_eq!(lines, TO_A_SCRIPT);
 }
 
 #[test]

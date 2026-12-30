@@ -138,14 +138,16 @@ pub enum ShellEvent {
     /// What became of the scene of a screen. One that is told
     /// [`SceneTold::Left`] or [`SceneTold::Closed`] is over.
     Scene(ScreenId, SceneTold),
-    /// How what another program asked for opens, for a
-    /// [`ShellRequest::OpenFor`].
+    /// How what the desktop is about to start opens, for a
+    /// [`ShellRequest::OpenFor`] or a [`ShellRequest::OpenHere`].
     OpensFor {
         /// What the request named it by.
         token: u32,
-        /// Whether a press of the person's in that program led to it.
+        /// Whether a press of the person's in that program, or in the desktop,
+        /// led to it.
         pressed: bool,
-        /// The activation token for the program that is started.
+        /// The activation token for the program that is started. Empty where
+        /// no press in the desktop led to it.
         activation: String,
     },
     /// What became of a [`ShellRequest::Act`].
@@ -351,6 +353,14 @@ pub enum ShellRequest {
         app: Option<String>,
         /// The activation token that came with it, if one did.
         press: Option<String>,
+    },
+    /// Asks how an app opens that the desktop is about to start itself, with
+    /// what the person chose in the desktop: [`ShellEvent::OpensFor`] answers.
+    OpenHere {
+        /// What [`ShellEvent::OpensFor`] names it by.
+        token: u32,
+        /// The launcher's ID.
+        launcher: String,
     },
     /// Starts a command of the person's own.
     Run {

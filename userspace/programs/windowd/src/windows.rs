@@ -404,9 +404,11 @@ pub struct Framed {
     /// How far each button is lit, and the fade that changes it.
     lit: Lit,
     fade: Option<Fade>,
-    /// Counts the times a window was given the keyboard: the larger,
-    /// the later.
+    /// Counts the times a window was given the keyboard or came up behind
+    /// the one that has it: the larger, the later.
     used: u64,
+    /// Whether it was given the keyboard.
+    had_keys: bool,
     /// The window this one is a dialog of ([`dialogs`]).
     parent: Option<Window>,
     /// Whether its program does not answer ([`crate::answers`]): its title
@@ -1297,7 +1299,7 @@ impl Windows {
         let client = |window: &Window| Resource::client(&*window.wl_surface()?);
         let Some(its) = client(window) else { return false };
         let used =
-            |framed: &Framed| framed.used > 0 && client(&framed.window).as_ref() == Some(&its);
+            |framed: &Framed| framed.had_keys && client(&framed.window).as_ref() == Some(&its);
         self.framed.iter().any(used)
     }
 
@@ -2059,6 +2061,7 @@ impl Windows {
             lit: Lit::NONE,
             fade: None,
             used: 0,
+            had_keys: false,
             parent,
             veil: Id::new(),
             stuck: false,
@@ -2260,13 +2263,22 @@ impl Windows {
     /// `window` was given the keyboard: it is in front, and the first
     /// of the list.
     pub fn used(&mut self, window: &Window) {
+        if let Some(framed) = self.framed_mut(window) {
+            framed.had_keys = true;
+        }
+        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
+            Peer::of(&program).note_use();
+        }
+        self.comes_up(window);
+    }
+
+    /// `window` is the first of the list, with no use of it by the person:
+    /// the one that they work in is `used` after it.
+    pub fn comes_up(&mut self, window: &Window) {
         self.uses += 1;
         let uses = self.uses;
         if let Some(framed) = self.framed_mut(window) {
             framed.used = uses;
-        }
-        if let Some(program) = window.wl_surface().and_then(|surface| surface.client()) {
-            Peer::of(&program).note_use();
         }
         // A dialog stays in front of its window, which comes forward
         // with a dialog fastened to it.

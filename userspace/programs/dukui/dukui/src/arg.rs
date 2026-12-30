@@ -211,7 +211,7 @@ mod tests {
     use std::ops::RangeInclusive;
 
     use crate::encoding::{In, Out, Value};
-    use crate::folder::{Entry, FolderType, Probe, TypeRef, Typed as _, Types, Untyped as _};
+    use crate::folder::{FolderType, Probe, TypeRef, Typed as _, Types, Untyped as _};
     use crate::time::Date;
     use crate::{Changed, Keys, Text};
 

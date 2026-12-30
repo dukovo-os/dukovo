@@ -384,10 +384,10 @@ fn runs_in<'a>(
 /// The audit line of a command of `person`'s own that started in screen
 /// session `number`, in the terminal and as the administrator as `how` says.
 /// It names the program and none of its arguments, which may be secrets.
-fn ran_line(person: &str, command: &Command, how: (bool, bool), number: u64) -> String {
+fn ran_line(person: &str, command: &Command, how: signin::Ran<'_>, number: u64) -> String {
     let program = shown(command.words.first().map_or("", String::as_str));
-    let place = if how.0 { " in a terminal" } else { "" };
-    let whose = if how.1 { " as the administrator" } else { "" };
+    let place = if how.terminal { " in a terminal" } else { "" };
+    let whose = if how.administrator { " as the administrator" } else { "" };
     format!("{person} ran {program}{place}{whose} in screen session {number}")
 }
 
@@ -1194,7 +1194,7 @@ impl Authd {
         let runs = if *shows == TerminalShows::Shell { &[] } else { signin::ACTIONS_LOG };
         let command: Vec<&str> =
             [signin::TERMINAL].iter().chain(runs).copied().chain(of.as_deref()).collect();
-        let command = (&*command, StartedFor::Person);
+        let command = (&*command, StartedFor::Person, None);
         let process = self.start_in_screen(files, number, user, command, Within::OwnDomain)?;
         audit!("{} started a terminal in screen session {number}: process {process}", user.name);
         Ok(process)
@@ -1207,13 +1207,14 @@ impl Authd {
     /// commands and gives none (ADR 1203). It starts in `folder`, if one was
     /// chosen that the person may enter, and else in their home. As the `administrator` it runs
     /// through elevate(8), which asks on the secure screen as for a command
-    /// typed in a terminal.
+    /// typed in a terminal. `activation` is the token by which its window
+    /// comes in front, for one the person started.
     pub(super) fn screen_program(
         &mut self,
         files: &Files,
         number: u64,
         (name, task, folder): (&str, Option<&str>, Option<&str>),
-        whom: StartedFor,
+        (whom, activation): (StartedFor, Option<&str>),
         peer: Peer,
     ) -> Answer {
         let user = match self.starting_screen(files, number, peer) {
@@ -1233,7 +1234,7 @@ impl Authd {
             Err(why) => return failed(&why),
         };
         let command: Vec<&str> = command.iter().map(String::as_str).collect();
-        match self.start_in_screen(files, number, &user, (&command, whom), within) {
+        match self.start_in_screen(files, number, &user, (&command, whom, activation), within) {
             Ok(process) => {
                 let whose = match whom {
                     StartedFor::Person => "",
@@ -1254,13 +1255,14 @@ impl Authd {
 
     /// Starts `command`, a path of the system's and its arguments, for `whom`
     /// in `user`'s screen session `number`, where `within` says: its process
-    /// number.
+    /// number. By the token `activation`, if there is one, its window comes
+    /// in front.
     pub(super) fn start_in_screen(
         &mut self,
         files: &Files,
         number: u64,
         user: &User,
-        (command, whom): (&[&str], StartedFor),
+        (command, whom, activation): (&[&str], StartedFor, Option<&str>),
         within: Within<'_>,
     ) -> Result<u64, String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
@@ -1275,7 +1277,8 @@ impl Authd {
         let divides = within != Within::Apart;
         let folder = folder.unwrap_or(&user.home);
         let null = null.as_fd();
-        let runs = signin::InScreen { number, null, domain, divides, command, whom, folder };
+        let runs =
+            signin::InScreen { number, null, domain, divides, command, whom, activation, folder };
         let process = signin::start_in_screen(names, user, &groups, &runs)?;
         if command.first() == Some(&signin::TERMINAL)
             && let Some(screen) = self.screens.by_number(number)
@@ -1300,7 +1303,7 @@ impl Authd {
         files: &Files,
         number: u64,
         command: &Command,
-        how: (bool, bool),
+        how: signin::Ran<'_>,
         peer: Peer,
         now: Instant,
     ) -> Answer {
@@ -1311,9 +1314,6 @@ impl Authd {
         if let Err(why) = command.check() {
             return failed(why);
         }
-        // elevate says its answer where it was typed.
-        let (administrator, terminal) = (how.1, how.0 || how.1);
-        let how = (terminal, administrator);
         match self.run_in_screen(files, number, &user, command, how) {
             Ok((process, said)) => {
                 make_room(&mut self.clients, now);
@@ -1324,7 +1324,7 @@ impl Authd {
                     until: now + RUN_WAIT,
                     process,
                     number,
-                    terminal,
+                    terminal: how.terminal,
                     line: ran_line(&user.name, command, how, number),
                 });
                 Answer::Done(String::new())
@@ -1348,7 +1348,7 @@ impl Authd {
         number: u64,
         user: &User,
         command: &Command,
-        how: (bool, bool),
+        how: signin::Ran<'_>,
     ) -> Result<(u64, OwnedFd), String> {
         let names = self.names.ok_or("authd holds no names capability to start programs with")?;
         let null = fs::File::open("/devices/null")
@@ -1365,7 +1365,7 @@ impl Authd {
             number,
             null.as_fd(),
             domain,
-            (command, how.0, how.1),
+            (command, how),
             says.as_fd(),
         )?;
         // authd's own end closes as this returns: the pipe ends with the
@@ -1859,12 +1859,14 @@ mod tests {
             words: words.iter().map(|&word| word.into()).collect(),
         };
         let line = |words: &[&str], how| ran_line("ana", &command(words), how, 40);
+        let as_administrator =
+            signin::Ran { terminal: true, administrator: true, activation: None };
         assert_eq!(
-            line(&["copy", "--password=pw"], (false, false)),
+            line(&["copy", "--password=pw"], signin::Ran::default()),
             "ana ran copy in screen session 40"
         );
         assert_eq!(
-            line(&["/x/a\nb", "pw"], (true, true)),
+            line(&["/x/a\nb", "pw"], as_administrator),
             "ana ran /x/a?b in a terminal as the administrator in screen session 40"
         );
     }

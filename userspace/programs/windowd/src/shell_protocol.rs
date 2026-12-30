@@ -540,6 +540,14 @@ impl ObjectData<Shell> for Offer {
                 let asked = launch::AskedFor { token, launcher, app, press };
                 launch::ask_for(shell, handle, asked).map(|()| None)
             }
+            (manager::OPEN_HERE, Some(Argument::Uint(token))) => {
+                let (Some(Argument::Str(Some(launcher))), Some(Argument::Uint(serial))) =
+                    (args.next(), args.next())
+                else {
+                    return None;
+                };
+                launch::ask_here(shell, token, &launcher, serial).map(|()| None)
+            }
             (manager::PONG, Some(Argument::Uint(serial))) => {
                 if shell.desktopd.object.as_ref() == Some(&sender) {
                     shell.desktopd.answered(serial);

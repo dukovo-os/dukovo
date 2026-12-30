@@ -773,11 +773,12 @@ impl Sessiond {
                         Opens::Behind => request::Opens::Behind,
                         Opens::Nothing => request::Opens::Nothing,
                     };
-                    let request = Request::ScreenApp { number, id, opens, launched: None };
+                    let request =
+                        Request::ScreenApp { number, id, opens, launched: None, activation: None };
                     self.authd.ask(request, &[], For::App(number, serial, None), now);
                 }
-                Do::Launch { number, serial, launcher, task, folder, how } => {
-                    match launch::request(number, &launcher, task, folder, how) {
+                Do::Launch { number, serial, launcher, task, folder, how, activation } => {
+                    match launch::request(number, &launcher, task, folder, how, activation) {
                         Ok(request) => {
                             let asked = For::App(number, serial, Some(launcher));
                             self.authd.ask(request, &[], asked, now);
@@ -785,10 +786,11 @@ impl Sessiond {
                         Err(why) => self.app_started(number, serial, Err(why.to_owned())),
                     }
                 }
-                Do::Run { number, serial, terminal, administrator, launcher } => {
+                Do::Run { number, serial, terminal, administrator, launcher, activation } => {
                     match std::mem::replace(&mut self.command, NO_COMMAND) {
                         Ok(command) => {
-                            let request = launch::run(number, command, terminal, administrator);
+                            let how = (terminal, administrator);
+                            let request = launch::run(number, command, how, activation);
                             let asked = For::App(number, serial, launcher);
                             self.authd.ask(request, &[], asked, now);
                         }

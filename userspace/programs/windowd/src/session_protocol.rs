@@ -333,7 +333,8 @@ impl Sessions {
     /// with.
     pub fn launch_for_client(&mut self, launcher: &str, how: Launches) -> u32 {
         let (serial, launcher) = (self.next_number(), launcher.to_owned());
-        self.says.push(Says::Launch { serial, launcher, task: None, folder: None, how });
+        let (task, folder, activation) = (None, None, None);
+        self.says.push(Says::Launch { serial, launcher, task, folder, how, activation });
         serial
     }
 
@@ -347,8 +348,8 @@ impl Sessions {
             How::Person | How::Quiet => Launches::Behind,
         };
         let serial = self.next_number();
-        let Start { launcher, task, folder, .. } = start.clone();
-        self.says.push(Says::Launch { serial, launcher, task, folder, how });
+        let Start { launcher, task, folder, activation, .. } = start.clone();
+        self.says.push(Says::Launch { serial, launcher, task, folder, how, activation });
         serial
     }
 
@@ -359,7 +360,8 @@ impl Sessions {
         let serial = self.next_number();
         let administrator = start.how == How::Administrator;
         let launcher = Some(start.launcher.clone()).filter(|launcher| !launcher.is_empty());
-        self.says.push(Says::Run { serial, terminal: start.terminal, administrator, launcher });
+        let (terminal, activation) = (start.terminal, start.activation.clone());
+        self.says.push(Says::Run { serial, terminal, administrator, launcher, activation });
         self.commands.push((serial, command));
         serial
     }

@@ -33,6 +33,19 @@ fn the_chooser_is_opened_by_its_number_as_a_page_of_atlas() {
     assert_eq!(atlas.command(task.as_deref()).unwrap()[1..], ["atlas://choose/12"]);
 }
 
+/// The launcher that the desktop starts itself, about which it `asked` the
+/// window server first: a token goes with that.
+pub(super) fn opens_here(stage: &mut Stage, asked: &[ShellRequest]) -> String {
+    let mut here = asked.iter().filter_map(|ask| match ask {
+        ShellRequest::OpenHere { token, launcher } => Some((*token, launcher.clone())),
+        _ => None,
+    });
+    let (token, launcher) = here.next().expect("it asks by which token the app comes in front");
+    stage.app.tell_shell(ShellEvent::OpensFor { token, pressed: true, activation: "b1".into() });
+    stage.app.settle();
+    launcher
+}
+
 #[test]
 fn an_app_that_cannot_be_started_with_a_file_says_why() {
     let mut stage = Stage::new(&[]);
@@ -45,9 +58,10 @@ fn an_app_that_cannot_be_started_with_a_file_says_why() {
     };
     let opened = Ok(Opens { starts: vec![start], left: Vec::new() });
     stage.app.run_unasked(DeskCommand::Work(WorkCommand::Opened(opened)));
+    let asked = stage.asked();
     let launches = |ask: &ShellRequest| matches!(ask, ShellRequest::Launch { .. });
-    assert!(!stage.asked().iter().any(launches), "the window server starts no app with files");
-    stage.app.settle();
+    assert!(!asked.iter().any(launches), "the window server starts no app with files");
+    assert_eq!(opens_here(&mut stage, &asked), "gone");
     stage.app.window(2);
     stage.app.find_containing(Role::Label, "Meander could not be started");
 }
@@ -184,6 +198,9 @@ fn a_link_that_no_app_has_opens_with_the_app_that_the_person_chooses() {
     stage.app.click(Role::Button, "Open");
     let line = heard.recv_timeout(Duration::from_secs(10)).unwrap();
     assert_eq!(line, choose_request(&["https"], Some("org.two/main"), false));
+    stage.app.settle();
+    let asked = stage.asked();
+    assert_eq!(opens_here(&mut stage, &asked), "org.two/main");
     // It is started, and is not there where the tests run.
     let said = said_after(&mut stage);
     assert!(said.iter().any(|said| said.starts_with("Web could not be started")), "{said:?}");

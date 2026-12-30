@@ -33,6 +33,16 @@
 //! the person's input led to the start and they pressed nothing since but
 //! in that program, and shows behind otherwise.
 //!
+//! A program that runs already often takes the place of the one that is
+//! started, which hands it what it was asked for and ends. So a start that the
+//! person's input led to has a token too ([`Shell::token_of_start`]), which
+//! the started program finds in its environment and hands over with the rest.
+//! One start brings one window forward: the token goes with the first window
+//! of the process that was started, and that window has no more of the start
+//! once the token was named
+//! ([`Desktopd::came`](crate::shell_protocol::Desktopd::came)). A start that
+//! nobody pressed for, and one for an AI client, has none.
+//!
 //! What desktopd starts itself is what an app in a sandbox had opened, a file
 //! or a link, with the token of the press that led to it. desktopd asks first
 //! what that token is worth ([`Shell::opens_for`]): it has to be one that a
@@ -103,11 +113,20 @@ pub struct Opens {
     pub token: String,
 }
 
-/// The token last named for a window that is not drawn yet, with the
-/// program that named it. What it is worth is told as the window shows: a
-/// slow program's may show long after, with the person at work elsewhere.
+/// A token that a program named for a window of its own.
+struct Token {
+    data: XdgActivationTokenData,
+    /// The program.
+    by: Option<ClientId>,
+    /// Whether the window is the one that a start waited for by this token.
+    of_start: bool,
+}
+
+/// The token last named for a window that is not drawn yet. What it is worth
+/// is told as the window shows: a slow program's may show long after, with the
+/// person at work elsewhere.
 #[derive(Default)]
-struct Named(RefCell<Option<(XdgActivationTokenData, Option<ClientId>)>>);
+struct Named(RefCell<Option<Token>>);
 
 /// Where a token brings its window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,14 +141,22 @@ impl Shell {
     /// How `window`, which shows for the first time, was asked to.
     pub fn first_shows(&mut self, window: &Window) -> Option<Forward> {
         let program = window.wl_surface().and_then(|surface| surface.client())?;
-        let who = &Peer::of(&program).who;
-        let bundle = if let Kind::App(app) = &who.kind { Some(&*app.id) } else { None };
-        let first = self.desktopd.owners.started.first_of(who.process, bundle);
         let named = window.user_data().get::<Named>().and_then(|named| named.0.take());
-        if let Some((data, by)) = named {
+        // Another start of the same bundle waits for a window of its own.
+        let first = if named.as_ref().is_some_and(|named| named.of_start) {
+            None
+        } else {
+            let who = &Peer::of(&program).who;
+            let bundle = if let Kind::App(app) = &who.kind { Some(&*app.id) } else { None };
+            self.desktopd.owners.started.first_of(who.process, bundle)
+        };
+        if let Some(token) = first.as_ref().and_then(|first| first.token.clone()) {
+            self.activation.remove_token(&XdgActivationToken::from(token));
+        }
+        if let Some(Token { data, by, .. }) = named {
             return Some(self.brings(&data, by.as_ref(), monotonic_ns()));
         }
-        Some(self.opens(first?, &program.id(), monotonic_ns()))
+        Some(self.opens(&first?, &program.id(), monotonic_ns()))
     }
 
     /// Whether a sign-in brought `window`, which has not shown yet, to a
@@ -145,7 +172,7 @@ impl Shell {
             data.user_data.get::<Made>().is_some_and(|made| made.answers)
         };
         let asked =
-            named.is_some_and(|named| named.as_ref().is_some_and(|(data, _)| answers(data)));
+            named.is_some_and(|named| named.as_ref().is_some_and(|named| answers(&named.data)));
         self.is_of_quiet(window) && !used && !asked
     }
 
@@ -163,7 +190,7 @@ impl Shell {
     /// started as `first` says. One that ran already is started for once
     /// more, and the person may have pressed something in it since: the window
     /// is theirs then, whatever it was started for.
-    fn opens(&self, first: First, program: &ClientId, now_ns: u64) -> Forward {
+    fn opens(&self, first: &First, program: &ClientId, now_ns: u64) -> Forward {
         let lasts = now_ns.saturating_sub(first.at_ns) <= LASTS_NS;
         let pressed = self.clipboard.inputs.pressed_since(first.at_ns);
         let at_work_in_it = pressed == Some(program);
@@ -218,16 +245,37 @@ impl Shell {
             given.as_ref().is_some_and(|data| self.brings(data, None, now_ns) == Forward::First);
         // A press in the program that asked, after this, is no work elsewhere:
         // a second click of the same finger.
-        let data = XdgActivationTokenData {
-            client_id: given.and_then(|data| data.client_id),
-            ..XdgActivationTokenData::default()
-        };
-        data.user_data.insert_if_missing(|| Made { at_ns: now_ns, answers: pressed });
-        self.make_room(data.client_id.as_ref(), now_ns);
-        let token = String::from(self.activation.create_external_token(data).0.clone());
-        let first = First { by_person: pressed, at_ns: now_ns };
-        self.desktopd.owners.started.expect(launcher, &token, first);
+        let made = Made { at_ns: now_ns, answers: pressed };
+        let token = self.make_token(given.and_then(|data| data.client_id), made);
+        let first = First { by_person: pressed, at_ns: now_ns, token: Some(token.clone()) };
+        self.desktopd.owners.started.expect(launcher, first);
         Opens { pressed, token }
+    }
+
+    /// The token by which the launcher `launcher` comes in front, which
+    /// desktopd is about to start for the person's input in the desktop at
+    /// `now_ns`.
+    pub fn opens_here(&mut self, launcher: &str, now_ns: u64) -> String {
+        let token = self.token_of_start(now_ns);
+        let first = First { by_person: true, at_ns: now_ns, token: Some(token.clone()) };
+        self.desktopd.owners.started.expect(launcher, first);
+        token
+    }
+
+    /// The token of a start that the person's input led to at `now_ns`. It
+    /// counts as one that desktopd made: what they press there while the
+    /// program starts is no work elsewhere.
+    pub fn token_of_start(&mut self, now_ns: u64) -> String {
+        let desktopd = self.desktopd.program().cloned();
+        self.make_token(desktopd, Made { at_ns: now_ns, answers: true })
+    }
+
+    /// A new token, as if the program `of` had `made` it so.
+    fn make_token(&mut self, of: Option<ClientId>, made: Made) -> String {
+        self.make_room(of.as_ref(), made.at_ns);
+        let data = XdgActivationTokenData { client_id: of, ..XdgActivationTokenData::default() };
+        data.user_data.insert_if_missing(|| made);
+        String::from(self.activation.create_external_token(data).0.clone())
     }
 
     /// Forgets the tokens that are good no longer, and the oldest of
@@ -277,12 +325,10 @@ impl XdgActivationHandler for Shell {
         // The start that the token was for has come to its window.
         let who = surface.client().map(|client| Peer::of(&client).who.clone());
         let own = who.filter(|who| who.kind == Kind::Own).map(|who| who.process);
-        if self.desktopd.owners.started.came(&token, own, monotonic_ns()) {
-            self.desktopd.owners_changed();
-        }
+        let of_start = self.desktopd.came(&token, own, monotonic_ns());
         if self.windows.framed(&window).is_none() {
             let named = window.user_data().get_or_insert(Named::default);
-            named.0.replace(Some((data, by)));
+            named.0.replace(Some(Token { data, by, of_start }));
         } else {
             let to = self.brings(&data, by.as_ref(), monotonic_ns());
             self.bring(&window, to);
@@ -308,14 +354,19 @@ impl Shell {
         }
     }
 
-    /// Brings `window`, which shows, where `to` says.
-    /// While a card has the keyboard none takes it from there.
+    /// Brings `window`, which has shown before, where `to` says. The person
+    /// goes with it to the desktop that it is on: with the keyboard in it, it
+    /// has to be seen. While a card has the keyboard none takes it from there.
     fn bring(&mut self, window: &Window, to: Forward) {
         if to == Forward::First && !self.cards.takes_keys() {
+            if let Some(framed) = self.windows.framed(window) {
+                let (screen, desk) = (framed.screen().to_owned(), framed.desk());
+                self.show_desk(&screen, desk);
+            }
             self.focus(Some(window));
         } else if self.active() != Some(window) {
             self.windows.unminimize(window);
-            self.windows.used(window);
+            self.windows.comes_up(window);
             self.keep_in_front();
         }
     }
