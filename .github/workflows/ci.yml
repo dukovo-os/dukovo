@@ -331,6 +331,7 @@ jobs:
             udftools udfclient genisoimage
             sbsigntool osslsigncode efitools python3-cryptography
             clang-20 lld-20 llvm-20 libclang-rt-20-dev meson ninja-build cmake bison pkgconf autoconf libsqlite3-dev libpixman-1-dev libxkbcommon-dev xkb-data
+            zlib1g-dev libssl-dev libffi-dev libbz2-dev liblzma-dev
 
       # The tests of the web console's scripts run on Node.
       - uses: actions/setup-node@v4
