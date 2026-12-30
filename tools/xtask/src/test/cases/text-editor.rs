@@ -27,6 +27,7 @@ use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_windows::CARD_AND_TABLET;
 use super::session_prompts::next_terminal;
 use super::session_sign_in::{ALICE_PASSWORD, powers_off};
+use super::text_system_file::asked;
 
 /// The test.
 pub const CASE: Case = Case {
@@ -116,22 +117,8 @@ fn saves_a_system_file(vm: &mut Vm, alice: u64) -> Result<(), String> {
     vm.expect("alice: handed on again: 0")?;
     std::thread::sleep(super::atlas_files::SHOWS);
     vm.type_text("# By alice.\n")?;
-    picture(vm, "02-before")?;
-    vm.press(&["ctrl-s"])?;
-    vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
-    std::thread::sleep(super::atlas_files::SHOWS);
-    picture(vm, "02-asks")?;
-    vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
-    vm.expect_ahead(&format!("sessiond: session {alice} is in front"))?;
-    std::thread::sleep(super::atlas_files::SHOWS);
-    picture(vm, "02-saved")?;
+    asked(vm, alice, "ctrl-s", ALICE_PASSWORD)?;
     let written = format!("head -1 {FILE} | grep -q '^# By alice.$'");
     on_the_disk(vm, "saved the system's", &written, &format!("{rights} | cmp - rights && echo same"))?;
     vm.expect("same")
-}
-
-fn picture(vm: &Vm, name: &str) -> Result<(), String> {
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-text");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join(format!("{name}.ppm")))
 }
