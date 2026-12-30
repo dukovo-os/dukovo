@@ -240,10 +240,8 @@ linuxd's filesystem a mount in no tree, whose root the launcher's view
 attaches at `/proc` and `/sys`; each request names the thread that asks,
 and in a container the owners linuxd gives are ids inside the user map.
 `memory_filesystem` makes a memory filesystem the same way
-(`fs::shm::apart`), which the view attaches at `/dev/shm`: the MAP_FILE
-path shares the pages of a memory filesystem's files alone, so a folder of
-the person's would refuse `shm_open`'s and LTP's shared writable
-mappings with ENODEV. Its pages come from the memory files' room and are
+(`fs::shm::apart`), which the view attaches at `/dev/shm`, so that what a
+container shares stays in memory. Its pages come from the memory files' room and are
 charged to a resource domain, and its files hold no more than its size if
 it has one: Hull names the container's domain and passes `size=` on. Of
 extended attributes its nodes keep the owner record alone (ADR 0632), so
@@ -277,7 +275,9 @@ credentials), so a field added later breaks the build until it is saved or
 named as left out (ADR 0954). `address_space.regions` and `save_pages` write
 the mappings and their own pages; a private file mapping's touched pages
 are all anonymous copies, so all are written but the shared program pages
-(ADR 0955). `process.describe` writes an open file's record under an
+(ADR 0955). A shared mapping of a file has no pages of its own: its record
+names the file, and Hull checks that the path still leads there (ADR 1423).
+`process.describe` writes an open file's record under an
 identity token (a keyed SipHash of a serial number given at the object's
 birth) and its bulk data into a file the caller names, `copy_out` gives
 Hull a memory file or deleted file to read, and `directory.ipc_records`

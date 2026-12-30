@@ -100,7 +100,7 @@ const LINUX_SOURCES: &str = "userspace/posix/linux";
 /// The test programs of userspace/posix that pass on a Linux machine, built
 /// there as static programs with its C library: what they check is Linux's
 /// behaviour as much as Dukovo's.
-const ON_LINUX: &[&str] = &["hello", "locks", "epoll", "memfd", "inotify", "kernelfiles"];
+const ON_LINUX: &[&str] = &["hello", "locks", "epoll", "memfd", "inotify", "kernelfiles", "mapped"];
 
 /// The test programs of userspace/posix/linux: Linux programs, with
 /// check.h, that Dukovo's own C library does not build. Each runs twice,

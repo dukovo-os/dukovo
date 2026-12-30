@@ -174,7 +174,7 @@ fn wait_blocked(thread: &ThreadRef) -> bool {
 }
 
 /// Waits up to two seconds for `condition`, polling.
-fn wait_for(condition: impl Fn() -> bool) -> bool {
+pub fn wait_for(condition: impl Fn() -> bool) -> bool {
     let deadline = sched::now_ns() + 2_000_000_000;
     while !condition() {
         if sched::now_ns() >= deadline {

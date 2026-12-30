@@ -387,6 +387,21 @@ impl SpaceObject {
                     (None, None) => RegionKind::PrivateAnonymous,
                 }
             }
+            Backing::File(map) => {
+                record.rights = map.access.map_or(0, |access| rights_of(access).bits());
+                let file = map.file();
+                record.token = file.number;
+                if file.deleted() {
+                    record.flags |= RegionFlags::DELETED.bits();
+                }
+                if map.may_write() {
+                    record.flags |= RegionFlags::MAY_WRITE.bits();
+                }
+                if let Some((whole, false)) = file.name.as_ref().and_then(|name| name.path()) {
+                    path = whole;
+                }
+                RegionKind::SharedFile
+            }
             backing => {
                 let access = Arch::query_page(&self.arch, region.start).map(|(_, access)| access);
                 record.rights = access.map_or(0, |access| rights_of(access).bits());

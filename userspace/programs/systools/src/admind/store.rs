@@ -7,11 +7,10 @@
 //! watches ([`versions`]) and what they were when last looked at
 //! ([`watched`]), and the tasks ([`tasks`]).
 //!
-//! The file uses SQLite's rollback journal, not WAL. WAL keeps its index
-//! in a file that every connection of every process maps shared and
-//! writable, which Dukovo does not give yet (ADR 0511); the rollback
-//! journal works between processes by byte-range locks. admind holds the
-//! only connection that writes. Root's `admin put-back` opens the same file
+//! The file uses SQLite's rollback journal, not WAL, which would gain
+//! nothing: admind holds the only connection that writes, and writes
+//! little. The rollback journal works between processes by byte-range
+//! locks, and leaves one file. Root's `admin put-back` opens the same file
 //! read-only ([`Store::open_read_only`]) and waits up to [`BUSY_TIME`] for
 //! admind's write, which is a few milliseconds, to end.
 //!
@@ -275,7 +274,7 @@ impl Store {
     /// Sets `conn` up for admind and applies the schema versions it lacks.
     fn prepared(mut conn: Connection) -> Result<Store> {
         conn.busy_timeout(BUSY_TIME)?;
-        // The default, said: WAL needs shared writable mappings (ADR 0511).
+        // The default, said: see the module's text.
         conn.pragma_update(None, "journal_mode", "DELETE")?;
         migrate(&mut conn, SCHEMA)?;
         Ok(Store { conn, limits: versions::Limits::DEFAULT })

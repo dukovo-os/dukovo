@@ -130,6 +130,8 @@ pub struct Process {
     pub threads: u64,
     /// The memory no file backs, in KiB.
     pub anonymous_kib: u64,
+    /// The memory its page tables take, in KiB.
+    pub page_tables_kib: u64,
     /// The user it acts for.
     pub user: u32,
     /// The group it acts for.
@@ -246,6 +248,7 @@ impl Process {
             threads: count("threads"),
             // The kernel counts pages of 4 KiB.
             anonymous_kib: count("anonymous_memory") * 4,
+            page_tables_kib: count("page_tables") * 4,
             user: u32::try_from(count("user")).unwrap_or(0),
             group: u32::try_from(count("user_group")).unwrap_or(0),
             parent: count("parent"),
@@ -403,9 +406,10 @@ mod tests {
     use super::*;
 
     const STATUS: &str = "number: 9\nname: nu kesh\nstate: running\nthreads: 2\n\
-        anonymous_memory: 212 pages\ndomain: system\nkernel_memory: 40960 bytes\nuser: 1000\n\
-        user_group: 100\nparent: 1\ngroup: 9\nsession: 9\nterminal: pts/3\nterminal_group: 9\n\
-        run: sleeping\nstarted_ns: 1832004113\ncpu_ns: 41202770\nuser_ns: 30419008\n\
+        anonymous_memory: 212 pages\npage_tables: 11 pages\ndomain: system\n\
+        kernel_memory: 40960 bytes\nuser: 1000\nuser_group: 100\nparent: 1\n\
+        group: 9\nsession: 9\nterminal: pts/3\nterminal_group: 9\nrun: sleeping\n\
+        started_ns: 1832004113\ncpu_ns: 41202770\nuser_ns: 30419008\n\
         system_ns: 10783762\npolicy: round_robin\npriority: 5\nnice: -3\n\
         virtual_memory: 9416 KiB\nresident_memory: 3104 KiB\nminor_faults: 811\n\
         major_faults: 37\nvoluntary_switches: 64\ninvoluntary_switches: 3\ntraced: no\n\
@@ -419,6 +423,7 @@ mod tests {
         assert_eq!(process.state, State::Sleeping);
         assert_eq!((process.user, process.group), (1000, 100));
         assert_eq!(process.anonymous_kib, 848);
+        assert_eq!(process.page_tables_kib, 44);
         assert_eq!(process.terminal, Some(3));
         assert_eq!(process.terminal_group, Some(9));
         assert_eq!((process.policy, process.priority, process.nice), (Policy::RoundRobin, 5, -3));

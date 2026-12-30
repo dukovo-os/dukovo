@@ -280,6 +280,10 @@ const HELD: u8 = 4;
 /// 0953), so a wait it is in ends as a signal's would, and one it would
 /// start fails at once, with nothing delivered.
 const SETTLE: u8 = 8;
+/// A bit of [`Thread`]'s flags: it is parked on its way back to user mode,
+/// held or stopped for job control, with nothing half done. It keeps the
+/// mark while a signal has it look again whether it may go on.
+const PARKED: u8 = 16;
 
 /// Which queue a thread is on, in [`Thread::queued`].
 pub(super) const NOT_QUEUED: u8 = 0;
@@ -615,11 +619,28 @@ impl Thread {
         self.flags.fetch_or(HELD, Ordering::AcqRel);
     }
 
-    /// Takes the mark of [`Thread::set_held`] away: only the thread
-    /// itself, in `user::hold::park`, which then looks at its domains
-    /// again, so that a hold set meanwhile is not lost.
+    /// Takes the marks of [`Thread::set_held`] and [`Thread::set_parked`]
+    /// away: only the thread itself, in `user::hold::park`, which then
+    /// looks at its domains again, so that a hold set meanwhile is not
+    /// lost.
     pub fn clear_held(&self) {
-        self.flags.fetch_and(!HELD, Ordering::AcqRel);
+        self.flags.fetch_and(!(HELD | PARKED), Ordering::AcqRel);
+    }
+
+    /// Marks that it is parked on its way back to user mode, or clears
+    /// that: only the thread itself, which clears it before it looks for
+    /// the last time whether it is held.
+    pub fn set_parked(&self, parked: bool) {
+        if parked {
+            self.flags.fetch_or(PARKED, Ordering::AcqRel);
+        } else {
+            self.flags.fetch_and(!PARKED, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether it is marked as parked ([`Thread::set_parked`]).
+    pub fn is_parked(&self) -> bool {
+        self.flags.load(Ordering::Acquire) & PARKED != 0
     }
 
     /// Whether it is marked as held ([`Thread::set_held`]).

@@ -225,9 +225,9 @@ fn run(_: usize) {
 }
 
 /// The reclaim thread: drops a quarter of the clean cached pages, 256 at
-/// least, when asked ([`reclaim`]) or when memory is short at its look, and
-/// at each look has quiet connections give back what their buffers grew by
-/// (ADR 0679).
+/// least, when asked ([`reclaim`]) or when memory is short at its look,
+/// those that programs have mapped last (ADR 1422), and at each look has
+/// quiet connections give back what their buffers grew by (ADR 0679).
 fn run_reclaim(_: usize) {
     loop {
         let deadline = sched::now_ns().saturating_add(RECLAIM_LOOK_NS);
@@ -241,7 +241,12 @@ fn run_reclaim(_: usize) {
             let cached = radix_block::mem::pages() as usize;
             let mut wanted = Wanted::new((cached / 4).max(RECLAIM_MIN));
             if let Some(vfs) = super::vfs() {
-                vfs.shrink(&mut wanted);
+                loop {
+                    vfs.shrink(&mut wanted);
+                    if !wanted.reach_further() {
+                        break;
+                    }
+                }
             }
             DROPPED.fetch_add(wanted.dropped() as u64, Ordering::AcqRel);
             PASSED_OVER.store(wanted.passed_over(), Ordering::Relaxed);
@@ -296,6 +301,14 @@ pub fn throttle() {
     if unwritten::pages() >= BACKGROUND_LIMIT.load(Ordering::Relaxed) {
         hold();
     }
+    keep_memory_free();
+}
+
+/// [`throttle`]'s look at free memory alone, for a thread that is about to
+/// read a file's pages into its cache without changing them: a fault of a
+/// program that reads through a mapping. The caller holds no lock.
+#[inline]
+pub fn keep_memory_free() {
     if grown_pages() >= NEXT_LOOK.load(Ordering::Relaxed) {
         look_at_memory();
     }

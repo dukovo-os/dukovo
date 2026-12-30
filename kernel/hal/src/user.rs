@@ -277,7 +277,7 @@ pub trait UserMode: crate::Threads {
     /// A program's address space: page tables for the user half. A handle
     /// that can be shared; the tables are freed when the last handle goes.
     /// The frames its pages map belong to whoever mapped them.
-    type Space: Send + Sync;
+    type Space: Clone + Send + Sync;
 
     /// A program thread's registers, as it came into the kernel: what a
     /// forked thread starts with.
@@ -325,9 +325,13 @@ pub trait UserMode: crate::Threads {
     /// (ADR 0198). Nothing is mapped there already.
     fn map_device_page(space: &Self::Space, virt: u64, phys: u64) -> Result<(), MapPageError>;
 
-    /// Makes sure no large page ([`UserMode::map_pages`]) maps pages on
-    /// both sides of `at` (page-aligned), so that a range that starts or
-    /// ends there can change alone.
+    /// Whether a large page ([`UserMode::map_pages`]) maps pages on both
+    /// sides of `at` (page-aligned).
+    fn is_large_across(space: &Self::Space, at: u64) -> bool;
+
+    /// Makes sure no large page maps pages on both sides of `at`, so that a
+    /// range that starts or ends there can change alone: one that does
+    /// ([`UserMode::is_large_across`]) becomes a page table.
     fn split_pages(space: &Self::Space, at: u64) -> Result<(), MapPageError>;
 
     /// Removes the mapping of the page at `virt` from every CPU's view and
@@ -396,8 +400,8 @@ pub trait UserMode: crate::Threads {
     /// CPU can reach it. Both run with the space's page tables locked,
     /// and must not sleep. A large page ([`UserMode::map_pages`]) goes to
     /// `decide` once, as its first page, and what it says goes for all of
-    /// it, which is never held without access; the range must not cut
-    /// through one.
+    /// it, which is never held without access; `decide` must keep one that
+    /// the range cuts through.
     fn edit_pages(
         space: &Self::Space,
         start: u64,
@@ -420,6 +424,16 @@ pub trait UserMode: crate::Threads {
         decide: &mut impl FnMut(u64, u64, Option<UserAccess>) -> (PageEdit, Option<Option<UserAccess>>),
     ) -> Result<(), u64>;
 
+    /// Makes the page tables that [`UserMode::move_pages`] needs to move
+    /// the `pages` pages from `from` to `to`: fails if one cannot be had
+    /// (NoMemory), or something is mapped there (AlreadyMapped).
+    fn prepare_move(
+        space: &Self::Space,
+        from: u64,
+        to: u64,
+        pages: u64,
+    ) -> Result<(), MapPageError>;
+
     /// Moves the entries of the `pages` pages from `from` to the same
     /// place from `to`, as `mremap` moves a mapping (ADR 0629): each
     /// page's frame and access, or its frame held without access, or its
@@ -427,10 +441,9 @@ pub trait UserMode: crate::Threads {
     /// ([`UserMode::mark_written`]), as its address holds what it did not
     /// before; the old place is empty afterwards and no CPU reaches it.
     /// The ranges must be apart and hold no large page
-    /// ([`UserMode::map_pages`]). Nothing moves if a page table for the new
-    /// place cannot be had (NoMemory), or something is mapped there
-    /// (AlreadyMapped).
-    fn move_pages(space: &Self::Space, from: u64, to: u64, pages: u64) -> Result<(), MapPageError>;
+    /// ([`UserMode::map_pages`]), and [`UserMode::prepare_move`] made the
+    /// new place ready, with nothing mapped or unmapped in the space since.
+    fn move_pages(space: &Self::Space, from: u64, to: u64, pages: u64);
 
     /// Calls `each` with every page from `start` to `end` that maps a
     /// frame of its own (not part of a large page) or is swapped out, in
@@ -524,6 +537,10 @@ pub trait UserMode: crate::Threads {
     /// the shootdown reaches it, leaves no mark: the caller keeps the
     /// space's threads from running meanwhile.
     fn clear_written(space: &Self::Space, start: u64, end: u64);
+
+    /// How many pages of memory the page tables of `space` take that come
+    /// and go with what it maps.
+    fn page_tables(space: &Self::Space) -> u64;
 
     /// Frees the page tables of `space` that map nothing: all of them
     /// once every page is cleared. Their memory goes back from the CPU

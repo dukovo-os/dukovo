@@ -7,20 +7,18 @@
 //! filesystem. It checks the library's version and options, a rollback
 //! journal, a reader beside a writer, a second writer's busy timeout,
 //! another process taking the database's locks, WAL in exclusive locking
-//! mode and SQLite's FTS5 and JSON functions. Like the C tests, it prints
-//! "sqlite-test: <check>" for each check that passed, a line for each
-//! thing that fails, and "sqlite-test: every check passed"; it exits 1 if
-//! a check failed.
-//!
-//! WAL between connections is not among the checks: its index is a shared
-//! writable mapping of a file, which Radix refuses (docs/deferred.md).
+//! mode, WAL shared by three processes, whose index is a file each of them
+//! maps, memory-mapped I/O, and SQLite's FTS5 and JSON functions. Like the
+//! C tests, it prints "sqlite-test: <check>" for each check that passed, a
+//! line for each thing that fails, and "sqlite-test: every check passed";
+//! it exits 1 if a check failed.
 
 #![forbid(unsafe_code)]
 
 use std::fmt::Debug;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode};
+use std::process::{Child, Command, ExitCode};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -39,11 +37,18 @@ const ROWS: i64 = 1000;
 /// The database the rollback journal checks use, in the folder given.
 const DATABASE: &str = "test.db";
 
-/// The database of the WAL check.
+/// The database of the check of WAL in exclusive locking mode.
 const WAL_DATABASE: &str = "wal.db";
 
+/// The database of the check of WAL between processes.
+const SHARED_DATABASE: &str = "shared.db";
+
+/// How many rows each process of that check writes, each in a transaction
+/// of its own.
+const SHARED_ROWS: i64 = 100;
+
 /// The files of an earlier run, which a run starts by taking away.
-const LEFTOVERS: [&str; 7] = [
+const LEFTOVERS: [&str; 10] = [
     "test.db",
     "test.db-journal",
     "test.db-wal",
@@ -51,6 +56,9 @@ const LEFTOVERS: [&str; 7] = [
     "wal.db",
     "wal.db-wal",
     "wal.db-shm",
+    "shared.db",
+    "shared.db-wal",
+    "shared.db-shm",
 ];
 
 /// The exit code of the child process that got SQLITE_BUSY.
@@ -113,6 +121,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     match args.as_slice() {
         [_, mode, dir] if mode == "child" => child(Path::new(dir)),
+        [_, mode, dir] if mode == "wal-child" => wal_child(Path::new(dir)),
         [program, dir] => run(program, Path::new(dir)),
         _ => {
             eprintln!("usage: {NAME} FOLDER");
@@ -139,6 +148,8 @@ fn run(program: &str, dir: &Path) -> ExitCode {
     second_writer(&mut report, dir);
     other_process(&mut report, dir, program);
     exclusive_wal(&mut report, dir);
+    shared_wal(&mut report, dir, program);
+    mapped_reads(&mut report, dir);
     integrity_fts5_json(&mut report, dir);
     if report.failures == 0 {
         println!("{NAME}: every check passed");
@@ -237,7 +248,9 @@ fn linked(report: &mut Report) {
         let Some(options) = r.ok("reading pragma_compile_options", compile_options(&conn)) else {
             return;
         };
-        for wanted in ["THREADSAFE=1", "OMIT_LOAD_EXTENSION", "ENABLE_FTS5", "MAX_MMAP_SIZE=0"] {
+        for wanted in
+            ["THREADSAFE=1", "OMIT_LOAD_EXTENSION", "ENABLE_FTS5", "MAX_MMAP_SIZE=0x7fff0000"]
+        {
             if !options.iter().any(|option| option == wanted) {
                 r.fail("pragma_compile_options", &format!("{wanted} listed"), &"missing");
             }
@@ -415,11 +428,20 @@ fn other_process(report: &mut Report, dir: &Path, program: &str) {
 /// Starts this program again, as `program child DIR`, and waits for it:
 /// its exit code, or what went wrong.
 fn run_child(program: &str, dir: &Path) -> Result<i32, String> {
-    let mut child = Command::new(program)
-        .arg("child")
+    wait_for(start(program, "child", dir)?)
+}
+
+/// Starts this program again, as `program MODE DIR`.
+fn start(program: &str, mode: &str, dir: &Path) -> Result<Child, String> {
+    Command::new(program)
+        .arg(mode)
         .arg(dir)
         .spawn()
-        .map_err(|err| format!("starting {program}: {err}"))?;
+        .map_err(|err| format!("starting {program}: {err}"))
+}
+
+/// Waits for a second process: its exit code, or what went wrong.
+fn wait_for(mut child: Child) -> Result<i32, String> {
     let start = Instant::now();
     loop {
         match child.try_wait() {
@@ -458,9 +480,9 @@ fn child(dir: &Path) -> ExitCode {
     }
 }
 
-/// WAL in exclusive locking mode, the one WAL Radix has: SQLite keeps the
-/// WAL's index in memory and makes no -shm file, which would need a shared
-/// writable mapping of a file. The checkpoint empties the log.
+/// WAL in exclusive locking mode, which one connection holds: SQLite keeps
+/// the WAL's index in memory and makes no -shm file. The checkpoint empties
+/// the log.
 fn exclusive_wal(report: &mut Report, dir: &Path) {
     report.check("WAL in exclusive locking mode", |r| {
         let Some(mut conn) = r.ok("opening wal.db", Connection::open(dir.join(WAL_DATABASE)))
@@ -491,6 +513,110 @@ fn exclusive_wal(report: &mut Report, dir: &Path) {
         }
         if let Some(count) = r.ok("counting the rows", rows(&conn)) {
             r.expect("the rows in wal.db", ROWS, count);
+        }
+    });
+}
+
+/// WAL shared by this process and two others that write at once. The WAL's
+/// index is the -shm file, which each of them maps shared, so what one
+/// commits is there for the others: every count is at least the one before,
+/// and all rows are there in the end.
+fn shared_wal(report: &mut Report, dir: &Path, program: &str) {
+    report.check("WAL shared by three processes that write", |r| {
+        let Some(conn) = r.ok("opening shared.db", open_shared(dir)) else {
+            return;
+        };
+        if let Some(mode) = r.ok("PRAGMA journal_mode=WAL", text(&conn, "PRAGMA journal_mode=WAL"))
+        {
+            r.expect("the journal mode", "wal", mode.as_str());
+        }
+        let made = conn.execute_batch("CREATE TABLE t(id INTEGER PRIMARY KEY, v TEXT NOT NULL)");
+        if r.ok("making the table of shared.db", made).is_none() {
+            return;
+        }
+        let children = [start(program, "wal-child", dir), start(program, "wal-child", dir)];
+        if r.ok("writing beside the others", write_and_count(&conn)).is_some() {
+            match fs::metadata(dir.join("shared.db-shm")) {
+                Ok(index) => r.expect("shared.db-shm holds the index", true, index.len() >= 32768),
+                Err(err) => r.fail("shared.db-shm", &"a file", &err.to_string()),
+            }
+        }
+        for child in children {
+            match child.and_then(wait_for) {
+                Ok(code) => r.expect("the exit code of a process that wrote", 0, code),
+                Err(err) => r.fail("a process that wrote", &"success", &err),
+            }
+        }
+        if let Some(count) = r.ok("counting the rows", rows(&conn)) {
+            r.expect("the rows three processes wrote", 3 * SHARED_ROWS, count);
+        }
+        if let Some(verdict) = r.ok("PRAGMA integrity_check", text(&conn, "PRAGMA integrity_check"))
+        {
+            r.expect("the integrity check", "ok", verdict.as_str());
+        }
+    });
+}
+
+/// A connection to the database of `shared_wal`, which waits for the
+/// others' locks.
+fn open_shared(dir: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open(dir.join(SHARED_DATABASE))?;
+    conn.busy_timeout(THREAD_LIMIT)?;
+    Ok(conn)
+}
+
+/// Writes `SHARED_ROWS` rows, each in a transaction of its own, and counts
+/// the rows after each: SQLITE_CORRUPT if the count did not grow.
+fn write_and_count(conn: &Connection) -> rusqlite::Result<()> {
+    let mut before = 0;
+    for n in 0..SHARED_ROWS {
+        conn.execute("INSERT INTO t(v) VALUES (?1)", [format!("row {n}")])?;
+        let count = rows(conn)?;
+        if count <= before {
+            let what = format!("{count} rows after {before}, with one more written");
+            let error = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
+            return Err(rusqlite::Error::SqliteFailure(error, Some(what)));
+        }
+        before = count;
+    }
+    Ok(())
+}
+
+/// A second process of `shared_wal`.
+fn wal_child(dir: &Path) -> ExitCode {
+    match open_shared(dir).and_then(|conn| write_and_count(&conn)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{NAME}: wal-child: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Memory-mapped I/O: a connection that reads the database through a
+/// mapping of its file sees what another connection writes.
+fn mapped_reads(report: &mut Report, dir: &Path) {
+    const SIZE: i64 = 64 << 20;
+    report.check("memory-mapped reads see another connection's writes", |r| {
+        let path = dir.join(DATABASE);
+        let Some(reader) = r.ok("opening the reader", Connection::open(&path)) else {
+            return;
+        };
+        let size = reader.query_row(&format!("PRAGMA mmap_size={SIZE}"), [], |row| row.get(0));
+        if let Some(size) = r.ok("PRAGMA mmap_size", size) {
+            r.expect("the size it may map", SIZE, size);
+        }
+        let first = "SELECT v FROM t WHERE id = 1";
+        if let Some(value) = r.ok("reading a row", text(&reader, first)) {
+            r.expect("the first row", "row 0", value.as_str());
+        }
+        let written = Connection::open(&path)
+            .and_then(|writer| writer.execute("UPDATE t SET v = 'changed' WHERE id = 1", []));
+        if r.ok("changing the row", written).is_none() {
+            return;
+        }
+        if let Some(value) = r.ok("reading the row again", text(&reader, first)) {
+            r.expect("the changed row", "changed", value.as_str());
         }
     });
 }

@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0060. Anonymous memory is the kernel's: made when touched, charged to the domain, and shared copy-on-write after a fork
 
-- Status: Accepted
+- Status: Accepted; a shared mapping of a file maps the pages of its cache since
+  [1420](1420-a-shared-mapping-of-a-file-is-the-pages-of-its-cache.md), and page tables are charged since [1422](1422-page-tables-count-toward-a-memory-limit-and-mapped-files-do-not.md)
 - Date: 2026-10-22
 
 ## Context

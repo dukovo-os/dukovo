@@ -533,12 +533,6 @@ make there is yours outside, with the mode you made it with. `devbox run work
 stops one and `devbox remove` takes it away; your home folder is never
 touched.
 
-A Fedora devbox has the programs of its image, but `dnf` and `rpm` do not work
-in a container yet: they end with "disk I/O error", as their package database
-needs memory that programs share through a file. The same holds for the
-containers of Red Hat's systems. Take another image where you need more
-packages.
-
 A devbox shares the machine's network and your home folder, so it reaches
 what your own terminal reaches. It keeps the distribution's programs apart
 from Dukovo's; it is not a place for code you do not trust. It cannot be
@@ -922,7 +916,8 @@ An image holds the container's whole memory, so it is private to you
 (mode 0700), and you should restore only images you trust. What is
 refused (a debugged process, a process that holds a window or a device,
 raw sockets, a process `podman exec` started, a System V shared memory
-segment no process attaches) is named in the message and listed in
+segment no process attaches, a shared mapping of a file that was removed or
+renamed) is named in the message and listed in
 hull(1). The files in `/dev/shm` and other `tmpfs` mounts are not carried:
 a restore makes those filesystems empty, and a container with a file open
 or mapped there does not restore. The addresses and routes a container's

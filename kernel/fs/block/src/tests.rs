@@ -17,7 +17,9 @@ use crate::mem::CachePage;
 use crate::pagemap::PageMap;
 use crate::partition::{self, Kind, Scheme, Unique};
 use crate::ram::RamDisk;
-use crate::{BlockDevice, DeviceRef, Empty, Error, SECTOR, SegmentMut, Slice, Wanted, check};
+use crate::{
+    BlockDevice, DeviceRef, Empty, Error, SECTOR, SegmentMut, Slice, Wanted, check, write_zeros,
+};
 
 fn shared(disk: RamDisk) -> (Arc<RamDisk>, DeviceRef) {
     let disk = Arc::new(disk);
@@ -246,6 +248,26 @@ fn discards_and_writes_through() {
     assert!(raw[..512].iter().all(|&b| b == 0x5a));
     let ro = RamDisk::new(8, true);
     assert_eq!(ro.discard(0, 8), Err(Error::ReadOnly));
+}
+
+#[test]
+fn zeros_go_over_a_run_in_few_requests() {
+    let (disk, device) = shared(RamDisk::new(1024, false));
+    disk.load(0, &std::vec![0xaa; 1024 * 512]).unwrap();
+    let requests = disk.requests();
+    // From the second sector on, two requests of 32 pages and one of the
+    // sector that is left.
+    let len = 2 * 32 * 4096 + 512;
+    write_zeros(&*device, 512, len).unwrap();
+    write_zeros(&*device, 0, 0).unwrap();
+    assert_eq!(disk.requests(), requests + 3);
+    let mut raw = std::vec![0u8; 1024 * 512];
+    disk.dump(0, &mut raw);
+    let (before, rest) = raw.split_at(512);
+    let (zeros, after) = rest.split_at(len as usize);
+    assert!(before.iter().chain(after).all(|&b| b == 0xaa));
+    assert!(zeros.iter().all(|&b| b == 0));
+    assert_eq!(write_zeros(&*device, 1023 * 512, 1024), Err(Error::OutOfRange));
 }
 
 /// A disk of 64 sectors that only notes the lent memory it is asked to

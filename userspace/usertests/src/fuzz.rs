@@ -113,11 +113,14 @@ const USER_TOP: u64 = address_space::USER_TOP;
 const KERNEL: u64 = 0xffff_8000_0000_0000;
 
 /// The methods it calls, by label.
-const LABELS: [u32; 48] = [
+const LABELS: [u32; 51] = [
     memory::RETYPE,
     memory::INFO,
     memory::frame::INFO,
     address_space::QUERY,
+    address_space::MAP_FILE,
+    address_space::MAP_FILE,
+    address_space::SYNC,
     thread::SET_TLS,
     thread::SET_RECEIVE_WINDOW,
     thread::INFO,
@@ -559,6 +562,20 @@ impl Fuzzer {
                 args[3] = self.rng.pick(&[1, 1, 2, 4, 0, 1024, 1025, u32::MAX.into(), 1 << 40]);
             }
             address_space::QUERY | thread::SET_TLS => args[0] = self.address(),
+            address_space::MAP_FILE => {
+                args[1] = self.pages().wrapping_mul(PAGE);
+                args[2] = if self.rng.one_in(4) { self.rights() } else { 3 };
+                // Mostly shared, when what the kernel puts there is in the
+                // file, and other fuzzers cut it away.
+                args[3] = self.rng.pick(&[4, 4, 4, 0, 2, 6, 8]);
+                args[4] = self.file();
+                args[5] = self.rng.pick(&[0, 0, 0, PAGE, 1, 1 << 40, !(PAGE - 1)]);
+            }
+            address_space::SYNC => {
+                args[0] = self.page_address();
+                args[1] = self.pages().wrapping_mul(PAGE);
+                args[2] = self.rng.pick(&[1, 1, 0, 2]);
+            }
             thread::SET_RECEIVE_WINDOW => {
                 args[0] = self.rng.pick(&[SLOT_WINDOW, SCRATCH, 0, SLOTS - 1, u32::MAX]).into();
                 args[1] = self.rng.pick(&[WINDOW_SLOTS, 1, 0, SCRATCH_SLOTS, 4096, 4097]).into();
@@ -707,6 +724,16 @@ impl Fuzzer {
                 (filesystem.as_ptr() as u64, filesystem.len() as u64)
             };
         }
+        // and a file is mapped at an address `fixed`, in the arena or where
+        // nothing can be, so that it never takes the program's own pages,
+        if label == address_space::MAP_FILE {
+            args[0] = match self.rng.below(16) {
+                0 => self.rng.pick(&[0, USER_TOP - PAGE, USER_TOP, KERNEL, !(PAGE - 1), ARENA + 1]),
+                _ => ARENA + self.rng.below(ARENA_PAGES) * PAGE,
+            };
+            args[1] = if args[0] == 0 { 0 } else { args[1].min(ARENA_PAGES * PAGE) };
+            args[3] |= u64::from(address_space::MapFlags::FIXED.0);
+        }
         // and whatever `process.create` makes other than a process goes
         // where `MADE` says.
         let to = args[2];
@@ -731,6 +758,8 @@ impl Fuzzer {
             self.made()
         } else if gives_up {
             self.spare()
+        } else if matches!(label, address_space::MAP_FILE | address_space::SYNC) {
+            if self.rng.one_in(8) { self.slot() } else { u64::from(SLOT_SPACE) }
         } else if label >> 16 == process::CREATE >> 16 {
             self.process()
         } else if label >> 16 == directory::OPEN >> 16 {
@@ -1055,6 +1084,8 @@ fn file_words(label: u32) -> Option<u64> {
         file::READ => file::ReadArgs::WORDS,
         file::WRITE => file::WriteArgs::WORDS,
         file::SET_SIZE => file::SetSizeArgs::WORDS,
+        address_space::MAP_FILE => address_space::MapFileArgs::WORDS,
+        address_space::SYNC => address_space::SyncArgs::WORDS,
         directory::SYNC | directory::INFO | file::STAT | file::SYNC | file::FORGET => 0,
         _ => return None,
     };

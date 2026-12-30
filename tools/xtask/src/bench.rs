@@ -650,6 +650,14 @@ const ROWS: &[Row] = &[
     btrfs("posix_btrfs_create", "Btrfs: a file made, 4 KiB written, closed and removed, unsynced"),
     btrfs("posix_btrfs_fsync", "Btrfs: 4 KiB written over a file and made durable with fsync"),
     btrfs(
+        "posix_map_file_read",
+        "Btrfs: a 16 MiB file in memory mapped, a byte of each page read, unmapped (`mmap`), per MiB",
+    ),
+    btrfs(
+        "posix_map_file_write",
+        "Btrfs: a store to each page of a mapped 16 MiB file, made durable with `msync`, per MiB",
+    ),
+    btrfs(
         "posix_btrfs_write_zstd_mib",
         "Btrfs: a 1 MiB file of text written, compressed (zstd) and synced with 31 others, per file",
     ),

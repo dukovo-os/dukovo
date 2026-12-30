@@ -81,6 +81,7 @@ static const struct test TESTS[] = {
 		{"files", NULL, NULL},
 		{"locks", NULL, NULL},
 		{"shm", NULL, NULL},
+		{"mapped", NULL, NULL},
 		{"thread", NULL, NULL},
 		{"cancel", NULL, NULL},
 		{"spawn", NULL, NULL},

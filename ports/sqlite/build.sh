@@ -32,23 +32,15 @@
 #   SQLITE_ENABLE_MATH_FUNCTIONS: SQLite's configure turns the math
 #     functions on but the amalgamation does not, so a build that does not
 #     go through configure's flags needs it.
-#   SQLITE_MAX_MMAP_SIZE=0: Radix gives a read-only shared mapping of a
-#     file as the process's own copy, which does not see later writes, so
-#     memory-mapped I/O would read stale pages, the connection's own
-#     included.
+#   SQLITE_MAX_MMAP_SIZE=0x7fff0000: what SQLite allows on Linux. It allows
+#     no memory-mapped I/O on a system it does not know. A connection still
+#     gets it only when it asks, with PRAGMA mmap_size.
 #   HAVE_MREMAP=0: mlibc's mremap has no system call under it on Radix.
 #   SQLITE_MAX_PATHLEN=4096: SQLite sizes the buffer for the working
 #     folder, which it resolves a relative name from, by FILENAME_MAX, and
 #     mlibc's is 256, so a database named relative to a folder of 255
 #     bytes or more would not open. PATH_MAX, which Radix's paths allow, is
 #     4096.
-# The unix VFS keeps the index of a WAL database in a shared writable
-# mapping of the -shm file. Radix refuses that for any file outside
-# /dev/shm, so a WAL database shared between connections fails with
-# SQLITE_IOERR_SHMMAP until the kernel maps page-cache pages shared. A
-# connection in exclusive locking mode keeps the index in memory and makes
-# no -shm file, so WAL works for it; the rollback journal works across
-# processes with fcntl locks. See ADR 0511 and docs/deferred.md.
 #
 # testfixture is made by main.mk's own rule, with Radix's Tcl from
 # $TOOLCHAIN/radix-tcl. The rule asks TCLSH_CMD, which would be Radix's
@@ -60,7 +52,7 @@ set -eu
 options="-DSQLITE_THREADSAFE=1 -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_ENABLE_FTS4"
 options="$options -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_DBSTAT_VTAB"
 options="$options -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_MATH_FUNCTIONS"
-options="$options -DSQLITE_MAX_MMAP_SIZE=0 -DHAVE_MREMAP=0 -DSQLITE_MAX_PATHLEN=4096"
+options="$options -DSQLITE_MAX_MMAP_SIZE=0x7fff0000 -DHAVE_MREMAP=0 -DSQLITE_MAX_PATHLEN=4096"
 
 tcl="$TOOLCHAIN/radix-tcl"
 if [ ! -f "$tcl/lib/tclConfig.sh" ]; then

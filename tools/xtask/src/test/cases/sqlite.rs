@@ -11,8 +11,11 @@
 //! waits for its busy timeout and gets SQLITE_BUSY; another process
 //! waits for the writer's fcntl locks, gets SQLITE_BUSY, and writes once
 //! the writer has committed; WAL in exclusive locking mode checkpoints
-//! to an empty log and makes no shared-memory file; and the integrity
-//! check, FTS5 and the JSON functions answer. The power button ends it.
+//! to an empty log and makes no shared-memory file; three processes write
+//! one database in WAL mode at once, whose index each of them maps; a
+//! connection that maps the database sees another's writes; and the
+//! integrity check, FTS5 and the JSON functions answer. The power button
+//! ends it.
 
 use super::super::*;
 
@@ -24,7 +27,7 @@ const DISKS: &[Disk] =
 /// The test.
 pub const CASE: Case = Case {
     name: "sqlite",
-    about: "SQLite works on Radix (ADR 0511): sqlite-test, a Rust program on rusqlite linked to the sqlite port's library, checks the version and options, a rollback journal on Btrfs, a reader beside a writer, a second writer's busy timeout, another process taking the database's fcntl locks, WAL in exclusive locking mode, and the integrity check, FTS5 and JSON",
+    about: "SQLite works on Radix (ADR 0511): sqlite-test, a Rust program on rusqlite linked to the sqlite port's library, checks the version and options, a rollback journal on Btrfs, a reader beside a writer, a second writer's busy timeout, another process taking the database's fcntl locks, WAL in exclusive locking mode, WAL shared by three processes, memory-mapped reads, and the integrity check, FTS5 and JSON",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -47,6 +50,8 @@ const LINES: &[&str] = &[
     "sqlite-test: a second writer waits, then gets SQLITE_BUSY",
     "sqlite-test: another process waits for a writer, then sees its commit",
     "sqlite-test: WAL in exclusive locking mode",
+    "sqlite-test: WAL shared by three processes that write",
+    "sqlite-test: memory-mapped reads see another connection's writes",
     "sqlite-test: integrity, FTS5 and JSON",
     "sqlite-test: every check passed",
 ];

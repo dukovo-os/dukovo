@@ -20,10 +20,11 @@ use core::any::Any;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use radix_block::mem::CachePage;
-use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut};
+use radix_block::{PAGE_SIZE, Page, SECTOR, Segment, SegmentMut, write_zeros};
 use radix_sync::{Mutex, Once};
-use radix_vfs::cache::{Backing, FileCache, READ_RUN, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, READ_RUN, page_len};
 use radix_vfs::mem::{self, Alloc, KArc};
+use radix_vfs::nodes::in_use;
 use radix_vfs::path::check_name;
 use radix_vfs::{
     Access, AccessChange, Error, In, Kind, ListFn, Node, NodeRef, Out, Result, Stat, Wanted, now,
@@ -57,6 +58,17 @@ pub(crate) struct Meta {
     pub(crate) accessed: u64,
     /// Whether the entry on disk is behind.
     pub(crate) dirty: bool,
+    /// How many times it has fallen behind, so that a change made while it
+    /// is stored is stored again ([`FatNode::store`]).
+    pub(crate) changes: u64,
+}
+
+impl Meta {
+    /// Notes that the entry on disk is behind.
+    fn behind(&mut self) {
+        self.dirty = true;
+        self.changes = self.changes.wrapping_add(1);
+    }
 }
 
 /// A FAT file or directory.
@@ -118,6 +130,7 @@ impl FatNode {
             modified: 0,
             accessed: 0,
             dirty: false,
+            changes: 0,
         };
         FatNode::make(fs, Kind::Directory, true, meta, 0)
     }
@@ -141,6 +154,7 @@ impl FatNode {
             modified: from_fat(short.modified_date, short.modified_time),
             accessed: from_fat(short.accessed_date, 0),
             dirty: false,
+            changes: 0,
         };
         let size = if kind == Kind::File { u64::from(short.size) } else { 0 };
         FatNode::make(fs, kind, false, meta, size)
@@ -183,7 +197,7 @@ impl FatNode {
     /// Notes that a file's entry is behind, and keeps it in memory until
     /// the volume syncs. The caller holds no lock.
     fn changed(&self) {
-        self.meta.lock().dirty = true;
+        self.meta.lock().behind();
         if !self.pin() {
             // No memory to remember it: it is written now instead.
             let _ = self.flush();
@@ -212,7 +226,7 @@ impl FatNode {
     /// Writes its data, then its entry.
     pub(crate) fn flush(&self) -> Result<()> {
         if let Some(cache) = &self.cache
-            && !self.removed()
+            && (!self.removed() || in_use(&self.me))
         {
             cache.sync(&FileBacking(self))?;
         }
@@ -223,6 +237,9 @@ impl FatNode {
     /// Writes its first cluster, size and time to its entry. The caller
     /// holds `ns`.
     pub(crate) fn store(&self) -> Result<()> {
+        // What the cache says is read without the node's lock, which ranks
+        // below the cache's: a change made meanwhile is stored next time.
+        let seen = self.meta.lock().changes;
         let (size, modified) = match &self.cache {
             Some(cache) => (cache.size(), Some(cache.modified())),
             None => (0, None),
@@ -249,7 +266,7 @@ impl FatNode {
             short.attr |= attr::ARCHIVE;
         }
         self.fs.cache.write(at, &short.encode())?;
-        meta.dirty = false;
+        meta.dirty = meta.changes != seen;
         Ok(())
     }
 
@@ -268,7 +285,7 @@ impl FatNode {
         {
             let mut meta = self.meta.lock();
             meta.modified = now();
-            meta.dirty = true;
+            meta.behind();
         }
         let _ = self.pin();
     }
@@ -310,18 +327,23 @@ impl FatNode {
         Ok(pieces)
     }
 
-    /// Where the file's whole pages from byte `pos` on lie in one run on the
-    /// disk: the device byte, and how many, up to `max` of them.
-    fn run_at(&self, pos: u64, max: usize) -> Result<(u64, usize)> {
+    /// Where the file's bytes from `pos` on lie in one run on the disk: the
+    /// device byte, and how many.
+    fn bytes_at(&self, pos: u64) -> Result<(u64, u64)> {
         let geo = &self.fs.geo;
         let size = u64::from(geo.cluster_size);
         let index = u32::try_from(pos / size).map_err(|_| Error::Corrupt)?;
         let mut meta = self.meta.lock();
         let (cluster, run) = self.chain(&mut meta)?.extent(index).ok_or(Error::Corrupt)?;
         let within = pos % size;
-        let room = u64::from(run) * size - within;
-        let pages = (room / PAGE_SIZE as u64).min(max as u64) as usize;
-        Ok((geo.cluster_offset(cluster) + within, pages))
+        Ok((geo.cluster_offset(cluster) + within, u64::from(run) * size - within))
+    }
+
+    /// Where the file's whole pages from byte `pos` on lie in one run on the
+    /// disk: the device byte, and how many, up to `max` of them.
+    fn run_at(&self, pos: u64, max: usize) -> Result<(u64, usize)> {
+        let (byte, room) = self.bytes_at(pos)?;
+        Ok((byte, (room / PAGE_SIZE as u64).min(max as u64) as usize))
     }
 
     /// Its clusters' bytes.
@@ -484,22 +506,20 @@ impl Backing for FileBacking<'_> {
             }
         }
         if chain.len() != had {
-            meta.dirty = true;
+            meta.behind();
         }
         Ok(())
     }
 
     fn zero(&self, from: u64, to: u64) -> Result<()> {
-        let zeros = CachePage::new()?;
-        let end = to.min(self.0.allocated());
-        let device = self.0.fs.cache.device();
+        let node = self.0;
+        let end = to.min(node.allocated());
         let mut at = from;
         while at < end {
-            let n = (end - at).min(PAGE_SIZE as u64) as usize;
-            for (sector, offset, len) in self.0.pieces(at, n)?.iter() {
-                device.write(sector, &[Segment { page: &zeros, offset, len }])?;
-            }
-            at += n as u64;
+            let (byte, room) = node.bytes_at(at)?;
+            let n = room.min(end - at);
+            write_zeros(&**node.fs.cache.device(), byte, n)?;
+            at += n;
         }
         Ok(())
     }
@@ -510,11 +530,11 @@ impl Backing for FileBacking<'_> {
         let keep = u32::try_from(size.div_ceil(cluster)).map_err(|_| Error::TooBig)?;
         let mut meta = node.meta.lock();
         node.chain(&mut meta)?;
-        let Meta { chain, first, dirty, .. } = &mut *meta;
+        let Meta { chain, first, .. } = &mut *meta;
         let Some(chain) = chain else { return Ok(()) };
         if keep < chain.len() {
             node.fs.cut(chain, first, keep, false)?;
-            *dirty = true;
+            meta.behind();
         }
         Ok(())
     }
@@ -958,7 +978,26 @@ impl Node for FatNode {
         }
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for FatNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        self.writable()
+    }
+
+    fn pin(&self) -> Result<()> {
+        self.meta.lock().behind();
+        if FatNode::pin(self) { Ok(()) } else { Err(Error::NoMemory) }
     }
 }

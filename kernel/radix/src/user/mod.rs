@@ -369,7 +369,7 @@ fn on_fault(fault: &UserFault) {
             Fault::Refused => {}
             Fault::Io => bus = Some((radix_posix::signal::BUS_ADRERR, address)),
             Fault::Poisoned => bus = Some((radix_posix::signal::BUS_MCEERR_AR, address)),
-            Fault::NoMemory | Fault::Short => {
+            Fault::NoMemory | Fault::Short | Fault::Later => {
                 warn!(
                     "User: thread {} ({}) ended: no memory for a page at {address:#x}",
                     thread.id(),
@@ -404,16 +404,19 @@ fn on_user_page(address: u64, write: bool) -> bool {
 /// under a lock that reading a file takes, a file's cache; the caller
 /// then lets go of the lock and calls [`fault_in`].
 pub(crate) fn copy_to_user_now(dst: u64, src: &[u8]) -> bool {
-    Arch::preempt_disable();
-    let copied = Arch::copy_to_user(dst, src);
-    sched::preempt_enable();
-    copied
+    copy_now(|| Arch::copy_to_user(dst, src))
 }
 
 /// [`copy_to_user_now`] the other way: from the running program's memory.
 pub(crate) fn copy_from_user_now(dst: &mut [u8], src: u64) -> bool {
+    copy_now(|| Arch::copy_from_user(dst, src))
+}
+
+/// Makes `copy`, one of the architecture's copies to or from the running
+/// program's memory, without waiting, as [`copy_to_user_now`] does.
+pub(crate) fn copy_now(copy: impl FnOnce() -> bool) -> bool {
     Arch::preempt_disable();
-    let copied = Arch::copy_from_user(dst, src);
+    let copied = copy();
     sched::preempt_enable();
     copied
 }

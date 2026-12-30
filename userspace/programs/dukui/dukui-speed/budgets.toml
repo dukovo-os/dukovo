@@ -156,9 +156,10 @@ windows_idle = 3_920
 windows_menu = 4_008
 
 [rows.motion]
+why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
 [rows.motion.counted]
-machine = 44_116_353
-window = 43_387_171
+machine = 45_004_180
+window = 44_185_569
 
 [rows.motion_dialog]
 [rows.motion_dialog.counted]
@@ -253,12 +254,12 @@ machine = 210_343_027
 window = 209_893_691
 
 [rows.start_atlas]
-why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen"
+why = "Atlas's program is larger by what every app has for the window of a game: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen. The higher of two counts, which lie 1.4% apart"
 [rows.start_atlas.counted]
-machine = 319_872_831
+machine = 324_219_275
 program = 53_407_104
 read = 1_373_315
-window = 299_844_682
+window = 303_660_253
 
 [rows.start_counter]
 why = "Every app has what the window of a game needs: sprites, layers that are drawn by parts, a loop with a fixed step, held keys and full screen; its program is larger by as much"

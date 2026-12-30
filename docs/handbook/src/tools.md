@@ -431,11 +431,10 @@ reads a CSV file into a table, `.backup FILE` copies the database
 while it is in use, and `.help` lists the rest. The shell runs the same
 SQLite as Dukovo's own programs.
 
-WAL mode works only in exclusive locking mode, by one connection: run
-`PRAGMA locking_mode=EXCLUSIVE;` before `PRAGMA journal_mode=WAL;`.
-SQLite shares a WAL database's index between connections through a
-shared writable mapping of a file, which Dukovo does not give yet. The
-default rollback journal works between any number of programs.
+The default rollback journal and WAL mode (`PRAGMA journal_mode=WAL;`)
+both work between any number of programs. In WAL mode programs read the
+database while another writes it. It keeps two more files beside the
+database while a program has it open, `-wal` and `-shm`.
 
 <!-- guide: io.github.jonas.tig -->
 

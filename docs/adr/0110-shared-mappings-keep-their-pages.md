@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0110. A shared mapping keeps its pages in one place, which also names the futex words in it
 
-- Status: Accepted
+- Status: Accepted; a shared mapping of a file keeps its pages in the file's cache since
+  [1420](1420-a-shared-mapping-of-a-file-is-the-pages-of-its-cache.md)
 - Date: 2026-10-25
 
 ## Context

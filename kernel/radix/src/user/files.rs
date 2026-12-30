@@ -261,6 +261,19 @@ impl Out for UserOut {
         Some(Ok(()))
     }
 
+    fn put_frames_now(
+        &mut self,
+        at: usize,
+        phys: u64,
+        len: usize,
+    ) -> Option<radix_vfs::Result<bool>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len) {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        let address = self.address + at as u64;
+        Some(Ok(super::copy_now(|| Arch::copy_frames_to_user(address, phys, len))))
+    }
+
     fn lend(
         &mut self,
         at: usize,
@@ -315,6 +328,14 @@ impl In for UserIn {
             return Some(Err(radix_vfs::Error::BadAddress));
         }
         Some(Ok(()))
+    }
+
+    fn get_frames_now(&self, at: usize, phys: u64, len: usize) -> Option<radix_vfs::Result<bool>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len) {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        let address = self.address + at as u64;
+        Some(Ok(super::copy_now(|| Arch::copy_user_to_frames(phys, address, len))))
     }
 
     fn lend(
@@ -483,6 +504,13 @@ impl In for Cut<'_> {
             return Err(radix_vfs::Error::BadAddress);
         }
         self.data.get_now(at, out)
+    }
+
+    fn get_frames_now(&self, at: usize, phys: u64, len: usize) -> Option<radix_vfs::Result<bool>> {
+        if at.checked_add(len).is_none_or(|end| end > self.len) {
+            return Some(Err(radix_vfs::Error::BadAddress));
+        }
+        self.data.get_frames_now(at, phys, len)
     }
 
     fn fault_in(&self, at: usize, len: usize) -> radix_vfs::Result<()> {
@@ -3192,8 +3220,14 @@ pub(super) fn directory_path(
     Ok(out)
 }
 
+/// The most bytes of entries one listing gives; a program with room for
+/// more asks for them from where it stopped.
+const LIST_MAX: usize = 64 << 10;
+
 /// Writes the directory's entries from `cursor` into the caller's buffer
-/// as DirEntry records.
+/// as DirEntry records. A filesystem lists them with locks of its own held,
+/// which a fault on the buffer may need, as it may show a file of that
+/// filesystem: so they are copied to the program once the listing is made.
 fn list(
     who: &Who,
     at: &Location,
@@ -3201,48 +3235,40 @@ fn list(
     address: u64,
     len: usize,
 ) -> Result<directory::ListResults> {
+    let heap = HEAP.with(Flags::MAY_SLEEP);
+    // One page does where memory has no longer run that is free.
+    let mut out = radix_mm::bytes::zeroed(len.min(LIST_MAX), heap)
+        .or_else(|_| radix_mm::bytes::zeroed(len.min(radix_mm::PAGE_SIZE), heap))
+        .map_err(|_| error(Kernel::NoMemory))?;
     let mut used = 0usize;
     let mut count = 0u32;
     let mut next = cursor;
-    let mut failed = None;
     let mut first_too_big = false;
     vfs()?
         .list(who, at, cursor, &mut |after, name, kind| {
             let size = (directory::DirEntry::SIZE + name.len()).next_multiple_of(8);
-            if used + size > len {
+            let Some(entry) = out.get_mut(used..used + size) else {
                 first_too_big = count == 0;
                 return false;
-            }
-            let mut header = [0u8; directory::DirEntry::SIZE];
+            };
+            let (header, rest) = entry.split_at_mut(directory::DirEntry::SIZE);
             header[..8].copy_from_slice(&after.to_le_bytes());
             header[directory::DirEntry::OFFSET_KIND] = file_kind(kind).raw();
             header[directory::DirEntry::OFFSET_NAME_LEN..directory::DirEntry::OFFSET_NAME_LEN + 2]
                 .copy_from_slice(&(name.len() as u16).to_le_bytes());
-            let base = address + used as u64;
-            let pad = [0u8; 8];
-            let tail = size - directory::DirEntry::SIZE - name.len();
-            let copied = Arch::copy_to_user(base, &header)
-                && Arch::copy_to_user(base + directory::DirEntry::SIZE as u64, name.as_bytes())
-                && Arch::copy_to_user(
-                    base + (directory::DirEntry::SIZE + name.len()) as u64,
-                    &pad[..tail],
-                );
-            if !copied {
-                failed = Some(error(Kernel::BadAddress));
-                return false;
-            }
+            rest[..name.len()].copy_from_slice(name.as_bytes());
             used += size;
             count += 1;
             next = after;
             true
         })
         .map_err(fs::status)?;
-    if let Some(err) = failed {
-        return Err(err);
-    }
     if first_too_big {
         // Not even one entry fits: an empty answer would read as the end.
         return Err(Kernel::InvalidArgument.status(1));
+    }
+    if !Arch::copy_to_user(address, &out[..used]) {
+        return Err(error(Kernel::BadAddress));
     }
     Ok(directory::ListResults { count, used: used as u64, next })
 }

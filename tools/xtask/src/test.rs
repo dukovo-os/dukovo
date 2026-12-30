@@ -10898,7 +10898,8 @@ fn storage_boot(vm: &mut Vm, case: &Case) -> Result<(), String> {
 }
 
 /// The disks found, and Spark mounting each one's filesystem at
-/// `/volumes/<name>`.
+/// `/volumes/<name>`, in the order the kernel found them, which is not the
+/// case's where their drivers differ.
 fn volumes_mounted(vm: &mut Vm, case: &Case) -> Result<(), String> {
     disks_found(vm, case)?;
     // Spark mounts the disks while it builds the hierarchy, to find
@@ -10906,10 +10907,12 @@ fn volumes_mounted(vm: &mut Vm, case: &Case) -> Result<(), String> {
     for (disk, name) in case.disks.iter().zip(volume_names(case.disks)) {
         let label = disk.label;
         let (kind, said) = disk.kind();
-        vm.expect(&format!(
+        vm.expect_ahead(&format!(
             "Files: mounted {kind} from {name} on /volumes/{name}, labelled {label}"
         ))?;
-        vm.expect(&format!("spark: mounted the {said} filesystem of {name} at /volumes/{name}"))?;
+        vm.expect_ahead(&format!(
+            "spark: mounted the {said} filesystem of {name} at /volumes/{name}"
+        ))?;
     }
     vm.expect("spark: built the hierarchy of 9 directories and mounted 10 filesystems")
 }
