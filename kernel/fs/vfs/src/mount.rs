@@ -92,6 +92,10 @@ impl CpuCounted for Mount {
     }
 }
 
+/// How often an open that makes a file looks again for one that another
+/// made first: past that, its directory refuses a name it does not show.
+const MAX_LOOKS: u32 = 16;
+
 /// The words of a mount's filter of mount points: 128 bits, enough that
 /// the root, with a dozen mounts on it, rarely sends a walk to the table.
 const FILTER_WORDS: usize = 2;
@@ -1041,6 +1045,7 @@ impl Vfs {
             // once a link stood there.
             let mut owned: Option<KVec<u8>> = None;
             let mut links = 0;
+            let mut looks = 0;
             loop {
                 let text = match &owned {
                     Some(bytes) => core::str::from_utf8(bytes).map_err(|_| Error::BadName)?,
@@ -1079,7 +1084,15 @@ impl Vfs {
                         dir.writable()?;
                         who.check(&*dir.node, want::WRITE | want::EXECUTE)?;
                         let made_as = made_with(who, &dir, access, Kind::File)?;
-                        let node = dir.node.create(name, Kind::File, made_as.access)?;
+                        let node = match dir.node.create(name, Kind::File, made_as.access) {
+                            // Another open made it since the look, and the
+                            // next look finds it.
+                            Err(Error::Exists) if !flags.exclusive && looks < MAX_LOOKS => {
+                                looks += 1;
+                                continue;
+                            }
+                            made => made?,
+                        };
                         made_as.finish(&*dir.node, name, &node)?;
                         made = true;
                         break (dir.beneath(node), Some(Kind::File));

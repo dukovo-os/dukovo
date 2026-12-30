@@ -11,7 +11,10 @@
 //!   read-only page, code on the stack, a privileged instruction, a jump
 //!   into the kernel's half, an undefined instruction, a breakpoint and a
 //!   division by zero), each of which must end that program and nothing
-//!   else.
+//!   else; programs map files shared, store to them, write them back and
+//!   cut them; one whose page tables fill its domain's memory limit gets
+//!   no more of them; and one that is frozen stays settled while signals
+//!   wake it.
 //! - `ipc`: user-mode programs ping-pong over an endpoint (on one CPU and
 //!   across two), pass capabilities in messages, signal notifications,
 //!   talk through a shared-memory channel, and ping-pong over two rings.
@@ -34,7 +37,10 @@
 use radix_cap::{KINDS, Rights};
 use radix_klog::{error, info, warn};
 
+use crate::domains::{self, OomClass, Settings};
 use crate::sched;
+use crate::schedtest::wait_for;
+use crate::user::hold;
 use crate::user::launch::{self, Group, Spec};
 use crate::user::{EXIT_FAULT, EXIT_STOPPED};
 use crate::{caps, user};
@@ -65,6 +71,11 @@ mod role {
     pub const FUZZ: u32 = 21;
     pub const FUZZ_JANITOR: u32 = 22;
     pub const FILE_BENCH: u32 = 23;
+    pub const MAPPED: u32 = 24;
+    pub const MAPPED_STORE: u32 = 25;
+    pub const MAPPED_SYNC: u32 = 26;
+    pub const TABLES: u32 = 27;
+    pub const SPIN: u32 = 28;
 }
 
 /// The faults the fault program makes, by its argument.
@@ -237,12 +248,142 @@ pub fn user() {
             outcome.check(fault, &group, EXIT_FAULT);
         }
     }
+    mapped(&mut outcome);
+    settled(&mut outcome);
     outcome.nothing_left(before.as_ref());
     outcome.end(format_args!(
-        "the probe passed every check and {} kinds of fault each ended only their program",
+        "the probe passed every check, {} kinds of fault each ended only their program, and \
+         programs and files saw the same bytes",
         FAULTS.len()
     ));
 }
+
+/// The programs that map files shared (ADR 1420), with a tmpfs of their
+/// own: one alone, then two, on two CPUs where there are.
+fn mapped(outcome: &mut Outcome) {
+    let tree = match crate::fs::scratch_tree(MAPPED_TREE, MAPPED_TREE_BYTES) {
+        Ok(tree) => tree,
+        Err(err) => return outcome.fail(format_args!("no tree for the mapped files: {err}")),
+    };
+    if let Some(group) = group(outcome, "mapped", |group| {
+        let directory = group.directory(tree.clone()).map_err(|_| ())?;
+        // A memory object of 4 MiB, for a frame mapped with a large page.
+        let memory = group.memory(10).map_err(|_| ())?;
+        let extra = [(directory, ALL, 0), (memory, ALL, 0)];
+        start(
+            group,
+            Spec { name: "mapped", role: role::MAPPED, argument: 0, cpu: 0, extra: &extra },
+        )
+    }) {
+        outcome.check("mapped", &group, 0);
+    }
+    if let Some(group) = group(outcome, "mapped by two", |group| {
+        let directory = group.directory(tree.clone()).map_err(|_| ())?;
+        let extra = [(directory, ALL, 0)];
+        let (one, other) = cpus(true).unwrap_or((0, 0));
+        for (name, role, cpu) in
+            [("store", role::MAPPED_STORE, one), ("write-back", role::MAPPED_SYNC, other)]
+        {
+            start(group, Spec { name, role, argument: MAPPED_ROUNDS, cpu, extra: &extra })?;
+        }
+        Ok(())
+    }) {
+        outcome.check("mapped by two", &group, 0);
+    }
+    tables(outcome, &tree);
+    drop(tree);
+    if let Err(err) = crate::fs::remove_scratch_tree(MAPPED_TREE) {
+        outcome.fail(format_args!("the mapped files' tree could not be taken away: {err}"));
+    }
+}
+
+/// A program that maps far more of a file in `tree` than the page tables
+/// for it may take, in a domain with a memory limit (ADR 1422).
+fn tables(outcome: &mut Outcome, tree: &radix_vfs::mount::Location) {
+    let settings = Settings { limit_pages: Some(TABLES_LIMIT), ..Settings::new(OomClass::App) };
+    let Ok(domain) = domains::create("tables", &domains::root(), settings, None) else {
+        return outcome.fail(format_args!("no domain for the page tables"));
+    };
+    let start_one = || -> Result<Group, ()> {
+        let mut group = Group::within(domain.clone()).map_err(|_| ())?;
+        let directory = group.directory(tree.clone()).map_err(|_| ())?;
+        // A memory object of 4 MiB, for a frame mapped with a large page.
+        let memory = group.memory(10).map_err(|_| ())?;
+        let extra = [(directory, ALL, 0), (memory, ALL, 0)];
+        let (role, argument) = (role::TABLES, TABLES_LIMIT);
+        start(&mut group, Spec { name: "tables", role, argument, cpu: 0, extra: &extra })?;
+        Ok(group)
+    };
+    match start_one() {
+        Ok(group) => outcome.check("tables", &group, 0),
+        Err(()) => outcome.fail(format_args!("tables: could not start the program")),
+    }
+    // The program's thread gives its kernel stack back once it is reaped.
+    let empty = wait_for(|| domain.usage_pages() == 0);
+    if domain.refused() == 0 || !empty {
+        outcome.fail(format_args!(
+            "tables: {} charges were refused and {} pages stay charged",
+            domain.refused(),
+            domain.usage_pages()
+        ));
+    }
+    domains::remove(&domain);
+}
+
+/// A program in a domain that is frozen and settled, as for a checkpoint,
+/// which is woken as a signal wakes it: at no moment may it count as not
+/// settled, or a save of it then would fail (ADR 0953).
+fn settled(outcome: &mut Outcome) {
+    let Ok(domain) =
+        domains::create("settled", &domains::root(), Settings::new(OomClass::App), None)
+    else {
+        return outcome.fail(format_args!("settled: no domain"));
+    };
+    let start_one = || -> Result<Group, ()> {
+        let mut group = Group::within(domain.clone()).map_err(|_| ())?;
+        let cpu = cpus(true).map_or(0, |(_, other)| other);
+        start(&mut group, Spec { name: "spin", role: role::SPIN, argument: 0, cpu, extra: &[] })?;
+        Ok(group)
+    };
+    if let Ok(group) = start_one() {
+        let frozen = hold::freeze(&domain, SETTLE_NS).is_ok_and(|frozen| frozen);
+        let settled = hold::settle(&domain, SETTLE_NS).is_ok_and(|(settled, _)| settled);
+        let mut missed = 0;
+        for _ in 0..SETTLED_ROUNDS {
+            sched::for_each_thread(|thread| {
+                if thread.domain().is_within(&domain) {
+                    sched::interrupt(thread);
+                }
+            });
+            missed += u32::from(!hold::settled(&domain) || !hold::all_frozen(&domain));
+        }
+        if !frozen || !settled || missed != 0 {
+            outcome.fail(format_args!(
+                "settled: frozen {frozen}, settled {settled}, and not so at {missed} of \
+                 {SETTLED_ROUNDS} wake-ups"
+            ));
+        }
+        hold::thaw(&domain);
+        group.stop();
+    } else {
+        outcome.fail(format_args!("settled: could not start the program"));
+    }
+    domains::remove(&domain);
+}
+
+/// How long the frozen program gets to settle, and how often it is woken.
+const SETTLE_NS: u64 = 2_000_000_000;
+const SETTLED_ROUNDS: u32 = 500;
+
+/// The memory limit of the domain of the program that fills it with page
+/// tables, in pages: room for the program itself, and as many again.
+const TABLES_LIMIT: u64 = 256;
+
+/// The tmpfs that the programs with mapped files get, in a directory of
+/// this name in the root, and the rounds that two of them store for.
+const MAPPED_TREE: &str = "mapped";
+const MAPPED_TREE_BYTES: u64 = 16 << 20;
+const MAPPED_ROUNDS: u64 = 50;
 
 /// Two programs sharing an endpoint and two notifications.
 fn pair(

@@ -85,6 +85,11 @@ _/processes/_*n*_/status_
 		The pages of memory it holds that no file backs, followed by
 		*pages*.
 
+	*page_tables*
+		The pages of memory that the tables that map its memory take,
+		followed by *pages*. They count toward its domain's memory
+		limit, as its *anonymous_memory* does.
+
 	*domain*
 		The path below the root of the resource domain it is charged
 		to: *services/sshd* for a service's, *people/alice* for alice's
@@ -479,6 +484,7 @@ name: nukesh
 state: running
 threads: 1
 anonymous_memory: 212 pages
+page_tables: 11 pages
 domain: system
 domain_id: 0-41870226
 kernel_memory: 40960 bytes

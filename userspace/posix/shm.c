@@ -289,8 +289,6 @@ static void nameless(void) {
 
 // A mapping writes only what the descriptor may: one opened for reading
 // alone maps for reading alone, and mprotect cannot make it writable.
-// Other files' pages are the process's own copy, so a writable shared
-// mapping of one fails with ENODEV, and a read-only one works.
 static void rights(void) {
 	shm_unlink(NAME);
 	int fd = shm_open(NAME, O_RDWR | O_CREAT | O_EXCL, 0600);
@@ -312,15 +310,6 @@ static void rights(void) {
 	close(ro);
 	close(fd);
 	CHECK(shm_unlink(NAME) == 0);
-
-	int file = open("/tmp/posix-shm-file", O_RDWR | O_CREAT | O_TRUNC, 0600);
-	CHECK(file >= 0 && write(file, "file", 4) == 4);
-	CHECK(mmap(NULL, PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, file, 0) == MAP_FAILED
-			&& errno == ENODEV);
-	char *read_only = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, file, 0);
-	CHECK(read_only != MAP_FAILED && !memcmp(read_only, "file", 4));
-	close(file);
-	unlink("/tmp/posix-shm-file");
 }
 
 // A semaphore in shared memory wakes a waiter in another process: one

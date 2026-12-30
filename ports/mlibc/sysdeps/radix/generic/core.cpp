@@ -178,10 +178,9 @@ int Sysdeps<VmMap>::operator()(void *hint, size_t size, int prot, int flags, int
 		*window = reinterpret_cast<void *>(r.address);
 		return 0;
 	}
-	// A memory file's pages are shared ones, which a shared mapping maps
-	// (ADR 0490); another file's pages are the process's own copy, so a
-	// shared mapping of one can only be one that nobody writes through:
-	// the kernel answers no_device for the others (docs/design/posix.md).
+	// A shared mapping maps the file's own pages (ADR 1420), but for a
+	// filesystem without a page cache, whose files can only be mapped so to
+	// read: the kernel answers no_device for the others.
 	if(flags & MAP_SHARED)
 		map_flags |= RADIX_MAP_FLAGS_SHARED;
 	uint32_t slot = radix::slot_of(fd);
@@ -255,17 +254,29 @@ int Sysdeps<PosixMadvise>::operator()(void *addr, size_t length, int advice) {
 	return advice_known(advice) ? 0 : EINVAL;
 }
 
-int Sysdeps<Msync>::operator()(void *addr, size_t length, int flags) {
-	(void)addr;
-	(void)length;
-	(void)flags;
 #ifndef MLIBC_BUILDING_RTLD
-	// A cancellation point.
+// A shared mapping shows its file's own pages, so that MS_INVALIDATE has
+// nothing to do, and MS_ASYNC leaves them to their filesystem, as on Linux.
+int Sysdeps<Msync>::operator()(void *addr, size_t length, int flags) {
+	uint64_t address = reinterpret_cast<uint64_t>(addr);
+	if((flags & ~(MS_ASYNC | MS_INVALIDATE | MS_SYNC)) || (address & 4095)
+			|| ((flags & MS_ASYNC) && (flags & MS_SYNC)))
+		return EINVAL;
+	// A cancellation point also where there is nothing to wait for.
 	thread_testcancel();
-#endif
-	// Mappings of files are private copies: nothing to write back.
-	return 0;
+	if(!length)
+		return 0;
+	if(length > RADIX_ADDRESS_SPACE_USER_TOP)
+		return ENOMEM;
+	uint64_t status = radix_address_space_sync_with(radix::cancellable, radix::SLOT_SPACE,
+			address, length, (flags & MS_SYNC) ? RADIX_SYNC_FLAGS_WAIT : 0);
+	// A page that nothing maps: ENOMEM, as POSIX has it.
+	if(RADIX_STATUS_DOMAIN(status) == RADIX_KERNEL_ERROR_DOMAIN
+			&& RADIX_STATUS_CODE(status) == RADIX_KERNEL_NOT_MAPPED)
+		return ENOMEM;
+	return radix::to_errno(status);
 }
+#endif
 
 namespace {
 

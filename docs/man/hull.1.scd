@@ -549,7 +549,7 @@ hull reads; it is not CRIU's.
 |  _sockets.json_
 :  The inet sockets
 |  _mapped.json_
-:  The SHA-256 of every file a mapping reads
+:  The SHA-256 of every file a private mapping reads
 |  _stats-dump_, _stats-restore_
 :  CRIU's statistics image, for *podman --print-stats*, in the work folder
 
@@ -564,7 +564,8 @@ reads each file with its size bounded and every number checked.
 Carried: every process, at its number in its tree, groups and sessions,
 with its threads, registers, signal state, timers, limits, credentials and
 seccomp filters; memory, with the pages processes share after *fork* still
-shared; open files, pipes, Unix sockets with the descriptors in flight in
+shared; shared mappings of files, by the file's path, as what is stored
+there is in the file and not in the image; open files, pipes, Unix sockets with the descriptors in flight in
 them, event files, epoll sets, memory files, file locks, System V segments
 and semaphores; the netlink sockets *linuxd* serves, each of which takes
 the network space of the first process that calls on it after a restore;
@@ -596,7 +597,8 @@ they did.
 Not carried, and refused with a message that names it: a traced process; a
 process waiting for a *vfork* child; a process in a number space made
 inside the container; a window, a device or a ring a process holds; a
-mapping of frames, a ring or a device; ping sockets; a TCP socket neither
+mapping of frames, a ring or a device; a shared mapping of a file that was
+removed, or is no longer at the path it was opened by; ping sockets; a TCP socket neither
 listening nor connected, or a connection being made, ended or reset; a TCP
 connection through the machine's own stacks rather than the container's
 network space, such as one a published port took on the machine's

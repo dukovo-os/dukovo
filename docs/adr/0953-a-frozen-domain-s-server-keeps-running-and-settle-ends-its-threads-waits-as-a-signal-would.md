@@ -65,7 +65,9 @@ thread waits on, so the thread could not come to rest.
   gone, polling every 1 ms as the freeze does, up to `wait_ns`, and how
   many threads are not. It is `invalid_argument` for a domain that is not
   frozen, and with detail 1 for one the caller is in. A thaw clears the
-  flag.
+  flag. A signal sent to a parked thread wakes it to look whether it may go
+  on; its flag `PARKED` (bit 16) stays set, by which it counts as parked, so
+  that a save at that moment does not fail.
 - **linuxd has no interrupt message, as it never waits.** A call that
   would wait is answered as a non-blocking one is (`linuxd/src/serve.rs`).
   A signal already cuts short a call still in the endpoint's queue

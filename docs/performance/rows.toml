@@ -315,6 +315,20 @@ how = "write, fsync"
 per = "operation"
 
 [[row]]
+name = "posix_map_file_read"
+category = "Files on Btrfs"
+title = "A file in memory mapped and read"
+how = "mmap, a byte of each page, 16 MiB"
+per = "MiB"
+
+[[row]]
+name = "posix_map_file_write"
+category = "Files on Btrfs"
+title = "A store to each page of a mapped file, made durable"
+how = "mmap, msync, 16 MiB"
+per = "MiB"
+
+[[row]]
 name = "posix_btrfs_write_zstd_mib"
 category = "Files on Btrfs"
 title = "A 1 MiB text file written, compressed and synced"

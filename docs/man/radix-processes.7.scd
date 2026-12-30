@@ -65,6 +65,12 @@ takes: a process's object, its capability spaces and its top page table,
 an endpoint, or a notification. A creation that would pass the domain's
 limit fails with *no_memory*. The charge goes back when the object goes.
 
+The page tables below the top one are charged to the domain a page each, as
+the process's mappings need them, and count toward its memory limit as the
+pages they map do. Page tables that map nothing any more are given back when
+the process ends, or when the domain has no room for a page the process
+needs.
+
 A process's charges are counted in bytes, and its domain in whole pages:
 the domain is charged a page as the process's bytes reach into one. A
 process keeps one page more than its bytes take once they fall back, so
@@ -209,9 +215,8 @@ logs.
 - A program that radix-rt's *spawn* or the kernel loads may not use
   shared libraries, an interpreter or thread-local storage; one that
   *exec* loads from a file may (*radix-posix*(7)).
-- The page tables below the top one are not charged to the process's
-  domain yet, and every process runs in the root domain until Spark
-  makes domains for the services it supervises (Phase 9).
+- Every process runs in the root domain until Spark makes domains for the
+  services it supervises.
 
 # SEE ALSO
 

@@ -585,6 +585,7 @@ mod full;
 mod links;
 mod log;
 mod make;
+mod mapped;
 mod names;
 mod profiles;
 mod quota;

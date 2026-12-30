@@ -5,7 +5,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0955. A space's memory is saved as regions and pages, shared pages stay shared, and the vDSO has an entry table
 
-- Status: Accepted
+- Status: Accepted; shared mappings of files on disks since
+  [1423](1423-a-checkpoint-keeps-where-a-shared-mapping-s-file-is.md)
 - Date: 2026-12-12
 
 ## Context

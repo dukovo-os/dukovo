@@ -13,7 +13,7 @@ use core::any::Any;
 
 use radix_block::mem::CachePage;
 use radix_block::{PAGE_SIZE, Page, SECTOR, SegmentMut};
-use radix_vfs::cache::{Backing, FileCache, page_len};
+use radix_vfs::cache::{Backing, FileCache, MapFile, MapNode, page_len};
 use radix_vfs::mem::{self, KArc, KVec};
 use radix_vfs::{Access, Error, Kind, ListFn, Node, NodeRef, Out, Result, Stat, Wanted};
 
@@ -397,7 +397,25 @@ impl Node for IsoNode {
         Err(Error::ReadOnly)
     }
 
+    fn map_file(&self) -> Option<MapFile<'_>> {
+        self.cache.as_ref().map(|cache| MapFile { cache, node: self })
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl MapNode for IsoNode {
+    fn backing(&self, with: &mut dyn FnMut(&dyn Backing)) {
+        with(&FileBacking(self));
+    }
+
+    fn may_change(&self) -> Result<()> {
+        Err(Error::ReadOnly)
+    }
+
+    fn pin(&self) -> Result<()> {
+        Err(Error::ReadOnly)
     }
 }

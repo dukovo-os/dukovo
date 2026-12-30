@@ -488,6 +488,10 @@ impl UserMode for Arch {
         Err(MapPageError::NoMemory)
     }
 
+    fn is_large_across(_: &Space, _: u64) -> bool {
+        false
+    }
+
     fn split_pages(_: &Space, _: u64) -> Result<(), MapPageError> {
         Ok(())
     }
@@ -573,8 +577,14 @@ impl UserMode for Arch {
         Ok(())
     }
 
-    fn move_pages(_: &Space, _: u64, _: u64, _: u64) -> Result<(), MapPageError> {
+    fn prepare_move(_: &Space, _: u64, _: u64, _: u64) -> Result<(), MapPageError> {
         Err(MapPageError::NoMemory)
+    }
+
+    fn move_pages(_: &Space, _: u64, _: u64, _: u64) {}
+
+    fn page_tables(_: &Space) -> u64 {
+        0
     }
 
     fn free_page_tables(_: &Space) {}

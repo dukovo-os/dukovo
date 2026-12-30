@@ -574,6 +574,45 @@ impl Page {
         // the only reference to its bytes.
         unsafe { core::slice::from_raw_parts_mut(self.virt as *mut u8, PAGE_SIZE) }
     }
+
+    /// Copies `out.len()` bytes from `at` into `out`, though a program may
+    /// have the page mapped and be changing it: each byte comes as it was
+    /// or as it is, and no slice of the page is made.
+    #[allow(unsafe_code)]
+    pub fn read(&self, at: usize, out: &mut [u8]) {
+        let from = self.at(at, out.len());
+        // SAFETY: `at` checked that the bytes are inside the page, which
+        // `new`'s contract makes RAM that is ours and mapped, and `out` is
+        // other memory, as the borrow of the page says. Only the CPUs of
+        // programs change the bytes meanwhile, which no Rust code sees.
+        unsafe { core::ptr::copy_nonoverlapping(from as *const u8, out.as_mut_ptr(), out.len()) }
+    }
+
+    /// Zeroes the bytes of `range`, though a program may have the page
+    /// mapped and be changing it, as [`Page::read`] reads them.
+    #[allow(unsafe_code)]
+    pub fn zero(&mut self, range: core::ops::Range<usize>) {
+        let at = self.at(range.start, range.len());
+        // SAFETY: as in `read`, writing; the mutable borrow of the page
+        // means that no slice of it lives.
+        unsafe { core::ptr::write_bytes(at as *mut u8, 0, range.len()) }
+    }
+
+    /// Copies `data` to `at`, though a program may have the page mapped
+    /// and be changing it, as [`Page::read`] reads it.
+    #[allow(unsafe_code)]
+    pub fn write(&mut self, at: usize, data: &[u8]) {
+        let to = self.at(at, data.len());
+        // SAFETY: as in `zero`; `data` is other memory, as the borrow of
+        // the page says.
+        unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), to as *mut u8, data.len()) }
+    }
+
+    /// The kernel address of the `len` bytes from `at`.
+    fn at(&self, at: usize, len: usize) -> usize {
+        assert!(at <= PAGE_SIZE && len <= PAGE_SIZE - at, "{len} bytes at {at} of a page");
+        self.virt + at
+    }
 }
 
 impl Drop for Page {

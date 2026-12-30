@@ -330,8 +330,8 @@ fn kmalloc() -> Kmalloc {
 
 /// The kernel memory a process with `slots` slots takes, which `create`
 /// charges: the object, its two capability spaces, and its address space
-/// with the top page table. (The lower page tables, made as it maps, are
-/// not charged yet; docs/design/processes.md lists that limit.)
+/// with the top page table. The space charges the lower ones to its domain
+/// as it makes them (`SpaceObject::charge`).
 pub fn bytes_of(slots: u32) -> u64 {
     let spaces = (slots as usize + KEEP_SLOTS as usize + 1) * SLOT_BYTES;
     (size_of::<ProcessObject>() + size_of::<SpaceObject>() + spaces) as u64 + PAGE_SIZE as u64
@@ -1433,6 +1433,7 @@ impl ProcessObject {
         writeln!(out, "threads: {threads}")?;
         if let Some(space) = self.space() {
             writeln!(out, "anonymous_memory: {} pages", space.anon_pages())?;
+            writeln!(out, "page_tables: {} pages", space.page_tables())?;
         }
         out.write_str("domain: ")?;
         self.account.domain().write_path(out)?;

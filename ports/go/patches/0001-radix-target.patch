@@ -14,10 +14,10 @@ calls need.
 cgo is supported (ADR 0357). A program with C code is linked by the C
 toolchain's linker, since Go's linker links only Go code to the C
 library; the C threads of cgo's own tests are built for Radix too. Go's
-linker builds its output in memory and writes it at the end, because
-Radix refuses a shared writable mapping of a file. The go command locks
-files with flock, and its local telemetry counters record no kernel
-version. Dukovo only.
+linker builds its output in memory and writes it at the end, as nothing
+has tested its mapped output on Radix. The go command locks files with
+flock, and its local telemetry counters record no kernel version. Dukovo
+only.
 
 diff --git a/src/cmd/cgo/internal/test/cthread_unix.c b/src/cmd/cgo/internal/test/cthread_unix.c
 index 1901c643..d46cc266 100644
@@ -281,9 +281,9 @@ index ee63ca18..b9f8fdd8 100644
  // license that can be found in the LICENSE file.
  
 -//go:build !unix && !windows
-+// Radix refuses a shared writable mapping of a file (ENODEV) until its
-+// page cache maps its own pages, so the output is built in memory and
-+// written when the linker closes it.
++// On Radix the output is built in memory and written when the linker
++// closes it: nothing has tested the mapped output of outbuf_mmap.go
++// there.
 +
 +//go:build (!unix && !windows) || radix
  

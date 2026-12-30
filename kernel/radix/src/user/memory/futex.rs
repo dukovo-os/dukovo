@@ -71,7 +71,7 @@ use radix_mm::Kmalloc;
 use radix_sync::{Mutex, MutexGuard};
 
 use super::anon::SharedRef;
-use super::{FrameRef, RingRef, SpaceObject, kmalloc};
+use super::{FrameRef, RingRef, SharedFileRef, SpaceObject, kmalloc};
 use crate::Arch;
 use crate::sched::{self, ThinRef, ThreadRef, wait};
 use crate::user::posix::signal::{self, Restart, interrupted};
@@ -117,6 +117,8 @@ pub enum Held {
     Frame(FrameRef),
     /// A ring's pages.
     Ring(RingRef),
+    /// A file mapped shared.
+    File(SharedFileRef),
 }
 
 /// A thread waiting on a word.

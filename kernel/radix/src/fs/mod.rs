@@ -475,6 +475,13 @@ pub struct FileObject {
 }
 
 impl FileObject {
+    /// One more leave to write the file, for a mapping that may change it
+    /// after this object goes; `None` if it has none, or its filesystem
+    /// counts none.
+    pub fn another_writer(&self) -> Option<Writer> {
+        self.writer.as_ref().map(Writer::again)
+    }
+
     /// An object for `at`, acting for `name`.
     pub fn new(at: Location, name: Identity) -> Option<FileRef> {
         FileObject::with(at, Description::default(), name)
