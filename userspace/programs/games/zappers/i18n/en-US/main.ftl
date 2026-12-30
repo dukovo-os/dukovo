@@ -258,13 +258,13 @@ learn-title = How to play
 learn-window = How to play – { app-name }
 # The first words of each sentence are bold.
 learn-move-first = Move
-learn-move = { learn-move-first } with the mouse or the arrows. Hold the left button or Space to fire. Only the bright core can be hit.
+learn-move = { $first } with the mouse or the arrows. Hold the left button or Space to fire. Only the bright core can be hit.
 learn-dive-first = Drones that dive
-learn-dive = { learn-dive-first } are worth twice as much, and fill the Zap.
+learn-dive = { $first } are worth twice as much, and fill the Zap.
 learn-catch-first = Catch what falls.
-learn-catch = { learn-catch-first } It helps for a while.
+learn-catch = { $first } It helps for a while.
 learn-clear-first = Clear all of them
-learn-clear = { learn-clear-first } and the stars join up in your sky.
+learn-clear = { $first } and the stars join up in your sky.
 drone = A drone
 capsule = A capsule
 

@@ -4,7 +4,6 @@
 //! How to play: a small window with a picture and a sentence for each thing
 //! there is to know.
 
-use dukui::Mark;
 use dukui::prelude::*;
 
 use super::scenes::{self, Lesson};
@@ -24,20 +23,17 @@ impl Component for Guide {
 
     fn view(&self) -> Element<GuideCommand> {
         let rows = Lesson::ALL.into_iter().enumerate().map(|(at, lesson)| {
-            let (first, words) = match lesson {
-                Lesson::Move => (t!("learn-move-first"), t!("learn-move")),
-                Lesson::Dive => (t!("learn-dive-first"), t!("learn-dive")),
-                Lesson::Catch => (t!("learn-catch-first"), t!("learn-catch")),
-                Lesson::Clear => (t!("learn-clear-first"), t!("learn-clear")),
+            let words = match lesson {
+                Lesson::Move => t!("learn-move", first = t!("learn-move-first")),
+                Lesson::Dive => t!("learn-dive", first = t!("learn-dive-first")),
+                Lesson::Catch => t!("learn-catch", first = t!("learn-catch-first")),
+                Lesson::Clear => t!("learn-clear", first = t!("learn-clear-first")),
             };
-            let first = format::in_words(&first);
-            let from = format::in_words(&words).find(&first);
-            let bold = from.map(|from| from..from + first.len());
             row![
                 scenes::lesson(lesson)
                     .width(Length::Fixed(PICTURE.0))
                     .height(Length::Fixed(PICTURE.1)),
-                text(words).marked(bold, Mark::Strong).width(Length::Fill),
+                text(words).filled_in_strong().width(Length::Fill),
             ]
             .spacing(14.0)
             .align(Align::Center)
