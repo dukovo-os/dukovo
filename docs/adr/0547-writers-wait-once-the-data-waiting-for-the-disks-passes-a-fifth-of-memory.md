@@ -75,6 +75,11 @@ for a time it works out from each disk's measured speed.
   caches have grown by a 256th of memory, a writer looks at free memory
   after its write, with no lock held, and when less than a 32nd is free
   it waits for the reclaim thread, a second at most.
+- **Readers look too** (added with ADR 0978). A read holds its file's
+  cache as well, and a file larger than free memory is all that could go:
+  reading one back ran memory out on a machine of 1 GiB. Before it takes a
+  page from the disk, a read looks as writers do, with the cache let go
+  while it waits, and then takes that page whatever the look found.
 - **What can be seen.** `/processes/meminfo` gives `dirty`, as Linux's
   `Dirty`, and kdb's `mem` the dirty pages and how many writers waited and
   gave up.
