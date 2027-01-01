@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn only_the_status_is_read_and_every_change_is_an_administrators_and_a_persons() {
         let all: Vec<_> = REGISTRY.iter().filter(|action| action.area() == AREA).collect();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 10);
         for one in all {
             assert_eq!(one.runs(), Runs::AsAdministrator, "{}", one.id());
             assert_eq!(one.person_only(), one.changes(), "{}", one.id());
