@@ -12,7 +12,8 @@
 // in glibc's words, and leaves the program running and nothing of the file
 // loaded: for a library that needs one that is not there, and for one with a
 // symbol that nothing defines. Two files of one file name in two folders
-// are two libraries. Threads open libraries while another walks the loaded
+// are two libraries. A program run by a relative path finds its libraries,
+// and dlopen takes one. Threads open libraries while another walks the loaded
 // ones, and each thread has its own dlerror. What a thread that ended leaves
 // goes back to the heap it came from. A program that needs a library
 // that is not there ends at its start with the dynamic linker's one line and
@@ -396,6 +397,30 @@ static int whole_object(const struct dl_phdr_info *info, size_t size) {
 	return loads > 0 && dynamics > 0;
 }
 
+// From the folder this program is in, by relative paths: the program again,
+// whose $ORIGIN is then relative too, and a plugin. Both begin at the working
+// directory, which the dynamic linker knows from the start and after a chdir.
+static void relative_paths(void) {
+	char before[PATH_MAX];
+	CHECK(getcwd(before, sizeof(before)) != NULL);
+	CHECK(chdir(LIBRARIES "..") == 0);
+	char *argv[] = {"./dynamic", "again", NULL};
+	pid_t pid;
+	int spawned = posix_spawn(&pid, argv[0], NULL, NULL, argv, environ);
+	CHECK(spawned == 0);
+	if(spawned == 0) {
+		int status = check_wait(pid);
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	}
+	void *plugin = dlopen("lib/plugin.so", RTLD_NOW);
+	if(!plugin)
+		printf("dynamic: dlopen: %s\n", dlerror());
+	CHECK(plugin != NULL);
+	if(plugin)
+		CHECK(dlclose(plugin) == 0);
+	CHECK(chdir(before) == 0);
+}
+
 // What the thread that walks the loaded objects finds.
 struct walker {
 	atomic_int stop;
@@ -619,7 +644,11 @@ static void missing_at_start(void) {
 	CHECK(!strcmp(heard, NOTHERE_AT_START));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+	(void)argv;
+	// Run by relative_paths(): that it began is all there is to see.
+	if(argc > 1)
+		return 0;
 	check_start("dynamic");
 	RUN(started);
 	RUN(calls);
@@ -630,6 +659,7 @@ int main(void) {
 	RUN(missing_dependency);
 	RUN(undefined_symbol);
 	RUN(same_file_name);
+	RUN(relative_paths);
 	RUN(many_threads);
 	RUN(errors_per_thread);
 	RUN(forks_during_walk);
