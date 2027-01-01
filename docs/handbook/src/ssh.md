@@ -94,8 +94,11 @@ Once one key signs you in, the same `cat` over SSH adds others:
 `ssh alice@dukovo 'cat >> ~/.ssh/authorized_keys' < new_key.pub`.
 
 Keys of the kinds `ssh-ed25519`, `ecdsa-sha2-nistp256` and
-`ecdsa-sha2-nistp384` sign in; RSA keys, P-521 keys, security keys and
-certificates do not yet. As OpenSSH's sshd checks, `authorized_keys`,
+`ecdsa-sha2-nistp384` sign in; RSA keys, P-521 keys and certificates do
+not yet. A key that a security key holds signs in too, when you touch it:
+make it on the other computer, which has the security key plugged in, with
+`ssh-keygen -t ed25519-sk`, and add the line of its `.pub` file as any
+other. As OpenSSH's sshd checks, `authorized_keys`,
 `~/.ssh` and your home must be yours, and neither your group nor
 others may write them;
 otherwise no key in the file signs you in, and the log says why. A line

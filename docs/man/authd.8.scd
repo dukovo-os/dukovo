@@ -79,6 +79,32 @@ closes the connection, but for a session (below):
 	as a screen lock does, and gets *no* for any other name, there or
 	not.
 
+*security-keys* _name_
+	The security keys and cards of _name_ (SECURITY KEYS AND CARDS): *here*,
+	or *away* when the asker is not at the computer, then for each, after a
+	tab, its number, kind, uses, the seconds it was added and last used (0
+	for never) and its label. A person asks for their own, root and
+	*sessiond* for anyone's, and with an empty _name_ whether anyone signs in
+	with one: *ok yes* or *ok no*.
+
+*security-key-add* _name_ _password_ *security-key*|*card* _label_ _uses_ _pin_ _key_
+	Adds one, and answers *ok* _number_ once it was asked: _uses_ is
+	*sign-in*, *elevate* or both with a comma, and _key_ a card's public
+	key in hexadecimal, empty for a security key. _password_ is the
+	account's own, never a ticket; root leaves it empty.
+
+*security-key-remove* _name_ _number_
+	Takes it away, and answers with its label. The person's own, or root.
+
+*key-proof* _name_ *sign-in*|*elevate* _pin_
+	Has one of _name_'s keys asked, with _pin_ or, when that is empty, by
+	its own fingerprint reader, and answers *ok* _ticket_. The ticket goes
+	where _name_'s password goes in *check*, *session*, *elevate*,
+	*unlock*, *screen-session* and *screen-unlock*, once, within a minute.
+	Root and *sessiond* ask for anyone; a person's program for that person
+	alone, for *elevate*, and only where no prompt of the system's would
+	ask.
+
 *passwd* _name_ _current_ _new_
 	Sets _name_'s password to _new_. Root changes anyone's, with an
 	empty _current_; a user changes only their own, given the one it
@@ -324,7 +350,9 @@ closes the connection, but for a session (below):
 	Whether the key _key_, in hexadecimal as SSH sends a public key,
 	may sign _name_ in over SSH (*sshd*(8), ADR 0347): their account is
 	a person's and not disabled, the key is of a kind authd checks
-	(*ssh-ed25519*, *ecdsa-sha2-nistp256* or *ecdsa-sha2-nistp384*),
+	(*ssh-ed25519*, *ecdsa-sha2-nistp256* or *ecdsa-sha2-nistp384*, or a
+	security key's, *sk-ssh-ed25519@openssh.com* or
+	*sk-ecdsa-sha2-nistp256@openssh.com*),
 	and their _~/.ssh/authorized_keys_ names it, read as sshd(8) says.
 	*ok* if it may. sshd asks before a client signs with the key; only
 	root may.
@@ -494,8 +522,9 @@ closes the connection, but for a session (below):
 	one who signed in at the screen last first, then the others by
 	name, and the guest, when it is on, last (GUEST). A line is
 	_name_*:*_full name_*:*_words_, the words being *picture*,
-	*signed-in=*_N_ (the person has screen session _N_) and *guest*, as
-	they hold. Nothing says whether an account is disabled, ended or
+	*signed-in=*_N_ (the person has screen session _N_), *guest*, *open*
+	(the password is empty) and *key* (they sign in with a security key or
+	card too), as they hold. Nothing says whether an account is disabled, ended or
 	managed: that is said only after a right password. Only
 	*sessiond*, the account *session*, may ask.
 
@@ -1016,6 +1045,39 @@ again, authd asks for the phone back and gives it to them. It goes once nothing
 on it is in use, so a copy that is under way ends first. While the screens show
 the sign-in it stays whose it was, and one that is plugged in then waits for who
 signs in.
+
+# SECURITY KEYS AND CARDS
+
+A person's security keys (FIDO2) and smart cards (PIV) prove who they are in
+place of the password at the computer itself (ADR 0990). *user key add* adds
+one (*user*(8)).
+
+authd has *keysd* ask the key, since no other program speaks to one, and takes
+none of its words for an answer. It makes the challenge for each proof from 32
+random bytes, the purpose and the account, and checks the signature with the
+public key that it keeps. A security key has to say that somebody touched it
+and that it checked them, by its PIN or its fingerprint reader, and its count
+of signatures, where it keeps one, has to grow: one that does not may be a copy,
+and is refused. A card that a person has added is asked when it is in the
+reader, and else their security keys are.
+
+What comes of a right proof is a ticket, *key-ticket:* and 43 characters of 32
+random bytes, good once, for a minute, for that account, that purpose and the
+user who asked. A ticket that is used for anything else is spent. A ticket never
+changes a password, adds a key, signs in over SSH or to the web console, or
+opens a keyring.
+
+The asker has to be at the computer: *sessiond*, a program of a screen session
+or of a session on a console, or one of root's that none of the sessions from
+far away started. Help sessions are far away. One key is asked at a time for
+each program and each person, 4 in all, for at most 90 seconds, and a program
+that hangs up lets the key go.
+
+A wrong PIN and a wrong signature count as a wrong password does (WRONG
+PASSWORDS), and while the next password would wait, a key is not asked. A name
+without a key, or of no account, is asked for one like any other at a sign-in,
+and never proves anything. Each proof, each refusal and each key added or
+removed is in the audit log.
 
 # WRONG PASSWORDS
 
@@ -2035,6 +2097,11 @@ elevate goes away first, authd writes *done* _number_, and consoled
 takes the prompt off. While no program asks *prompts*, and when it
 goes away, *ask* is answered as *none* is.
 
+Where the person has a security key or card to elevate with (SECURITY KEYS
+AND CARDS), the line *key* _number_ comes before the one that asks. consoled
+and sessiond then offer the key beside the password, ask *key-proof*, and
+answer *prompted* with the ticket as the password.
+
 On the connection of *sessiond*(8), which asks *prompts* for the screen
 sessions (ADR 1123), a password is asked with
 
@@ -2303,6 +2370,11 @@ _/system/state/authd/lifecycle_
 	The accounts' end dates, the marks to change a password and when
 	each password was set, root's alone (ACCOUNTS THAT END), and the
 	mark of the guest's account (GUEST).
+
+_/system/state/authd/security-keys/_*number*
+	The security keys and cards of the account with that number: of each
+	its number, label, kind, uses, public key, count and times, as JSON, mode
+	0600 (SECURITY KEYS AND CARDS). Without the file the person has none.
 
 _/system/state/authd/shared.json_
 	The folders that people share with each other, root's alone (FILE

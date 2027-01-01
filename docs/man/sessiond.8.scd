@@ -68,6 +68,17 @@ says why in these words:
 - *Too many people are signed in. Someone needs to sign out first.*
   (SES-101)
 
+A person who signs in with a security key or smart card too (*user*(8),
+*SECURITY KEYS AND CARDS*) has *Use a security key* under the field. It turns
+the field into *Security key PIN*, with *Plug in your security key if it is not,
+and touch it when it blinks.* under it, and *Use your password* leads back, also
+while the key blinks, as *Esc* does. Enter in the empty field uses the key's own
+fingerprint reader. *authd* has the key asked (*key-proof*), and sessiond gives
+its ticket where the password would have gone. Where the name is typed, the link
+shows for every name once anyone here signs in with a key. The lock screen has
+it in the same way, and so do the prompts for a password of a program and of
+work with files, for a person whose key is for *elevate*(8).
+
 An account whose password is to be changed at its next sign-in shows
 *Choose a new password*, with New password and Confirm fields and the
 words of the password policy, and signs in once *authd* has accepted
