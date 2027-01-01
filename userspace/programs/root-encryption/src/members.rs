@@ -200,16 +200,7 @@ impl<S: Store> Member<S> {
     /// If the volume was not opened, has no room or cannot be written.
     pub fn add(&mut self, secret: &[u8], token: impl FnOnce(u32) -> Token) -> Result<(), Error> {
         let key = self.key.as_ref().ok_or_else(|| Error::Locked(self.name.clone()))?;
-        // Nothing a person types, so this is not looked at.
-        let choice = KdfChoice::Timed { target: Duration::ZERO, memory_kib: 0 };
-        let keyslot = self.volume.add_slot(&self.store, key, Secret::Random(secret), &choice)?;
-        let written = self.volume.set_token(&self.store, None, token(keyslot).write());
-        if let Err(err) = written {
-            // A keyslot that no token names would count as a person's.
-            self.volume.remove_slot(&self.store, keyslot)?;
-            return Err(err.into());
-        }
-        Ok(())
+        add_with(&mut self.volume, &self.store, key, secret, token)
     }
 
     /// Removes each token that `which` picks, and the keyslot it names.
@@ -218,20 +209,7 @@ impl<S: Store> Member<S> {
     ///
     /// If the header cannot be written, or the keyslot is the last.
     pub fn remove(&mut self, which: impl Fn(&Token) -> bool) -> Result<(), Error> {
-        for (id, token) in self.tokens() {
-            if !which(&token) {
-                continue;
-            }
-            // The keyslot first: a token that names none opens nothing,
-            // and goes the next time.
-            if let Some(keyslot) = token.keyslot()
-                && self.volume.slots().iter().any(|slot| slot.id == keyslot)
-            {
-                self.volume.remove_slot(&self.store, keyslot)?;
-            }
-            self.volume.remove_token(&self.store, id)?;
-        }
-        Ok(())
+        remove_with(&mut self.volume, &self.store, which)
     }
 
     /// Makes `store`, the device `name`, a volume with the same header, for
@@ -301,6 +279,56 @@ impl Member {
         let done = control(&self.store, request, &mut value);
         Ok(done.map_err(sysapi::kernel::io_error)?)
     }
+}
+
+/// Adds a keyslot that the random `secret` opens to `key`, and the token
+/// that says so: what [`Member::add`] does, for any volume.
+///
+/// # Errors
+///
+/// If there is no room, or the header cannot be written.
+pub fn add_with<S: Store>(
+    volume: &mut Volume,
+    store: &S,
+    key: &VolumeKey,
+    secret: &[u8],
+    token: impl FnOnce(u32) -> Token,
+) -> Result<(), Error> {
+    let choice = KdfChoice::Timed { target: Duration::ZERO, memory_kib: 0 };
+    let keyslot = volume.add_slot(store, key, Secret::Random(secret), &choice)?;
+    let written = volume.set_token(store, None, token(keyslot).write());
+    if let Err(err) = written {
+        volume.remove_slot(store, keyslot)?;
+        return Err(err.into());
+    }
+    Ok(())
+}
+
+/// Removes the tokens `which` picks, each with its keyslot.
+///
+/// # Errors
+///
+/// If the header cannot be written.
+pub fn remove_with<S: Store>(
+    volume: &mut Volume,
+    store: &S,
+    which: impl Fn(&Token) -> bool,
+) -> Result<(), Error> {
+    let tokens: Vec<(u32, Token)> = (volume.tokens().iter())
+        .filter_map(|(id, token)| Some((*id, Token::read(token)?)))
+        .collect();
+    for (id, token) in tokens {
+        if !which(&token) {
+            continue;
+        }
+        if let Some(keyslot) = token.keyslot()
+            && volume.slots().iter().any(|slot| slot.id == keyslot)
+        {
+            volume.remove_slot(store, keyslot)?;
+        }
+        volume.remove_token(store, id)?;
+    }
+    Ok(())
 }
 
 /// Takes away the unlocked device of the partition `name`, which nothing

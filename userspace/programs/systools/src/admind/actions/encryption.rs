@@ -276,6 +276,152 @@ impl Action for RecoveryKey {
     }
 }
 
+/// The longest address of a key server, and of a thumbprint of its key: the
+/// base64url of a SHA-256 is 43 characters, of a SHA-1 27.
+const URL_MAX: usize = 300;
+const THUMBPRINT_MIN: usize = 27;
+const THUMBPRINT_MAX: usize = 43;
+
+/// An address of a key server, as encrypt(8) reads it, and no option.
+const URL: Field = Field::text(
+    "url",
+    "The key server's address, as key-server status on it shows it: http://HOST:PORT.",
+    1,
+    URL_MAX,
+    Some("^[A-Za-z0-9\\[][A-Za-z0-9.:/_\\[\\]-]*$"),
+);
+
+/// Whether `url` is what [`URL`] says.
+fn check_url(url: &str) -> Result<(), Bad> {
+    let first = url.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '[');
+    let plain = url.chars().all(|c| c.is_ascii_alphanumeric() || ".:/_[]-".contains(c));
+    if first && plain && url.len() <= URL_MAX {
+        Ok(())
+    } else {
+        Err(Bad {
+            field: "url",
+            why: "A key server's address is http://HOST:PORT. Nothing was done.".into(),
+        })
+    }
+}
+
+/// The key server to add, and the thumbprint of its key.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Offered {
+    pub url: String,
+    pub thumbprint: String,
+}
+
+impl Args for Offered {
+    const FIELDS: &'static [Field] = &[
+        URL,
+        Field::text(
+            "thumbprint",
+            "The thumbprint that key-server status on that computer shows.",
+            THUMBPRINT_MIN,
+            THUMBPRINT_MAX,
+            Some("^[A-Za-z0-9_][A-Za-z0-9_-]*$"),
+        ),
+    ];
+
+    fn check(&self) -> Result<(), Bad> {
+        check_url(&self.url)?;
+        let print = &self.thumbprint;
+        let plain = print.chars().all(|c| c.is_ascii_alphanumeric() || "_-".contains(c));
+        let sized = (THUMBPRINT_MIN..=THUMBPRINT_MAX).contains(&print.len());
+        if plain && sized && !print.starts_with('-') {
+            Ok(())
+        } else {
+            Err(Bad {
+                field: "thumbprint",
+                why: "That is not a thumbprint as key-server status shows it. Nothing was done."
+                    .into(),
+            })
+        }
+    }
+}
+
+/// `encrypt key-server add URL`: the disk opens by itself while the server
+/// answers, if its key has the thumbprint that was compared.
+pub struct KeyServerAdd;
+
+impl Action for KeyServerAdd {
+    const ID: &'static str = "encryption.key-server-add";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/encryption/key-server/add";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const PERSON_ONLY: bool = true;
+    const TIME: Duration = DERIVING_TIME;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Unlock the disk from a key server";
+    type Args = Offered;
+
+    fn argv(args: &Offered) -> Vec<String> {
+        encrypt(&["key-server", "add", &args.url, "--thumbprint", &args.thumbprint])
+    }
+
+    fn examples() -> Examples<Offered> {
+        let good = Offered {
+            url: "http://10.0.0.2:7500".into(),
+            thumbprint: "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs".into(),
+        };
+        Examples {
+            good: vec![good],
+            bad: vec![
+                json!({ "url": "http://10.0.0.2" }),
+                json!({ "url": "--yes", "thumbprint": "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs" }),
+                json!({ "url": "http://10.0.0.2", "thumbprint": "short" }),
+            ],
+            undo: None,
+        }
+    }
+}
+
+/// The key server to remove.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Named {
+    pub url: String,
+}
+
+impl Args for Named {
+    const FIELDS: &'static [Field] = &[URL];
+
+    fn check(&self) -> Result<(), Bad> {
+        check_url(&self.url)
+    }
+}
+
+/// `encrypt key-server remove URL`.
+pub struct KeyServerRemove;
+
+impl Action for KeyServerRemove {
+    const ID: &'static str = "encryption.key-server-remove";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/encryption/key-server/remove";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const PERSON_ONLY: bool = true;
+    const TIME: Duration = DERIVING_TIME;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Stop unlocking the disk from a key server";
+    type Args = Named;
+
+    fn argv(args: &Named) -> Vec<String> {
+        encrypt(&["key-server", "remove", &args.url])
+    }
+
+    fn examples() -> Examples<Named> {
+        Examples {
+            good: vec![Named { url: "http://10.0.0.2:7500".into() }],
+            bad: vec![json!({}), json!({ "url": "--yes" })],
+            undo: None,
+        }
+    }
+}
+
 /// A passphrase that opens the disk now, and the one that replaces it.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -376,7 +522,7 @@ mod tests {
     #[test]
     fn only_the_status_is_read_and_every_change_is_an_administrators_and_a_persons() {
         let all: Vec<_> = REGISTRY.iter().filter(|action| action.area() == AREA).collect();
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 9);
         for one in all {
             assert_eq!(one.runs(), Runs::AsAdministrator, "{}", one.id());
             assert_eq!(one.person_only(), one.changes(), "{}", one.id());

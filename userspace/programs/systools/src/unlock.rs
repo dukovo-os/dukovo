@@ -233,6 +233,13 @@ impl Locked {
     ///
     /// Why the kernel did not take the key, in words.
     pub(crate) fn unlock_clear(&self) -> Result<bool, String> {
+        if let Header::Luks(volume) = &self.header {
+            // A key server opens it without asking anyone.
+            return match crate::encrypt::open_by_server(volume, &self.device) {
+                Some(key) => self.unlock_luks(volume, &key).map(|()| true),
+                None => Ok(false),
+            };
+        }
         let Some(metadata) = self.metadata() else { return Ok(false) };
         match keys::unlock_clear(&metadata?) {
             Ok(key) => self.unlock_bitlocker(&key).map(|()| true),

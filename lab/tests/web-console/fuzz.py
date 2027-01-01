@@ -151,6 +151,7 @@ SET_UP = {
     "hardware.profile-send", "hardware.profile-delete",
     # They would encrypt the lab's disk, or need one that is.
     "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
+    "encryption.key-server-add", "encryption.key-server-remove",
     "encryption.recovery-key", "encryption.passphrase",
 }
 # apps.install installs an app from the catalogs, and its example names an app that no catalog of this

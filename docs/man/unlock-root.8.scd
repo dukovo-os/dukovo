@@ -30,6 +30,14 @@ It opens the disk in this order:
   once. The first right answer counts, and the others are told where it
   was typed.
 
+A disk that is bound to a key server (*encrypt*(8)) is asked of that
+server at the same time as a person: unlock-root gives one wired card the
+address that the disk's header says, fixed or from DHCP, and asks each
+server every 5 seconds for as long as the disk stays locked. The question
+says which server is asked. A server that does not answer, or answers
+wrongly, costs nothing and is not counted as a wrong answer; the log says
+why once. The card's address is taken away again before the start goes on.
+
 It waits for an answer as long as it takes, and from the third wrong one on
 each answer waits longer, up to 30 seconds. A start that waits for a person
 is not counted against an update that is being tried, nor toward Rescue

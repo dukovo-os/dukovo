@@ -21,6 +21,7 @@ use sysapi::mounts;
 use toml::Value;
 use tpm2::Tpm;
 
+use super::key_servers;
 use crate::sysupdate::place::{self, Root};
 use crate::util::{Fail, fail, failed};
 use crate::{blockdev, df};
@@ -94,8 +95,9 @@ impl Disks {
 
     /// Writes how the start asks for the passphrase into the headers.
     fn keep_asking(&mut self) -> Result<(), root_encryption::Error> {
+        let found = key_servers::network(&self.members);
         for member in &mut self.members {
-            let network = member.root.network.clone();
+            let network = found.clone().unwrap_or_else(|| member.root.network.clone());
             let root = tokens::Root { network, ..asking(&member.root.uuid) };
             member.keep_root(root)?;
         }

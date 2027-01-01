@@ -1034,6 +1034,8 @@ const NO_PAGE_DRIVES: &[(&str, &str)] = &[
     ("encryption.tpm-off", NO_ENCRYPTING),
     ("encryption.recovery-key", NO_ENCRYPTING),
     ("encryption.passphrase", NO_ENCRYPTING),
+    ("encryption.key-server-add", NO_ENCRYPTING),
+    ("encryption.key-server-remove", NO_ENCRYPTING),
 ];
 
 /// Whether `text` names the action `id` as a whole word: `updates.check`

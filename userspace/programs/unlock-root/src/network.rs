@@ -14,8 +14,7 @@
 //! computer makes of a right one.
 //!
 //! When it does not open: the log says why each server did not help, once
-//! for each reason: `unlock-root: the key server at HOST: ...`. The boot
-//! test `key-server` covers it.
+//! for each reason: `unlock-root: the key server at HOST: ...`.
 
 use std::fs;
 use std::io;
@@ -367,7 +366,9 @@ impl Line {
                 if ear.is_over() {
                     return ControlFlow::Break(());
                 }
-                addresses.extend(addresses_of(*server, 53, host, kind).unwrap_or_default());
+                let Ok(id) = sysapi::random::bytes() else { continue };
+                let found = dns::ask(*server, 53, host, kind, u16::from_le_bytes(id), LOOKED_UP);
+                addresses.extend(found.unwrap_or_default());
             }
             if !addresses.is_empty() {
                 return ControlFlow::Continue(Ok(addresses));
@@ -391,50 +392,6 @@ fn client_socket(name: &str) -> io::Result<UdpSocket> {
     socket.bind(&SockAddr::from(SocketAddr::from((Ipv4Addr::UNSPECIFIED, 68))))?;
     socket.set_nonblocking(true)?;
     Ok(socket.into())
-}
-
-/// The addresses of the type `kind` that the DNS server at `server` has for
-/// `host`; none if it answers nothing.
-fn addresses_of(server: IpAddr, port: u16, host: &str, kind: u16) -> Option<Vec<IpAddr>> {
-    let until = Instant::now() + LOOKED_UP;
-    let from: IpAddr = match server {
-        IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-        IpAddr::V6(_) => std::net::Ipv6Addr::UNSPECIFIED.into(),
-    };
-    // A socket of its own for each, on a port that nobody can guess.
-    let socket = UdpSocket::bind((from, 0)).ok()?;
-    socket.connect((server, port)).ok()?;
-    let id = u16::from_le_bytes(sysapi::random::bytes().ok()?);
-    let query = dns::query(host, kind, id, 1232)?;
-    let asked = dns::question(&query)?;
-    socket.send(&query).ok()?;
-    let mut answer = [0; 1232];
-    loop {
-        let left = until.checked_duration_since(Instant::now()).filter(|left| !left.is_zero())?;
-        socket.set_read_timeout(Some(left)).ok()?;
-        let length = socket.recv(&mut answer).ok()?;
-        let answer = &answer[..length];
-        if dns::header(answer).is_some_and(|header| header.id == id) && dns::answers(answer, &asked)
-        {
-            return Some(listed(answer, kind));
-        }
-    }
-}
-
-/// The addresses of the type `kind` in `answer`, whoever's they are: a
-/// server that looks a name up follows its other names itself.
-fn listed(answer: &[u8], kind: u16) -> Vec<IpAddr> {
-    let records = dns::records(answer).unwrap_or_default().into_iter();
-    records
-        .filter(|record| record.section == 0 && record.rtype == kind)
-        .filter_map(|record| {
-            let data = answer.get(record.data.0..record.data.1)?;
-            match kind {
-                dns::A => <[u8; 4]>::try_from(data).ok().map(IpAddr::from),
-                _ => <[u8; 16]>::try_from(data).ok().map(IpAddr::from),
-            }
-        })
-        .collect()
 }
 
 #[cfg(test)]

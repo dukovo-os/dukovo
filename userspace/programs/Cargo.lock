@@ -9302,6 +9302,7 @@ dependencies = [
  "instant-acme",
  "jiff",
  "kerberos",
+ "key-server",
  "keymap",
  "launchers",
  "libc",

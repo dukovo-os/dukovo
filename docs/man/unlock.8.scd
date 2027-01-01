@@ -36,7 +36,10 @@ that is free. Discards go to the disk only if the volume's header has the
 For a BitLocker volume it asks for the volume's password or its recovery key, the 48 digits
 Windows has one save, with or without their dashes, and shows neither as
 it is typed. At a terminal it asks up to three times; from a pipe, once.
-A volume whose BitLocker is suspended unlocks without asking.
+A volume whose BitLocker is suspended unlocks without asking. So does a
+LUKS2 volume bound to a key server, by *encrypt*(8) or by Linux's Clevis,
+while the server answers; when it does not, unlock says why and asks for
+the passphrase.
 
 The volume unlocked is a device of its own, _/devices/_*device*-unlocked,
 which *volumed*(8) mounts at _/volumes/_*label*, as it mounts a stick

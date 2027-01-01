@@ -153,7 +153,7 @@ fn a_dns_server_is_asked_for_a_name_and_a_forged_answer_passed_over() {
         socket.send_to(&answer([10, 0, 0, 7]), from).unwrap();
     });
     let local = Ipv4Addr::LOCALHOST.into();
-    let addresses = addresses_of(local, port, "keys.example.org", dns::A);
+    let addresses = dns::ask(local, port, "keys.example.org", dns::A, 7, Duration::from_secs(1));
     assert_eq!(addresses, Some(vec![[10, 0, 0, 7].into()]));
     let unknown = heard(|ear| line(Vec::new()).look_up(ear, "keys.example.org"));
     assert!(matches!(unknown, ControlFlow::Continue(Err(_))));

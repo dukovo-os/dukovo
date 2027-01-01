@@ -3,7 +3,7 @@
 
 // What the Encryption page says of `encrypt status system --json`, which is
 // `{disks, state, refusal, progress, passphrases, recovery_key, tpm, pin,
-// tpm_problem}`, and of the answers that carry a recovery key. Nothing here
+// tpm_problem, key_servers}`, and of the answers that carry a recovery key. Nothing here
 // touches the page.
 
 import { bytesWords } from '../../lib/size-words.js';
@@ -41,6 +41,16 @@ export function opensIt(report) {
     ['Recovery key', report.recovery_key ? 'Yes' : 'None: make a new one'],
     ['TPM', tpm],
   ];
+}
+
+/** The key servers as `[url, words, silent]` rows. */
+export function keyServersOf(report) {
+  const all = Array.isArray(report.key_servers) ? report.key_servers : [];
+  return all.map((server) => {
+    const ago = server.answered_seconds_ago;
+    const words = Number.isFinite(ago) ? `Last answered ${duration(ago)} ago` : 'Not asked yet';
+    return [String(server.url), words, server.silent === true];
+  });
 }
 
 /** The recovery key that the command printed, in the answer of an action, or null. */

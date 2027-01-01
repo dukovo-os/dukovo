@@ -1396,6 +1396,8 @@ registry![
     encryption::TpmOff,
     encryption::RecoveryKey,
     encryption::Passphrase,
+    encryption::KeyServerAdd,
+    encryption::KeyServerRemove,
     snapshots::List,
     snapshots::Browse,
     snapshots::BrowseAll,

@@ -159,3 +159,42 @@ export async function cancelEncryption(view, reader, { button, errors }) {
   });
   if (result.ok) reader.read();
 }
+
+/** Add a key server, with the thumbprint its own computer shows. */
+export async function openKeyServer(view, reader) {
+  const url = h('input', { type: 'text', id: 'enc-key-server', autocomplete: 'off', spellcheck: 'false', placeholder: 'http://host:7500' });
+  const thumbprint = h('input', { type: 'text', id: 'enc-thumbprint', autocomplete: 'off', spellcheck: 'false' });
+  const field = (id, label, input, hint) => h('div', { class: 'field' }, h('label', { for: id }, label), input, h('p', { class: 'muted' }, hint));
+  await openFormDialog(view, {
+    title: 'Add a key server',
+    icon: 'key',
+    lead: ['The disk then opens at the start without a passphrase while the server answers. The passphrase and the recovery key still open it.'],
+    fields: [
+      field('enc-key-server', 'Address', url, 'Another computer on the wired network that has its key server on.'),
+      field('enc-thumbprint', 'Thumbprint', thumbprint, 'Copy it from `key-server status` on that computer. The server is added only if its key has this thumbprint.'),
+    ],
+    label: 'Add',
+    async submit(button, slot) {
+      const result = await view.api.run('encryption.key-server-add', { url: url.value.trim(), thumbprint: thumbprint.value.trim() }, {
+        button, where: { slot }, words: { unlock: 'add a key server', busy: 'Asking the server…', done: 'The key server was added.' },
+      });
+      if (result.ok) reader.read();
+      return result.ok;
+    },
+  });
+}
+
+/** Remove a key server, after asking. */
+export async function removeKeyServer(view, reader, url, { button, errors }) {
+  const choice = await ask({
+    title: 'Remove this key server?',
+    words: `${url} no longer opens the disk.`,
+    iconName: 'warn',
+    choices: [{ label: 'Keep it', value: 'keep', kind: 'default', safe: true }, { label: 'Remove it', value: 'remove', kind: 'danger' }],
+  });
+  if (choice !== 'remove') return;
+  const result = await view.api.run('encryption.key-server-remove', { url }, {
+    button, where: { slot: errors }, words: { unlock: 'remove a key server', done: 'The key server was removed.' },
+  });
+  if (result.ok) reader.read();
+}

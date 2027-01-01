@@ -38,10 +38,12 @@ use crate::{json, probe, unlock};
 mod disks;
 mod in_place;
 mod keeper;
+mod key_servers;
 mod system;
 
 pub(crate) use disks::joining;
 pub(crate) use keeper::follow;
+pub(crate) use key_servers::open_by_server;
 use system::SYSTEM;
 
 const USAGE: &str = "usage: encrypt format DEVICE [--label LABEL] [--passphrase-file FILE] [--yes]\n       \
@@ -56,7 +58,10 @@ const USAGE: &str = "usage: encrypt format DEVICE [--label LABEL] [--passphrase-
                      encrypt system --cancel\n       \
                      encrypt tpm on [--pin|--pin-file FILE]\n       \
                      encrypt tpm off\n       \
-                     encrypt recovery-key [--passphrase-file FILE] [--yes] [--json]\n\
+                     encrypt recovery-key [--passphrase-file FILE] [--yes] [--json]\n       \
+                     encrypt key-server add [DEVICE] URL [--thumbprint T] [--yes] \
+                     [--passphrase-file FILE]\n       \
+                     encrypt key-server remove [DEVICE] URL [--passphrase-file FILE]\n\
                      DEVICE is system for the disks the running system is on.";
 
 /// How long a new passphrase's key derivation takes, as Linux's cryptsetup
@@ -82,6 +87,8 @@ struct Options {
     tpm: Option<bool>,
     pin: bool,
     pin_file: Option<PathBuf>,
+    /// The thumbprint a key server's key is to have.
+    thumbprint: Option<String>,
     /// Whether this is the service.
     serve: bool,
     operands: Vec<OsString>,
@@ -102,6 +109,12 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
         [SYSTEM] => in_place::begin(&options),
         ["tpm", "on"] => system::tpm(true, &options),
         ["tpm", "off"] => system::tpm(false, &options),
+        ["key-server", what @ ("add" | "remove"), url] => {
+            key_servers::run(what, SYSTEM, url, &options)
+        }
+        ["key-server", what @ ("add" | "remove"), device, url] => {
+            key_servers::run(what, device, url, &options)
+        }
         ["recovery-key"] => system::recovery_key(&options),
         ["status", SYSTEM] => system::status(options.json),
         ["passphrase", what @ ("add" | "change" | "remove"), SYSTEM] => {
@@ -143,6 +156,7 @@ fn options(args: &mut Args) -> Result<Options, Fail> {
             Arg::Long(long) if long == "no-tpm" => found.tpm = Some(false),
             Arg::Long(long) if long == "pin" => found.pin = true,
             Arg::Long(long) if long == "pin-file" => found.pin_file = Some(args.value()?.into()),
+            Arg::Long(long) if long == "thumbprint" => found.thumbprint = Some(args.text()?),
             Arg::Long(long) if long == "serve" => found.serve = true,
             other => return Err(args.unknown(&other)),
         }

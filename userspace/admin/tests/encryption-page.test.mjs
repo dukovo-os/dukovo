@@ -93,3 +93,27 @@ test('encrypting sends the passphrase once, holds the recovery key until its las
   assert.equal(page.dialog(), null);
   assert.ok(!everything(page).some((text) => text.includes('712345')));
 });
+
+test('key servers are listed with when they answered, added with the thumbprint and removed after asking', async (context) => {
+  const page = await open(context, {
+    'encryption.show': status({
+      state: 'encrypted',
+      key_servers: [{ url: 'http://10.0.0.2:7500', answered_seconds_ago: 700000, silent: true }],
+    }),
+    'encryption.key-server-add': { ok: true, result: { done: true, output: [] } },
+  });
+  const card = page.card('disk');
+  assert.match(card.textContent, /http:\/\/10\.0\.0\.2:7500/);
+  assert.match(card.textContent, /It has not answered for a week\./);
+  assert.ok(control(card, 'encryption-key-server-remove'));
+  control(card, 'encryption-key-server-add').click();
+  await settle();
+  const dialog = page.dialog();
+  type(fieldOf(dialog, 'Address'), ' http://10.0.0.3:7500 ');
+  type(fieldOf(dialog, 'Thumbprint'), 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs');
+  buttonOf(dialog, 'Add').click();
+  await settle();
+  assert.deepEqual(page.ran('encryption.key-server-add'), [
+    { url: 'http://10.0.0.3:7500', thumbprint: 'NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs' },
+  ]);
+});

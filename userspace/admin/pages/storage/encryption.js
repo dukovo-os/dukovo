@@ -9,7 +9,7 @@
 
 import { h, icon, sheet } from '../../dom.js';
 import { adminReader, makeCard, unlocked } from '../security/card.js';
-import { opensIt, progressOf, stateWords } from './encryption-model.js';
+import { keyServersOf, opensIt, progressOf, stateWords } from './encryption-model.js';
 
 /** How often the state is read again while the page is shown. */
 const READ_MS = 5_000;
@@ -64,6 +64,23 @@ export async function show(view) {
     ];
   }
 
+  function keyServerRows(report) {
+    const servers = keyServersOf(report);
+    return [
+      h('h3', {}, 'Key servers'),
+      h('p', {}, servers.length
+        ? 'While one of them answers, the disk opens at the start without a passphrase.'
+        : 'Another computer on the wired network can open the disk at the start. It then needs no passphrase while that computer answers.'),
+      ...servers.map(([url, words, silent]) => h('div', { class: 'btns' },
+        h('span', {}, h('b', {}, url), ' ', h('span', { class: 'muted' }, words)),
+        silent && h('span', {}, icon('warn'), ' It has not answered for a week.'),
+        h('button', {
+          class: 'btn', type: 'button', 'data-action': 'encryption-key-server-remove', 'aria-label': `Remove ${url}`, onclick: opening('remove a key server', (d, where) => d.removeKeyServer(view, reader, url, where)),
+        }, 'Remove…'))),
+      h('div', { class: 'btns' }, button('encryption-key-server-add', 'Add a key server…', 'add a key server', (d) => d.openKeyServer(view, reader))),
+    ];
+  }
+
   function draw(report) {
     const disks = Array.isArray(report.disks) ? report.disks.join(' and ') : '';
     const head = h('p', {}, h('b', {}, stateWords(report.state)), disks && h('span', { class: 'muted' }, ` (${disks})`));
@@ -85,7 +102,7 @@ export async function show(view) {
         ];
       default: {
         const progress = report.state === 'encrypting' ? progressOf(report.progress) : null;
-        return [head, ...(progress ? bar(progress) : []), ...openingRows(report)];
+        return [head, ...(progress ? bar(progress) : []), ...openingRows(report), ...keyServerRows(report)];
       }
     }
   }

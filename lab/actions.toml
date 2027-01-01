@@ -2459,6 +2459,30 @@ compares = false
 tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
 
 [[action]]
+id = "encryption.key-server-add"
+title = "Unlock the disk from a key server"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/key-server/add"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
+id = "encryption.key-server-remove"
+title = "Stop unlocking the disk from a key server"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/key-server/remove"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
 id = "snapshots.list"
 title = "List the snapshots"
 area = "snapshots"

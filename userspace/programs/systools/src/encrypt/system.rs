@@ -20,6 +20,7 @@ use zeroize::Zeroizing;
 
 use super::disks::{self, Disks};
 use super::keeper::{self, Progress};
+use super::key_servers::{self, Server};
 use super::{Options, asked, in_place, new_kdf, new_passphrase, passphrase};
 use crate::reports::qr;
 use crate::sysupdate::place::{self, Root};
@@ -49,7 +50,7 @@ fn problem(err: &dyn std::fmt::Display) -> Fail {
 
 /// As [`disks`], all of them opened: by the machine's key, or else by the
 /// passphrase, which is asked for.
-fn open_disks(options: &Options) -> Result<(Root, Disks), Fail> {
+pub(super) fn open_disks(options: &Options) -> Result<(Root, Disks), Fail> {
     let (root, mut disks) = disks()?;
     if !disks.is_open() {
         let file = options.passphrase_file.as_deref();
@@ -270,6 +271,8 @@ struct Report {
     pin: bool,
     /// Why the TPM will not open it at the next start, if it is to.
     tpm_problem: Option<String>,
+    /// The key servers that open it at the start.
+    key_servers: Vec<Server>,
 }
 
 fn report(root: &Root) -> Report {
@@ -300,6 +303,7 @@ fn report(root: &Root) -> Report {
     let passphrases = disks.members.iter().map(|member| member.passphrases().len());
     report.passphrases = passphrases.min().unwrap_or(0);
     report.recovery_key = disks.members.iter().all(has_recovery);
+    report.key_servers = key_servers::servers(&disks.members);
     match disks.files.tpm() {
         Ok(Some(how)) => {
             (report.tpm, report.pin) = (true, how.pin.is_some());
@@ -377,6 +381,19 @@ fn text(report: &Report) -> String {
     if let Some(why) = &report.tpm_problem {
         let _ = writeln!(out, "  The next start asks for the passphrase: {why}");
     }
+    for server in &report.key_servers {
+        let last = server.answered_seconds_ago.map_or_else(
+            || "not asked yet".to_owned(),
+            |ago| format!("last answered {} ago", util::elapsed(ago)),
+        );
+        let _ = writeln!(out, "  Key server:   {}, {last}", server.url);
+        if server.silent {
+            let _ = writeln!(
+                out,
+                "  It has not answered for a week: look at `key-server status` on that computer"
+            );
+        }
+    }
     out
 }
 
@@ -408,6 +425,11 @@ mod tests {
             recovery_key: true,
             tpm: true,
             pin: true,
+            key_servers: vec![Server {
+                url: "http://10.0.0.2:7500".into(),
+                answered_seconds_ago: Some(8 * 24 * 60 * 60),
+                silent: true,
+            }],
             ..Report::default()
         }
     }
@@ -418,6 +440,8 @@ mod tests {
         assert!(said.starts_with("The system's disk (sda3 and sdb3): being encrypted"), "{said}");
         assert!(said.contains("  Done:         25%, 300G left, about "), "{said}");
         assert!(said.contains("  TPM:          opens it at each start, with a PIN\n"), "{said}");
+        assert!(said.contains("  Key server:   http://10.0.0.2:7500, last answered "), "{said}");
+        assert!(said.contains("not answered for a week"), "{said}");
         json::assert_golden(
             &json::line(&sample()).unwrap(),
             include_str!("../../tests/json/encrypt-status-system.json"),

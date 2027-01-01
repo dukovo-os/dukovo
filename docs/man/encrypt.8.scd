@@ -33,6 +33,14 @@ encrypt - encrypt a disk, partition or the system disk, and manage what opens it
 
 *encrypt recovery-key* [*--passphrase-file* _file_] [*--yes*] [*--json*]
 
+*encrypt key-server add* _url_ [*--thumbprint* _t_] [*--yes*] [*--passphrase-file* _file_]
+
+*encrypt key-server remove* _url_
+
+*encrypt key-server add* _device_ _url_ [*--thumbprint* _t_] [*--yes*] [*--passphrase-file* _file_]
+
+*encrypt key-server remove* _device_ _url_ [*--passphrase-file* _file_]
+
 *encrypt passphrase add*|*change*|*remove system* [*--passphrase-file* _file_] [*--new-passphrase-file* _file_]
 
 *encrypt --serve*
@@ -216,6 +224,48 @@ one *device*. The new passphrase is on all of them before the old one is
 taken from any. The last passphrase is not removed while there is no
 recovery key, and the recovery key is not removed by *remove*.
 
+## key-server
+
+Has a disk open by itself while a key server on the network answers (ADR
+0984): another computer with *key-server*(8) on, or a Tang server. A disk or
+a computer that is carried away stays locked. The passphrase and the
+recovery key still open it. The binding is the token that Clevis keeps in a
+LUKS2 header, so that Linux opens such a disk too, and a disk bound by
+Clevis opens here.
+
+Without a _device_, *add* binds every disk of the system. The _url_ is
+_http://_*host*:*port*, as *key-server status* on the server shows it.
+encrypt shows the thumbprints of the server's keys: compare them with what
+*key-server status* shows there, or give one with *--thumbprint*, which is
+then not asked. *--yes* accepts them unseen, which lets anyone who answers
+at that address become the server. The secret is had back from the server
+once before it is kept.
+
+The start reaches the server through a wired card over IPv4, with the
+address settings and DNS servers that the system has (*unlock-root*(8)). So
+*add* refuses a way through a tunnel or a VLAN, a bond with LACP, this
+computer itself, a name ending in _.local_, and a name that no DNS server
+knows. On a bridge or a bond the first card with a link is used.
+
+With a _device_, *add* binds another LUKS2 disk, after its passphrase.
+*unlock*(8) then opens it without asking.
+
+The service *encryption* asks each server of the system's disks after a
+start and once a day. When a server has new keys, signed with one it had
+(*key-server rotate*), the disks are bound to them, and nothing has to be
+done. The disk of a _device_ is not moved on: remove and add its server
+before the server forgets the old key. *encrypt status system* lists each
+server and when it last answered, and warns when that is a week ago.
+
+```
+# encrypt key-server add http://10.0.0.2:7500
+The keys of http://10.0.0.2:7500 have these thumbprints:
+    NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs
+Compare this with `key-server status` on that computer.
+Is it the same? [y/N] y
+The system's disk opens by itself while http://10.0.0.2:7500 answers. The passphrase and the recovery key still open it.
+```
+
 ## The service
 
 *encrypt --serve* is the service *encryption*, which runs as root while the
@@ -261,6 +311,9 @@ the TPM up again.
 	Have *tpm on* ask for a PIN: typed twice, or the first line of
 	_file_, which is as *--passphrase-file*'s.
 
+*--thumbprint* _t_
+	The thumbprint that a signing key of the key server is to have.
+
 *--cancel*
 	Take back an encryption of the system disk that a restart has not
 	begun.
@@ -286,7 +339,8 @@ PBKDF2. A later version may add members.
 *state* (*plain*, *prepared*, *encrypting* or *encrypted*), *refusal* (why
 it cannot be encrypted, or *null*), *progress* (*left* and *all* in bytes,
 *seconds_left* and *stopped*, or *null*), *passphrases*, *recovery_key*,
-*tpm*, *pin* and *tpm_problem*.
+*tpm*, *pin*, *tpm_problem* and *key_servers*, a list of objects with *url*,
+*answered_seconds_ago* (or *null*) and *silent*.
 
 # EXIT STATUS
 
@@ -303,6 +357,9 @@ _/system/state/encryption/machine.key_
 _/system/state/encryption/tpm_
 	There while the TPM is to open the disk, with the PIN's proof.
 
+_/system/state/encryption/key-servers.json_
+	When each key server of the system's disks last answered.
+
 _/system/live/encryption/control_
 	The socket of the service *encryption*.
 
@@ -311,6 +368,6 @@ _/system/live/encryption/progress_
 
 # SEE ALSO
 
-*unlock-root*(8), *dukovo-install*(8), *sysupdate*(8), *tpm*(8),
+*key-server*(8), *unlock-root*(8), *dukovo-install*(8), *sysupdate*(8), *tpm*(8),
 *dukovo-rescue*(8), *unlock*(8), *blkid*(8), *lsblk*(8), *mkfs*(8), *elevate*(8),
 *systools*(1)

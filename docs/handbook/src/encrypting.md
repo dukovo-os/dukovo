@@ -100,6 +100,39 @@ or turned off. Type the passphrase or the recovery key. Once the system
 has started as it usually does, the TPM is told the new start, and the
 next one asks nothing. If it still asks, `encrypt status system` says why.
 
+## Unlock from a key server
+
+A computer in a server room or an office can start without anybody typing,
+while a key server on the same wired network answers. Taken out of that
+network, the disk asks for the passphrase.
+
+Turn the key server on at the other computer, and see its address and the
+thumbprint of its key:
+
+```
+# key-server on
+# key-server status
+```
+
+Then, on the computer with the encrypted disk:
+
+```
+# encrypt key-server add http://10.0.0.2:7500
+```
+
+Compare the thumbprint shown with the server's before you say yes. The web
+console does the same on its Encryption page. The passphrase and the
+recovery key go on working, so keep them. `encrypt status system` shows when
+each server last answered and warns after a week.
+
+The start uses a wired card and IPv4. A server behind a VPN, on a VLAN or on
+the computer itself cannot be used. Encrypt the key server's own disk too:
+whoever has its keys and your disk can open it.
+
+Other disks can be bound with `encrypt key-server add DEVICE URL`, and
+`unlock` then opens them without asking. A disk bound this way opens on
+Linux with Clevis, and one bound by Clevis opens here.
+
 ## Passphrases and recovery keys
 
 ```sh

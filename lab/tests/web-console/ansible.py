@@ -354,6 +354,7 @@ SET_UP = {
     "console.client-remove",
     # They would encrypt the lab's disk, or need one that is.
     "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
+    "encryption.key-server-add", "encryption.key-server-remove",
     "encryption.recovery-key", "encryption.passphrase",
 }
 # storage.grow's example grows vdb, a boot test's second disk with room after its last

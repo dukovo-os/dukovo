@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 use sysapi::deadline::Deadline;
 
 use super::disks::{self, Disks};
+use super::key_servers;
 use crate::sysupdate::place::{self, Root};
 use crate::util::{self, Fail, failed};
 use crate::{diskhealth, notifyd, probe};
@@ -40,6 +41,10 @@ const DONE: &str = "done";
 const ANSWERS: Duration = Duration::from_secs(120);
 /// How long the service waits for a request on an open connection.
 const ASKS: Duration = Duration::from_secs(5);
+
+/// When the key servers are first asked after a start, and then.
+const SOON: Duration = Duration::from_secs(20);
+const DAY: Duration = Duration::from_hours(24);
 
 /// How long the system has its disk to itself after a start.
 const AFTER_START: Duration = Duration::from_secs(60);
@@ -103,6 +108,7 @@ pub(super) fn serve() -> Result<i32, Fail> {
     finish_mirror(&root);
     std::thread::scope(|scope| {
         scope.spawn(|| encrypt_rest(&root));
+        scope.spawn(|| watch_servers(&root));
         loop {
             let (stream, _) = listener.accept().map_err(|err| failed(&SOCKET, err))?;
             let answered = answer(&stream, |what| match what {
@@ -114,6 +120,16 @@ pub(super) fn serve() -> Result<i32, Fail> {
             }
         }
     })
+}
+
+/// Asks the key servers for newer keys once a day, and after the start as
+/// soon as the network is up.
+fn watch_servers(root: &Root) {
+    let mut wait = SOON;
+    loop {
+        std::thread::sleep(wait);
+        wait = if key_servers::check(root) { DAY } else { (wait * 2).min(DAY) };
+    }
 }
 
 /// The socket at `path`, made anew, which root alone may use.
