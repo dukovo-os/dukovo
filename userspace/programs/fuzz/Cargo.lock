@@ -3312,6 +3312,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
+name = "smart-card"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "libc",
+ "radix-abi",
+ "sysapi",
+ "zeroize",
+]
+
+[[package]]
 name = "smoltcp"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3779,6 +3789,7 @@ dependencies = [
  "settings-file",
  "sftp",
  "slots",
+ "smart-card",
  "ssh-agent",
  "startup-image",
  "sysapi",

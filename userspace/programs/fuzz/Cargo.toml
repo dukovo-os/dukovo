@@ -11,7 +11,7 @@
 # 1228), of what the programs that work on files read of each other (ADR 1224)
 # and of the insides of files (ADR 1229), of what an SFTP server sends and what
 # answers discoverd(8)'s WS-Discovery (ADR 1231), of what phones and cameras
-# send (ADR 1232), of docd(8)'s lists of earlier versions (ADR 1250), of the
+# send (ADR 1232), of what card readers and smart cards answer, of docd(8)'s lists of earlier versions (ADR 1250), of the
 # fonts that go into a PDF, and of the walls that players of Rubble Rebound
 # send each other, run by `./ob test fuzz` with cargo-fuzz on the pinned
 # nightly. They build on the host, in a workspace and with a Cargo.lock of
@@ -51,6 +51,7 @@ font-index = { path = "../font-index" }
 gif = { version = "0.14.2", default-features = false, features = ["std"] }
 libfuzzer-sys = "0.4.13"
 key-server = { path = "../key-server" }
+smart-card = { path = "../smart-card" }
 ssh-agent = { path = "../ssh-agent" }
 zeroize = "1.9.1"
 launchers = { path = "../launchers" }
@@ -377,6 +378,13 @@ bench = false
 [[bin]]
 name = "ws-discovery"
 path = "fuzz_targets/ws-discovery.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "smart-card"
+path = "fuzz_targets/smart-card.rs"
 test = false
 doc = false
 bench = false
