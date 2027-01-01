@@ -5,6 +5,7 @@
 //! folder cannot be read: what is the matter, and what can be done.
 
 use dukui::StatusPage;
+use dukui::format;
 use dukui::prelude::*;
 use file_kit::list::{Folder, Phase};
 use file_kit::menus::{Does, Line};
@@ -98,7 +99,7 @@ fn not_reached(atlas: &Atlas, pane: &Pane, rows: &Folder) -> Option<StatusPage<A
         let name = common.places().words(path);
         return Some(status_page(SERVER, t!("atlas-place-gone", place = name)));
     };
-    let computer = names::shown(&place.address.host).into_owned();
+    let computer = format::file_name(&place.address.host).into_owned();
     match place.state {
         State::AsksWho => Some(
             status_page("lock", t!("atlas-place-asks", computer = computer))
@@ -178,7 +179,7 @@ pub fn nothing_here(atlas: &Atlas, pane: &Pane) -> Element<AtlasCommand> {
         let icon = pane.path().map_or("phone", |path| common.places().icon(path));
         status_page(icon, title).description(below)
     } else if let Some(computer) = computer {
-        let computer = names::shown(computer).into_owned();
+        let computer = format::file_name(computer).into_owned();
         status_page(SERVER, t!("atlas-empty-computer", computer = computer))
     } else if *pane.place() == Where::Recent {
         nothing_opened(atlas)

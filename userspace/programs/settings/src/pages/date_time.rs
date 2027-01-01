@@ -1,9 +1,12 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Date and time: the computer's time zone and clock, which
-//! timedatectl(1) sets as an administrator, and how the person reads them
-//! (`region` in windowd.json(5)).
+//! Date and time: the computer's time zone and clock, which an administrator
+//! sets, and how the person reads them (`region` in windowd.json(5)).
+//!
+//! One question of the system's unlocks the zone and the network's clock
+//! (ADR 1272). A time by hand is no setting that authd(8) lists: it is asked
+//! about by itself, through elevate(8).
 //!
 //! A time zone is found by a city, a country or the zone's name in the
 //! tables of the time zone database, and each result shows its time. The
@@ -13,22 +16,26 @@
 use std::path::Path;
 use std::time::Duration;
 
-use dukui::Attributes;
+use dukui::command::uses;
 use dukui::format::{DateStyle, Width};
 use dukui::prelude::*;
 use dukui::subscription::every;
 use dukui::time::Weekday;
+use dukui::{AdministratorPlan, Attributes, Carried, NotAdministered, UnlockedPage};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use serde_json::{Value, json};
 use settings_file::region::{self, DateOrder, Day, Formats, Hours, Region, is_tag};
 
+use super::lock::{self, Lock};
 use super::power::{heading, labeled};
 use super::{Group, Page};
+use crate::ai::{Ai, Can};
 use crate::computer::{self, Computer, Outcome};
 use crate::key::Key::{self, Desktop, Windows};
 use crate::look::{Face, Ground, Press, press};
-use crate::rows::{Row, note, own, ticks};
+use crate::rows::{Leaves, Row, note, own_that_leaves, ticks};
 use crate::store::{Changes, Store, StoreCommand};
+use crate::whole::{self, Changing};
 
 const HOURS: Key = Windows("region.hours");
 const DATE: Key = Windows("region.date");
@@ -68,18 +75,56 @@ pub(super) const PAGE: Page = Page {
 
 fn rows() -> Vec<Row> {
     vec![
-        own("time-zone", [HOURS, DATE, FIRST_DAY], Clock::new)
+        own_that_leaves("time-zone", [HOURS, DATE, FIRST_DAY], Clock::new)
             .words(t!("time-zone"))
             .words(t!("time-zone-words"))
+            .words(t!("over-network"))
+            .words(t!("by-hand"))
+            .words(t!("set-clock"))
             .words(t!("hours"))
-            .words(t!("reading-words")),
+            .words(t!("hours-12"))
+            .words(t!("hours-24"))
+            .words(t!("dates"))
+            .words(t!("week-starts"))
+            .words(t!("reading-words"))
+            .ai(Ai::Read)
+            .reads()
+            .lets(HOURS, t!("hours"), hours_can(), Ai::Change)
+            .lets(DATE, t!("dates"), dates_can(), Ai::Change)
+            .lets(FIRST_DAY, t!("week-starts"), first_day_can(), Ai::Change)
+            .for_everyone("time.zone", t!("time-zone"), whole::zones_can(), None)
+            .for_everyone("time.automatic", t!("over-network"), TRUE_FALSE, None),
         ticks([
             (Desktop("taskbar.date"), t!("clock-date")),
             (Desktop("taskbar.seconds"), t!("clock-seconds")),
         ])
-        .label(t!("on-the-taskbar")),
+        .label(t!("on-the-taskbar"))
+        .ai(Ai::Change),
         note(t!("follow-country")).beside(),
     ]
+}
+
+/// timedatectl(1)'s words for the clock that the network sets.
+const TRUE_FALSE: Can = Can::OnOff(Some(["true", "false"]));
+
+/// What the hours of the day can be written as.
+fn hours_can() -> Can {
+    Can::One { of: vec![("12", t!("hours-12")), ("24", t!("hours-24"))], unset: None }
+}
+
+/// The orders that a date can be written in, each as today reads in it.
+fn dates_can() -> Can {
+    let today = dukui::system::today();
+    Can::One {
+        of: DateOrder::WORDS.map(|(word, _)| (word, dated(word, today))).into(),
+        unset: None,
+    }
+}
+
+/// The days that a week can begin on, as the box of the page has them.
+fn first_day_can() -> Can {
+    let of = ["monday", "saturday", "sunday"].map(|day| (day, weekday(day))).into();
+    Can::One { of, unset: None }
 }
 
 /// A zone of the database.
@@ -168,6 +213,14 @@ fn network(status: &str) -> Option<bool> {
 
 #[derive(Clone, Debug, PartialEq)]
 enum ClockCommand {
+    /// Has the system ask an administrator to unlock the page.
+    Unlock,
+    /// The page is unlocked, or not.
+    Unlocked(Carried<Result<UnlockedPage, NotAdministered>>),
+    /// The person locks the page.
+    Lock,
+    /// A page that was unlocked is locked.
+    Locked,
     /// Whether the clock is set over the network.
     Heard(Result<bool, Text>),
     /// The same, asked because time has passed.
@@ -193,6 +246,10 @@ enum ClockCommand {
 impl Commands for ClockCommand {
     fn id(&self) -> &'static str {
         match self {
+            ClockCommand::Unlock => "clock.unlock",
+            ClockCommand::Unlocked(_) => "clock.unlocked",
+            ClockCommand::Lock => "clock.lock",
+            ClockCommand::Locked => "clock.locked",
             ClockCommand::Heard(_) => "clock.heard",
             ClockCommand::Typed(_) => "clock.typed",
             ClockCommand::Zone(_) => "clock.zone",
@@ -211,13 +268,24 @@ impl Commands for ClockCommand {
             ClockCommand::Heard(_)
             | ClockCommand::Seen(_)
             | ClockCommand::Changed(_)
+            | ClockCommand::Unlocked(_)
+            | ClockCommand::Locked
             | ClockCommand::Tick => Attributes::new().internal(),
+            // The person's alone: no page is unlocked for a client's call.
+            ClockCommand::Unlock => {
+                Attributes::new().uses(&[uses::SYSTEM_ELEVATE]).not_scriptable()
+            }
+            ClockCommand::Zone(_) | ClockCommand::Network(_) | ClockCommand::Set => {
+                Attributes::new().uses(&[uses::SYSTEM_ELEVATE])
+            }
             _ => Attributes::new(),
         }
     }
 
     fn message(&self) -> Option<Text> {
         match self {
+            ClockCommand::Unlock => Some(t!("unlock-page")),
+            ClockCommand::Lock => Some(t!("lock-page")),
             ClockCommand::Typed(_) => Some(t!("time-zone")),
             ClockCommand::Network(_) => Some(t!("over-network")),
             ClockCommand::ByHand(_) => Some(t!("by-hand")),
@@ -262,7 +330,10 @@ struct Clock {
     typed: String,
     by_hand: String,
     network: Option<Result<bool, Text>>,
+    lock: Lock,
     busy: bool,
+    /// What an administrator is being asked to change, for the notes.
+    changing: Option<Changing>,
     /// Whether the question of the network's clock waits for its answer.
     listening: bool,
     why: Option<Text>,
@@ -280,7 +351,9 @@ impl Clock {
             typed: String::new(),
             by_hand: String::new(),
             network: None,
+            lock: Lock::default(),
             busy: false,
+            changing: None,
             listening: false,
             why: None,
         };
@@ -311,14 +384,20 @@ impl Clock {
         );
     }
 
-    /// Runs `timedatectl` with `words` as an administrator.
-    fn change(&mut self, words: [&str; 2], cx: &mut Cx<Clock>) {
-        if self.busy {
-            return;
-        }
+    /// Has the system make the setting `key` of the computer `value`.
+    fn set(&mut self, key: &str, value: &str, cx: &mut Cx<Clock>) {
+        (self.busy, self.why) = (true, None);
+        let plan = AdministratorPlan::setting(key, value);
+        let sets = [(key.to_owned(), value.to_owned())];
+        self.changing = Some(Changing::by_administrator(&self.store.get(), sets));
+        cx.as_administrator(plan, |came| ClockCommand::Changed(lock::outcome(came)));
+    }
+
+    /// Sets the clock to what is typed, as an administrator.
+    fn set_time(&mut self, cx: &mut Cx<Clock>) {
         (self.busy, self.why) = (true, None);
         let elevate = self.computer.elevate.clone();
-        let words = ["timedatectl", words[0], words[1]].map(str::to_owned);
+        let words = ["timedatectl", "set-time", self.by_hand.trim()].map(str::to_owned);
         cx.spawn_blocking(
             move || computer::as_administrator(&elevate, &words),
             ClockCommand::Changed,
@@ -341,10 +420,11 @@ impl Clock {
         if found.is_empty() && !self.typed.trim().is_empty() {
             return text(t!("no-place")).caption().into_element();
         }
+        let why = self.lock.why_not();
         let rows = found.into_iter().map(|zone| {
             let words = Text::data(&zone.place);
             let one: Press<ClockCommand> =
-                press(Face::Link, words, ClockCommand::Zone(zone.name.clone()));
+                press(Face::Link, words, ClockCommand::Zone(zone.name.clone())).dimmed(why.clone());
             let comment = if zone.comment.is_empty() { &zone.name } else { &zone.comment };
             let time = Self::time_in(Some(&zone.name)).map(|time| text(time).single_line());
             let side = || Element::empty().width(Length::Fixed(8.0));
@@ -365,6 +445,12 @@ impl Clock {
             return Element::empty();
         }
         Ground::Edge.under(col(rows).spacing(0.0))
+    }
+}
+
+impl Leaves for Clock {
+    fn leaves(&mut self) {
+        self.lock.close();
     }
 }
 
@@ -414,13 +500,20 @@ impl Component for Clock {
             let words = text(t!("not-changed", why = why)).into_element();
             words.id(REFUSED)
         });
-        let zone = col![top, heading(t!("time-zone"), true), search, results, network, why];
+        let lock = self.lock.row(ClockCommand::Unlock, ClockCommand::Lock);
+        let zone = col![top, heading(t!("time-zone"), true), lock, search, results, network, why];
         col![zone.spacing(12.0), self.reading()].spacing(12.0)
     }
 
     fn command_state(&self, command: &ClockCommand) -> CommandState {
         match command {
             ClockCommand::Zone(_) | ClockCommand::Network(_) | ClockCommand::Set if self.busy => {
+                CommandState::unavailable(t!("asking"))
+            }
+            ClockCommand::Zone(_) | ClockCommand::Network(_) => {
+                self.lock.why_not().map_or_else(CommandState::available, CommandState::unavailable)
+            }
+            ClockCommand::Unlock if matches!(self.lock, Lock::Asks) => {
                 CommandState::unavailable(t!("asking"))
             }
             ClockCommand::Set if self.by_hand.trim().is_empty() => {
@@ -435,23 +528,55 @@ impl Component for Clock {
 
     fn run(&mut self, command: ClockCommand, cx: &mut Cx<Clock>) {
         match command {
+            ClockCommand::Unlock => {
+                (self.lock, self.why) = (Lock::Asks, None);
+                cx.unlock_page(PAGE.id, |page| ClockCommand::Unlocked(Carried::new(page)));
+            }
+            ClockCommand::Unlocked(said) => {
+                let said = said.into_inner();
+                // The person went to another page before they answered.
+                if !matches!(self.lock, Lock::Asks) {
+                    return;
+                }
+                self.why = self.lock.heard(said);
+                if let Lock::Open(page) = &self.lock {
+                    cx.spawn(page.locked(), |()| ClockCommand::Locked).latest("lock");
+                }
+                if matches!(self.lock, Lock::EachAsks) {
+                    // The button that the person pressed is gone.
+                    cx.announce(t!("page-asks-each"));
+                }
+                if let Some(why) = &self.why {
+                    cx.announce(t!("not-changed", why = why.clone()));
+                    cx.scroll_into_sight(REFUSED);
+                }
+            }
+            ClockCommand::Lock => self.lock.close(),
+            ClockCommand::Locked => {
+                if self.lock.ended() {
+                    cx.announce(t!("page-locked"));
+                }
+            }
             ClockCommand::Heard(network) => {
                 self.network = Some(network);
                 self.busy = false;
             }
             ClockCommand::Typed(typed) => self.typed = typed,
-            ClockCommand::Zone(zone) => self.change(["set-timezone", &zone], cx),
+            ClockCommand::Zone(zone) => self.set("time.zone", &zone, cx),
             ClockCommand::Network(on) => {
-                self.change(["set-ntp", if on { "true" } else { "false" }], cx);
+                self.set("time.automatic", if on { "true" } else { "false" }, cx);
             }
             ClockCommand::ByHand(typed) => self.by_hand = typed,
-            ClockCommand::Set => {
-                let time = self.by_hand.trim().to_owned();
-                self.change(["set-time", &time], cx);
-            }
+            ClockCommand::Set => self.set_time(cx),
             ClockCommand::Changed(outcome) => {
+                let changing = self.changing.take();
                 match outcome {
-                    Outcome::Done => self.typed.clear(),
+                    Outcome::Done => {
+                        self.typed.clear();
+                        if let Some(changing) = changing {
+                            cx.spawn_blocking(move || changing.note(), |()| ClockCommand::Tick);
+                        }
+                    }
                     Outcome::Canceled => {}
                     Outcome::Failed(why) => {
                         cx.announce(t!("not-changed", why = why.clone()));
@@ -591,6 +716,15 @@ mod tests {
 
     fn zone(name: &str, place: &str, comment: &str) -> Zone {
         Zone { name: name.into(), place: place.into(), comment: comment.into() }
+    }
+
+    #[test]
+    fn a_client_unlocks_no_page_and_is_asked_about_for_each_change_of_the_computer() {
+        assert!(ClockCommand::Unlock.attributes().not_scriptable);
+        let (zone, network) = (ClockCommand::Zone("UTC".into()), ClockCommand::Network(true));
+        for command in [zone, network, ClockCommand::Set] {
+            assert_eq!(command.attributes().uses, [uses::SYSTEM_ELEVATE], "{command:?}");
+        }
     }
 
     #[test]

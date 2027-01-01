@@ -61,8 +61,7 @@ impl Network {
     }
 
     /// Whether the app is to use little of the network, as the person asked
-    /// or a slow connection has it. The network service does not tell this
-    /// yet, so it is false.
+    /// of the connection with `constrained = yes` (network(5)).
     #[must_use]
     pub fn constrained(&self) -> bool {
         self.constrained

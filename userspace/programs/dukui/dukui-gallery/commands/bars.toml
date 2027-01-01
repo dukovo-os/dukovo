@@ -1,5 +1,6 @@
 format = 1
 prefix = "bars"
+uses = ["look"]
 
 [commands.popover]
 description = "Opens or closes the popover."
@@ -22,6 +23,18 @@ description = "Sets the count to none, from the info bar."
 icon = "edit-delete"
 description = "Opens the dialog that asks before deleting."
 
+[commands.rename]
+description = "Asks for a new name."
+
+[commands.name]
+flags = ["view"]
+description = "Types the new name."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.take]
+description = "Takes the new name."
+
 [commands.delete]
 description = "Counts one deletion."
 
@@ -38,6 +51,15 @@ description = "Shows a note at the window's foot."
 
 [commands.discard]
 description = "Deletes a note and offers to undo it."
+
+[commands.hint]
+description = "Shows the teaching tip."
+
+[commands.good]
+description = "Answers the teaching tip."
+
+[commands.no-more]
+description = "Asks for no more teaching tips."
 
 [internal.cancel]
 

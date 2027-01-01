@@ -285,6 +285,9 @@ impl Saves {
             Refused::Changed => NoSave::Changed,
             Refused::TooLong => NoSave::Never(Never::TooLarge),
             Refused::Unclear(why) | Refused::Failed(why) => NoSave::Failed(Why::Other(why)),
+            Refused::NotAllowed | Refused::NoPress | Refused::PersonOnly => {
+                NoSave::Failed(Why::Other("authd took docd for another program".into()))
+            }
         }
     }
 }

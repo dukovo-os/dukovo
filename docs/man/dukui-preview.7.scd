@@ -47,6 +47,13 @@ system is answered as a new account would.
 *#[dukui::allow(*_rule_*, reason = *_".."_*)]* beside it lets the preview break
 one rule of *dukovo-check*(7).
 
+*sample_rows!("previews/week.csv")* gives a preview the rows of a chart, a list or
+a table, as a _Vec_ of a type that derives serde's _Deserialize_. The path begins
+at the project's folder. The file is a list of objects in _.json_, or in _.csv_ a row
+in each line under the names of the columns, and an empty cell is _None_. A row
+that does not fit is said with its line and its column. A change of the file
+shows as one of the code does.
+
 A preview is compiled as a test is, and is in no app that is packed. An app
 that declares none is previewed as its own program starts.
 
@@ -98,6 +105,8 @@ DukUI keeps it from your own files and accounts:
 - A permission is asked for with the real card, and the answer is yours to
   pick each time.
 - A notification shows over the preview, with *Preview* on it.
+- An app that captures the screen gets a pattern that moves in place of the
+  first thing it asks for, with no picker, at ten frames a second at the most.
 - The keyring, the search and other apps answer as on a Dukovo that has none.
 
 Code that goes past DukUI, such as _std::fs::write_ with a path of its own,

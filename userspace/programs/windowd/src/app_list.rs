@@ -182,6 +182,7 @@ mod tests {
             update_waits: false,
             everyones: false,
             publisher: "Example".into(),
+            maker: 0,
             version: "1.0.0".into(),
             developed: None,
         }

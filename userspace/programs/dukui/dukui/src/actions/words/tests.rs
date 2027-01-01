@@ -42,6 +42,8 @@ pub(crate) enum ShelfCommand {
     Remove { books: Keys<BookId> },
     /// Sets the mood.
     SetMood { mood: Mood },
+    /// Cheers a friend up.
+    Cheer { mood: Mood },
     /// Sets the day.
     Due { day: Date },
     /// Rates a book.

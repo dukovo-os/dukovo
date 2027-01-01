@@ -25,9 +25,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::time::Duration;
 
+use actions::boxes::Boxed;
 use consent::Note;
 use dukui_actions_protocol::Digest;
-use manifest::bundle::actions::{ALWAYS_ASKED, Action, ActionKind, ActionOwner, Risk, SENDING};
+use manifest::bundle::actions::{Action, ActionKind, ActionOwner, Class, Risk, SENDING};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use window_protocols::consent::{Answer, Rule};
@@ -35,6 +36,7 @@ use window_protocols::consent::{Answer, Rule};
 use crate::carried::Carries;
 use crate::catalog::{App, From};
 use crate::now::Now;
+use crate::state::Conn;
 use crate::store::{Store, Version};
 use crate::told::Told;
 use crate::who::{AppKey, Identity, Named};
@@ -43,6 +45,7 @@ mod access;
 mod list;
 mod noes;
 pub mod pace;
+mod page;
 mod refusals;
 #[cfg(test)]
 mod tests;
@@ -50,6 +53,7 @@ mod tests;
 pub use list::{Listed, Which};
 pub use noes::{Against, Covers, No, Why};
 
+pub use access::CHANGES;
 use access::{Access, Always, Granted, Relaxed};
 use noes::Noes;
 use refusals::Refusals;
@@ -91,6 +95,9 @@ pub struct Request<'a> {
     pub own: Option<&'a App>,
     /// What it asks.
     pub asks: Asks<'a>,
+    /// The number of the call, which no other has. One that is asked about
+    /// again, as when its app says what it does, is still one.
+    pub number: u64,
 }
 
 /// What a client asks.
@@ -124,6 +131,13 @@ pub enum Asks<'a> {
 pub enum Keeps<'a> {
     /// Once, as every call does.
     Once,
+    /// Once, and what the person chooses not to be asked again holds in this
+    /// conversation of the client's alone.
+    InConversation {
+        /// The connection the client has it over, unless that ended, and then
+        /// nothing can be relaxed.
+        conversation: Option<Conn>,
+    },
     /// Again each time it changes, for a subscription to the resource of
     /// this address.
     AsItChanges {
@@ -198,6 +212,12 @@ pub struct Asked {
     pub added: Vec<String>,
     /// What the action was when the card was made.
     terms: Digest,
+    /// Whether it asks about one change more than go in a minute on what the
+    /// person relaxed.
+    pub often: bool,
+    /// Whether a choice not to be asked again holds for this conversation
+    /// alone.
+    pub briefly: bool,
     /// Which read was the client's last when the card was made: its other
     /// calls go on while the person reads the card, which names no source
     /// that came later.
@@ -238,6 +258,8 @@ pub struct Grants {
     refusals: Refusals,
     /// Whether clients of other login sessions may ask.
     remotes: bool,
+    /// Whether each change is asked about, also a relaxed one.
+    asks_each: bool,
     /// The clients a manager said yes to.
     managed: Vec<Against>,
     /// The account's rule, and when it was told.
@@ -254,7 +276,11 @@ pub struct Grants {
 struct Stored {
     version: Version<VERSION>,
     remotes: bool,
+    #[serde(default)]
+    asks_each: bool,
     clients: Vec<StoredClient>,
+    #[serde(default)]
+    boxes: Vec<StoredBox>,
     noes: Vec<No>,
     managed: Vec<Against>,
 }
@@ -266,6 +292,14 @@ struct StoredClient {
     access: Access,
 }
 
+/// What a box of the person's is allowed.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredBox {
+    boxed: Boxed,
+    access: Access,
+}
+
 impl Asks<'_> {
     /// What the client hears for `told`. One that asked for an app hears
     /// the same whatever became of the card, and whether there was an app.
@@ -273,7 +307,11 @@ impl Asks<'_> {
         match (self, told) {
             (
                 Asks::Access { .. },
-                Told::NotAllowed | Told::NotAnswered | Told::Away | Told::TakenBack,
+                Told::NotAllowed
+                | Told::TheSystemDoesNot
+                | Told::NotAnswered
+                | Told::Away
+                | Told::TakenBack,
             ) => Told::Declined,
             (_, told) => told,
         }
@@ -313,14 +351,20 @@ impl Grants {
     /// What `store` has of them; and, for the log, why it was not read.
     pub fn open(store: &Store) -> (Grants, Option<String>) {
         let (stored, lost) = store.read::<Stored>(FILE);
-        let clients = stored.clients.into_iter().map(|StoredClient { client, mut access }| {
+        let clients = stored.clients.into_iter();
+        let clients =
+            clients.map(|StoredClient { client, access }| (Identity::App(client), access));
+        let boxes = stored.boxes.into_iter();
+        let boxes = boxes.map(|StoredBox { boxed, access }| (Identity::Boxed(boxed), access));
+        let clients = clients.chain(boxes).map(|(client, mut access)| {
             access.stored = access.called;
-            (Identity::App(client), access)
+            (client, access)
         });
         let grants = Grants {
             clients: clients.collect(),
             noes: Noes(stored.noes),
             remotes: stored.remotes,
+            asks_each: stored.asks_each,
             managed: stored.managed,
             ..Grants::default()
         };
@@ -340,14 +384,22 @@ impl Grants {
         }
         let clients = self.clients.iter().filter_map(|(client, access)| match client {
             Identity::App(app) => {
-                Some(StoredClient { client: app.clone(), access: access.clone() })
+                Some(StoredClient { client: app.clone(), access: access.lasting() })
+            }
+            _ => None,
+        });
+        let boxes = self.clients.iter().filter_map(|(client, access)| match client {
+            Identity::Boxed(boxed) => {
+                Some(StoredBox { boxed: boxed.clone(), access: access.lasting() })
             }
             _ => None,
         });
         let stored = Stored {
             version: Version,
             remotes: self.remotes,
+            asks_each: self.asks_each,
             clients: clients.collect(),
+            boxes: boxes.collect(),
             noes: self.noes.lasting(),
             // A shell's number is another process's after the next start of
             // the machine, which no manager said yes to.
@@ -496,7 +548,8 @@ impl Grants {
         if self.noes.cover(against, &covers) {
             return Err(Told::NotAllowed);
         }
-        let asked = match goes(access, app, action, carries, keeps, now) {
+        let when = (now, request.number);
+        let asked = match goes(access, app, action, carries, keeps, self.asks_each, when) {
             Ok(()) => {
                 if let Some(granted) = access.app(&app.key) {
                     granted.used = now.wall;
@@ -560,6 +613,10 @@ impl Grants {
             // The person did not see these, so they refused nothing.
             Answer::Waited => return Some(Told::NotAnswered),
             Answer::Away => return Some(Told::Away),
+            // The system refused, and no card showed. A client that asks on
+            // tries which windows or apps there are, of which it is to hear
+            // only what the person lets it.
+            Answer::NotAllowed => Told::TheSystemDoesNot,
             Answer::Refused | Answer::Closed => Told::Declined,
             Answer::Unanswered => Told::NotAnswered,
             Answer::Never | Answer::AskManager => Told::NotAllowed,
@@ -619,6 +676,9 @@ impl Grants {
         let access = access.filter(|access| access.uses_apps.is_some()).ok_or(Told::TakenBack)?;
         self.unsaved |= who.identity.lasts();
         let last_read = access.last_read;
+        if matches!(needs, Needs::Call(asked) if asked.often) {
+            access.changes_are_meant();
+        }
         match (needs, &request.asks) {
             (Needs::Grant { apps }, asks) => {
                 let offered = usize::try_from(choice).ok().and_then(|at| apps.get(at));
@@ -643,6 +703,7 @@ impl Grants {
                     granted.relax(Relaxed {
                         action: action.id.0.clone(),
                         resource: keeps.resource(),
+                        conversation: keeps.conversation(),
                         terms: asked.terms.clone(),
                         at: now.wall,
                         tick: now.tick,
@@ -759,8 +820,12 @@ impl Grants {
     }
 
     /// Whether the person always says yes to the card about `left`. It
-    /// ends with the client's grant, and once the client reads anything.
+    /// ends with the client's grant, and once the client reads anything, and
+    /// counts for nothing while each change is asked about.
     pub fn always(&mut self, left: &Left<'_>, now: Now) -> bool {
+        if self.asks_each {
+            return false;
+        }
         let Some(access) = self.clients.get_mut(left.who) else { return false };
         if left.who.lasts() {
             self.unsaved |= access.lapses(now);
@@ -855,6 +920,12 @@ impl Grants {
         }
     }
 
+    /// The conversation `conversation` ended, and with it what holds in it
+    /// alone. The client may have others.
+    pub fn conversation_ended(&mut self, conversation: Conn) {
+        self.clients.values_mut().for_each(|access| access.conversation_ended(conversation));
+    }
+
     /// The process `process` ended, and with it each client that is it.
     pub fn ended(&mut self, process: u64) {
         self.clients.retain(|client, _| client.ends_with() != Some(process));
@@ -869,7 +940,7 @@ impl Grants {
         let clients = self.clients.iter().flat_map(|(client, access)| {
             let own = match client {
                 Identity::App(app) | Identity::Plugin { app, .. } => Some(app),
-                Identity::Typed { .. } | Identity::Process { .. } => None,
+                Identity::Typed { .. } | Identity::Process { .. } | Identity::Boxed(_) => None,
             };
             own.into_iter().chain(access.apps.iter().map(|granted| &granted.app))
         });
@@ -894,8 +965,15 @@ impl Grants {
 impl Keeps<'_> {
     fn resource(self) -> Option<String> {
         match self {
-            Keeps::Once => None,
+            Keeps::Once | Keeps::InConversation { .. } => None,
             Keeps::AsItChanges { resource } => Some(resource.to_owned()),
+        }
+    }
+
+    fn conversation(self) -> Option<Conn> {
+        match self {
+            Keeps::InConversation { conversation } => conversation,
+            Keeps::Once | Keeps::AsItChanges { .. } => None,
         }
     }
 }
@@ -911,38 +989,44 @@ fn offer(apps: &[Granted], app: &App, own: Option<&App>, now: Now) -> Offered {
 }
 
 /// Whether a call of `action` of `app`, which the client may use, goes with
-/// no card, and what a card would ask.
+/// no card, and what a card would ask. With `asks_each` no change does.
 fn goes(
     access: &mut Access,
     app: &App,
     action: &Action,
     carries: &Carries,
     keeps: Keeps<'_>,
-    now: Now,
+    asks_each: bool,
+    (now, number): (Now, u64),
 ) -> Result<(), Asked> {
     let sends_out = app.actions.sends_out;
     let has_read = !access.reads.is_empty();
-    let relaxes = !always_asks(app, action);
-    let asks = match risk(app, action) {
+    let class = action.class_at(risk(app, action));
+    let is_over = keeps == Keeps::InConversation { conversation: None };
+    let relaxes =
+        class != Class::AlwaysAsked && !is_over && !(asks_each && class == Class::Changes);
+    let asks = match class {
         // What reads or shows needs no card, unless the ID it names is one
         // the client made up or changed, in an app that could send it on.
-        Risk::Read | Risk::View => {
+        Class::Looks => {
             let vouched = action.local && app.from != From::Other;
-            !relaxes || sends_out && carries.data && has_read && !vouched
+            sends_out && carries.data && has_read && !vouched
         }
-        Risk::Sensitive | Risk::Change | Risk::Confirm | Risk::Destructive => true,
+        Class::Reads | Class::Changes | Class::AlwaysAsked | Class::NeverOffered => true,
     };
     if !asks {
         return Ok(());
     }
     let terms = terms(app, action);
     let mut may_carry = carries.data;
+    let mut often = false;
     if relaxes {
-        let resource = keeps.resource();
+        let (resource, conversation) = (keeps.resource(), keeps.conversation());
         let relaxed = access.app(&app.key).and_then(|granted| {
             granted.relaxed.iter().find(|relaxed| {
                 relaxed.action == action.id.0
                     && relaxed.resource == resource
+                    && relaxed.conversation == conversation
                     && relaxed.terms == terms
             })
         });
@@ -952,12 +1036,16 @@ fn goes(
             Some(read_since) if carries.data => !read_since,
             // One too many a minute is asked about as one that carries.
             Some(_) => {
-                may_carry = has_read && !access.goes_quietly(now.tick);
+                may_carry = has_read && !access.goes_quietly(now.tick, number);
                 !may_carry
             }
         };
         if goes {
-            return Ok(());
+            // Nobody looks at each change of a client that was let go on.
+            often = class == Class::Changes && !access.changes_on(now.tick, number);
+            if !often {
+                return Ok(());
+            }
         }
     }
     let mut notes = carries.notes.clone();
@@ -967,7 +1055,8 @@ fn goes(
     let last_read = access.last_read;
     let added = access.app(&app.key).map_or_default(|granted| granted.added(app));
     let reads = action.kind == ActionKind::Query;
-    Err(Asked { reads, relaxes, notes, added, terms, last_read })
+    let briefly = matches!(keeps, Keeps::InConversation { .. });
+    Err(Asked { reads, relaxes, notes, added, terms, often, briefly, last_read })
 }
 
 /// What a client's call of `action` can do. A document's query reads what
@@ -979,14 +1068,6 @@ fn risk(app: &App, action: &Action) -> Risk {
     } else {
         risk
     }
-}
-
-/// Whether each call of `action` is asked about, on a card that cannot be
-/// relaxed.
-fn always_asks(app: &App, action: &Action) -> bool {
-    action.always_ask
-        || matches!(risk(app, action), Risk::Confirm | Risk::Destructive)
-        || action.uses.iter().any(|used| ALWAYS_ASKED.contains(&used.0.as_str()))
 }
 
 /// What `action` is, as far as the person's answer is about it: an update
@@ -1016,7 +1097,7 @@ fn terms(app: &App, action: &Action) -> Digest {
 pub(crate) fn is_of(client: &Identity, app: &AppKey) -> bool {
     match client {
         Identity::App(of) | Identity::Plugin { app: of, .. } => of == app,
-        Identity::Typed { .. } | Identity::Process { .. } => false,
+        Identity::Typed { .. } | Identity::Process { .. } | Identity::Boxed(_) => false,
     }
 }
 

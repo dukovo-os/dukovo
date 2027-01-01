@@ -5,10 +5,13 @@
 //! one made in answer to the person's input gives its window the
 //! keyboard, and every other shows its window behind theirs.
 
-use input::abi::{KEY_F4, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_TAB};
+use input::abi::{KEY_A, KEY_F4, KEY_LEFTALT, KEY_TAB};
+use window_protocols::client::ShellTold;
 use window_test::{Heard, Open};
 
-use super::who::quiet_app;
+use super::desktopd::Desktopd;
+use super::typed::program;
+use super::who::{app, quiet_app};
 use super::*;
 use crate::clipboard::input::PASTE_WINDOW;
 
@@ -19,7 +22,7 @@ impl World {
     /// Taps a key into the window of `program`, which has the keyboard,
     /// and has the program make a token that answers to it.
     pub(super) fn token_of_a_key(&mut self, program: &Program) -> String {
-        self.tap(KEY_LEFTSHIFT);
+        self.tap(KEY_A);
         self.ask(program, |client| {
             let let_go = |heard: &Heard| matches!(heard, Heard::Key { pressed: false, .. });
             client.wait(PATIENCE, |heard| let_go(heard).then_some(())).unwrap();
@@ -28,14 +31,14 @@ impl World {
     }
 
     /// `program` asks for its window to come forward, by `token`.
-    fn comes_forward(&mut self, program: &Program, token: String) {
+    pub(super) fn comes_forward(&mut self, program: &Program, token: String) {
         self.ask(program, move |client| client.come_forward(&token).unwrap());
         self.settle();
     }
 
     /// `program` opens a window of `seed` that names `token` before it
     /// first shows.
-    fn opens_with(&mut self, program: &Program, token: String, seed: u32) {
+    pub(super) fn opens_with(&mut self, program: &Program, token: String, seed: u32) {
         self.ask(program, move |client| {
             client.open(Open::default()).unwrap();
             client.come_forward(&token).unwrap();
@@ -45,7 +48,7 @@ impl World {
     }
 
     /// Whether the window of `program` is the one the person works in.
-    fn works_in(&mut self, program: &Program) -> bool {
+    pub(super) fn works_in(&mut self, program: &Program) -> bool {
         self.settle();
         self.ask(program, |client| {
             client.caught_up().unwrap();
@@ -252,4 +255,131 @@ fn a_program_with_many_tokens_loses_its_oldest() {
     assert!(world.works_in(&front));
     world.comes_forward(&back, last);
     assert!(world.works_in(&back));
+}
+
+const DRAW: &str = "org.example.draw";
+const NOTES: &str = "org.example.notes";
+
+/// Draw at work, with another app's window behind its own, and a desktopd.
+fn at_work() -> (World, Desktopd, [Program; 2]) {
+    let mut world = World::one_screen();
+    let desktopd = Desktopd::on(&mut world);
+    let other = world.program_as(app("org.example.other"));
+    let draw = world.program_as(app(DRAW));
+    world.show(&other, SIZE, 1);
+    world.show(&draw, SIZE, 2);
+    desktopd.told(&mut world);
+    (world, desktopd, [draw, other])
+}
+
+/// Whether Notes opens for a press, which desktopd is about to start for
+/// Draw by `press`, and the token that Notes is given.
+fn asked_for_draw(world: &mut World, desktopd: &Desktopd, press: &str) -> (bool, String) {
+    desktopd.shell.open_for(7, "org.example.notes/main", DRAW, press).unwrap();
+    let told = desktopd.told(world);
+    match &told[..] {
+        [ShellTold::OpensFor { token: 7, pressed, activation }] => (*pressed, activation.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn what_an_app_has_opened_by_a_press_in_it_comes_in_front() {
+    let (mut world, desktopd, [draw, _other]) = at_work();
+    let press = world.token_of_a_key(&draw);
+    let (pressed, token) = asked_for_draw(&mut world, &desktopd, &press);
+    assert!(pressed && token != press);
+    let notes = world.program_as(app(NOTES));
+    world.opens_with(&notes, token, 3);
+    assert!(world.works_in(&notes) && !world.works_in(&draw));
+    world.types_into(&notes);
+}
+
+#[test]
+fn a_quiet_app_whose_window_only_came_up_behind_still_opens_the_next_one_behind() {
+    let (mut world, _desktopd, [draw, _other]) = at_work();
+    let notes = world.program_as(quiet_app(NOTES));
+    world.show(&notes, SIZE, 3);
+    let of_nothing = world.ask(&notes, |client| client.token(None).unwrap());
+    world.comes_forward(&notes, of_nothing);
+    assert!(world.works_in(&draw) && !world.works_in(&notes));
+    world.ask(&notes, |client| client.open(Open::default()).unwrap());
+    world.show(&notes, SIZE, 4);
+    assert!(world.works_in(&draw) && !world.works_in(&notes));
+}
+
+#[test]
+fn what_an_app_has_opened_without_a_fresh_press_of_its_own_opens_behind() {
+    let (mut world, desktopd, [draw, other]) = at_work();
+    let used = world.token_of_a_key(&draw);
+    assert!(asked_for_draw(&mut world, &desktopd, &used).0);
+    let of_nothing = world.ask(&draw, |client| client.token(None).unwrap());
+    // The other app may have been given it by a press in its own window.
+    let of_another = {
+        let answer = world.token_of_a_key(&draw);
+        world.comes_forward(&other, answer);
+        let token = world.token_of_a_key(&other);
+        let answer = world.token_of_a_key(&other);
+        world.comes_forward(&draw, answer);
+        token
+    };
+    world.tap(KEY_A);
+    let old = world.ask(&draw, |client| client.input_serial());
+    std::thread::sleep(PASTE_WINDOW + Duration::from_millis(50));
+    let old = world.ask(&draw, move |client| client.token(old).unwrap());
+    let presses = [
+        ("none", String::new()),
+        ("made up", "press".to_owned()),
+        ("of no press", of_nothing),
+        ("used", used),
+        ("of another app", of_another),
+        ("old", old),
+    ];
+    let mut opened = Vec::new();
+    for (index, (what, press)) in presses.into_iter().enumerate() {
+        let (pressed, token) = asked_for_draw(&mut world, &desktopd, &press);
+        assert!(!pressed, "{what}");
+        let notes = world.program_as(app(NOTES));
+        // It names the token it was given, or keeps that to itself.
+        if index % 2 == 0 {
+            world.opens_with(&notes, token, 3);
+        } else {
+            world.show(&notes, SIZE, 3);
+        }
+        assert!(world.works_in(&draw) && !world.works_in(&notes), "{what}");
+        opened.push(notes);
+    }
+}
+
+#[test]
+fn a_program_outside_a_sandbox_brings_nothing_forward_by_the_press_of_an_app() {
+    let (mut world, desktopd, [draw, _other]) = at_work();
+    let press = world.token_of_a_key(&draw);
+    desktopd.shell.open_for(8, "org.example.notes/main", "", &press).unwrap();
+    let told = desktopd.told(&mut world);
+    assert!(
+        matches!(&told[..], [ShellTold::OpensFor { token: 8, pressed: false, .. }]),
+        "{told:?}"
+    );
+}
+
+#[test]
+fn what_desktopd_starts_of_the_system_s_is_its_launcher_s_by_the_token_and_nobody_else_is() {
+    let (mut world, desktopd, _programs) = at_work();
+    // How many windows are Help's, and how many no launcher's.
+    let whose = |world: &mut World| {
+        let list = desktopd.list(world);
+        let of = |id| list.windows.iter().filter(|window| window.launcher.as_deref() == id).count();
+        (of(Some("help")), of(None))
+    };
+    desktopd.shell.open_for(8, "help", "", "").unwrap();
+    let told = desktopd.told(&mut world);
+    let [ShellTold::OpensFor { token: 8, activation, .. }] = &told[..] else { panic!("{told:?}") };
+    // Whoever makes one up or comes late with it is a program as any.
+    let [made_up, help, late] = [41, 42, 43].map(|process| program(&mut world, process, Kind::Own));
+    world.opens_with(&made_up, "help".to_owned(), 3);
+    assert_eq!(whose(&mut world), (0, 1));
+    world.opens_with(&help, activation.clone(), 4);
+    world.opens_with(&late, activation.clone(), 5);
+    assert_eq!(whose(&mut world), (1, 2));
 }

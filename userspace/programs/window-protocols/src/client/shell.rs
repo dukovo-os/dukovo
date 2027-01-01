@@ -11,21 +11,25 @@
 //! changed shows in it once the window server has said `done`.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{Read as _, Seek as _, SeekFrom};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use wayland_backend::client::{Backend, ObjectData, ObjectId};
 use wayland_backend::protocol::{Argument, Message};
 
-use super::{Global, NotSent, bind_with, request, string, text};
+use super::{Connection, Global, NotSent, bind_with, long, request, string, text};
 pub use crate::shell::held::{
-    Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Session, Target, Window,
+    Capturing, Caret, Copy, Desktops, Lies, List, PictureOf, Pictured, SceneTold, Sees, Session,
+    ShotChoice, ShotChoices, ShotTaken, Target, Window,
 };
 use crate::shell::{
-    Backdrop, Belongs, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST, ID_MOST, Key,
-    Keyboard, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST, PICTURES_MOST, Pasted, Phase,
-    Progress, SAID_MOST, SceneKind, ScreenId, Shot, TITLE_MOST, WHOLE, WINDOWS_MOST, area, keys,
-    manager, scene, session, surface, window, windows,
+    Acted, Backdrop, Belongs, CAPTURING_MOST, CopyState, DESTROY, FOLDER_MOST, How, ICON_SIDE_MOST,
+    ID_MOST, Key, Keyboard, LEFT_OUT_MOST, Layer, Layout, MANAGER, MOVE_MOST_MS, NAME_MOST,
+    PICTURES_MOST, PRESS_MOST, Pasted, Phase, Progress, SAID_MOST, SceneKind, ScreenId, Shot,
+    TITLE_MOST, WHOLE, WINDOWS_MOST, When, area, keys, manager, scene, session, shots, surface,
+    window, windows,
 };
 
 /// An argument of a request.
@@ -100,6 +104,28 @@ pub enum Told {
     Pasted(Pasted),
     /// Where the person types, before the key that opens the copies.
     Caret(Option<Caret>),
+    /// How what was asked about with [`Shell::open_for`] or
+    /// [`Shell::open_here`] opens.
+    OpensFor {
+        /// The request's token.
+        token: u32,
+        /// Whether a press of the person's in that program, or in the desktop,
+        /// led to it.
+        pressed: bool,
+        /// The activation token for the program that is started. Empty where
+        /// no press in the desktop led to it.
+        activation: String,
+    },
+    /// What came of a [`Shell::act`].
+    Acted {
+        /// The serial of the request.
+        serial: u32,
+        /// What came of it.
+        outcome: Acted,
+    },
+    /// The AI clients' calls to the desktop come over this connection, and no
+    /// more over the one given before.
+    Calls(Connection),
 }
 
 impl Hears for Told {
@@ -117,6 +143,14 @@ impl Hears for Told {
                 Some(Told::NotLaunched { token: *token, why: string(words) })
             }
             (
+                manager::OPENS_FOR,
+                [Argument::Uint(token), Argument::Uint(pressed), Argument::Str(Some(activation))],
+            ) => Some(Told::OpensFor {
+                token: *token,
+                pressed: *pressed != 0,
+                activation: string(activation),
+            }),
+            (
                 manager::COPY,
                 [
                     Argument::Uint(state),
@@ -127,6 +161,12 @@ impl Hears for Told {
             ) => {
                 let state = CopyState::of(*state)?;
                 Some(Told::Copy(Copy { state, number: *number, app: string(app), kinds: *kinds }))
+            }
+            (manager::ACTED, &[Argument::Uint(serial), Argument::Uint(outcome)]) => {
+                Some(Told::Acted { serial, outcome: Acted::of(outcome) })
+            }
+            (manager::CALLS, [Argument::Fd(connection)]) => {
+                Some(Told::Calls(Connection::of(connection)))
             }
             (manager::PASTED, &[Argument::Uint(outcome)]) => Pasted::of(outcome).map(Told::Pasted),
             (
@@ -266,9 +306,24 @@ impl Shell {
     pub fn area(&self) -> Result<Area, NotSent> {
         let heard = Arc::new(Heard::default());
         let args = [Argument::NewId(ObjectId::null())];
-        let makes = Some(Arc::new(AreaData(heard.clone())) as Arc<dyn ObjectData>);
+        let makes =
+            Some(Arc::new(AreaData(heard.clone(), Mutex::default())) as Arc<dyn ObjectData>);
         let object = request(&self.backend, &self.object, manager::GET_AREA, args, makes, None)?;
         Ok(Area { backend: self.backend.clone(), object, heard })
+    }
+
+    /// Asks for the bar of the pictures of the screen. One such object lives
+    /// at a time.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn shots(&self) -> Result<Shots, NotSent> {
+        let heard = Arc::new(Heard::default());
+        let args = [Argument::NewId(ObjectId::null())];
+        let makes = Some(heard.clone() as Arc<dyn ObjectData>);
+        let object = request(&self.backend, &self.object, manager::GET_SHOTS, args, makes, None)?;
+        Ok(Shots { backend: self.backend.clone(), object, heard })
     }
 
     /// Gives the picture behind the windows on `desktop` of the screen
@@ -328,6 +383,44 @@ impl Shell {
             Argument::Uint(serial),
         ];
         self.send(manager::LAUNCH, args)
+    }
+
+    /// Asks how the launcher `launcher` opens, which the desktop starts for
+    /// the confined app `app`, or for a program outside a sandbox if that is
+    /// empty, by the activation token `press`, if one came.
+    /// [`Told::OpensFor`] with `token` answers.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when an ID is over [`ID_MOST`] bytes or the token
+    /// over [`PRESS_MOST`], and [`NotSent::Gone`] when the connection is gone.
+    pub fn open_for(
+        &self,
+        token: u32,
+        launcher: &str,
+        app: &str,
+        press: &str,
+    ) -> Result<(), NotSent> {
+        if launcher.len().max(app.len()) > ID_MOST || press.len() > PRESS_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [Argument::Uint(token), text(launcher), text(app), text(press)];
+        self.send(manager::OPEN_FOR, args)
+    }
+
+    /// Asks how `launcher` opens, which the desktop is about to start itself
+    /// for the person's `serial`. [`Told::OpensFor`] with `token` answers.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the ID is over [`ID_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn open_here(&self, token: u32, launcher: &str, serial: u32) -> Result<(), NotSent> {
+        if launcher.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        let args = [Argument::Uint(token), text(launcher), Argument::Uint(serial)];
+        self.send(manager::OPEN_HERE, args)
     }
 
     /// Has `run`, a command of the person's own, started for the person's
@@ -399,6 +492,17 @@ impl Shell {
     /// When the connection is gone.
     pub fn take_picture(&self, of: Shot, serial: u32) -> Result<(), NotSent> {
         self.send(manager::TAKE_PICTURE, [Argument::Uint(of as u32), Argument::Uint(serial)])
+    }
+
+    /// Has the window server do what the person said yes to for an AI client
+    /// under `serial`, which came with the client's call. [`Told::Acted`]
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn act(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(manager::ACT, [Argument::Uint(serial)])
     }
 
     /// Has the copy `number` written into `pipe` as the one `kind`, a bit
@@ -605,6 +709,24 @@ impl Surface {
         Ok(())
     }
 
+    /// Leaves `boxes` of the surface out of pictures from its next commit, in
+    /// place of those that were: each a place of the surface, and when. All
+    /// of them are sent, as a surface with more than there may be is left
+    /// out whole.
+    ///
+    /// # Errors
+    ///
+    /// When the object is gone.
+    pub fn leave_out(&self, boxes: &[(Boxed, When)]) -> Result<(), NotSent> {
+        self.send(surface::CLEAR_LEFT_OUT, [])?;
+        for ((x, y, width, height), when) in boxes.iter().take(LEFT_OUT_MOST + 1) {
+            let (at, size) = ([*x, *y].map(Argument::Int), [*width, *height].map(Argument::Uint));
+            let when = [Argument::Uint(*when as u32)];
+            self.send(surface::LEAVE_OUT, at.into_iter().chain(size).chain(when))?;
+        }
+        Ok(())
+    }
+
     /// What answers the surface's configure events, for a thread that draws
     /// it beside the one that has it.
     pub fn acks(&self) -> SurfaceAcks {
@@ -612,9 +734,12 @@ impl Surface {
     }
 }
 
+/// A box of a surface: its place, and its width and height.
+pub type Boxed = (i32, i32, u32, u32);
+
 /// The box `place` and a `strength`, as the requests that take both have
 /// them.
-fn boxed((x, y, width, height): (i32, i32, u32, u32), strength: u32) -> [Arg; 5] {
+fn boxed((x, y, width, height): Boxed, strength: u32) -> [Arg; 5] {
     let uint = Argument::Uint;
     let strength = strength.min(WHOLE);
     [Argument::Int(x), Argument::Int(y), uint(width), uint(height), uint(strength)]
@@ -662,10 +787,14 @@ pub enum AreaTold {
         /// How many more do.
         more: u32,
     },
+    /// These apps see a screen or a window, the one that began first first.
+    Captures(Vec<Capturing>),
 }
 
-/// What hears an [`Area`]'s events: one of them hands over a descriptor.
-struct AreaData(Arc<Heard<AreaTold>>);
+/// What hears an [`Area`]'s events: one of them hands over a descriptor. The
+/// apps that capture are gathered until the window server said that those are
+/// all.
+struct AreaData(Arc<Heard<AreaTold>>, Mutex<Vec<Capturing>>);
 
 impl ObjectData for AreaData {
     fn event(
@@ -681,6 +810,24 @@ impl ObjectData for AreaData {
             (area::NO_NOTIFICATIONS, None, None) => AreaTold::NoNotifications,
             (area::ACTING, Some(Argument::Str(Some(names))), Some(Argument::Uint(more))) => {
                 AreaTold::Acting { names: string(&names).lines().map(Into::into).collect(), more }
+            }
+            (area::CAPTURE, Some(Argument::Str(Some(app))), Some(Argument::Str(Some(name)))) => {
+                if let (
+                    Some(Argument::Uint(kind)),
+                    Some(Argument::Uint(number)),
+                    Some(Argument::Str(Some(title))),
+                ) = (args.next(), args.next(), args.next())
+                    && let Some(sees) = Sees::of(kind, number, string(&title))
+                {
+                    let mut apps = locked(&self.1);
+                    if apps.len() < CAPTURING_MOST {
+                        apps.push(Capturing { app: string(&app), name: string(&name), sees });
+                    }
+                }
+                return None;
+            }
+            (area::CAPTURES, None, None) => {
+                AreaTold::Captures(core::mem::take(&mut *locked(&self.1)))
             }
             _ => return None,
         };
@@ -740,12 +887,173 @@ impl Area {
         self.send(area::SHOW_CLIENTS, [Argument::Uint(serial)])
     }
 
+    /// Ends all that the app `app` captures, for the input event of
+    /// `serial`.
+    ///
+    /// # Errors
+    ///
+    /// [`NotSent::TooLong`] when the ID is over [`ID_MOST`] bytes, and
+    /// [`NotSent::Gone`] when the connection is gone.
+    pub fn stop_capture(&self, app: &str, serial: u32) -> Result<(), NotSent> {
+        if app.len() > ID_MOST {
+            return Err(NotSent::TooLong);
+        }
+        self.send(area::STOP_CAPTURE, [text(app), Argument::Uint(serial)])
+    }
+
     fn send<const N: usize>(&self, opcode: u16, args: [Arg; N]) -> Result<(), NotSent> {
         request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
     }
 }
 
 impl Drop for Area {
+    fn drop(&mut self) {
+        // A connection that is gone took the object with it.
+        let _ = self.send(DESTROY, []);
+    }
+}
+
+/// What the window server told of a picture of the screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShotsTold {
+    /// The person marks one, with these choices: the bar shows on this
+    /// screen.
+    Bar(ScreenId, ShotChoices),
+    /// They mark no more.
+    NoBar,
+    /// This one was taken, to be shown small.
+    Taken(ShotTaken),
+    /// The file of the picture with this number is at this path, or could
+    /// not be written.
+    Saved(u32, Option<String>),
+    /// The one with this number shows no more.
+    PutAway(u32),
+}
+
+/// The bytes that the sealed memory file `file` holds, if they can be read.
+fn held_in(file: &OwnedFd) -> Option<Arc<Vec<u8>>> {
+    let mut file = File::from(file.try_clone().ok()?);
+    let mut bytes = Vec::new();
+    // The window server may have read it, on the descriptor that both share.
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_to_end(&mut bytes).ok()?;
+    Some(Arc::new(bytes))
+}
+
+/// The picture that the event `taken` with `args` tells of.
+fn taken_of(args: &[Argument<ObjectId, OwnedFd>]) -> Option<ShotTaken> {
+    let [
+        Argument::Uint(number),
+        Argument::Object(output),
+        Argument::Uint(width),
+        Argument::Uint(height),
+        Argument::Fd(small),
+        Argument::Fd(picture),
+        Argument::Str(Some(path)),
+    ] = args
+    else {
+        return None;
+    };
+    Some(ShotTaken {
+        number: *number,
+        screen: output.into(),
+        size: (*width, *height),
+        small: held_in(small)?,
+        png: held_in(picture)?,
+        path: string(path),
+    })
+}
+
+impl Hears for ShotsTold {
+    fn of(opcode: u16, args: &[Argument<ObjectId, OwnedFd>]) -> Option<ShotsTold> {
+        match (opcode, args) {
+            (
+                shots::BAR,
+                [
+                    Argument::Object(output),
+                    Argument::Uint(of),
+                    Argument::Uint(delay),
+                    Argument::Uint(pointer),
+                    Argument::Uint(shadow),
+                    Argument::Uint(stays),
+                ],
+            ) => {
+                let (of, delay) = (Shot::of(*of)?, *delay);
+                let [pointer, shadow, stays] = [pointer, shadow, stays].map(|is| *is != 0);
+                let choices = ShotChoices { of, delay, pointer, shadow, stays };
+                Some(ShotsTold::Bar(output.into(), choices))
+            }
+            (shots::NO_BAR, []) => Some(ShotsTold::NoBar),
+            (shots::TAKEN, args) => taken_of(args).map(ShotsTold::Taken),
+            (shots::SAVED, [Argument::Uint(number), Argument::Str(Some(path))]) => {
+                let path = Some(string(path)).filter(|path| !path.is_empty());
+                Some(ShotsTold::Saved(*number, path))
+            }
+            (shots::PUT_AWAY, [Argument::Uint(number)]) => Some(ShotsTold::PutAway(*number)),
+            _ => None,
+        }
+    }
+}
+
+/// The bar of the pictures of the screen. Dropping it has the window server
+/// draw its own.
+#[derive(Debug)]
+pub struct Shots {
+    backend: Backend,
+    object: ObjectId,
+    heard: Arc<Heard<ShotsTold>>,
+}
+
+impl Shots {
+    /// What the window server told since this was last asked, in its order.
+    pub fn told(&self) -> Vec<ShotsTold> {
+        self.heard.take()
+    }
+
+    /// Chooses `choice` for the picture, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn choose(&self, choice: ShotChoice, serial: u32) -> Result<(), NotSent> {
+        let (choice, value) = choice.written();
+        self.send(shots::CHOOSE, [choice, value, serial].map(Argument::Uint))
+    }
+
+    /// Takes the picture, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn take(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(shots::TAKE, [Argument::Uint(serial)])
+    }
+
+    /// Takes none, for the input event of `serial`.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn leave(&self, serial: u32) -> Result<(), NotSent> {
+        self.send(shots::LEAVE, [Argument::Uint(serial)])
+    }
+
+    /// Has the file of the picture `number` written now, for the input event
+    /// of `serial`: [`ShotsTold::Saved`] answers.
+    ///
+    /// # Errors
+    ///
+    /// When the connection is gone.
+    pub fn save(&self, number: u32, serial: u32) -> Result<(), NotSent> {
+        self.send(shots::SAVE, [number, serial].map(Argument::Uint))
+    }
+
+    fn send<const N: usize>(&self, opcode: u16, args: [Arg; N]) -> Result<(), NotSent> {
+        request(&self.backend, &self.object, opcode, args, None, None).map(|_| ())
+    }
+}
+
+impl Drop for Shots {
     fn drop(&mut self) {
         // A connection that is gone took the object with it.
         let _ = self.send(DESTROY, []);
@@ -957,6 +1265,9 @@ impl Window {
                 self.progress = (Progress::of(kind).unwrap_or_default(), done.min(WHOLE));
             }
             (window::BADGE, &[Argument::Uint(count)]) => self.badge = count,
+            (window::NUMBER, &[Argument::Uint(high), Argument::Uint(low)]) => {
+                self.number = long(high, low);
+            }
             _ => {}
         }
     }
@@ -1465,6 +1776,24 @@ mod tests {
     }
 
     #[test]
+    fn what_came_of_a_clients_acts_is_told_and_a_later_outcome_is_a_refusal() {
+        let (backend, _theirs) = connected();
+        let heard = Arc::new(Heard::<Told>::default());
+        for args in [[7, 0], [8, 3], [9, 77]] {
+            heard.clone().event(&backend, event(manager::ACTED, uints(&args)));
+        }
+        let acted = |serial, outcome| Told::Acted { serial, outcome };
+        assert_eq!(
+            heard.take(),
+            [acted(7, Acted::Done), acted(8, Acted::NotOpened), acted(9, Acted::Refused)]
+        );
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        heard.clone().event(&backend, event(manager::CALLS, vec![Argument::Fd(ours.into())]));
+        let [Told::Calls(calls)] = &heard.take()[..] else { panic!("no connection") };
+        assert!(calls.take().is_some() && calls.take().is_none());
+    }
+
+    #[test]
     fn a_key_the_desktop_does_not_know_is_passed_over() {
         let key = |kind: u32, phase: u32, number: i32| {
             let args = vec![
@@ -1535,6 +1864,8 @@ mod tests {
         one.hear(window::GROUP, &uints(&[4]));
         one.hear(window::PROGRESS, &uints(&[Progress::Normal as u32, 420]));
         one.hear(window::BADGE, &uints(&[12]));
+        one.hear(window::NUMBER, &uints(&[1, 2]));
+        assert_eq!(one.number, (1 << 32) + 2);
         assert_eq!((one.group, one.progress, one.badge), (4, (Progress::Normal, 420), 12));
         one.hear(window::PROGRESS, &uints(&[99, 7000]));
         assert_eq!(one.progress, (Progress::None, WHOLE));

@@ -574,9 +574,12 @@ fn app_reach(
 }
 
 /// What every app of the person's reaches of the file, from what each
-/// one's sandbox has whatever it is given ([`run::ALWAYS`]).
+/// one's sandbox has whatever it is given ([`run::ALWAYS`] and
+/// [`run::fonts`]).
 fn every_app_reach(way: &Way, who: &Who) -> Option<(Can, String)> {
-    run::ALWAYS.iter().find_map(|&(folder, write)| {
+    let fonts = run::fonts();
+    let fonts = fonts.iter().map(|folder| (folder.as_str(), false));
+    run::ALWAYS.iter().copied().chain(fonts).find_map(|(folder, write)| {
         let depth = way.depth_of(Path::new(folder))?;
         let can = Can { read: true, write }.and(way.can(who, depth));
         can.any().then(|| (can, format!("{folder}, which every app sees")))

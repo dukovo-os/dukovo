@@ -537,17 +537,25 @@ fn folders(inputs: &Inputs<'_>, view: &mut View) -> Result<(), String> {
             last.under = (last.locked && !whole) || on_top.any(|at| within(at, &folder.path));
         }
         for place in shown.into_iter().filter(|_| !whole) {
-            if !place.way {
+            if !place.how.is_way() {
                 view.mount(&place.at, "dukovo", false);
             }
             view.attaches.push(Attach {
                 at: place.at,
                 source: Source::Person(place.from),
-                write: place.way,
-                under: place.way,
+                write: place.how.is_way(),
+                under: place.how.is_under(),
                 locked: true,
             });
         }
+    }
+    // The home has it, in a folder that a bundle's program reads alone.
+    let is_held = view.attaches.iter().any(|attach| {
+        attach.under && !attach.write && attach.at != inputs.data && within(inputs.data, &attach.at)
+    });
+    if inputs.whole_home && is_held && !handed(inputs.data) {
+        view.mount(inputs.data, "dukovo", true);
+        view.attach(inputs.data, Source::Person(inputs.data.into()), true);
     }
     if let Some(bundle) = apart {
         view.mount(bundle, "dukovo", false);
@@ -1108,10 +1116,13 @@ mod tests {
     fn a_home_given_whole_has_what_the_desktop_goes_by_on_top_to_read_alone() {
         let folder = std::env::temp_dir().join(format!("linux-view-{}", std::process::id()));
         std::fs::create_dir_all(folder.join(".config")).unwrap();
+        std::fs::create_dir_all(folder.join("app-data/codium")).unwrap();
         std::fs::write(folder.join(".config/desktop.json"), "{}").unwrap();
         let folder = folder.canonicalize().unwrap();
         let home = folder.to_str().unwrap().to_string();
-        let mut facts = Run { home: home.clone(), whole_home: true, started_in: None, ..run() };
+        let data = format!("{home}/app-data/codium");
+        let mut facts =
+            Run { home: home.clone(), data, whole_home: true, started_in: None, ..run() };
         let alone = facts.plan().unwrap();
         facts.guarded = Guarded::of(&home);
         let view = facts.plan().unwrap();
@@ -1135,6 +1146,13 @@ mod tests {
         let (third, source, how) = of(&view, "/.config/desktop.json").unwrap();
         assert_eq!((source, how), (given(format!("{home}/.config/desktop.json")), read_alone));
         assert!(first < second && second < third);
+        // The apps' data is read alone, with the program's own on top.
+        let (outer, source, how) = of(&view, "/app-data").unwrap();
+        assert_eq!((source, how), (given(format!("{home}/app-data")), (false, true, true)));
+        let (inner, source, how) = of(&view, "/app-data/codium").unwrap();
+        let own = given(format!("{home}/app-data/codium"));
+        assert_eq!((source, how), (own, (true, false, false)));
+        assert!(outer < inner);
         // One that is not there is held as well.
         let (_, source, how) = of(&view, "/.config/windowd.json").unwrap();
         assert_eq!((source, how), (given("/devices/null".into()), read_alone));

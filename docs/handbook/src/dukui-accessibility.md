@@ -17,8 +17,9 @@ and let a test hold the window to these rules.
 ## Names and descriptions
 
 A button or a toggle takes its name from its command. What has no words
-needs one. `.accessible_name(..)` names a field or a list with no visible
-label. `.description(..)` adds what a name leaves out, such as a row's
+needs one. `.accessible_name(..)` names a field with no visible label, and
+every list, grid and table, also under a heading: say what it holds, such as
+"Files". `.description(..)` adds what a name leaves out, such as a row's
 preview. `icon(name, description)` takes the words a screen reader reads; a
 decorative picture is left unread.
 
@@ -31,6 +32,16 @@ focus, `cx.announce(text)` tells a screen reader:
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:announce}}
+```
+
+Words that show and change need no call. `.live(Politeness::Polite)` on the
+element has the screen reader say them as they change, after what it is
+saying; `Assertive` says them at once, also as they first show, and is for
+errors. Polite words of one element are heard once a second at the most, the
+newest ones.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:live}}
 ```
 
 ## Keyboard and touch
@@ -63,13 +74,19 @@ What you draw yourself uses the theme's colors and reads
 {{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:motion}}
 ```
 
+Two more choices need nothing from an app that uses the widgets. A person who asks for more time
+gets three times as long with tips and notes that go by themselves; `timeout(base)` gives yours the
+same. A person who has the arrow keys follow the order of mixed-direction text gets that in every
+text field.
+
 ## The check
 
 `check_accessibility()` in a test, and the Accessibility panel of the
-[inspector](dukui-inspector.md), apply the same rules. Every control has a
-name and room for a finger, every image and icon that is read has a
-description, a name holds the label it shows, names tell controls apart, and
-the keyboard reaches every control and every drag.
+[inspector](dukui-inspector.md), apply the same rules. Every list, grid and
+table has a name, every control has a name and room for a finger, every
+image and icon that is read has a description, a name holds the label it
+shows, names tell controls apart, and the keyboard reaches every control and
+every drag.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/accessibility.rs:check}}
@@ -87,4 +104,4 @@ it at large text and in high contrast.
   a named element, or name them differently. Rows of a list, tree or table
   and cells of a grid are told apart by their places.
 - A screen reader says nothing after a change: nothing moved the focus.
-  Call `cx.announce`.
+  Make the words that changed `.live(..)`, or call `cx.announce`.

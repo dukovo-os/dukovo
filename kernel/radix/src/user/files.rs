@@ -44,6 +44,7 @@ use radix_klog::info;
 use radix_linux::notify::{IN_ACCESS, IN_ATTRIB, IN_MODIFY};
 use radix_mm::{Flags, HEAP};
 use radix_net::ports::Ranges;
+use radix_net::subnet::RESOLVER_PORT;
 use radix_vfs::attributes;
 use radix_vfs::mount::{Location, Mount, OpenFlags as VfsOpen};
 use radix_vfs::view::AttachFlags;
@@ -4292,9 +4293,11 @@ fn description_owner(
 /// machine itself.
 ///
 /// A network space's capability reaches the space's own addresses and its
-/// segments' with the send right, and the machine and what lies beyond it,
-/// through a gateway or out, as the rights of the capability the space
-/// was made from do (ADRs 0638, 0943).
+/// segments' with the send right, and what lies beyond the machine, through
+/// a gateway or out, as the rights of the capability the space was made
+/// from do (ADRs 0638, 0943). To a space the machine is one more computer
+/// beside it, so its own addresses need the local right too (ADR 1311): but
+/// for port 53 of a gateway, which is the machine's resolver.
 fn network_to(
     user: &UserRef,
     slot: u32,
@@ -4320,9 +4323,18 @@ fn network_to(
                 | Routed::Lan(_)
                 | Routed::Gateway(_, None)
                 | Routed::Unreachable => return Ok(authority),
+                Routed::Gateway(_, Some(_)) if to.port() == RESOLVER_PORT => {
+                    (space.authority().rights, Reach::Own)
+                }
                 // The gateway carries it to the machine itself.
-                Routed::Gateway(_, Some(_)) => (space.authority().rights, Reach::Own),
-                Routed::Outside(_) => (space.authority().rights, net::reach(to.ip())),
+                Routed::Gateway(_, Some(_)) => (space.authority().rights, Reach::Local),
+                Routed::Outside(_) => {
+                    let reach = match net::reach(to.ip()) {
+                        Reach::Own => Reach::Local,
+                        reach => reach,
+                    };
+                    (space.authority().rights, reach)
+                }
             }
         }
     };

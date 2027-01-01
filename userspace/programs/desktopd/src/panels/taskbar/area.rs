@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! The notification area: on the main screen the signs of the AI clients
-//! that act, the volumes there are, the network, the sound, the battery and
+//! The notification area: on the main screen the signs of the apps that see
+//! the screen and of the AI clients that act, the volumes there are, the network, the sound, the battery and
 //! the notifications, and the clock on every one. In a column the signs lie
 //! under each other, and the clock in short lines. The network, the sound
 //! and the battery can be hidden, and show again behind a chevron.
@@ -145,6 +145,25 @@ fn star(ink: Ink) -> Element<TaskbarCommand> {
         }
         path.close();
         painter.fill(&path, color);
+    })
+    .into_element()
+}
+
+/// The sign of the apps that see the screen in `ink`: a screen with a dot in
+/// it, as of a camera that runs.
+fn seen(ink: Ink) -> Element<TaskbarCommand> {
+    let dot = match ink {
+        Ink::Light => Color::rgb8(255, 120, 90),
+        Ink::Dark => Color::rgb8(176, 32, 16),
+    };
+    canvas(move |painter, cx| {
+        let unit = cx.size().width / MARK;
+        let screen =
+            Rect::new(Point::new(1.5 * unit, 2.5 * unit), Size::new(13.0 * unit, 9.0 * unit));
+        painter.stroke(&RoundedRect::new(screen, 1.5 * unit), ink.color(), &StrokeStyle::new(unit));
+        let foot = Rect::new(Point::new(5.0 * unit, 13.0 * unit), Size::new(6.0 * unit, unit));
+        painter.fill(&foot, ink.color());
+        painter.fill(&Circle::new(Point::new(8.0 * unit, 7.0 * unit), 2.5 * unit), dot);
     })
     .into_element()
 }
@@ -366,7 +385,7 @@ impl Taskbar {
                 .context_menu(volumes_menu(quick.volumes()))
                 .key("volumes")
         });
-        let before = [more, self.ai(on), volumes].into_iter().flatten();
+        let before = [more, self.seen_by(on), self.ai(on), volumes].into_iter().flatten();
         before.chain(shown).chain([self.bell(desk, on).key("bell")]).collect()
     }
 
@@ -382,6 +401,24 @@ impl Taskbar {
             .tooltip(t!("hidden-signs"))
             .context_menu(context_menu![choose_icons(desk)])
             .key("hidden signs")
+    }
+
+    /// The mark of the apps that see the screen, with their number when there
+    /// is more than one, which opens the list of them. Any of them may have
+    /// the taskbar in what it is given, so it names none: the list does
+    /// ([`super::super::captures`]).
+    fn seen_by(&self, on: On) -> Option<Element<TaskbarCommand>> {
+        let count = self.captures.len();
+        let beside = (count > 1).then(|| Text::data(&count.to_string()));
+        let said = t!("captures", count = count);
+        let mark = plate(Face::Tray, said.clone(), TaskbarCommand::Captures)
+            .in_points(point())
+            .either()
+            .holds([marked(on, seen, beside.as_ref())])
+            .height(fixed(on.1))
+            .tooltip(said);
+        let mark = if beside.is_some() { mark } else { mark.width(fixed(PLACE.width)) };
+        (count > 0).then(|| mark.key("captures"))
     }
 
     /// The mark of the AI clients that act: the sign, and for [`NAMED_FOR`]

@@ -167,8 +167,12 @@ impl Profile {
                 "strip=\"none\"",
                 "package.\"*\".debug=false",
             ],
-            Profile::Release => &[],
-            Profile::Reproducible => &["inherits=\"release\""],
+            // The lines of its code, which `dukovo pack` keeps as symbols
+            // and takes out of the program that it ships.
+            Profile::Release => &["debug=\"line-tables-only\"", "strip=\"none\""],
+            Profile::Reproducible => {
+                &["inherits=\"release\"", "debug=\"line-tables-only\"", "strip=\"none\""]
+            }
         }
     }
 

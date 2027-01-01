@@ -420,7 +420,7 @@ impl Prompts {
                 // astray, and its asker asks itself.
                 Some(
                     Prompt::ScreenAsk { id, .. }
-                    | Prompt::ScreenFiles { id, .. }
+                    | Prompt::ScreenPlan { id, .. }
                     | Prompt::ScreenDrive { id, .. }
                     | Prompt::ScreenChoose { id, .. },
                 ) => answer(id, Prompted::Elsewhere),

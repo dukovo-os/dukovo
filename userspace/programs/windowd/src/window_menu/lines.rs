@@ -19,6 +19,9 @@ use crate::windows::{Framed, elevated};
 /// over its pictures.
 pub const LAYOUTS: &str = "Put it in a layout";
 
+/// What the line says that keeps a window out of captures.
+const KEEP_OUT: &str = "Keep out of recordings and sharing";
+
 /// What the line that opens the menu of desktops says, and that menu to
 /// the screen reader. The menu of screens has its own.
 pub(super) const DESKTOPS: &str = "Move to desktop";
@@ -45,6 +48,9 @@ pub enum Does {
     /// Hides the contents of its application's windows in previews, or no
     /// longer.
     Hide(bool),
+    /// Keeps its application's windows out of what apps record and share, or
+    /// no longer.
+    KeepOut(bool),
     /// Has its application share the title bar, or not.
     SharesBar(bool),
     /// Takes a picture of it, with its contents.
@@ -185,6 +191,13 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         // A program that hides its window itself is not overruled.
         turns("Hide contents in previews", hides || own, Does::Hide, own || app.is_none()),
     ]);
+    // An elevated window is in no picture, and what hides its contents is in
+    // none of others' whatever the person says here.
+    if !elevated(window) {
+        let never = shell.windows.private(window);
+        let kept = app.as_deref().is_some_and(|app| shell.windows.kept_out.contains(app));
+        lines.push(turns(KEEP_OUT, kept || never, Does::KeepOut, never || app.is_none()));
+    }
     // Only a program that asks to share the title bar has one to be taken
     // from it, and an elevated program's is never shared.
     if let Some(app) = app.filter(|_| TitleBar::of(window).asked() && !elevated(window)) {
@@ -192,8 +205,7 @@ pub(super) fn lines(shell: &Shell, framed: &Framed) -> Lines {
         let shares = |full: bool| Does::SharesBar(!full);
         lines.push(turns("Full title bar for this app", full, shares, false));
     }
-    // An elevated window is in no picture, and one that hides its contents
-    // is taken from here alone.
+    // One that hides its contents is taken from here alone.
     if !elevated(window) {
         let its = (!hides && !own).then(|| keys("picture_window", "Alt+Print")).flatten();
         let picture = line("Take a picture of it", Does::Picture, false);

@@ -32,7 +32,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::Clock;
-use super::quiet::{Hand, Quieting};
+use super::quiet::{Hand, Quieting, Turn};
 use super::senders::Owner;
 use super::times::{DAY, Due, Timed, take_due};
 use crate::util;
@@ -63,6 +63,10 @@ const GROUPS_MAX: usize = 256;
 /// all that is said of each sender, it stays below
 /// [`notifications::LINE_MAX`].
 const NAMES_MAX: usize = 7 * 1024;
+
+/// What the line of the settings has of a kind that is off beside its ID,
+/// with its part of the list that it stands in.
+const KIND_MORE: usize = 8;
 
 /// A sender's notifications beyond this many in [`CROWD_TIME`] show no
 /// banner.
@@ -140,6 +144,7 @@ struct KeptFile {
 struct SettingsFile {
     settings: Settings,
     hand: Option<Hand>,
+    turn: Option<Turn>,
     asked: BTreeMap<Group, u8>,
     cleared: BTreeSet<u64>,
     seen: BTreeSet<u64>,
@@ -200,9 +205,10 @@ impl Store {
     /// Reads the account's store in `folder`, whose pictures are in `live`
     /// when they are not to be on the disk.
     pub fn read(folder: PathBuf, live: PathBuf, clock: Clock, zone: &TimeZone) -> Store {
-        let SettingsFile { mut settings, hand, asked, cleared, seen } =
+        let SettingsFile { mut settings, hand, turn, asked, cleared, seen } =
             read_or_set_aside(&folder, SETTINGS_FILE);
         settings.do_not_disturb.now = None;
+        settings.do_not_disturb.turned = None;
         settings.apps.entry(Group::System).or_default().may_be_critical = true;
         let mut store = Store {
             folder,
@@ -213,7 +219,7 @@ impl Store {
             timed: Vec::new(),
             soonest: None,
             settings,
-            quiet: Quieting { hand, ..Quieting::default() },
+            quiet: Quieting { hand, turn, ..Quieting::default() },
             asked,
             crowds: HashMap::new(),
             held: 0,
@@ -438,7 +444,7 @@ impl Store {
     }
 
     /// How `note` of `owner`'s shows to the account, or none if the person
-    /// wants none of the sender's; counts it.
+    /// wants none of the sender's or none of its kind; counts it.
     pub fn shows(
         &mut self,
         note: &Notification,
@@ -448,10 +454,12 @@ impl Store {
     ) -> Option<Showing> {
         let group = note.group();
         let (now, critical) = (clock.now, note.urgency == Urgency::Critical);
-        let show = self.app(&group, clock).show;
+        let chosen = self.app(&group, clock);
+        let show = chosen.show;
         // The system's critical ones show whatever is chosen.
         let show = if critical && group == Group::System { Some(Show::Banner) } else { show };
-        if show == Some(Show::Off) {
+        let is_off = note.kind.as_ref().is_some_and(|kind| chosen.kinds_off.contains(kind));
+        if show == Some(Show::Off) || is_off {
             return None;
         }
         let asks = show.is_none() && matches!(group, Group::App(_)) && self.asks(&group, clock);
@@ -497,7 +505,7 @@ impl Store {
         }
         while !self.has_room_for(group) {
             let idle = |(group, app): (&Group, &App)| {
-                let chosen = app.show.is_some() || !app.critical;
+                let chosen = app.show.is_some() || !app.critical || !app.kinds_off.is_empty();
                 let kept = self.kept.iter().any(|kept| kept.note.group() == *group);
                 (!chosen && !kept && *group != Group::System).then(|| group.clone())
             };
@@ -514,9 +522,16 @@ impl Store {
 
     /// Whether the settings can name `group` as well.
     fn has_room_for(&self, group: &Group) -> bool {
-        let bytes = |group: &Group| group.to_string().len();
-        let names: usize = self.settings.apps.keys().map(bytes).sum();
-        self.settings.apps.len() < GROUPS_MAX && names + bytes(group) <= NAMES_MAX
+        let names = self.names() + group.to_string().len();
+        self.settings.apps.len() < GROUPS_MAX && names <= NAMES_MAX
+    }
+
+    /// How many bytes the settings have of names, of senders and of their
+    /// kinds that are off.
+    fn names(&self) -> usize {
+        let apps = &self.settings.apps;
+        let kinds = apps.values().flat_map(|app| &app.kinds_off).map(|kind| kind.len() + KIND_MORE);
+        apps.keys().map(|group| group.to_string().len()).chain(kinds).sum()
     }
 
     /// Whether another one of the app `group` asks the person about it.
@@ -563,12 +578,22 @@ impl Store {
         let mut gone = Vec::new();
         let quiet = &mut self.settings.do_not_disturb;
         match change {
-            Change::DoNotDisturb(to) => self.quiet.switch(to, quiet, clock.seconds(), zone),
+            Change::DoNotDisturb(to) => {
+                self.quiet.turns(to, None, quiet, (clock.seconds(), zone));
+            }
+            Change::DoNotDisturbFor { to, client } => {
+                self.quiet.turns(to, Some(client), quiet, (clock.seconds(), zone));
+            }
+            Change::DoNotDisturbBack => {
+                if !self.quiet.turns_back() {
+                    return Err("do not disturb was not turned by hand since".into());
+                }
+            }
             Change::Schedule(mut schedule) => {
                 schedule.as_ref().map_or(Ok(()), notifications::Schedule::check)?;
                 if matches!(self.quiet.hand, Some(Hand::Off(_))) {
                     // It was off for a stretch of the old schedule.
-                    self.quiet.hand = None;
+                    (self.quiet.hand, self.quiet.turn) = (None, None);
                 }
                 if let Some(schedule) = &mut schedule {
                     // As many as were sent would be kept and told.
@@ -592,9 +617,35 @@ impl Store {
                 return Err("the system's critical notifications always count as such".into());
             }
             Change::Critical { app, on } => self.chosen(&app, clock)?.critical = on,
+            Change::Kind { app, kind, on } => self.set_kind(&app, kind, on, clock)?,
         }
         self.changed(clock).settings = true;
         Ok(gone)
+    }
+
+    /// Has the notices of `group` that are of `kind` come, or not.
+    fn set_kind(
+        &mut self,
+        group: &Group,
+        kind: String,
+        on: bool,
+        clock: Clock,
+    ) -> Result<(), String> {
+        notifications::check_kind(&kind)?;
+        if !matches!(group, Group::App(_)) {
+            return Err("only an app has kinds of notices".into());
+        }
+        let has_room = self.names() + kind.len() + KIND_MORE <= NAMES_MAX;
+        let app = self.chosen(group, clock)?;
+        if on {
+            app.kinds_off.remove(&kind);
+        } else if !app.kinds_off.contains(&kind) {
+            if !has_room || app.kinds_off.len() >= notifications::KINDS_MAX {
+                return Err("the settings have no room for another kind of notices".into());
+            }
+            app.kinds_off.insert(kind);
+        }
+        Ok(())
     }
 
     /// The settings of `group`, for the person to change.
@@ -646,7 +697,9 @@ impl Store {
     /// The settings, with what holds at `at` by them.
     pub fn settings(&self, at: i64, zone: &TimeZone) -> Settings {
         let mut settings = self.settings.clone();
-        settings.do_not_disturb.now = self.quiet.now(&settings.do_not_disturb, at, zone);
+        let now = self.quiet.now(&settings.do_not_disturb, at, zone);
+        settings.do_not_disturb.turned = self.quiet.turned(now.is_some(), at);
+        settings.do_not_disturb.now = now;
         settings
     }
 
@@ -775,9 +828,11 @@ impl Store {
         if unwritten.settings {
             let mut settings = self.settings.clone();
             settings.do_not_disturb.now = None;
-            let (hand, asked) = (self.quiet.hand, self.asked.clone());
+            settings.do_not_disturb.turned = None;
+            let (hand, turn) = (self.quiet.hand, self.quiet.turn.clone());
+            let asked = self.asked.clone();
             let (cleared, seen) = (self.cleared.clone(), self.seen.clone());
-            let file = SettingsFile { settings, hand, asked, cleared, seen };
+            let file = SettingsFile { settings, hand, turn, asked, cleared, seen };
             written = self.write_json(SETTINGS_FILE, &file, true);
         }
         if unwritten.kept && on_the_disk {

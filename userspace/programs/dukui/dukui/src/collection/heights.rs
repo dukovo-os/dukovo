@@ -37,6 +37,25 @@ impl Heights {
         Heights { count, estimate: estimate.max(0.0), tree: None }
     }
 
+    /// Rows of the heights `heights`, each finite, in time in proportion to
+    /// their number: measured one after another each takes a walk up the
+    /// tree.
+    pub(crate) fn of(heights: impl ExactSizeIterator<Item = f64>, estimate: f64) -> Heights {
+        let mut rows = Heights::new(heights.len(), estimate);
+        let mut tree = vec![0.0; rows.count + 1];
+        for (index, height) in heights.enumerate() {
+            let at = index + 1;
+            tree[at] += height.max(0.0) - rows.estimate;
+            // The node that covers this one has all of it now.
+            let around = at + at.isolate_lowest_one();
+            if around <= rows.count {
+                tree[around] += tree[at];
+            }
+        }
+        rows.tree = Some(tree);
+        rows
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.count
     }
@@ -225,6 +244,24 @@ mod tests {
             assert_eq!(rows.at(top), index);
             assert_eq!(rows.at(top + height / 2.0), index);
             top += height;
+        }
+    }
+
+    #[test]
+    fn rows_made_at_once_are_as_those_measured_one_by_one() {
+        for count in [0, 1, 2, 7, 64, 257] {
+            let height = |index: usize| 6.0 + (index % 13) as f64 * 3.0;
+            let mut one_by_one = Heights::new(count, 18.0);
+            (0..count).for_each(|index| {
+                one_by_one.measure(index, height(index));
+            });
+            let mut at_once = Heights::of((0..count).map(height), 18.0);
+            for index in 0..=count {
+                assert_eq!(at_once.top(index), one_by_one.top(index), "{index} of {count}");
+            }
+            at_once.measure(count / 2, 100.0);
+            one_by_one.measure(count / 2, 100.0);
+            assert_eq!(at_once.total(), one_by_one.total());
         }
     }
 

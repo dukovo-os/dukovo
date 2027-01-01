@@ -4,14 +4,19 @@
 //! The pages run headless: each one checked and pictured, the command
 //! line, and a page keeping its state.
 
+use std::fs;
+use std::path::Path;
+
 use dukui::Idiom;
 use dukui::Standard;
-use dukui::access::Role;
+use dukui::access::{Action, Role};
+use dukui::format;
 use dukui::style::Scheme;
-use dukui::testing::{Explore, TestApp, Variants};
+use dukui::testing::{Explore, Modifiers, TestApp, Variants};
 use dukui::widget::Direction;
 
-use super::window::{Gallery, app};
+use super::code::PLACES;
+use super::window::app;
 use super::*;
 
 fn words(arguments: &[&str]) -> Start {
@@ -27,9 +32,15 @@ fn page_opens_at_a_known_name_only() {
 
 /// Each page with the couch idiom's larger controls, as a finger needs.
 #[test]
+fn the_window_is_titled_with_the_gallerys_name() {
+    let mut app = TestApp::new(app(PageName::Welcome));
+    assert_eq!(app.window(0).title(), "DukUI Gallery");
+}
+
+#[test]
 fn every_page_is_accessible() {
     for page in PageName::ALL {
-        let mut app = TestApp::showing(Gallery::new(page));
+        let mut app = TestApp::new(app(page));
         app.set_idiom(Idiom::Couch);
         app.resize(900, 1600);
         app.check_accessibility();
@@ -39,17 +50,161 @@ fn every_page_is_accessible() {
 #[test]
 fn every_page_looks_as_pictured() {
     let light = Variants::one(Scheme::Light, 100, Direction::LeftToRight);
-    let schemes = Variants::DEFAULT.union(light);
     for page in PageName::ALL {
-        let mut app = TestApp::showing(Gallery::new(page));
+        let mut app = TestApp::new(app(page));
         app.resize(800, 900);
-        app.snapshot_in(page.slug(), schemes);
+        app.snapshot(page.slug());
+        app.snapshot_in(page.slug(), light.as_checksums());
+        let title = format::in_words(&page.title());
+        let top = app.find(Role::Heading, &title).place();
+        app.turn_wheel(Role::Heading, &title, 1_000.0, Modifiers::NONE);
+        app.settle();
+        if app.find(Role::Heading, &title).place() != top {
+            app.snapshot(&format!("{}-end", page.slug()));
+        }
+    }
+}
+
+/// What the kit exports and a page cannot show, as it shows nothing by itself.
+const SHOW_NOTHING: [&str; 6] = [
+    // What a command copies: the page of lists calls it there.
+    "table_copy",
+    // An app's own layout, which looks as the app has it.
+    "layout",
+    // What holds a part of a window, as each page of the gallery is one.
+    "part",
+    "sample_rows",
+    "span",
+    "subscriptions",
+];
+
+/// The names in the braces after each `begins` in `source`.
+fn listed<'a>(source: &'a str, begins: &str) -> Vec<&'a str> {
+    let lists = source.split(begins).skip(1);
+    let names = lists.filter_map(|rest| rest.strip_prefix("::{")?.split('}').next());
+    names.flat_map(|names| names.split(',')).map(str::trim).collect()
+}
+
+/// The macros that the files below `folder` export.
+fn macros(folder: &Path, names: &mut Vec<String>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            macros(&path, names);
+        } else if path.extension().is_some_and(|end| end == "rs") {
+            let source = fs::read_to_string(&path).unwrap();
+            let exported = source.split("#[macro_export]").skip(1);
+            let named =
+                exported.filter_map(|rest| rest.split_once("macro_rules! ")?.1.split(' ').next());
+            names.extend(named.filter(|name| !name.starts_with("__")).map(str::to_owned));
+        }
+    }
+}
+
+/// What the kit gives an app to show, as its source lists it: the functions
+/// that it exports, those that an app names with their module, and the macros.
+fn public_controls() -> Vec<String> {
+    const GROUPS: [&str; 6] = ["collection", "controls", "dialog", "gesture", "layout", "popover"];
+    const MODULES: [&str; 3] = ["chart", "layout", "menu"];
+    let (kit, prelude) =
+        (include_str!("../../dukui/src/lib.rs"), include_str!("../../dukui/src/prelude.rs"));
+    let exported = GROUPS.iter().flat_map(|group| listed(kit, &format!("\npub use {group}")));
+    let named = MODULES.iter().flat_map(|one| listed(prelude, &format!("\npub use crate::{one}")));
+    let is_function = |name: &&str| name.starts_with(|first: char| first.is_ascii_lowercase());
+    let mut all: Vec<_> = exported.chain(named).filter(is_function).map(str::to_owned).collect();
+    // The last is one of the menus that every app has.
+    all.extend(["icon", "window"].map(str::to_owned));
+    macros(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../dukui/src"), &mut all);
+    all.sort();
+    all.dedup();
+    all.retain(|name| !SHOW_NOTHING.contains(&name.as_str()));
+    all
+}
+
+/// A control that is new in the kit needs a place on a page: write a `shown`
+/// for it where it belongs.
+#[test]
+fn every_public_control_has_a_place() {
+    let controls = public_controls();
+    for one in ["range_slider", "bar_mark", "check_item", "grid_auto", "status_bar"] {
+        assert!(controls.iter().any(|name| name == one), "{one} is not in {controls:?}");
+    }
+    let has_a_place = |control: &String| PLACES.iter().any(|place| place.uses(control));
+    let without: Vec<_> = controls.into_iter().filter(|one| !has_a_place(one)).collect();
+    assert_eq!(without, [""; 0], "no page of the gallery shows these");
+}
+
+#[test]
+fn every_caption_on_a_page_opens_its_own_code() {
+    let mut captions: Vec<_> = PLACES.iter().map(|place| place.caption).collect();
+    captions.sort_unstable();
+    let all = captions.len();
+    captions.dedup();
+    assert_eq!(captions.len(), all, "two places have one caption");
+    for page in PageName::ALL {
+        let mut app = TestApp::new(app(page));
+        for place in PLACES.iter().filter(|place| place.page == page) {
+            let caption = format::in_words(&place.words());
+            app.expect(Role::Link, &format!("Code: {caption}"));
+        }
+    }
+}
+
+#[test]
+fn a_control_is_found_by_its_name_and_shows_its_code() {
+    let mut app = TestApp::new(app(PageName::Buttons));
+    app.resize(800, 900);
+    app.click(Role::SearchField, "Look for a control");
+    app.type_text("range_slider");
+    app.expect(Role::Heading, "Sliders and progress");
+    app.expect_none(Role::ListItem, "Buttons");
+    app.click(Role::Link, "Code: Range slider, at least one year apart");
+    app.expect(Role::Link, "Hide code: Range slider, at least one year apart");
+    app.snapshot("found");
+    app.click(Role::SearchField, "Look for a control");
+    app.type_text(" zebra");
+    app.expect(Role::Heading, "Nothing found");
+    app.press("Ctrl+A");
+    app.press("Delete");
+    app.expect(Role::Heading, "Buttons");
+}
+
+#[test]
+fn the_first_page_leads_to_each_other() {
+    let mut app = TestApp::new(app(PageName::Welcome));
+    for page in PageName::ALL.into_iter().skip(1) {
+        let title = format::in_words(&page.title());
+        app.click(Role::Link, &title);
+        app.expect(Role::Heading, &title);
+        app.click(Role::ListItem, "Welcome");
+    }
+}
+
+/// Also with text at twice its size, where a long caption has two lines.
+#[test]
+fn each_link_to_the_code_stands_beside_its_caption() {
+    for direction in [Direction::LeftToRight, Direction::RightToLeft] {
+        let mut app = TestApp::new(app(PageName::Buttons));
+        app.set_direction(direction);
+        app.set_text_size(200);
+        app.resize(1000, 900);
+        let mut widths = Vec::new();
+        for place in PLACES.iter().filter(|place| place.page == PageName::Buttons) {
+            let words = format::in_words(&place.words());
+            let caption = app.find(Role::Label, &words).place().unwrap();
+            let link = app.find(Role::Link, &format!("Code: {words}")).place().unwrap();
+            assert!(link[1] < caption[1] + caption[3] && caption[1] < link[1] + link[3], "{words}");
+            widths.push(link[2]);
+        }
+        // Each side stands on a whole pixel.
+        let is_whole = |width: &i32| (width - widths[0]).abs() <= 1;
+        assert!(widths.iter().all(is_whole), "one is cut: {widths:?}");
     }
 }
 
 #[test]
 fn every_view_of_files_looks_as_pictured() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Files));
+    let mut app = TestApp::new(app(PageName::Files));
     app.resize(800, 900);
     for view in ["List", "Details", "Tiles", "Content"] {
         app.click(Role::RadioButton, view);
@@ -59,7 +214,9 @@ fn every_view_of_files_looks_as_pictured() {
 
 #[test]
 fn a_scene_waits_under_its_cover_as_pictured() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Numbers));
+    let mut app = TestApp::new(app(PageName::Numbers));
+    // The window opens at its own size, and only then takes another.
+    app.settle();
     app.resize(800, 900);
     app.click(Role::Button, "Rest");
     assert!(app.find(Role::Button, "Walk on").has_focus());
@@ -86,7 +243,7 @@ fn another_gallery_opens_as_a_tab_and_moves_out() {
 
 #[test]
 fn a_page_keeps_its_state() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Buttons));
+    let mut app = TestApp::new(app(PageName::Buttons));
     app.click(Role::Button, "Home");
     app.click(Role::ListItem, "Text");
     app.click(Role::ListItem, "Buttons");
@@ -95,7 +252,7 @@ fn a_page_keeps_its_state() {
 
 #[test]
 fn the_mistake_in_the_code_is_found_and_corrected() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Code));
+    let mut app = TestApp::new(app(PageName::Code));
     let code = |app: &mut TestApp| app.find(Role::TextField, "Source code").value();
     app.click(Role::TextField, "Source code");
     app.press("Ctrl+Home");
@@ -113,8 +270,30 @@ fn the_mistake_in_the_code_is_found_and_corrected() {
 }
 
 #[test]
+fn a_text_to_read_goes_to_a_heading_and_finds_words() {
+    let mut app = TestApp::new(app(PageName::Reading));
+    app.click(Role::Link, "Maps on your computer");
+    app.expect(Role::Heading, "Maps on your computer");
+    app.click(Role::SearchField, "Look for");
+    app.type_text("lake");
+    app.expect(Role::Label, "1 of 7");
+    app.click(Role::Button, "Next");
+    app.expect(Role::Label, "2 of 7");
+}
+
+#[test]
+fn a_letter_asks_before_its_picture_is_fetched() {
+    let mut app = TestApp::new(app(PageName::Reading));
+    app.settle();
+    assert_eq!(app.take_asked_web_pictures(), Vec::<String>::new());
+    app.click(Role::Button, "Load Pictures from the Web");
+    app.settle();
+    assert_eq!(app.take_asked_web_pictures().len(), 1);
+}
+
+#[test]
 fn a_ball_that_no_paddle_meets_ends_the_game() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Games));
+    let mut app = TestApp::new(app(PageName::Games));
     let court =
         |met: &str| format!("A court with a ball and a paddle. The paddle met the ball {met}.");
     app.click(Role::CheckBox, "Play");
@@ -127,7 +306,7 @@ fn a_ball_that_no_paddle_meets_ends_the_game() {
 
 #[test]
 fn a_card_goes_to_the_table_by_the_pointer_and_by_a_click() {
-    let mut app = TestApp::showing(Gallery::new(PageName::Games));
+    let mut app = TestApp::new(app(PageName::Games));
     app.settle();
     let place = |app: &mut TestApp, card: &str| app.find(Role::Button, card).place().unwrap();
     let hand = place(&mut app, "Card 1");
@@ -152,11 +331,11 @@ fn a_card_goes_to_the_table_by_the_pointer_and_by_a_click() {
 /// gallery, as `dukovo run --watch` has it do with each build.
 #[track_caller]
 fn plays_to_its_end(page: PageName, what: impl Fn(&mut TestApp)) {
-    let mut app = TestApp::showing(Gallery::new(page));
-    what(&mut app);
-    let recording = app.recording();
-    drop(app);
-    let played = TestApp::showing(Gallery::new(page)).replay(&recording);
+    let mut gallery = TestApp::new(app(page));
+    what(&mut gallery);
+    let recording = gallery.recording();
+    drop(gallery);
+    let played = TestApp::new(app(page)).replay(&recording);
     assert!(played.is_whole(), "{}: {played}", page.slug());
 }
 
@@ -166,4 +345,22 @@ fn what_is_done_on_any_page_can_be_played_again() {
         plays_to_its_end(page, |app| app.explore(Explore::steps(25)));
     }
     plays_to_its_end(PageName::Lists, |app| app.click(Role::ColumnHeader, "Name"));
+}
+
+#[test]
+fn a_picture_of_the_pager_opens_large_and_zooms() {
+    let mut app = TestApp::new(app(PageName::Containers));
+    app.click(Role::Image, "Hills under a sky");
+    app.press("Ctrl+=");
+    assert_eq!(app.find(Role::Group, "Zoom").value(), "141%");
+    app.press("Escape");
+    app.expect_none(Role::Group, "Zoom");
+}
+
+#[test]
+fn the_part_to_keep_follows_the_keys() {
+    let mut app = TestApp::new(app(PageName::Drawing));
+    app.find(Role::Group, "Part to keep").perform(Action::Focus);
+    app.press("Ctrl+Right");
+    assert_eq!(app.find(Role::Slider, "Left edge").value(), "70");
 }

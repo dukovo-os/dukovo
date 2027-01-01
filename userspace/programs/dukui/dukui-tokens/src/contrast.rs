@@ -10,11 +10,16 @@ use crate::value::Color;
 /// made linear, and weighted by how much each adds to the eye's
 /// sense of brightness. How much the color covers is not part of it.
 pub fn luminance(color: Color) -> f64 {
-    let linear = |channel: u8| {
-        let share = f64::from(channel) / 255.0;
+    luminance_of([color.red, color.green, color.blue].map(|channel| f64::from(channel) / 255.0))
+}
+
+/// The same of a color's red, green and blue, each from 0 to 1.
+pub fn luminance_of(channels: [f64; 3]) -> f64 {
+    let linear = |share: f64| {
         if share <= 0.04045 { share / 12.92 } else { ((share + 0.055) / 1.055).powf(2.4) }
     };
-    0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+    let [red, green, blue] = channels.map(linear);
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
 }
 
 /// The contrast ratio of `one` and `other`, from 1 for two colors that

@@ -30,7 +30,7 @@ use serde_json::json;
 use crate::cli::{Flag, Given, flag};
 
 /// The options that say the same to `new` and `init`.
-const KIND: Flag = flag("kind", Some("KIND"), "app, game, command, service or files");
+const KIND: Flag = flag("kind", Some("KIND"), "app, tool, game, command, service or files");
 const EDITOR: Flag = flag("editor", Some("EDITOR"), "add the tasks of an editor: code or zed");
 const GITHUB: Flag = flag("github", None, "add the workflow that tests and publishes it on GitHub");
 const ID: Flag = flag("id", Some("ID"), "its ID, such as org.example.notes");
@@ -94,6 +94,8 @@ pub enum Kind {
     /// An app with a window.
     #[default]
     App,
+    /// An app with a list of pages: a chart, a table, settings and help.
+    Tool,
     /// A game in a window, which to the system is an app.
     Game,
     /// A program for the terminal.
@@ -105,12 +107,15 @@ pub enum Kind {
 }
 
 impl Kind {
-    const ALL: [Kind; 5] = [Kind::App, Kind::Game, Kind::Command, Kind::Service, Kind::Files];
+    const ALL: [Kind; 6] =
+        [Kind::App, Kind::Tool, Kind::Game, Kind::Command, Kind::Service, Kind::Files];
 
-    /// The word `--kind` takes and `bundle.toml` holds.
+    /// The word `--kind` takes. `bundle.toml` holds it too, but for those of
+    /// a tool and a game, which to the system are apps.
     pub const fn name(self) -> &'static str {
         match self {
             Kind::App => "app",
+            Kind::Tool => "tool",
             Kind::Game => "game",
             Kind::Command => "command",
             Kind::Service => "service",
@@ -122,7 +127,7 @@ impl Kind {
     pub fn named(word: &str) -> Result<Kind> {
         Kind::ALL.into_iter().find(|kind| kind.name() == word).ok_or_else(|| {
             Error::new(format!("there is no kind of project `{word}`"))
-                .hint("A project is an app, a game, a command, a service or files.")
+                .hint("A project is an app, a tool, a game, a command, a service or files.")
         })
     }
 
@@ -130,6 +135,10 @@ impl Kind {
     const fn what(self) -> &'static str {
         match self {
             Kind::App => "A window with buttons, shortcuts, previews and a test. The default.",
+            Kind::Tool => {
+                "A window with pages beside a list: a chart, a table, settings, help and commands \
+                 for AI clients."
+            }
             Kind::Game => "A game in a window: comets to shoot down, with its rules tested.",
             Kind::Command => "A program for the terminal.",
             Kind::Service => "A program that runs in the background, here one that answers HTTP.",
@@ -140,6 +149,12 @@ impl Kind {
     /// Whether it has a program, and so a `Cargo.toml` and a toolchain.
     pub const fn has_program(self) -> bool {
         !matches!(self, Kind::Files)
+    }
+
+    /// Whether it is a whole program to begin with, which `init` cannot give
+    /// a project that has its own.
+    const fn is_written_by_new_alone(self) -> bool {
+        matches!(self, Kind::Tool | Kind::Game)
     }
 }
 

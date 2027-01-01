@@ -50,6 +50,9 @@ const OF_FOLDER: u32 =
 /// rights.
 const OF_ITS_FILES: u32 = IN_MODIFY | IN_ATTRIB | IN_CLOSE_WRITE;
 
+/// What becomes of a file or folder as such.
+const OF_PLACE: u32 = IN_DELETE_SELF | IN_MOVE_SELF;
+
 /// The bytes of a `struct inotify_event` before the name.
 const HEADER: usize = 16;
 
@@ -154,6 +157,17 @@ impl Watch {
     /// As [`Watch::file`].
     pub fn link(&self, path: &Path) -> io::Result<Watched> {
         self.add(path, OF_FILE | IN_DONT_FOLLOW)
+    }
+
+    /// Watches the file or folder at `path` for being moved or taken away
+    /// itself, and for nothing that it holds: a folder on the way to a file
+    /// that matters.
+    ///
+    /// # Errors
+    ///
+    /// As [`Watch::file`].
+    pub fn place(&self, path: &Path) -> io::Result<Watched> {
+        self.add(path, OF_PLACE)
     }
 
     fn add(&self, path: &Path, mask: u32) -> io::Result<Watched> {
@@ -412,6 +426,22 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let changes = watch.changes().unwrap();
         assert_eq!(changes.last(), Some(&Changed::Ended(watched)), "{changes:?}");
+    }
+
+    #[test]
+    fn a_place_tells_of_its_own_moves_and_not_of_what_is_in_it() {
+        let folder = Folder::new("place");
+        let (path, moved) = (folder.0.join("Trip"), folder.0.join("Trips"));
+        fs::create_dir(&path).unwrap();
+        let watch = Watch::new().unwrap();
+        let watched = watch.place(&path).unwrap();
+        fs::write(path.join("plans"), "one").unwrap();
+        fs::remove_file(path.join("plans")).unwrap();
+        assert_eq!(watch.changes().unwrap(), []);
+        fs::rename(&path, &moved).unwrap();
+        assert_eq!(watch.changes().unwrap(), [Changed::Of(watched, None)]);
+        fs::remove_dir(&moved).unwrap();
+        assert_eq!(watch.changes().unwrap().last(), Some(&Changed::Ended(watched)));
     }
 
     /// mio's poll(2), as on Radix, forgets a descriptor each time it tells

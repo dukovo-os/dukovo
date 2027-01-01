@@ -13,7 +13,6 @@ use file_work::plan::{Act, Item as Planned};
 
 use crate::commands::{About, AtlasCommand, Said};
 use crate::pane::{Left, Moments, PaneId};
-use crate::programs;
 use crate::properties::{Of, Properties, PropertiesPage};
 use crate::questions::Question;
 use crate::window::Atlas;
@@ -125,10 +124,5 @@ impl Atlas {
         let asked = Asked::returning(&copies, self.used().place().clone());
         let told = self.common.get().docd().act(Act::Copy, copies);
         self.follow_work(asked, told, cx);
-    }
-
-    /// Opens the settings where they say what is copied.
-    pub(crate) fn storage_settings(&mut self) {
-        self.trouble = programs::settings(programs::STORAGE_PAGE).err();
     }
 }

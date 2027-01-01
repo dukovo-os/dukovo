@@ -27,20 +27,29 @@ pub(crate) mod badge;
 mod bars;
 mod breadcrumb;
 mod button;
-mod calendar;
+pub(crate) mod calendar;
 pub(crate) mod canvas;
 mod card;
 mod catch;
 mod choice;
+pub(crate) mod color;
+pub(crate) use choice::combo::{paint_arrow, paint_drop_box};
+pub(crate) use choice::list::paint_tick;
+mod crop;
+mod dates;
 mod disclosure;
 mod divider;
 mod facts;
 mod field;
 mod figure;
+pub(crate) mod file;
+pub(crate) mod font;
 mod form;
 mod game_canvas;
+mod job;
 mod key_field;
 mod keys_label;
+mod lines;
 mod link;
 pub(crate) mod look;
 pub mod menu;
@@ -48,18 +57,27 @@ mod meter;
 mod nav;
 mod next_keys;
 mod outcomes;
+pub(crate) mod own;
+mod pager;
 pub(crate) mod pages;
 mod picture;
 pub(crate) mod placeholder;
 mod plate;
 pub mod progress;
+mod rating;
+mod rich;
+mod shelf;
+pub(crate) mod shortcut_field;
 mod slider;
 mod swatch;
 mod tabs;
 mod text;
 mod text_table;
+mod time_ruler;
 mod tip;
 mod toggle;
+pub(crate) mod turn;
+mod zoomable;
 
 #[cfg(test)]
 mod board_tests;
@@ -87,7 +105,7 @@ pub use bars::{
     CommandBar, InfoBar, InfoKind, IntoBarEntries, KeepVisible, Kept, command_bar_of, info_bar,
     status_bar_of,
 };
-pub use breadcrumb::{Crumb, breadcrumb};
+pub use breadcrumb::{Crumb, address_bar, breadcrumb};
 pub use button::{Button, button};
 pub use calendar::{Calendar, Week, calendar, week};
 pub use canvas::{
@@ -96,6 +114,11 @@ pub use canvas::{
 pub use card::{Card, StatusPage, card, status_page};
 pub(crate) use choice::list::RowKind as ChoiceRow;
 pub use choice::{Choice, Several, choice, choices};
+pub use color::{ColorWell, color_well};
+pub use crop::{CropFrame, crop_frame};
+pub use dates::{
+    DateField, DateRangeField, RangeShortcut, TimeField, date_field, date_range_field, time_field,
+};
 pub use disclosure::disclosure;
 pub use divider::{Divider, divider};
 pub use facts::{Facts, facts};
@@ -106,30 +129,43 @@ pub use field::{
 };
 pub(crate) use field::{Draft, draft_field};
 pub use field::{
-    Editor, Field, NumberField, Suggestion, TokenField, TokenLook, combo_field, number_field,
-    password_field, search_field, stepper, text_area, text_editor, text_field, token_field,
+    Editor, Field, Groups, InputPattern, NumberField, Suggestion, Template, TokenField, TokenLook,
+    combo_field, number_field, password_field, search_field, stepper, text_area, text_editor,
+    text_field, token_field,
 };
 pub use figure::{Figure, figure};
+pub use file::{FileField, FolderField, file_field, folder_field};
+pub use font::{FontFamily, FontField, font_field};
 pub use form::{form, form_row, labeled, section};
 pub use game_canvas::{GameCanvas, game_canvas};
+pub use job::{Job, JobState, Pace, job_list, job_view};
 pub use key_field::{KeyField, key_field};
 pub use keys_label::{KeysLabel, keys_label};
+pub use lines::{BoxLine, LineBox, box_line, line_box};
 pub use link::{Link, link};
 pub use meter::{Meter, meter};
 pub use nav::{NavItem, NavPane, nav_group, nav_item, nav_pane, nav_pane_within, nav_section};
 pub use next_keys::{NextKeys, next_keys};
 pub use outcomes::outcomes;
-pub use pages::{Page, pages};
+pub use pager::{FullView, Pager, full_view, pager};
+pub use pages::{Page, Pages, pages};
 pub use picture::{Fit, Picture, image};
 pub(crate) use picture::{note_row, retry_button};
 pub use plate::{Cover, Plate, cover, plate};
 pub use progress::{Bar, progress};
-pub use slider::{Slider, SliderValue, slider};
+pub use rating::{Rating, RatingShown, rating, rating_shown};
+pub(crate) use rich::RichWidget;
+pub use rich::{Measure, Pictures, RemotePictures, RichTextView, rich_text};
+pub use shelf::{Shelf, shelf};
+pub use shortcut_field::{NotAShortcut, Shortcut, ShortcutField, Taken, shortcut_field};
+pub use slider::{RangeSlider, Slider, SliderValue, range_slider, slider};
 pub use swatch::{Swatch, swatch};
 pub(crate) use tabs::tabs_among;
 pub use tabs::{Tab, tab, tabs};
 pub use text::{Mark, Words, text};
 pub(crate) use text::{WordsKind, extent};
 pub use text_table::{TextTable, text_table};
+pub use time_ruler::{TimeRuler, time_ruler};
 pub(crate) use toggle::{BOX as CHECK_BOX, paint_check_box};
 pub use toggle::{Toggle, toggle};
+pub use zoomable::{Zoomable, zoomable};

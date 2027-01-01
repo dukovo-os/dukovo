@@ -20,18 +20,22 @@ use std::sync::mpsc::{self, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use display_pattern::pattern;
+use dukui_platform::capture::Reason;
 use dukui_platform::clipboard::{Content, Offer};
+use dukui_platform::permissions::{Outcome, Permission, State};
 use dukui_platform::{
     Area, Button, Commit, CursorShape, Edge, Event, EventLoop, Frame, HintKind, Hints, Key, Limits,
     Placement, Platform, PlatformError, PointerHold, PointerKind, PointerMotion, Rect, Role,
-    Scheme, Size, Spots, Wayland, WindowAnswer, WindowId, WindowOptions, WindowState,
+    Scheme, Shortcut, Size, Spots, Wayland, WindowAnswer, WindowId, WindowOptions, WindowState,
 };
 use dukui_tokens::{Resolved, Token};
 use input::abi::{
     BTN_LEFT, KEY_A, KEY_D, KEY_ESC, KEY_F4, KEY_LEFT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT, KEY_UP,
+    KEY_LEFTSHIFT, KEY_N, KEY_UP,
 };
+use manifest::bundle::permissions::at_use::{Kind as AtUse, State as Stands, Told as Heard};
 use window_frame::Look;
+use window_frame::consent::Spot;
 use window_frame::theme::Scheme as FrameScheme;
 use window_protocols::client::ConsentTold;
 use window_test::{KINDS, ReaderTold};
@@ -47,6 +51,7 @@ use super::kept::{file, world_on};
 use super::screens::set;
 use super::seeing::shows_enlarged;
 use super::typed::program;
+use super::who;
 use super::{PATIENCE, PERSON, World, framed, look, middle};
 use crate::clients::{App as Bundle, Kind, Who};
 use crate::clipboard::input::PASTE_WINDOW;
@@ -541,6 +546,63 @@ fn a_click_is_told_as_the_pointer_coming_onto_the_window_moving_and_pressing() {
         )
     });
     assert!(told.iter().all(|event| matches!(event, Event::Pointer(_))), "{told:?}");
+}
+
+/// What the app hears of the color it asked for with `id`.
+fn color_told(world: &mut World, app: &App, id: u32) -> Result<[u8; 3], Reason> {
+    let is_it =
+        move |event: &Event| matches!(event, Event::ColorPicked { id: of, .. } if *of == id);
+    let last = ask(world, app, move |pump| pump.until(is_it).pop());
+    match last {
+        Some(Event::ColorPicked { color, .. }) => color,
+        other => panic!("no color but {other:?}"),
+    }
+}
+
+#[test]
+fn the_person_points_at_a_color_for_the_app_after_their_press_in_it_alone() {
+    let (mut world, app, window) = with_window();
+    let asks = move |id| {
+        move |pump: &mut Pump| {
+            assert!(pump.platform.picks_colors());
+            let link = pump.platform.pick_color(id, window, "The ink\0of the pen").unwrap();
+            pump.send();
+            link
+        }
+    };
+    let _unasked = ask(&mut world, &app, asks(1));
+    assert_eq!(color_told(&mut world, &app, 1), Err(Reason::NotNow));
+
+    let (left, top) = middle((SIZE.width, SIZE.height));
+    let (x, y) = (left as i32 + 31, top as i32 + 17);
+    world.click(x, y);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+        if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }))
+        })
+    });
+    let _color = ask(&mut world, &app, asks(2));
+    world.settle();
+    assert!(world.desktop.eyedropper().is_some());
+    world.kernel.borrow_mut().pass(400_000_000);
+    world.settle();
+    world.click(x, y);
+    assert_eq!(color_told(&mut world, &app, 2), Ok(pattern::colour(7, 31, 17)));
+
+    world.click(x, y);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| {
+            matches!(event, Event::Pointer(pointer)
+        if matches!(pointer.kind, PointerKind::Button { pressed: true, .. }))
+        })
+    });
+    let color = ask(&mut world, &app, asks(3));
+    world.settle();
+    assert!(world.desktop.eyedropper().is_some());
+    ask(&mut world, &app, move |_| color.stop());
+    world.settle();
+    assert!(world.desktop.eyedropper().is_none(), "the app took it back");
 }
 
 /// Has `window` hold the pointer, if it `holds` it, and returns what the app
@@ -1641,6 +1703,104 @@ fn an_app_is_told_of_a_newer_version_of_itself() {
         let told = pump.until(|event| matches!(event, Event::Updated { .. }));
         assert_eq!(told.last(), Some(&Event::Updated { version: "2.1.0".to_owned() }));
     });
+}
+
+const SCREEN: &str = "screen.capture";
+
+/// An app of the bundle [`APP_ID`] with a window, which bundled knows as
+/// that, and whose person was not asked for their screen yet.
+fn with_permissions() -> (World, App) {
+    let mut world = World::one_screen();
+    world.desktop.serve_a_screen_session();
+    world.desktop.permissions().set_linked(true);
+    let app = start_as(&mut world, who::app(APP_ID));
+    ask(&mut world, &app, |pump| {
+        let (window, _) = pump.open("Notes");
+        pump.show(window, SIZE, 7, 1);
+    });
+    let (id, name) = (APP_ID.to_owned(), "Notes".to_owned());
+    world.desktop.permissions().hear(Heard::Run { process: 0, id, name });
+    bundled_says(&mut world, Stands::NotAsked);
+    (world, app)
+}
+
+/// bundled says that the app's permission for the screen stands at `state`.
+fn bundled_says(world: &mut World, state: Stands) {
+    let kind = AtUse::ScreenCapture;
+    world.desktop.permissions().hear(Heard::State { process: 0, kind, state });
+    world.settle();
+}
+
+/// The app asks for the screen, once it was told of what `after` takes.
+fn asks_for_the_screen(world: &mut World, app: &App, after: fn(&Event) -> bool) {
+    ask(world, app, move |pump| {
+        pump.until(after);
+        pump.platform.ask_permission(SCREEN, "To share your notes.").unwrap();
+        pump.send();
+    });
+    world.settle();
+}
+
+/// What the app is told of its permissions up to the answer to what it
+/// asked.
+fn permission_told(world: &mut World, app: &App) -> Vec<Permission> {
+    let is_answer = |event: &Event| matches!(event, Event::Permission(Permission::Answered { .. }));
+    let told = ask(world, app, move |pump| pump.until(is_answer));
+    let permission = |event| match event {
+        Event::Permission(told) => Some(told),
+        _ => None,
+    };
+    told.into_iter().filter_map(permission).collect()
+}
+
+fn permission_answered(outcome: Outcome) -> Permission {
+    Permission::Answered { permission: SCREEN.to_owned(), outcome }
+}
+
+#[test]
+fn a_question_of_an_app_shows_for_the_key_the_person_pressed_in_it_and_never_before() {
+    let (mut world, app) = with_permissions();
+    asks_for_the_screen(&mut world, &app, |event| matches!(event, Event::Permission(_)));
+    assert!(world.desktop.cards().over().is_none(), "the person has pressed nothing");
+    assert_eq!(permission_told(&mut world, &app), [permission_answered(Outcome::NotNow)]);
+    world.tap(KEY_A);
+    asks_for_the_screen(&mut world, &app, |event| matches!(event, Event::Key(key) if !key.pressed));
+    assert!(world.desktop.cards().over().is_some());
+    // "Only this time" stands between the other two.
+    world.answers(Spot::Button(1));
+    world.settle();
+    bundled_says(&mut world, Stands::GrantedOnce);
+    let once = Permission::Stands { permission: SCREEN.into(), state: State::GrantedOnce };
+    assert_eq!(
+        permission_told(&mut world, &app),
+        [once, permission_answered(Outcome::Decided)],
+        "where it stands comes first"
+    );
+}
+
+#[test]
+fn a_question_of_an_app_shows_for_its_global_shortcut_which_is_no_key_in_its_window() {
+    let (mut world, app) = with_permissions();
+    ask(&mut world, &app, |pump| {
+        pump.platform.propose_shortcut("share", "Share", "Ctrl+Alt+N").unwrap();
+        pump.send();
+    });
+    world.settle();
+    world.answers(Spot::Button(0));
+    // The last key in its own window is long over, and another program's has
+    // the keyboard.
+    world.tap(KEY_A);
+    ask(&mut world, &app, |pump| {
+        pump.until(|event| matches!(event, Event::Key(key) if !key.pressed));
+    });
+    let other = world.program();
+    world.show(&other, (320, 200), 8);
+    std::thread::sleep(PASTE_WINDOW);
+    chord(&mut world, &[KEY_LEFTCTRL, KEY_LEFTALT], KEY_N);
+    asks_for_the_screen(&mut world, &app, |event| {
+        matches!(event, Event::Shortcut(Shortcut::Pressed(_)))
+    });
+    assert!(world.desktop.cards().over().is_some());
 }
 
 #[test]

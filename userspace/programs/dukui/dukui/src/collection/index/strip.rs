@@ -101,7 +101,7 @@ impl ListWidget {
         if !self.has_index() {
             return None;
         }
-        let strip = self.strip_rect(Rect::new(Point::new(0.0, 0.0), self.viewport), cx.direction());
+        let strip = self.strip_rect(Rect::new(Point::new(0.0, 0.0), self.outer()), cx.direction());
         let at = pointer.position();
         match pointer.phase() {
             PointerPhase::Down

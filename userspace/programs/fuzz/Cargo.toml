@@ -13,10 +13,10 @@
 # answers discoverd(8)'s WS-Discovery (ADR 1231), of what phones and cameras
 # send (ADR 1232), of docd(8)'s lists of earlier versions (ADR 1250), of the
 # fonts that go into a PDF, of the walls that players of Rubble Rebound send
-# each other, and of code that is read for its colors (ADR 1358), run by
-# `./ob test fuzz` with cargo-fuzz on the pinned nightly. They build on the
-# host, in a workspace and with a Cargo.lock of their own, apart from the
-# programs' for Radix and from their host builds.
+# each other, of code that is read for its colors (ADR 1358) and of the texts
+# that DukUI shows, run by `./ob test fuzz` with cargo-fuzz on the pinned
+# nightly. They build on the host, in a workspace and with a Cargo.lock of
+# their own, apart from the programs' for Radix and from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -233,6 +233,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "font-file"
+path = "fuzz_targets/font-file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "font-index"
 path = "fuzz_targets/font-index.rs"
 test = false
@@ -256,6 +263,13 @@ bench = false
 [[bin]]
 name = "dukui-text-edit"
 path = "fuzz_targets/dukui-text-edit.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rich-text"
+path = "fuzz_targets/rich-text.rs"
 test = false
 doc = false
 bench = false

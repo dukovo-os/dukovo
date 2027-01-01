@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# web-picture, which DukUI starts for an app that shows a picture from the
+# web: one address comes in, and one line says what became of it. It refuses
+# what is not https, this machine and the network it is on, whatever answers
+# there. With the internet it fetches a picture of Dukovo's own site.
+about = "web-picture refuses an address that is not https and every address of this machine and the networks around it, and where the machine reaches the internet it fetches a picture whole"
+time = "3m"
+
+[[step]]
+run = "sh -c 'echo http://dukovo.org/img/og.jpg | web-picture'"
+expect = "address"
+# By its number, by its name in /etc/hosts, and a router's usual address.
+[[step]]
+run = "sh -c 'for at in 127.0.0.1 localhost [::1] 192.168.1.1 10.0.0.1 169.254.169.254; do echo https://$at/picture.png | web-picture; done | sort | uniq -c | tr -s \" \"'"
+expect = "6 local"
+expect_not = ["unreachable", "ok"]
+# The rest needs the internet, which the lab network of the real machines
+# does not reach.
+[[step]]
+run = '''sh -c 'netcheck --internet >/dev/null 2>&1; [ $? -le 2 ] && host dukovo.org >/dev/null 2>&1' '''
+or_skip = "the machine has no internet, where the picture is"
+[[step]]
+run = '''sh -c 'echo https://dukovo.org/img/og.jpg | web-picture | { read -r said size; echo "$said"; [ "$(wc -c)" -eq "$size" ] && echo whole; }' '''
+expect = ["ok", "whole"]

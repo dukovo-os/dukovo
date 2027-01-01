@@ -130,6 +130,8 @@ mod tests {
             (Ask::App(apps::Ask::Held), true),
             (Ask::App(apps::Ask::Write { file: folder(), hash: [0; 32] }), true),
             (Ask::App(apps::Ask::Unwrite { act: 1 }), true),
+            (Ask::App(apps::Ask::SentBy { sent: String::new() }), true),
+            (Ask::Manage(Manage::Pressed { sent: String::new(), to: None }), false),
             (Ask::App(apps::Ask::Check(Check::Sshd)), true),
             (Ask::Close, true),
         ]

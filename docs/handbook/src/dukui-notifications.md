@@ -51,6 +51,11 @@ withdraw it. The other choices are `Weekly`, `Monthly`, `Yearly` and `Every`.
   JPEG file of at most 1 MiB.
 
 Those with one `.thread` stand together in the notification center.
+`.kind("done")` says which of the app's kinds of notices it is, by the `id`
+that `[[notices]]` of `bundle.toml` has for it. The person turns off each kind
+by itself in Settings, on the page of the app and under Notifications, and a
+notification of a kind that is off does not come. One without a kind is held by
+what they chose for the app as a whole.
 `.default_action(command)` is what pressing the notification itself sends.
 
 `.urgency` says how much it matters:

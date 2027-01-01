@@ -82,24 +82,24 @@ fn the_mark_opens_the_list_of_what_each_client_does_which_leads_to_the_log() {
     let (_, area) = mark(&world).unwrap();
     press(&mut world, area);
     let log = "Open the actions log";
-    let heading = "AI clients acting for you now";
-    assert_eq!(listed(&world), [heading, "Assistant: reading Notes", log]);
+    let (heading, stop) = ("AI clients acting for you now", "Stop all AI clients");
+    assert_eq!(listed(&world), [heading, "Assistant: reading Notes", stop, log]);
     // The list is over the mark, and follows what the clients do.
     let rows = world.desktop.clients_listed();
     assert!(rows.iter().all(|(_, at)| at.unwrap().loc.y + at.unwrap().size.h <= area.loc.y));
     actionsd.consent.client(1, "Assistant", "changing Notes").unwrap();
     actionsd.catches_up(&mut world);
-    assert_eq!(listed(&world), [heading, "Assistant: changing Notes", log]);
+    assert_eq!(listed(&world), [heading, "Assistant: changing Notes", stop, log]);
     // What is only to be read does nothing, and stays.
     press(&mut world, rows[1].1.unwrap());
-    assert_eq!(listed(&world).len(), 3);
-    let log_row = world.desktop.clients_listed()[2].1.unwrap();
+    assert_eq!(listed(&world).len(), 4);
+    let log_row = world.desktop.clients_listed()[3].1.unwrap();
     press(&mut world, log_row);
     assert_eq!(listed(&world), [""; 0]);
-    assert!(world.desktop.take_says().contains(&Says::ActionsLog));
+    assert!(world.desktop.take_says().contains(&Says::ActionsLog(None)));
     // A second press on the mark puts the list away.
     press(&mut world, area);
-    assert_eq!(listed(&world).len(), 3);
+    assert_eq!(listed(&world).len(), 4);
     press(&mut world, area);
     assert_eq!(listed(&world), [""; 0]);
 }
@@ -116,7 +116,7 @@ fn super_and_a_opens_the_list_while_no_card_asks() {
     world.chord(KEY_LEFTMETA, KEY_A);
     world.tap(KEY_ENTER);
     world.settle();
-    assert!(world.desktop.take_says().contains(&Says::ActionsLog));
+    assert!(world.desktop.take_says().contains(&Says::ActionsLog(None)));
     world.chord(KEY_LEFTMETA, KEY_A);
     world.tap(KEY_ESC);
     assert_eq!(listed(&world), [""; 0]);
@@ -270,7 +270,7 @@ fn a_press_on_a_title_bar_s_mark_opens_the_list_and_reaches_no_program() {
     actionsd.catches_up(&mut world);
     let [on_bar] = world.desktop.title_marks()[..] else { panic!("one mark") };
     press(&mut world, on_bar);
-    assert_eq!(listed(&world).len(), 3);
+    assert_eq!(listed(&world).len(), 4);
     press(&mut world, on_bar);
     assert_eq!(listed(&world), [""; 0]);
     // The next press is the program's, and the first it hears of.
@@ -354,7 +354,7 @@ fn a_magnified_screen_is_brought_to_a_card_and_has_the_mark_in_its_corner() {
     );
     // Its presses follow it.
     press(&mut world, corner);
-    assert_eq!(listed(&world).len(), 3);
+    assert_eq!(listed(&world).len(), 4);
     press(&mut world, corner);
     let _card = actionsd.asks(&mut world, 1, false, super::consent::change("Notes"));
     let (_, card) = world.desktop.cards().on_screen().unwrap();

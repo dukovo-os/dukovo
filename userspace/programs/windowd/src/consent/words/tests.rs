@@ -32,10 +32,10 @@ fn remote(over: Over, from: &str) -> Client {
 /// The card, a line for each part and one for the buttons: a default
 /// button stands in brackets.
 fn written(client: Client, asks: Asks) -> Vec<String> {
-    lines(&worded(&Card { client, name: "Assistant".into(), asks }, false))
+    lines(&worded(&Card { client, name: "Assistant".into(), asks }, &[], false))
 }
 
-fn lines(worded: &Worded) -> Vec<String> {
+pub(super) fn lines(worded: &Worded) -> Vec<String> {
     let Worded { sheet, means, .. } = worded;
     assert_eq!(sheet.buttons.len(), means.len());
     let default = means[sheet.default];
@@ -69,6 +69,13 @@ fn part(part: &Part) -> Vec<String> {
         Part::Address { before, host, after } => format!("{before}<{host}>{after}"),
         Part::Pick(apps) => {
             return apps.iter().map(|app| format!("( ) {}, {}", app.name, app.says)).collect();
+        }
+        Part::Tiles(_) | Part::Picture { .. } => unreachable!("no card of a client's has these"),
+        Part::Laid(places) => {
+            return places
+                .iter()
+                .map(|(_, name, words)| format!("[{name}] {}", words.plain()))
+                .collect();
         }
         Part::Tick(words) => format!("[ ] {words}"),
         Part::Details(details) => {
@@ -107,6 +114,18 @@ fn a_first_card_says_who_asks_before_what_it_asks() {
     assert_eq!(
         written(plugin, Asks::Use { rule })[..2],
         ["Web search, a plug-in of Mail", "It wants to use your apps with an AI client."]
+    );
+    let boxed = Client::Boxed {
+        program: "agent".to_owned(),
+        name: "Code".to_owned(),
+        path: "/users/ada/bin/agent".to_owned(),
+    };
+    assert_eq!(
+        written(boxed, Asks::Use { rule })[..2],
+        [
+            "A program in your box Code: /users/ada/bin/agent",
+            "It wants to use your apps with an AI client.",
+        ]
     );
     let typed = Client::Typed { terminal: app("Terminal"), window: 2 };
     assert_eq!(
@@ -152,6 +171,7 @@ fn a_rule_of_the_managers_takes_the_yes_away() {
             name: "Assistant".into(),
             asks: Asks::Use { rule: Rule::Never },
         },
+        &[],
         false,
     );
     assert!(never.sheet.locked);
@@ -231,6 +251,44 @@ fn a_grant_says_what_the_client_gets() {
 }
 
 #[test]
+fn the_desktop_is_named_inside_a_sentence_as_a_word_and_an_app_of_that_name_as_it_wrote_it() {
+    let desktop = App { id: DESKTOP.to_owned(), name: "The desktop".to_owned() };
+    let says = |app: App| {
+        let events = "a screen that comes or goes".to_owned();
+        let offer = Offer { app: app.clone(), events, ..offer("", "Windows and desktops.") };
+        let grant = Asks::Grant { query: "desktop".to_owned(), apps: vec![offer] };
+        let read = Read {
+            app: app.clone(),
+            reads: vec![Piece::Words("Your notifications.".to_owned())],
+            lines: Vec::new(),
+            notes: Vec::new(),
+            stays: false,
+            relaxes: false,
+            briefly: false,
+        };
+        let change = Asks::Change(Change { app, ..trash() });
+        [grant, Asks::Read(read), change].map(|asks| written(program(), asks))
+    };
+    let [grant, read, change] = says(desktop.clone());
+    assert_eq!(
+        grant[..5],
+        [
+            "Let Terminal's client use the desktop?",
+            "The desktop says: “Windows and desktops.”",
+            "It can read what the desktop offers and ask to make changes, which you approve one \
+             by one.",
+            "While the desktop runs, the client is told when something happens in it.",
+            "The desktop says it tells of: “a screen that comes or goes”",
+        ]
+    );
+    let has = |card: &[String], line: &str| assert!(card.iter().any(|is| is == line), "{card:#?}");
+    has(&read, "Terminal's client wants to read from the desktop:");
+    has(&change, "Terminal's client wants the desktop to:");
+    let [grant, ..] = says(App { id: "org.example.sham".to_owned(), ..desktop });
+    has(&grant, "Let Terminal's client use The desktop?");
+}
+
+#[test]
 fn an_app_that_is_not_there_offers_no_yes() {
     let none = Asks::NoMatch { query: "chat".to_owned(), kept: Vec::new() };
     let card = written(Client::App { app: app("Assistant") }, none);
@@ -258,6 +316,7 @@ fn trash() -> Change {
     let words = |text: &str| Piece::Words(text.to_owned());
     let name = |text: &str| Piece::Name(text.to_owned());
     Change {
+        acts: Vec::new(),
         app: app("Notes"),
         does: vec![
             words("Move "),
@@ -272,8 +331,42 @@ fn trash() -> Change {
         question: String::new(),
         lasting: false,
         relaxes: true,
+        briefly: false,
         managed: String::new(),
     }
+}
+
+/// The card of a change that comes after thirty that nobody was asked about,
+/// and the one that reads what is relaxed for one conversation.
+pub(super) fn often_and_briefly() -> [Asks; 2] {
+    let often = Change { notes: vec![Note::Often { changes: 30 }], relaxes: false, ..trash() };
+    let read = Read {
+        app: App { id: consent::DESKTOP.to_owned(), name: "Desktop".to_owned() },
+        reads: vec![Piece::Words("Your notifications.".to_owned())],
+        lines: Vec::new(),
+        notes: Vec::new(),
+        stays: false,
+        relaxes: true,
+        briefly: true,
+    };
+    [Asks::Change(often), Asks::Read(read)]
+}
+
+#[test]
+fn a_card_after_thirty_changes_says_so_and_one_for_a_conversation_says_how_long_it_holds() {
+    let [often, read] = often_and_briefly();
+    let often = written(program(), often);
+    let why = "! Terminal's client made 30 changes in the last minute that you were not asked \
+               about. Allow this one if you mean them to go on.";
+    assert!(often.contains(&why.to_owned()), "{often:#?}");
+    assert!(!often.iter().any(|line| line.starts_with("[ ]")), "it is let go on already");
+    let box_of = |asks| {
+        let lines = written(program(), asks);
+        lines.into_iter().find(|line| line.starts_with("[ ]")).unwrap()
+    };
+    let briefly = "[ ] Don't ask again, for this conversation only";
+    assert_eq!(box_of(read), briefly);
+    assert_eq!(box_of(Asks::Change(Change { briefly: true, ..trash() })), briefly);
 }
 
 #[test]
@@ -285,12 +378,13 @@ fn a_change_is_named_with_all_that_bears_on_it() {
             "Assistant wants Notes to:",
             "Move Groceries and Plans to the trash.",
             "[ ] Don't ask again for this action from this client",
-            "Allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
     let client = || "Terminal's client".to_owned();
     let line = |label: &str, value: &str| Line { label: label.into(), value: value.into() };
     let forward = Change {
+        acts: Vec::new(),
         app: app("Mail"),
         does: vec![Piece::Words("Forward a message.".to_owned())],
         lines: vec![line("To", "ap@example.com"), line("Cc", "")],
@@ -312,6 +406,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
         question: "Send it now?".to_owned(),
         lasting: true,
         relaxes: false,
+        briefly: false,
         managed: String::new(),
     };
     let card = written(program(), Asks::Change(forward.clone()));
@@ -331,13 +426,14 @@ fn a_change_is_named_with_all_that_bears_on_it() {
             "You can't undo this.",
             PROGRAM[0],
             PROGRAM[1],
-            "Allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
     let managed = Change { managed: "Your school turned this off.".to_owned(), ..forward };
     let asks = Asks::Change(managed);
     let worded = worded(
         &Card { client: Client::App { app: app("Assistant") }, name: "Assistant".into(), asks },
+        &[],
         false,
     );
     assert!(worded.sheet.locked);
@@ -356,7 +452,7 @@ fn a_change_is_named_with_all_that_bears_on_it() {
 fn a_card_that_follows_a_yes_says_that_the_request_changed() {
     let card = Card { client: program(), name: "Assistant".into(), asks: Asks::Change(trash()) };
     let says = "! What was asked for changed since your answer. This is what it is now.";
-    assert_eq!(lines(&worded(&card, true))[0], says);
+    assert_eq!(lines(&worded(&card, &[], true))[0], says);
 }
 
 #[test]
@@ -372,6 +468,7 @@ fn a_read_names_what_it_is_of_and_that_it_stays() {
         notes: Vec::new(),
         stays: true,
         relaxes: true,
+        briefly: false,
     };
     assert_eq!(
         written(Client::App { app: app("Assistant") }, Asks::Read(read)),
@@ -380,7 +477,7 @@ fn a_read_names_what_it_is_of_and_that_it_stays() {
             "the text of “Plan.md”",
             "It keeps reading this as it changes.",
             "[ ] Don't ask again for this query from this client",
-            "Allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
 }
@@ -403,7 +500,7 @@ fn an_app_s_own_work_names_what_the_client_changed() {
         [
             "Mail wants to send Draft 3, which Terminal's client changed through Set Recipients 2 \
              days ago.",
-            "Allow | Always allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | Always allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
     assert_eq!(
@@ -412,7 +509,7 @@ fn an_app_s_own_work_names_what_the_client_changed() {
             "Mail wants to print 2 things that AI clients changed:",
             "One, which Terminal's client changed through Set Recipients a moment ago.",
             "Two, which Terminal's client changed through Set Recipients 1 minute ago.",
-            "Allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
     assert_eq!(
@@ -423,7 +520,7 @@ fn an_app_s_own_work_names_what_the_client_changed() {
             "The site is example.org. The whole address is shown.",
             "It may lead there because of One, which Terminal's client changed through Set \
              Recipients a moment ago.",
-            "Allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
     assert_eq!(
@@ -464,7 +561,7 @@ fn an_app_s_data_is_asked_for_with_the_whole_command() {
             each,
             PROGRAM[0],
             PROGRAM[1],
-            "Allow | [Cancel]",
+            "Allow | [Don't allow]",
         ]
     );
     let change = written(program(), data(Reach::Change, args));
@@ -503,7 +600,7 @@ fn an_address_shows_whole_with_the_site_apart() {
         let asks = Asks::Link { address: address.to_owned() };
         let card = written(Client::App { app: app("Mail") }, asks);
         assert_eq!(card[0], "Mail wants to open this address:");
-        assert_eq!(card[card.len() - 1], "Open | [Cancel]");
+        assert_eq!(card[card.len() - 1], "Open | [Don't allow]");
         card[1..card.len() - 1].to_vec()
     };
     let site = |host: &str| format!("The site is {host}. The whole address is shown.");
@@ -552,12 +649,14 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
     let long = "x".repeat(SHOWN_MOST + 1);
     let short = format!("{}…", "x".repeat(SHOWN_MOST));
     let change = Change {
+        acts: Vec::new(),
         lines: vec![
             Line { label: "Text".to_owned(), value: long.clone() },
             Line { label: "Note".to_owned(), value: "a\nb\u{202e}c\u{1b}[1m\u{e0041}".to_owned() },
         ],
         does: vec![Piece::Words("Add ".to_owned()), Piece::Name(long.clone())],
         relaxes: false,
+        briefly: false,
         ..trash()
     };
     let client = Client::Program {
@@ -580,7 +679,7 @@ fn a_programs_text_is_plain_and_cut_with_the_whole_under_details() {
             "> Command line, as the program says: a Program: /system/programs/trusted",
             &format!("> In full: Add {long}"),
             &format!("> Text: {long}"),
-            "Allow | [Cancel] | Don't allow, and stop asking",
+            "Allow | [Don't allow] | Don't allow, and stop asking",
         ]
     );
 }
@@ -600,6 +699,7 @@ fn every_card() -> Vec<Card> {
             command: mine("agent"),
         },
         Client::Plugin { app: app("Mail"), name: mine("Search") },
+        Client::Boxed { program: mine("agent"), name: mine("Code"), path: mine("/path") },
         Client::Remote {
             user: mine("ops"),
             over: Over::Ssh,
@@ -632,6 +732,7 @@ fn every_card() -> Vec<Card> {
     ];
     let change = |managed: String| {
         Asks::Change(Change {
+            acts: Vec::new(),
             app: app("Notes"),
             does: does.clone(),
             lines: lines.clone(),
@@ -640,6 +741,7 @@ fn every_card() -> Vec<Card> {
             question: long("question"),
             lasting: true,
             relaxes: true,
+            briefly: false,
             managed,
         })
     };
@@ -650,6 +752,7 @@ fn every_card() -> Vec<Card> {
         notes: notes.clone(),
         stays: true,
         relaxes: true,
+        briefly: false,
     };
     let marked = |address: Option<&str>, items| {
         let wants = if address.is_some() { Wants::Open } else { Wants::Send };
@@ -690,7 +793,7 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
     for card in every_card() {
         // An argument's label is the app's, and is so under Details too.
         let of_a_line = |label: &str| label.starts_with("To MINE");
-        for part in worded(&card, true).sheet.parts {
+        for part in worded(&card, &[], true).sheet.parts {
             let own = match &part {
                 Part::Who { words, .. }
                 | Part::Sentence(words)
@@ -698,6 +801,7 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
                 | Part::Quiet(words)
                 | Part::Quote { whose: words, .. }
                 | Part::Flag { words, .. } => words.own(),
+                Part::Laid(places) => places.iter().map(|(.., words)| words.own()).collect(),
                 Part::Details(details) => {
                     let labels = details.iter().map(|(label, _)| label.as_str());
                     labels.filter(|label| !of_a_line(label)).collect()
@@ -708,6 +812,8 @@ fn no_text_of_a_program_s_reads_as_the_card_s_own_words() {
                 | Part::Line { .. }
                 | Part::Address { .. }
                 | Part::Pick(_)
+                | Part::Tiles(_)
+                | Part::Picture { .. }
                 | Part::Tick(_) => String::new(),
             };
             assert!(!own.contains("MINE"), "{own} in {part:?}");

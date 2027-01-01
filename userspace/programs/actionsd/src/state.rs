@@ -11,11 +11,14 @@
 //! [`broker`](crate::broker) tells them what came back.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use consent::Act;
 use dukui_actions_protocol::{Arguments, Document, Message, Target, ToApp, Window};
 use manifest::bundle::actions::ActionId;
 use serde_json::Value;
+use sha2::{Digest as _, Sha256};
 use window_protocols::consent::How;
 
 use crate::carried::Carried;
@@ -23,7 +26,7 @@ use crate::catalog::Catalog;
 use crate::catalog::prefix::Prefixes;
 use crate::grants::Grants;
 use crate::grants::pace::Pace;
-use crate::log::Log;
+use crate::log::{By, Log};
 use crate::told::Told;
 use crate::who::{AppKey, Identity, Named};
 
@@ -120,6 +123,16 @@ pub enum Does {
         /// The pseudo-terminal.
         terminal: u64,
     },
+    /// Ask the window server whether the person pressed that themselves, a
+    /// moment ago.
+    DidPress {
+        /// The number its answer brings back.
+        serial: u32,
+        /// The process of the program they pressed it in.
+        process: u64,
+        /// The serial of the event that the program was told of it by.
+        press: u32,
+    },
     /// Ask the window server what the person's managers allow.
     AskRule {
         /// The number its answer brings back.
@@ -140,10 +153,26 @@ pub enum Does {
         /// The card.
         shows: Box<consent::Card>,
     },
+    /// Ask the window server for a serial for acts that need no card.
+    Loosened {
+        /// The number its answer brings back.
+        request: u32,
+        /// The client they are for.
+        client: ClientNumber,
+        /// The acts.
+        acts: Vec<Act>,
+    },
     /// Take a card back.
     Withdraw {
         /// The card.
         card: CardNumber,
+    },
+    /// Say whether every client is stopped.
+    Stopped {
+        /// The number of the window server's last word about it, 0 for none.
+        heard: u32,
+        /// Whether they are.
+        stopped: bool,
     },
     /// Say which client had an app ask for an administrator's rights.
     Left {
@@ -165,6 +194,13 @@ pub enum Does {
         name: String,
         /// What it does, in the person's language.
         doing: String,
+    },
+    /// Say by which key the changes of a client that was just named are noted.
+    ClientKey {
+        /// The client.
+        client: ClientNumber,
+        /// The key.
+        key: String,
     },
     /// The client does nothing more.
     ClientGone {
@@ -228,6 +264,10 @@ pub struct Client {
 pub struct Clients {
     all: BTreeMap<ClientNumber, Client>,
     last: ClientNumber,
+    /// What no other run of the service has. The keys of clients that end
+    /// with their process have it in them, for the number of a process
+    /// comes again once the computer starts anew.
+    pub run: [u8; 16],
 }
 
 /// What the parts share.
@@ -248,6 +288,11 @@ pub struct State {
     pub clients: Clients,
     /// Whether the session is locked.
     pub locked: bool,
+    /// Whether the person stopped every client.
+    pub stopped: bool,
+    /// The queries of the system's apps for which "Don't ask again" holds in
+    /// one conversation alone, each by the app's ID and its own.
+    pub in_conversation: BTreeSet<(String, String)>,
     /// What is to be done outside.
     pub does: Vec<Does>,
     /// What others are to be told of.
@@ -347,6 +392,9 @@ pub enum Came {
     Has(AppKey),
     /// The answer of a query, or the reply of a command, not wrapped.
     Value(Value),
+    /// The same, with the picture that the person marked, saw and sent for
+    /// this very call: a PNG.
+    Pictured(Value, Arc<[u8]>),
     /// The command ran.
     Done {
         /// The name of the undo step it left.
@@ -399,6 +447,8 @@ impl State {
             log,
             clients: Clients::default(),
             locked: false,
+            stopped: false,
+            in_conversation: BTreeSet::new(),
             does: Vec::new(),
             happened: Vec::new(),
             last_card: 0,
@@ -417,6 +467,12 @@ impl State {
     pub fn new_serial(&mut self) -> u32 {
         self.last_serial = self.last_serial.wrapping_add(1);
         self.last_serial
+    }
+
+    /// The client `named`, as the log names whose doing something was.
+    pub fn by(&self, named: &Named) -> By {
+        let key = self.clients.key(&named.identity);
+        By::Client { name: named.name.clone(), owner: named.owner.clone(), key }
     }
 
     /// The names a client's tools have for the apps it may use now.
@@ -449,6 +505,17 @@ impl Clients {
     /// The number of the client that is `identity`.
     pub fn of(&self, identity: &Identity) -> Option<ClientNumber> {
         self.all.iter().find(|(_, client)| client.named.identity == *identity).map(|(at, _)| *at)
+    }
+
+    /// What an app has to tell the client that is `identity` from every other
+    /// for good, as in its notes of who changed what.
+    pub fn key(&self, identity: &Identity) -> String {
+        let mut hash = Sha256::new();
+        hash.update(serde_json::to_vec(identity).unwrap_or_default());
+        if !identity.lasts() {
+            hash.update(self.run);
+        }
+        dkv::sums::hex(&hash.finalize())
     }
 
     /// The client `number`.

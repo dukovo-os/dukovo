@@ -79,7 +79,7 @@ impl<T: Document, C: Component> DocumentWindow<T, C> {
     fn title(&self) -> Text {
         let name = match &self.shown {
             Shown::Reading(source) => match source.file() {
-                Some(file) => file.name().into(),
+                Some(file) => file.shown_name(),
                 None => message("untitled"),
             },
             Shown::Open(open) => open.doc.name(),
@@ -310,7 +310,7 @@ fn unfit_ways(kind: &Text) -> [Cmd; 2] {
 /// The name of the drive that `path` is on, if a person plugged it in.
 fn drive(path: &std::path::Path) -> Option<String> {
     let name = path.strip_prefix(DRIVES).ok()?.iter().next()?;
-    Some(name.to_string_lossy().into_owned())
+    Some(format::file_name(&name.to_string_lossy()).into_owned())
 }
 
 #[cfg(test)]

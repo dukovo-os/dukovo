@@ -231,6 +231,18 @@ fn report(text: &str, graphical: bool) -> Report {
     report
 }
 
+/// What the file says for `key`, one of [`KEYS`], as its option takes it; none
+/// for another key and for a file that does not read.
+pub(crate) fn power(key: &str) -> Option<String> {
+    let key = KEYS.iter().find(|its| its.name == key)?;
+    let text = settings_file::read(Path::new(PATH)).ok()?.unwrap_or_default();
+    Some(match key.read(&text.parse().ok()?) {
+        Value::Number(0) => "off".to_owned(),
+        Value::Number(number) => number.to_string(),
+        Value::Word(word) => word.to_owned(),
+    })
+}
+
 /// The report as the list a person reads.
 fn list(report: &Report) -> String {
     let mut shown = format!(

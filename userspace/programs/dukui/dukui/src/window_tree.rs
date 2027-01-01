@@ -35,12 +35,14 @@ pub(crate) mod drawings;
 #[cfg(feature = "preview")]
 pub(crate) mod drawn;
 pub(crate) mod env;
+pub(crate) mod floating;
 pub(crate) mod focus;
 mod hand;
 mod hit;
 pub(crate) mod inspected;
 mod kept;
 mod lists;
+pub(crate) mod live;
 mod menus;
 pub(crate) mod motion;
 pub(crate) mod paint;
@@ -90,11 +92,14 @@ use crate::widget::{
     AnyWidget, BuildCx, Constraints, Dirty, Effect, Event, EventCx, Handled, KeyCode, KeyEvent,
     Loop, PointerButton, PointerPhase, TextInputState, UpdateCx,
 };
-use access::{AccessNode, Numbers};
+use access::{AccessNode, Describing, Numbers};
 use adapter::Adapter;
 use env::{CommandStates, Env, Inherited};
 use motion::MotionBook;
 use pass::Pass;
+
+/// The height that a window keeps for its content whatever covers it.
+const LEAST_ROOM: f64 = 96.0;
 
 /// A window's widgets.
 pub(crate) struct WindowTree {
@@ -107,6 +112,19 @@ pub(crate) struct WindowTree {
     view: Option<Rc<Node>>,
     /// The window's size in logical pixels at the last layout.
     size: Size,
+    /// The logical pixels at the window's foot that are covered, which the
+    /// content gets no room in.
+    covered: f64,
+    /// Whether this frame may lay out again: what does not fit is not told
+    /// until its layout stands, as a page that is built for its room is built
+    /// again for the one it got.
+    is_laying: bool,
+    /// Whether what has the keyboard is to be scrolled above the cover at
+    /// the next layout.
+    lift_due: bool,
+    /// The scrolls moved for the cover, each by its path, where it was and
+    /// where it went.
+    lifted: Vec<(Vec<usize>, Vector, Vector)>,
     /// The number of the last layout pass.
     pass: u64,
     /// The keyboard's focus.
@@ -125,6 +143,8 @@ pub(crate) struct WindowTree {
     /// What the widgets' events asked of the host beyond their commands,
     /// each with the serial of the widget that asked, in order.
     effects: Vec<(u64, Effect)>,
+    /// The commands widgets sent as their time came, for the host to take.
+    fired: Vec<(Vec<usize>, Act)>,
     /// The app's clock, which the events delivered next carry.
     time: Duration,
     /// Whether lists draw their rows into layers of their own.
@@ -275,6 +295,10 @@ impl WindowTree {
             paths: paths::Paths::default(),
             view: None,
             size: Size::default(),
+            covered: 0.0,
+            is_laying: false,
+            lift_due: false,
+            lifted: Vec::new(),
             pass: 0,
             focus: focus::Held::default(),
             hover: Vec::new(),
@@ -284,6 +308,7 @@ impl WindowTree {
             said: Vec::new(),
             damaged: Damaged { anew: true, ..Damaged::default() },
             effects: Vec::new(),
+            fired: Vec::new(),
             time: Duration::ZERO,
             layered: false,
             #[cfg(feature = "preview")]
@@ -477,6 +502,7 @@ impl WindowTree {
         self.motion.leave(left, self.env.device_scale());
         self.give_kept();
         self.drop_orphans();
+        self.say_live();
     }
 
     /// Where in `view`, which the window shows next, the element is that
@@ -503,7 +529,10 @@ impl WindowTree {
     /// Lays the window out at `size` logical pixels. Returns whether it
     /// was laid out anew, as after a change or at another size, which may
     /// show other nodes.
-    pub(crate) fn layout(&mut self, size: Size) -> bool {
+    pub(crate) fn layout(&mut self, window: Size) -> bool {
+        // Some room stays whatever is said to be covered.
+        let least = window.height.min(LEAST_ROOM);
+        let size = Size::new(window.width, (window.height - self.covered).max(least));
         let Some(root) = &mut self.root else { return false };
         if !root.dirty.layout && size == self.size {
             return false;
@@ -550,7 +579,23 @@ impl WindowTree {
                 self.damaged.mark(&[index]);
             }
         }
+        if !self.is_laying {
+            pass::note_overflows(root);
+        }
         true
+    }
+
+    /// The layouts until [`WindowTree::laid`] are of one frame.
+    pub(crate) fn begin_laying(&mut self) {
+        self.is_laying = true;
+    }
+
+    /// The layout of the frame stands, which `relaid` says is another one.
+    pub(crate) fn laid(&mut self, relaid: bool) {
+        self.is_laying = false;
+        if let Some(root) = self.root.as_mut().filter(|_| relaid) {
+            pass::note_overflows(root);
+        }
     }
 
     /// Records the window, its ground and its widgets, into a scene at the
@@ -646,7 +691,9 @@ impl WindowTree {
         // A point past the edges: a window whose size is no whole number of
         // pixels is shown in the next whole one, whose last pixel is covered.
         if !self.clear {
-            let all = window.outset(1.0);
+            let mut all = window.outset(1.0);
+            // The ground goes on under what covers the window's foot.
+            all.size.height += self.covered;
             let top = if self.over_frame > 0.0 { self.over_frame } else { all.top() };
             let ground = Rect::from_points(
                 Point::new(all.left(), top.min(all.bottom())),
@@ -936,6 +983,9 @@ impl WindowTree {
         let asked = match id.as_str() {
             crate::access::PLAY_ID => Some(Action::Play),
             crate::access::PAUSE_ID => Some(Action::Pause),
+            crate::access::TABLE_ID => Some(Action::ShowTable),
+            crate::access::CLOSER_ID => Some(Action::Increment),
+            crate::access::FARTHER_ID => Some(Action::Decrement),
             _ => None,
         };
         if let Some(action) = asked {
@@ -983,16 +1033,11 @@ impl WindowTree {
                 self.dialogs.iter_mut().for_each(|(_, adapter)| adapter.restart());
             }
             let window = geometry::Transform::scale(self.env.text_size);
+            let focus = self.focus.path.as_deref();
+            let (keymap, numbers) = (&self.env.keymap, &mut self.numbers);
+            let mut by = Describing { keymap, numbers, focus };
             if self.read_apart.is_empty() {
-                access::describe(
-                    root,
-                    window,
-                    &mut Vec::new(),
-                    &self.env.keymap,
-                    &mut self.numbers,
-                    false,
-                    &mut nodes,
-                );
+                access::describe(root, window, &mut Vec::new(), &mut by, false, &mut nodes);
             } else {
                 // The root is the host's stack, which is neither moved nor
                 // read itself, so its children are described as it would
@@ -1000,15 +1045,7 @@ impl WindowTree {
                 for (index, child) in root.children.iter_mut().enumerate() {
                     if child.laid.placed && !self.read_apart.contains(&index) {
                         let mut path = vec![index];
-                        access::describe(
-                            child,
-                            window,
-                            &mut path,
-                            &self.env.keymap,
-                            &mut self.numbers,
-                            false,
-                            &mut nodes,
-                        );
+                        access::describe(child, window, &mut path, &mut by, false, &mut nodes);
                     }
                 }
             }
@@ -1096,15 +1133,9 @@ impl WindowTree {
         }
         let mut nodes = Vec::new();
         let window = geometry::Transform::identity();
-        access::describe(
-            node,
-            window,
-            &mut path.to_vec(),
-            &self.env.keymap,
-            &mut self.numbers,
-            false,
-            &mut nodes,
-        );
+        let (keymap, numbers) = (&self.env.keymap, &mut self.numbers);
+        let mut by = Describing { keymap, numbers, focus: None };
+        access::describe(node, window, &mut path.to_vec(), &mut by, false, &mut nodes);
         let [node] = nodes.as_slice() else { return None };
         node.node.words(&self.env).filter(|words| !words.trim().is_empty())
     }
@@ -1121,6 +1152,7 @@ impl WindowTree {
             node = child;
         }
         let (numbers, env) = (&mut self.numbers, &self.env);
+        let mut by = Describing { keymap: &env.keymap, numbers, focus: None };
         let mut at = path.to_vec();
         let mut names = Vec::with_capacity(node.children.len());
         for (index, child) in node.children.iter_mut().enumerate() {
@@ -1128,7 +1160,7 @@ impl WindowTree {
             if child.laid.placed {
                 at.push(index);
                 let window = geometry::Transform::identity();
-                access::describe(child, window, &mut at, &env.keymap, numbers, false, &mut nodes);
+                access::describe(child, window, &mut at, &mut by, false, &mut nodes);
                 at.pop();
             }
             let name = |node| access::first_words(node, env);
@@ -1565,9 +1597,14 @@ impl WindowTree {
             if dispatched.handled && !(event.is_overheard() && self.overhears(path)) {
                 continue;
             }
-            let mut event = match event.position().and_then(|point| self.local(path, point)) {
-                Some(local) => event.at(local),
-                None => event.clone(),
+            let mut event = match (event, event.position()) {
+                (Event::Pointer(pointer), _) => {
+                    Event::Pointer(pointer.clone().placed(|point| self.local(path, point)))
+                }
+                (_, Some(point)) => {
+                    self.local(path, point).map_or(event.clone(), |at| event.at(at))
+                }
+                (_, None) => event.clone(),
             };
             if let (Event::Pointer(pointer), Some(node)) = (&mut event, self.node(path)) {
                 pointer.is_for(node.content.size, node.laid.direction);
@@ -1897,6 +1934,7 @@ fn update(
         node.modifiers = Rc::clone(&element.modifiers);
     }
     node.made = element.made;
+    live::Live::take(&mut node.live, element, env);
     if !same_offers(&node.offers, &element.offers) {
         node.offers.clone_from(&element.offers);
         dirty.access = true;
@@ -2056,5 +2094,49 @@ fn clear(node: &mut Retained, bit: fn(&mut Dirty)) {
     bit(&mut node.dirty);
     for child in &mut node.children {
         clear(child, bit);
+    }
+}
+
+impl WindowTree {
+    /// Has the last `covered` logical pixels of the window be covered: the
+    /// next layout has the room above them. What a scroll was moved by for a
+    /// cover that goes is moved back, unless the person scrolled it since.
+    pub(crate) fn set_covered(&mut self, covered: f64) {
+        if covered == self.covered {
+            return;
+        }
+        self.lift_due = covered > self.covered;
+        self.covered = covered;
+        if covered == 0.0 {
+            for (path, before, after) in std::mem::take(&mut self.lifted) {
+                if self.scroll_offset(&path) == Some(after) {
+                    self.put_scroll_back(&path, before);
+                }
+            }
+        }
+    }
+
+    /// Scrolls what has the keyboard into the room left above a cover that
+    /// has just grown.
+    pub(crate) fn lift_focus(&mut self) {
+        if !std::mem::take(&mut self.lift_due) {
+            return;
+        }
+        let Some(path) = self.focus_path() else { return };
+        let before: Vec<_> = (0..path.len())
+            .filter_map(|depth| {
+                let around = path[..depth].to_vec();
+                self.scroll_offset(&around).map(|offset| (around, offset))
+            })
+            .collect();
+        self.reveal(&path);
+        for (path, from) in before {
+            let Some(to) = self.scroll_offset(&path).filter(|to| *to != from) else { continue };
+            // A cover that grows again keeps where the scroll was first.
+            match self.lifted.iter_mut().find(|(known, ..)| *known == path) {
+                Some(known) => known.2 = to,
+                None => self.lifted.push((path, from, to)),
+            }
+        }
     }
 }

@@ -208,6 +208,33 @@ fn a_menu_that_shows_long_after_it_was_asked_for_does_not_take_the_keyboard() {
 }
 
 #[test]
+fn a_window_that_comes_forward_leaves_an_open_menu_the_keyboard_and_has_it_after() {
+    let (mut world, window, desk) = with_a_window();
+    let other = world.program();
+    world.show(&other, (320, 200), 6);
+    shows(&desk, &mut world, TASKBAR, Keyboard::None, false);
+    world.click(500, 740);
+    let press = desk.does(&mut world, |client| {
+        client.caught_up()?;
+        client.token(client.input_serial())
+    });
+    let menu = desk.does(&mut world, |client| {
+        let menu = makes(client, MENU, Keyboard::OnDemand, true)?;
+        client.panel_takes_keys(menu, None)?;
+        client.draw_panel(menu, Ink::Pattern(2))?;
+        Ok(menu)
+    });
+    assert!(world.works_in(&other) && keyboard_on(&desk, &mut world) == Some(menu));
+    world.comes_forward(&window, press);
+    assert!(world.works_in(&window) && !world.works_in(&other));
+    assert_eq!(keyboard_on(&desk, &mut world), Some(menu));
+    heard(&mut world, &window);
+    desk.does(&mut world, move |client| client.panel_leaves_keys(menu));
+    world.tap(KEY_A);
+    assert_eq!(keys(&heard(&mut world, &window)), taps(&[KEY_A]));
+}
+
+#[test]
 fn what_is_typed_before_a_menu_shows_is_given_to_it_in_order() {
     let (mut world, window, desk) = with_a_window();
     shows(&desk, &mut world, TASKBAR, Keyboard::None, false);

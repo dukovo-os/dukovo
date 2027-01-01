@@ -698,6 +698,10 @@ const ATLAS_APPS_FILES: u8 = 83;
 /// test ([`cases::text_system_file::make_disk`]).
 const TEXT_SYSTEM_FILES: u8 = 87;
 
+/// [`Disk::fat`] for the bundle of the app `asks` of the `dukui-permissions`
+/// test ([`cases::dukui_permissions::make_disk`]).
+const DUKUI_PERMISSIONS_FILES: u8 = 88;
+
 /// [`Disk::fat`] for the programs of [`DUKUI_FILES`] with the script of the
 /// `desktop-restart` test ([`cases::desktop_restart::make_disk`]).
 const DESKTOP_RESTART_FILES: u8 = 75;
@@ -724,6 +728,19 @@ const SDK_TRACE_FILES: u8 = 82;
 /// `markdown`, with the script of the `dukui-documents` test
 /// ([`cases::dukui_documents::make_disk`]).
 const DUKUI_DOCUMENTS_FILES: u8 = 84;
+
+/// [`Disk::fat`] for the folder of a bundle with one font, for the
+/// `bundle-fonts` test ([`cases::bundle_fonts::make_disk`]).
+const BUNDLE_FONTS_FILES: u8 = 89;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the bundles of the Linux base,
+/// Node.js 24 and Python for the `box-programs` test
+/// ([`cases::box_programs::make_disk`]).
+const BOX_FILES: u8 = 90;
+
+/// [`Disk::fat`] for a FAT32 disk that holds the scripts of the AI clients of
+/// the `ai-desktop` and `ai-settings` tests ([`cases::ai_desktop::make_disk`]).
+const AI_CLIENT_FILES: u8 = 91;
 
 /// [`Disk::fat`] for a [`BUNDLE_FILES`] disk that holds the bundles of the
 /// catalog's developer tools built with Go, for the `developer-tools` test
@@ -2284,6 +2301,7 @@ fn needs_packing(case: &Case) -> bool {
         matches!(
             disk.fat,
             BUNDLE_FILES
+                | BOX_FILES
                 | CADDY_FILES
                 | CATALOG_SITE
                 | DEV_TOOLS_FILES
@@ -6521,6 +6539,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == DUKUI_PERMISSIONS_FILES {
+            cases::dukui_permissions::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == DUKUI_GALLERY_FILES {
             cases::dukui_gallery::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6546,6 +6569,11 @@ fn make_disks(
             made.push(image);
             continue;
         }
+        if disk.fat == BUNDLE_FONTS_FILES {
+            cases::bundle_fonts::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
         if disk.fat == SDK_PUBLISH_FILES {
             cases::sdk_publish::make_disk(ctx, disk, &image.path)?;
             made.push(image);
@@ -6568,6 +6596,16 @@ fn make_disks(
         }
         if disk.fat == LINUX_VIEW_FILES {
             cases::linux_view::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == BOX_FILES {
+            cases::box_programs::make_disk(ctx, disk, &image.path)?;
+            made.push(image);
+            continue;
+        }
+        if disk.fat == AI_CLIENT_FILES {
+            cases::ai_desktop::make_disk(disk, &image.path)?;
             made.push(image);
             continue;
         }
@@ -7254,6 +7292,15 @@ fn make_bundle_files(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> 
     })
 }
 
+/// Makes the file `path` an empty FAT32 disk as `disk` says.
+fn make_empty_fat(disk: &Disk, path: &Path) -> Result<(), String> {
+    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
+    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
+        .arg(path)
+        .arg(disk.kib.to_string());
+    host_tool(&mut mkfs).map(drop)
+}
+
 /// Makes a FAT32 disk holding the `.dkv` files of out/bundles whose names
 /// `wanted` takes, copied in with mtools.
 fn make_bundle_disk(
@@ -7276,11 +7323,7 @@ fn make_bundle_disk(
             dir.display()
         ));
     }
-    let mut mkfs = std::process::Command::new(fat_tool("mkfs.fat"));
-    mkfs.args(["-F", "32", "-n", disk.label, "-i", "4f525448", "-C"])
-        .arg(path)
-        .arg(disk.kib.to_string());
-    host_tool(&mut mkfs)?;
+    make_empty_fat(disk, path)?;
     let image = path.display().to_string();
     for file in &files {
         host_tool(std::process::Command::new("mcopy").args(["-i", &image]).arg(file).arg("::/"))?;

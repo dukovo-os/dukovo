@@ -58,7 +58,9 @@ where
 
     fn expand(&self, snapshot: &Snapshot, index: usize, open: bool) -> Expansion {
         let Some(held) = Self::held(snapshot) else { return Expansion::default() };
-        let Some(node) = held.rows.get(index) else { return Expansion::default() };
+        let Some(node) = held.rows.get(index).filter(|_| !self.ended(snapshot, index)) else {
+            return Expansion::default();
+        };
         if Self::branch(held, node).is_none_or(|branch| branch.expanded == open) {
             return Expansion::default();
         }
@@ -86,7 +88,9 @@ where
 
     fn expand_all(&self, snapshot: &Snapshot, index: usize) -> Expansion {
         let Some(held) = Self::held(snapshot) else { return Expansion::default() };
-        let Some(node) = held.rows.get(index).filter(|node| Self::branch(held, node).is_some())
+        let branch = |node: &&Node<K>| Self::branch(held, node).is_some();
+        let Some(node) =
+            held.rows.get(index).filter(branch).filter(|_| !self.ended(snapshot, index))
         else {
             return Expansion::default();
         };

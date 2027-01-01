@@ -7,11 +7,14 @@
 //! macros that take `Option`s of entries, and the standard menus.
 
 use std::marker::PhantomData;
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use super::spec::{Beside, Check, Group, Mark, Method, Spec};
+use super::spec::{Beside, Check, Group, Mark, Method, Spec, Track};
 use crate::arg::Choices;
 use crate::command::{Commands, Uses};
+use crate::controls::SliderValue;
+use crate::controls::slider::{on_track, value_at, words_at};
 use crate::element::{Act, MadeAt};
 use crate::image::Image;
 use crate::standard::Standard;
@@ -340,6 +343,27 @@ fn marked<C>(act: Act, check: Check) -> Entry<C> {
         state: None,
         own: Rc::default(),
     }])
+}
+
+/// An item with a slider at its end and the value beside it, for a number that
+/// is set by eye, such as the size of icons or a volume: `make` gives the
+/// command that sets a value within `range`, and the command's label is the
+/// item's. Left and Right change the value while the item is lit, as a drag on
+/// the track does, and the menu stays open.
+pub fn slider_item<C, G, V>(
+    value: V,
+    range: RangeInclusive<V>,
+    make: impl Fn(V) -> G + 'static,
+) -> Entry<C>
+where
+    C: Uses<G> + 'static,
+    G: Commands,
+    V: SliderValue,
+{
+    let (place, scale) = on_track(value, &range);
+    let make = Rc::new(move |place| Act::new(Rc::new(make(value_at(place))), C::route()));
+    let act = make(place);
+    marked(act, Check::Slider(Rc::new(Track { place, scale, make, words: words_at::<V> })))
 }
 
 /// One of a few items of which one holds, with a dot when it is that one:

@@ -1,0 +1,10 @@
+format = 1
+prefix = "flyer"
+
+[internal.picture]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.save-in]
+args = [{ name = "value", type = "native" }]
+value = "value"

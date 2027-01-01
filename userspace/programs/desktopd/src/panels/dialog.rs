@@ -54,7 +54,8 @@ fn place(desk: &Desk, screen: ScreenId) -> PanelPlace {
 
 /// The view of `dialog`, a panel that [`panel`] made.
 pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> {
-    let title = row![beside(4.0), words(dialog.title.clone()).halo()].spacing(0.0);
+    let called = dialog.title;
+    let title = row![beside(4.0), words(called.clone()).halo()].spacing(0.0);
     let bar = title_bar(desk, title, TITLE, dialog.close);
     let says = dialog.says.into_iter().enumerate().map(|(at, part)| part.key(at));
     let says = dukui::col(says).spacing(BETWEEN).width(Length::Fill);
@@ -73,7 +74,7 @@ pub(super) fn dialog<C: Commands>(desk: &Desk, dialog: Dialog<C>) -> Element<C> 
         ground(Ground::Foot, foot).width(Length::Fill),
     ];
     let sheet = ground(Ground::Sheet, sheet.spacing(0.0)).width(Length::Fill);
-    framed(bar, sheet)
+    framed(bar, sheet).window_title(called)
 }
 
 /// The strip over the sheet of a panel in a window's frame, `high`, with

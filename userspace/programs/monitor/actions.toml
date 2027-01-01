@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What AI clients hear of System monitor beside its actions, which are in
+# commands/ (actionsd(8), ADR 1316).
+description = "Why the person's computer is slow: what its processor, memory, disk, network and sensors do now, and the ten programs that use most. It pauses a program of the person's own and has it go on, and ends none."

@@ -1,0 +1,30 @@
+format = 1
+prefix = "greenhouse"
+uses = ["house", "prefs"]
+
+[commands.show]
+flags = ["view"]
+description = "Shows a page."
+args = [{ name = "value", type = "place" }]
+value = "value"
+
+[commands.show-settings]
+standard = "Preferences"
+flags = ["view"]
+description = "Shows the settings: Ctrl+Comma, as in every app."
+
+[commands.show-help]
+standard = "Help"
+flags = ["view"]
+description = "Shows the help: F1, as in every app."
+
+[internal.pick-day]
+args = [{ name = "value", type = "option", of = "date" }]
+value = "value"
+
+[internal.pick-beds]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[types.place]
+variants = ["days", "beds", "settings", "help"]

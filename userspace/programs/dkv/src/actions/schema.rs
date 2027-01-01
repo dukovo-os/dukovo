@@ -298,7 +298,9 @@ fn builtin(name: &str) -> Option<Value> {
     let schema = match name {
         "bool" => json!({"type": "boolean"}),
         "f32" | "f64" => json!({"type": "number"}),
-        "string" | "color" | "time-zone" | "relative-path" => json!({"type": "string"}),
+        "string" | "color" | "font-family" | "time-zone" | "relative-path" => {
+            json!({"type": "string"})
+        }
         QUOTED_TEXT => json!({"type": "string", QUOTED: true}),
         "char" => json!({"type": "string", "minLength": 1, "maxLength": 1}),
         "decimal" => text(pattern::DECIMAL),
@@ -310,7 +312,23 @@ fn builtin(name: &str) -> Option<Value> {
             "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
         ]}),
         "hour-cycle" => json!({"type": "string", "enum": ["H12", "H23"]}),
+        // Markdown, which is what clients write, or the blocks it stands for.
+        "rich-text" => json!({"anyOf": [
+            {"type": "string"},
+            {"type": "array", "items": {
+                "type": "object",
+                "properties": {"kind": {"type": "string"}},
+                "required": ["kind"],
+            }},
+        ]}),
         "point" | "vector" => floats(&["x", "y"]),
+        "size" => floats(&["width", "height"]),
+        "rect" => {
+            let mut rect = floats(&["origin", "size"]);
+            rect["properties"]["origin"] = floats(&["x", "y"]);
+            rect["properties"]["size"] = floats(&["width", "height"]);
+            rect
+        }
         "transform" => {
             let mut transform = floats(&["offset", "scale", "rotation"]);
             transform["properties"]["offset"] = floats(&["x", "y"]);

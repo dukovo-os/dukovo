@@ -6,7 +6,7 @@ use std::ops::Range;
 use parley::PositionedLayoutItem;
 
 use super::{Context, Item, Shaping, break_lines, build, items, line_of};
-use crate::{Direction, Fonts, Options, Shaper, TextStyle, Weight};
+use crate::{Direction, Fonts, Options, Parts, Shaper, TextStyle, Weight};
 
 /// Glyph IDs and the places of their origins.
 type Glyphs = Vec<(u32, f32, f32)>;
@@ -20,10 +20,13 @@ fn both(text: &str, style: &TextStyle, width: Option<f32>) -> (Glyphs, Glyphs) {
     let shaping = Shaping {
         text,
         families: &stack.families,
+        signs: Some(&stack),
         style,
         options: &Options::default(),
         direction: Direction::LeftToRight,
         weights: &[],
+        parts: &Parts::default(),
+        mono: None,
         scale: 1.0,
         generation: fonts.generation(),
     };
@@ -136,10 +139,13 @@ fn a_range_with_a_weight_of_its_own_is_set_in_its_face() {
         let shaping = Shaping {
             text,
             families: &stack.families,
+            signs: Some(&stack),
             style: &style,
             options: &options,
             direction: Direction::LeftToRight,
             weights: &options.weights,
+            parts: &options.parts,
+            mono: None,
             scale: 1.0,
             generation: fonts.generation(),
         };

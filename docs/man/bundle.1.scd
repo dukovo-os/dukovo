@@ -390,6 +390,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	version, after *new:*, when its publisher said: the first 300 characters
 	of it.
 
+	*--unasked* is for *updated*(8), which asks each day by itself: root
+	says with it that no person did, and *bundled*(8) notes the servers it
+	asks for Settings' Overview.
+
 *update* [_id_...] *--for-everyone* *--tonight* [*--yes*]
 	Asks, through *elevate*(8), that the update of each _id_ given, or of
 	every app everyone has that has one, is installed in tonight's
@@ -479,7 +483,10 @@ folder and as a _.dkv_ file, which is a zip of the folder.
 	stays unless *--purge*. Installing the bundle again gives each
 	account back its number, so the data is its own again. Kept data is
 	picked up by a later version from the same publisher; what you said
-	of its permissions goes with its data and stays with kept data.
+	of its permissions goes with its data and stays with kept data. An app of
+	another publisher that has the ID later has nothing of what you said of
+	this one: neither its permissions, nor its keys, its start at sign-in or
+	its notifications.
 	*--for-everyone --purge* deletes its services' data and forgets what
 	root said of its permissions; what each person keeps of it stays,
 	with what they said.
@@ -965,12 +972,16 @@ real path:
 - *files.home*: all of your home, which holds the data of no other app
   (APPS' DATA). What the desktop starts commands from and goes by is there
   to read alone: _~/.config/desktop.json_, _~/.config/windowd.json_,
-  _~/.local/share/launchers_, _~/.local/state/desktopd_ and
-  _~/.local/state/windowd_, by any path the program has to them (ADR 1214).
+  _~/.local/share/launchers_, _~/.local/state/desktopd_,
+  _~/.local/state/windowd_, and _~/.local/state/settings-file_, the notes
+  that Put back goes by, by any path the program has to them (ADR 1214).
   The two files are those of the program's start, whatever *settings*(1)
   writes since. A name there that has nothing yet is an empty device, as
   are the names beside the two files that their writers use: the lock's,
-  such as _.windowd.json.lock_, and the new version's. A link on the way
+  such as _.windowd.json.lock_, and the new version's. _~/app-data_ is there to
+  read alone too, but for the app's own folder in it: a folder that the app
+  put there could become the data of an app that you install later. A link on
+  the way
   that leads to a folder the program is not given, as from _~/.config_ to
   one in _/shared_, is an empty device too.
   One of these files that has a second name elsewhere in your home (*ln*(1))
@@ -1074,7 +1085,8 @@ given and without the files and links, which the app opens again by
 itself. This holds for an app that shows windows (*display*); any other
 program's 213 is its own status. An activation token in
 _XDG_ACTIVATION_TOKEN_, which lets the app's window come to the front, is
-passed on to the first run alone.
+passed on to the first run alone, and so is _DUKUI_SENT_BY_, the number by
+which the app asks who sent the link it opens (*docd*(8)).
 
 # SOCKETS
 
@@ -1533,6 +1545,16 @@ sign such apps of yours, this computer's own first:
 	provider's ID and the name, *ID/NAME*, for *uses*; each is *null*
 	where the entry names the other.
 
+*adds*
+	What it adds to the system (*manifest.json*(5), WHAT AN APP ADDS), by
+	the names that its manifest has in English: *settings*, the titles of
+	its pages in Settings; *file_actions*, its lines in the menu of files,
+	each an object of *name* and *types*; *links*, the schemes of the links
+	it opens; *start*, whether it can start when the person signs in;
+	*search*, the word after which it answers in the search, or *null*;
+	*notices*, its kinds of notices; and *shortcuts*, the keys it asks to
+	have everywhere, each an object of *name* and *keys*.
+
 *used_by*
 	The bundles installed in the same place whose *uses* name an
 	interface or a socket this bundle *provides*, each an object of *id*,
@@ -1551,15 +1573,16 @@ sign such apps of yours, this computer's own first:
 	Where it is, and where its data is, in words.
 
 *data_size*
-	What the data of its services takes, as *bundled* measured it, or
-	*null* where nothing was measured: for a bundle installed for you
-	alone, and until the first measure after it was installed. An object:
+	What the data of its services takes, as *bundled* measured it last, or,
+	for a bundle that has no services or that you alone have, what it keeps
+	for you, measured as you ask. *null* where nothing was measured. An
+	object:
 	*bytes*, the space the files take on the disk, counted by the blocks
 	they use, a file with two names once, a link as itself; *files*, how
 	many files; *complete*, *false* when the walk was ended by its limits
 	and the count is no more than that (the sheet says "at least"); and
-	*measured_ms*, when, in milliseconds since 1970. It is as old as the
-	last measure, a day at most; *info* measures nothing.
+	*measured_ms*, when, in milliseconds since 1970: for the data of
+	services a day ago at most.
 
 *developed*
 	As in *list*. *installed* is then when the app last ran.
@@ -1597,7 +1620,7 @@ bundle is an object of:
 them before an install: *id*, *name*, *version*, *publisher*, *summary*,
 *key*, *trust*, *files*, *bytes*, *support*, *update_feed*, *flaws*,
 *permissions*, *commands*, *commands_with_your_access*, *services*,
-*service_list*, *license*, *provides* and *uses* as there, and, which *info* has not,
+*service_list*, *license*, *provides*, *uses* and *adds* as there, and, which *info* has not,
 *catalog*, *sha256*, *download_bytes*, *services_need_everyone*, *data*,
 *installed* and *refusal*. It has none of *used_by*, *grants*, *folder*,
 *data_size*, *previous*, *held* and *running*, which only an installed

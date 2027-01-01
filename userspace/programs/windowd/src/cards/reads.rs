@@ -19,7 +19,7 @@ use super::{Cards, Id};
 pub enum What {
     /// Words to read.
     Words,
-    /// An app to pick: whether it is the one that is picked.
+    /// An app, a window or a screen to pick: whether it is the one that is picked.
     Choice(bool),
     /// A box to tick: whether it is ticked.
     Tick(bool),
@@ -61,6 +61,7 @@ pub struct Reads {
 /// Why a button that says yes is off.
 const UNSEEN: &str = "Page Down shows the rest of the card first";
 const UNPICKED: &str = "no app is picked";
+const NO_TILE: &str = "nothing is picked";
 
 impl Read {
     fn words(words: String) -> Read {
@@ -86,7 +87,14 @@ impl Read {
             }
             Part::Line { label, value } => format!("{label}: {value}"),
             Part::Address { before, host, after } => format!("{before}{host}{after}"),
-            Part::Pick(_) | Part::Tick(_) | Part::Details(_) => return None,
+            Part::Laid(places) => {
+                let said: Vec<_> = places.iter().map(|(.., words)| words.plain()).collect();
+                said.join(". ")
+            }
+            Part::Picture { of: (width, height), .. } => {
+                format!("The picture, {width} by {height} pixels.")
+            }
+            Part::Pick(_) | Part::Tiles(_) | Part::Tick(_) | Part::Details(_) => return None,
         }))
     }
 }
@@ -115,6 +123,10 @@ impl Sheet {
                         ..pressed(What::Choice(made.picked == at), Spot::Row(at))
                     }));
                 }
+                Part::Tiles(tiles) => pieces.extend(tiles.iter().enumerate().map(|(at, tile)| {
+                    let (more, off) = (tile.says.clone(), tile.off);
+                    Read { more, off, ..pressed(What::Choice(made.picked == at), Spot::Row(at)) }
+                })),
                 Part::Tick(_) => pieces.push(pressed(What::Tick(made.ticked), Spot::Tick)),
                 Part::Details(lines) => {
                     pieces.push(pressed(What::Details(made.open), Spot::Details));
@@ -127,7 +139,11 @@ impl Sheet {
             }
         }
         for at in 0..self.buttons.len() {
-            let why = if made.seen { UNPICKED } else { UNSEEN };
+            let why = match (made.seen, self.tiles().is_some()) {
+                (false, _) => UNSEEN,
+                (true, false) => UNPICKED,
+                (true, true) => NO_TILE,
+            };
             let off = self.is_off(at, made).then_some(why);
             pieces.push(Read { off, ..pressed(What::Button, Spot::Button(at)) });
         }

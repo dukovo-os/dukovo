@@ -26,9 +26,11 @@ use std::time::Duration;
 use dukui_platform::shell::{PanelManner, PanelPlace};
 use dukui_text::edit::Changes;
 
+use crate::access::Politeness;
 use crate::command::{AnyCommand, Route};
 use crate::context;
 use crate::controls;
+use crate::controls::look::Emphasis;
 use crate::document::EditKind;
 use crate::game_keys::GameKeys;
 use crate::gesture::Gesture;
@@ -154,6 +156,13 @@ pub(crate) trait ElementKind: Any {
         None
     }
 
+    /// The values a person can give its command through it, each as the
+    /// command that sets it and the words that say the value, in their
+    /// order: what the command palette lists (section 9.9).
+    fn values(&self) -> Vec<(Act, Text)> {
+        Vec::new()
+    }
+
     /// The standard command of the window's own that it shows and runs, which
     /// is no offer of the command: Undo or Redo in a command bar.
     fn standard(&self) -> Option<crate::Standard> {
@@ -200,6 +209,12 @@ pub(crate) struct Act {
     /// carries: its kind, which names the undo step it begins, and
     /// whether it begins one (section 14.6).
     pub(crate) run: Option<RunMark>,
+    /// The person is asked before it runs, as for a command marked
+    /// `confirm`: a press that stands for a hold.
+    pub(crate) ask: bool,
+    /// The control that sends it says that it destroys something, as a
+    /// command marked `destructive` does.
+    pub(crate) destructive: bool,
 }
 
 /// What a text control's editing core says of one edit, for the undo
@@ -246,7 +261,12 @@ impl Act {
     /// `command`, going where `route` says, sent other than by editing a
     /// value.
     pub(crate) fn new(command: Rc<dyn AnyCommand>, route: Route) -> Act {
-        Act { command, route, edit: false, run: None }
+        Act { command, route, edit: false, run: None, ask: false, destructive: false }
+    }
+
+    /// How a button that sends it stands out among plain ones.
+    pub(crate) fn emphasis(&self) -> Emphasis {
+        if self.destructive { Emphasis::Destructive } else { Emphasis::of(&*self.command) }
     }
 }
 
@@ -324,10 +344,18 @@ impl<C> Element<C> {
         Element::from_node(outer)
     }
 
+    /// The command the element's own control sends.
+    pub(crate) fn sends(&self) -> Option<&Act> {
+        match &self.node.kind {
+            Kind::Widget(kind) => kind.command(),
+            Kind::Empty | Kind::Part(_) => None,
+        }
+    }
+
     /// The node of the element that the wrappers around it (a badge, a
     /// context menu) stand for, which the view's words, names and offers
     /// are about in whatever order it gives them.
-    fn wrapped_mut(&mut self) -> &mut Node {
+    pub(crate) fn wrapped_mut(&mut self) -> &mut Node {
         let mut node = self.node_mut();
         while node.wraps() {
             node = Rc::make_mut(&mut node.children[0]);
@@ -961,6 +989,16 @@ pub trait IntoElement<C>: Sized {
         self.into_element().said(|m| m.accessible_name = Some(name))
     }
 
+    /// Has the screen reader say the words the element shows when they
+    /// change: after what it is saying where `politeness` is polite, at
+    /// once where it is assertive, which is for errors and also says words
+    /// as they first show. Words that change all the time are heard once a
+    /// second at the most.
+    #[track_caller]
+    fn live(self, politeness: Politeness) -> Element<C> {
+        self.into_element().said(|m| m.live = Some(politeness))
+    }
+
     /// What the screen reader reads after the name.
     #[track_caller]
     fn description(self, description: impl Into<Text>) -> Element<C> {
@@ -977,6 +1015,24 @@ pub trait IntoElement<C>: Sized {
     fn tooltip(self, text: impl Into<Text>) -> Element<C> {
         let text = text.into();
         self.into_element().modified(|m| m.tooltip = Some(text))
+    }
+
+    /// The page that says what this part of a window does, as the manual
+    /// names it: `"backup(8)"`. F1 and Help in the menus open it in place of
+    /// the window's own ([`Window::help`](crate::Window::help)): the page of
+    /// the part with the keyboard's focus, or of the first that shows, as of
+    /// the page beside a [`nav_pane`](crate::nav_pane).
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # fn page<C: 'static>() -> Element<C> {
+    /// col![text("Backups"), text("The last one was today.")].help("backup(8)")
+    /// # }
+    /// ```
+    #[track_caller]
+    fn help(self, page: impl Into<Rc<str>>) -> Element<C> {
+        let page = page.into();
+        self.into_element().modified(|m| m.help = Some(page))
     }
 
     /// Shows a small panel anchored to the element while `open` is true,
@@ -997,7 +1053,26 @@ pub trait IntoElement<C>: Sized {
         C: Uses<G>,
     {
         let popover = crate::popover::Popover::shown(open, make, content);
-        self.into_element().modified(|m| m.popover = popover.map(Box::new))
+        let popover = popover.map(Box::new);
+        self.into_element().modified(|m| {
+            // One that is closed leaves a hint of the same element.
+            let hint = m.popover.take().filter(|before| before.hint.is_some());
+            m.popover = popover.or(hint);
+        })
+    }
+
+    /// Shows `tip` below the element, pointing at it, while `shown` is
+    /// true: a hint for what the person has not found yet. The app keeps
+    /// whether they have answered it. It gives way to the element's own
+    /// `.popover` while that is open.
+    #[track_caller]
+    fn teaching_tip(self, shown: bool, tip: crate::popover::TeachingTip<C>) -> Element<C> {
+        let popover = if shown { tip.popover().map(Box::new) } else { None };
+        self.into_element().modified(|m| {
+            if m.popover.is_none() {
+                m.popover = popover;
+            }
+        })
     }
 
     /// Says which side of its element the popover before it prefers; it
@@ -1387,9 +1462,10 @@ pub trait IntoElement<C>: Sized {
     }
 
     /// Asks for an icon in a color from the person's data, a
-    /// [`NamedColor`](crate::style::NamedColor) or any color. The icon is
-    /// drawn in its own colors while the painter has no one-color draw
-    /// (docs/deferred.md).
+    /// [`NamedColor`](crate::style::NamedColor) or any color, such as a
+    /// calendar's. The whole symbol is drawn in it, moved in lightness as
+    /// far as 3:1 contrast with its ground needs. On an element with icons
+    /// in it, such as a button, it colors them all.
     #[track_caller]
     fn tint(self, color: impl Into<DataColor>) -> Element<C> {
         let color = color.into();

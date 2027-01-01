@@ -88,6 +88,12 @@ impl ListWidget {
         }
     }
 
+    /// Whether a section's fold hides the item `index`.
+    #[cfg(feature = "testing")]
+    pub(crate) fn folded_away(&self, index: usize) -> bool {
+        self.folded_section_of(Entry::Item(index)).is_some()
+    }
+
     /// The section of `entry` when it is an item the section's fold hides.
     fn folded_section_of(&self, entry: Entry) -> Option<usize> {
         let Entry::Item(item) = entry else { return None };

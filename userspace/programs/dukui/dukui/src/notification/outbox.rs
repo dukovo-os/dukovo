@@ -99,6 +99,7 @@ impl Posting {
             }),
             key,
             thread: notice.thread.as_ref().map(super::NotificationKey::wire),
+            kind: notice.kind.clone(),
             actions: notice
                 .buttons
                 .iter()

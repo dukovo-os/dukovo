@@ -30,11 +30,11 @@ use settings_file::desktop::{Item, PINS_MOST};
 
 use super::desktop::{ITEMS, icon_back, icon_of, put_icon};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop};
 use crate::look::Ground;
 use crate::rows::{Row, note, own};
-use crate::start;
 use crate::store::{Store, StoreCommand};
 
 /// The most startup apps, as the desktop starts them.
@@ -85,7 +85,10 @@ pub(super) const PAGE: Page = Page {
 fn rows() -> Vec<Row> {
     vec![
         note(t!("own-programs-note")),
-        own("own-programs", [], List::new).words(t!("own-programs-words")),
+        own("own-programs", [], List::new)
+            .words(t!("own-programs"))
+            .words(t!("own-programs-words"))
+            .ai(Ai::Never),
     ]
 }
 
@@ -588,6 +591,7 @@ impl List {
         let Ok(command) = draft.command(&home) else { return };
         let folder = if command.folder.is_empty() { home } else { PathBuf::from(&command.folder) };
         let terminal = draft.terminal;
+        let starter = self.store.get().computer().starter.clone();
         cx.spawn_blocking(
             move || {
                 let mut words = command.words.into_iter();
@@ -600,7 +604,7 @@ impl List {
                     Process::new(program)
                 };
                 process.args(words).current_dir(folder);
-                start::begin(process)
+                starter.begin(process)
             },
             ListCommand::Tried,
         );

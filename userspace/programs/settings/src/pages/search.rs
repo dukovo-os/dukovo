@@ -28,6 +28,7 @@ use settings_file::files::PLACES_MOST;
 use super::added::in_list;
 use super::wallpaper::path_of;
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Files};
 use crate::rows::{Row, heading, own, ticks};
@@ -62,19 +63,21 @@ fn rows() -> Vec<Row> {
     let off = |store: &Store| (!store.is_on(FILES)).then(|| t!("index-off"));
     vec![
         heading(t!("index-files-heading")),
-        ticks([(FILES, t!("index-files"))]).words(t!("index-files-words")),
+        ticks([(FILES, t!("index-files"))]).words(t!("index-files-words")).ai(Ai::Change),
         ticks([
             (INSIDE, t!("index-inside")),
             (REMEMBER, t!("index-remember")),
             (BATTERY, t!("index-battery")),
         ])
         .dimmed_some(&[INSIDE, BATTERY], off)
-        .words(t!("index-remember-words")),
+        .words(t!("index-remember-words"))
+        .ai(Ai::Change),
         own("index", [ADD, SKIP, BUILT], Index::new)
             .words(t!("index-in"))
             .words(t!("index-out"))
             .words(t!("index-again"))
-            .words(t!("index-lists-words")),
+            .words(t!("index-lists-words"))
+            .ai(Ai::Read),
     ]
 }
 

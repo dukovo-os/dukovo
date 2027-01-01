@@ -24,7 +24,6 @@ enum SignInCommand {
     /// Sets the mail address.
     Address(String),
     /// Sets the password.
-    #[command(internal)]
     Password(Secret),
     /// Searches the mail.
     Search(String),
@@ -46,8 +45,7 @@ impl Component for SignIn {
                 .on_submit(SignInCommand::SignIn),
             // ANCHOR_END: text_field
             // ANCHOR: password_field
-            password_field(&self.password, SignInCommand::Password)
-                .accessible_name(t!("signin-password")),
+            password_field(&self.password, SignInCommand::Password),
             // ANCHOR_END: password_field
             // ANCHOR: search_field
             search_field(&self.search, SignInCommand::Search),

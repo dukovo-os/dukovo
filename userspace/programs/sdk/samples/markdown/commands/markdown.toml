@@ -17,6 +17,5 @@ value = "value"
 args = [{ name = "value", type = "native" }]
 value = "value"
 
-[internal.counted]
-args = [{ name = "value", type = "u64" }]
-value = "value"
+[internal.read]
+args = [{ name = "read", type = "rich-text" }, { name = "words", type = "u64" }]

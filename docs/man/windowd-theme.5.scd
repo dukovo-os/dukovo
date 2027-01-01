@@ -515,6 +515,12 @@ written as a dotted key, with a value of the kind it has:
 	purple, pink, brown and gray. Each keeps a contrast of 3:1 with every
 	ground of its scheme, so a scheme gives its own lightness for each.
 
+*series.1* to *series.8*
+	The colors of a chart's series, in the order the chart names them. A
+	ninth series begins again with the first. Each keeps a contrast of 3:1
+	with every ground of its scheme; the high-contrast scheme has three
+	colors, repeated, since each series has a shape and a dash of its own.
+
 *elevation.dialog*
 	The shadow of a dialog: a list of tables with *dx*, *dy*, *blur*,
 	*spread* and *color*, which is empty for a shadow it does not have.
@@ -551,7 +557,8 @@ a theme leaves out has the built-in theme's value.
 	*family*, the family the desktop's words are set in, and
 	*fallback*, a list of families tried after it, in their order, for
 	a letter it lacks, before any other installed font. The fonts are
-	the files under _/system/resources/fonts_. *"Noto Sans"* in the
+	the files under _/system/resources/fonts_, and those of installed
+	bundles for a script these do not write. *"Noto Sans"* in the
 	built-in theme (ADR 0873). Without the family the desktop writes
 	in the consoles' letters and says so.
 

@@ -61,6 +61,8 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub(super) use file_work::links::ACTIVATION_TOKEN;
+use file_work::links::{SENT_BY, is_sent};
 use manifest::bundle::permissions::{self, Tier};
 use manifest::bundle::{
     AddOns, Arch, BUNDLE_LINES, Manifest, Need, Request as Asked, RunsWith, Runtime, Wish,
@@ -69,6 +71,7 @@ use manifest::service::Ports;
 
 use super::advice::Developed;
 use super::app_data::{self, Folders, Wanted};
+use super::boxed;
 use super::data_ask::{self, DataAsk, Reach};
 use super::desktop;
 use super::developed::{asks, opened};
@@ -129,6 +132,24 @@ pub const ALWAYS: &[(&str, bool)] = &[
     ("/devices/memory", true),
 ];
 
+/// The folders that a sandboxed program's view holds for the fonts of other
+/// bundles (ADR 1313), read-only and besides [`ALWAYS`]: bundled's links, and
+/// the folder of fonts that each leads to, with nothing else of its bundle.
+/// None on a computer that has no such bundle.
+#[must_use]
+pub fn fonts() -> Vec<String> {
+    let folders = font_index::folders::of_bundles(Path::new(font_index::folders::BUNDLES));
+    fonts_in(&folders)
+}
+
+fn fonts_in(folders: &[PathBuf]) -> Vec<String> {
+    if folders.is_empty() {
+        return Vec::new();
+    }
+    let folders = folders.iter().filter_map(|folder| folder.to_str());
+    std::iter::once(font_index::folders::BUNDLES).chain(folders).map(String::from).collect()
+}
+
 /// What a bundle that connects out also gets: resolved's folder, which
 /// holds the resolver's settings that `/system/settings/resolv.conf`
 /// leads to (ADR 0193), and netd's, which an older one leads to.
@@ -160,17 +181,10 @@ const RUNNER_TMPS: &str = "/app-tmp";
 /// XDG_RUNTIME_DIR.
 const RUNTIME: &str = "runtime";
 
-/// The variable in which a program that starts another gives it the token
-/// its window comes forward by (`xdg-activation-v1`, ADR 1040).
-pub(super) const ACTIVATION_TOKEN: &str = "XDG_ACTIVATION_TOKEN";
-
 /// What the environment of an app says that was started for a call of an AI
 /// client's which takes no window: DukUI opens none until the person asks
 /// for one.
 pub(crate) const STARTED_FOR_CLIENT: &str = "DUKUI_STARTED_FOR=client";
-
-/// The most characters of an activation token that is passed on.
-const TOKEN_MOST: usize = 256;
 
 /// What of a bundle a run starts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -184,8 +198,9 @@ pub enum Choice {
     Launcher {
         /// The launcher's ID.
         id: String,
-        /// The ID of the launcher's task, whose arguments the program gets
-        /// in place of the launcher's.
+        /// The ID of the launcher's task, or another way to start it that the
+        /// manifest adds ([`ways`](manifest::bundle::ways)), whose arguments
+        /// the program gets in place of the launcher's.
         task: Option<String>,
     },
 }
@@ -561,7 +576,11 @@ fn add_ons_folder(found: &Found, uid: u32) -> Result<String, String> {
         bundled::EVERYONE.to_string()
     } else {
         let user = bundled::account(uid)?;
-        format!("{}/{}", user.home.trim_end_matches('/'), bundled::APPLICATIONS)
+        let home = user.home.trim_end_matches('/');
+        // A box reads the person's applications, and keeps its add-ons in
+        // its own home.
+        let within = if boxed::inside().is_some() { ".add-ons" } else { bundled::APPLICATIONS };
+        format!("{home}/{within}")
     };
     let add_ons = format!("{applications}/{}", bundled::ADD_ONS);
     for path in [&applications, &add_ons] {
@@ -604,6 +623,10 @@ fn stamp(path: &str) -> Option<(i64, i64, u64)> {
 
 /// Has bundled link the commands of the person's add-ons anew.
 fn link_add_ons() -> Result<(), String> {
+    // A box has its own, which no session of the person's finds.
+    if boxed::inside().is_some() {
+        return Ok(());
+    }
     let (_stream, mut input) = ask(&Request::AddOns, None)?;
     match answer(&mut input).map_err(|f| f.message)? {
         Answer::Ok(_) => Ok(()),
@@ -779,9 +802,8 @@ pub fn choose(manifest: &Manifest, choice: &Choice) -> Result<Chosen, String> {
             let mut found = found.ok_or_else(|| format!("{id} has no launcher {launcher}"))?;
             let its = match task {
                 Some(task) => {
-                    let of_task = found.tasks.into_iter().find(|t| t.id.0 == *task);
                     let none = || format!("the launcher {launcher} of {id} has no task {task}");
-                    of_task.ok_or_else(none)?.arguments
+                    manifest.arguments_of(&found, task).ok_or_else(none)?
                 }
                 None => std::mem::take(&mut found.arguments),
             };
@@ -949,6 +971,7 @@ pub fn given(
         match step {
             Step::Give(words) => give(&mut given, name, request, &words),
             Step::Without | Step::Ask => given.without.push(name.into()),
+            Step::AtUse => {}
         }
     }
     Ok(given)
@@ -979,6 +1002,10 @@ pub(crate) fn allowed_your_access(found: &Found, said: &[Grant]) -> bool {
 /// Whether a command of `found`'s bundle that runs with your access may:
 /// once the person allowed runs-with-your-access, asked with a warning.
 fn your_access(found: &Found, said: &[Grant]) -> Result<(), String> {
+    // In a box it has what the box has, which the person chose.
+    if boxed::inside().is_some() {
+        return Ok(());
+    }
     let request = your_access_request();
     let grant = said.iter().find(|g| g.permission == YOUR_ACCESS);
     let step = match grants::step(&found.id, YOUR_ACCESS, &request, grant)? {
@@ -1042,9 +1069,15 @@ pub(super) fn passes_on((name, value): &(String, String)) -> bool {
 /// looks like one: the window server alone judges what it is worth.
 pub(super) fn activation_token(caller: &[(String, String)]) -> Option<&str> {
     let (_, token) = caller.iter().find(|(name, _)| name == ACTIVATION_TOKEN)?;
-    let sound = (1..=TOKEN_MOST).contains(&token.len())
-        && token.bytes().all(|byte| byte.is_ascii_graphic());
-    sound.then_some(token)
+    file_work::links::is_token(token).then_some(token)
+}
+
+/// What tells an app by whom its link was sent: the number in `caller` that
+/// docd(8) gave the desktop for it, if it looks like one. docd alone says what
+/// it stands for, and only to the app that the link went to.
+fn sent_by(caller: &[(String, String)]) -> Option<String> {
+    let (_, sent) = caller.iter().find(|(name, _)| name == SENT_BY)?;
+    is_sent(sent).then(|| format!("{SENT_BY}={sent}"))
 }
 
 /// What an app's environment says of its first window: the token in `caller`
@@ -1388,7 +1421,8 @@ fn start(
     let mut caller = caller_environment();
     let mut ended = start_once(found, said, &choice, args, (&caller, hearing))?;
     let again = choice.again();
-    caller.retain(|(name, _)| name != ACTIVATION_TOKEN);
+    // Neither of the two is for more than the first run.
+    caller.retain(|(name, _)| name != ACTIVATION_TOKEN && name != SENT_BY);
     loop {
         match ended {
             Ended::With(code) => return Ok(code),
@@ -1421,8 +1455,10 @@ fn start_once(
 ) -> Result<Ended, Fail> {
     let sealed = open_sealed(found).map_err(fail)?;
     let chosen = chosen(&sealed, choice).map_err(fail)?;
-    let by_authd =
-        chosen.runs_with != RunsWith::YourAccess && started_by_authd(sysapi::process::uid());
+    let in_box = boxed::inside().is_some();
+    let by_authd = !in_box
+        && chosen.runs_with != RunsWith::YourAccess
+        && started_by_authd(sysapi::process::uid());
     if hearing.is_some_and(|hearing| hearing.trace.is_some()) {
         let boxed = by_authd && sealed.manifest.runtime != Runtime::Linux;
         tracing::may(true, boxed).map_err(|why| fail(format!("{}: {why}", found.id)))?;
@@ -1470,17 +1506,16 @@ fn start_chosen(
     let program = open_program(sealed, &chosen.path).map_err(fail)?;
     let path = format!("{}/{}", sealed.path, chosen.path);
     let args = [&chosen.arguments[..], args].concat();
+    // In a box each program is one of the box, which has nothing that the
+    // box does not have.
+    let in_box = boxed::inside().is_some();
+    let your_access_too = in_box || chosen.runs_with == RunsWith::YourAccess;
     if sealed.manifest.runtime == Runtime::Linux {
-        let linux = Linux {
-            found,
-            said,
-            sealed,
-            your_access: chosen.runs_with == RunsWith::YourAccess,
-            program: &chosen.program,
-        };
+        let linux =
+            Linux { found, said, sealed, your_access: your_access_too, program: &chosen.program };
         return linux.run(program, path, chosen.arg0.clone(), args, by).map(Ended::With);
     }
-    if chosen.runs_with == RunsWith::YourAccess {
+    if your_access_too {
         your_access(found, said).map_err(fail)?;
         by.runs(&sealed.manifest);
         // As a program of the system's: with all the caller holds, and so
@@ -1542,6 +1577,7 @@ fn start_chosen(
             env.push(format!("XDG_RUNTIME_DIR=/tmp/{RUNTIME}"));
         }
         env.extend(first_window(&by.caller, by.windowless));
+        env.extend(sent_by(&by.caller));
     }
     env.extend(
         by.developed.filter(|developed| developed.trace.is_next()).map(|_| tracing::setting()),
@@ -1680,6 +1716,9 @@ impl Linux<'_> {
 fn your_jit(found: &Found, manifest: &Manifest, said: &[Grant]) -> Result<Option<bool>, String> {
     const JIT: &str = "memory.jit";
     let Some(request) = manifest.permissions.get(JIT) else { return Ok(None) };
+    if boxed::inside().is_some() {
+        return Ok(Some(request.need == Need::Required));
+    }
     let grant = said.iter().find(|g| g.permission == JIT);
     let step = match grants::step(&found.id, JIT, request, grant)? {
         Step::Ask => grants::answered(&found.id, JIT, request, &ask_person(found, JIT)?)?,
@@ -1807,6 +1846,7 @@ pub(crate) mod sandbox {
         // Read before the spare slots are taken: an empty spare is a free
         // descriptor to the C library, which reading a folder would take.
         let links = links();
+        let fonts = super::fonts();
         let mut documents = files(plan);
         let tracing = Tracing::of(plan)?;
         // A process has one trace.
@@ -1815,7 +1855,8 @@ pub(crate) mod sandbox {
         let [base, view, given, scratch, child, network, trace] =
             [0, 1, 2, 3, 4, 5, 6].map(|i| spares.slot(i));
         let slots = Slots { base, view, given, scratch, child, network, trace };
-        let number = build_and_start(plan, &slots, &links, &mut documents, tracing.as_ref())?;
+        let number =
+            build_and_start(plan, &slots, (&links, &fonts), &mut documents, tracing.as_ref())?;
         let trace = spares.into_last();
         // Before the app is followed: what it was refused is said after it.
         if let Some(run) = plan.run {
@@ -2046,7 +2087,7 @@ pub(crate) mod sandbox {
     fn build_and_start(
         plan: &Plan<'_>,
         s: &Slots,
-        links: &[(String, Vec<u8>)],
+        (links, fonts): (&[(String, Vec<u8>)], &[String]),
         documents: &mut Option<(Handed, OwnedFd)>,
         tracing: Option<&Tracing>,
     ) -> Result<u64, String> {
@@ -2080,6 +2121,13 @@ pub(crate) mod sandbox {
                 attach(path, write)?;
             }
         }
+        // A bundle of fonts may go or change just now, and an app starts
+        // without its fonts as well.
+        for path in fonts {
+            if let Err(why) = attach(path, false) {
+                eprintln!("bundle: starting without some fonts: {why}");
+            }
+        }
         for path in NETWORK.iter().filter(|_| plan.given.outbound || plan.given.local) {
             if std::fs::symlink_metadata(path).is_ok() {
                 attach(path, false)?;
@@ -2098,7 +2146,7 @@ pub(crate) mod sandbox {
             let under = folder.path == plan.home || !folder.shown.is_empty();
             lay(s, &folder.path, &folder.path, under, folder.write)?;
             for shown in &folder.shown {
-                lay(s, &shown.at, &shown.from, shown.way, shown.way)?;
+                lay(s, &shown.at, &shown.from, shown.how.is_under(), shown.how.is_way())?;
             }
         }
         // A port the person cannot open is not theirs to give.
@@ -2125,8 +2173,7 @@ pub(crate) mod sandbox {
         for (folder, write) in std::iter::once((&plan.data.own, true)).chain(others) {
             match &folder.handed {
                 Some(fd) => attach_handed(s, &folder.path, fd, write)?,
-                // In the home, if that is attached.
-                None if plan.given.home => {}
+                // On top of the home too, whose `app-data` is read alone.
                 None => attach(&folder.path, write)?,
             }
         }
@@ -2280,6 +2327,19 @@ pub(crate) mod sandbox {
         let held = held();
         let end = startup::SLOT_NETWORK + startup::NETWORK_SLOTS;
         let mut to = startup::SLOT_NETWORK;
+        // In a box: the network space it is in.
+        let space = capability::info(&SYS, startup::SLOT_NETWORK);
+        if space.is_ok_and(|info| info.kind == ObjectKind::NetworkSpace) {
+            return process::share(
+                &SYS,
+                child,
+                startup::SLOT_NETWORK,
+                startup::SLOT_NETWORK,
+                Rights::ALL,
+                0,
+            )
+            .map_err(failed("giving it its network".into()));
+        }
         let mut give = |from: u32, first: u32, count: u32, right: Rights| -> Result<(), String> {
             if to >= end {
                 return Err("it asks for more ranges of ports than a program holds".into());
@@ -2338,8 +2398,25 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
+    use file_work::links::TOKEN_MAX;
+
     use super::*;
     use crate::bundles::grants::Said;
+
+    #[test]
+    fn every_apps_view_holds_where_its_heat_and_memory_are_read_and_no_app_may_change_them() {
+        for path in ["/kernel", "/processes"] {
+            assert!(ALWAYS.contains(&(path, false)), "{path}");
+        }
+    }
+
+    #[test]
+    fn an_apps_view_holds_the_folders_of_fonts_and_nothing_else_of_their_bundles() {
+        assert_eq!(fonts_in(&[]), Vec::<String>::new());
+        let folders = ["/applications/fonts/fonts", "/applications/more/share/fonts"];
+        let held = fonts_in(&folders.map(PathBuf::from));
+        assert_eq!(held, ["/applications/.fonts", folders[0], folders[1]]);
+    }
 
     #[test]
     fn a_word_that_is_no_id_is_left_to_bundled_to_turn_into_one() {
@@ -2366,10 +2443,21 @@ mod tests {
             activation_token(&caller).map(String::from)
         };
         assert_eq!(token("a1_B2-c3"), Some("a1_B2-c3".into()));
-        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MOST + 1)] {
+        for wrong in ["", "two words", "a\nLD_PRELOAD=x", &"a".repeat(TOKEN_MAX + 1)] {
             assert_eq!(token(wrong), None, "{wrong:?}");
         }
         assert_eq!(activation_token(&[]), None);
+    }
+
+    #[test]
+    fn the_number_of_who_sent_a_link_is_passed_on_and_anything_else_is_not() {
+        let sent = |value: &str| sent_by(&[(SENT_BY.into(), value.into())]);
+        let number = "0123456789abcdef0123456789abcdef";
+        assert_eq!(sent(number), Some(format!("DUKUI_SENT_BY={number}")));
+        for wrong in ["", "person", "0123456789abcdef0123456789abcde\n", &number.repeat(2)] {
+            assert_eq!(sent(wrong), None, "{wrong:?}");
+        }
+        assert_eq!(sent_by(&[]), None);
     }
 
     #[test]

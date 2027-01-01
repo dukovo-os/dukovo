@@ -26,6 +26,7 @@ mod write;
 use crate::keymap::written as shortcut;
 
 use crate::encoding::{Out, Value};
+use crate::stored::Fields;
 use crate::stored::encode::Tree;
 
 pub use check::{Environment, check_group, is_of_a_test};
@@ -85,6 +86,9 @@ pub struct Variant {
     pub name: String,
     /// The fields it carries, none for a plain variant.
     pub fields: Vec<Field>,
+    /// What a person reads for it, with its English entry, where a person
+    /// picks it: none in a type that only a query answers with.
+    pub label: Option<Entry>,
 }
 
 /// One field of a record or of a variant, or one argument.
@@ -187,11 +191,36 @@ pub struct GroupSchema {
     pub queries: Vec<QuerySchema>,
     /// Its owner's prompts.
     pub prompts: Vec<PromptSchema>,
+    /// The file its owner is kept in, when that is a model of settings.
+    pub stored: Option<StoredSchema>,
     /// The types its commands, queries and prompts use.
     pub types: Types,
     /// What its owner offers but does not declare, each as the call to
     /// add to `declare` (section 9.14): the test fails on any.
     pub undeclared: Vec<String>,
+}
+
+/// A model of settings and the file it is kept in, which an app's own pages
+/// in Settings are made from (ADR 1273).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoredSchema {
+    /// The file's name, without `.toml`.
+    pub name: &'static str,
+    /// The version of the file's form.
+    pub version: u32,
+    /// Whether the app holds its values to `#[stored(check = ..)]`.
+    pub checked: bool,
+    /// What each setting is until the person changes it, by its key, as the
+    /// file has it.
+    pub defaults: Vec<(String, String)>,
+}
+
+/// A stored model whose fields are settings, which `#[derive(Settings)]`
+/// says of one that names its file.
+#[doc(hidden)]
+pub trait SettingsFile: crate::StoredFile + crate::Model {
+    /// Whether it has a `check` of its own.
+    const CHECKED: bool;
 }
 
 /// One command of a group's file.
@@ -303,6 +332,8 @@ pub struct QuerySchema {
     pub uses: Vec<&'static str>,
     /// `sensitive`, `private` or `local`.
     pub flags: Vec<&'static str>,
+    /// What its card is worded with, `<prefix>-query-<name>`.
+    pub message: Entry,
 }
 
 /// One prompt of a group's file.
@@ -314,6 +345,41 @@ pub struct PromptSchema {
     pub description: String,
     /// Its arguments, in order.
     pub args: Vec<ArgSchema>,
+    /// What it says, `<prefix>-prompt-<name>`.
+    pub message: Entry,
+}
+
+/// A message by its ID, with the English entry that a macro wrote beside
+/// it. A program of the system has no folder of messages, so that entry is
+/// all it reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The message's ID.
+    pub id: String,
+    /// Its lines in the English file, and those it refers to.
+    pub english: Option<&'static str>,
+}
+
+impl Entry {
+    /// The message `id` alone, for the app's folder of messages to have.
+    pub(crate) fn of(id: impl Into<String>) -> Entry {
+        Entry { id: id.into(), english: None }
+    }
+
+    /// The message `<prefix>-<kind>-<name>` of a query or a prompt, whose
+    /// English is in `written`: the macro does not know a model's prefix, so
+    /// it writes each message whose ID ends so.
+    #[must_use]
+    pub fn among(
+        written: &[(&'static str, &'static str)],
+        prefix: &str,
+        kind: &str,
+        name: &str,
+    ) -> Entry {
+        let id = format!("{prefix}-{kind}-{name}");
+        let english = written.iter().find(|(of, _)| *of == id).map(|(_, english)| *english);
+        Entry { id, english }
+    }
 }
 
 /// A type the folder can name: every [`CommandArg`](crate::CommandArg),
@@ -483,5 +549,43 @@ pub trait Untyped {
 impl<T> Untyped for &Probe<T> {
     fn folder_type(&self, _types: &mut Types) -> TypeRef {
         TypeRef::Native
+    }
+}
+
+/// Answers for a model of settings that has a file.
+#[doc(hidden)]
+pub trait KeptSettings {
+    /// What the folder says of the file.
+    fn stored(&self) -> Option<StoredSchema>;
+}
+
+impl<T: SettingsFile> KeptSettings for Probe<T> {
+    fn stored(&self) -> Option<StoredSchema> {
+        let table = |value: &T| Tree::of(value).ok().and_then(Tree::into_table).unwrap_or_default();
+        // A file that lacks a key and one that is not there give a field of
+        // `#[stored(default)]` two values: such a setting is not said.
+        let (missing, first) = (table(&Fields::start()), table(&T::default()));
+        let defaults = first.into_iter().filter(|(key, value)| {
+            key != crate::stored::VERSION_KEY && missing.get(key) == Some(value)
+        });
+        Some(StoredSchema {
+            name: T::NAME,
+            version: T::VERSION,
+            checked: T::CHECKED,
+            defaults: defaults.map(|(key, value)| (key, value.to_string())).collect(),
+        })
+    }
+}
+
+/// Answers nothing for any other owner.
+#[doc(hidden)]
+pub trait KeepsNoSettings {
+    /// Nothing.
+    fn stored(&self) -> Option<StoredSchema>;
+}
+
+impl<T> KeepsNoSettings for &Probe<T> {
+    fn stored(&self) -> Option<StoredSchema> {
+        None
     }
 }

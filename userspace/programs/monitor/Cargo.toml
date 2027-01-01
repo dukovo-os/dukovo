@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "monitor"
+description = "Dukovo's System monitor: what slows this computer, what its parts do and the programs that use most"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+dukui = { path = "../dukui/dukui" }
+# The names and icons of the system's own programs.
+launchers = { path = "../launchers" }
+# The signals that pause a program and have it go on.
+libc = "0.2.191"
+sysapi = { path = "../sysapi" }
+# What the kernel says of each process and of the whole computer.
+processes = { path = "../processes" }
+
+[dev-dependencies]
+dukui = { path = "../dukui/dukui", features = ["testing"] }
+serde_json = "1.0.140"
+
+[lints]
+workspace = true

@@ -158,6 +158,7 @@ halt
 hardware
 hd
 head
+help
 help-session
 hexdump
 host
@@ -244,6 +245,7 @@ mkiso
 mknod
 mkswap
 mktemp
+monitor
 more
 mount
 mtr
@@ -429,6 +431,7 @@ w
 watch
 watchdog
 wc
+web-picture
 website
 wg
 wgd

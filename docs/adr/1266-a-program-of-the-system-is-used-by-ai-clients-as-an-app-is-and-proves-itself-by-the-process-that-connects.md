@@ -38,7 +38,9 @@ what the person was never asked.
   folder that its own tests make, and an `actions.toml` beside it for what no
   command says. `ob` makes a manifest of them for the image, by the code and
   the rules that `bundle build` uses, and stops at a finding or at a program
-  that offers nothing. The image's seal takes the place of the signature.
+  that offers nothing. Beside it are the program's translations and the list of
+  these files, as in a bundle, so that the person reads the titles of the
+  actions and not their IDs. The image's seal takes the place of the signature.
 - **bundled lists these programs before the bundles, as `sealed`,** and
   leaves out a bundle of the same ID. actionsd takes `sealed` only with a
   folder of the image.
@@ -54,9 +56,11 @@ what the person was never asked.
 - **Atlas is started so whatever it is started for.** What the desktop's menus
   have it do, the preview of a file included, goes by the window server as a
   press on its icon does: the link lies in the person's runtime folder, and a
-  page of Atlas's launcher leads to it (`file_kit::asked`). Settings starts Atlas
-  itself, and goes on without a window while that Atlas runs, since a program
-  whose starter ended says nothing of who that was.
+  page of Atlas's launcher leads to it (`file_kit::asked`). Settings runs apart
+  from the person's other programs (ADR 1272) and has authd start Atlas where
+  these run, so that Atlas stays the person's once Settings is closed. The
+  guest's Settings does not run apart. It starts Atlas itself, which says
+  nothing of who started it once that Settings has ended.
 - **A program that something else started is not used and not replaced.** The
   client is told that the person has to close it and open it from the desktop.
   It may hold their work.

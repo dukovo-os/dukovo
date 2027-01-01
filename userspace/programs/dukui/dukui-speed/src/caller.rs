@@ -56,7 +56,7 @@ impl Caller {
         let told = Arc::clone(&stop);
         let call = Call {
             call: 0,
-            client: Client { number: 1, name: "dukui-speed".into(), app: None },
+            client: Client { number: 1, name: "dukui-speed".into(), app: None, key: "7f".into() },
             action: query.into(),
             arguments,
             window: None,

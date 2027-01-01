@@ -63,6 +63,10 @@ const USAGE: &str = "Usage: service list [--failed] [--json] [--timers]
        service secret set NAME SECRET | list NAME | remove NAME SECRET
        service --status-all";
 
+/// The commands that come where a service's name does ([`of_files`]).
+const OF_FILES: [&str; 9] =
+    ["add", "check", "edit", "keep", "new", "remove", "secret", "try", "undo"];
+
 /// The log lines `status` shows unless `-n` says otherwise.
 const STATUS_LINES: usize = 5;
 
@@ -138,6 +142,27 @@ pub(crate) fn trial_left_ms(id: &str) -> Option<u64> {
     left_of(&shown(None).ok()?, id)
 }
 
+/// Whether `service` reads `word` as a command of its own, so that it does
+/// nothing with a service of that name.
+pub(crate) fn is_of_files(word: &str) -> bool {
+    OF_FILES.contains(&word)
+}
+
+/// `service VERB ...`, for a verb of [`OF_FILES`].
+fn of_files(verb: &str, operands: &[String]) -> Result<i32, Fail> {
+    match verb {
+        "check" => servicefiles::check(operands),
+        "new" => servicefiles::new(operands),
+        "edit" => servicefiles::edit(operands),
+        "add" => container::add(operands),
+        "remove" => container::remove(operands),
+        "try" => servicetry::try_change(operands),
+        "keep" | "undo" => servicetry::end(verb, operands),
+        "secret" => servicefiles::secret(operands),
+        _ => Err(usage(USAGE.into())),
+    }
+}
+
 /// service(8).
 pub fn service(args: &mut Args) -> Result<i32, Fail> {
     args.stop_at_operand();
@@ -157,14 +182,7 @@ pub fn service(args: &mut Args) -> Result<i32, Fail> {
     // The files' own commands come first, as `service check logd`, and
     // `list` when nothing but options follows it.
     match operands.first().map(String::as_str) {
-        Some("check") => return servicefiles::check(&operands[1..]),
-        Some("new") => return servicefiles::new(&operands[1..]),
-        Some("edit") => return servicefiles::edit(&operands[1..]),
-        Some("add") => return container::add(&operands[1..]),
-        Some("remove") => return container::remove(&operands[1..]),
-        Some("try") => return servicetry::try_change(&operands[1..]),
-        Some(verb @ ("keep" | "undo")) => return servicetry::end(verb, &operands[1..]),
-        Some("secret") => return servicefiles::secret(&operands[1..]),
+        Some(verb) if is_of_files(verb) => return of_files(verb, &operands[1..]),
         Some("list") if operands.get(1).is_none_or(|o| o.starts_with('-')) => {
             return list(&operands[1..]);
         }

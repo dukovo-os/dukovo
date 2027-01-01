@@ -14,6 +14,7 @@ use std::rc::Rc;
 use dukui_platform::Look;
 use dukui_tokens::Resolved;
 
+use crate::keymap::Keymap;
 use crate::log;
 use crate::style::built_in;
 use crate::time::settings;
@@ -26,6 +27,10 @@ pub(crate) fn env(look: &Look, scale: f64, shared: &mut Shared) -> Env {
     hold(look, shared);
     let mut env = Env::new(look.scheme, Rc::new(tokens(look)), shared);
     env.scale = scale;
+    let keys: Vec<(&str, Vec<&str>)> = (look.app_keys.iter())
+        .map(|(id, keys)| (id.as_str(), keys.iter().map(String::as_str).collect()))
+        .collect();
+    env.keymap = Keymap::with_bindings(keys.iter().map(|(id, keys)| (*id, keys.as_slice())));
     env.window_color = look.window_color;
     env.text_size = text_size(look);
     env.reduce_motion = look.reduce_motion;
@@ -50,6 +55,10 @@ pub(super) fn hold(look: &Look, shared: &mut Shared) {
     let formats = formats.or(look.languages.first()).map_or("", String::as_str);
     settings::report(formats, look.measurement, look.temperature);
     crate::system::set_accessibility(look.reduce_motion, look.reduce_transparency, text_size(look));
+    // The window server's own bounds: a factor past ten would hold a
+    // message up for good.
+    crate::system::set_more_time(f64::from(look.reading_time.clamp(100, 1000)) / 100.0);
+    crate::system::set_logical_cursor(look.logical_cursor);
 }
 
 /// How many times its own size text is in `look`, which has no size before

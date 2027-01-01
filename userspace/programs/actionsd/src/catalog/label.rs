@@ -415,6 +415,7 @@ pub(super) fn texts(
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::time::Instant;
 
     use super::*;
@@ -462,6 +463,27 @@ mod tests {
         ] {
             assert!(checked(text).is_ok(), "{text}");
         }
+    }
+
+    #[test]
+    fn what_the_programs_of_the_system_say_is_taken() {
+        let programs = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let inside = |folder: &Path| -> Vec<PathBuf> {
+            let entries = std::fs::read_dir(folder).into_iter().flatten();
+            entries.map(|entry| entry.unwrap().path()).collect()
+        };
+        // The text editor's is a folder deeper.
+        let mut folders = inside(&programs);
+        folders.push(programs.join("text/app"));
+        let mut offering = 0;
+        for folder in folders.iter().filter(|folder| folder.join("actions.toml").is_file()) {
+            offering += 1;
+            for file in inside(&folder.join("i18n")).iter().flat_map(|one| inside(one)) {
+                let text = std::fs::read_to_string(&file).unwrap();
+                assert_eq!(checked(&text).as_deref(), Ok(text.as_str()), "{}", file.display());
+            }
+        }
+        assert!(offering >= 6, "{offering}");
     }
 
     #[test]

@@ -1,5 +1,6 @@
 format = 1
 prefix = "numbers"
+uses = ["look"]
 
 [commands.pause]
 description = "Covers the scene."
@@ -9,3 +10,11 @@ description = "Goes on with it."
 
 [commands.locked]
 description = "Shows a button that can't be pressed."
+
+[commands.walk]
+description = "Shows the walk of one of the days."
+args = [{ name = "value", type = "u32" }]
+value = "value"
+
+[commands.maps]
+description = "Goes to the page of the maps."

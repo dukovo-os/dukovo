@@ -9,7 +9,8 @@
 //! link of a list leads elsewhere; they are the link's name for the screen
 //! reader too. They are in the link's color, with a line under them while
 //! the pointer is over them, and as high as a row to press, so a link is as
-//! easy to hit as a row. A command that `command_state` refuses is drawn dim
+//! easy to hit as a row. With `.caption()` they are small, for the end of a
+//! caption, and as high as it. A command that `command_state` refuses is drawn dim
 //! and does nothing, and its reason is on its node.
 
 use std::any::Any;
@@ -39,6 +40,7 @@ use crate::window_tree::env::Env;
 pub struct Link<C, G> {
     command: G,
     words: Option<Text>,
+    is_caption: bool,
     /// Where the app's code made it.
     made: MadeAt,
     _commands: PhantomData<fn() -> C>,
@@ -47,7 +49,8 @@ pub struct Link<C, G> {
 /// A link that sends `command` when it is pressed.
 #[track_caller]
 pub fn link<C, G: Commands>(command: G) -> Link<C, G> {
-    Link { command, words: None, made: MadeAt::here(), _commands: PhantomData }
+    let made = MadeAt::here();
+    Link { command, words: None, is_caption: false, made, _commands: PhantomData }
 }
 
 impl<C, G: Commands> Link<C, G> {
@@ -58,12 +61,20 @@ impl<C, G: Commands> Link<C, G> {
         self.words = Some(words.into());
         self
     }
+
+    /// Makes the words as small as a caption and the link as high as one, for
+    /// a link that ends a caption: "Three notes are new. See each".
+    #[must_use]
+    pub fn caption(mut self) -> Link<C, G> {
+        self.is_caption = true;
+        self
+    }
 }
 
 impl<C: Uses<G>, G: Commands> IntoElement<C> for Link<C, G> {
     fn into_element(self) -> Element<C> {
         let act = Act::new(Rc::new(self.command), C::route());
-        let kind = LinkKind { act, words: self.words };
+        let kind = LinkKind { act, words: self.words, is_caption: self.is_caption };
         Element::new(Kind::Widget(Rc::new(kind)), Vec::new(), false).made(self.made)
     }
 }
@@ -72,6 +83,7 @@ impl<C: Uses<G>, G: Commands> IntoElement<C> for Link<C, G> {
 struct LinkKind {
     act: Act,
     words: Option<Text>,
+    is_caption: bool,
 }
 
 impl ElementKind for LinkKind {
@@ -133,11 +145,12 @@ impl AnyWidget for LinkWidget {
         let Some(kind) = element.downcast_ref::<LinkKind>() else { return };
         let same = same_act(&kind.act, &self.kind.act);
         let words = std::mem::take(&mut self.words);
+        let was_caption = self.kind.is_caption;
         let (available, reason) = (self.shown.available, self.shown.reason.take());
         self.kind = kind.clone();
         self.read(cx.env);
         let is_as_it_was = available == self.shown.available && reason == self.shown.reason;
-        if words != self.words {
+        if words != self.words || was_caption != self.kind.is_caption {
             cx.relayout();
         } else if !is_as_it_was {
             cx.repaint();
@@ -148,10 +161,12 @@ impl AnyWidget for LinkWidget {
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let height = cx.token_size("control-size.row");
+        let is_caption = self.kind.is_caption;
+        let style = if is_caption { TextStyle::caption() } else { TextStyle::body() };
         let available = room.max.width.is_finite().then_some(room.max.width);
-        let laid = cx.line(&self.words, &TextStyle::body(), available);
-        let width = laid.size().width;
+        let laid = cx.line(&self.words, &style, available);
+        let Size { width, height } = laid.size();
+        let height = if is_caption { height } else { cx.token_size("control-size.row") };
         let size = room.fit(Size::new(width, height));
         self.top = ((size.height - laid.size().height) / 2.0).round();
         self.text = Some(laid);

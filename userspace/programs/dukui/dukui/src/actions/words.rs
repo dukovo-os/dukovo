@@ -29,20 +29,22 @@ pub(super) mod tests;
 use std::cell::LazyCell;
 use std::rc::Rc;
 
-use dukui_actions_protocol::{Digest, Item, Line, Piece, Shown};
+use dukui_actions_protocol::{Digest, Item, Line, Piece, Shown, Stricter};
 use serde::Serialize;
 use sha2::{Digest as _, Sha256};
 
 pub(crate) use tree::{Node, Treed};
 
 use crate::command::{AnyCommand, label_message};
+use crate::folder::Entry;
+use crate::format;
 use crate::i18n::Translations;
 use crate::i18n::pieces::{self, Pieced, Raw, Var};
 use crate::ids::{Address, ModelId};
 use crate::runtime::Runtime;
 use crate::text::{Arg, Parts};
 use crate::time::{Date, DateTime, Time};
-use crate::{FileRef, Text};
+use crate::{AdministratorPlan, DesktopAct, FileRef, Text};
 
 /// The most bytes of one value on a card, as windowd's cards take.
 const VALUE_MOST: usize = consent::VALUE_MOST;
@@ -84,6 +86,12 @@ pub struct ActsOn {
     parts: usize,
     /// The arguments that have no line of their own.
     instead_of: Vec<&'static str>,
+    /// How much stricter than its marks say this one is to be asked about.
+    stricter: Option<Stricter>,
+    /// What the desktop is to do.
+    acts: Vec<DesktopAct>,
+    /// What an administrator is asked to allow in the card's place.
+    plan: Option<AdministratorPlan>,
     /// Of each part whole, whether or not its line fits the card.
     hash: Sha256,
 }
@@ -96,6 +104,9 @@ impl ActsOn {
             lines: Vec::new(),
             parts: 0,
             instead_of: Vec::new(),
+            stricter: None,
+            acts: Vec::new(),
+            plan: None,
             hash: Sha256::new(),
         }
     }
@@ -112,11 +123,12 @@ impl ActsOn {
         self.add(&label, &value, &[]);
     }
 
-    /// Adds a file under `label`, which the card shows by its name. Another
-    /// file of the same name is not the same.
+    /// Adds a file under `label`, which the card shows by its name, as
+    /// [`format::file_name`] has it. Another file of the same name is not the
+    /// same.
     pub fn file(&mut self, label: Text, file: &FileRef) {
         let identity = file.identity_text();
-        self.add(&label, &file.name(), identity.as_bytes());
+        self.add(&label, &format::file_name(&file.name()), identity.as_bytes());
     }
 
     /// Adds any other value under `label`, which the card shows as its
@@ -138,6 +150,103 @@ impl ActsOn {
     /// the same.
     pub fn instead_of(&mut self, argument: &'static str) {
         self.instead_of.push(argument);
+    }
+
+    /// Has the person asked about this command as strictly as `stricter`
+    /// says at the least, because of the values it is given, as a volume so
+    /// low that nobody hears the screen reader. What the command's marks
+    /// say stays the least there is: this can only add to it, and the
+    /// strictest that was said counts.
+    pub fn stricter(&mut self, stricter: Stricter) {
+        self.stricter = self.stricter.max(Some(stricter));
+    }
+
+    /// Has the window server do `act` for the command, after those said
+    /// before: the card says it in the window server's own words, and the
+    /// command runs with a serial for all of them
+    /// ([`Cx::may_act`](crate::Cx::may_act)). The desktop's own app alone
+    /// has acts. The service ends the connection of any other that says one.
+    pub fn act(&mut self, act: DesktopAct) {
+        self.acts.push(act);
+    }
+
+    /// Has the system's trusted prompt ask an administrator to let `plan` be
+    /// done, in the place of the card that an AI client's call would have: two
+    /// questions about one change teach people to press through the first. The
+    /// plan is all that the command changes.
+    ///
+    /// For a client's call the prompt is asked before the command runs, and
+    /// after a no the command never does. After a yes the plan is done
+    /// already, and [`Cx::as_administrator`](crate::Cx::as_administrator) of
+    /// this plan answers so at once, so the command is written once for a
+    /// client and for the person's press. Any other plan is refused in it.
+    ///
+    /// By then nothing may be left to change, so neither `command_state` nor
+    /// `acts_on` is asked again, and `run` no longer reads how it was before:
+    /// an app that lists what was changed from what keeps that as it says the
+    /// plan here.
+    ///
+    /// The command names
+    /// [`uses::SYSTEM_ELEVATE`](crate::command::uses::SYSTEM_ELEVATE) in its
+    /// `uses`, or it is refused to clients. Only the programs of the system's
+    /// image have work of an administrator's done: a client of any other app
+    /// has a card first, and then hears that the app cannot change this.
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # use dukui::command::uses;
+    /// # use dukui::{ActsOn, AdministratorPlan, NotAdministered};
+    /// # struct Clock;
+    /// #[derive(Commands)]
+    /// enum ClockCommand {
+    ///     /// Has the computer use the time of `zone`.
+    ///     #[command(uses(uses::SYSTEM_ELEVATE))]
+    ///     Use { zone: String },
+    ///     #[command(internal)]
+    ///     Came(Result<(), NotAdministered>),
+    /// }
+    ///
+    /// fn plan(zone: &str) -> AdministratorPlan {
+    ///     AdministratorPlan::setting("time.zone", zone)
+    /// }
+    ///
+    /// impl Component for Clock {
+    ///     type Command = ClockCommand;
+    /// #   fn view(&self) -> Element<ClockCommand> { Element::empty() }
+    ///
+    ///     fn acts_on(&self, command: &ClockCommand, on: &mut ActsOn) {
+    ///         if let ClockCommand::Use { zone } = command {
+    ///             on.administrator(plan(zone));
+    ///         }
+    ///     }
+    ///
+    ///     fn run(&mut self, command: ClockCommand, cx: &mut Cx<Self>) {
+    ///         if let ClockCommand::Use { zone } = command {
+    ///             cx.as_administrator(plan(&zone), ClockCommand::Came);
+    ///         }
+    ///     }
+    /// }
+    /// ```
+    pub fn administrator(&mut self, plan: AdministratorPlan) {
+        self.plan = Some(plan);
+    }
+
+    /// Whether the command needs a serial or an administrator's yes, or is to
+    /// be asked about more strictly than its marks say, so that the service is
+    /// told before it runs.
+    pub(crate) fn is_told_first(&self) -> bool {
+        self.stricter.is_some() || !self.acts.is_empty() || self.plan.is_some()
+    }
+
+    /// What an administrator is asked to allow in the card's place.
+    pub(crate) fn plan(&self) -> Option<&AdministratorPlan> {
+        self.plan.as_ref()
+    }
+
+    /// How strictly the person is to be asked, when that is more than the
+    /// marks say.
+    pub(crate) fn how_strict(&self) -> Option<Stricter> {
+        self.stricter
     }
 
     fn add(&mut self, label: &Text, value: &str, besides: &[u8]) {
@@ -407,12 +516,6 @@ fn costs(fields: &[(String, Node)]) -> Vec<usize> {
     fields.iter().map(|(_, value)| cost(value)).collect()
 }
 
-/// The message a card's words come from.
-pub(crate) struct Source {
-    pub(crate) id: String,
-    pub(crate) english: Option<&'static str>,
-}
-
 /// What reads the arguments of one card or log entry.
 pub(crate) struct Reader<'r> {
     runtime: &'r mut Runtime,
@@ -434,13 +537,13 @@ impl<'r> Reader<'r> {
     /// The arguments `given`, by name: the label of each on its line is the
     /// attribute `.arg-<name>` of `source`, or else the name in sentence
     /// case.
-    pub(crate) fn arguments(&mut self, source: &Source, given: &[(String, Node)]) -> Vec<Argument> {
+    pub(crate) fn arguments(&mut self, source: &Entry, given: &[(String, Node)]) -> Vec<Argument> {
         let rooms = shared(&costs(given), READING_MOST);
         let read = given.iter().zip(rooms);
         read.map(|((name, value), room)| self.argument(source, name, value, room)).collect()
     }
 
-    fn argument(&mut self, source: &Source, name: &str, value: &Node, room: usize) -> Argument {
+    fn argument(&mut self, source: &Entry, name: &str, value: &Node, room: usize) -> Argument {
         let label = self.label(source, name);
         let mut said = Said::default();
         let shown = self.lines(source, &label, value, room, &mut said);
@@ -454,7 +557,7 @@ impl<'r> Reader<'r> {
         Argument { name: name.to_owned(), vars, said, chooses }
     }
 
-    fn label(&self, source: &Source, name: &str) -> String {
+    fn label(&self, source: &Entry, name: &str) -> String {
         let attribute = format!("arg-{name}");
         let given = self.words.pieces(&source.id, source.english, Some(&attribute), &[]);
         given.map_or_else(|| sentence_case(name), |pieced| pieced.text())
@@ -464,7 +567,7 @@ impl<'r> Reader<'r> {
     /// that places it shows: as much of it as reading for `room` gives.
     fn lines(
         &mut self,
-        source: &Source,
+        source: &Entry,
         label: &str,
         value: &Node,
         room: usize,
@@ -507,9 +610,10 @@ impl<'r> Reader<'r> {
                 .map_or_else(|_| digits.clone(), |number| self.words.number(Arg::Integer(number))),
             Node::Float(number) => self.words.number(Arg::Number(*number)),
             Node::Str(text) => text.clone(),
-            Node::Choice(of, variant) => {
-                let message = Text::message(format!("{of}-{variant}"));
-                self.words.found(&message).unwrap_or_else(|| sentence_case(variant))
+            Node::Choice { of, variant, label } => {
+                let label = label.clone().unwrap_or_else(|| Entry::of(format!("{of}-{variant}")));
+                let read = self.words.pieces(&label.id, label.english, None, &[]);
+                read.map_or_else(|| sentence_case(variant), |pieced| pieced.text())
             }
             Node::Named(kind, inner) => self.named(kind, inner, room),
             Node::List(items) => self.list(items, room, Reader::shown),
@@ -616,7 +720,7 @@ impl<'r> Reader<'r> {
         match value {
             Node::None => (Raw::Text("none".to_owned()), true),
             Node::Bool(value) => (Raw::Text(value.to_string()), true),
-            Node::Choice(_, variant) => (Raw::Text(variant.clone()), true),
+            Node::Choice { variant, .. } => (Raw::Text(variant.clone()), true),
             Node::Int(digits) | Node::Wide(digits) => {
                 digits.parse().map_or_else(|_| shows(), |number| (Raw::Integer(number), false))
             }
@@ -647,7 +751,7 @@ impl<'r> Reader<'r> {
     /// label of each argument.
     pub(crate) fn card(
         self,
-        source: &Source,
+        source: &Entry,
         describe: Option<Text>,
         arguments: Vec<Argument>,
         acts: Option<ActsOn>,
@@ -682,6 +786,12 @@ impl<'r> Reader<'r> {
                 said.add(argument.said);
             }
         }
+        let stricter = acts.as_ref().and_then(ActsOn::how_strict);
+        let to_do = acts.as_ref().map_or_default(|acts| acts.acts.clone());
+        let plan = acts.as_ref().and_then(|acts| acts.plan.clone());
+        if let Some(plan) = &plan {
+            unsaid.add(&format!("{plan:?}"));
+        }
         let acted = acts.filter(|acts| acts.parts > 0).map(|acts| {
             said.singles.extend(acts.lines);
             acts.hash.finalize()
@@ -706,7 +816,16 @@ impl<'r> Reader<'r> {
             }
             Digest::of(hash)
         });
-        Ok(Shown { says, lines, question, items: self.items, acts_on })
+        Ok(Shown {
+            says,
+            lines,
+            question,
+            items: self.items,
+            acts_on,
+            stricter,
+            acts: to_do,
+            by_prompt: plan.is_some(),
+        })
     }
 }
 
@@ -756,20 +875,32 @@ fn date_raw(date: Date) -> Raw {
 }
 
 /// The message `command`'s words come from.
-fn source_of(command: &dyn AnyCommand) -> Source {
+fn source_of(command: &dyn AnyCommand) -> Entry {
     let message = command.message().unwrap_or_else(|| label_message(command));
     match message.parts() {
-        Parts::Message { id, english, .. } => Source { id: id.to_owned(), english },
-        Parts::Words(words) => Source { id: words.to_owned(), english: None },
+        Parts::Message { id, english, .. } => Entry { id: id.to_owned(), english },
+        Parts::Words(words) => Entry::of(words),
     }
 }
 
-/// The arguments of `command`, by name, in its order.
+/// The arguments of `command`, by name, in its order. A choice has the
+/// message that the command's own words place for it.
 fn arguments_of(command: &dyn AnyCommand) -> Vec<(String, Node)> {
-    match command.args_tree() {
-        Some(Node::Record(fields)) => fields,
-        _ => Vec::new(),
+    let Some(Node::Record(mut arguments)) = command.args_tree() else { return Vec::new() };
+    let message = command.message();
+    let Some(Parts::Message { args: placed, .. }) = message.as_ref().map(Text::parts) else {
+        return arguments;
+    };
+    for (name, value) in &mut arguments {
+        let Node::Choice { label, .. } = value else { continue };
+        let read = placed.iter().find(|(of, _)| of == name);
+        if let Some((_, Arg::Text(text))) = read
+            && let Parts::Message { id, english, .. } = text.parts()
+        {
+            *label = Some(Entry { id: id.to_owned(), english });
+        }
     }
+    arguments
 }
 
 impl Runtime {

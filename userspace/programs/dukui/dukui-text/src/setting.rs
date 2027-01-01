@@ -22,20 +22,24 @@ use icu_properties::CodePointMapData;
 use icu_properties::props::Script;
 use parley::setting::Tag;
 use parley::{
-    BaseDirection, FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontWeight,
-    Language, Layout, LayoutContext, LineHeight, OverflowWrap, StyleProperty, TextWrapMode,
+    BaseDirection, FontContext, FontFamily, FontFamilyName, FontFeature, FontFeatures, FontStyle,
+    FontWeight, Language, Layout, LayoutContext, LineHeight, OverflowWrap, StyleProperty,
+    TextWrapMode,
 };
 
 use self::kept::{Kept, Shaping};
 use crate::cache::Key;
 use crate::direction::first_strong;
-use crate::fonts::{Fonts, Stack};
+use crate::fonts::{Among, Fonts, Stack};
 use crate::laid::{Cell, Laid, Line, Spelling};
-use crate::style::{Direction, Options, TextAlign, Truncate};
+use crate::style::{Direction, Options, Parts, TextAlign, Truncate};
 use crate::trim::{self, Atom};
 
 mod columns;
 mod kept;
+
+/// What an ellipsis is set with.
+static PLAIN: Parts = Parts { slanted: Vec::new(), mono: Vec::new(), room: Vec::new() };
 
 /// U+2026, which ends a text that is cut.
 pub(crate) const ELLIPSIS: &str = "\u{2026}";
@@ -43,6 +47,10 @@ pub(crate) const ELLIPSIS: &str = "\u{2026}";
 /// How many spaces lie between two of the stops that a tab goes to, as in a
 /// terminal.
 const STOPS: f32 = 8.0;
+
+/// How large code in a sentence is beside the words around it: the mono
+/// role's 12 to the body's 13.
+const MONO_SHARE: f32 = 12.0 / 13.0;
 
 /// How much longer than its room a line may be and still fit, in device
 /// pixels: the rounding of the sum of its letters, which differs with the
@@ -72,6 +80,8 @@ struct RunFace {
     /// In Parley's units: logical pixels times the scale.
     size: f32,
     coords: Vec<i16>,
+    /// Whether its letters lean, as the family has no italics.
+    slanted: bool,
 }
 
 /// An atom of a line as it is drawn: the clusters one ligature joins, or
@@ -142,6 +152,7 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
     let shaping = Shaping {
         text: &text,
         families: &stack.families,
+        signs: Some(stack),
         style: &key.style,
         options,
         direction: if options.is_part {
@@ -150,6 +161,8 @@ pub(crate) fn set(cx: &mut Context, fonts: &Fonts, stack: &Stack, key: &Key) -> 
             first_strong(&text).unwrap_or(options.direction)
         },
         weights: &options.weights,
+        parts: &options.parts,
+        mono: stack.mono.as_ref(),
         scale,
         generation: fonts.generation(),
     };
@@ -253,16 +266,30 @@ fn to_stops(layout: &mut Layout<()>, text: &str, scale: f64) -> Vec<(usize, f32)
 /// The text of `shaping` as Parley shapes it, with each letter at a place in
 /// `gaps` longer by its gap, in logical pixels.
 fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layout<()> {
-    let Shaping { text, families, style, options, direction, weights, scale, .. } = shaping;
-    let names: Vec<FontFamilyName<'_>> =
-        families.iter().map(|family| FontFamilyName::Named(Cow::Borrowed(&**family))).collect();
+    let Shaping {
+        text,
+        families,
+        signs,
+        style,
+        options,
+        direction,
+        weights,
+        parts,
+        mono,
+        scale,
+        ..
+    } = shaping;
+    let names = |first: Option<&'_ Arc<str>>| -> Vec<FontFamilyName<'_>> {
+        let families = first.into_iter().chain(families);
+        families.map(|family| FontFamilyName::Named(Cow::Owned(family.to_string()))).collect()
+    };
     let digits = if style.tabular() { b"tnum" } else { b"pnum" };
     let features = [FontFeature::new(Tag::new(digits), 1)];
     let language = options.language.as_deref().and_then(|tag| Language::parse(tag).ok());
     #[expect(clippy::cast_possible_truncation, reason = "a scale is a small number")]
     let scale = scale as f32;
     let mut builder = cx.layout.ranged_builder(&mut cx.fonts, text, scale, true);
-    builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(names))));
+    builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(names(None)))));
     builder.push_default(StyleProperty::FontSize(style.text_size()));
     builder.push_default(StyleProperty::LineHeight(LineHeight::Absolute(style.line_height())));
     builder.push_default(StyleProperty::FontWeight(font_weight(style.weight_value())));
@@ -273,6 +300,34 @@ fn shape(cx: &mut Context, shaping: Shaping<'_>, gaps: &[(usize, f32)]) -> Layou
     builder.push_default(StyleProperty::OverflowWrap(OverflowWrap::BreakWord));
     for (range, weight) in weights.iter().filter(|(range, _)| text.get(range.clone()).is_some()) {
         builder.push(StyleProperty::FontWeight(font_weight(weight.value())), range.clone());
+    }
+    let is_whole = |range: &&Range<usize>| text.get((*range).clone()).is_some();
+    for range in parts.slanted.iter().filter(is_whole) {
+        builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+    }
+    for range in parts.mono.iter().filter(is_whole) {
+        let family = FontFamily::List(Cow::Owned(names(mono)));
+        builder.push(StyleProperty::FontFamily(family), range.clone());
+        let size = style.text_size() * MONO_SHARE;
+        builder.push(StyleProperty::FontSize(size), range.clone());
+        // Digits of code are as the font has them.
+        let digits = FontFeatures::List(Cow::Borrowed(&[]));
+        builder.push(StyleProperty::FontFeatures(digits), range.clone());
+    }
+    for (range, among) in signs.iter().flat_map(|stack| &stack.stretches) {
+        let emoji = signs.map_or(0..0, |stack| stack.emoji.clone());
+        let others = families.iter().take(emoji.start);
+        let first = (*among == Among::EmojiFirst).then(|| &families[emoji]);
+        let families = first.into_iter().flatten().chain(others);
+        let names = families.map(|family| FontFamilyName::Named(Cow::Owned(family.to_string())));
+        let family = FontFamily::List(Cow::Owned(names.collect()));
+        builder.push(StyleProperty::FontFamily(family), range.clone());
+    }
+    for &(at, room) in &parts.room {
+        if let Some(character) = text.get(at..).and_then(|rest| rest.chars().next()) {
+            let range = at..at + character.len_utf8();
+            builder.push(StyleProperty::LetterSpacing(f32::from(room)), range);
+        }
     }
     if options.tab_stops.is_some() {
         // A word too long for the line starts after the indentation all
@@ -401,6 +456,7 @@ fn run_face(run: &parley::Run<'_, ()>) -> RunFace {
         face: (font.data.id(), font.index),
         size: run.font_size(),
         coords: run.normalized_coords().iter().map(|coord| coord.to_bits()).collect(),
+        slanted: run.synthesis().skew().is_some(),
     }
 }
 
@@ -431,7 +487,7 @@ fn trim_line(
     let beside = beside(trim::trim(&atoms, room, truncate), truncate, atoms.len());
     let family = beside.and_then(|atom| {
         let run = &line.runs[line.placed[order[atom]].run];
-        fonts.painted(&[run.face]).pop().flatten().map(|painted| painted.family)
+        fonts.painted(&[(run.face, run.slanted)]).pop().flatten().map(|painted| painted.family)
     });
     let ellipsis = ellipsis(cx, family.as_deref(), shaping);
     let width = ellipsis.as_ref().map_or(0.0, |ellipsis| ellipsis.advance);
@@ -481,7 +537,7 @@ fn ellipsis_place(keeps: &[bool], truncate: Truncate, direction: Direction) -> u
 /// three full stops where the font has no U+2026, or U+2026 in the first
 /// of the text's families that has it.
 fn ellipsis(cx: &mut Context, family: Option<&str>, line: Shaping<'_>) -> Option<Ellipsis> {
-    let line = Shaping { text: ELLIPSIS, weights: &[], ..line };
+    let line = Shaping { text: ELLIPSIS, signs: None, weights: &[], parts: &PLAIN, ..line };
     kept::ellipsis(cx, line, family, |cx| {
         let own: Vec<Arc<str>> = family.map(Arc::from).into_iter().collect();
         let tries = [(ELLIPSIS, &own[..]), ("...", &own[..]), (ELLIPSIS, line.families)];
@@ -518,16 +574,16 @@ fn place(fonts: &Fonts, lines: &[SetLine], key: &Key, direction: Direction) -> L
     let logical = |length: f32| f64::from(length) / scale;
     let widest = lines.iter().map(|line| line.content + line.indent).fold(0.0, f32::max);
     let room = key.width().map_or(widest, |width| width as f32 * scale as f32);
-    let faces: Vec<(u64, u32)> = lines
+    let faces: Vec<((u64, u32), bool)> = lines
         .iter()
         .flat_map(|line| {
-            let ellipsis = line.ellipsis.iter().map(|(_, ellipsis)| ellipsis.run.face);
-            line.runs.iter().map(|run| run.face).chain(ellipsis)
+            let ellipsis = line.ellipsis.iter().map(|(_, ellipsis)| &ellipsis.run);
+            line.runs.iter().chain(ellipsis).map(|run| (run.face, run.slanted))
         })
         .collect();
     let painted = fonts.painted(&faces);
-    let painted = |face: (u64, u32)| {
-        let at = faces.iter().position(|known| *known == face)?;
+    let painted = |run: &RunFace| {
+        let at = faces.iter().position(|known| *known == (run.face, run.slanted))?;
         painted[at].clone()
     };
     let mut laid = Laid::new(Arc::clone(&key.text));
@@ -572,7 +628,7 @@ fn place(fonts: &Fonts, lines: &[SetLine], key: &Key, direction: Direction) -> L
             pen += advance;
         }
         for (run, start, glyphs, whole, spelling) in groups.done {
-            let Some(painted) = painted(run.face) else {
+            let Some(painted) = painted(run) else {
                 continue;
             };
             let glyphs: Vec<Glyph> = glyphs

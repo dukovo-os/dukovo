@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
 use display::screen_link::{Launches, Opens, Says};
-use input::abi::KEY_A;
+use input::abi::{KEY_A, KEY_D};
 use launchers::run::{BYTES_MAX, Command};
 use launchers::{Launcher, System, Task};
 use sysapi::memory::MemoryFile;
@@ -19,7 +19,7 @@ use window_protocols::consent::How as ForClient;
 use window_protocols::shell::{FOLDER_MOST, How, ID_MOST, state};
 
 use super::consent::Actionsd;
-use super::desks::active;
+use super::desks::{SUPER_CTRL, active, chord};
 use super::desktopd::{Desktopd, shows, titled};
 use super::foreign::{has_keys, shows_for};
 use super::typed::program;
@@ -36,7 +36,8 @@ fn launcher(id: &str, tasks: &[&str]) -> Launcher {
     Launcher { id: id.to_owned(), tasks, terminal: id == "logs", ..Launcher::default() }
 }
 
-/// The system's launchers in the tests: a terminal, and the log in one.
+/// The system's launchers in the tests: a terminal, the log in one, and
+/// Settings, of which one process runs.
 fn system() -> Vec<System> {
     let words = |words: &[&str]| words.iter().map(|&word| word.to_owned()).collect::<Vec<_>>();
     let terminal = System {
@@ -47,6 +48,8 @@ fn system() -> Vec<System> {
         pages: Vec::new(),
         links: None,
         app: None,
+        starts: true,
+        administrator: Vec::new(),
     };
     let logs = System {
         launcher: launcher("logs", &["boot"]),
@@ -56,8 +59,21 @@ fn system() -> Vec<System> {
         pages: vec!["this-week".to_owned()],
         links: None,
         app: Some("org.dukovo.logs".to_owned()),
+        starts: true,
+        administrator: Vec::new(),
     };
-    vec![terminal, logs]
+    let settings = System {
+        launcher: launcher("settings", &[]),
+        program: "/system/commands/settings".to_owned(),
+        arguments: Vec::new(),
+        task_arguments: BTreeMap::new(),
+        pages: vec!["sound".to_owned()],
+        links: None,
+        app: Some("org.dukovo.settings".to_owned()),
+        starts: true,
+        administrator: Vec::new(),
+    };
+    vec![terminal, logs, settings]
 }
 
 /// A desktopd in a desktop that knows its launchers.
@@ -220,6 +236,18 @@ fn every_page_of_settings_is_opened_from_the_desktop() {
     }
     let unknown = why(&mut world, &desktopd, "settings", "fonts", How::Person);
     assert_eq!(unknown.as_deref(), Some("The app has no such task."));
+}
+
+#[test]
+fn an_installed_app_starts_as_at_sign_in_and_a_program_of_the_system_s_does_not() {
+    let (mut world, desktopd) = with_launchers();
+    let mut why =
+        |launcher: &str, task: &str| why(&mut world, &desktopd, launcher, task, How::Quiet);
+    assert_eq!(why(NOTES, "@sign-in"), None);
+    for (launcher, task) in [("logs", "@sign-in"), (NOTES, "@sign-out"), (NOTES, "@")] {
+        let why = why(launcher, task);
+        assert_eq!(why.as_deref(), Some("The app has no such task."), "{launcher} {task}");
+    }
 }
 
 #[test]
@@ -388,7 +416,8 @@ fn a_program_of_the_system_starts_for_a_client_by_its_launcher_and_opens_behind(
     actionsd.catches_up(&mut world);
     let logs = |serial, how| {
         let launcher = "logs".to_owned();
-        Says::Launch { serial, launcher, task: None, folder: None, how }
+        let (task, folder, activation) = (None, None, None);
+        Says::Launch { serial, launcher, task, folder, how, activation }
     };
     let app = Says::App { serial: 3, id: "org.dukovo.terminal".into(), opens: Opens::Nothing };
     let says = world.desktop.take_says();
@@ -418,6 +447,31 @@ fn a_window_opens_behind_once_the_person_went_on_in_another() {
 }
 
 #[test]
+fn a_second_press_in_the_desktop_leaves_what_the_first_started_in_front() {
+    let (mut world, desktopd) = with_launchers();
+    let other = titled(&mut world, "Letter");
+    let serial = desktopd.serial(&mut world);
+    let terminal = opens(&mut world, &desktopd, serial, |world| {
+        desktopd.serial(world);
+    });
+    assert!(active(&mut world, &terminal) && !active(&mut world, &other));
+}
+
+#[test]
+fn what_the_person_does_between_the_press_and_the_start_is_work_elsewhere() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    let serial = desktopd.serial(&mut world);
+    world.kernel.borrow_mut().pass(300_000_000);
+    world.types_into(&letter);
+    // desktopd was slow to ask.
+    let start = asked(&mut world, &desktopd, "settings", serial);
+    world.desktop.launched(start.token, Ok(40));
+    world.opens_with(&settings, start.activation.unwrap(), 3);
+    assert!(world.works_in(&letter) && !world.works_in(&settings));
+}
+
+#[test]
 fn only_the_first_window_of_a_start_is_held_to_it() {
     let (mut world, desktopd) = with_launchers();
     let _other = titled(&mut world, "Letter");
@@ -430,6 +484,174 @@ fn only_the_first_window_of_a_start_is_held_to_it() {
     shows(&mut world, &second, "Second");
     assert!(active(&mut world, &second));
     assert_eq!(desktopd.window(&mut world, 1).launcher.as_deref(), Some(NOTES));
+}
+
+/// Settings, which runs for an AI client in the process 39 and has no window,
+/// and a letter that the person has in front.
+fn with_settings_running(world: &mut World) -> [Program; 2] {
+    world.desktop.sessiond_is_there(true);
+    let actionsd = Actionsd::on(world);
+    let letter = titled(world, "Letter");
+    actionsd.consent.start(70, "org.dukovo.settings", ForClient::Quiet).unwrap();
+    actionsd.catches_up(world);
+    let says = world.desktop.take_says();
+    let [Says::Launch { serial, how: Launches::Windowless, activation: None, .. }] = says[..]
+    else {
+        panic!("{says:?}")
+    };
+    world.desktop.app_started(serial, Ok(39));
+    [program(world, 39, Kind::Own), letter]
+}
+
+/// Starts Settings for a press of the person's in the desktop, as the process
+/// `process`. Returns the token that it is given.
+fn settings_started(world: &mut World, desktopd: &Desktopd, process: u64) -> String {
+    let serial = desktopd.serial(world);
+    let start = asked(world, desktopd, "settings", serial);
+    world.desktop.launched(start.token, Ok(process));
+    start.activation.unwrap()
+}
+
+#[test]
+fn a_program_that_runs_comes_back_from_the_minimized_ones_and_the_person_goes_to_its_desktop() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    let token = settings_started(&mut world, &desktopd, 40);
+    world.opens_with(&settings, token, 3);
+    world.ask(&settings, |client| client.minimize().unwrap());
+    world.settle();
+    assert!(world.works_in(&letter));
+    let token = settings_started(&mut world, &desktopd, 41);
+    world.comes_forward(&settings, token);
+    assert!(world.works_in(&settings));
+    assert_eq!(world.desktop.titles_shown().len(), 2);
+
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    assert_eq!(world.desktop.titles_shown().len(), 0);
+    let token = settings_started(&mut world, &desktopd, 42);
+    world.comes_forward(&settings, token);
+    assert_eq!(world.desktop.titles_shown().len(), 2);
+    assert!(world.works_in(&settings));
+    // What nobody asked for brings nobody anywhere.
+    chord(&mut world, &SUPER_CTRL, KEY_D);
+    let of_nothing = world.ask(&settings, |client| client.token(None).unwrap());
+    world.comes_forward(&settings, of_nothing);
+    assert_eq!(world.desktop.titles_shown().len(), 0);
+}
+
+#[test]
+fn what_the_desktop_starts_itself_for_the_person_comes_in_front_by_a_token_too() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    let opens = |world: &mut World, serial| {
+        desktopd.shell.open_here(9, "settings", serial).unwrap();
+        let answer = desktopd.told(world).into_iter().find_map(|told| match told {
+            Told::OpensFor { token: 9, pressed, activation } => Some((pressed, activation)),
+            _ => None,
+        });
+        answer.unwrap()
+    };
+    // Nothing that the person did in the desktop led to it.
+    assert_eq!(opens(&mut world, 0), (false, String::new()));
+    let serial = desktopd.serial(&mut world);
+    let (pressed, token) = opens(&mut world, serial);
+    assert!(pressed);
+    world.opens_with(&settings, token, 3);
+    assert!(world.works_in(&settings) && !world.works_in(&letter));
+}
+
+#[test]
+fn a_program_that_runs_comes_in_front_by_the_token_of_the_start_that_was_handed_to_it() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    // The process that was started hands over what it was started with and
+    // ends, and Settings opens its first window.
+    let token = settings_started(&mut world, &desktopd, 40);
+    world.opens_with(&settings, token.clone(), 3);
+    assert!(world.works_in(&settings) && !world.works_in(&letter));
+    let window = desktopd.window(&mut world, 1);
+    assert_eq!(window.launcher.as_deref(), Some("settings"));
+    // The person goes on in the letter, and opens another page.
+    let answer = world.token_of_a_key(&settings);
+    world.comes_forward(&letter, answer);
+    assert!(world.works_in(&letter));
+    world.comes_forward(&settings, token);
+    assert!(world.works_in(&letter), "a token is good once");
+    let token = settings_started(&mut world, &desktopd, 41);
+    world.comes_forward(&settings, token);
+    assert!(world.works_in(&settings));
+}
+
+#[test]
+fn a_program_that_the_person_started_and_left_for_another_comes_up_behind_that() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    let token = settings_started(&mut world, &desktopd, 40);
+    // Past the time in which what is typed waits for a panel.
+    world.kernel.borrow_mut().pass(300_000_000);
+    world.types_into(&letter);
+    // A press in the desktop after that does not bring it back.
+    desktopd.serial(&mut world);
+    world.opens_with(&settings, token, 3);
+    assert!(world.works_in(&letter) && !world.works_in(&settings));
+}
+
+#[test]
+fn one_start_brings_one_window_in_front() {
+    let (mut world, desktopd) = with_launchers();
+    let [settings, letter] = with_settings_running(&mut world);
+    // The process that was started opens the window itself, with no token.
+    let token = settings_started(&mut world, &desktopd, 40);
+    let started = program(&mut world, 40, Kind::Own);
+    shows(&mut world, &started, "Settings");
+    assert!(active(&mut world, &started));
+    let answer = world.token_of_a_key(&started);
+    world.comes_forward(&letter, answer);
+    // The other finds the token, and is worth nothing by it.
+    world.opens_with(&settings, token, 3);
+    assert!(world.works_in(&letter) && !world.works_in(&settings));
+}
+
+#[test]
+fn a_window_that_comes_before_the_answer_to_its_start_is_that_start_s() {
+    let (mut world, desktopd) = with_launchers();
+    let _letter = titled(&mut world, "Letter");
+    let serial = desktopd.serial(&mut world);
+    let start = asked(&mut world, &desktopd, NOTES, serial);
+    let notes = world.program_as(app("org.example.notes"));
+    world.opens_with(&notes, start.activation.unwrap(), 3);
+    assert!(world.works_in(&notes));
+    world.desktop.launched(start.token, Ok(40));
+    // The window of a second start is not taken for that of the first.
+    let quiet = asked(&mut world, &desktopd, NOTES, 0);
+    world.desktop.launched(quiet.token, Ok(41));
+    let later = world.program_as(app("org.example.notes"));
+    shows(&mut world, &later, "Later");
+    assert!(!active(&mut world, &later) && active(&mut world, &notes));
+}
+
+#[test]
+fn a_token_goes_with_what_the_person_starts_and_has_windows_and_with_nothing_else() {
+    let (mut world, desktopd) = with_launchers();
+    let mut given = |launcher: &str, how, serial| {
+        desktopd.shell.launch(7, launcher, "", "", how, serial).unwrap();
+        desktopd.catches_up(&mut world);
+        let starts = world.desktop.take_launches();
+        let [start] = &starts[..] else { panic!("{starts:?}") };
+        start.activation.is_some()
+    };
+    assert!(!given("settings", How::Person, 0));
+    assert!(!given(NOTES, How::Quiet, 0));
+    let mut pressed = |launcher, how| {
+        let serial = desktopd.serial(&mut world);
+        desktopd.shell.launch(8, launcher, "", "", how, serial).unwrap();
+        desktopd.catches_up(&mut world);
+        world.desktop.take_launches().remove(0).activation.is_some()
+    };
+    assert!(pressed("settings", How::Person) && pressed(NOTES, How::Person));
+    // All that is typed in a terminal would have it.
+    assert!(!pressed("terminal", How::Person) && !pressed("logs", How::Person));
+    assert!(!pressed("settings", How::Administrator) && !pressed("settings", How::Quiet));
 }
 
 #[test]
@@ -479,17 +701,29 @@ fn a_command_of_the_person_s_reaches_sessiond_with_its_file_and_its_window_is_it
             other => panic!("{other:?}"),
         })
         .collect();
-    let run = |serial, terminal, administrator, launcher: Option<&str>| {
-        let launcher = launcher.map(str::to_owned);
-        Says::Run { serial, terminal, administrator, launcher }
+    let given = |says: &Says| match says {
+        Says::Run { activation, .. } => activation.clone(),
+        other => panic!("{other:?}"),
+    };
+    let run = |at: usize, terminal, administrator, launcher: Option<&str>| Says::Run {
+        serial: numbers[at],
+        terminal,
+        administrator,
+        launcher: launcher.map(str::to_owned),
+        activation: given(&says[at]),
     };
     // What runs as the administrator is answered in a terminal.
     let expected = [
-        run(numbers[0], false, false, Some("own/backup")),
-        run(numbers[1], false, false, None),
-        run(numbers[2], true, true, None),
+        run(0, false, false, Some("own/backup")),
+        run(1, false, false, None),
+        run(2, true, true, None),
     ];
     assert_eq!(says, expected);
+    // What sessiond hears reads as it was said, or the token has not the form
+    // that sessiond knows.
+    let read = says.iter().map(|says| Says::parse(says.line().trim_end()).unwrap());
+    let read: Vec<_> = read.map(|says| given(&says).is_some()).collect();
+    assert_eq!(read, [true, true, false]);
     for number in &numbers {
         let file = world.desktop.take_command(*number).unwrap();
         assert_eq!(Command::unseal(file), Ok(backup()));

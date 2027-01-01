@@ -3,8 +3,12 @@
 
 //! The Bars page.
 
+use dukui::icon::decorative;
 use dukui::menu;
 use dukui::prelude::*;
+use dukui::sheet;
+
+use crate::code::LookCommand;
 
 use super::{beside, shown};
 
@@ -12,10 +16,14 @@ use super::{beside, shown};
 pub struct Bars {
     popover: bool,
     asking: bool,
+    /// The new name while the dialog asks for it.
+    typed: Option<String>,
     deleted: u32,
+    hint: bool,
 }
 
 #[derive(Commands)]
+#[commands(uses(LookCommand))]
 pub enum BarsCommand {
     /// Opens or closes the popover.
     Popover(bool),
@@ -34,6 +42,13 @@ pub enum BarsCommand {
     /// Closes the dialog.
     #[command(internal)]
     Cancel,
+    /// Asks for a new name.
+    Rename,
+    /// Types the new name.
+    #[command(view)]
+    Name(String),
+    /// Takes the new name.
+    Take,
     /// Counts one deletion.
     Delete,
     /// Shows an unavailable command.
@@ -47,28 +62,53 @@ pub enum BarsCommand {
     /// Brings the discarded note back.
     #[command(internal)]
     Restore,
+    /// Shows the teaching tip.
+    Hint,
+    /// Answers the teaching tip.
+    Good,
+    /// Asks for no more teaching tips.
+    NoMore,
+}
+
+impl Bars {
+    fn question(&self) -> Option<Dialog<BarsCommand>> {
+        self.asking.then(|| {
+            task_dialog(t!("bars-question"))
+                .picture(decorative("image-x-generic"))
+                .content(t!("bars-question-says", item = t!("bars-item")))
+                .filled_in_strong()
+                .button(BarsCommand::Delete)
+                .on_cancel(BarsCommand::Cancel)
+        })
+    }
+
+    fn new_name(&self) -> Option<Dialog<BarsCommand>> {
+        self.typed.as_ref().map(|typed| {
+            dialog(form![text_field(typed, BarsCommand::Name)])
+                .button(BarsCommand::Take)
+                .primary()
+                .on_cancel(BarsCommand::Cancel)
+        })
+    }
 }
 
 impl Component for Bars {
     type Command = BarsCommand;
 
     fn view(&self) -> Element<BarsCommand> {
-        let dialog = self.asking.then(|| {
-            task_dialog(t!("bars-question"))
-                .button(BarsCommand::Delete)
-                .on_cancel(BarsCommand::Cancel)
-        });
         col![
-            menu_bar![
-                menu![
-                    t!("bars-file"),
-                    menu::item(BarsCommand::Add),
-                    menu::item(BarsCommand::Ask),
-                    menu::item(BarsCommand::Locked)
-                ],
-                menu::window![],
-            ],
-            text(t!("caption-menu-bar")).caption(),
+            shown(
+                t!("caption-menu-bar"),
+                menu_bar![
+                    menu![
+                        t!("bars-file"),
+                        menu::item(BarsCommand::Add),
+                        menu::item(BarsCommand::Ask),
+                        menu::item(BarsCommand::Locked)
+                    ],
+                    menu::window![],
+                ]
+            ),
             shown(
                 t!("caption-command"),
                 command_bar![menu::item(BarsCommand::Add), menu::item(BarsCommand::Empty)]
@@ -93,18 +133,50 @@ impl Component for Bars {
                     .into_element())
                 .content(text(t!("bars-details"))),
             ),
-            beside(t!("caption-dialog"), button(BarsCommand::Ask), button(BarsCommand::Locked)),
+            beside(
+                t!("caption-dialog"),
+                col![button(BarsCommand::Ask)].dialog(self.question()),
+                button(BarsCommand::Locked)
+            ),
+            shown(
+                t!("caption-asking-dialog"),
+                col![button(BarsCommand::Rename)].dialog(self.new_name()),
+            ),
+            shown(
+                t!("caption-sheet"),
+                sheet(
+                    t!("bars-hint-title"),
+                    col![
+                        text(t!("bars-hint-words")),
+                        button_row![button(BarsCommand::Good).primary()],
+                    ]
+                    .padding(Space::Margin),
+                )
+            ),
             beside(t!("caption-toast"), button(BarsCommand::Copy), button(BarsCommand::Locked)),
             beside(t!("caption-undo"), button(BarsCommand::Discard), button(BarsCommand::Locked)),
+            shown(
+                t!("caption-teaching"),
+                button(BarsCommand::Hint).teaching_tip(
+                    self.hint,
+                    teaching_tip(t!("bars-hint-title"), t!("bars-hint-words"))
+                        .dismiss(BarsCommand::Good)
+                        .no_more(BarsCommand::NoMore),
+                )
+            ),
         ]
-        .dialog(dialog)
     }
 
     fn run(&mut self, command: BarsCommand, cx: &mut Cx<Bars>) {
         match command {
             BarsCommand::Popover(open) => self.popover = open,
+            BarsCommand::Hint => self.hint = true,
+            BarsCommand::Good | BarsCommand::NoMore => self.hint = false,
             BarsCommand::Ask => self.asking = true,
-            BarsCommand::Cancel => self.asking = false,
+            BarsCommand::Cancel => (self.asking, self.typed) = (false, None),
+            BarsCommand::Rename => self.typed = Some(String::new()),
+            BarsCommand::Name(name) => self.typed = Some(name),
+            BarsCommand::Take => self.typed = None,
             BarsCommand::Delete => {
                 self.asking = false;
                 self.deleted += 1;

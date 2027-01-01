@@ -46,6 +46,32 @@ fn the_status_area_says_what_a_client_does_and_when_it_does_nothing_more() {
 }
 
 #[test]
+fn the_key_that_its_changes_are_noted_by_comes_once_with_each_name() {
+    let mut world = World::new("client-key");
+    let client = world.person_with(5, &[&notes(), &board()]);
+    let key = world.state.clients.key(&world.state.clients.get(client).unwrap().named.identity);
+    let keys = |world: &mut World| {
+        world.take(|does| match does {
+            Does::ClientKey { client, key } => Some((*client, key.clone())),
+            _ => None,
+        })
+    };
+    world.call(client, &notes(), "note.list", &json!({}));
+    assert_eq!(keys(&mut world), [(client, key.clone())]);
+    let link = world.app_runs(&notes());
+    let call = world.app_runs_call(link);
+    world.call(client, &board(), "note.list", &json!({}));
+    assert_eq!(keys(&mut world), [], "it is named already");
+    let board_link = world.app_runs(&board());
+    let other = world.app_runs_call(board_link);
+    world.app_ends(link, call, done());
+    world.app_ends(board_link, other, done());
+    // It was gone, and is named anew.
+    world.call(client, &notes(), "note.list", &json!({}));
+    assert_eq!(keys(&mut world), [(client, key)]);
+}
+
+#[test]
 fn a_subscription_and_an_app_kept_for_a_client_are_said_too() {
     let mut world = World::new("follows-line");
     let client = world.person_with(5, &[&notes()]);

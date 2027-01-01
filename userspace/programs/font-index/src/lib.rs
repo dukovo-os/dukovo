@@ -58,22 +58,31 @@
 //! which the crate's `scripts` module lists: a face that has a few Greek
 //! letters for mathematics does not cover Greek.
 //!
+//! Characters of no script have the tags that ISO 15924 has for them:
+//! [`SYMBOLS`] on a face with most of the common arrows, signs of mathematics,
+//! or shapes and marks, and [`EMOJI`] on one that paints most of the common
+//! emoji in colors (`COLR`).
+//!
 //! When text shows in the wrong font, list the index with the faces'
 //! scripts (`Index::read` and `Index::faces`), and compare it with the
 //! fonts folder: a face installed after the index was written is missing
 //! from it.
 #![forbid(unsafe_code)]
 
+pub mod folders;
 mod format;
+pub mod gather;
+pub mod more;
 mod scan;
 mod scripts;
 
 use std::fmt;
 use std::path::PathBuf;
 
-pub use scan::describe;
+pub use scan::{describe, holds};
+pub use scripts::{EMOJI, SYMBOLS};
 
-/// Where the system keeps the index, beside the fonts it lists.
+/// Where the image has the index of its own fonts, beside them.
 pub const PATH: &str = "/system/resources/fonts/index";
 
 /// The version of the format this crate reads and writes.

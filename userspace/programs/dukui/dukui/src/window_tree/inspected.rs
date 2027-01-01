@@ -6,6 +6,8 @@
 //! pixels the last frame drew. `TestApp`'s accessibility check reads the
 //! same.
 
+use std::rc::Rc;
+
 use accesskit::TreeUpdate;
 use dukui_render::geometry::{self, Rect};
 use dukui_render::stroke::StrokeStyle;
@@ -132,31 +134,18 @@ impl WindowTree {
         let points = geometry::Transform::scale(self.env.text_size);
         let mut nodes = Vec::new();
         let content = root.children.get_mut(layer)?.children.get_mut(0)?;
+        let focus = self.focus.path.as_deref();
+        let (keymap, numbers) = (&self.env.keymap, &mut self.numbers);
+        let mut by = access::Describing { keymap, numbers, focus };
         if content.laid.placed {
-            access::describe(
-                content,
-                points,
-                &mut vec![layer, 0],
-                &self.env.keymap,
-                &mut self.numbers,
-                false,
-                &mut nodes,
-            );
+            access::describe(content, points, &mut vec![layer, 0], &mut by, false, &mut nodes);
         }
         let own = nodes.len();
         for &popup in popups {
             let Some(child) = root.children.get_mut(popup).filter(|child| child.laid.placed) else {
                 continue;
             };
-            access::describe(
-                child,
-                points,
-                &mut vec![popup],
-                &self.env.keymap,
-                &mut self.numbers,
-                false,
-                &mut nodes,
-            );
+            access::describe(child, points, &mut vec![popup], &mut by, false, &mut nodes);
         }
         super::link_tips(&mut nodes, &self.tips);
         Some((nodes, own))
@@ -220,12 +209,16 @@ impl WindowTree {
                 if node.part_ids.is_empty() {
                     return;
                 }
-                let written = written(node);
-                let parts = written.iter().flat_map(crate::access::Node::part_nodes);
-                let in_lines = parts.filter(|part| part.node.is_in_line()).filter_map(|part| {
-                    node.part_ids.iter().find(|(key, _)| *key == part.key).map(|(_, id)| *id)
-                });
-                found.extend(in_lines);
+                let mut left: Vec<Rc<crate::access::Node>> =
+                    written(node).map(Rc::new).into_iter().collect();
+                while let Some(around) = left.pop() {
+                    for part in around.part_nodes() {
+                        let id = node.part_ids.iter().find(|(key, _)| *key == part.key);
+                        found.extend(id.filter(|_| part.node.is_in_line()).map(|(_, id)| *id));
+                        // A part may have parts, as a line of a text has links.
+                        left.push(part.node.clone());
+                    }
+                }
             });
         }
         found

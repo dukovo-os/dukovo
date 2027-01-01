@@ -12,7 +12,8 @@ use text_checks::Kind;
 use text_checks::testing::{Schema, examples, hold};
 
 use super::{
-    APP_KEYS, Bundle, COMMAND_KEYS, DATA_KEYS, FILES_KEYS, KEYS, PUBLISH_KEYS, SERVICE_KEYS,
+    APP_KEYS, Bundle, COMMAND_KEYS, DATA_KEYS, FILES_KEYS, FONTS_KEYS, KEYS, PAGE_KEYS,
+    PUBLISH_KEYS, SERVICE_KEYS,
 };
 
 fn read(text: &str) -> Result<(), String> {
@@ -28,6 +29,8 @@ fn the_schema_of_bundle_toml_has_the_keys_the_reader_takes() {
     assert_eq!(schema.keys("publish"), owned(PUBLISH_KEYS));
     assert_eq!(schema.keys("data"), owned(DATA_KEYS));
     assert_eq!(schema.keys("files"), owned(FILES_KEYS));
+    assert_eq!(schema.keys("fonts"), owned(FONTS_KEYS));
+    assert_eq!(schema.keys("settings"), owned(PAGE_KEYS));
     assert_eq!(schema.keys("service"), owned(SERVICE_KEYS));
     let actions = toml::from_str::<dkv::actions::Declared>("zzz = 1").map(drop);
     let actions = actions.expect_err("no such key").to_string();
@@ -62,6 +65,18 @@ fn the_schema_of_bundle_toml_is_held_to_its_reader() {
         "id = \"org.example.notes\"\nname = \"Notes\"\nicon = \"icon.svg\"\nsdk = \"1.1\"\n\n\
          [app]\nterminal = true\n\n[publish]\nto = \"../site/notes\"\n\
          address = \"https://alex.example.org/notes/\"\nkey = \"RWS4kT9e2FqaQbVf\"\npage = false\n"
+            .into(),
+    );
+    files.push(
+        "id = \"org.example.fonts\"\nname = \"Fonts\"\nkind = \"files\"\nsdk = \"1.1\"\n\
+         version = \"1.0.0\"\n\n[fonts]\nfolder = \"fonts\"\n"
+            .into(),
+    );
+    files.push(
+        "id = \"org.example.notes\"\nname = \"Notes\"\nicon = \"icon.svg\"\nsdk = \"1.1\"\n\n\
+         [[settings]]\nid = \"general\"\ntitle = \"General\"\nicon = \"text-editor\"\n\
+         model = \"prefs\"\nkeys = [\"# Reading\", \"zoom\"]\nsteps = { zoom = 0.25 }\n\
+         search = [\"size\"]\n"
             .into(),
     );
     hold(&Schema::of("bundle"), Kind::Toml, &files, read, &[]);

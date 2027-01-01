@@ -18,12 +18,23 @@ component or model.
 
 ## Choosing a control
 
+Dates, colors, fonts and files have [a chapter of their own](dukui-fields.md), as have
+[work that takes long](dukui-progress.md) and [a form of several pages](dukui-flows.md).
+
 | Function | For |
 | --- | --- |
 | `toggle(bool, ..)` | On or off |
 | `choice(value, ..)` | One of a few variants of an enum |
 | `stepper(n, ..)`, `number_field(n, ..)` | A number; `.unit("pages")` on the field says what it counts, at the end of its box |
-| `slider(value, ..)` | A number on a range, with `.value_shown()` after the track as well; `.track_drawn(&key, draw)` draws a track of your own under its thumb |
+| `slider(value, ..)` | A number on a range, with `.value_shown()` after the track as well; `.track_drawn(&key, draw)` draws a track of your own under its thumb, and `.field()` a number field beside it |
+| `range_slider(range, ..)` | A least and a most, with two thumbs that `.gap(..)` keeps apart |
+| `rating(stars, ..)`, `rating_shown(stars)` | Stars out of five that the person sets, or that others gave |
+| `date_field(date, ..)`, `time_field(time, ..)` | A day or a time of day, typed as the person writes one |
+| `date_range_field(days, ..)` | A first and a last day |
+| `shortcut_field(shortcut, ..)` | The keys of something, set by pressing them |
+| `color_well(color, ..)` | A color, from the chooser that it opens |
+| `font_field(&family, ..)` | A font, from a list in which each is written in itself |
+| `file_field(file, ..)`, `folder_field(folder, ..)` | A file or a folder that the person chose, from the system's chooser |
 | `calendar(date, ..)` | A day; `.marked(days)` marks some, `.tiles()` fills a page with them |
 | `text_field`, `text_area` | Text |
 | `password_field` | A password |
@@ -33,6 +44,20 @@ when the window is narrow. `section!` adds a heading over some rows. `labeled(la
 puts words that are no control in a row of the same columns. `form_row(control, beside)` is a row
 with two controls, such as a field and the button that fills it: the first keeps its label and its
 place in the columns.
+
+A `toggle` has four looks. `.switch()` is for a setting that holds at once, and `.as_button()` for
+something that stays on in a tool bar. `.as_option()` is for a bar in which one button acts and the
+others say how, such as **Area**, **Window** and **Pointer** beside **Take it**: options are round
+at their ends and a little lower, so that the square button stands out. A command's icon stands
+before the option's label. An option with more than two values is a
+`menu_button(label, menu).as_option()` with `menu::radio_items` in its menu.
+
+`.bare()` leaves out the label of a check box or a switch, for a column of them in a `line_box`
+whose lines say what each is for. A screen reader still reads the label, so give each a name of its
+own with `.accessible_name(..)`, such as "Browser: allowed".
+
+A label takes as many lines as it needs where its room is too narrow for one, and the box stands
+beside the first.
 
 ## The values and their commands
 
@@ -46,18 +71,55 @@ and Enter, send what `.on_activate(PlayCommand::Level)` gives, as in a list; the
 chooses it. A choice that is `.segmented()` shows its answers side by side where there is room for
 them, and is a combo box where there is not, in every language and at every size of text. An answer
 takes its words with 12 pixels at each side, and 75 pixels at least: a choice of four needs about
-300 pixels, more where an answer is a long word.
+300 pixels, more where an answer is a long word. A choice that is `.listed()` shows its answers as
+lines in a box, the chosen one on the selection, for a page that shows on one side what the other
+side is about. `.icon(..)` names an icon for each line and `.trailing(..)` gives the few words at its
+end, such as how many there are of it.
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:state}}
 ```
 
+## Phone numbers, cards and codes
+
+`.pattern(..)` on a text field puts the spaces into a phone number, a card number, an IBAN, a
+postal code, an IP address or a code of your own as the person types, and leaves out what cannot
+be in it. Your command gets the value without the spaces. `check` says what is wrong with a
+value, for `.error(..)`.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:InputPattern}}
+```
+
+## Keyboard shortcuts
+
+A `shortcut_field` waits for the next keys once it is pressed. `.taken_by(..)` says who has the
+keys already, and the command that takes them from there.
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/widgets/stay.rs:shortcut_field}}
+```
+
 ## Passwords
 
 `password_field` holds a `Secret`. Its text is not copied from the field, a screen reader does
-not read it, and `Debug` prints `Secret(..)`, so it stays out of logs. A command that carries
-a `Secret` is internal, so give the field its name with `.accessible_name`. Call
-`expose_secret()` only to pass the text straight to what checks it.
+not read it, and `Debug` prints `Secret(..)`, so it stays out of logs. The command that carries it
+has a label like any other, which names the field, and `command_state` can say why nothing may
+be typed:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/forms.rs:secret}}
+```
+
+With other arguments the label may say what the secret is for: `Passphrase { disk: String,
+#[value] passphrase: Secret }` reads `Passphrase for { $disk }`.
+
+The derive sees the `Secret` and keeps the command to the person. No script, client or page can
+send it: an AI client that tries hears that the person has to type it in the window. The command
+palette leaves it out, a recording holds an empty `Secret`, no message can use it, and `cx.undo`
+refuses a command that carries one. Hold the secret in a field of its own, not in an `Option`:
+`Secret::default()` is the empty one. Call `expose_secret()` only to pass the text straight to
+what checks it, then put an empty `Secret` in its place, which wipes the text.
 
 ## Checks and errors
 
@@ -95,7 +157,7 @@ Record the inverse in `run`, and a run of typing in one field is one undo step.
 ```
 
 For preferences, derive `Settings` on a stored model: each field gets a command that a control
-can send. See [Settings in DukUI apps](dukui-settings.md).
+can send. See [Settings pages](dukui-settings.md).
 
 ## Troubleshooting
 

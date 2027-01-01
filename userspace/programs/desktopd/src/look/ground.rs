@@ -46,6 +46,9 @@ pub enum Ground {
     Card,
     /// The day that it is, in a month.
     Today,
+    /// A dark plate with round ends for white words over the still screen,
+    /// which may be of any color.
+    Plate,
     /// A line that fades out at both ends, between two groups.
     Rule,
     /// A line between two parts of a sheet that lie beside each other.
@@ -101,6 +104,7 @@ impl<C: Commands> Widget<C> for Laid {
             Ground::Today => {
                 painter.fill(&RoundedRect::new(bounds, 3.0), cx.color(Token::Accent));
             }
+            Ground::Plate => plate(cx, painter, bounds),
             Ground::Rule => rule(cx, painter, bounds),
             Ground::Divide => painter.fill(&bounds, cx.color(Token::Border)),
         }
@@ -212,6 +216,18 @@ fn sheet(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
             painter.fill(&shape, cx.color(Token::Background));
             painter.stroke(&edge, cx.color(Token::Text), &line);
         }
+    }
+}
+
+fn plate(cx: &PaintCx<'_>, painter: &mut Painter<'_>, rect: Rect) {
+    let radius = rect.height() / 2.0;
+    let shape = RoundedRect::new(rect, radius);
+    if cx.scheme() == Scheme::HighContrast {
+        painter.fill(&shape, cx.color(Token::Background));
+        let edge = RoundedRect::new(rect.inset(0.5), radius - 0.5);
+        painter.stroke(&edge, cx.color(Token::Text), &StrokeStyle::new(1.0));
+    } else {
+        painter.fill(&shape, black(0.6));
     }
 }
 

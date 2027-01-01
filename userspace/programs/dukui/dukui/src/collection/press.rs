@@ -49,6 +49,7 @@ impl ListWidget {
         self.hover(cx, pointer);
         if let Some(handled) = self
             .bar_pointer(cx, pointer)
+            .or_else(|| self.across_pointer(cx, pointer))
             .or_else(|| self.index_pointer(cx, pointer))
             .or_else(|| self.frame_pointer(cx, pointer))
         {

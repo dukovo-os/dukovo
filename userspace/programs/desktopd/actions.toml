@@ -1,0 +1,6 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# What AI clients hear of the desktop beside its actions, which are in
+# commands/ (actionsd(8), ADR 1271).
+description = "Windows, desktops, apps, quick settings and notifications, each change as the person allows it. It does not see what is in a window but in a picture that the person marks and sends, type or press in an app, choose what only the person may, or go past the lock screen."

@@ -105,6 +105,9 @@ cannot be done now is dimmed, and a key that does the same is at its right.
 - *Show on all desktops* shows the window on every desktop of its screen.
 - *Hide contents in previews* shows no contents of the app's windows in the
   pictures of windows, from then on.
+- *Keep out of recordings and sharing* shows a plain plate in the place of the
+  app's windows in what other apps record or share of the screen, from then
+  on. The pictures that the person takes themselves have them.
 - *Take a picture of it* saves a picture of the window (*windowd*(1),
   *PICTURES OF THE SCREEN*). An administrator's window does not have the
   line.
@@ -116,7 +119,9 @@ shown on all desktops at the next sign-in as well.
 A window whose program does not answer for 5 seconds after the person turned
 to it says *(not answering)* behind its title and is darker. Closing it
 shows a box: *Wait*, or *End it*, which ends the program and loses what was
-not saved in it (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*).
+not saved in it (*windowd*(1), *A WINDOW THAT DOES NOT ANSWER*). The window
+of a program that was paused says *(paused)*, and its box has *Go on* too,
+which has the program run again.
 
 If *windows.shake* is on (*windowd.json*(5)), a window that is shaken from
 side to side by its title bar minimizes the others, and brings them back
@@ -305,7 +310,9 @@ smaller, and then a button with an arrow lists those that do not show.
 
 The notification area is on one screen, the main one (*desktop.json*(5),
 _main_screen_). It shows, where there is something to show, the mark of
-the AI clients that act (*windowd*(1), *AI CLIENTS*), a sign for the
+the apps that see the screen or a window of it, which opens a list of them
+with *Stop* for each (*dukovo-capture*(7), *THE SIGN*); the mark of the AI
+clients that act (*windowd*(1), *AI CLIENTS*), a sign for the
 sticks, cards and discs that can be pulled out (*STICKS, CARDS AND
 DISCS*), a mark for the network, one for the volume on a machine with a
 sound output, and one for the battery on a machine that has one; and
@@ -390,7 +397,7 @@ and on a low one the menu takes the whole height and its panel scrolls.
 
 Typing anywhere in the Super menu searches. It looks at this computer
 only (ADR 1204): at apps and their tasks, at the titles of the open
-windows, at files by their names and by what is in them (*findd*(8)), at the pages of *settings*(1) by their titles and the words on
+windows, at files by their names and by what is in them (*findd*(8)), at the pages of *settings*(1) and the settings on
 them, and at what the session does, which is *Lock*, *Switch user*,
 *Sign out*, *Sleep*, *Restart*, *Shut down*, *Dark theme*, *Do not
 disturb* and *Run*. A text such as _18\*24_ is also worked out, with
@@ -412,9 +419,18 @@ they are in. *All files with* what was typed opens the search in Atlas, which
 goes on through every place. Words such as _kind:picture_ narrow the files
 here as they do there (*atlas*(1)).
 
+Of Settings, what is called by the words comes first, then what has all of
+them in one sentence, and last what has them here and there; in each the pages
+come before the settings. A setting has the name of its page under it, and
+*Enter* opens Settings there, with the setting lit. Settings are looked for once
+a word of three letters is typed that does not begin _settings_, which asks for
+the app. Five of these results show beside others, and all under the button
+*Settings* or when nothing else matches. A setting that this computer does not
+have is found too: its page then says that it is not there.
+
 The best match comes first and larger, and the others stand under *Apps*,
-*Open windows*, *Files*, *Settings* and *Actions*. A page of Settings or a
-file is never the best match while an app matches as well. Buttons over the
+*Open windows*, *Files*, *Settings* and *Actions*. A page of Settings, a
+setting or a file is never the best match while an app matches as well. Buttons over the
 results show one group alone when there is more than one. Where there is
 room, the chosen app or file is shown large beside the list, with what its
 right press offers, and a folder with how much it holds. When nothing
@@ -1183,7 +1199,12 @@ others once it has come. An app that is uninstalled is taken from the
 startup apps.
 
 *Start it when I sign in* in an app's menu, or *Apps*, *Startup apps*
-in *settings*(1), says which apps start. An app cannot add itself.
+in *settings*(1), says which apps start. An app whose manifest says that it
+can start by itself (*manifest.json*(5), *start*) is on that page with its
+switch off, and on its own page; no app turns itself on. An installed app that
+starts here gets the arguments that *start* has, such as for one that shows no
+window at first. One that starts because it was open gets the arguments that it
+always gets.
 
 *Open my apps again* is on as built, and the dialogs that shut down and
 start again show it. When the session signs out, from the desktop, from
@@ -1260,7 +1281,7 @@ These keys are the desktop's own and reach no program. They are as built:
 *keys.changed* in *windowd.json*(5) gives one another key or none, and
 *keys.own* gives keys to apps. The page *Shortcuts* of *settings*(1)
 writes both. *Ctrl+Alt+Delete*, *Ctrl+Alt+F1* to
-*Ctrl+Alt+F12*, *Super+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
+*Ctrl+Alt+F12*, *Super+Esc*, *Super+Shift+Esc*, *Ctrl+Alt+Shift+R* and the screen reader's
 keys stay as they are,
 and *Super* alone can only be turned off. A letter is the key that types it
 in the keyboard's layout, or in the layout *us* where the layout has no such
@@ -1359,7 +1380,7 @@ letter.
 	choose a line, *Enter* takes it, and *Esc* puts the menu away. *Right*
 	opens the menu of a line that has one, and *Left* closes that.
 
-*Print*
+*Print*, *Super+Shift+S*
 	Has the screens stand still for you to mark what a picture is taken
 	of: a part, a window or a whole screen (*windowd*(1), *PICTURES OF THE
 	SCREEN*).
@@ -1462,8 +1483,15 @@ The touchpad key, *Super+Ctrl+F24*
 
 *Super+A*
 	Sends the keyboard to the card that asks you something, and back
-	(*windowd*(1), *CARDS*). With no card, lists what AI clients do now, as
-	a press on the mark that names one does (*windowd*(1), *AI CLIENTS*).
+	(*windowd*(1), *CARDS*). With no card, sends it to the small picture of
+	the screen that was just taken, and back (*windowd*(1), *PICTURES OF THE
+	SCREEN*). With neither, lists what AI clients do now, as a press on the
+	mark that names one does (*windowd*(1), *AI CLIENTS*).
+
+*Super+Shift+Esc*
+	Stops all that AI clients do for you, and has them do nothing more
+	until you let them go on (*windowd*(1), *AI CLIENTS*). It works in
+	every program and on a locked screen, and cannot be changed.
 
 *Shift* five times
 	Turns sticky keys on, or off if they are on (*STICKY AND SLOW

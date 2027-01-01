@@ -553,6 +553,7 @@ impl Commands for AtlasCommand {
             AtlasCommand::TakeBack(_) => Some(t!("atlas-take-back")),
             AtlasCommand::Read(_) => Some(t!("atlas-read")),
             AtlasCommand::Pane(_, Said::StopLooking) => Some(t!("atlas-end-now")),
+            AtlasCommand::Pane(_, Said::Sized(_)) => Some(t!("atlas-icon-size")),
             _ => None,
         }
     }

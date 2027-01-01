@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
-use notifications::{Kind, Schedule, Switch, When};
+use notifications::{Asker, Kind, Schedule, Switch, Turned, When};
 
 use super::super::senders::Sender;
 use super::super::senders::tests::{app, program};
@@ -260,6 +260,25 @@ fn an_app_asks_with_its_first_two_until_the_person_chose() {
 }
 
 #[test]
+fn who_turned_do_not_disturb_outlasts_the_service_and_so_does_what_was_before() {
+    let scratch = Scratch::new("turned");
+    let mut store = read(&scratch, noon());
+    let at = noon().seconds();
+    assert!(store.change(Change::DoNotDisturbBack, noon(), &UTC).is_err());
+    let client = Asker::new("0f", "Helper");
+    let change = Change::DoNotDisturbFor { to: Switch::On, client: client.clone() };
+    store.change(change, noon(), &UTC).unwrap();
+    store.write(noon().now);
+    let mut store = read(&scratch, noon());
+    let quiet = store.settings(at, &UTC).do_not_disturb;
+    assert!(quiet.now.is_some());
+    assert_eq!(quiet.turned, Some(Turned { at, was_on: false, client: Some(client) }));
+    store.change(Change::DoNotDisturbBack, noon(), &UTC).unwrap();
+    let quiet = store.settings(at, &UTC).do_not_disturb;
+    assert_eq!((quiet.now, quiet.turned), (None, None));
+}
+
+#[test]
 fn the_end_of_do_not_disturb_says_how_many_came() {
     let scratch = Scratch::new("quiet-over");
     let mut store = read(&scratch, noon());
@@ -306,6 +325,60 @@ fn the_settings_hold_as_many_senders_and_no_more() {
     }
     assert!(store.change(show(&Group::Program("more".into())), noon(), &UTC).is_err());
     assert!(shows(&mut store, &program(7, "more", 1000), noon()).banner);
+}
+
+#[test]
+fn a_kind_that_is_off_is_not_heard_and_the_sender_s_others_are() {
+    let scratch = Scratch::new("kinds");
+    let mut store = read(&scratch, noon());
+    let sender = app(7, "org.example.chat", 1000);
+    let app = Group::App("org.example.chat".into());
+    let kind = |kind: &str, on| Change::Kind { app: app.clone(), kind: kind.into(), on };
+    store.change(kind("joined", false), noon(), &UTC).unwrap();
+    let mut came = |of: Option<&str>| {
+        let kind = of.map(Into::into);
+        let note = Notification { kind, ..note(&sender, 1, "x") };
+        store.shows(&note, &sender.owner(), noon(), &UTC).is_some()
+    };
+    assert_eq!([Some("joined"), Some("message"), None].map(&mut came), [false, true, true]);
+    // What the person said is there after a restart.
+    store.write(after(noon(), 5).now);
+    let mut store = read(&scratch, noon());
+    assert_eq!(store.settings(0, &UTC).apps[&app].kinds_off.len(), 1);
+    store.change(kind("joined", true), noon(), &UTC).unwrap();
+    assert!(store.settings(0, &UTC).apps[&app].kinds_off.is_empty());
+}
+
+#[test]
+fn a_kind_is_an_app_s_and_one_word_and_no_app_fills_the_settings_with_them() {
+    let scratch = Scratch::new("kinds-most");
+    let mut store = read(&scratch, noon());
+    let app = Group::App("org.example.chat".into());
+    let mut change = |app: &Group, kind: &str| {
+        let change = Change::Kind { app: app.clone(), kind: kind.into(), on: false };
+        store.change(change, noon(), &UTC).map(drop)
+    };
+    for kind in ["", "-a", "A", "a b", "../a", "a\n", &"x".repeat(33)] {
+        assert!(change(&app, kind).is_err(), "{kind:?}");
+    }
+    for other in [Group::System, Group::Program("make".into())] {
+        assert!(change(&other, "joined").is_err());
+    }
+    for number in 0..32 {
+        change(&app, &format!("kind-{number}")).unwrap();
+    }
+    assert!(change(&app, "kind-32").is_err());
+    // One that is off already needs no room.
+    change(&app, "kind-31").unwrap();
+    let mut refused = false;
+    for number in 0..GROUPS_MAX * 32 {
+        let app = Group::App(format!("org.example.a{}", number / 32));
+        refused |= change(&app, &format!("{number:032}")).is_err();
+    }
+    assert!(refused);
+    let told = Told::Settings(Box::new(store.settings(noon().seconds(), &UTC)));
+    let line = serde_json::to_vec(&told).unwrap();
+    assert!(line.len() < notifications::LINE_MAX, "{}", line.len());
 }
 
 #[test]

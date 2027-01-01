@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use jiff::Timestamp;
 use jiff::civil::Date;
 use jiff::tz::TimeZone;
-use notifications::{DoNotDisturb, Quiet, Schedule, Switch, Why};
+use notifications::{Asker, DoNotDisturb, Quiet, Schedule, Switch, Turned, Why};
 use serde::{Deserialize, Serialize};
 
 use crate::timerd::next::moment;
@@ -34,11 +34,22 @@ pub enum Hand {
     Off(i64),
 }
 
+/// A turn by hand, with what there was before it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Turn {
+    /// The choice by hand before it.
+    from: Option<Hand>,
+    /// What is told of it.
+    said: Turned,
+}
+
 /// What turns an account's do not disturb on, besides its settings.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Quieting {
     /// The person's choice.
     pub hand: Option<Hand>,
+    /// The last turn of it by hand, until it is over.
+    pub turn: Option<Turn>,
     /// The sessions with a window that fills a screen.
     pub full: BTreeSet<u64>,
 }
@@ -71,7 +82,50 @@ impl Quieting {
 
     /// Forgets the person's choice once it is over at `at`.
     pub fn forget_over(&mut self, at: i64) {
-        self.hand = self.hand.filter(|hand| hand.holds(at));
+        if self.hand.is_some_and(|hand| !hand.holds(at)) {
+            (self.hand, self.turn) = (None, None);
+        }
+    }
+
+    /// The last turn by hand, while it holds at `at`: its hours did not end,
+    /// and nothing else turned it again. `is_on` says whether it is on.
+    pub fn turned(&self, is_on: bool, at: i64) -> Option<Turned> {
+        let holds = self.hand.is_none_or(|hand| hand.holds(at));
+        let turn = self.turn.as_ref().filter(|turn| holds && turn.said.was_on != is_on);
+        turn.map(|turn| turn.said.clone())
+    }
+
+    /// Takes the word at `at` of the person, or of the AI client `client` of
+    /// theirs, and notes it if that turns it on or off, or has it stay on by
+    /// hand where something else had it on, which ends by itself. What a
+    /// client turns more than once goes back to what was before the first:
+    /// its own choices were never the person's.
+    pub fn turns(
+        &mut self,
+        to: Switch,
+        client: Option<Asker>,
+        chosen: &DoNotDisturb,
+        (at, zone): (i64, &TimeZone),
+    ) {
+        let is_on = |quieting: &Quieting| quieting.now(chosen, at, zone).is_some();
+        let (before, was_on) = (self.hand, is_on(self));
+        let again = self.turned(was_on, at).is_some_and(|last| last.client == client);
+        let first = self.turn.as_ref().filter(|_| again && client.is_some());
+        let from = first.map_or(before, |first| first.from);
+        self.switch(to, chosen, at, zone);
+        let is_on = is_on(self);
+        if is_on != was_on || (is_on && self.hand != before) {
+            self.turn = Some(Turn { from, said: Turned { at, was_on: !is_on, client } });
+        }
+    }
+
+    /// Goes back to what was chosen before the last turn, if there is one.
+    pub fn turns_back(&mut self) -> bool {
+        let turn = self.turn.take();
+        if let Some(turn) = &turn {
+            self.hand = turn.from;
+        }
+        turn.is_some()
     }
 
     /// The next moment after `at` at which it may turn on or off by itself.
@@ -229,6 +283,80 @@ mod tests {
         assert_eq!(quieting.next_change(&chosen, at, &berlin()), Some(at + 3600));
         assert_eq!(quieting.now(&chosen, at + 3600, &berlin()), None);
         assert_eq!(quieting.next_change(&chosen, at + 3600, &berlin()), None);
+    }
+
+    #[test]
+    fn a_turn_by_hand_says_who_made_it_while_it_holds_and_goes_back_to_what_was() {
+        let chosen = schedule(EACH, (22, 0), (7, 0));
+        let mut quieting = Quieting::default();
+        let night = utc("2026-12-24T23:00");
+        let helper = || Some(Asker::new("0f", "Helper"));
+        let turned = |quieting: &Quieting, at| {
+            quieting.turned(quieting.now(&chosen, at, &berlin()).is_some(), at)
+        };
+        quieting.turns(Switch::Off, helper(), &chosen, (night, &berlin()));
+        let said = Turned { at: night, was_on: true, client: helper() };
+        assert_eq!(turned(&quieting, night), Some(said.clone()));
+        // The same again turns nothing, so the first who did stays.
+        quieting.turns(Switch::Off, None, &chosen, (night + 60, &berlin()));
+        assert_eq!(turned(&quieting, night + 60), Some(said));
+        assert!(quieting.turns_back());
+        assert_eq!(now(&quieting, &chosen, "2026-12-24T23:01").map(|on| on.0), Some(Why::Schedule));
+        assert_eq!(turned(&quieting, night + 60), None);
+        assert!(!quieting.turns_back(), "there is nothing before that");
+
+        // One for an hour is over with the hour.
+        let noon = utc("2026-12-24T12:00");
+        quieting.turns(Switch::Hour, None, &chosen, (noon, &berlin()));
+        assert_eq!(turned(&quieting, noon).map(|turned| turned.was_on), Some(false));
+        assert_eq!(turned(&quieting, noon + 3600), None);
+        quieting.forget_over(noon + 3600);
+        assert_eq!((quieting.hand, quieting.turn), (None, None));
+    }
+
+    #[test]
+    fn a_client_that_has_it_stay_on_after_the_schedule_is_told_and_put_back() {
+        let chosen = schedule(EACH, (22, 0), (7, 0));
+        let mut quieting = Quieting::default();
+        let (night, noon) = (utc("2026-12-24T23:00"), utc("2026-12-25T12:00"));
+        let helper = || Some(Asker::new("0f", "Helper"));
+        quieting.turns(Switch::On, helper(), &chosen, (night, &berlin()));
+        let said = Turned { at: night, was_on: false, client: helper() };
+        for at in [night, noon] {
+            assert!(quieting.now(&chosen, at, &berlin()).is_some());
+            assert_eq!(quieting.turned(true, at), Some(said.clone()));
+        }
+        assert!(quieting.turns_back());
+        assert_eq!(quieting.now(&chosen, noon, &berlin()), None);
+
+        // Whoever chooses anew while it is on is the one who is told.
+        quieting.turns(Switch::On, None, &chosen, (noon, &berlin()));
+        quieting.turns(Switch::Hour, helper(), &chosen, (noon + 60, &berlin()));
+        assert_eq!(quieting.turned(true, noon + 60).and_then(|turned| turned.client), helper());
+    }
+
+    #[test]
+    fn what_a_client_turns_twice_goes_back_to_what_the_person_had() {
+        let (chosen, noon) = (DoNotDisturb::default(), utc("2026-12-24T12:00"));
+        let helper = || Some(Asker::new("0f", "Helper"));
+        for person in [None, Some(Hand::On(None))] {
+            for words in [[Switch::On, Switch::Hour], [Switch::Off, Switch::On]] {
+                let mut quieting = Quieting { hand: person, ..Quieting::default() };
+                for word in words {
+                    quieting.turns(word, helper(), &chosen, (noon, &berlin()));
+                }
+                assert!(quieting.turns_back());
+                assert_eq!(quieting.hand, person, "{words:?}");
+            }
+        }
+        // What the person chose between the two is theirs, and stays.
+        let mut quieting = Quieting::default();
+        quieting.turns(Switch::On, helper(), &chosen, (noon, &berlin()));
+        quieting.turns(Switch::Hour, None, &chosen, (noon, &berlin()));
+        let hour = quieting.hand;
+        quieting.turns(Switch::On, helper(), &chosen, (noon, &berlin()));
+        assert!(quieting.turns_back());
+        assert_eq!(quieting.hand, hour);
     }
 
     #[test]

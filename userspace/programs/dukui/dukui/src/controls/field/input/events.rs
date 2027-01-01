@@ -241,6 +241,7 @@ impl Input {
     ) -> Option<Changes> {
         self.returning = None;
         let dragged = matches!(intent, Intent::Drag { .. });
+        self.editing.set_movement(crate::system::cursor_movement());
         let splice = self.editing.splice();
         let mut layouts = self.layouts.over(source, &splice);
         let changes = self.editing.act(intent, source, &mut layouts, cx.now());

@@ -632,6 +632,36 @@ fn a_reader_that_does_not_take_the_apps_word_counts_local_work_as_a_change() {
 }
 
 #[test]
+fn an_action_is_in_the_class_that_its_marks_put_it_in() {
+    let class = |change: &dyn Fn(&mut Value)| {
+        let mut manifest = notes();
+        change(first(&mut manifest));
+        let actions = from_json(&manifest.to_string()).unwrap().actions.unwrap();
+        actions.list[0].class()
+    };
+    assert_eq!(class(&|a| a["risk"] = "view".into()), Class::Looks);
+    assert_eq!(class(&|_| {}), Class::Changes);
+    for risk in ["confirm", "destructive"] {
+        assert_eq!(class(&|a| a["risk"] = risk.into()), Class::AlwaysAsked, "{risk}");
+    }
+    let always = class(&|a| {
+        a["risk"] = "view".into();
+        a["always_ask"] = true.into();
+    });
+    assert_eq!(always, Class::AlwaysAsked, "a mark makes even a look one");
+    let never = class(&|a| {
+        a["scriptable"] = false.into();
+        a["always_ask"] = true.into();
+    });
+    assert_eq!(never, Class::NeverOffered, "and nothing makes this one less");
+    let actions = from_json(&notes().to_string()).unwrap().actions.unwrap();
+    let query = &actions.list[1];
+    assert_eq!(query.class_at(Risk::Read), Class::Looks);
+    assert_eq!(query.class_at(Risk::Sensitive), Class::Reads);
+    assert_eq!(query.class_at(Risk::Change), Class::Changes);
+}
+
+#[test]
 fn a_debugger_and_another_bundles_socket_send() {
     let part = "sends_out is false, but";
     refused(part, |m| {

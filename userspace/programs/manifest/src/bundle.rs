@@ -12,8 +12,9 @@
 //! programs (ADR 0625), `actions`, `short_name` and
 //! `arguments_reach_data`, what an app offers AI clients and what reaches
 //! its data (ADR 1044, [`actions`]), and `entries`, how its apps show on the
-//! desktop (ADR 1203, [`launchers`]) and what they open (ADR 0760,
-//! [`opens`]); a version 1 manifest reads as a version 2 one without them.
+//! desktop (ADR 1203, [`launchers`]), what they open (ADR 0760, [`opens`])
+//! and the fonts a bundle brings for every program (ADR 1313, [`fonts`]); a
+//! version 1 manifest reads as a version 2 one without them.
 //! Each is a preview until 1.0.0, when it freezes, and then only grows: a
 //! later version adds fields and never changes what one means.
 //!
@@ -128,6 +129,9 @@ const REQUIRED: &[&str] = &[
 /// The names later manifest versions define: what windows (`display`) and
 /// plugins bring.
 pub const RESERVED: &[&str] = &["display", "plugins"];
+
+/// The most characters of a [`Line`].
+const LINE_MAX: usize = 200;
 
 /// The kinds of picture a bundle's icon may be, by its file's extension.
 pub const ICON_EXTENSIONS: &[&str] = &["svg", "png"];
@@ -316,6 +320,18 @@ impl Manifest {
         full_id(&self.id.0, self.line.as_ref().map(|l| l.0.as_str()))
     }
 
+    /// The bounds of `data.skip_in_backup`; each path's own form is
+    /// [`BundlePath`]'s.
+    fn skipped_problems(&self, fail: &mut impl FnMut(&[Step<'_>], String)) {
+        let path = [Step::Key("data"), Step::Key("skip_in_backup")];
+        let skipped = &self.data.skip_in_backup;
+        if skipped.len() > SKIPPED_MAX {
+            fail(&path, format!("skip_in_backup names at most {SKIPPED_MAX} folders"));
+        } else if !skipped.is_empty() && !self.data.data && !self.data.settings {
+            fail(&path, "skip_in_backup names folders of data that the app keeps: none".into());
+        }
+    }
+
     /// The checks that need more than one field: each problem, with the
     /// line of the field it is about. The permissions named in `failed`
     /// were asked for, but wrongly, which is said already.
@@ -354,6 +370,21 @@ impl Manifest {
         }
         self.launcher_problems(&mut fail);
         self.opens_problems(&mut fail);
+        self.fonts_problems(&mut fail);
+        self.settings_problems(&mut fail);
+        self.adds_problems(&mut fail);
+        self.skipped_problems(&mut fail);
+        if self.manifest_version < ACTIONS_VERSION
+            && locate(text, &[Key("data"), Key("skip_in_backup")]).is_some()
+        {
+            fail(
+                &[Key("data"), Key("skip_in_backup")],
+                format!(
+                    "skip_in_backup comes with manifest version {ACTIONS_VERSION}: make \
+                     manifest_version {ACTIONS_VERSION}"
+                ),
+            );
+        }
         if self.runtime == Runtime::Linux && !self.services.is_empty() {
             fail(
                 &[Key("services")],
@@ -1072,7 +1103,7 @@ text!(
     Line,
     "One line of text, at most 200 characters",
     @pattern "^[^\\n\\r]{1,200}$",
-    |text| check_line(text, 200)
+    |text| check_line(text, LINE_MAX)
 );
 
 text!(
@@ -1262,7 +1293,10 @@ fn check_line(text: &str, max: usize) -> Result<(), String> {
     } else if text.chars().any(char::is_control) {
         Err(format!("`{}` is one line, without control characters", text.escape_debug()))
     } else if text.chars().count() > max {
-        Err(format!("`{text}` is longer than {max} characters"))
+        // Only the start, so that a text of a megabyte is not printed whole.
+        let start: String = text.chars().take(max.min(60)).collect();
+        let cut = if start.len() < text.len() { "..." } else { "" };
+        Err(format!("`{start}{cut}` is longer than {max} characters"))
     } else {
         Ok(())
     }
@@ -1525,6 +1559,46 @@ pub fn name_by_id(full: &str, most: usize) -> String {
     let name = id.rsplit('.').next().filter(|last| !last.is_empty()).unwrap_or(id);
     let room = name.floor_char_boundary(most.saturating_sub(mark.len()));
     format!("{}{mark}", &name[..room])
+}
+
+/// What stands between an app's ID and the number of its maker in a name of
+/// [`said_of`]. No ID has it.
+const MAKER: char = '~';
+
+/// The name by which a program keeps what a person said of the app `id`, whose
+/// full ID may have a line: its ID alone for the first maker that the ID had on
+/// this computer, and with the number of the maker behind it for another, as
+/// `org.example.chat~2` (ADR 1291). `maker` counts from 0, as bundled(8) says
+/// it. So the app of another key with the ID of a removed one finds nothing
+/// that was said of that one, and the app of the first key that comes back
+/// finds it again.
+#[must_use]
+pub fn said_of(id: &str, maker: u32) -> String {
+    match maker {
+        0 => id.into(),
+        later => format!("{id}{MAKER}{}", u64::from(later) + 1),
+    }
+}
+
+/// The app's ID in `name`, a name of [`said_of`]. Whose the name is it leaves
+/// out, so it is for words that people read and never for what an app may.
+#[must_use]
+pub fn id_said(name: &str) -> &str {
+    name.split_once(MAKER).map_or(name, |(id, _)| id)
+}
+
+/// Checks a name of [`said_of`] for an app without a line.
+///
+/// # Errors
+///
+/// When it is none, saying what is wrong.
+pub fn check_said(name: &str) -> Result<(), String> {
+    let Some((id, maker)) = name.split_once(MAKER) else { return check_id(name) };
+    let number = maker.parse::<u64>().ok().filter(|number| *number >= 2);
+    if number.is_none_or(|number| number.to_string() != maker) {
+        return Err(format!("{maker:?} is not the number of a later maker"));
+    }
+    check_id(id)
 }
 
 /// What a project's file asks for of the lines `lines`.
@@ -1804,10 +1878,14 @@ macro_rules! words {
 
 // After the two macros above, which it defines its fields' types with.
 pub mod actions;
+pub mod adds;
+pub mod fonts;
 pub mod launchers;
 pub mod opens;
+pub mod settings;
 pub mod skill;
 pub mod tested;
+pub mod ways;
 
 words!(
     /// An architecture a bundle carries programs for.
@@ -2684,7 +2762,7 @@ fn request(name: &str, takes: Takes, raw: RawRequest) -> Result<Request, String>
 }
 
 /// What a bundle keeps in its data folder.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Data {
@@ -2697,7 +2775,14 @@ pub struct Data {
     /// A cache, never backed up or snapshotted.
     #[serde(default)]
     pub cache: bool,
+    /// Folders below the data folder that can be made again, which backups
+    /// leave out, at most [`SKIPPED_MAX`].
+    #[serde(default)]
+    pub skip_in_backup: Vec<BundlePath>,
 }
+
+/// The most folders `data.skip_in_backup` names.
+pub const SKIPPED_MAX: usize = 32;
 
 /// A socket or an interface a bundle offers.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -2889,6 +2974,14 @@ pub struct Translation {
     /// Why it asks for each permission.
     #[serde(default)]
     pub why: Map<String, Line>,
+    /// The words of its settings pages: `PAGE`, `PAGE:search`, `PAGE.ROW`,
+    /// `PAGE.ROW:detail` and `PAGE.ROW.CHOICE`.
+    #[serde(default)]
+    pub settings: Map<String, Line>,
+    /// The names of what it adds to the system: `file_actions.ID`,
+    /// `notices.ID` and `shortcuts.COMMAND`.
+    #[serde(default)]
+    pub entries: Map<String, Line>,
 }
 
 /// The shape of a manifest, for its JSON Schema: every field, those that

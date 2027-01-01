@@ -1,0 +1,10 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The programs of the image that are built with DukUI or draw a window's
+# frame and offer AI clients nothing, each with the reason. A program with
+# neither a list of its own nor a line here fails
+# `every_system_program_has_a_list`. A line goes as the program gets its list.
+sessiond = "Its screens are where a person signs in and unlocks, which no client may do for them."
+terminal = "A client that runs commands has a shell of its own, and what a person types and reads in theirs is not for it."
+windowd = "Its cards and its questions ask the person about a client, so no client may answer them."

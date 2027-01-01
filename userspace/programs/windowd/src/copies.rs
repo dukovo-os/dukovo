@@ -44,6 +44,7 @@ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, T
 use sysapi::time::monotonic_ns;
 
 use crate::scene::Piece;
+use crate::scene::leave_out::{For, Has, Hides, Thing, has};
 use crate::screens::Failed;
 use plan::Plan;
 use rhythm::Rhythm;
@@ -74,6 +75,9 @@ pub enum Of {
     Window(Window),
     /// The desktop at this place in its screen's row.
     Desktop(usize),
+    /// The desktop that shows on this screen, which may be another than the
+    /// one that the copy is shown on.
+    Screen(Output),
 }
 
 /// A copy as it is asked for.
@@ -118,8 +122,8 @@ struct Small {
     commit: CommitCounter,
     /// Its pixels and its size, once it was drawn.
     drawn: Option<(PixmanTexture, Size<i32, Physical>)>,
-    /// Whether a window of an elevated program shows in those.
-    elevated: bool,
+    /// Why some pictures leave out the windows that show in it.
+    hides: Vec<Hides>,
     /// What there was to draw it from when that was last looked at.
     told: Option<Told>,
     rhythm: Rhythm,
@@ -137,7 +141,7 @@ impl Small {
             id: Id::new(),
             commit: CommitCounter::default(),
             drawn: None,
-            elevated: false,
+            hides: Vec::new(),
             told: None,
             rhythm: Rhythm::default(),
             wakes_ns: None,
@@ -184,7 +188,7 @@ impl Small {
         let plan = if changes { self.plan.rough() } else { self.plan };
         let pieces = sources.pieces(renderer, &self.asked, &plan)?;
         let ground = sources.ground(&self.asked.of);
-        self.elevated = sources.elevated(&self.asked);
+        self.hides = sources.hides(&self.asked);
         self.drawn = Some((plan.draw(renderer, &pieces, ground)?, plan.size));
         self.commit.increment();
         self.rhythm.drawn(now_ns, plan != self.plan);
@@ -222,6 +226,7 @@ impl Copies {
         self.keep(sources, screens, asked);
         for small in &mut self.kept {
             if screens.contains(&small.asked.screen) {
+                small.hides = sources.hides(&small.asked);
                 small.look(renderer, sources, now_ns)?;
             }
         }
@@ -309,18 +314,18 @@ impl Copies {
     /// `within`. `strength` is how much of it shows, of 1. `None` if it was
     /// not asked for before the frame ([`Copies::renew`]), if there is
     /// nothing to show of it, or if it comes with a later frame. In a
-    /// picture of the screen, which is `pictured`, there is none of an
-    /// elevated window, nor of a desktop with one: it leaves those out
-    /// ([`crate::screen_picture::taking::hides`]).
+    /// picture for `whom` there is none of a window that it leaves out, nor
+    /// of a desktop with one ([`crate::scene::leave_out`]).
     pub fn piece(
         &self,
         asked: &Asked,
         onto: Rectangle<i32, Physical>,
         within: Rectangle<i32, Physical>,
-        (strength, pictured): (f32, bool),
+        (strength, whom): (f32, Option<For>),
     ) -> Option<Piece> {
         let small = self.kept.iter().find(|small| small.asked == *asked)?;
-        if pictured && small.elevated {
+        let shows = |why: &Hides, whom| has(Thing::Window(Some(*why)), whom) == Has::Itself;
+        if whom.is_some_and(|whom| !small.hides.iter().all(|why| shows(why, whom))) {
             return None;
         }
         let (texture, size) = small.drawn.as_ref()?;

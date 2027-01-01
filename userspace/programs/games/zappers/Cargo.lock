@@ -244,6 +244,7 @@ dependencies = [
  "dukui-text",
  "dukui-tokens",
  "encoding_rs",
+ "file-inside",
  "file-work",
  "fixed_decimal",
  "fluent-bundle",
@@ -265,6 +266,7 @@ dependencies = [
  "libc",
  "manifest",
  "notifications",
+ "pulldown-cmark",
  "reading",
  "regex-automata",
  "regex-syntax",
@@ -460,6 +462,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.9",
+]
+
+[[package]]
+name = "file-inside"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "file-work",
+ "libc",
+ "radix-abi",
+ "serde",
+ "serde_json",
+ "sysapi",
 ]
 
 [[package]]
@@ -1275,6 +1289,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 name = "notifications"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "libc",
  "manifest",
  "serde",
@@ -1449,6 +1464,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
 ]
 
 [[package]]
@@ -1812,6 +1838,7 @@ dependencies = [
 name = "supplies"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "serde",
  "serde_json",
 ]
@@ -2024,6 +2051,12 @@ checksum = "dce1bf08044d4b7a94028c93786f8566047edc11110595914de93362559bc658"
 dependencies = [
  "tinystr",
 ]
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-ident"

@@ -122,20 +122,29 @@ impl Numbers {
     }
 }
 
+/// What describing a window's widgets goes by.
+pub(crate) struct Describing<'a> {
+    /// The person's keyboard, whose layout names the keys of commands.
+    pub(crate) keymap: &'a Keymap,
+    /// Where a node that is described for the first time takes its number.
+    pub(crate) numbers: &'a mut Numbers,
+    /// The path of the widget that has the keyboard, where that matters.
+    pub(crate) focus: Option<&'a [usize]>,
+}
+
 /// The nodes `node` gives its parent: its own, or its children's in its
 /// place, but for what a cover lies over, which waits. `to_window` takes
-/// logical pixels in `node`'s parent's space to the window's points; a node
-/// described for the first time takes a number of `numbers`. `menu` is
-/// whether a context menu is around it.
+/// logical pixels in `node`'s parent's space to the window's points.
+/// `menu` is whether a context menu is around it.
 pub(crate) fn describe(
     node: &mut Retained,
     to_window: geometry::Transform,
     path: &mut Vec<usize>,
-    keymap: &Keymap,
-    numbers: &mut Numbers,
+    by: &mut Describing<'_>,
     menu: bool,
     out: &mut Vec<AccessNode>,
 ) {
+    let keymap = by.keymap;
     let mut written = said_by_itself(node, keymap, menu);
     // Whether it opens a context menu itself, around what it holds.
     let opens = written.actions().contains(&Action::ShowMenu);
@@ -146,7 +155,7 @@ pub(crate) fn describe(
     for (index, child) in node.children.iter_mut().enumerate().skip(covered) {
         if child.laid.placed {
             path.push(index);
-            describe(child, inner, path, keymap, numbers, menu || opens, &mut children);
+            describe(child, inner, path, by, menu || opens, &mut children);
             path.pop();
         }
     }
@@ -169,7 +178,7 @@ pub(crate) fn describe(
     }
     let parts = written.take_part_nodes();
     if !parts.is_empty() || !node.part_ids.is_empty() {
-        let mut ids = PartIds::after(std::mem::take(&mut node.part_ids), numbers);
+        let mut ids = PartIds::after(std::mem::take(&mut node.part_ids), by.numbers);
         children.extend(parts.iter().map(|part| describe_part(part, inner, path, &mut ids)));
         node.part_ids = ids.into_sorted();
     }
@@ -210,7 +219,9 @@ pub(crate) fn describe(
         if menu_within(node, keymap).is_some() {
             written.add_action(Action::ShowMenu);
         }
-        children.clear();
+        // The keyboard on a control in it is on that control, not on the
+        // whole, which was read before.
+        children = by.focus.and_then(|at| take(children, at)).into_iter().collect();
     }
     if node.modifiers.tooltip.is_some() || node.modifiers.hover_card.is_some() {
         let mut words: Vec<Text> = node.modifiers.tooltip.iter().cloned().collect();
@@ -255,7 +266,7 @@ pub(crate) fn describe(
         return;
     }
     out.push(AccessNode {
-        id: *node.access_id.get_or_insert_with(|| numbers.take()),
+        id: *node.access_id.get_or_insert_with(|| by.numbers.take()),
         path: path.clone(),
         node: Rc::new(written),
         bounds: bounds(own, node.place),
@@ -382,6 +393,15 @@ fn describe_part(
         children,
         part: Some(*key),
     }
+}
+
+/// The node of the widget at `path` in `nodes` or under them.
+fn take(nodes: Vec<AccessNode>, path: &[usize]) -> Option<AccessNode> {
+    let mut on_the_way = nodes.into_iter().filter(|node| path.starts_with(&node.path));
+    on_the_way.find_map(|node| {
+        let is_it = node.path == path && node.part.is_none() && !Numbers::is_group(node.id);
+        if is_it { Some(node) } else { take(node.children, path) }
+    })
 }
 
 /// Names each node that follows a label by the label's node: a form's

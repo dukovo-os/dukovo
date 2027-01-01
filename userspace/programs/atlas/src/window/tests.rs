@@ -78,7 +78,7 @@ fn title(app: &mut TestApp) -> String {
 fn in_preview(open: &Open) -> Answer {
     let with = With::of(PREVIEW);
     let files = open.files.clone();
-    let start = Start { with, name: "Preview".into(), terminal: false, files };
+    let start = Start { with, name: "Preview".into(), terminal: false, files, asked: None };
     Answer::App(apps::Answer::Opens(Opens { starts: vec![start], left: Vec::new() }))
 }
 
@@ -106,6 +106,20 @@ fn the_drives_have_the_focus_and_the_name_of_their_place() {
     let home = home();
     let mut app = atlas_of(home.common(), Where::Computer);
     assert!(app.find(Role::Grid, "Computer").has_focus());
+}
+
+#[test]
+fn the_menu_of_views_sets_the_size_of_the_icons_with_a_slider() {
+    let home = home();
+    let mut app = atlas(&home, "documents");
+    app.click(Role::PopupButton, "Views");
+    app.settle();
+    let before: u16 = app.find(Role::Slider, "Icon size").value().parse().unwrap();
+    app.find(Role::Slider, "Icon size").perform(dukui::access::Action::SetValue(200.0));
+    app.settle();
+    assert_ne!(before, 200);
+    assert_eq!(app.find(Role::Slider, "Icon size").value(), "200");
+    app.check_accessibility();
 }
 
 mod columns {

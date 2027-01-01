@@ -54,7 +54,11 @@ impl ListWidget {
     /// The widget's size, which the list has as its view's.
     pub(super) fn outer(&self) -> Size {
         let Size { width, height } = self.viewport;
-        if self.sideways.on { Size::new(height, width) } else { self.viewport }
+        if self.sideways.on {
+            Size::new(height, width)
+        } else {
+            Size::new(width, height + self.wide.track)
+        }
     }
 
     /// `by` along the way the list scrolls, as a move of the widget's

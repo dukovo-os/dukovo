@@ -52,7 +52,8 @@ turn:
 . the programs of Dukovo's own, one that changes such files before one that only
   shows them: *text-editor*(1) opens texts, and *atlas*(1) shows pictures and
   archives in its preview
-. of your apps, the one that was installed first
+. of your apps, the one that was installed first; for a link, the only one that
+  opens it, if you chose none before
 
 An app that opens the very kind goes before one that opens what it is a kind
 of: a Markdown document opens in an editor for Markdown first, and else as any

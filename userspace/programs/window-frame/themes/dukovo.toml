@@ -483,6 +483,17 @@ label.10 = "#D6589F"
 label.11 = "#9A6B4B"
 label.12 = "#7A828C"
 
+# The colors of a chart's series. Each is at least 3:1 with every ground of the
+# scheme and keeps apart from the others under the color filters.
+series.1 = "#4A90EC"
+series.2 = "#DD6428"
+series.3 = "#1DA07A"
+series.4 = "#C98A0E"
+series.5 = "#9A86EE"
+series.6 = "#D9578A"
+series.7 = "#0B8021"
+series.8 = "#EC6B63"
+
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = [
     { dx = 0, dy = 2, blur = 6, spread = 0, color = "#00000080" },
@@ -726,6 +737,15 @@ label.9 = "#9156C9"
 label.10 = "#D6589F"
 label.11 = "#9A6B4B"
 label.12 = "#7A828C"
+
+series.1 = "#1B66CC"
+series.2 = "#B8420E"
+series.3 = "#1A8A68"
+series.4 = "#B27F0E"
+series.5 = "#7A62E0"
+series.6 = "#B83270"
+series.7 = "#0A5A18"
+series.8 = "#DE5248"
 
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = [
@@ -1062,6 +1082,16 @@ label.9 = "#9F6CD0"
 label.10 = "#D963A6"
 label.11 = "#C0987D"
 label.12 = "#979DA5"
+
+# Three colors, since shapes and dashes tell a chart's series apart here.
+series.1 = "#FFFFFF"
+series.2 = "#FFD166"
+series.3 = "#6CB2FF"
+series.4 = "#FFFFFF"
+series.5 = "#FFD166"
+series.6 = "#6CB2FF"
+series.7 = "#FFFFFF"
+series.8 = "#FFD166"
 
 # The shadow of a dialog and of a menu: layers, the lowest first.
 elevation.dialog = []

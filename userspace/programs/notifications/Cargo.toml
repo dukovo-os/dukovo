@@ -11,6 +11,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The AI client that do not disturb was turned by.
+consent = { path = "../consent" }
 # Which characters have no picture of their own (ADR 1098).
 manifest = { path = "../manifest", features = ["bundle"] }
 serde = { version = "1.0.229", features = ["derive"] }

@@ -181,6 +181,8 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
       <description summary="a window is there, or changed its title">
         Sent for each window when the reader binds the global, for each
         that comes, and again when a window's title or program changes.
+        The title is empty for a panel of the desktop's: the root of its
+        tree says what it is called.
       </description>
       <arg name="id" type="uint"/>
       <arg name="title" type="string"/>

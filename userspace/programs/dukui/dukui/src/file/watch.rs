@@ -17,8 +17,9 @@
 //! [`Notices`] wakes.
 
 use std::ffi::OsString;
+use std::fs;
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
@@ -30,7 +31,7 @@ use super::follow::Located;
 use super::{FileErrorKind, FileRef, Seen, on_pool};
 use crate::log;
 use crate::subscription::stream::{Flow, Flowed};
-use notices::Notices;
+use notices::{BySystem, Notices};
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "watch/elsewhere.rs")]
 mod notices;
@@ -171,6 +172,39 @@ pub(crate) fn changes(look: Look) -> Flow {
         Watching { look, notices }.next().await
     };
     Box::pin(Changes { next: Box::pin(first) })
+}
+
+/// Calls `hears` each time the file at `path` may have changed, until it says
+/// that nobody hears any more. What it was is for the caller to compare. It
+/// ends at once where the system gives no notices.
+pub(crate) async fn each_notice(path: PathBuf, hears: impl Fn() -> bool) {
+    let Some(mut notices) = BySystem::new() else { return };
+    loop {
+        let looked = path.clone();
+        let (ready, back) = on_pool(move || {
+            let mut ready = false;
+            // Listened to again until nothing moved between the two.
+            for _ in 0..TRIES {
+                let metadata = fs::metadata(&looked).ok();
+                let identity = metadata.map(|metadata| Seen::of(&metadata).identity);
+                ready = notices.listen(looked.clone(), identity);
+                if ready {
+                    break;
+                }
+            }
+            (ready, notices)
+        })
+        .await;
+        notices = back;
+        if !hears() {
+            return;
+        }
+        if ready {
+            notices.wait().await;
+        } else {
+            sleep(LOOK_EVERY).await;
+        }
+    }
 }
 
 struct Changes {
@@ -316,6 +350,27 @@ mod tests {
             fs::create_dir(folder.0.join("Trip")).unwrap();
             nothing_more(&mut flow).await;
             fs::write(&path, "again").unwrap();
+            assert_eq!(soon(&mut flow).await, FileChange::Changed);
+        });
+    }
+
+    #[test]
+    fn a_file_goes_and_comes_back_with_a_folder_far_above_it() {
+        let folder = Folder::new();
+        let (trip, away) = (folder.0.join("Trip"), folder.0.join("Trips"));
+        let path = trip.join("2026/June/plans.txt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "one").unwrap();
+        watching(&FileRef::at(path.clone()), async |mut flow| {
+            for _ in 0..2 {
+                fs::rename(&trip, &away).unwrap();
+                assert_eq!(soon(&mut flow).await, FileChange::Removed);
+                nothing_more(&mut flow).await;
+                fs::rename(&away, &trip).unwrap();
+                assert_eq!(soon(&mut flow).await, FileChange::Changed);
+                nothing_more(&mut flow).await;
+            }
+            fs::write(&path, "two").unwrap();
             assert_eq!(soon(&mut flow).await, FileChange::Changed);
         });
     }

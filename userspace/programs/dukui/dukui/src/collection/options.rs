@@ -186,6 +186,16 @@ macro_rules! list_options {
                 $builder { list: self.list.anchor(edge), $($extra: self.$extra),* }
             }
 
+            /// Says what came at the end the rows are kept at, as a list's
+            /// `.tells_new`.
+            #[must_use]
+            pub fn tells_new(
+                self,
+                words: impl Fn(usize) -> $crate::Text + 'static,
+            ) -> $builder<T, I, K, S> {
+                $builder { list: self.list.tells_new(words), $($extra: self.$extra),* }
+            }
+
             /// Lets the person drag the rows, as a list's `.drag`.
             #[must_use]
             pub fn drag(

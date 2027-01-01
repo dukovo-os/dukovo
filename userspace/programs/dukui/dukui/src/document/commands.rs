@@ -16,6 +16,7 @@ use super::recent::Recent;
 use crate::command::{AnyCommand, Attributes, Keyed, KeyedMake, Route, uses};
 use crate::controls::menu::{Beside, Check, MenuSource, Spec};
 use crate::element::Act;
+use crate::format;
 use crate::print::PrintOutcome;
 use crate::recording::kept::{own_commands, own_variants};
 use crate::{Carried, Commands, FileChange, FileRef, FileToken, Shared, Text};
@@ -325,7 +326,7 @@ impl MenuSource for RecentMenu {
             return Some(vec![Spec::Heading(message("no-recent"))]);
         }
         let files = recent.files().iter().map(|recent| {
-            let name = Text::data(&recent.name());
+            let name = Text::data(&format::file_name(&recent.name()));
             item(Cmd::Recent(recent.file()), Some(name), Some(Beside::Words(recent.folder())))
         });
         Some(files.chain([Spec::Separator, item(Cmd::ClearRecent, None, None)]).collect())

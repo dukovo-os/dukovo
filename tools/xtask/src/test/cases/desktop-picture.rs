@@ -49,6 +49,9 @@ pub const CASE: Case = Case {
 /// saved, on a machine without KVM.
 const SHOWS: Duration = Duration::from_secs(4);
 
+/// How long the small picture stands at the corner before its file is written.
+const STANDS: Duration = Duration::from_secs(5);
+
 /// The folder of alice's pictures.
 const FOLDER: &str = "/users/alice/pictures/screenshots";
 
@@ -97,7 +100,8 @@ fn takes_two(vm: &mut Vm) -> Result<Image, String> {
     // edges is nearer would be chance.
     let corner = |by: i32| (f64::from(left + by), f64::from(top + by));
     drag_within(vm, corner(0), corner(side))?;
-    std::thread::sleep(SHOWS);
+    // The file of the first was written before the second was held.
+    std::thread::sleep(STANDS + SHOWS);
     Ok(before)
 }
 

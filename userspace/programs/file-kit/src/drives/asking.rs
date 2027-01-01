@@ -10,11 +10,10 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 use accounts::request::{Answer, Request};
+use dukui::format;
 use dukui::{Text, t};
 use file_work::drives::{Ask, Refused, User};
 use tokio::sync::oneshot;
-
-use crate::names;
 
 /// The longest answer that is read.
 const ANSWER_MAX: u64 = 64 << 10;
@@ -81,7 +80,7 @@ pub fn refused(refused: &Refused, drive: Text) -> Text {
         Refused::Canceled => t!("file-kit-drive-left", drive = drive),
         Refused::TooLong(most) => t!("file-kit-drive-name-too-long", count = *most),
         Refused::Character(letter) => {
-            let letter = names::shown(letter.encode_utf8(&mut [0; 4])).into_owned();
+            let letter = format::file_name(letter.encode_utf8(&mut [0; 4])).into_owned();
             t!("file-kit-drive-name-character", character = letter)
         }
         Refused::ReadOnly => t!("file-kit-drive-is-read-only"),
@@ -93,7 +92,7 @@ pub fn refused(refused: &Refused, drive: Text) -> Text {
 }
 
 fn in_use(users: &[User], drive: Text) -> Text {
-    let name = |user: &User| names::shown(&user.name).into_owned();
+    let name = |user: &User| format::file_name(&user.name).into_owned();
     match users {
         [] => t!("file-kit-drive-failed", drive = drive),
         [one] => t!("file-kit-drive-used-by-one", program = name(one), drive = drive),

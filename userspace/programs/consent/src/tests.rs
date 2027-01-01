@@ -25,12 +25,17 @@ fn change() -> Change {
             Piece::Words(" to the trash.".to_owned()),
         ],
         lines: vec![Line { label: "Place".to_owned(), value: String::new() }],
-        notes: vec![Note::ReadFrom { app: "Mail".to_owned(), ago: 120 }],
+        notes: vec![
+            Note::ReadFrom { app: "Mail".to_owned(), ago: 120 },
+            Note::Often { changes: 30 },
+        ],
         through: String::new(),
         question: String::new(),
         lasting: false,
         relaxes: true,
+        briefly: false,
         managed: String::new(),
+        acts: Vec::new(),
     }
 }
 
@@ -75,6 +80,7 @@ fn a_card_reads_as_it_was_written() {
             notes: Vec::new(),
             stays: true,
             relaxes: true,
+            briefly: false,
         }),
         Asks::Link { address: "https://example.org/".to_owned() },
         Asks::Marked(Marked {
@@ -312,4 +318,109 @@ fn a_card_about_marks_has_the_address_of_what_opens_one() {
     assert_eq!(of(Wants::Send, Some("https://example.org/")), Some(Fault::Count("addresses")));
     let long = "a".repeat(VALUE_MOST + 1);
     assert_eq!(of(Wants::Open, Some(&long)), Some(Fault::Long("an address")));
+}
+
+fn on(screen: &str, number: u32) -> Desktop {
+    Desktop { screen: screen.to_owned(), number }
+}
+
+/// One of each act.
+fn every_act() -> Vec<Act> {
+    let name = "Job hunt".to_owned();
+    vec![
+        Act::Show { window: 7 },
+        Act::Minimize { window: 7 },
+        Act::MoveToDesktop { window: 7, to: on("DP-1", 2) },
+        Act::Arrange { screen: "DP-1".into(), layout: Layout::TwoThirds, windows: vec![7, 9] },
+        Act::NewDesktop { screen: "DP-1".into() },
+        Act::SwitchDesktop { to: on("DP-1", 2) },
+        Act::NameDesktop { desktop: on("DP-1", 2), name },
+        Act::OpenApp { launcher: "terminal".into() },
+        Act::Lock,
+        Act::Close { window: u64::MAX },
+        Act::SignOut,
+        Act::Restart,
+        Act::ShutDown,
+        Act::ChoosePicture { reason: "To see the error".into() },
+        Act::PutOnClipboard { text: "42".into() },
+    ]
+}
+
+/// A change of the desktop's own app that holds `acts`.
+fn of_the_desktop(acts: Vec<Act>) -> Change {
+    let app = App { id: DESKTOP.to_owned(), name: "The desktop".to_owned() };
+    Change { app, relaxes: false, acts, ..change() }
+}
+
+#[test]
+fn what_loses_or_gives_away_something_is_asked_about_each_time() {
+    let asked: Vec<Act> = every_act().into_iter().filter(|act| !act.may_be_loosened()).collect();
+    assert_eq!(
+        asked,
+        [
+            Act::Close { window: u64::MAX },
+            Act::SignOut,
+            Act::Restart,
+            Act::ShutDown,
+            Act::ChoosePicture { reason: "To see the error".into() },
+        ]
+    );
+    for act in every_act() {
+        let (loosens, acts) = (act.may_be_loosened(), vec![act]);
+        let expected = if loosens { Ok(()) } else { Err(Fault::Loose) };
+        assert_eq!(write_loosened(&acts).map(|_| ()), expected, "{acts:?}");
+        // What a careless actionsd wrote is refused by the reader too.
+        let written = serde_json::to_vec(&acts).unwrap();
+        let read = read_loosened(&written);
+        assert_eq!(read, expected.clone().map(|()| acts.clone()));
+        let card = asks(Asks::Change(Change { relaxes: true, ..of_the_desktop(acts) }));
+        assert_eq!(card.write().map(|_| ()), expected);
+    }
+}
+
+#[test]
+fn a_card_of_the_desktops_reads_as_it_was_written() {
+    for act in every_act() {
+        let card = asks(Asks::Change(of_the_desktop(vec![act])));
+        assert_eq!(Card::read(&card.write().unwrap()), Ok(card));
+    }
+}
+
+#[test]
+fn no_app_but_the_desktops_own_has_acts() {
+    let acts = vec![Act::Show { window: 7 }];
+    let app = App { id: "org.dukovo.desktop.other".to_owned(), name: "The desktop".to_owned() };
+    let card = asks(Asks::Change(Change { app, ..of_the_desktop(acts) }));
+    assert_eq!(card.write(), Err(Fault::NotTheDesktop));
+}
+
+#[test]
+fn acts_a_person_cannot_read_or_the_desktop_cannot_do_together_are_refused() {
+    let wrong = |acts: Vec<Act>| asks(Asks::Change(of_the_desktop(acts))).write().unwrap_err();
+    let show = Act::Show { window: 7 };
+    assert!(asks(Asks::Change(of_the_desktop(vec![show.clone(); ACTS_MOST]))).write().is_ok());
+    assert_eq!(wrong(vec![show.clone(); ACTS_MOST + 1]), Fault::Count("acts"));
+    assert_eq!(write_loosened(&vec![show.clone(); ACTS_MOST + 1]), Err(Fault::Count("acts")));
+    assert_eq!(write_loosened(&[]), Err(Fault::Count("acts")));
+    for alone in every_act().into_iter().filter(Act::stands_alone) {
+        let beside = Fault::Count("acts beside one that stands alone");
+        assert_eq!(wrong(vec![show.clone(), alone]), beside);
+    }
+    let laid = |windows| Act::Arrange { screen: "DP-1".into(), layout: Layout::Halves, windows };
+    assert_eq!(wrong(vec![laid(vec![])]), Fault::Count("windows"));
+    assert_eq!(wrong(vec![laid(vec![1, 2, 3])]), Fault::Count("windows"));
+    assert_eq!(wrong(vec![laid(vec![1, 1])]), Fault::Count("places for one window"));
+    assert_eq!(
+        wrong(vec![Act::NewDesktop { screen: String::new() }]),
+        Fault::Empty("a screen's name")
+    );
+    let name = "x".repeat(DESKTOP_NAME_MOST + 1);
+    let named = Act::NameDesktop { desktop: on("DP-1", 1), name };
+    assert_eq!(wrong(vec![named]), Fault::Long("a desktop's name"));
+    assert_eq!(wrong(vec![Act::PutOnClipboard { text: String::new() }]), Fault::Empty("a text"));
+    let reason = "x".repeat(NAME_MOST + 1);
+    assert_eq!(wrong(vec![Act::ChoosePicture { reason }]), Fault::Long("a reason"));
+    // A field that this version does not know may change what the act is.
+    let unknown = br#"[{"act":"show","window":7,"and":"close"}]"#;
+    assert!(matches!(read_loosened(unknown), Err(Fault::Unread(_))));
 }

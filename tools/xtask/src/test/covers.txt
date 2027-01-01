@@ -41,6 +41,10 @@ acpi-thermal userspace/programs/systools/src/power.rs userspace/programs/systool
 aer kernel/lib/hw/src/pci.rs kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pcie/
 aer kernel/radix/src/pcie/ kernel/radix/src/apei.rs kernel/radix/src/ras.rs kernel/radix/src/acpi/pci.rs
 aer kernel/radix/src/fs/sysfs.rs userspace/programs/systools/src/hardware/devices.rs
+ai-desktop userspace/programs/desktopd/ userspace/programs/windowd/ userspace/programs/window-frame/ userspace/programs/consent/ userspace/programs/window-protocols/
+ai-desktop userspace/programs/actionsd/ userspace/programs/actions/ userspace/actions/ userspace/programs/settings-file/ userspace/launchers/
+ai-settings userspace/programs/settings/ userspace/programs/settings-file/ userspace/programs/actionsd/ userspace/programs/actions/ userspace/actions/
+ai-settings userspace/programs/systools/src/authd/ userspace/programs/sessiond/ userspace/programs/windowd/src/consent/ userspace/programs/windowd/src/cards/
 apei kernel/lib/acpi/ kernel/lib/mca/ kernel/lib/smbios/ kernel/radix/src/apei.rs
 apei kernel/radix/src/ras.rs kernel/radix/src/dmi.rs kernel/hal/src/cmdline.rs
 apei kernel/arch/x86_64/src/memory.rs
@@ -369,6 +373,9 @@ boot-manager-speech-stick kernel/drivers/hda/ tools/xtask/src/boot.rs tools/xtas
 boot-manager-speech-stick tools/xtask/src/image/uefi.rs userspace/programs/installer/
 boot-manager-speech-stick userspace/programs/consoled/ userspace/programs/systools/src/reader.rs
 boot-manager-speech-stick ports/espeak-ng/
+box-programs userspace/programs/actions/ userspace/programs/systools/src/bundles/boxed.rs userspace/programs/systools/src/bundles/boxed/
+box-programs userspace/programs/systools/src/bundles/guarded.rs userspace/programs/systools/src/bundles/run.rs userspace/programs/systools/src/linux/
+box-programs kernel/radix/src/user/network_space.rs kernel/radix/src/user/files.rs kernel/radix/src/net/space.rs kernel/fs/vfs/ ports/node-24/ ports/python/ ports/git/ tools/xtask/src/bundles.rs
 braille kernel/drivers/usb/ kernel/drivers/xhci/ kernel/radix/src/usb/ kernel/radix/src/fs/sysfs/usb.rs ports/brltty/
 braille userspace/defaults/spark/services/brailled.toml userspace/programs/consoled/ userspace/programs/systools/src/braille.rs userspace/programs/reading/
 braille kernel/radix/src/fs/device_changes.rs userspace/programs/systools/src/device_changes.rs userspace/programs/systools/src/wake.rs
@@ -405,6 +412,8 @@ bundle-folder-move userspace/programs/systools/src/sysupdate/ userspace/bundled/
 bundle-folder-names ports/uutils-coreutils/ userspace/programs/dkv/ userspace/programs/manifest/
 bundle-folder-names userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-folder-names userspace/programs/systools/src/bundles/
+bundle-fonts userspace/programs/font-index/ userspace/programs/dkv/src/fonts.rs userspace/programs/systools/src/bundled/fonts.rs
+bundle-fonts userspace/programs/systools/src/bundles/run.rs userspace/programs/terminal/ tools/xtask/src/test/cases/bundle-fonts.rs
 bundle-grants tools/xtask/src/bundles.rs userspace/programs/dkv/ userspace/programs/manifest/
 bundle-grants userspace/programs/systools/src/bundled.rs userspace/programs/systools/src/bundles.rs
 bundle-grants userspace/programs/systools/src/bundles/
@@ -443,6 +452,11 @@ caddy userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
 caddy userspace/programs/systools/src/bundles/ userspace/programs/systools/src/authd.rs
 caddy userspace/programs/systools/src/cert.rs userspace/programs/systools/src/certd.rs
 caddy userspace/spark/src/certificates.rs userspace/posix/connectloop.c
+capture-bar userspace/programs/windowd/ userspace/programs/desktopd/ userspace/programs/dukui/ userspace/programs/window-protocols/ userspace/programs/desktop-keys/
+capture-bar userspace/programs/desktop-reader/ userspace/programs/reading/ userspace/programs/audio/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
+capture-bar userspace/programs/sessiond/ userspace/programs/session-screens/ userspace/programs/terminal/ userspace/programs/input/ kernel/lib/input/
+capture-bar tools/xtask/src/test/cases/desktop-reader.rs tools/xtask/src/test/cases/desktop-start.rs tools/xtask/src/test/cases/desktop-windows.rs
+capture-bar tools/xtask/src/test/cases/session-prompts.rs tools/xtask/src/test/cases/session-sign-in.rs
 caps kernel/cap/
 card-reader kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 card-reader userspace/programs/systools/src/eject.rs userspace/programs/systools/src/mkfs.rs
@@ -853,6 +867,10 @@ dukui-time userspace/programs/patches/smithay-0.7.0.patch userspace/programs/pat
 dukui-time tools/xtask/src/userspace.rs tools/xtask/src/test/cases/dukui-time.rs tools/xtask/src/test/cases/dukui-window.rs tools/xtask/src/test/cases/desktop-windows.rs
 dukui-time userspace/programs/sysapi/src/clock.rs userspace/programs/sysapi/src/watch.rs userspace/programs/supplies/ userspace/programs/systools/src/netd.rs userspace/programs/systools/src/timedatectl.rs
 dukui-time kernel/radix/src/fs/timer_file.rs kernel/radix/src/fs/watch_file.rs kernel/radix/src/fs/notify.rs kernel/net/
+dukui-permissions userspace/programs/dukui/dukui/ userspace/programs/dukui/dukui-platform/ userspace/programs/dukui/dukui-test/
+dukui-permissions userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/manifest/
+dukui-permissions userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/systools/src/started_by.rs
+dukui-permissions userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/sessiond/
 dukui-reconnect userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/dukui/ userspace/programs/consoled/
 dukui-reconnect userspace/programs/inputd/ userspace/programs/display/ userspace/programs/input/ userspace/programs/keymap/
 dukui-reconnect kernel/lib/display/ kernel/radix/src/display/ kernel/lib/input/ kernel/radix/src/input/ kernel/radix/src/fs/shm/ kernel/radix/src/fs/kmsg.rs
@@ -990,6 +1008,9 @@ hardware-topology kernel/lib/hw/src/pcie.rs kernel/lib/hw/src/pci.rs kernel/lib/
 hardware-topology kernel/radix/src/mce.rs kernel/radix/src/fs/sysfs.rs kernel/radix/src/fs/sysfs/ kernel/radix/src/fs/disk/mod.rs
 hardware-topology userspace/programs/systools/src/hardware.rs userspace/programs/systools/src/hardware/
 hardware-topology userspace/programs/systools/src/metricsd.rs userspace/programs/systools/src/metricsd/
+help userspace/programs/help/ userspace/programs/help-pack/ docs/help/ docs/man/ tools/xtask/src/manuals.rs
+help userspace/programs/settings/ userspace/programs/dukui/ userspace/programs/file-work/src/links.rs userspace/programs/docd/
+help userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktop-reader/ userspace/programs/reading/
 help-session userspace/programs/systools/src/help_session.rs userspace/programs/systools/src/authd.rs
 help-session userspace/programs/systools/src/authd/ userspace/programs/sshd/ userspace/programs/accounts/
 help-session userspace/programs/systools/src/elevate.rs userspace/programs/systools/src/signin.rs
@@ -1160,7 +1181,7 @@ login-sessions kernel/radix/src/user/logins.rs kernel/lib/display/ kernel/radix/
 login-sessions userspace/programs/display-test/ userspace/programs/consoled/ userspace/programs/sshd/ ports/openssh/
 login-sessions userspace/programs/systools/src/login.rs userspace/programs/systools/src/sessions.rs
 login-sessions userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/systools/src/signin.rs
-login-sessions userspace/programs/systools/src/at.rs userspace/programs/systools/src/timerd.rs userspace/programs/systools/src/proc.rs
+login-sessions userspace/programs/systools/src/at.rs userspace/programs/systools/src/timerd.rs userspace/programs/processes/src/lib.rs
 ls-apps kernel/fs/btrfs/ ports/uutils-coreutils/ userspace/programs/dkv/
 ls-apps userspace/programs/manifest/ userspace/programs/systools/src/bundled.rs
 ls-apps userspace/programs/systools/src/bundles.rs userspace/programs/systools/src/bundles/
@@ -1506,6 +1527,9 @@ sched-mutex kernel/lib/sync/ kernel/sched/
 sched-pi kernel/sched/
 sched-rt kernel/sched/
 screen kernel/lib/fbcon/ tools/xtask/src/screen.rs userspace/hello/
+screen-capture userspace/programs/windowd/ userspace/programs/window-protocols/ userspace/programs/window-test/ userspace/programs/window-frame/ userspace/programs/manifest/
+screen-capture userspace/programs/systools/src/bundled/ userspace/programs/systools/src/bundles/ userspace/programs/systools/src/started_by.rs
+screen-capture userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/ userspace/programs/sessiond/
 screen-reader kernel/drivers/virtio/ kernel/radix/src/audio/ ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml
 screen-reader userspace/programs/audio/ userspace/programs/consoled/ userspace/programs/systools/src/reader.rs userspace/programs/reading/
 sd-card-change kernel/drivers/sdhci/ kernel/radix/src/fs/disk/sdhci.rs kernel/radix/src/fs/disk/removable.rs
@@ -1634,6 +1658,11 @@ session-reader userspace/programs/desktop-reader/ userspace/programs/reading/ us
 session-reader ports/espeak-ng/ userspace/defaults/spark/services/readerd.toml userspace/programs/audio/ userspace/programs/systools/src/reader.rs kernel/radix/src/audio/
 session-reader ports/brltty/ userspace/defaults/spark/services/brailled.toml userspace/programs/systools/src/braille.rs
 session-reader tools/xtask/src/test/cases/braille.rs tools/xtask/src/test/cases/desktop-braille.rs tools/xtask/src/test/cases/desktop-reader.rs tools/xtask/src/test/cases/session-sign-in.rs
+settings-unlocked userspace/programs/settings/ userspace/leases/ userspace/launchers/settings.toml
+settings-unlocked userspace/programs/file-work/src/administrator.rs userspace/programs/accounts/src/request.rs
+settings-unlocked userspace/programs/systools/src/authd/ userspace/programs/systools/src/authd.rs
+settings-unlocked userspace/programs/windowd/src/presses.rs userspace/programs/sessiond/
+settings-unlocked userspace/programs/dukui/dukui/src/administrator.rs
 signin ports/tmux/ userspace/defaults/group userspace/defaults/passwd userspace/posix/authd.h
 signin userspace/posix/signintest.c userspace/programs/accounts/ userspace/programs/consoled/
 signin userspace/programs/systools/src/authd.rs userspace/programs/systools/src/authd/
@@ -1709,6 +1738,8 @@ storage-uas kernel/fs/block/ userspace/storage/
 storage-usb kernel/drivers/scsi/ kernel/drivers/usb/ kernel/drivers/usbhc/ kernel/drivers/xhci/
 storage-usb kernel/fs/block/ userspace/storage/
 swap kernel/mm/ userspace/posix/swaptest.c userspace/programs/systools/src/swap.rs
+system-monitor userspace/programs/monitor/ userspace/launchers/monitor.toml userspace/programs/launchers/ userspace/programs/dukui/
+system-monitor userspace/programs/desktopd/src/super_menu.rs userspace/programs/desktop-reader/ userspace/programs/reading/
 text-editor userspace/programs/text/ userspace/programs/dukui/dukui/src/controls/field/ userspace/programs/dukui/dukui-code/
 text-editor userspace/programs/dukui/dukui/src/launch/ userspace/programs/dukui/dukui/src/file/ userspace/programs/file-kit/
 text-editor userspace/programs/launchers/ userspace/launchers/ userspace/programs/systools/src/open.rs userspace/programs/systools/src/open/

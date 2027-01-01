@@ -13,6 +13,8 @@
 use std::io::{self, BufRead, Read};
 use std::path::PathBuf;
 
+use manifest::bundle::permissions::at_use;
+
 use super::catalogs::Kind;
 use super::developed::check_from;
 use super::developed::folder::check_path;
@@ -23,7 +25,9 @@ use super::registry::{Place, Source};
 use crate::admind::store::versions::sha256;
 use dkv::develop::FromFolder;
 use dkv::flaws::Severity;
+use launchers::clear::{self, Clear};
 use launchers::openers::{self, At};
+use launchers::{adds, permitted};
 
 /// Where bundled answers.
 pub const SOCKET: &str = "/system/live/bundled/socket";
@@ -115,8 +119,10 @@ pub enum Request {
     CatalogRemove { name: String },
     /// Updates the bundles `ids`, or every one, of the asker's or
     /// everyone's (ADR 0384); with `check`, only says which would update;
-    /// with `yes`, without asking about one that asks for more.
-    Update { ids: Vec<String>, everyone: bool, check: bool, yes: bool },
+    /// with `yes`, without asking about one that asks for more. `unasked` is
+    /// updated(8)'s, which does it each day by itself: the servers that are
+    /// read for it are noted for the person.
+    Update { ids: Vec<String>, everyone: bool, check: bool, yes: bool, unasked: bool },
     /// Goes back to the version bundle `id` replaced.
     Rollback { id: String, everyone: bool },
     /// Forgets the publisher's key and the catalog the ID `id` is bound to,
@@ -202,10 +208,18 @@ pub enum Request {
     /// Which apps the account can run: a
     /// line for each ([`Answer::App`]), then [`Answer::End`].
     Apps,
+    /// Has the rest of this connection be the link on which windowd(8) hears
+    /// what the person's apps may while they run, and says what the person
+    /// answered (ADR 1270). bundled looks at who connects.
+    Permissions,
     /// Which apps open a kind of files or links, `of` being the kind and
     /// the file's name if it is known, or with none each kind that some app
     /// opens (ADR 0760): answered as the launchers crate writes it.
     Openers { of: Option<(String, Option<String>)>, at: At },
+    /// The lines that the apps of the asker add to the menu of files, by the
+    /// kinds of the files (ADR 1291), in the first of these languages that has
+    /// each: answered as [`Request::Openers`] is.
+    FileLines { languages: Vec<String> },
     /// Has the app `launcher` open `kinds` by itself, or with none takes back
     /// what was chosen for them, for the asker or everyone.
     Choose { kinds: Vec<String>, launcher: Option<String>, everyone: bool },
@@ -246,6 +260,34 @@ pub enum Request {
     /// Whether people run apps from their folders on this computer. An
     /// administrator's.
     DevelopAllow { on: bool },
+    /// What each app the asker runs adds to the system, or the app `id`
+    /// with what its settings are: the launchers crate says how
+    /// ([`launchers::adds`]).
+    Adds { id: Option<String> },
+    /// The app `id` as [`Request::Adds`] has it, and again each time that it is
+    /// another, which Settings alone asks for.
+    AddsFollowed { id: String },
+    /// Writes the setting `key` of `model` of the app `id`, which Settings
+    /// alone asks for. `value` is held to the row of the app's manifest.
+    SetSetting { id: String, model: String, key: String, value: String },
+    /// Has an app run the command of a button on a page of its settings, which
+    /// Settings alone asks for, after a press that the window server knows of.
+    PressButton(adds::Pressed),
+    /// What each app the asker runs may do, and with `follow` again each time
+    /// that it is another ([`launchers::permitted`]). Settings alone asks for it
+    /// and for the three that follow.
+    Permitted { follow: bool },
+    /// Gives an app back what the person had refused it, after a press that the
+    /// window server knows of.
+    GivePermission(permitted::Give),
+    /// Closes an app and deletes the files that it keeps for the asker, for
+    /// Settings alone.
+    ClearData(Clear),
+    /// Takes a permission back from an app, or from each that has it.
+    TakePermission(permitted::Take),
+    /// Whether an app that nobody opens loses what it was allowed, with the
+    /// serial of the person's press.
+    TakeBackIdle { on: bool, serial: u32 },
 }
 
 /// How an app that authd starts came to be started.
@@ -545,12 +587,13 @@ impl Request {
             Request::Catalogs => "catalogs\n".into(),
             Request::CatalogAdd { name, url } => format!("catalog-add\t{name}\t{url}\n"),
             Request::CatalogRemove { name } => format!("catalog-remove\t{name}\n"),
-            Request::Update { ids, everyone, check, yes } => {
+            Request::Update { ids, everyone, check, yes, unasked } => {
                 let mut line = format!(
-                    "update\t{}\t{}\t{}",
+                    "update\t{}\t{}\t{}\t{}",
                     whose(*everyone),
                     if *check { "check" } else { "apply" },
-                    if *yes { "yes" } else { "ask" }
+                    if *yes { "yes" } else { "ask" },
+                    if *unasked { "unasked" } else { "asked" }
                 );
                 for id in ids {
                     line += &format!("\t{id}");
@@ -609,10 +652,14 @@ impl Request {
             Request::Reach { id } => format!("reach\t{id}\n"),
             Request::TakesCalls { id } => format!("takes-calls\t{id}\n"),
             Request::Apps => "apps\n".into(),
+            Request::Permissions => format!("{}\n", at_use::LINK),
             Request::Openers { of: Some((kind, name)), at } => {
                 openers::request(kind, name.as_deref(), *at)
             }
             Request::Openers { of: None, at } => openers::all_request(*at),
+            Request::FileLines { languages } => {
+                openers::lines_request(&languages.iter().map(String::as_str).collect::<Vec<_>>())
+            }
             Request::Choose { kinds, launcher, everyone } => {
                 openers::choose_request(kinds, launcher.as_deref(), *everyone)
             }
@@ -635,6 +682,17 @@ impl Request {
             }
             Request::DevelopAllow { on } => {
                 format!("develop-allow\t{}\n", if *on { "on" } else { "off" })
+            }
+            Request::Adds { id } => adds::request(id.as_deref()),
+            Request::AddsFollowed { id } => adds::follow_request(id),
+            Request::PressButton(pressed) => adds::press_request(pressed),
+            Request::ClearData(clear) => clear.request(),
+            Request::Permitted { follow } => permitted::request(*follow),
+            Request::GivePermission(give) => give.request(),
+            Request::TakePermission(take) => take.request(),
+            Request::TakeBackIdle { on, serial } => permitted::idle_request(*on, *serial),
+            Request::SetSetting { id, model, key, value } => {
+                format!("{}\t{id}\t{model}\t{key}\t{value}\n", adds::SET)
             }
             Request::Launchers { uid, follow } => launchers::request(*uid, *follow),
             Request::LauncherIcon { id, file } => launchers::icon_request(id, file),
@@ -698,6 +756,27 @@ impl Request {
             }),
             ["catalogs"] => Ok(Request::Catalogs),
             ["add-ons"] => Ok(Request::AddOns),
+            [adds::ASK] => Ok(Request::Adds { id: None }),
+            [adds::ASK, id] => Ok(Request::Adds { id: Some(checked_id(id)?) }),
+            [adds::ASK, id, "follow"] => Ok(Request::AddsFollowed { id: checked_id(id)? }),
+            [adds::SET, words @ ..] => {
+                let [id, model, key, value] = adds::set_words(words)?.map(str::to_owned);
+                Ok(Request::SetSetting { id, model, key, value })
+            }
+            [adds::PRESS, words @ ..] => Ok(Request::PressButton(adds::press_words(words)?)),
+            [permitted::ASK] => Ok(Request::Permitted { follow: false }),
+            [permitted::ASK, "follow"] => Ok(Request::Permitted { follow: true }),
+            [clear::CLEAR, words @ ..] => Ok(Request::ClearData(Clear::read(words)?)),
+            [permitted::GIVE, words @ ..] => {
+                Ok(Request::GivePermission(permitted::Give::read(words)?))
+            }
+            [permitted::TAKE, words @ ..] => {
+                Ok(Request::TakePermission(permitted::Take::read(words)?))
+            }
+            [permitted::IDLE, words @ ..] => {
+                let (on, serial) = permitted::idle_words(words)?;
+                Ok(Request::TakeBackIdle { on, serial })
+            }
             ["lines", name] => Ok(Request::Lines { name: checked_name(name)? }),
             ["default", name, line, place] => Ok(Request::Default {
                 name: checked_name(name)?,
@@ -709,7 +788,7 @@ impl Request {
                 url: super::catalogs::check_url(url)?,
             }),
             ["catalog-remove", name] => Ok(Request::CatalogRemove { name: checked_catalog(name)? }),
-            ["update", place, mode, answer, ids @ ..] => Ok(Request::Update {
+            ["update", place, mode, answer, by, ids @ ..] => Ok(Request::Update {
                 ids: ids.iter().map(|id| checked_bundle(id)).collect::<Result<_, _>>()?,
                 everyone: everyone(place)?,
                 check: match *mode {
@@ -718,6 +797,11 @@ impl Request {
                     _ => return Err(format!("{mode:?} is neither check nor apply")),
                 },
                 yes: yes(answer)?,
+                unasked: match *by {
+                    "unasked" => true,
+                    "asked" => false,
+                    _ => return Err(format!("{by:?} is neither asked nor unasked")),
+                },
             }),
             ["rollback", id, place] => {
                 Ok(Request::Rollback { id: checked_bundle(id)?, everyone: everyone(place)? })
@@ -812,7 +896,16 @@ impl Request {
             ["reach", id] => Ok(Request::Reach { id: checked_id(id)? }),
             ["takes-calls", id] => Ok(Request::TakesCalls { id: checked_id(id)? }),
             ["apps"] => Ok(Request::Apps),
+            [at_use::LINK] => Ok(Request::Permissions),
             ["openers", at] => Ok(Request::Openers { of: None, at: checked_at(at)? }),
+            [openers::LINES, languages @ ..] => {
+                if languages.len() > openers::LANGUAGES_MAX {
+                    return Err("the menu of files is asked for in too many languages".into());
+                }
+                languages.iter().try_for_each(|tag| openers::check_language(tag))?;
+                let languages = languages.iter().map(|tag| (*tag).to_owned()).collect();
+                Ok(Request::FileLines { languages })
+            }
             ["openers", at, kind, name] => {
                 openers::check_kind(kind)?;
                 let name = (!name.is_empty()).then(|| (*name).to_owned());
@@ -1021,6 +1114,10 @@ pub struct RunOf {
     /// It may reach the network, so what it saves may have come from there
     /// (ADR 1228).
     pub network: bool,
+    /// The number of its maker among those that its ID had on this computer,
+    /// from 0: what the person said of it is kept by that
+    /// (`manifest::bundle::said_of`, ADR 1291).
+    pub maker: u32,
 }
 
 /// An app the account can run, as `apps` says.
@@ -1342,13 +1439,14 @@ impl Answer {
             }
             Answer::Folder { id, name } => format!("folder\t{id}\t{name}\n").into_bytes(),
             Answer::Run(run) => format!(
-                "run\t{}\t{}\t{}\t{}{}{}\n",
+                "run\t{}\t{}\t{}\t{}{}{}{}\n",
                 run.id,
                 run.key.encoded(),
                 run.how.word(),
                 one_line(&run.version),
                 if run.critical { "\tcritical" } else { "" },
-                if run.network { "\tnetwork" } else { "" }
+                if run.network { "\tnetwork" } else { "" },
+                if run.maker == 0 { String::new() } else { format!("\tmaker-{}", run.maker) }
             )
             .into_bytes(),
             Answer::Asks(number) => format!("asks\t{number}\n").into_bytes(),
@@ -1576,7 +1674,9 @@ impl Answer {
             return Ok(Some(Answer::Changed));
         }
         if let ["run", id, key, how, version, rest @ ..] = words.as_slice() {
-            if rest.iter().any(|word| !matches!(*word, "critical" | "network")) {
+            let later = |word: &str| word.strip_prefix("maker-").and_then(|its| its.parse().ok());
+            let is_known = |word: &str| matches!(word, "critical" | "network");
+            if rest.iter().any(|word| !is_known(word) && later(word).is_none()) {
                 return Err(bad("words after a run's version"));
             }
             return Ok(Some(Answer::Run(RunOf {
@@ -1586,6 +1686,7 @@ impl Answer {
                 version: one_line(version),
                 critical: rest.contains(&"critical"),
                 network: rest.contains(&"network"),
+                maker: rest.iter().find_map(|word| later(word)).unwrap_or(0),
             })));
         }
         if let ["asks", number] = words.as_slice() {
@@ -1902,14 +2003,52 @@ mod tests {
             Request::Catalogs,
             Request::CatalogAdd { name: "feed".into(), url: "https://example.org/catalog/".into() },
             Request::CatalogRemove { name: "dukovo".into() },
-            Request::Update { ids: Vec::new(), everyone: false, check: true, yes: false },
+            Request::Update {
+                ids: Vec::new(),
+                everyone: false,
+                check: true,
+                yes: false,
+                unasked: true,
+            },
             Request::Update {
                 ids: vec!["org.example.notes".into(), "org.example.tea".into()],
                 everyone: true,
                 check: false,
                 yes: true,
+                unasked: false,
             },
             Request::Rollback { id: "org.example.notes".into(), everyone: false },
+            Request::Adds { id: None },
+            Request::Adds { id: Some("org.example.notes".into()) },
+            Request::AddsFollowed { id: "org.example.notes".into() },
+            Request::SetSetting {
+                id: "org.example.notes".into(),
+                model: "prefs".into(),
+                key: "font-name".into(),
+                value: "\"Noto\\tSans\"".into(),
+            },
+            Request::PressButton(adds::Pressed {
+                id: "org.example.notes".into(),
+                page: "general".into(),
+                row: "sign-in".into(),
+                command: "prefs.sign-in".into(),
+                serial: 31,
+            }),
+            Request::Permitted { follow: false },
+            Request::Permitted { follow: true },
+            Request::ClearData(Clear { id: "org.lantern.meeting".into(), serial: 3 }),
+            Request::GivePermission(permitted::Give {
+                id: "org.example.notes".into(),
+                permission: "files.folder".into(),
+                words: vec!["documents=read".into(), "music=read-write".into()],
+                serial: 31,
+            }),
+            Request::TakePermission(permitted::Take {
+                permission: "network.outbound".into(),
+                when: permitted::When::AsItCloses,
+                id: None,
+            }),
+            Request::TakeBackIdle { on: false, serial: 31 },
             Request::Forget { id: "org.example.notes".into(), everyone: true },
             Request::Forget { id: "org.example.notes".into(), everyone: false },
             Request::Hold {
@@ -1987,12 +2126,15 @@ mod tests {
             Request::Reach { id: "org.example.a".into() },
             Request::TakesCalls { id: "org.example.a".into() },
             Request::Apps,
+            Request::Permissions,
             Request::Openers { of: None, at: At::Desktop },
             Request::Openers {
                 of: Some(("text/plain".into(), Some("notes.odd".into()))),
                 at: At::Desktop,
             },
             Request::Openers { of: Some(("mailto".into(), None)), at: At::Console },
+            Request::FileLines { languages: Vec::new() },
+            Request::FileLines { languages: vec!["pt-BR".into(), "de".into()] },
             Request::Choose {
                 kinds: vec!["image/png".into(), "image/gif".into()],
                 launcher: Some("org.example.a/main".into()),
@@ -2094,6 +2236,10 @@ mod tests {
             "openers\tdesktop\ttext/plain",
             "openers\tdesktop\tfile\t",
             "openers\tdesktop\tno type\tnotes",
+            "file-lines\t",
+            "file-lines\t../de",
+            "file-lines\tde\tno language",
+            "file-lines\tde\tde\tde\tde\tde\tde\tde\tde\tde",
             "choose\tme\tnano",
             "choose\tall\tnano\ttext/plain",
             "choose\tme\tno app\ttext/plain",
@@ -2330,6 +2476,7 @@ mod tests {
                 version: "1.2.0".into(),
                 critical: false,
                 network: true,
+                maker: 1,
             }),
             Answer::Run(RunOf {
                 id: "org.example.b".into(),
@@ -2338,6 +2485,7 @@ mod tests {
                 version: "1.2.0".into(),
                 critical: true,
                 network: false,
+                maker: 0,
             }),
             Answer::Asks(4),
             Answer::App(Offering {

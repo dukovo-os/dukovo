@@ -13,3 +13,7 @@ description = "How many loaves go in at once. New in version 2."
 args = [{ name = "value", type = "u32" }]
 value = "value"
 range = "0..=12"
+
+[stored.baking]
+version = 2
+defaults = { loaves = 0, oven = 0 }

@@ -18,3 +18,7 @@ range = "8..=72"
 description = "Whether the page is wide. It is part of the work, so Ctrl+Z takes it back."
 args = [{ name = "value", type = "bool" }]
 value = "value"
+
+[stored.prefs]
+version = 1
+defaults = { font-size = 14, wide-page = false, wrap-lines = false }

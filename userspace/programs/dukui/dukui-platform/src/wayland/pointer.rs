@@ -250,9 +250,9 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
     ) {
         let (kind, time) = match event {
             wl_pointer::Event::Enter { serial, surface, surface_x, surface_y } => {
-                told.pointer.at = (surface_x, surface_y);
                 told.pointer.serial = serial;
                 told.pointer.over = surface.data::<WindowId>().copied();
+                told.pointer.at = told.within(told.pointer.over, (surface_x, surface_y));
                 told.show_cursor();
                 (PointerKind::Enter, told.pointer.last)
             }
@@ -264,7 +264,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for Told {
                 return;
             }
             wl_pointer::Event::Motion { time, surface_x, surface_y } => {
-                told.pointer.at = (surface_x, surface_y);
+                told.pointer.at = told.within(told.pointer.over, (surface_x, surface_y));
                 (PointerKind::Move, told.pointer.time_of(time))
             }
             wl_pointer::Event::Button { serial, time, button, state } => {

@@ -74,7 +74,9 @@ impl Picture {
                 Held::Unread(asset_reader(Kit::current().look().bundle.clone(), name.clone()))
             }
             Source::Loaded(load) => Held::Unread(load.reader()),
-            Source::Drawn(_) => Held::Unread(Box::new(|| Err(Failure::Unreadable))),
+            Source::Drawn(_) | Source::Web(_) => {
+                Held::Unread(Box::new(|| Err(Failure::Unreadable)))
+            }
         };
         Picture {
             name: Text::data(""),

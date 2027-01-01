@@ -33,10 +33,13 @@ const SAMPLES: [f64; 9] = [0.0, 1.0, 2.0, 3.0, 5.0, 11.0, 21.0, 100.0, 1.5];
 ///
 /// # Errors
 ///
-/// The problems found, when a translation has a message or an attribute
+/// The problems found, when a mark (`<b>`, `<i>`) is not closed in the words
+/// that open it, two messages with one key differ, so that one
+/// of them never shows, or a translation has a message or an attribute
 /// the English `i18n/en-US` no longer has, uses other arguments than the
-/// English does, has a plural select whose keys are no plural category,
-/// or cannot be formatted with a number.
+/// English does, marks no words where the English marks some, has a plural
+/// select whose keys are no plural category, or cannot be formatted with a
+/// number.
 pub fn check() -> Result<(), Vec<String>> {
     let root = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from).ok_or_else(|| {
         vec!["CARGO_MANIFEST_DIR is not set: run the check from a test".to_owned()]
@@ -55,6 +58,7 @@ pub fn check_folder(root: &Path) -> Result<(), Vec<String>> {
     let english = read_language(&folder.join("en-US"))?;
     let english_terms = terms(english.files.iter().map(String::as_str));
     let mut problems = Vec::new();
+    check_marks(&english, &mut problems);
     let mut languages: Vec<PathBuf> =
         std::fs::read_dir(&folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
     languages.sort();
@@ -68,6 +72,7 @@ pub fn check_folder(root: &Path) -> Result<(), Vec<String>> {
         };
         match read_language(&path) {
             Ok(translation) => {
+                check_marks(&translation, &mut problems);
                 let files = translation.files.iter().map(String::as_str);
                 let bundle = bundle(
                     language.clone(),
@@ -91,6 +96,8 @@ struct Language {
 /// One message as the check reads it.
 struct Entry {
     file: String,
+    /// Its value and its attributes as they are written.
+    source: String,
     /// The value's parts then each attribute's, by attribute name (the
     /// value under the empty name).
     parts: BTreeMap<String, Part>,
@@ -102,6 +109,10 @@ struct Part {
     /// The variables `NUMBER` is given, which take a number.
     numbers: BTreeSet<String>,
     selects: Vec<Select>,
+    /// A mark in its words that is not closed or not open.
+    unpaired: Option<&'static str>,
+    /// Whether any of its words are marked.
+    marked: bool,
     /// The messages it places, each by its ID and the part named (the
     /// value under the empty name).
     placed: BTreeSet<(String, String)>,
@@ -153,6 +164,7 @@ impl Part {
             whole.variables.extend(placed.variables.iter().cloned());
             whole.numbers.extend(placed.numbers.iter().cloned());
             whole.selects.extend(placed.selects.iter().cloned());
+            whole.marked |= placed.marked;
             next.extend(&placed.placed);
         }
         whole
@@ -169,8 +181,8 @@ fn read_language(folder: &Path) -> Result<Language, Vec<String>> {
         .collect();
     paths.sort();
     let mut problems = Vec::new();
-    let mut messages = BTreeMap::new();
-    let mut files = Vec::new();
+    let mut messages: BTreeMap<String, Entry> = BTreeMap::new();
+    let mut files: Vec<String> = Vec::new();
     for path in paths {
         let label = display(&path);
         let source = match std::fs::read_to_string(&path) {
@@ -183,9 +195,17 @@ fn read_language(folder: &Path) -> Result<Language, Vec<String>> {
         match fluent_syntax::parser::parse(source.as_str()) {
             Ok(resource) => {
                 for entry in resource.body {
-                    if let ast::Entry::Message(message) = entry {
-                        messages.insert(message.id.name.to_owned(), entry_of(&label, &message));
+                    let ast::Entry::Message(message) = entry else { continue };
+                    let (id, entry) = (message.id.name.to_owned(), entry_of(&label, &message));
+                    if let Some(first) = messages.get(&id).filter(|it| it.source != entry.source) {
+                        problems.push(format!(
+                            "{label}{} has another `{id}` than {}: only one of them shows, so \
+                             give the other a key of its own",
+                            lines_of(&source, &id),
+                            first.file
+                        ));
                     }
+                    messages.insert(id, entry);
                 }
             }
             Err((_, errors)) => {
@@ -198,6 +218,15 @@ fn read_language(folder: &Path) -> Result<Language, Vec<String>> {
         files.push(source);
     }
     if problems.is_empty() { Ok(Language { messages, files }) } else { Err(problems) }
+}
+
+/// The lines of `source` that a message `id` begins on, as `, line 3 and 9`.
+fn lines_of(source: &str, id: &str) -> String {
+    let begins =
+        |line: &str| line.strip_prefix(id).is_some_and(|rest| rest.trim_start().starts_with('='));
+    let found = source.lines().zip(1..).filter(|(line, _)| begins(line));
+    let numbers: Vec<String> = found.map(|(_, number): (_, usize)| number.to_string()).collect();
+    format!(", line {},", numbers.join(" and "))
 }
 
 /// A file as its last two path parts, `fr/main.ftl`, as problems name it.
@@ -218,11 +247,17 @@ fn entry_of(file: &str, message: &ast::Message<&str>) -> Entry {
     for attribute in &message.attributes {
         parts.insert(attribute.id.name.to_owned(), part_of(&attribute.value));
     }
-    Entry { file: file.to_owned(), parts }
+    let entry = ast::Entry::Message(ast::Message { comment: None, ..message.clone() });
+    let source = fluent_syntax::serializer::serialize(&ast::Resource { body: vec![entry] });
+    Entry { file: file.to_owned(), source, parts }
 }
 
 fn part_of(pattern: &ast::Pattern<&str>) -> Part {
-    let mut part = Part::default();
+    let mut part = Part {
+        unpaired: super::marked::unpaired(pattern),
+        marked: super::marked::is_marked(pattern),
+        ..Part::default()
+    };
     walk_pattern(pattern, &mut part);
     part
 }
@@ -311,6 +346,21 @@ fn variable_of(inline: &ast::InlineExpression<&str>) -> Option<String> {
     }
 }
 
+/// The marks of `language` that are not closed, or that close nothing.
+fn check_marks(language: &Language, problems: &mut Vec<String>) {
+    for (id, entry) in &language.messages {
+        for (attribute, part) in &entry.parts {
+            let Some(mark) = part.unpaired else { continue };
+            let dot = if attribute.is_empty() { "" } else { "." };
+            problems.push(format!(
+                "{}: `{id}{dot}{attribute}` has a `{mark}` without its other half: words that \
+                 are marked end where they begin, in the same variant of a select",
+                entry.file
+            ));
+        }
+    }
+}
+
 /// Compares each message of `translation`, formatted from `bundle`, with
 /// its English.
 fn compare(
@@ -342,6 +392,14 @@ fn compare(
                     "{at}: {shown} uses {} where the English uses {}",
                     list(&whole.variables),
                     list(&whole_first.variables)
+                ));
+            }
+            // Another language may stress its words where English makes them
+            // strong, or fewer of them.
+            if whole_first.marked && !whole.marked {
+                problems.push(format!(
+                    "{at}: {shown} marks none of its words with `<b>` or `<i>`, and the \
+                     English does"
                 ));
             }
             for select in &part.selects {

@@ -26,7 +26,7 @@ Dukovo grants some permissions at install, such as network access. It asks about
 
 ## Ask at the moment of need
 
-Ask when the person does the thing that needs it, never when the app starts. `cx.request_permission` takes a request with a reason. `dukovo preview` shows the question. On a Dukovo such a request shows none: it is answered with the present state, which is `NotAsked` for every kind but notifications. Treat that like a refusal.
+Ask when the person does the thing that needs it, never when the app starts. `cx.request_permission` takes a request with a reason. Dukovo asks this way for the screen and for control of the mouse and keys, and only just after the person pressed something in the app. They say yes or no, and for the screen also yes for this time alone. For every other kind no question shows, and the answer is `NotAsked`. Treat that like a refusal.
 
 ## Work without it
 

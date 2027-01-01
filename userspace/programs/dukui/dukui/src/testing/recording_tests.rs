@@ -15,7 +15,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_core::Stream;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use super::{Ending, TestApp};
 use crate::access::Role;
@@ -30,14 +30,23 @@ use crate::{
 thread_local! {
     /// Whether the app reads something by itself, and not through `cx`.
     static SLIPS: Cell<bool> = const { Cell::new(false) };
+    /// For how long another program has the processor each time an entry is
+    /// written down.
+    static WAITS: Cell<Duration> = const { Cell::new(Duration::ZERO) };
 }
 
 /// The app's own type, which goes into a recording as serde writes it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Entry {
     id: u64,
+    #[serde(serialize_with = "after_a_wait")]
     what: String,
     at: DateTime,
+}
+
+fn after_a_wait<S: Serializer>(what: &str, to: S) -> Result<S::Ok, S::Error> {
+    std::thread::sleep(WAITS.get());
+    to.serialize_str(what)
 }
 
 /// What reading the entries may fail with.

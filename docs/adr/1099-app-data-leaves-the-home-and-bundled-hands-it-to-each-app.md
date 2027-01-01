@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 1099. App data leaves the home, and bundled hands it to each app
 
-- Status: Accepted; a command of the person's reaches an app's data after their yes on a card, and so does an app's own run with arguments that reach it (amended 2026-12-23; see Decision)
+- Status: Accepted; a command of the person's reaches an app's data after their yes on a card, and so does an app's own run with arguments that reach it (amended 2026-12-23; see Decision); `~/app-data` is read alone by an app with `files.home`, but for its own folder there, and by a box (2026-12-29; see Decision)
 - Date: 2026-12-23
 
 ## Context
@@ -110,6 +110,13 @@ proves which app a run is of. What proves the app can carry its folder.
   app's. The programs that `linux run` starts are no bundles, and nothing
   proves which one asks. A home has no `app-data` of its own from the start
   any more.
+- **No app puts a folder there for another's first run.** bundled takes what
+  the home has at an app's name for that app's data, so whoever makes that
+  folder chooses what the app starts with. In the view of an app with
+  `files.home`, and in a box, `~/app-data` is therefore a place of ADR 1214, to
+  read alone, with the app's own folder on top. docd holds it too in a folder
+  that the person hands an app. The person's own programs outside a sandbox
+  still can, as they can change all else that is the person's.
 - **Under the two-version rule** (ADR 0454). A release before this one finds
   data in the homes alone, and an update may go back to it (ADR 0450). So
   bundled moves data only when the system in the other slot ships the mark

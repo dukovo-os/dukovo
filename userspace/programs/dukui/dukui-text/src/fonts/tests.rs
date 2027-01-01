@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 use font_index::{Face, Index, Style};
 
-use super::{Entry, Fonts, han_variant, matching, scripts};
+use super::{Entry, Fonts, Source, han_variant, matching, scripts};
 use crate::{Options, Shaper, TextStyle, Weight};
 
 const NOTO_SANS: &[u8] = include_bytes!("../../../dukui-render/testdata/NotoSans-Ascii.ttf");
 const NOTO_SANS_ARABIC: &[u8] = include_bytes!("../../testdata/NotoSansArabic-Subset.ttf");
+
+/// How upright text looks for its face.
+const UPRIGHT: [Style; 3] = [Style::Normal, Style::Oblique, Style::Italic];
 
 fn face(family: &str, style: Style, weight: u16, width: u16, scripts: &[&[u8; 4]]) -> Face {
     Face {
@@ -26,7 +29,11 @@ fn face(family: &str, style: Style, weight: u16, width: u16, scripts: &[&[u8; 4]
 }
 
 fn entries(faces: Vec<Face>) -> Vec<Entry> {
-    faces.into_iter().enumerate().map(|(file, face)| Entry { face, file, app: false }).collect()
+    faces
+        .into_iter()
+        .enumerate()
+        .map(|(file, face)| Entry { face, file, folder: 0, app: false })
+        .collect()
 }
 
 /// The weight `matching` chooses among faces of `weights` for `wanted`.
@@ -34,7 +41,7 @@ fn chosen(weights: &[u16], wanted: u16) -> Option<u16> {
     let faces = entries(
         weights.iter().map(|&weight| face("Family", Style::Normal, weight, 5, &[])).collect(),
     );
-    let at = matching(&faces, (0..faces.len()).collect(), wanted)?;
+    let at = matching(&faces, (0..faces.len()).collect(), wanted, UPRIGHT)?;
     Some(faces[at].face.weight)
 }
 
@@ -95,14 +102,14 @@ fn normal_width_then_style_come_before_any_weight() {
         face("Family", Style::Normal, 400, 2, &[]),
         face("Family", Style::Normal, 400, 7, &[]),
     ]);
-    assert_eq!(matching(&faces, vec![0, 1, 2, 3], 400), Some(2));
+    assert_eq!(matching(&faces, vec![0, 1, 2, 3], 400, UPRIGHT), Some(2));
     // Normal width before normal style; oblique before italic.
-    assert_eq!(matching(&faces, vec![0, 1, 3], 400), Some(3));
+    assert_eq!(matching(&faces, vec![0, 1, 3], 400, UPRIGHT), Some(3));
     // With no normal width, the widest narrower one, then the narrowest
     // wider one.
-    assert_eq!(matching(&faces, vec![1, 4, 5], 400), Some(1));
-    assert_eq!(matching(&faces, vec![5], 400), Some(5));
-    assert_eq!(matching(&faces, vec![], 400), None);
+    assert_eq!(matching(&faces, vec![1, 4, 5], 400, UPRIGHT), Some(1));
+    assert_eq!(matching(&faces, vec![5], 400, UPRIGHT), Some(5));
+    assert_eq!(matching(&faces, vec![], 400, UPRIGHT), None);
 }
 
 #[test]
@@ -227,6 +234,79 @@ fn a_face_whose_file_does_not_read_gives_way_to_the_next_best() {
     assert!(!state.failed(&state.faces[1]));
 }
 
+/// `font` with `names` as its families, each with the platform, the encoding
+/// and the language of its record.
+fn named(font: &[u8], names: &[([u16; 3], &str)]) -> Vec<u8> {
+    let (mut records, mut texts) = (Vec::new(), Vec::new());
+    for ([platform, encoding, language], name) in names {
+        let text = match platform {
+            1 => name.as_bytes().to_vec(),
+            _ => name.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+        };
+        let place = [text.len(), texts.len()].map(|n| u16::try_from(n).expect("it is short"));
+        let record = [*platform, *encoding, *language, 1, place[0], place[1]];
+        records.extend(record.map(u16::to_be_bytes).concat());
+        texts.extend(text);
+    }
+    let count = u16::try_from(names.len()).expect("they are few");
+    let table = [[0, count, 6 + count * 12].map(u16::to_be_bytes).concat(), records, texts];
+    let (mut font, table) = (font.to_vec(), table.concat());
+    let at = 12 + 16 * font[12..].chunks(16).position(|entry| &entry[..4] == b"name").unwrap();
+    let place = [font.len(), table.len()].map(|n| u32::try_from(n).expect("it is small"));
+    font[at + 8..at + 16].copy_from_slice(&place.map(u32::to_be_bytes).concat());
+    font.extend(table);
+    font
+}
+
+/// A permission card says what an app asks for in the image's letters: a font
+/// whose names are read in two ways, or a collection with a face besides, has
+/// none of the image's families.
+#[test]
+fn a_bundles_font_joins_no_family_of_the_images() {
+    let image = fonts_folder("joins-image", None);
+    let arabic = "\u{645}\u{631}";
+    let families_with = |file: &str, bytes: &[u8]| {
+        let bundle = Folder::new(&format!("joins-{file}"));
+        std::fs::write(bundle.0.join(file), bytes).expect("the folder is writable");
+        let folders = [&image, &bundle]
+            .map(|folder| (folder.0.as_path(), Index::scan(&folder.0).expect("the folder scans")));
+        assert!(folders[1].1.faces().iter().any(|face| face.family == "Own"), "{file}");
+        let fonts = Fonts::new(&folders, (None, Vec::new()), Source::Path);
+        fonts.prepare(arabic, &TextStyle::body(), &Options::default()).families
+    };
+    let english = [3, 1, 0x409];
+    let own = named(NOTO_SANS_ARABIC, &[(english, "Own")]);
+    assert_eq!(families_with("own.ttf", &own), [Arc::from("Noto Sans"), Arc::from("Own")]);
+    let two = named(NOTO_SANS_ARABIC, &[([1, 0, 0x409], "Noto Sans"), (english, "Own")]);
+    assert_eq!(families_with("two.ttf", &two), [Arc::from("Noto Sans")]);
+    let besides = named(NOTO_SANS_ARABIC, &[(english, "Noto Sans")]);
+    assert_eq!(families_with("both.ttc", &collection(&[&own, &besides])), [Arc::from("Noto Sans")]);
+}
+
+/// The font files `fonts` as one collection.
+fn collection(fonts: &[&[u8]]) -> Vec<u8> {
+    let word = |number: usize| u32::try_from(number).expect("it is small").to_be_bytes();
+    let head = 12 + 4 * fonts.len();
+    let mut bytes = [&b"ttcf"[..], &[0, 1, 0, 0], &word(fonts.len())].concat();
+    let mut at = head;
+    for font in fonts {
+        bytes.extend(word(at));
+        at += font.len();
+    }
+    let mut at = head;
+    for font in fonts {
+        let mut font = font.to_vec();
+        for record in 0..usize::from(u16::from_be_bytes([font[4], font[5]])) {
+            let place = 12 + 16 * record + 8;
+            let was = u32::from_be_bytes(font[place..place + 4].try_into().expect("four bytes"));
+            font[place..place + 4].copy_from_slice(&word(was as usize + at));
+        }
+        at += font.len();
+        bytes.extend(font);
+    }
+    bytes
+}
+
 /// A fonts folder holding Noto Sans, and the index file `index` beside it.
 fn fonts_folder(name: &str, index: Option<&[u8]>) -> Folder {
     let folder = Folder::new(name);
@@ -306,4 +386,181 @@ fn fonts_with_no_faces_lay_out_empty_lines() {
         Shaper::new(fonts).layout("Hello", &TextStyle::body(), &Options::default(), None, 1.0);
     assert!(laid.runs().is_empty());
     assert_eq!(laid.lines().len(), 1);
+}
+
+#[test]
+fn each_family_is_told_once_with_the_scripts_it_writes() {
+    let fonts = Fonts::for_tests();
+    let families = fonts.families();
+    let mut names: Vec<&str> = families.iter().map(|family| &*family.name).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["JetBrains Mono", "Noto Sans", "Noto Sans Arabic"]);
+    let of = |name: &str| families.iter().find(|family| &*family.name == name).expect("a family");
+    assert!(of("Noto Sans").writes("The quick brown fox"));
+    assert!(!of("Noto Sans").writes("fox ثعلب"));
+    assert!(of("Noto Sans Arabic").writes("ثعلب"));
+}
+
+#[test]
+fn a_family_is_there_by_its_whole_name_alone() {
+    let fonts = Fonts::for_tests();
+    assert!(fonts.has_family("Noto Sans"));
+    for name in ["Noto", "noto sans", "Garden Script", ""] {
+        assert!(!fonts.has_family(name), "{name:?}");
+    }
+}
+
+#[test]
+fn a_family_lists_each_weight_and_slant_once_the_lightest_first() {
+    let faces = vec![
+        face("Sample", Style::Italic, 400, 5, &[b"Latn"]),
+        face("Sample", Style::Normal, 700, 5, &[b"Latn"]),
+        face("Sample", Style::Normal, 400, 5, &[b"Latn"]),
+        face("Sample", Style::Normal, 400, 3, &[b"Latn"]),
+    ];
+    let fonts = Fonts::from_index(&Index::new(faces), Path::new("/no/such/fonts"));
+    let [family] = &fonts.families()[..] else { panic!("one family") };
+    assert_eq!(family.faces, [(400, false), (400, true), (700, false)]);
+}
+
+#[test]
+fn a_cut_or_wrong_font_file_is_taken_for_no_font_or_set_as_far_as_it_reads() {
+    let wrong: [&[u8]; 4] = [b"", b"not a font", b"\0\x01\0\0\xff\xff", &[0xff; 4096]];
+    let cuts = (0..NOTO_SANS.len()).step_by(NOTO_SANS.len() / 64).map(|end| &NOTO_SANS[..end]);
+    let torn = (1..16).map(|step| {
+        let mut bytes = NOTO_SANS.to_vec();
+        for at in (step * 3..bytes.len()).step_by(step * 101) {
+            bytes[at] ^= 0xff;
+        }
+        bytes
+    });
+    let torn: Vec<Vec<u8>> = torn.collect();
+    for bytes in wrong.into_iter().chain(cuts).chain(torn.iter().map(Vec::as_slice)) {
+        let fonts = Fonts::for_tests();
+        let added = fonts.add(Arc::from(bytes));
+        let shaper = Shaper::new(fonts);
+        for family in added.iter().map(String::as_str).chain(["Noto Sans"]) {
+            let style = TextStyle::body().font(family);
+            let options = Options::default();
+            let _ = shaper.layout("Aa fi 1/2", &style, &options, Some(40.0), 1.0);
+        }
+    }
+}
+
+/// The folder `name` of bundled fonts: `font` as its one file, under its index.
+fn bundle(name: &str, font: &[u8]) -> Folder {
+    let folder = Folder::new(name);
+    std::fs::write(folder.0.join("Letters.ttf"), font).expect("the folder is writable");
+    let index = Index::scan(&folder.0).expect("the folder scans");
+    std::fs::write(folder.0.join("index"), index.write()).expect("the folder is writable");
+    folder
+}
+
+fn family_names(fonts: &Fonts) -> Vec<Arc<str>> {
+    fonts.families().into_iter().map(|family| family.name).collect()
+}
+
+#[test]
+fn a_family_that_two_folders_have_is_the_first_ones_whole() {
+    let (image, more) = (bundle("first-image", NOTO_SANS), bundle("first-more", NOTO_SANS_ARABIC));
+    let mut bold = face("NOTO sans", Style::Normal, 700, 5, &[b"Latn"]);
+    bold.file = PathBuf::from("Letters.ttf");
+    let taken = bundle("first-taken", NOTO_SANS);
+    std::fs::write(taken.0.join("index"), Index::new(vec![bold]).write()).unwrap();
+    let folders = [&image, &taken, &more].map(|folder| folder.0.clone());
+    let fonts = Fonts::from_folders(&folders);
+    assert_eq!(family_names(&fonts), [Arc::from("Noto Sans"), Arc::from("Noto Sans Arabic")]);
+    assert_eq!(fonts.families()[0].faces, [(400, false)]);
+    assert!(fonts.index_problem().is_none() && fonts.left_out().is_empty());
+    let stack = fonts.prepare("Hello مرحبا", &TextStyle::body(), &Options::default());
+    assert_eq!(stack.families, [Arc::from("Noto Sans"), Arc::from("Noto Sans Arabic")]);
+}
+
+#[test]
+fn a_script_is_set_in_a_family_of_the_earliest_folder_that_writes_it() {
+    let faces = [
+        (1, face("Aaa", Style::Normal, 400, 5, &[b"Arab"])),
+        (0, face("Zzz", Style::Normal, 400, 5, &[b"Arab", b"Hani"])),
+        (2, face("Noto Sans Arabic", Style::Normal, 400, 5, &[b"Arab"])),
+        (1, face("Aaa JP", Style::Normal, 400, 5, &[b"Hani"])),
+        (0, face("Noto Sans", Style::Normal, 400, 5, &[b"Latn"])),
+        // Its letters for formulas are no text, even in the image.
+        (0, face("Math", Style::Normal, 400, 5, &[b"Arab", b"Thai", b"Zsym"])),
+        (2, face("Thai", Style::Normal, 400, 5, &[b"Thai"])),
+    ];
+    let fonts = Fonts::from_index(&Index::default(), Path::new(""));
+    let mut state = fonts.state();
+    for (folder, face) in faces {
+        state
+            .files
+            .push(super::File { source: super::Source::Path("".into()), read: super::Read::Not });
+        let file = state.files.len() - 1;
+        state.faces.push(Entry { face, file, folder, app: false });
+    }
+    assert_eq!(state.fallback(*b"Arab", None, 4, 400), Some(1));
+    assert_eq!(state.fallback(*b"Thai", None, 4, 400), Some(6));
+    // Of Chinese and Japanese the variant comes before the folder.
+    assert_eq!(state.fallback(*b"Hani", Some("JP"), 4, 400), Some(3));
+    assert_eq!(state.fallback(*b"Hani", Some("SC"), 4, 400), Some(1));
+}
+
+#[test]
+fn a_bundles_folder_that_is_gone_or_has_no_good_index_is_left_out_and_said() {
+    let image = bundle("left-image", NOTO_SANS);
+    let (bare, damaged) =
+        (bundle("left-bare", NOTO_SANS_ARABIC), bundle("left-bad", NOTO_SANS_ARABIC));
+    std::fs::remove_file(bare.0.join("index")).unwrap();
+    std::fs::write(damaged.0.join("index"), b"DKFONTIX nothing more").unwrap();
+    let gone = image.0.join("gone");
+    let folders = [image.0.clone(), gone.clone(), bare.0.clone(), damaged.0.clone()];
+    let fonts = Fonts::from_folders(&folders);
+    assert_eq!(family_names(&fonts), [Arc::from("Noto Sans")]);
+    assert!(fonts.index_problem().is_none());
+    let said: Vec<String> = fonts.left_out().iter().map(ToString::to_string).collect();
+    assert_eq!(said.len(), 3, "{said:?}");
+    for (line, folder) in said.iter().zip(&folders[1..]) {
+        let starts = format!("the fonts in {} are left out: ", folder.display());
+        assert!(line.starts_with(&starts), "{line}");
+    }
+}
+
+#[test]
+fn a_bundle_that_goes_or_changes_while_a_program_runs_leaves_it_its_other_fonts() {
+    let image = bundle("goes-image", NOTO_SANS);
+    for change in ["gone", "another font", "no font"] {
+        let more = bundle("goes-more", NOTO_SANS_ARABIC);
+        let fonts = Fonts::from_folders(&[image.0.clone(), more.0.clone()]);
+        assert_eq!(family_names(&fonts).len(), 2);
+        let file = more.0.join("Letters.ttf");
+        match change {
+            "gone" => std::fs::remove_dir_all(&more.0).unwrap(),
+            "another font" => std::fs::write(file, NOTO_SANS).unwrap(),
+            _ => std::fs::write(file, b"\0\x01\0\0").unwrap(),
+        }
+        let stack = fonts.prepare("Hello مرحبا", &TextStyle::body(), &Options::default());
+        assert_eq!(stack.families, [Arc::from("Noto Sans")], "{change}");
+        let laid = Shaper::new(fonts.clone()).layout(
+            "Hello مرحبا",
+            &TextStyle::body(),
+            &Options::default(),
+            None,
+            1.0,
+        );
+        assert!(!laid.runs().is_empty(), "{change}");
+        assert_eq!(family_names(&fonts), [Arc::from("Noto Sans")], "{change}");
+    }
+}
+
+#[test]
+fn a_font_file_that_was_cut_after_the_index_was_written_gives_way() {
+    let folder = fonts_folder("cut-after", None);
+    let index = Index::scan(&folder.0).expect("the folder scans");
+    for entry in std::fs::read_dir(&folder.0).expect("the folder is there") {
+        let path = entry.expect("an entry").path();
+        std::fs::write(path, b"\0\x01\0\0").expect("the file is written");
+    }
+    let shaper = Shaper::new(Fonts::from_index(&index, &folder.0));
+    let style = TextStyle::body();
+    let options = Options::default();
+    let _ = shaper.layout("Aa", &style, &options, None, 1.0);
 }

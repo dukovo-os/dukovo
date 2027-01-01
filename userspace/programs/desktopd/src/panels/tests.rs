@@ -26,6 +26,7 @@ use crate::person::{Person, Places};
 use crate::steady::Steady;
 
 mod bar;
+mod captures;
 mod copies;
 mod desktop;
 mod developed;
@@ -33,6 +34,7 @@ mod dialogs;
 mod edges;
 mod files;
 mod follows;
+mod for_clients;
 mod found;
 mod keys;
 mod lists;
@@ -42,6 +44,8 @@ mod overview;
 mod previews;
 mod quick;
 mod run;
+mod shot_bar;
+mod shot_taken;
 mod startup;
 mod states;
 mod super_menu;
@@ -271,6 +275,8 @@ fn pictures(name: &str, stage: impl Fn() -> Stage, open: impl Fn(&mut Stage)) {
         stage.look(look);
         open(&mut stage);
         stage.app.settle();
+        // What the screen reader calls the panel, when the keyboard comes to it.
+        assert!(!stage.app.panel_title().is_empty(), "{name} has no title");
         let (scheme, text_size, direction) = look;
         stage.app.snapshot_in(name, Variants::one(scheme, text_size, direction));
     }

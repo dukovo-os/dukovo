@@ -554,6 +554,19 @@ fn what_the_desktop_runs_stays_as_it_is_wherever_the_person_keeps_it() {
     assert!(world.tree.open(file, true).is_ok());
 }
 
+/// bundled(8) takes what is there for the data of the app of its name.
+#[test]
+fn an_app_with_the_home_puts_no_folder_where_apps_data_comes_from() {
+    let mut world = World::new("app-data");
+    let number = world.hand("home", true);
+    let home = world.walk(number, "home").unwrap();
+    assert_eq!(refused(world.tree.make_folder(home, "app-data", 0o700)), libc::EACCES);
+    fs::create_dir_all(world.path("home/app-data")).unwrap();
+    let data = world.walk(home, "app-data").unwrap();
+    assert_eq!(refused(world.tree.make_folder(data, "notes", 0o700)), libc::EACCES);
+    assert!(world.tree.make_folder(home, "other", 0o700).is_ok());
+}
+
 #[test]
 fn what_the_desktop_goes_by_is_guarded_by_whatever_name_it_is_reached() {
     let mut world = World::new("guarded-names");
@@ -604,6 +617,25 @@ fn a_folder_around_docd_s_own_cannot_be_moved_away() {
     assert_eq!(refused(world.tree.remove(local, "state", true)), libc::EACCES);
     let state = world.walk(local, "state").unwrap();
     assert!(world.tree.make_folder(state, "mine", 0o700).is_ok());
+}
+
+#[test]
+fn what_put_back_goes_by_is_not_written_by_an_app_with_the_folder_around_it() {
+    let mut world = World::new("notes");
+    let notes = ".local/state/settings-file";
+    fs::create_dir_all(world.path(&format!("home/{notes}"))).unwrap();
+    world.write(&format!("home/{notes}/changed.json"), "{}");
+    let store = world.folder.0.join("store/2");
+    world.app.run = 2;
+    world.tree = Tree::new(world.common.clone(), world.app.clone(), store, 0).unwrap();
+    let number = world.hand("home/.local/state", true);
+    let state = world.walk(number, "state").unwrap();
+    let folder = world.walk(state, "settings-file").unwrap();
+    let file = world.walk(folder, "changed.json").unwrap();
+    assert_eq!(refused(world.tree.open(file, true)), libc::EACCES);
+    assert_eq!(refused(world.tree.remove(folder, "changed.json", false)), libc::EACCES);
+    let away = world.tree.rename((state, "settings-file"), (state, "other"), false);
+    assert_eq!(refused(away), libc::EACCES);
 }
 
 #[test]

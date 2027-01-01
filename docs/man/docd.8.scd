@@ -82,6 +82,46 @@ ending and gets no dot at its start. What the app has open goes on at the new
 place. Such a move is a job like any other: it is in the list if it takes long,
 and the person can undo it. The work that an app asks for goes through no link.
 
+A confined app that asks for files to be opened has them opened only while
+the person is in that app, and once a second at the most.
+
+An app has a link opened by the app whose manifest names its scheme, which the
+desktop starts with it. The link is at most 8192 bytes, with no line end,
+space or invisible character, and is of no scheme that holds code or that is
+the system's own, as _file_, _settings_, _manual_ and _tool_ are. An app sends one a
+second at the most, and the desktop starts nothing unless the person is in
+that app. Where no app has such links by itself and some could, docd names up to
+8 of them to the desktop, which asks the person. The app that sent the link
+hears nothing of that.
+
+With a file, a link, a page or a file to show, a program gives docd the activation
+token of the press that led to it, as DukUI does by itself. The desktop asks
+the window server what it is worth. What a fresh press in the asking app led
+to opens in front, and has the keyboard. Anything else opens behind the
+person's work, and the taskbar shows it: without a token, with an old or a used
+one, and with one of another app's.
+
+The app that a link goes to can ask docd once who sent it: which app, whether a
+press of the person's in that app led to it, and the AI client in whose name it
+was sent, if any. The desktop starts the app with a number for that in the
+variable _DUKUI_SENT_BY_. A number that docd does not know says only that the
+link is not the person's.
+
+A page of Settings, a page of the manual or a tool of the system is no link,
+and has an ask of its own. A page of Settings is a word of the letters a to z,
+digits and *-*, or two with a */* between them; a page of the
+manual is a name and a section. Each is at most 64 bytes, and none can be taken
+for an option or a path. A tool is one of those that only show something, by
+its launcher's name: _monitor_. docd has the desktop start *settings*(1) or
+*help*(1) on the page, or the tool with nothing said to it. The rule of links holds: an app
+has one a second, and the desktop starts nothing unless the person is in it.
+
+An app may have a file or folder in its hands shown to the person in the folder
+around it. docd has the desktop open Atlas there, and tells the app neither where
+that is nor what else is in it. The desktop does so only while the person works
+in a window of that app, and docd passes on one file within two seconds, so that
+no app covers the person's work with windows.
+
 Files on their way from one program to another, by a drag or the clipboard, go
 by a ticket: a word that nobody can guess, good for one use within 30 seconds
 (ADR 1227).

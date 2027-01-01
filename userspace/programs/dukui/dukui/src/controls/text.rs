@@ -12,7 +12,8 @@
 //! takes the whole width its lines align in. Text that names no language
 //! is set in the person's first, so a Chinese character takes the face
 //! their language writes it in. The screen reader moves through the text
-//! line by line, a run each.
+//! line by line, a run each. `.more()` lets the person open a text that
+//! `.max_lines(n)` cut (`more`).
 //!
 //! The numbers of a `.rolling()` text count to their new values (`rolling`).
 //! The room it takes and what the screen reader has are those of the values
@@ -28,6 +29,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use dukui_platform::{CursorShape, Key, Named};
 use dukui_render::color::Color;
 use dukui_render::geometry::{Point, Rect, Size};
 use dukui_render::glyph::Antialias;
@@ -36,15 +38,19 @@ use dukui_text::{
 };
 use dukui_tokens::Token;
 
+use self::more::Cut;
 use self::rolling::Count;
 use super::look::{text_options, underline};
 use crate::Text;
-use crate::access::{self, Role, TextRun};
+use crate::access::{self, Action, Role, TextRun};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
 use crate::i18n::Translations;
+use crate::keep::Kept;
+use crate::log;
 use crate::render::Painter;
 use crate::widget::{
-    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Handled, LayoutCx, PaintCx, UpdateCx,
+    AccessCx, AnyWidget, BuildCx, Constraints, Event, EventCx, Focus, Handled, KeyPhase, LayoutCx,
+    PaintCx, PointerButton, PointerPhase, UpdateCx,
 };
 use crate::window_tree::env::Env;
 
@@ -71,6 +77,14 @@ pub enum Mark {
     Code,
 }
 
+mod more;
+
+#[cfg(test)]
+mod tests;
+
+/// The name of the link's node among the text's parts.
+const LINK: u64 = 1;
+
 /// What a text is, as the view describes it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WordsKind {
@@ -86,6 +100,8 @@ pub(crate) struct WordsKind {
     /// Whether those texts are bold.
     filled_in_strong: bool,
     rolling: Option<Rolling>,
+    /// Whether a text that is cut can be opened.
+    more: bool,
 }
 
 /// How the numbers of a text count.
@@ -120,6 +136,7 @@ pub fn text(words: impl Into<Text>) -> Words {
         filled_in: None,
         filled_in_strong: false,
         rolling: None,
+        more: false,
     };
     Words(kind, MadeAt::here())
 }
@@ -233,6 +250,15 @@ impl Words {
         self
     }
 
+    /// Ends the last line that `.max_lines(n)` leaves with "Show more" when
+    /// the text is cut, which shows all of it and offers "Show less". The
+    /// screen reader reads the whole text either way.
+    #[must_use]
+    pub fn more(mut self) -> Words {
+        self.0.more = true;
+        self
+    }
+
     /// Where the ellipsis takes characters from.
     #[must_use]
     pub fn truncate(mut self, truncate: Truncate) -> Words {
@@ -264,12 +290,7 @@ impl Words {
     /// character boundary of the text shown.
     #[must_use]
     pub fn marked(mut self, ranges: impl IntoIterator<Item = Range<usize>>, mark: Mark) -> Words {
-        for range in ranges {
-            if mark == Mark::Strong {
-                self.0.options.weights.push((range.clone(), Weight::Bold));
-            }
-            self.0.marks.push((range, mark));
-        }
+        self.0.marks.extend(ranges.into_iter().map(|range| (range, mark)));
         self
     }
 
@@ -360,37 +381,68 @@ impl ElementKind for WordsKind {
 /// A text kept between views, with its last layout.
 struct WordsWidget {
     kind: WordsKind,
-    string: String,
-    /// The translations `string` was formatted in.
+    said: Said,
+    /// The translations `said` was formatted in.
     translations: Rc<Translations>,
-    /// Where in `string` the texts are that have a color or a weight of
-    /// their own.
-    filled_in: Vec<Range<usize>>,
     laid: Option<Arc<Laid>>,
     /// Where its numbers are on their way to those of `kind`, and what they
     /// look like there.
     count: Option<Count>,
     counted: Option<Counted>,
+    /// Whether the person opened it, and how it shows while it is too long.
+    open: bool,
+    cut: Option<Cut>,
+    /// Whether a press on the link is under way.
+    pressed: bool,
 }
 
 /// A text whose numbers are on their way, laid out.
 struct Counted {
-    filled_in: Vec<Range<usize>>,
-    length: usize,
+    said: Said,
     laid: Arc<Laid>,
+}
+
+/// A text in the person's language.
+struct Said {
+    string: String,
+    /// Where in `string` the texts are that have a color or a weight of
+    /// their own.
+    filled_in: Vec<Range<usize>>,
+    /// The words that the message itself marks.
+    marks: Vec<(Range<usize>, Mark)>,
+}
+
+impl Said {
+    /// What `text` says, for a control of `kind`.
+    fn of(kind: &WordsKind, text: &Text, env: &Env) -> Said {
+        let (string, marks) = env.translations.marked(text);
+        let has_own = kind.filled_in.is_some() || kind.filled_in_strong;
+        let filled_in =
+            if has_own { env.translations.filled_in(text, &string) } else { Vec::new() };
+        Said { string, filled_in, marks }
+    }
 }
 
 impl WordsWidget {
     fn new(kind: WordsKind, env: &Env) -> WordsWidget {
-        let string = env.text(&kind.text);
-        check_marks(&string, &kind.marks);
-        let filled_in = filled_in(&kind, &string, env);
+        let said = Said::of(&kind, &kind.text, env);
+        check_marks(&said.string, &kind.marks);
         let translations = Rc::clone(&env.translations);
         let start = kind.rolling.and_then(|rolling| rolling.from);
         let count = start
             .filter(|_| !env.reduce_motion)
             .and_then(|start| Count::new(rolling::with_numbers(&kind.text, start), &kind.text));
-        WordsWidget { kind, string, translations, filled_in, laid: None, count, counted: None }
+        WordsWidget {
+            kind,
+            said,
+            translations,
+            laid: None,
+            count,
+            counted: None,
+            open: false,
+            cut: None,
+            pressed: false,
+        }
     }
 
     /// The numbers' way from what shows to those of `text`, for a text that
@@ -401,15 +453,10 @@ impl WordsWidget {
         Count::new(shown, text)
     }
 
-    /// `string` laid out in `room`, and the size it takes.
-    /// `filled_in` are the places in it that the message is filled in with.
-    fn lay(
-        &self,
-        cx: &LayoutCx<'_>,
-        room: Constraints,
-        (string, filled_in): (&str, &[Range<usize>]),
-    ) -> (Arc<Laid>, Size) {
-        let options = self.options(cx.env(), cx.inherited.direction, filled_in);
+    /// `said` laid out in `room`, and the size it takes.
+    fn lay(&self, cx: &LayoutCx<'_>, room: Constraints, said: &Said) -> (Arc<Laid>, Size) {
+        let options = self.options(cx.env(), cx.inherited.direction, said);
+        let string = &*said.string;
         // Digits of one width, so that a count does not shake.
         let tabular = |style: &TextStyle| style.clone().numerals(Numerals::Tabular);
         let style = &self.kind.style;
@@ -439,13 +486,19 @@ impl WordsWidget {
         (laid, room.fit(size))
     }
 
-    /// How the text is laid out where text runs in `direction` and it is
-    /// filled in at `filled_in`.
-    fn options(&self, env: &Env, direction: Direction, filled_in: &[Range<usize>]) -> Options {
+    /// How `said` is laid out where text runs in `direction`.
+    fn options(&self, env: &Env, direction: Direction, said: &Said) -> Options {
         let mut options = text_options(env, direction, &self.kind.options);
         if self.kind.filled_in_strong {
-            let strong = filled_in.iter().map(|range| (range.clone(), Weight::Bold));
+            let strong = said.filled_in.iter().map(|range| (range.clone(), Weight::Bold));
             options.weights.extend(strong);
+        }
+        for (range, mark) in self.kind.marks.iter().chain(&said.marks) {
+            match mark {
+                Mark::Strong => options.weights.push((range.clone(), Weight::Bold)),
+                Mark::Emphasis => options.parts.slanted.push(range.clone()),
+                Mark::Highlight | Mark::Underline | Mark::Struck | Mark::Code => {}
+            }
         }
         options
     }
@@ -456,8 +509,9 @@ impl WordsWidget {
         &self,
         cx: &PaintCx<'_>,
         painter: &mut Painter<'_>,
-        (laid, length, filled_in): (&Laid, usize, &[Range<usize>]),
+        (laid, said): (&Laid, &Said),
     ) {
+        let (length, filled_in) = (said.string.len(), &said.filled_in);
         let (origin, ink) = (cx.bounds().origin, cx.ink(self.kind.color));
         let Some(token) = self.kind.filled_in.filter(|_| !filled_in.is_empty()) else {
             laid.paint(painter, origin, ink, Antialias::Gray);
@@ -480,16 +534,6 @@ impl WordsWidget {
     }
 }
 
-/// Where in `string` the texts are that `kind` gives a color or a weight of
-/// their own.
-fn filled_in(kind: &WordsKind, string: &str, env: &Env) -> Vec<Range<usize>> {
-    if kind.filled_in.is_some() || kind.filled_in_strong {
-        env.translations.filled_in(&kind.text, string)
-    } else {
-        Vec::new()
-    }
-}
-
 /// Refuses a mark that cuts a character.
 fn check_marks(string: &str, marks: &[(Range<usize>, Mark)]) {
     for (range, _) in marks {
@@ -498,6 +542,48 @@ fn check_marks(string: &str, marks: &[(Range<usize>, Mark)]) {
             "the mark {range:?} cuts a character of {string:?}: marks take the byte ranges \
              that `text::find` gives"
         );
+    }
+}
+
+impl WordsWidget {
+    /// The layout of a text that `.more()` opens when it is longer than its
+    /// lines, which also lays the whole of it out.
+    fn cut_layout(
+        &mut self,
+        cx: &mut LayoutCx<'_>,
+        options: &Options,
+        width: Option<f64>,
+    ) -> Option<Cut> {
+        if !self.kind.more {
+            return None;
+        }
+        let Some(lines) = options.max_lines else {
+            log::bug(format_args!("`.more()` is for a text that `.max_lines(n)` cuts"));
+            return None;
+        };
+        let width = width?;
+        let all = Options { max_lines: None, ..options.clone() };
+        let scale = cx.scale();
+        let full =
+            cx.shaper().layout(&self.said.string, &self.kind.style, &all, Some(width), scale);
+        let cut = Cut::of(
+            cx,
+            &self.said.string,
+            &self.kind.style,
+            &all,
+            &full,
+            (lines, width),
+            self.open,
+        )?;
+        self.laid = Some(full);
+        Some(cut)
+    }
+
+    /// Opens the text, or closes it.
+    fn turn(&mut self, cx: &mut EventCx<'_>) {
+        self.open = !self.open;
+        self.pressed = false;
+        cx.relayout();
     }
 }
 
@@ -511,28 +597,33 @@ impl AnyWidget for WordsWidget {
         if kind.text != self.kind.text {
             self.count = self.count_to(&kind.text, kind.rolling, cx.env);
         }
-        self.string = cx.env.text(&kind.text);
+        self.said = Said::of(kind, &kind.text, cx.env);
         self.translations = Rc::clone(&cx.env.translations);
-        check_marks(&self.string, &kind.marks);
-        self.filled_in = filled_in(kind, &self.string, cx.env);
+        check_marks(&self.said.string, &kind.marks);
         self.kind = kind.clone();
         cx.relayout();
     }
 
     fn layout(&mut self, cx: &mut LayoutCx<'_>, room: Constraints) -> Size {
-        let (laid, mut size) = self.lay(cx, room, (&self.string, &self.filled_in));
+        self.cut = None;
+        let width = room.max.width.is_finite().then_some(room.max.width);
+        let options = self.options(cx.env(), cx.inherited.direction, &self.said);
+        if let Some(cut) = self.cut_layout(cx, &options, width) {
+            let size = room.fit(Size::new(width.unwrap_or_default(), cut.height));
+            self.cut = Some(cut);
+            return size;
+        }
+        let (laid, mut size) = self.lay(cx, room, &self.said);
         self.laid = Some(laid);
         self.counted = self.count.as_ref().map(|count| {
             // The room of the widest there is on the way: digits are of one
             // width, so that is the first or the last.
-            let from = cx.env().text(count.from());
-            let places = filled_in(&self.kind, &from, cx.env());
-            let (_, first) = self.lay(cx, room, (&from, &places));
+            let from = Said::of(&self.kind, count.from(), cx.env());
+            let (_, first) = self.lay(cx, room, &from);
             size = Size::new(size.width.max(first.width), size.height.max(first.height));
-            let string = cx.env().text(&count.shown());
-            let filled_in = filled_in(&self.kind, &string, cx.env());
-            let (laid, _) = self.lay(cx, Constraints { min: size, ..room }, (&string, &filled_in));
-            Counted { filled_in, length: string.len(), laid }
+            let said = Said::of(&self.kind, &count.shown(), cx.env());
+            let (laid, _) = self.lay(cx, Constraints { min: size, ..room }, &said);
+            Counted { said, laid }
         });
         size
     }
@@ -564,19 +655,79 @@ impl AnyWidget for WordsWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        if let Some(Counted { filled_in, length, laid }) = &self.counted {
-            self.paint_letters(cx, painter, (laid, *length, filled_in));
+        if let Some(Counted { said, laid }) = &self.counted {
+            self.paint_letters(cx, painter, (laid, said));
             return;
         }
         let Some(laid) = &self.laid else { return };
-        let origin = cx.bounds().origin;
+        let bounds = cx.bounds();
+        let origin = bounds.origin;
         let ink = cx.ink(self.kind.color);
-        paint_marks(cx, painter, laid, origin, &self.kind.marks, ink);
-        self.paint_letters(cx, painter, (laid, self.string.len(), &self.filled_in));
+        let whole = |painter: &mut Painter<'_>| {
+            paint_marks(cx, painter, laid, origin, &self.kind.marks, ink);
+            self.paint_letters(cx, painter, (laid, &self.said));
+        };
+        let Some(cut) = &self.cut else { return whole(painter) };
+        match &cut.tail {
+            None => whole(painter),
+            Some((tail, start, at)) => {
+                let above = Rect::new(origin, Size::new(bounds.width(), at.y));
+                painter.clip(&above, whole);
+                let place = Point::new(origin.x + at.x, origin.y + at.y);
+                let marks = more::shifted(&self.kind.marks, *start);
+                paint_marks(cx, painter, tail, place, &marks, ink);
+                tail.paint(painter, place, ink, Antialias::Gray);
+            }
+        }
+        let at = Point::new(origin.x + cut.link_at.x, origin.y + cut.link_at.y);
+        cut.link.paint(painter, at, cx.color(Token::Link), Antialias::Gray);
     }
 
-    fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {
-        Handled::No
+    fn focus(&self) -> Focus {
+        if self.cut.is_some() { Focus::Stop } else { Focus::None }
+    }
+
+    fn event(&mut self, cx: &mut EventCx<'_>, event: &Event) -> Handled {
+        let Some(cut) = &self.cut else { return Handled::No };
+        match event {
+            Event::Pointer(pointer) => {
+                if pointer.button().is_some_and(|button| button != PointerButton::Primary) {
+                    return Handled::No;
+                }
+                let on_link = cut.link_rect().contains(pointer.position());
+                if on_link {
+                    cx.set_cursor(CursorShape::Pointer);
+                }
+                match pointer.phase() {
+                    PointerPhase::Down => self.pressed = on_link,
+                    PointerPhase::Up if self.pressed && on_link => self.turn(cx),
+                    PointerPhase::Up | PointerPhase::Cancel => self.pressed = false,
+                    _ => {}
+                }
+                // A press beside the link is for what holds the text.
+                if on_link || self.pressed { Handled::Yes } else { Handled::No }
+            }
+            Event::Key(key)
+                if key.phase() == KeyPhase::Down
+                    && matches!(key.key(), Key::Named(Named::Enter | Named::Space)) =>
+            {
+                self.turn(cx);
+                Handled::Yes
+            }
+            Event::Action(Action::Default) => {
+                self.turn(cx);
+                Handled::Yes
+            }
+            _ => Handled::No,
+        }
+    }
+
+    fn kept(&self) -> Option<Kept> {
+        self.open.then(|| Kept { open: Some(true), ..Kept::default() })
+    }
+
+    fn take_kept(&mut self, kept: &Kept) {
+        self.open = kept.open.unwrap_or(false);
     }
 
     fn accessibility(&self, cx: &AccessCx, node: &mut access::Node) {
@@ -586,9 +737,21 @@ impl AnyWidget for WordsWidget {
         }
         node.set_name(self.kind.text.clone());
         if let Some(laid) = &self.laid {
-            for run in TextRun::lines(&self.string, laid, cx.bounds().origin) {
+            for run in TextRun::lines(&self.said.string, laid, cx.bounds().origin) {
                 node.add_text_run(run);
             }
+        }
+        if let Some(cut) = &self.cut {
+            let mut link = access::Node::default();
+            link.set_role(Role::Button);
+            link.set_name(Cut::label(self.open));
+            let state = if self.open { access::State::Expanded } else { access::State::Collapsed };
+            link.set_state(state);
+            link.add_action(Action::Default);
+            let at = cx.bounds().origin;
+            let place = cut.link_rect();
+            let place = Rect::new(Point::new(at.x + place.left(), at.y + place.top()), place.size);
+            node.add_part(LINK, place, link);
         }
     }
 }
@@ -641,29 +804,6 @@ pub(super) fn laid(widget: &dyn AnyWidget) -> Option<Arc<Laid>> {
 pub(crate) fn extent(widget: &dyn AnyWidget) -> Option<Rect> {
     let widget: &dyn Any = widget;
     let words = widget.downcast_ref::<WordsWidget>()?;
-    let lines = words.laid.as_ref()?.range_rects(0..words.string.len());
+    let lines = words.laid.as_ref()?.range_rects(0..words.said.string.len());
     lines.into_iter().reduce(|one, other| one.union(&other))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_a_message_is_filled_in_with_can_be_bold() {
-        let words = Text::message_in("test-on", "test-on = { $folder } on { $computer }\n");
-        let words = words.arg("folder", "family").arg("computer", "nas");
-        let bold = |words: Words| {
-            let env = Env::for_tests();
-            let widget = WordsWidget::new(words.0, &env);
-            let options = widget.options(&env, Direction::LeftToRight, &widget.filled_in);
-            let bold = options.weights.into_iter().map(|(range, weight)| {
-                assert_eq!(weight, Weight::Bold);
-                widget.string[range].to_owned()
-            });
-            bold.collect::<Vec<String>>()
-        };
-        assert_eq!(bold(text(words.clone()).filled_in_strong()), ["family", "nas"]);
-        assert!(bold(text(words)).is_empty());
-    }
 }

@@ -94,6 +94,19 @@ gave.
 dukovo-check(7) has every rule, why it matters and how to put it right.
 `dukovo pack` looks for the same, and does not pack an app with an error.
 
+## Every control, with its code
+
+```
+$ dukovo gallery
+$ dukovo gallery sliders
+```
+
+The window of the previews opens with the gallery of DukUI: every control on
+a page, where it can be pressed and typed in, and in every theme and language.
+"Code" under a control shows what makes it. The field above the pages finds a
+control by the words under it, or by its name in code, such as `range_slider`.
+The first time the gallery is built, which takes some minutes.
+
 ## The developer pages without a network
 
 The pages of developer.dukovo.org come with the SDK, so what you read is

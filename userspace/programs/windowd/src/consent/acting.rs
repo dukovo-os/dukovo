@@ -83,6 +83,12 @@ impl Acting {
         Ok(())
     }
 
+    /// What the client `number` is called, if it was named and is not gone.
+    pub fn name_of(&self, number: u32) -> Option<&str> {
+        let is_it = |client: &&Client| client.number == number && client.until.is_none();
+        self.clients.iter().find(is_it).map(|client| &*client.name)
+    }
+
     /// The client `number` does nothing more, from `now_ns` on.
     pub fn gone(&mut self, number: u32, now_ns: u64) {
         let until = now_ns.saturating_add(STAYS_NS);

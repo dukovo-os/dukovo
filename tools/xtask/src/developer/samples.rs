@@ -14,8 +14,9 @@ use crate::{Ctx, Error, Result};
 
 /// The files of a sample that its page shows, in this order, with the
 /// language each is written in.
-const SHOWN: [(&str, &str); 4] = [
+const SHOWN: [(&str, &str); 5] = [
     ("src/main.rs", "rust"),
+    ("src/house.rs", "rust"),
     ("src/page.rs", "rust"),
     ("i18n/en-US/main.ftl", "ftl"),
     ("bundle.toml", "toml"),

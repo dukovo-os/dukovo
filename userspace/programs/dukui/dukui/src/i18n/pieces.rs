@@ -196,7 +196,7 @@ impl Translations {
 fn cut(words: &str, vars: &[Var]) -> Pieced {
     let mut pieced = Pieced::default();
     let push = |pieced: &mut Pieced, text: &str| {
-        let text = without_isolates(text);
+        let text = super::marked::plain(without_isolates(text));
         if !text.is_empty() {
             pieced.pieces.push(Piece::Words(text));
         }

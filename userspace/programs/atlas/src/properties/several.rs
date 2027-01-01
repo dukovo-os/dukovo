@@ -4,11 +4,11 @@
 //! The General page of several files and folders: how many of which sorts,
 //! their sums, what they share, and "Mixed" where they differ.
 
+use dukui::format;
 use dukui::icon;
 use dukui::prelude::*;
 use file_kit::kinds::Class;
 use file_kit::list::Inside;
-use file_kit::names;
 use file_work::plan::May;
 
 use super::facts::Thing;
@@ -42,22 +42,21 @@ impl Properties {
         if let Some(folder) = things.first().and_then(Thing::folder) {
             rows.push(Row::Fact(t!("atlas-properties-in"), self.steps(folder, None)));
         }
-        let units = self.common.get().units();
         if things.iter().any(|thing| thing.seen.folder) {
-            let size = self.inside.map_or_else(|| t!("atlas-dash"), |inside| self.sizes_in(inside));
+            let size = self.inside.map_or_else(|| t!("atlas-dash"), Self::sizes_in);
             rows.push(fact(t!("atlas-properties-size"), size));
         } else {
             let bytes = things.iter().map(Thing::size).sum();
-            rows.push(fact(t!("atlas-properties-size"), names::size(bytes, units)));
+            rows.push(fact(t!("atlas-properties-size"), format::file_size(bytes)));
             let on_drive = things.iter().map(|thing| thing.on_drive).sum();
-            rows.push(fact(t!("atlas-properties-on-drive"), names::size(on_drive, units)));
+            rows.push(fact(t!("atlas-properties-on-drive"), format::file_size(on_drive)));
         }
         rows
     }
 
     /// "48 MB in 214 files", with dots while the count goes on.
-    pub(super) fn sizes_in(&self, inside: Inside) -> Text {
-        let size = names::size(inside.bytes, self.common.get().units());
+    pub(super) fn sizes_in(inside: Inside) -> Text {
+        let size = format::file_size(inside.bytes);
         let files = inside.files;
         match (inside.whole, inside.closed) {
             (false, _) => t!("atlas-properties-counting-in", size = size, count = files),
@@ -75,7 +74,7 @@ impl Properties {
                 let (first, last) = (plain_day(first, today), plain_day(last, today));
                 t!("atlas-properties-between", first = first, last = last)
             }
-            (Some(day), _) => names::day(day, today),
+            (Some(day), _) => format::day(day, today),
             _ => t!("atlas-dash"),
         }
     }

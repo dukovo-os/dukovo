@@ -2227,6 +2227,7 @@ dependencies = [
  "libc",
  "notifications",
  "nukesh",
+ "processes",
  "serde",
  "serde_json",
  "settings-file",
@@ -2357,6 +2358,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "blake2 0.10.6",
  "ed25519-compact",
+ "font-index",
  "libc",
  "manifest",
  "miniz_oxide 0.9.1",
@@ -2446,6 +2448,7 @@ dependencies = [
  "dukui-platform",
  "dukui-render",
  "fluent-syntax 0.12.0",
+ "function-names",
  "futures-core",
  "getrandom 0.4.3",
  "gimli",
@@ -2471,6 +2474,7 @@ dependencies = [
  "trace-model",
  "tuf",
  "unic-langid",
+ "web-picture",
  "zeroize",
 ]
 
@@ -2537,6 +2541,7 @@ dependencies = [
  "dukui-text",
  "dukui-tokens",
  "encoding_rs",
+ "file-inside",
  "file-work",
  "fixed_decimal",
  "fluent-bundle 0.16.0",
@@ -2560,6 +2565,7 @@ dependencies = [
  "libc",
  "manifest",
  "notifications",
+ "pulldown-cmark",
  "reading",
  "regex-automata",
  "regex-syntax",
@@ -3192,8 +3198,6 @@ dependencies = [
  "finding",
  "futures-core",
  "icu_casemap",
- "icu_collator",
- "icu_locale_core",
  "icu_normalizer",
  "icu_properties",
  "launchers",
@@ -3977,6 +3981,24 @@ name = "heck"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+
+[[package]]
+name = "help"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "help-pack",
+ "serde_json",
+]
+
+[[package]]
+name = "help-pack"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "hermit-abi"
@@ -5168,6 +5190,7 @@ dependencies = [
 name = "launchers"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "libc",
  "manifest",
  "serde_json",
  "settings-file",
@@ -5532,6 +5555,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "monitor"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+ "launchers",
+ "libc",
+ "processes",
+ "serde_json",
+ "sysapi",
+]
+
+[[package]]
 name = "monitoring-test"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -5677,6 +5712,7 @@ dependencies = [
 name = "notifications"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "libc",
  "manifest",
  "serde",
@@ -6883,6 +6919,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "processes"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "radix-abi",
+ "sysapi",
 ]
 
 [[package]]
@@ -8465,6 +8509,7 @@ dependencies = [
  "aids",
  "display",
  "file-work",
+ "font-index",
  "input",
  "keymap",
  "launchers",
@@ -8490,7 +8535,9 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
+ "actions",
  "app-icon",
+ "consent",
  "desktop-keys",
  "dukui",
  "file-kit",
@@ -8498,6 +8545,7 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "help-pack",
  "icu_normalizer",
  "input",
  "keymap",
@@ -8510,6 +8558,7 @@ dependencies = [
  "settings-file",
  "supplies",
  "sysapi",
+ "toml 0.9.12+spec-1.1.0",
  "wayland-client",
  "window-protocols",
 ]
@@ -9171,6 +9220,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "supplies"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "consent",
  "serde",
  "serde_json",
 ]
@@ -9296,6 +9346,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "acl",
+ "actions",
  "age",
  "audio",
  "authenticode",
@@ -9312,6 +9363,7 @@ dependencies = [
  "file-versions",
  "file-work",
  "finding",
+ "font-index",
  "function-names",
  "getrandom 0.4.3",
  "gimli",
@@ -9336,6 +9388,7 @@ dependencies = [
  "netproto",
  "notifications",
  "object",
+ "processes",
  "qrcodegen",
  "radix-abi",
  "radix-bitlocker",
@@ -9409,6 +9462,7 @@ version = "1.1.0"
 dependencies = [
  "alacritty_terminal",
  "cosmic-text",
+ "font-index",
  "keymap",
  "libc",
  "reading",
@@ -10534,6 +10588,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "web-picture"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "netproto",
+ "sysapi",
+ "tuf",
+]
+
+[[package]]
 name = "web-sys"
 version = "0.3.106"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10605,6 +10668,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "cosmic-text",
  "dukui-tokens",
+ "font-index",
  "radix-fbcon",
  "serde",
  "toml 0.9.12+spec-1.1.0",
@@ -10660,6 +10724,7 @@ dependencies = [
 name = "windowd"
 version = "1.0.0-alpha.2"
 dependencies = [
+ "accounts",
  "aids",
  "consent",
  "desktop-keys",
@@ -10669,6 +10734,7 @@ dependencies = [
  "dukui-driver",
  "dukui-platform",
  "dukui-tokens",
+ "font-index",
  "input",
  "keymap",
  "launchers",
@@ -10676,6 +10742,7 @@ dependencies = [
  "manifest",
  "notifications",
  "png",
+ "processes",
  "radix-abi",
  "radix-display",
  "reading",

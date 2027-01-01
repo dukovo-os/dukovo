@@ -1,0 +1,22 @@
+format = 1
+prefix = "setup"
+
+[commands.show]
+description = "Shows the pages of a path."
+args = [{ name = "value", type = "list", of = "u32" }]
+value = "value"
+
+[commands.name]
+description = "Sets the name of the backup."
+args = [{ name = "value", type = "string" }]
+value = "value"
+
+[commands.next]
+description = "Goes to the next step."
+
+[commands.make]
+description = "Makes the backup."
+
+[commands.discard]
+flags = ["confirm"]
+description = "Leaves the setup and what was entered."

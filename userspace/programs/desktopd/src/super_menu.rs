@@ -45,6 +45,10 @@ const FILES_ALONE: usize = 5;
 /// The most rows of search results, several screens of them.
 const RESULTS_MOST: usize = 64;
 
+/// The most pages and rows of Settings beside what else is found. The button
+/// "Settings" over the results shows the rest.
+const SETTINGS_BESIDE: usize = 5;
+
 /// The size of the whole menu.
 const WIDTH: u32 = 718;
 const HEIGHT: u32 = 478;
@@ -478,6 +482,16 @@ impl Group {
     }
 }
 
+/// The groups that have results, if there is more than one.
+fn groups_of(results: &Results) -> Vec<Group> {
+    let Results { best, apps, windows, actions, files, settings, .. } = results;
+    let listed = apps.iter().chain(windows).chain(files).chain(settings).chain(actions);
+    let hits: Vec<&Hit> = best.iter().chain(listed).collect();
+    let has = |group: &Group| hits.iter().any(|hit| Group::of(hit) == Some(*group));
+    let groups: Vec<Group> = Group::ALL.into_iter().filter(has).collect();
+    if groups.len() > 1 { groups } else { Vec::new() }
+}
+
 /// The rows of `results`: the sum, the best match, and each group, or only
 /// what is in the group `only`.
 fn result_rows(results: &Results, only: Option<Group>) -> Vec<Row> {
@@ -489,6 +503,11 @@ fn result_rows(results: &Results, only: Option<Group>) -> Vec<Row> {
         _ if others.any(is_other) || !actions.is_empty() => FILES_BESIDE,
         _ => FILES_ALONE,
     };
+    // With one group there is no button that shows it alone.
+    let of_settings = match only {
+        None if !groups_of(results).is_empty() => SETTINGS_BESIDE,
+        _ => usize::MAX,
+    };
     let files: Vec<&Hit> = files.iter().take(most).chain(all_files).collect();
     let groups: [(Option<Heading>, Vec<&Hit>); 7] = [
         (None, sum.iter().collect()),
@@ -496,7 +515,7 @@ fn result_rows(results: &Results, only: Option<Group>) -> Vec<Row> {
         (Some(Heading::Apps), apps.iter().collect()),
         (Some(Heading::Windows), windows.iter().collect()),
         (Some(Heading::Files), files),
-        (Some(Heading::Settings), settings.iter().collect()),
+        (Some(Heading::Settings), settings.iter().take(of_settings).collect()),
         (Some(Heading::Actions), actions.iter().collect()),
     ];
     let shown = |hit: &&Hit| only.is_none() || Group::of(hit) == only;
@@ -728,12 +747,7 @@ impl Menu {
     /// The groups that have results, if there is more than one.
     #[must_use]
     pub fn groups(&self) -> Vec<Group> {
-        let Results { best, apps, windows, actions, files, settings, .. } = &self.found;
-        let listed = apps.iter().chain(windows).chain(files).chain(settings).chain(actions);
-        let hits: Vec<&Hit> = best.iter().chain(listed).collect();
-        let has = |group: &Group| hits.iter().any(|hit| Group::of(hit) == Some(*group));
-        let groups: Vec<Group> = Group::ALL.into_iter().filter(has).collect();
-        if groups.len() > 1 { groups } else { Vec::new() }
+        groups_of(&self.found)
     }
 
     /// The group that shows alone, if one does.

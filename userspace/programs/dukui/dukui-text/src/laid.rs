@@ -351,7 +351,12 @@ impl Laid {
     /// line.
     fn stretches(&self, range: Range<usize>) -> Vec<(usize, Rect)> {
         let mut rects: Vec<(usize, Rect)> = Vec::new();
-        for cell in &self.cells {
+        // The cells are in the order of their lines, and those are in the
+        // order of the text: a text of many links asks for each of them.
+        let first = self.lines.partition_point(|line| line.range.end <= range.start);
+        let first = self.cells.partition_point(|cell| cell.line < first);
+        let within = |cell: &&Cell| self.lines[cell.line].range.start < range.end;
+        for cell in self.cells[first..].iter().take_while(within) {
             if cell.range.start >= range.end || range.start >= cell.range.end {
                 continue;
             }

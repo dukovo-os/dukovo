@@ -38,6 +38,7 @@ use settings_file::files::Look;
 pub use around::{Around, Goal};
 pub use templates::{Template, made_folder as made_templates_folder, own_templates};
 
+use crate::opening::is_line;
 use crate::order::{Column, Groups};
 use crate::phones::words::Action;
 
@@ -101,6 +102,7 @@ macro_rules! does {
                     Does::Group(_) => "group",
                     Does::ShowColumn(_) => "column",
                     Does::Go(_) => "go",
+                    Does::OpenWith(app) if is_line(app) => "from-apps",
                     Does::OpenWith(_) => "open-with",
                 }
             }

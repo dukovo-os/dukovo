@@ -1,0 +1,12 @@
+format = 1
+prefix = "recording"
+
+[commands.go]
+description = "Shows the recording at a time."
+args = [{ name = "value", type = "date-time" }]
+value = "value"
+
+[commands.keep]
+description = "Sets the part to keep."
+args = [{ name = "value", type = "tuple", of = ["date-time", "date-time"] }]
+value = "value"

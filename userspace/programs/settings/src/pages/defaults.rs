@@ -30,6 +30,7 @@ use launchers::openers::ask;
 
 use self::table::{Table, Task, chosen};
 use super::{Elsewhere, Group, Page, PutBack, Undoes};
+use crate::ai::Ai;
 use crate::key::Files;
 use crate::rows::{Row, own};
 use crate::store::Store;
@@ -59,7 +60,7 @@ const SEVERAL: &str = "*";
 const SYSTEMS: &str = "=";
 
 fn rows() -> Vec<Row> {
-    let row = own("default-apps", [], Defaults::new);
+    let row = own("default-apps", [], Defaults::new).ai(Ai::Read);
     let row = row.words(t!("defaults-kinds")).words(t!("defaults-by-app"));
     vec![Task::ALL.into_iter().fold(row, |row, task| row.words(task.words()))]
 }

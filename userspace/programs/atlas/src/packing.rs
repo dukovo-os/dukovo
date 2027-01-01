@@ -8,9 +8,10 @@
 //! The name and the kind follow each other: another kind gives the name its
 //! ending, and an ending that is typed chooses its kind.
 
+use dukui::format;
 use dukui::prelude::*;
+use file_kit::archives;
 use file_kit::naming::{self, wrong};
-use file_kit::{archives, names};
 use file_work::archive::{Format, Pack, Password};
 use file_work::join;
 use file_work::names::Names;
@@ -177,8 +178,11 @@ impl Packing {
     #[must_use]
     pub fn dialog(&self) -> Dialog<AtlasCommand> {
         let count = self.paths.len();
-        let title =
-            t!("atlas-pack-title", count = count, name = names::shown(&self.first).into_owned());
+        let title = t!(
+            "atlas-pack-title",
+            count = count,
+            name = format::file_name(&self.first).into_owned()
+        );
         let says = AtlasCommand::Packing;
         let stem = self.name.len() - Format::of(&self.name).map_or(0, |its| its.ending().len());
         let name = text_field(&self.name, move |name| says(OnPacking::Name(name)))

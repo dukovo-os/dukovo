@@ -121,8 +121,10 @@ impl Statistics {
         let numbers = self.numbers().into_iter().enumerate();
         let tiles = numbers.map(|(at, (label, value))| figure(label, value).tile().key(at));
         let tiles = grid_auto(TILE, tiles).spacing(9.0);
-        let table =
-            self.table().map_or_else(|| muted(t!("no-games-yet")), IntoElement::into_element);
+        let table = self.table().map_or_else(
+            || muted(t!("no-games-yet")),
+            |table| table.into_element().accessible_name(t!("statistics-results")),
+        );
         match self.kind {
             Kind::All => {
                 let book = self.book.get();

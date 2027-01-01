@@ -20,7 +20,7 @@ use super::app::Engine;
 use super::recorded::leave_records;
 use crate::chain::{Chain, DialogKind, Mark};
 use crate::ids::Address;
-use crate::{Model, Origin, Url};
+use crate::{FileRef, Model, Origin, Url};
 
 /// Records what one chain did: the commands that one command, or a `start`,
 /// set going.
@@ -156,6 +156,14 @@ impl TestApp {
     pub fn opened_links(&mut self) -> Vec<OpenedLink> {
         self.start();
         self.engine_mut().host.runtime().opened_links().to_vec()
+    }
+
+    /// Every file or folder that the app showed the person in its folder
+    /// with `cx.show_in_folder` since the test began.
+    #[must_use]
+    pub fn shown_in_folders(&mut self) -> Vec<FileRef> {
+        self.settle_work();
+        self.engine_mut().host.runtime().shown_in_folders().to_vec()
     }
 
     /// The person's own dialog that is open now.

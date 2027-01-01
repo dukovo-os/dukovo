@@ -44,6 +44,7 @@ fn an_eject_says_nothing_itself_where_a_notification_does() {
     open(&mut stage);
     for name in ["HOLIDAY", "CAMERA"] {
         stage.app.click(Role::Button, &format!("Eject {name}"));
+        stage.app.settle();
         assert_eq!(stage.open(), 3, "{name}: the taskbar and the list");
         stage.app.window(2);
     }
@@ -72,6 +73,18 @@ fn the_list_goes_with_the_last_volume() {
     stage.app.expect(Role::Button, "Eject CAMERA");
     volumes(&mut stage, &[]);
     assert_eq!(stage.open(), 2);
+}
+
+#[test]
+fn a_volume_s_name_deceives_nobody_and_is_pulled_out_as_it_is() {
+    let mut stage = stage();
+    let asked = sessiond(&stage, |_| "ok It can be pulled out.\n");
+    open(&mut stage);
+    volumes(&mut stage, &[("TRIP\u{202e}GPJ", Kind::Usb)]);
+    stage.app.window(2);
+    stage.app.click(Role::Button, "Eject TRIP\u{25a1}GPJ");
+    stage.app.settle();
+    assert_eq!(lines(&asked), ["eject TRIP\u{202e}GPJ"]);
 }
 
 #[test]

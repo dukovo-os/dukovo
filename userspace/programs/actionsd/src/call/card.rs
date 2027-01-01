@@ -12,7 +12,9 @@
 
 use std::collections::BTreeSet;
 
-use consent::{Asks, Card, Change, Client, Line, NAME_MOST, Note, Offer, PARTS_MOST, Piece, Read};
+use consent::{
+    Act, Asks, Card, Change, Client, Line, NAME_MOST, Note, Offer, PARTS_MOST, Piece, Read,
+};
 use dukui_actions_protocol::Shown;
 use manifest::bundle::actions::Risk;
 use window_protocols::consent::{Answer, TEXT_MOST};
@@ -21,7 +23,7 @@ use super::decide::{Judges, keeps_answer};
 use super::note::named;
 use super::{About, Behind, CARD_WITHIN, Calls, Kind, Number, Open, ROUNDS_MOST, Stage, Yes, fit};
 use crate::catalog::{App, Catalog};
-use crate::grants::{Asked, Before, Needs, Then};
+use crate::grants::{Asked, Before, CHANGES, Needs, Then};
 use crate::log::{self, Log};
 use crate::now::Now;
 use crate::state::{Came, Does, State};
@@ -39,6 +41,9 @@ const NAMED_LEAST: usize = 40;
 /// What a manager reads in place of an app's ID for the clients of other
 /// sign-ins, for which no app answers. No app's ID is one word.
 const REMOTE: &str = "remote";
+
+/// The same for the clients in a box of the person's.
+const BOXED: &str = "box";
 
 /// What stands for a name that is empty.
 const NO_NAME: &str = "(no name)";
@@ -73,6 +78,7 @@ pub(super) fn managers_name(who: &Named) -> Option<String> {
             Client::Typed { terminal, .. } | Client::Program { owner: terminal, .. } => {
                 &terminal.id
             }
+            Client::Boxed { .. } => BOXED,
             _ => return None,
         },
     };
@@ -106,6 +112,11 @@ fn client(client: &Client) -> Client {
         Client::Plugin { app, name: plugin } => {
             app.name = name(&app.name);
             *plugin = name(plugin);
+        }
+        Client::Boxed { program, name: called, path } => {
+            *program = name(program);
+            *called = name(called);
+            *path = name(path);
         }
         Client::Remote { user, from, path, command, .. } => {
             *user = name(user);
@@ -192,6 +203,7 @@ pub(super) fn change(app: &App, id: &str, shown_words: Shown, notes: Vec<Note>) 
     let risk = app.action(id).map_or(Risk::Destructive, |action| app.risk(action));
     Change {
         app: shown(app),
+        acts: shown_words.acts,
         does: shown_words.says,
         lines: shown_words.lines,
         notes,
@@ -199,6 +211,7 @@ pub(super) fn change(app: &App, id: &str, shown_words: Shown, notes: Vec<Note>) 
         question: shown_words.question,
         lasting: risk == Risk::Destructive,
         relaxes: false,
+        briefly: false,
         managed: String::new(),
     }
 }
@@ -249,6 +262,11 @@ impl Calls {
     ) {
         // The person may have decided something since the app was asked.
         match self.before(state, number, Judges::Call, now) {
+            Before::Card(Needs::Call(asked))
+                if self.asks_by_prompt(state, number, shown, &asked) =>
+            {
+                self.ask_by_prompt(state, number, call, shown, 0, now);
+            }
             Before::Card(Needs::Call(asked)) => {
                 self.show_call(state, number, Some(call), shown, asked, 0, now);
             }
@@ -269,9 +287,7 @@ impl Calls {
     ) {
         let round = yes.round + 1;
         // An app that asks again did not run it.
-        if let Some(open) = self.open.get_mut(&number) {
-            open.untold = None;
-        }
+        self.did_not_run(number, call);
         if round > ROUNDS_MOST {
             return self.tell(state, number, Told::Changed, now);
         }
@@ -313,6 +329,8 @@ impl Calls {
     ) {
         let through = self.through(&state.catalog, number);
         let Some(open) = self.open.get_mut(&number) else { return };
+        // The yes to an earlier card is worth nothing to this one.
+        open.may_act = None;
         open.touched = open.app.as_ref().map_or_default(|app| named(&state.catalog, app, shown));
         let made = call_card(state, open, shown, &asked, now).and_then(|asks| {
             let asks = match asks {
@@ -351,6 +369,9 @@ impl Calls {
             question: String::new(),
             items: Vec::new(),
             acts_on: None,
+            stricter: None,
+            acts: Vec::new(),
+            by_prompt: false,
         };
         self.show_call(state, number, None, &shown, asked, 0, now);
     }
@@ -433,7 +454,7 @@ impl Calls {
         now: Now,
     ) -> Result<Then, Told> {
         let open = self.open.get(&number).ok_or(Told::NoSuchAction)?;
-        let then = keeps_answer(state, open, now, |grants, request| {
+        let then = keeps_answer(state, (number, open), now, |grants, request| {
             grants.answered(request, needs, answer, choice, now)
         });
         then.unwrap_or(Err(Told::NoSuchAction))
@@ -461,12 +482,18 @@ fn call_card(
     let gone = || DoesNotFit("the app does not offer it any more".to_owned());
     let (app, action) = open.action(&state.catalog).ok_or_else(gone)?;
     let mut notes = notes(&state.log, &app.key, &asked.notes, shown_words, now)?;
+    if asked.often {
+        // Why the card comes at all, before what else there is to know.
+        notes.insert(0, Note::Often { changes: CHANGES });
+    }
     if !asked.added.is_empty() {
         let added = added(&state.catalog, &app.key, &asked.added);
         notes.push(Note::Offers { app: name(&app.name), added });
     }
     let words = shown_words.clone();
-    Ok(if asked.reads || matches!(open.kind, Kind::Prompt { .. }) {
+    // Only the card of a change has acts, also when what comes of them is read.
+    let reads = asked.reads && words.acts.is_empty();
+    Ok(if reads || matches!(open.kind, Kind::Prompt { .. }) {
         Asks::Read(Read {
             app: shown(app),
             reads: words.says,
@@ -474,9 +501,12 @@ fn call_card(
             notes,
             stays: matches!(open.kind, Kind::Watch { .. }),
             relaxes: asked.relaxes,
+            briefly: asked.briefly,
         })
     } else {
         let change = change(app, &action.id.0, words, notes);
-        Asks::Change(Change { relaxes: asked.relaxes, ..change })
+        // One that comes too often is let go on already.
+        let relaxes = asked.relaxes && !asked.often && change.acts.iter().all(Act::may_be_loosened);
+        Asks::Change(Change { relaxes, briefly: asked.briefly, ..change })
     })
 }

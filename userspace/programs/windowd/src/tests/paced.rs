@@ -14,6 +14,11 @@ use super::{Program, World};
 /// A refresh of 60 times a second, as the test card's screens have.
 const PERIOD_NS: u32 = 16_666_667;
 
+/// The least that windowd leaves for drawing a frame. How long this computer
+/// took to draw comes on top, which no test here can say: `Pace`'s own tests
+/// hold the sum, with times of their own.
+const DRAWING_NS: u32 = 500_000;
+
 /// What `program` heard of its window's frame clock.
 fn heard(world: &mut World, program: &Program) -> Paced {
     world.ask(program, |client| client.frame_clock_said().unwrap())
@@ -30,16 +35,13 @@ fn a_window_s_clock_names_its_screen_its_refresh_and_the_lead() {
     assert_eq!(paced.screen.as_deref(), Some("virtio0/0"));
     let timing = paced.timing.unwrap();
     assert_eq!(timing.refresh_ns, PERIOD_NS);
-    // At least the half millisecond windowd plans to draw in beyond
-    // the longest of its last frames, and less than a refresh.
-    assert!((500_000..PERIOD_NS).contains(&timing.lead_ns), "{timing:?}");
+    assert!(timing.lead_ns >= DRAWING_NS, "{timing:?}");
     assert_eq!(timing.flags, 0);
 }
 
 #[test]
 fn the_lead_holds_the_time_the_card_needs_before_a_beat() {
     let mut world = World::one_screen();
-    // Longer than windowd takes to draw any frame of these tests.
     world.card.latch_ns.set(12_000_000);
     let program = world.program();
     world.show(&program, (320, 200), 7);
@@ -47,7 +49,7 @@ fn the_lead_holds_the_time_the_card_needs_before_a_beat() {
     world.show(&program, (320, 200), 8);
     world.settle();
     let timing = heard(&mut world, &program).timing.unwrap();
-    assert!((12_500_000..PERIOD_NS).contains(&timing.lead_ns), "{timing:?}");
+    assert!(timing.lead_ns >= 12_000_000 + DRAWING_NS, "{timing:?}");
 }
 
 #[test]

@@ -39,21 +39,19 @@ use launchers::System;
 use crate::bundles::folder::Dir;
 use crate::bundles::protocol::{Answer, AppFrom, Offering, app_socket};
 use crate::bundles::{MANIFEST, signed};
-use crate::started_by::{self, Is};
+use crate::started_by::{self, Is, STARTERS};
 use crate::{signin, util};
 
 /// Where the image has what each program offers, a folder by its ID.
 const OFFERED: &str = "/system/resources/actions/apps";
 
-/// The programs in which the person acts, and so the ones that may stand
-/// between authd and a program that speaks for them. That a program offers
-/// something to AI clients does not put it here: a terminal starts whatever
-/// is typed or piped into it.
-const STARTERS: [&str; 2] = ["/system/commands/atlas", "/system/commands/settings"];
-
 /// How long a program that was knocked at has to connect. It does so beside
 /// its own work, so one that takes longer is stuck, or is no such program.
 const CONNECTS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The desktop's own program, and the window server that starts it.
+const DESKTOP: &str = "/system/commands/desktopd";
+const WINDOWD: &str = "/system/commands/windowd";
 
 /// A program of the system that AI clients use.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +64,10 @@ struct Program {
     folder: String,
     /// The file it runs.
     file: String,
+    /// Whether it is reached here. The desktop is not: the window server
+    /// hands its connection to actionsd(8), and takes the calls of nobody
+    /// who says to be it.
+    is_reached: bool,
 }
 
 /// The programs, and those that are waited for.
@@ -112,6 +114,12 @@ pub(super) fn is_the_persons(stream: &UnixStream, uid: u32) -> bool {
     STARTERS.iter().any(|program| is(program).is_ok_and(|is| is == Is::Theirs))
 }
 
+/// Whether the program at the other end of `stream` is the desktop of the
+/// person `uid`, as their window server started it.
+pub(super) fn is_the_desktop(stream: &UnixStream, uid: u32) -> bool {
+    started_by::who(stream, uid, DESKTOP, &[WINDOWD]).is_ok_and(|is| is == Is::Theirs)
+}
+
 impl Programs {
     fn of((offered, launchers): (&str, &str), runtime: &str) -> Programs {
         Programs {
@@ -146,6 +154,7 @@ impl Programs {
                 version: manifest.version.0,
                 folder: folder.display().to_string(),
                 file: launcher.program,
+                is_reached: launcher.starts,
             }),
             Err(why) => {
                 eprintln!("bundled: no AI client can use {id}: {}: {why}", folder.display());
@@ -191,6 +200,9 @@ impl Programs {
 
     fn reach_within(&self, uid: u32, id: &str, within: Duration) -> Result<UnixStream, Unreached> {
         let gone = |why: &str| Unreached::Gone(format!("{id} {why}"));
+        if self.get(id).is_some_and(|program| !program.is_reached) {
+            return Err(gone("is reached over the window server alone"));
+        }
         let (reached, connects) = mpsc::channel();
         // Before the knock: the program may be there at once.
         let number = self.wait(uid, id, reached);
@@ -431,6 +443,24 @@ mod tests {
         let Unreached::Refused(why) = refused else { panic!("{refused:?}") };
         assert!(why.starts_with("The atlas was not opened from the desktop"), "{why}");
         assert_eq!(heard.join().unwrap(), [why]);
+    }
+
+    #[test]
+    fn the_desktop_is_listed_and_neither_knocked_at_nor_waited_for() {
+        let manifest = OFFERS.replace(ATLAS_ID, "org.dukovo.desktop");
+        let image = Image::new("desktop").offers("desktop", Some(&manifest));
+        let file = image.0.join("launchers/desktop.toml");
+        let launcher = fs::read_to_string(&file).unwrap();
+        fs::write(&file, format!("{launcher}listed = false\nstarts = false\n")).unwrap();
+        // Any program of the person's can listen there under its name.
+        let socket = image.0.join("run/1000/dukui/org.dukovo.desktop.sock");
+        let listener = UnixListener::bind(socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let programs = image.programs();
+        assert_eq!(programs.offerings().count(), 1);
+        let reached = programs.reach(1000, "org.dukovo.desktop").unwrap_err();
+        assert!(matches!(&reached, Unreached::Gone(why) if why.contains("window server")));
+        assert!(listener.accept().is_err() && programs.waiting().is_empty());
     }
 
     #[test]

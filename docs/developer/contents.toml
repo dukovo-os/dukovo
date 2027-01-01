@@ -193,10 +193,34 @@ from = "docs/handbook/src/dukui-lists.md"
 words = "Many items: selecting, sorting, renaming and dragging them."
 
 [[tree.group.page]]
+title = "Charts"
+at = "guides/charts"
+from = "docs/handbook/src/dukui-charts.md"
+words = "Lines, bars, points, squares and rings, read with the pointer, by keys and by ear."
+
+[[tree.group.page]]
 title = "Forms"
 at = "guides/forms"
 from = "docs/handbook/src/dukui-forms.md"
 words = "Fields and choices in line, checked as the person fills them in."
+
+[[tree.group.page]]
+title = "Fields for dates, colors, fonts and files"
+at = "guides/fields"
+from = "docs/handbook/src/dukui-fields.md"
+words = "A field that holds a whole, valid value, and which to take."
+
+[[tree.group.page]]
+title = "Flows"
+at = "guides/flows"
+from = "docs/handbook/src/dukui-flows.md"
+words = "A short row of pages that ends in one action."
+
+[[tree.group.page]]
+title = "Long work and progress"
+at = "guides/progress"
+from = "docs/handbook/src/dukui-progress.md"
+words = "Work in a task, how far it is, and how it is stopped."
 
 [[tree.group.page]]
 title = "Ways through an app"
@@ -315,7 +339,13 @@ tab = "Guides"
 title = "Permissions"
 at = "guides/permissions"
 from = "docs/handbook/src/dukui-permissions.md"
-words = "Asking for the camera or the location, and what to do after a no."
+words = "Asking for the screen, for control or for the fonts, and what each answer means."
+
+[[tree.group.page]]
+title = "Capturing the screen"
+at = "guides/capture"
+from = "docs/handbook/src/dukui-capture.md"
+words = "Frames or a picture of the window that a person picks, and when they end."
 
 [[tree.group.page]]
 title = "Notifications"

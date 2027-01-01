@@ -231,6 +231,31 @@ impl Answered {
     }
 }
 
+/// What a server says that answers nothing it is asked, whatever that is: the
+/// answer to each request in `bytes`, which says `why`, or nothing where they
+/// hold none.
+///
+/// A tool's call is answered as one that failed, since a client shows its model
+/// a tool's result and may keep an error of the protocol to itself.
+pub fn refusal(bytes: &[u8], why: &str) -> Option<Value> {
+    let refuses = |message: &Message| {
+        let Message::Request { id, method, params } = message else { return None };
+        let outcome = if method == "tools/call" {
+            Ok(protocol::failed_call(protocol::era_of(params), why))
+        } else {
+            Err(Error::refused(why))
+        };
+        Some(rpc::answer(Some(id), outcome))
+    };
+    match rpc::parse(bytes, MESSAGE_LIMIT).ok()? {
+        Incoming::One(message) => refuses(&message),
+        Incoming::Batch(messages) => {
+            let answers: Vec<Value> = messages.iter().flatten().filter_map(refuses).collect();
+            (!answers.is_empty()).then(|| answers.into())
+        }
+    }
+}
+
 /// What an exchange needs next.
 #[derive(Debug, PartialEq)]
 pub enum Turn {
@@ -404,6 +429,31 @@ mod tests {
         assert_eq!(answers[2]["error"]["code"], rpc::NO_METHOD);
         let told = json!([{ "jsonrpc": "2.0", "method": "notifications/initialized" }]);
         assert_eq!(run(&Console, &told, done), Answered { status: 202, body: None });
+    }
+
+    #[test]
+    fn a_refusal_answers_a_tools_call_where_the_model_reads_it_and_the_rest_with_an_error() {
+        let why = "Nothing now.";
+        let refused = |sent: &Value| refusal(sent.to_string().as_bytes(), why);
+        let call = refused(&asks(7, "tools/call", &json!({ "name": "read" })));
+        let failed = json!({ "content": [{ "type": "text", "text": why }], "isError": true });
+        assert_eq!(call, Some(json!({ "jsonrpc": "2.0", "id": 7, "result": failed })));
+        let call = refused(&asks(7, "tools/call", &stateless(&json!({ "name": "read" }))));
+        assert_eq!(call.expect("an answer")["result"]["resultType"], "complete");
+        for method in ["initialize", "tools/list", "resources/read", "tools/nothing"] {
+            let answer = refused(&asks(7, method, &json!({}))).expect("an answer");
+            let error = json!({ "code": rpc::REFUSED, "message": why });
+            assert_eq!(answer, json!({ "jsonrpc": "2.0", "id": 7, "error": error }));
+        }
+        let told = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        let batch = refused(&json!([asks(1, "ping", &json!({})), told, asks(2, "x", &json!({}))]));
+        let batch = batch.expect("answers");
+        assert_eq!(
+            [&batch[0]["id"], &batch[1]["id"], &batch[2]],
+            [&json!(1), &json!(2), &Value::Null]
+        );
+        assert_eq!((refused(&told), refused(&json!([told]))), (None, None));
+        assert_eq!(refusal(b"{\"id\":", why), None);
     }
 
     #[test]

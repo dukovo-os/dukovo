@@ -74,7 +74,7 @@ impl<C> IntoElement<C> for Grid<C> {
 
 /// Shows tiles in as many columns of at least `min_cell_width` as fit, each a share of the row, and
 /// starts a new row when one is full. Each child of an iterator needs a key, so its widget's state
-/// follows it.
+/// follows it. `.spacing(..)` is the room between columns, `.line_spacing(..)` that between rows.
 #[track_caller]
 pub fn grid_auto<C, E: IntoElement<C>>(
     min_cell_width: f64,
@@ -406,7 +406,7 @@ impl AnyWidget for GridWidget {
     }
 
     fn paint(&self, cx: &mut PaintCx<'_>, painter: &mut Painter<'_>) {
-        cx.paint_children(painter);
+        cx.paint_side_by_side(painter);
     }
 
     fn event(&mut self, _cx: &mut EventCx<'_>, _event: &Event) -> Handled {

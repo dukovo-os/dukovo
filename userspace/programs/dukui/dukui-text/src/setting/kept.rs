@@ -17,7 +17,8 @@ use parley::Layout;
 
 use super::columns::Columns;
 use super::{Context, Ellipsis, build};
-use crate::style::{Direction, Options, TextStyle, Weight};
+use crate::fonts::Stack;
+use crate::style::{Direction, Options, Parts, TextStyle, Weight};
 
 /// What a text is shaped with: all that changes its glyphs, and nothing of
 /// how they are broken into lines and placed.
@@ -25,12 +26,20 @@ use crate::style::{Direction, Options, TextStyle, Weight};
 pub(super) struct Shaping<'a> {
     pub(super) text: &'a str,
     pub(super) families: &'a [Arc<str>],
+    /// The families with the stretches of the text that try them otherwise,
+    /// for a text that is not a piece of another. They follow from the text
+    /// and the families, so a kept text is not compared by them.
+    pub(super) signs: Option<&'a Stack>,
     pub(super) style: &'a TextStyle,
     pub(super) options: &'a Options,
     /// Which way the text reads.
     pub(super) direction: Direction,
     /// The ranges of `text` with a weight of their own.
     pub(super) weights: &'a [(Range<usize>, Weight)],
+    /// What else some of `text` differs in.
+    pub(super) parts: &'a Parts,
+    /// The family of what is set as code, if there is any.
+    pub(super) mono: Option<&'a Arc<str>>,
     pub(super) scale: f64,
     /// The fonts' generation, as a font of the same name may have come.
     pub(super) generation: u64,
@@ -45,6 +54,7 @@ struct Shaped {
     language: Option<String>,
     tab_stops: Option<NonZeroU8>,
     weights: Vec<(Range<usize>, Weight)>,
+    parts: Parts,
     scale: f64,
     generation: u64,
 }
@@ -59,6 +69,7 @@ impl Shaped {
             language: shaping.options.language.clone(),
             tab_stops: shaping.options.tab_stops,
             weights: shaping.weights.to_vec(),
+            parts: shaping.parts.clone(),
             scale: shaping.scale,
             generation: shaping.generation,
         }
@@ -72,6 +83,7 @@ impl Shaped {
             && self.language == shaping.options.language
             && self.tab_stops == shaping.options.tab_stops
             && self.weights == shaping.weights
+            && self.parts == *shaping.parts
             && self.scale.to_bits() == shaping.scale.to_bits()
             && self.generation == shaping.generation
     }

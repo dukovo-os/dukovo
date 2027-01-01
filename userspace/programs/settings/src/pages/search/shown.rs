@@ -7,7 +7,6 @@
 use dukui::format::number;
 use dukui::prelude::*;
 use file_kit::index::{Does, Status, waits_for};
-use file_kit::names::{self, Units};
 use file_kit::places::{Place, Places};
 use file_work::split;
 
@@ -27,7 +26,7 @@ pub(super) fn page(index: &Index) -> Element<IndexCommand> {
     let far = how_far(index.status.as_ref(), &store).read_as_one().id("search.how-far");
     let far = labeled(Some(&t!("index-ready")), far);
     let takes = index.status.as_ref().filter(|status| is_on && status.bytes > 0).map(|status| {
-        let size = names::size(status.bytes, units(&store));
+        let size = format::file_size(status.bytes);
         text(t!("index-takes", size = size, drive = places.drive_words(places.home()))).caption()
     });
     let looks =
@@ -40,10 +39,6 @@ pub(super) fn page(index: &Index) -> Element<IndexCommand> {
             .align(Align::Center),
     ];
     col![far, looks.spacing(12.0), leaves.spacing(12.0)].spacing(Space::Unrelated)
-}
-
-fn units(store: &Store) -> Units {
-    if store.files().in_1024s { Units::Binary } else { Units::Thousand }
 }
 
 /// How many files are known by name and from the inside, and what is done

@@ -10,7 +10,10 @@
 //! and names none. The launchers crate reads the system's own files with
 //! [`Launcher`], so both take the same keys and bounds.
 
+use super::adds::{AtSignIn, FileAction, Notice, Search, Shortcut};
+use super::fonts::Fonts;
 use super::opens::{Opens, OwnType};
+use super::settings::SettingsPage;
 use super::*;
 use crate::unseen::{hides_characters, seen};
 
@@ -103,7 +106,7 @@ pub fn check_launcher_id(id: &str) -> Result<(), String> {
 }
 
 /// A name with characters that nobody sees could pass for another app's.
-fn check_name(text: &str) -> Result<(), String> {
+pub(super) fn check_name(text: &str) -> Result<(), String> {
     check_line(text, NAME_MAX)?;
     if hides_characters(text) {
         return Err(format!("`{}` holds a character that does not show", text.escape_debug()));
@@ -134,6 +137,24 @@ pub struct Entries {
     /// The types of files it brings, at most
     /// [`TYPES_MAX`](opens::TYPES_MAX).
     pub types: Vec<OwnType>,
+    /// The fonts it brings for every program (ADR 1313).
+    pub fonts: Option<Fonts>,
+    /// Its pages in Settings, at most
+    /// [`PAGES_MAX`](super::settings::PAGES_MAX) (ADR 1273).
+    pub settings: Vec<SettingsPage>,
+    /// Its lines in the menu of files, at most
+    /// [`FILE_ACTIONS_MAX`](super::adds::FILE_ACTIONS_MAX).
+    pub file_actions: Vec<FileAction>,
+    /// That it can start at sign-in.
+    pub start: Option<AtSignIn>,
+    /// That it answers in the search.
+    pub search: Option<Search>,
+    /// Its kinds of notices, at most
+    /// [`NOTICES_MAX`](super::adds::NOTICES_MAX).
+    pub notices: Vec<Notice>,
+    /// The keys it asks to have everywhere, at most
+    /// [`SHORTCUTS_MAX`](super::adds::SHORTCUTS_MAX).
+    pub shortcuts: Vec<Shortcut>,
 }
 
 /// An app as the desktop's menus show it.

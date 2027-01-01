@@ -12,7 +12,7 @@
 //!
 //! What works a window or starts an app is done for the person alone, so
 //! such a request names the last thing they did, by the serial of its
-//! event ([`Told::person_serial`]): a key or a button in one of the
+//! event (`person.rs`): a key or a button in one of the
 //! desktop's surfaces, a key of the desktop's own, or what their screen
 //! reader did, whose serial is 0. Where the person presses a button and
 //! nothing happens, look there first.
@@ -32,10 +32,10 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum, delegate_n
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 use window_protocols::client::{
     Global, IconWanted, NotSent, SceneTold, Shell, ShellArea, ShellAreaTold, ShellKeys,
-    ShellPressed, ShellRun, ShellScene, ShellSurface, ShellTold, ShellWindows, SurfaceTold,
-    Wallpaper,
+    ShellPressed, ShellRun, ShellScene, ShellShots, ShellSurface, ShellTold, ShellWindows,
+    ShotsTold, SurfaceTold, Wallpaper,
 };
-use window_protocols::shell::How;
+use window_protocols::shell::{How, LENGTH_MOST, When};
 
 use super::Told;
 use super::access::not_sent;
@@ -57,9 +57,6 @@ const SCREENS_MOST: usize = 16;
 /// such as `HDMI-A-1`, is far shorter.
 const SCREEN_NAME_MOST: usize = 32;
 
-/// The serial of what the screen reader did, which no event has.
-const ACT: u32 = 0;
-
 /// The desktop's objects, on a connection that has them.
 #[derive(Debug)]
 pub(super) struct Desk {
@@ -67,9 +64,10 @@ pub(super) struct Desk {
     windows: ShellWindows,
     keys: ShellKeys,
     area: ShellArea,
+    /// The bar of the pictures of the screen.
+    shots: ShellShots,
     /// How many batches of the windows were taken as events.
     listed: u64,
-    did: Did,
     /// The scene of each screen that has one.
     scenes: BTreeMap<ScreenId, Scene>,
 }
@@ -101,24 +99,6 @@ impl Scene {
         }
         self.object.set_ground(step.ground)?;
         self.object.commit(step.duration_ms)
-    }
-}
-
-/// What the person last did that was no key or button in one of the
-/// desktop's surfaces, as a key that the window server kept or their screen
-/// reader's act: its serial, and that of the last key or button then.
-#[derive(Clone, Copy, Debug, Default)]
-struct Did(Option<(u32, Option<u32>)>);
-
-impl Did {
-    /// The serial of the last thing the person did, with `last` that of the
-    /// last key or button in the surfaces.
-    fn serial(self, last: Option<u32>) -> u32 {
-        match self.0 {
-            // Nothing of the surfaces' came after it.
-            Some((serial, then)) if then == last => serial,
-            _ => last.unwrap_or(ACT),
-        }
     }
 }
 
@@ -175,8 +155,8 @@ impl Drop for Output {
 
 impl Desk {
     /// Binds the desktop's object from `global`, and asks for its windows,
-    /// its keys and the notification area: from then on the keys and the
-    /// notifications are the app's to answer and to show.
+    /// its keys, the notification area and the bar of the pictures of the
+    /// screen: from then on these are the app's to answer and to show.
     pub(super) fn bind(
         backend: &Backend,
         registry: &wl_registry::WlRegistry,
@@ -184,8 +164,9 @@ impl Desk {
     ) -> Result<Desk, NotSent> {
         let shell = Shell::bind(backend, &registry.id(), global)?;
         let (windows, keys, area) = (shell.windows()?, shell.keys()?, shell.area()?);
-        let (listed, did, scenes) = (0, Did::default(), BTreeMap::new());
-        Ok(Desk { shell, windows, keys, area, listed, did, scenes })
+        let shots = shell.shots()?;
+        let (listed, scenes) = (0, BTreeMap::new());
+        Ok(Desk { shell, windows, keys, area, shots, listed, scenes })
     }
 
     /// Moves the windows of `screen`, whose `wl_output` is `output`, as
@@ -297,6 +278,11 @@ impl Told {
         let made = made.map_err(not_sent)?;
         made.lie(panel.place).map_err(not_sent)?;
         made.behave(panel.keyboard, panel.backdrop, panel.dismiss).map_err(not_sent)?;
+        if panel.unshared {
+            // As large as a panel can be, so that it holds at any size.
+            let all = (0, 0, LENGTH_MOST, LENGTH_MOST);
+            made.leave_out(&[(all, When::Shared)]).map_err(not_sent)?;
+        }
         Ok(made)
     }
 
@@ -359,27 +345,6 @@ impl Told {
         let panel =
             window.panel().ok_or(PlatformError::Lacks("a panel's keyboard for a window"))?;
         panel.leave_keyboard().map_err(not_sent)
-    }
-
-    /// The serial of the last thing the person did.
-    pub(super) fn person_serial(&self) -> u32 {
-        let did = self.desk.as_ref().map_or_default(|desk| desk.did);
-        did.serial(self.primary.last_input())
-    }
-
-    /// The person did what has `serial`, which was no key or button in one
-    /// of the app's surfaces.
-    fn person_did(&mut self, serial: u32) {
-        let last = self.primary.last_input();
-        if let Some(desk) = &mut self.desk {
-            desk.did = Did(Some((serial, last)));
-        }
-    }
-
-    /// The person's screen reader did something in one of the app's
-    /// surfaces.
-    pub(super) fn reader_did(&mut self) {
-        self.person_did(ACT);
     }
 
     /// Asks the window server for `request`, for the person if `by_person`.
@@ -470,7 +435,7 @@ impl Told {
 
     /// Sends `request`, which is of the windows, the desktops or an app.
     fn ask_windows(&self, request: &ShellRequest) -> Result<Result<(), NotSent>, PlatformError> {
-        let Desk { shell, windows, area, .. } = self.desk()?;
+        let Desk { shell, windows, area, shots, .. } = self.desk()?;
         let serial = self.person_serial();
         let output = |screen: &ScreenId| Ok::<_, PlatformError>(self.output(*screen)?.id());
         Ok(match request {
@@ -503,6 +468,7 @@ impl Told {
             ShellRequest::NameDesktop(screen, desktop, name) => {
                 windows.name_desktop(&output(screen)?, *desktop, name)
             }
+            ShellRequest::Act(serial) => shell.act(*serial),
             ShellRequest::Launch { token, launcher, task, folder, how } => {
                 let task = task.as_deref().unwrap_or_default();
                 let folder = folder.as_deref().and_then(Path::to_str).unwrap_or_default();
@@ -515,12 +481,22 @@ impl Told {
                 let serial = if *how == How::Quiet { 0 } else { serial };
                 shell.run(*token, run, serial)
             }
+            ShellRequest::OpenFor { token, launcher, app, press } => {
+                let [app, press] = [app, press].map(|text| text.as_deref().unwrap_or_default());
+                shell.open_for(*token, launcher, app, press)
+            }
+            ShellRequest::OpenHere { token, launcher } => shell.open_here(*token, launcher, serial),
             ShellRequest::Say(words) => shell.say(words, false),
             ShellRequest::SayNow(words) => shell.say(words, true),
             ShellRequest::Notifications => area.get_notifications(),
             ShellRequest::Mark(name) => area.set_mark(name.unwrap_or_default()),
             ShellRequest::ShowClients => area.show_clients(serial),
+            ShellRequest::StopCapture(app) => area.stop_capture(app, serial),
             ShellRequest::TakePicture(of) => shell.take_picture(*of, serial),
+            ShellRequest::ChooseShot(choice) => shots.choose(*choice, serial),
+            ShellRequest::TakeShot => shots.take(serial),
+            ShellRequest::LeaveShot => shots.leave(serial),
+            ShellRequest::SaveShot(number) => shots.save(*number, serial),
             ShellRequest::Wallpaper { screen, desktop, picture, fade_ms } => {
                 let wallpaper = Wallpaper {
                     file: picture.file.as_fd(),
@@ -560,9 +536,18 @@ impl Told {
                 ShellTold::NotLaunched { token, why } => {
                     ShellEvent::Launched { token, refused: Some(why) }
                 }
+                ShellTold::OpensFor { token, pressed, activation } => {
+                    ShellEvent::OpensFor { token, pressed, activation }
+                }
                 ShellTold::Copy(copy) => ShellEvent::Copy(copy),
                 ShellTold::Pasted(outcome) => ShellEvent::Pasted(outcome),
                 ShellTold::Caret(caret) => ShellEvent::Caret(caret),
+                ShellTold::Acted { serial, outcome } => ShellEvent::Acted { serial, outcome },
+                ShellTold::Calls(connection) => {
+                    // Another connection comes when actionsd starts anew.
+                    let Some(connection) = connection.take() else { continue };
+                    ShellEvent::Calls(Handed::new(connection))
+                }
             };
             self.events.push_back(Event::Shell(event));
         }
@@ -573,6 +558,17 @@ impl Told {
                 }
                 ShellAreaTold::NoNotifications => ShellEvent::Notifications(None),
                 ShellAreaTold::Acting { names, more } => ShellEvent::Acting { names, more },
+                ShellAreaTold::Captures(apps) => ShellEvent::Captures(apps),
+            };
+            self.events.push_back(Event::Shell(event));
+        }
+        for told in desk.shots.told() {
+            let event = match told {
+                ShotsTold::Bar(screen, choices) => ShellEvent::ShotBar(Some((screen, choices))),
+                ShotsTold::NoBar => ShellEvent::ShotBar(None),
+                ShotsTold::Taken(taken) => ShellEvent::ShotTaken(taken),
+                ShotsTold::Saved(number, path) => ShellEvent::ShotSaved(number, path),
+                ShotsTold::PutAway(number) => ShellEvent::ShotPutAway(number),
             };
             self.events.push_back(Event::Shell(event));
         }
@@ -768,19 +764,6 @@ mod tests {
     }
 
     #[test]
-    fn the_last_that_the_person_did_is_what_a_request_is_asked_for() {
-        assert_eq!(Did::default().serial(None), ACT);
-        assert_eq!(Did::default().serial(Some(3)), 3);
-        // A key that the window server kept, after the button of 3.
-        let kept = Did(Some((5, Some(3))));
-        assert_eq!(kept.serial(Some(3)), 5);
-        assert_eq!(kept.serial(Some(7)), 7, "a button came after it");
-        // The screen reader's act before any key or button.
-        let read = Did(Some((ACT, None)));
-        assert_eq!((read.serial(None), read.serial(Some(9))), (ACT, 9));
-    }
-
-    #[test]
     fn a_panel_is_done_with_before_the_press_elsewhere_that_said_so() {
         let (panel, bar) = (WindowId(1), WindowId(2));
         let button = |window, pressed| {
@@ -809,6 +792,6 @@ mod tests {
         let mut told = Told::default();
         let asked = told.ask_shell(&ShellRequest::Clear, true);
         assert!(matches!(asked, Err(PlatformError::Lacks(_))), "{asked:?}");
-        assert_eq!(told.person_serial(), ACT, "the person has done nothing yet");
+        assert_eq!(told.person_serial(), 0, "the person has done nothing yet");
     }
 }

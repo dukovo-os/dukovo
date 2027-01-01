@@ -6,6 +6,7 @@
 
 #![forbid(unsafe_code)]
 
+mod code;
 mod pages;
 #[cfg(test)]
 mod previews;

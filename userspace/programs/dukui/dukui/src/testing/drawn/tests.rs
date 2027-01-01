@@ -225,6 +225,7 @@ fn a_table_a_check_box_and_the_names_of_a_grid_wrap_in_a_narrow_room() {
             [said("Played as"), said("Best"), said("Day")],
             [[said("Draw one, can be won"), said("1:42"), said("Monday, December 7")]],
         );
+        let table = table.into_element().accessible_name(said("Best"));
         let keys = grid([Length::Shrink, Length::Fixed(60.0)])
             .rows([[label("Turn over a leaf"), label("Space")]]);
         let boxes = [toggle(true, |_| Press::Save), toggle(true, |_| Press::Save).switch()];

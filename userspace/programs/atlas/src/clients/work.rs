@@ -368,7 +368,8 @@ impl Worker {
     }
 
     /// Asks docd and waits until the work has ended. It is stopped once the
-    /// client gave up its call.
+    /// client gave up its call. Once the person stopped every client it is
+    /// paused, and its row asks them whether it goes on.
     fn wait(&self, act: Act, items: Vec<Planned>, progress: &Progress) -> Result<End, Text> {
         let (mut news, mut jobs) = (self.docd.jobs(), Jobs::default());
         let mut steps = self.docd.work(Work {
@@ -401,7 +402,10 @@ impl Worker {
             while let Some(news) = news.wait(Duration::ZERO) {
                 jobs.hear(news);
             }
-            if progress.is_canceled() {
+            if progress.is_held() {
+                self.docd.tell(number, Saying::Pause);
+                return Err(t!("atlas-client-stopped"));
+            } else if progress.is_canceled() {
                 if !std::mem::replace(&mut stops, true) {
                     self.docd.tell(number, Saying::Stop);
                 }

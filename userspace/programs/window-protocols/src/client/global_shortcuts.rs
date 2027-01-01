@@ -3,7 +3,7 @@
 
 //! A program's side of `dukovo_global_shortcuts_v1` (ADR 1087): the
 //! shortcuts it proposes, and what the window server answers and sends
-//! when a key is pressed.
+//! when a key is pressed, or a button of the program's in Settings.
 
 use std::os::fd::OwnedFd;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -44,6 +44,8 @@ pub enum Told {
     Pressed(String),
     /// The key of the command, or one of its modifiers, was let go.
     Released(String),
+    /// The person pressed the command's button in Settings.
+    Run(String),
 }
 
 /// What the object heard since the program last looked.
@@ -68,6 +70,7 @@ impl ObjectData for Hears {
             }
             (PRESSED, [Argument::Str(Some(command))]) => Some(Told::Pressed(string(command))),
             (RELEASED, [Argument::Str(Some(command))]) => Some(Told::Released(string(command))),
+            (RUN, [Argument::Str(Some(command))]) => Some(Told::Run(string(command))),
             _ => None,
         };
         self.0.lock().unwrap_or_else(PoisonError::into_inner).extend(told);
@@ -166,6 +169,7 @@ mod tests {
             event(REFUSED, vec![words("shot"), Argument::Uint(Reason::Taken as u32)]),
             event(PRESSED, vec![words("quick")]),
             event(RELEASED, vec![words("quick")]),
+            event(RUN, vec![words("log.open")]),
             // A message of another shape is no event of this object.
             event(PRESSED, vec![Argument::Uint(1)]),
         ];
@@ -183,6 +187,7 @@ mod tests {
                 Told::Refused { command: "shot".to_owned(), reason: Reason::Taken },
                 Told::Pressed(quick.0.clone()),
                 Told::Released(quick.0),
+                Told::Run("log.open".to_owned()),
             ]
         );
     }

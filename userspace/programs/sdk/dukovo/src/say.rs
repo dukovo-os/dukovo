@@ -434,11 +434,11 @@ pub fn printable_code(line: &str) -> String {
 }
 
 /// `bytes` as a person reads a size, in the units disks and downloads are
-/// sold in: `999 B`, `52 kB`, `3.1 MB`, `450 MB`, `2.4 GB`.
+/// sold in: `999 B`, `52 KB`, `3.1 MB`, `450 MB`, `2.4 GB`.
 #[must_use]
 pub fn size_in_words(bytes: u64) -> String {
     const UNITS: [(u64, &str); 4] =
-        [(1000, "kB"), (1_000_000, "MB"), (1_000_000_000, "GB"), (1_000_000_000_000, "TB")];
+        [(1000, "KB"), (1_000_000, "MB"), (1_000_000_000, "GB"), (1_000_000_000_000, "TB")];
     if bytes < 1000 {
         return format!("{bytes} B");
     }
@@ -523,8 +523,8 @@ mod tests {
         for (bytes, said) in [
             (0, "0 B"),
             (999, "999 B"),
-            (1500, "2 kB"),
-            (52_000, "52 kB"),
+            (1500, "2 KB"),
+            (52_000, "52 KB"),
             (999_600, "1.0 MB"),
             (3_149_000, "3.1 MB"),
             (3_150_000, "3.2 MB"),

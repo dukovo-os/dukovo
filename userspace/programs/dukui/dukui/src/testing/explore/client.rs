@@ -292,6 +292,14 @@ impl Made {
     }
 }
 
+/// A size of the `size` type, twice as wide as high.
+fn sides(small: u64) -> Made {
+    Made::Map(vec![
+        ("width".to_owned(), Made::F64(small as f64 * 2.0)),
+        ("height".to_owned(), Made::F64(small as f64)),
+    ])
+}
+
 /// An item's head: its major type and its count in the shortest form. No
 /// argument made here is past 64 bits.
 fn head(to: &mut Vec<u8>, major: u8, count: u128) {
@@ -433,11 +441,23 @@ impl Maker<'_> {
             "key-code" => text(["KeyW", "Space", "ArrowLeft"][usize::try_from(small % 3).ok()?]),
             "decimal" => text(["0", "1", "-2.5", "1000000"][usize::try_from(small % 4).ok()?]),
             "url" => text("https://example.org/"),
+            "font-family" => {
+                text(["Noto Sans", "JetBrains Mono"][usize::try_from(small % 2).ok()?])
+            }
             "color" => text(["#000000", "#ff8800"][usize::try_from(small % 2).ok()?]),
             "point" | "vector" => Some(Made::Map(vec![
                 ("x".to_owned(), Made::F64(small as f64)),
                 ("y".to_owned(), Made::F64(self.below(8) as f64)),
             ])),
+            "size" => Some(sides(small)),
+            "rect" => Some(Made::Map(vec![
+                ("origin".to_owned(), self.builtin("point")?),
+                ("size".to_owned(), sides(small)),
+            ])),
+            "rich-text" => {
+                let word = WORDS[usize::try_from(small).ok()?];
+                text(&format!(r#"[{{"kind":"paragraph","words":[{{"text":"{word}"}}]}}]"#))
+            }
             _ => None,
         }
     }

@@ -12,6 +12,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use dukui::clipboard::ClipboardData;
+use dukui::format;
 use dukui::icon;
 use dukui::image::ImageKind;
 use dukui::layout::Size;
@@ -199,7 +200,7 @@ impl Preview {
 
     /// What people call what shows: the words of a place, or else its name.
     fn name(&self) -> Text {
-        let own = || Text::data(&names::shown(&self.item().name));
+        let own = || Text::data(&format::file_name(&self.item().name));
         self.known().map_or_else(own, Place::words)
     }
 
@@ -432,15 +433,14 @@ impl Preview {
     fn said(&self) -> Text {
         let common = self.common.get();
         let is_served = common.household().serves(self.item().inode(), || self.path());
-        names::read_out(self.item(), is_served, self.now, common.units())
+        names::read_out(self.item(), is_served, self.now)
     }
 
     /// What stands on the ground where the file is no picture.
     fn over(&self) -> Option<Element<PreviewCommand>> {
         let front = self.find.as_ref().and_then(Find::chosen);
-        let units = self.common.get().units();
         let text = parts::text_of::<Preview>(&self.peek, self.name(), front);
-        let holds = || parts::holds::<Preview>(&self.peek, self.name(), self.now, units);
+        let holds = || parts::holds::<Preview>(&self.peek, self.name(), self.now);
         if let Some(whole) = text.or_else(holds) {
             return Some(whole);
         }
@@ -450,13 +450,12 @@ impl Preview {
     /// The icon of the file with what is known of it beside it.
     fn card(&self) -> Option<Element<PreviewCommand>> {
         let item = self.item();
-        let units = self.common.get().units();
         let mut lines: Vec<Text> = Vec::new();
         let mut facts = Vec::new();
         match self.peek.seen() {
             // Most are there at once: a word would only flash by.
             Seen::Reading => return None,
-            Seen::Folder { .. } => lines = parts::of_folder(&self.peek, self.now, units),
+            Seen::Folder { .. } => lines = parts::of_folder(&self.peek, self.now),
             Seen::Inside(inside) => {
                 lines.push(self.kind());
                 facts.extend(inside::pairs(&inside.facts, self.now.date()));
@@ -534,11 +533,10 @@ impl Preview {
     /// "3 of 48 · Space closes", or what the file is where it is alone.
     fn line(&self) -> Text {
         let of = self.files.len();
-        let units = self.common.get().units();
         let holds = self.peek.inside().and_then(|inside| inside.holds);
         if let Some(holds) = holds {
             let bytes = self.item().size().unwrap_or(0);
-            return parts::packed(holds, bytes, units);
+            return parts::packed(holds, bytes);
         }
         if of == 1 {
             return self.kind();

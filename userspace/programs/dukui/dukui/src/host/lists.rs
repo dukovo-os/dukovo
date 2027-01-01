@@ -21,13 +21,14 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use dukui_platform::{KeyEvent as PlatformKey, Platform};
+use dukui_platform::{KeyEvent as PlatformKey, Platform, PointerEvent, PointerKind};
 use dukui_render::layer::{LayerId, Property};
 
 use crate::collection::{
-    Entry, EntryKey, Filled, Found, ListKind, ListSource, ListWidget, RowKind, Snapshot,
-    first_texts, with_field,
+    Apart, Entry, EntryKey, Filled, Found, ListKind, ListSource, ListWidget, Picture, Pictures,
+    RowKind, RowLook, Snapshot, first_texts, with_field,
 };
+use crate::context;
 use crate::controls::{Draft, draft_field};
 use crate::element::{Kind, Node};
 use crate::holders::component_in;
@@ -149,13 +150,17 @@ impl WindowHost {
             let children = self.fill_children(app, &node.children, path, owner, fresh);
             return Rc::new(Node { children, ..Node::clone(node) });
         }
-        let last = self.tree.list_mut(path).and_then(|widget| widget.snapshot().cloned());
+        let list_at = self.tree.list_mut(path);
+        let (last, hold) =
+            list_at.map_or((None, None), |widget| (widget.snapshot().cloned(), widget.holds()));
         let snapshot = match (fresh, last) {
             (false, Some(last)) => Some(last),
             (_, last) => {
                 let source = Rc::clone(&list.source);
                 app.runtime
-                    .with_component(owner, |component| source.read(component, last.as_ref()))
+                    .with_component(owner, |component| {
+                        source.read(component, last.as_ref(), hold.as_deref())
+                    })
                     .flatten()
             }
         };
@@ -187,6 +192,7 @@ impl WindowHost {
                     aids: None,
                     activations: Vec::new(),
                     busy: HashSet::new(),
+                    pictures: Rc::default(),
                     texts: Vec::new(),
                 }),
                 ..list.clone()
@@ -215,12 +221,32 @@ impl WindowHost {
         let renamed = widget.renamed_key().cloned();
         let renamed_at = widget.renamed_at();
         let items = items_of(source.as_ref(), &snapshot, &wanted);
+        let pictures = widget.pictures();
+        // The app cannot describe an item it no longer has.
+        let picture_of = |entry: &Entry, key: Option<&EntryKey>| -> Option<&Picture> {
+            match (entry, key?) {
+                (Entry::Item(index), EntryKey::Item(key)) if source.ended(&snapshot, *index) => {
+                    pictures.get(key)
+                }
+                _ => None,
+            }
+        };
         let (described, activations, busy) = app
             .runtime
             .with_component(owner, |component| {
                 let described = wanted
                     .iter()
-                    .map(|entry| {
+                    .zip(&keys)
+                    .map(|(entry, key)| {
+                        if let Some(picture) = picture_of(entry, key.as_ref()) {
+                            let look = Some(RowLook::ended());
+                            return Some((
+                                Rc::clone(&picture.row),
+                                picture.name.clone(),
+                                None,
+                                look,
+                            ));
+                        }
                         let name = match entry {
                             Entry::Item(index) => source.row_name(component, &snapshot, *index),
                             Entry::Header(_) => None,
@@ -265,6 +291,8 @@ impl WindowHost {
         let mut entries = Vec::with_capacity(wanted.len());
         let mut rows = Vec::with_capacity(wanted.len());
         let mut texts = Vec::new();
+        let steady = source.steady();
+        let mut taken = Pictures::new();
         let refusal = widget.rename_refusal().cloned();
         let finds_texts = source.renames().is_some() || source.selecting().draws_frames();
         for (((entry, kind), key), row) in wanted.iter().zip(kinds).zip(keys).zip(described) {
@@ -275,6 +303,9 @@ impl WindowHost {
             let names = if finds_texts { first_texts(&row, cells) } else { Vec::new() };
             let child = rows.len();
             entries.push(*entry);
+            if steady && let EntryKey::Item(key) = &key {
+                taken.insert(key.clone(), Picture { row: Rc::clone(&row), name: name.clone() });
+            }
             let renaming = draft.filter(|_| !renamed_busy).and_then(|draft| {
                 let (cell, held, words, selected) = draft;
                 let path = names.get(cell)?.as_ref()?;
@@ -312,7 +343,15 @@ impl WindowHost {
         }
         let children = self.fill_children(app, &rows, path, owner, fresh);
         let filled = ListKind {
-            filled: Some(Filled { snapshot, entries, aids, activations, busy, texts }),
+            filled: Some(Filled {
+                snapshot,
+                entries,
+                aids,
+                activations,
+                busy,
+                pictures: Rc::new(taken),
+                texts,
+            }),
             ..list.clone()
         };
         Rc::new(Node {
@@ -321,6 +360,84 @@ impl WindowHost {
             from_iterator: true,
             ..Node::clone(node)
         })
+    }
+
+    /// Tells the lists whose rows hold still whether the person has the menu
+    /// of a row open or drags something, which keeps the rows in place.
+    pub(super) fn engage_lists(&mut self) {
+        let drags = self.drag.dragging();
+        let focused = context::is_active(self.public);
+        let menu = self.surfaces.menu_owner().map(<[usize]>::to_vec);
+        let mut moved = Vec::new();
+        self.tree.each_list(|path, list| {
+            let menu = menu.as_ref().is_some_and(|at| at.starts_with(path) || path.starts_with(at));
+            if list.engage(drags || menu, focused) {
+                moved.push(path.to_vec());
+            }
+        });
+        for path in moved {
+            self.tree.relayout_at(&path);
+        }
+    }
+
+    /// Tells the lists whose rows hold still what the pointer does, which is
+    /// at `at` in the window, or over none of it.
+    pub(super) fn point_lists<P: Platform>(
+        &mut self,
+        app: &Common<P>,
+        event: &PointerEvent,
+        at: Option<Point>,
+    ) {
+        let mut steady = false;
+        self.tree.each_list(|_, list| steady |= list.source().steady());
+        if !steady {
+            return;
+        }
+        let over = match (event.kind, at) {
+            (PointerKind::Leave, _) | (_, None) => Vec::new(),
+            (_, Some(at)) => self.hit_at(at),
+        };
+        let down = match event.kind {
+            PointerKind::Button { pressed, .. } => Some(pressed),
+            _ => None,
+        };
+        let now = self.age(app);
+        let mut moved = Vec::new();
+        self.tree.each_list(|path, list| {
+            if list.note_pointer(over.iter().any(|over| over == path), down, now) {
+                moved.push(path.to_vec());
+            }
+        });
+        for path in moved {
+            self.tree.relayout_at(&path);
+        }
+    }
+
+    /// Tells the lists whose rows hold still that a finger came down or was
+    /// lifted on `chain`, the widgets it is on: a second tap is on the row
+    /// that had the first.
+    pub(super) fn touch_lists<P: Platform>(&mut self, app: &Common<P>, chain: &[Vec<usize>]) {
+        let now = self.age(app);
+        self.tree.each_list(|path, list| {
+            if chain.iter().any(|at| at.starts_with(path)) {
+                list.note_step(now);
+            }
+        });
+    }
+
+    /// Has the rows that hold still move on, but those of the list that has
+    /// what is at `path`: the person types or presses there, which may be to
+    /// ask for other rows.
+    pub(super) fn let_lists_go(&mut self, at: Option<&[usize]>) {
+        let mut moved = Vec::new();
+        self.tree.each_list(|path, list| {
+            if at.is_none_or(|at| !at.starts_with(path)) && list.let_go() {
+                moved.push(path.to_vec());
+            }
+        });
+        for path in moved {
+            self.tree.relayout_at(&path);
+        }
     }
 
     /// Sends the commands the window's lists and scrolls have to send: the
@@ -360,7 +477,8 @@ impl WindowHost {
     }
 
     /// Has each list that `cx.reveal` or `cx.scroll_to_row` named scroll to
-    /// the row it named, at its next layout.
+    /// the row it named, and each text to read to the block, at its next
+    /// layout.
     pub(super) fn reveal_rows<P: Platform>(&mut self, app: &mut Common<P>) {
         let asks = app.runtime.take_reveal_asks(self.root);
         let Some(view) = self.view.clone() else { return };
@@ -369,6 +487,10 @@ impl WindowHost {
                 log::debug(format_args!("cx.reveal({list:?}, {key:?}) names nothing shown"));
                 continue;
             };
+            if self.tree.reveal_block(&path, &key) {
+                self.tree.relayout_at(&path);
+                continue;
+            }
             let Some(widget) = self.tree.list_mut(&path) else {
                 log::debug(format_args!("cx.reveal({list:?}, {key:?}) names no list"));
                 continue;
@@ -785,6 +907,8 @@ fn wrapped(
         read_as_one: kind.reads_as_one() && !renaming,
         accessible_name: name,
         description: row.wrapped().modifiers.description.clone(),
+        // The controls of an item that is gone take nothing.
+        still: kind.apart() == Apart::Ended,
         ..Modifiers::default()
     };
     Rc::new(Node {
@@ -816,4 +940,101 @@ fn named_within(
         node = &node.children[0];
     }
     Some(path)
+}
+
+/// Where a test looks for a row it has not seen described.
+#[cfg(feature = "testing")]
+impl WindowHost {
+    /// Has the first list that holds an item whose `.row_name` is `named`
+    /// scroll to it. An item its section's fold hides is not one, as the
+    /// person cannot see it. Returns whether there is such an item.
+    pub(crate) fn seek_named_row<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        named: impl Fn(&str) -> bool,
+    ) -> bool {
+        let translations = Rc::clone(&self.tree.env().translations);
+        for (path, owner, list) in self.lists_of_view(app) {
+            let Some(widget) = self.tree.list_mut(&path) else { continue };
+            let Some(snapshot) = widget.snapshot().cloned() else { continue };
+            let source = Rc::clone(&list.source);
+            if !source.names_rows() {
+                continue;
+            }
+            let found = app.runtime.with_component(owner, |component| {
+                (0..snapshot.len).find(|index| {
+                    !widget.folded_away(*index)
+                        && source
+                            .row_name(component, &snapshot, *index)
+                            .is_some_and(|words| named(&translations.format(&words)))
+                })
+            });
+            if let Some(index) = found.flatten() {
+                widget.reveal_key(source.key(&snapshot, index), false);
+                self.tree.relayout_at(&path);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Has the `list`th list of the view, counted from 0, scroll to its
+    /// item `from`, or the next that no fold hides. Returns the item to ask
+    /// for next, which is a part of a view further on, or `None` when the
+    /// list has no item from `from` on.
+    pub(crate) fn seek_item<P: Platform>(
+        &mut self,
+        app: &mut Common<P>,
+        list: usize,
+        from: usize,
+    ) -> Option<usize> {
+        let (path, _, kind) = self.lists_of_view(app).into_iter().nth(list)?;
+        let widget = self.tree.list_mut(&path)?;
+        let snapshot = widget.snapshot()?.clone();
+        let index = (from..snapshot.len).find(|index| !widget.folded_away(*index))?;
+        widget.reveal_key(kind.source.key(&snapshot, index), false);
+        // Fewer than the rows described, so none is stepped over.
+        let next = index + (widget.wanted().len() / 2).max(1);
+        self.tree.relayout_at(&path);
+        Some(next)
+    }
+
+    /// How many lists the view has.
+    pub(crate) fn list_count<P: Platform>(&mut self, app: &mut Common<P>) -> usize {
+        self.lists_of_view(app).len()
+    }
+
+    /// Each list of the view, with its path and the component whose view
+    /// it is in, in view order.
+    fn lists_of_view<P: Platform>(
+        &self,
+        app: &Common<P>,
+    ) -> Vec<(Vec<usize>, InstanceId, ListKind)> {
+        fn walk(
+            node: &Node,
+            owner: InstanceId,
+            path: &mut Vec<usize>,
+            found: &mut Vec<(Vec<usize>, InstanceId, ListKind)>,
+        ) {
+            if let Kind::Widget(kind) = &node.kind {
+                let kind: &dyn Any = kind.as_ref();
+                if let Some(list) = kind.downcast_ref::<ListKind>() {
+                    found.push((path.clone(), owner, list.clone()));
+                    return;
+                }
+            }
+            let owner = component_in(node, owner);
+            for (index, child) in node.children.iter().enumerate() {
+                path.push(index);
+                walk(child, owner, path, found);
+                path.pop();
+            }
+        }
+        let mut found = Vec::new();
+        if let Some(view) = &self.view {
+            walk(view, self.root, &mut Vec::new(), &mut found);
+        }
+        found.retain(|(_, owner, _)| app.runtime.has_instance(*owner));
+        found
+    }
 }

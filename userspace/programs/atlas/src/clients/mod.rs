@@ -31,7 +31,7 @@ use dukui::{ActsOn, ClientApp, Origin};
 use file_kit::drives::Drive;
 use file_kit::kinds;
 use file_kit::list::What;
-use file_kit::names::{Name, shown};
+use file_kit::names::Name;
 use file_kit::places::{Place, Where};
 use file_kit::reach::Reach;
 use file_kit::work::{Failure, wait_for};
@@ -279,7 +279,7 @@ impl Files {
         let home = common.places().home();
         let short =
             if is_in(path, home) { format!("~{}", &path[home.len()..]) } else { path.into() };
-        Text::data(&shown(&short))
+        Text::data(&format::file_name(&short))
     }
 
     /// The path of the folder that the file `id` is in, or was in before it
@@ -489,7 +489,10 @@ impl Model for Files {
         match command {
             FilesCommand::Open { file } => {
                 if let Some((_, app)) = self.opener(*file) {
-                    on.text(t!("atlas-client-card-opens-with"), Text::data(&shown(&app)));
+                    on.text(
+                        t!("atlas-client-card-opens-with"),
+                        Text::data(&format::file_name(&app)),
+                    );
                 }
             }
             FilesCommand::Rename { file, .. } => {
@@ -631,7 +634,10 @@ impl Names<FileId> for Files {
         let (path, name) = self.of(*id, |known| (known.path.clone(), known.name().to_owned()))?;
         let places = self.common.get();
         let place = places.places().place(&path);
-        Some(place.map_or_else(|| Text::data(&shown(&name)), |_| places.places().words(&path)))
+        Some(place.map_or_else(
+            || Text::data(&format::file_name(&name)),
+            |_| places.places().words(&path),
+        ))
     }
 }
 

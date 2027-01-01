@@ -59,12 +59,9 @@ impl Transform {
     #[must_use]
     pub fn clamped_to(&self, content: Size, frame: Size) -> Transform {
         let axis = |offset: f64, content: f64, frame: f64| {
-            let scaled = content * self.scale;
-            if scaled <= frame {
-                return 0.0;
-            }
-            let reach = (scaled - frame) / 2.0;
-            offset.clamp(-reach, reach)
+            let reach = (content * self.scale - frame) / 2.0;
+            // A scale that is no number has no edges to hold to either.
+            if reach > 0.0 { offset.clamp(-reach, reach) } else { 0.0 }
         };
         Transform {
             offset: Vector::new(
@@ -142,5 +139,7 @@ mod tests {
         assert_eq!(clamped.offset, Vector::new(200.0, -20.0));
         let small = Transform { offset: Vector::new(40.0, 40.0), scale: 0.5, rotation: 0.0 };
         assert_eq!(small.clamped_to(content, frame).offset, Vector::new(0.0, 0.0));
+        let none = Transform { scale: f64::NAN, ..wide };
+        assert_eq!(none.clamped_to(content, frame).offset, Vector::new(0.0, 0.0));
     }
 }

@@ -52,7 +52,7 @@ The app ran 6 percent slower for being watched
 What took longest
 ";
     assert!(said.starts_with(expected), "{said}");
-    assert!(said.contains("  18.6 ms      2 ×  file.read             401 kB /users/"), "{said}");
+    assert!(said.contains("  18.6 ms      2 ×  file.read             401 KB /users/"), "{said}");
     assert!(said.contains("notes.db  src/store.rs:44\n"), "{said}");
     assert!(said.contains("src/library.rs:131"), "{said}");
     let late = said.split("Late frames\n").nth(1).unwrap();

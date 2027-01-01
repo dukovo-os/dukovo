@@ -30,13 +30,16 @@ title() { case $1 in
   text) echo Text ;;
   fields) echo Fields ;;
   code) echo Editor of code ;;
+  reading) echo Text to read ;;
   choices) echo Choices ;;
   sliders) echo Sliders and progress ;;
   display) echo Display ;;
   numbers) echo Numbers and plates ;;
+  charts) echo Charts ;;
   lists) echo Lists ;;
   files) echo File views ;;
   containers) echo Containers ;;
+  work) echo Work and Time ;;
   bars) echo Bars and overlays ;;
   drawing) echo Drawing ;;
   games) echo Games ;;
@@ -92,19 +95,22 @@ pub fn make_disk(ctx: &Ctx, disk: &Disk, path: &Path) -> Result<(), String> {
 }
 
 /// The page names the gallery has, in the sidebar's order.
-const PAGES: [&str; 15] = [
+const PAGES: [&str; 18] = [
     "welcome",
     "buttons",
     "text",
     "fields",
     "code",
+    "reading",
     "choices",
     "sliders",
     "display",
     "numbers",
+    "charts",
     "lists",
     "files",
     "containers",
+    "work",
     "bars",
     "drawing",
     "games",

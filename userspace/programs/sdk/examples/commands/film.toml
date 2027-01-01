@@ -1,0 +1,25 @@
+format = 1
+prefix = "film"
+
+[commands.record]
+description = "Records a window."
+uses = ["screen.capture"]
+
+[commands.go-on]
+description = "Goes on with the window recorded last."
+uses = ["screen.capture"]
+
+[commands.take-picture]
+description = "Takes a picture of a screen or a part of it."
+uses = ["screen.capture"]
+
+[internal.recording]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.ended]
+args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }]
+
+[internal.taken]
+args = [{ name = "value", type = "native" }]
+value = "value"

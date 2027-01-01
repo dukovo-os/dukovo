@@ -4,18 +4,13 @@
 //! The order of names in the person's language, with numbers by their
 //! value: "page 2" stands before "page 10".
 //!
-//! The order is ICU4X's collator's. A sort key is made once for each name,
+//! The order is DukUI's `format::sort_key`. A key is made once for each name,
 //! where the folder is read, and compared as bytes from then on: comparing
-//! two names with the collator costs many times as much, and a folder of
+//! two names in the language costs many times as much, and a folder of
 //! 100,000 files is sorted on a press of a header.
 
-use std::sync::Arc;
-
+use dukui::format;
 use icu_casemap::CaseMapperBorrowed;
-use icu_collator::options::CollatorOptions;
-use icu_collator::preferences::CollationNumericOrdering;
-use icu_collator::{CollatorBorrowed, CollatorPreferences};
-use icu_locale_core::Locale;
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
 use icu_properties::{CodePointMapData, CodePointSetData, props::Alphabetic};
@@ -23,8 +18,8 @@ use icu_properties::{CodePointMapData, CodePointSetData, props::Alphabetic};
 /// The person's language, for the order of names and for finding them.
 #[derive(Clone, Debug)]
 pub struct Language {
-    /// ICU4X's collator, which is missing only if its data is.
-    collator: Option<Arc<CollatorBorrowed<'static>>>,
+    /// Its tag, such as `de-DE`.
+    tag: String,
     /// Whether "I" and "i" are the capitals of two letters, as in Turkish.
     turkic: bool,
 }
@@ -34,13 +29,8 @@ impl Language {
     /// not read.
     #[must_use]
     pub fn new(tag: &str) -> Language {
-        let locale = Locale::try_from_str(tag).unwrap_or(Locale::UNKNOWN);
-        let turkic = matches!(locale.id.language.as_str(), "tr" | "az");
-        let mut preferences = CollatorPreferences::from(&locale);
-        preferences.numeric_ordering = Some(CollationNumericOrdering::True);
-        let collator =
-            CollatorBorrowed::try_new(preferences, CollatorOptions::default()).ok().map(Arc::new);
-        Language { collator, turkic }
+        let turkic = matches!(tag.split('-').next(), Some("tr" | "az"));
+        Language { tag: tag.to_owned(), turkic }
     }
 
     /// The language of this window's person.
@@ -53,14 +43,7 @@ impl Language {
     /// that order.
     #[must_use]
     pub fn sort_key(&self, name: &str) -> Vec<u8> {
-        let mut key = Vec::with_capacity(name.len() * 2);
-        match &self.collator {
-            Some(collator) => {
-                let Ok(()) = collator.write_sort_key_to(name, &mut key);
-            }
-            None => key.extend_from_slice(name.as_bytes()),
-        }
-        key
+        format::sort_key_in(name, &self.tag).into_bytes()
     }
 
     /// The heading `name` stands under when names are grouped: its first

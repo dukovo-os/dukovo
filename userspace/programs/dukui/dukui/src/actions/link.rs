@@ -9,7 +9,9 @@
 //! two meet in [`Mail`]: the UI thread is woken when something was heard,
 //! and takes it in its next turn. The first message of each side is its
 //! hello, with the version of the protocol, and the service speaks after
-//! it heard the app's.
+//! it heard the app's. One that is older than the app's DukUI answers with a
+//! lower version, and is told nothing that this one does not have
+//! ([`Link::version`]).
 //!
 //! A connection ends when the service hangs up, when a frame does not read
 //! or the service speaks another version, and when it leaves more than
@@ -90,6 +92,8 @@ struct Waiting {
     /// How many bytes of those, and of the ones it has taken up, are not
     /// written.
     unwritten: usize,
+    /// The version of the protocol that the service said it speaks.
+    version: Option<u32>,
     /// The app is done with the connection.
     let_go: bool,
     over: Option<Over>,
@@ -114,10 +118,11 @@ impl Mail {
         self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts what `heard` in `bytes` more bytes for the UI thread to take.
-    fn put(&self, heard: Vec<ToApp>, bytes: usize) {
+    /// Puts what `ear` heard in `bytes` more bytes for the UI thread to take.
+    fn put(&self, ear: &Ear, heard: Vec<ToApp>, bytes: usize) {
         let mut waiting = self.locked();
         waiting.untaken += bytes;
+        waiting.version = ear.greeted;
         if !heard.is_empty() {
             waiting.heard.extend(heard);
             drop(waiting);
@@ -136,8 +141,8 @@ impl Mail {
 #[derive(Default)]
 struct Ear {
     frames: Frames<ToApp>,
-    /// The service said its hello.
-    greeted: bool,
+    /// The version the service said in its hello.
+    greeted: Option<u32>,
 }
 
 impl Ear {
@@ -153,18 +158,18 @@ impl Ear {
         let mut heard = Vec::new();
         while let Some(message) = self.frames.message().map_err(|fault| fault.to_string())? {
             match message {
-                ToApp::Hello { version } if self.greeted => {
+                ToApp::Hello { version } if self.greeted.is_some() => {
                     return Err(format!("a second hello, of version {version}"));
                 }
                 ToApp::Hello { version } if (1..=VERSION).contains(&version) => {
-                    self.greeted = true;
+                    self.greeted = Some(version);
                 }
                 ToApp::Hello { version } => {
                     return Err(format!(
                         "version {version} of the protocol, and the app speaks up to {VERSION}"
                     ));
                 }
-                _ if !self.greeted => return Err("a message before its hello".to_owned()),
+                _ if self.greeted.is_none() => return Err("a message before its hello".to_owned()),
                 message => heard.push(message),
             }
         }
@@ -208,6 +213,11 @@ impl Link {
             self.nudge();
         }
         heard.into()
+    }
+
+    /// The version of the protocol that both speak, once the service said it.
+    pub(crate) fn version(&self) -> Option<u32> {
+        self.mail.locked().version
     }
 
     /// Why the connection is over, once it is. What was heard before is
@@ -257,12 +267,12 @@ pub(crate) struct Far {
 #[cfg(any(test, feature = "testing"))]
 impl Far {
     /// A connection and its other end, on which the service has said its
-    /// hello.
-    pub(crate) fn pair(app: Waker) -> (Link, Far) {
+    /// hello, with this version of the protocol.
+    pub(crate) fn pair(app: Waker, version: u32) -> (Link, Far) {
         let mail = Mail::new(app);
         let mut far =
             Far { mail: Arc::clone(&mail), ear: Ear::default(), frames: Frames::default() };
-        far.say(&ToApp::Hello { version: VERSION });
+        far.say(&ToApp::Hello { version });
         (Link { mail, carrier: None }, far)
     }
 
@@ -270,7 +280,7 @@ impl Far {
     pub(crate) fn say(&mut self, message: &ToApp) {
         let bytes = frame(message).unwrap();
         match self.ear.hear(&bytes) {
-            Ok(heard) => self.mail.put(heard, bytes.len()),
+            Ok(heard) => self.mail.put(&self.ear, heard, bytes.len()),
             Err(why) => self.mail.end(Over::Fault(why)),
         }
     }
@@ -404,7 +414,7 @@ mod tests {
         assert!(unread(&u32::MAX.to_le_bytes()).contains("bytes, and at most"));
         assert_eq!(unread(&framed(&cancel(1))), "a message before its hello");
         let twice = [framed(&hello()), framed(&hello())].concat();
-        assert_eq!(unread(&twice), "a second hello, of version 1");
+        assert_eq!(unread(&twice), format!("a second hello, of version {VERSION}"));
         for version in [0, VERSION + 1] {
             let why = unread(&framed(&ToApp::Hello { version }));
             assert!(why.contains(&format!("version {version} of the protocol")), "{why}");
@@ -438,7 +448,8 @@ mod tests {
     fn an_app_that_takes_nothing_has_the_service_wait_and_loses_nothing() {
         let (link, mut service, mut events) = connected();
         service.set_nonblocking(true).unwrap();
-        let client = Client { number: 1, name: "Terminal's client".into(), app: None };
+        let client =
+            Client { number: 1, name: "Terminal's client".into(), app: None, key: "7f".into() };
         let query = Watched {
             number: client.number,
             query: "x".repeat(1 << 20),

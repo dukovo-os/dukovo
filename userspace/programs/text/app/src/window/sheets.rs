@@ -3,8 +3,8 @@
 
 //! The questions the window asks over itself (drawings 02 and 06).
 
+use dukui::format;
 use dukui::prelude::*;
-use file_kit::names::{self, Units};
 
 use super::{Editor, EditorCommand};
 use crate::content::Holds;
@@ -26,13 +26,13 @@ impl Editor {
     }
 
     fn which_part(&self, huge: Huge) -> Dialog<EditorCommand> {
-        let size = |bytes| names::size(bytes, Units::Thousand);
-        let title = t!("text-ask-part", name = self.doc.name(), size = size(huge.size));
+        let title =
+            t!("text-ask-part", name = self.doc.name(), size = format::file_size(huge.size));
         let why =
             if huge.size > HUGE { t!("text-ask-part-huge") } else { t!("text-ask-part-full") };
-        let needs = size(huge.needs());
+        let needs = format::file_size(huge.needs());
         let memory = match huge.free {
-            Some(free) => t!("text-ask-part-memory", needs = needs, free = size(free)),
+            Some(free) => t!("text-ask-part-memory", needs = needs, free = format::file_size(free)),
             None => t!("text-ask-part-needs", needs = needs),
         };
         task_dialog(title)

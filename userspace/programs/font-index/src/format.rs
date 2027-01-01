@@ -6,7 +6,7 @@
 //! lays the file out).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use crate::{Face, Index, IndexError, Style, VERSION};
@@ -74,7 +74,9 @@ fn file_name(file: &Path) -> String {
 #[derive(Default)]
 struct Strings {
     bytes: Vec<u8>,
-    starts: HashMap<Vec<u8>, u32>,
+    /// Not a map that hashes, which asks the system for random numbers: the
+    /// process that indexes a bundle's fonts as it is installed has none.
+    starts: BTreeMap<Vec<u8>, u32>,
 }
 
 impl Strings {

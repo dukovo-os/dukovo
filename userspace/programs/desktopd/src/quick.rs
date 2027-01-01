@@ -29,6 +29,7 @@ use dukui::prelude::*;
 use dukui::shell::ScreenId;
 use dukui::{Attributes, ModelCommands, Sender};
 use file_work::drives::{self, Drive};
+use launchers::which::Apps;
 use serde_json::{Value, json};
 use settings_file::before::{self, Kept};
 use settings_file::desktop::{Desktop, TILES, Whose};
@@ -40,7 +41,7 @@ use sysapi::poll::{PollFd, poll};
 use sysapi::time::monotonic_ns;
 
 use crate::desk::{Desk, DeskCommand, Follows};
-use crate::machine::{Card, cards, costs, uses};
+use crate::machine::{Card, Named, cards, costs, uses};
 use crate::notes::Notes;
 use crate::text::english;
 use crate::{log, session};
@@ -347,6 +348,10 @@ pub struct Sources {
     pub cards: PathBuf,
     /// The kernel's processes.
     pub processes: PathBuf,
+    /// The launchers of the system's programs, and the folders of bundles.
+    pub launchers: PathBuf,
+    /// Where bundles are installed.
+    pub applications: Vec<PathBuf>,
     /// The person's home folder, where what a switch replaced is kept.
     pub home: PathBuf,
 }
@@ -373,6 +378,11 @@ impl Sources {
             desktop: places.home.join(settings_file::desktop::PERSONAL),
             cards: at("/kernel/class/net", "net"),
             processes: at("/processes", "processes"),
+            launchers: places.launchers.clone(),
+            applications: vec![
+                at("/applications", "system-applications"),
+                places.home.join("applications"),
+            ],
             home: places.home.clone(),
         }
     }
@@ -528,7 +538,7 @@ pub enum QuickCommand {
     /// Copy this day's date.
     CopyDate(Date),
     /// What used the most power.
-    Uses(Vec<(String, u8)>),
+    Uses(Vec<(Named, u8)>),
 }
 
 impl Commands for QuickCommand {
@@ -649,7 +659,7 @@ pub struct Quick {
     /// The list of the volumes, and the screen it opened on.
     listed: Option<(ScreenId, WindowId)>,
     said: BTreeMap<Asker, Text>,
-    uses: Vec<(String, u8)>,
+    uses: Vec<(Named, u8)>,
     writes: Writes,
 }
 
@@ -771,7 +781,7 @@ impl Quick {
 
     /// What used the most power, each with its share in percent.
     #[must_use]
-    pub fn uses(&self) -> &[(String, u8)] {
+    pub fn uses(&self) -> &[(Named, u8)] {
         &self.uses
     }
 
@@ -1022,11 +1032,15 @@ impl Quick {
     fn count_uses(&mut self, cx: &mut ModelCx<Quick>) {
         self.uses.clear();
         let processes = self.sources.processes.clone();
+        let launchers = self.sources.launchers.clone();
+        let applications = self.sources.applications.clone();
         cx.spawn_blocking(
             move || {
-                let before = costs(&processes);
+                let (apps, passed) = Apps::read(&launchers, applications);
+                passed.iter().for_each(|why| log::say(why));
+                let before = costs(&processes, &apps);
                 thread::sleep(COUNTS_FOR);
-                uses(&before, &costs(&processes))
+                uses(&before, &costs(&processes, &apps))
             },
             QuickCommand::Uses,
         )
@@ -1063,7 +1077,7 @@ fn shown(words: &str) -> String {
     words.chars().filter(|c| !c.is_control()).take(WORDS_MOST).collect()
 }
 
-fn answer(socket: &Path, line: &str, what: Text) -> Result<String, Text> {
+pub(crate) fn answer(socket: &Path, line: &str, what: Text) -> Result<String, Text> {
     match Answer::decode(&session::line(socket, line, what.clone())?) {
         Answer::Done(words) => Ok(shown(&words)),
         Answer::Refused(why) => {

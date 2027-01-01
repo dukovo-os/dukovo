@@ -470,6 +470,13 @@ impl<P: Platform> AppHost<P> {
         self.app.runtime.power_changed(self.app.switches.power(power));
     }
 
+    /// The app's pictures, which a test gives the bytes of those from the
+    /// web.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn pictures(&self) -> &crate::image::Pictures {
+        &self.app.shared.pictures
+    }
+
     /// The machine's network is `network` now, as [`AppHost::power_is`]
     /// takes its power.
     pub(crate) fn network_is(&mut self, network: Network) {

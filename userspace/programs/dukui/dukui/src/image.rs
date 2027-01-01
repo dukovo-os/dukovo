@@ -9,7 +9,7 @@
 //! and decoded on the CPU pool at the size it is shown, kept in the app's
 //! one cache, and its waiting widgets laid out again once it arrives. A
 //! file is read through its [`FileRef`] (`file.rs`) by the loading seam
-//! here, which a picture on the web comes through with Phase 27.
+//! here; a picture from the web is fetched by `image/web.rs`.
 
 use std::fmt;
 use std::rc::Rc;
@@ -23,9 +23,11 @@ use crate::{FileErrorKind, FileRef, Reason, Text};
 
 mod animation;
 pub(crate) mod pictures;
+mod web;
 
 pub(crate) use animation::{Animation, Play};
 pub(crate) use pictures::{DEFAULT_BUDGET, Failure, Lookup, Nearness, Pictures, Shown};
+pub(crate) use web::WebFailure;
 
 /// Says where a picture comes from. Two sources are equal when they name the
 /// same picture: the same held pixels, or the same name.
@@ -43,6 +45,8 @@ pub(crate) enum Source {
     Loaded(Rc<dyn Load>),
     /// A picture that DukUI draws itself, at the size it is shown.
     Drawn(Rc<dyn Draw>),
+    /// A picture at an address on the web.
+    Web(Arc<str>),
 }
 
 /// The loading seam: how DukUI reads a source that is neither held nor
@@ -106,6 +110,30 @@ impl ImageSource {
         ImageSource(Source::Loaded(Rc::new(FilePicture::new(file.clone()))))
     }
 
+    /// The picture at `address`, which DukUI fetches and keeps: an `https`
+    /// address of a PNG, JPEG, GIF or WebP file of 8 MiB at most, on the
+    /// internet. Making one reaches nothing; it is fetched when a view
+    /// shows it, once, and kept in the app's cache of pictures. A picture
+    /// that moves shows its first frame.
+    ///
+    /// The app's manifest asks for `network.outbound`. Without it, for any
+    /// other address, and for one that leads to this computer or its
+    /// network, the picture's place says that it cannot be shown, and the
+    /// log says why. Nothing that names the person or the computer is sent,
+    /// but the server learns that the picture was looked at.
+    ///
+    /// ```
+    /// use dukui::prelude::*;
+    ///
+    /// let avatar = ImageSource::url("https://example.org/ada.png");
+    /// let picture: dukui::Picture<()> = image(avatar, Text::verbatim("Ada"));
+    /// # let _ = picture;
+    /// ```
+    #[must_use]
+    pub fn url(address: &str) -> ImageSource {
+        ImageSource(Source::Web(address.into()))
+    }
+
     pub(crate) fn source(&self) -> &Source {
         &self.0
     }
@@ -114,7 +142,7 @@ impl ImageSource {
     pub(crate) fn held_image(&self) -> Option<&Image> {
         match &self.0 {
             Source::Held(image) => Some(image),
-            Source::Asset(_) | Source::Loaded(_) | Source::Drawn(_) => None,
+            Source::Asset(_) | Source::Loaded(_) | Source::Drawn(_) | Source::Web(_) => None,
         }
     }
 }
@@ -162,6 +190,7 @@ impl PartialEq for ImageSource {
             (Source::Asset(a), Source::Asset(b)) => a == b,
             (Source::Loaded(a), Source::Loaded(b)) => a.key() == b.key(),
             (Source::Drawn(a), Source::Drawn(b)) => a.key() == b.key(),
+            (Source::Web(a), Source::Web(b)) => a == b,
             _ => false,
         }
     }
@@ -221,7 +250,7 @@ impl ImageFailure {
     pub fn error(&self) -> Option<ImageError> {
         match self.failure {
             Failure::Image(error) => Some(error),
-            Failure::Missing | Failure::Unreadable => None,
+            Failure::Missing | Failure::Unreadable | Failure::Web(_) => None,
         }
     }
 }
@@ -232,6 +261,12 @@ impl Reason for ImageFailure {
             Failure::Missing => Text::message("dukui-image-missing"),
             Failure::Unreadable => Text::message("dukui-image-unreadable"),
             Failure::Image(error) => error.reason(),
+            Failure::Web(why) => Text::message(match why {
+                WebFailure::Address => "dukui-image-address",
+                WebFailure::Local => "dukui-image-local",
+                WebFailure::Permission => "dukui-image-permission",
+                WebFailure::Unreachable => "dukui-image-unreachable",
+            }),
         }
     }
 }

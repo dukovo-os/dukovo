@@ -3,8 +3,11 @@
 
 //! What a client hears of each way a call can go in its app.
 
+use std::collections::BTreeSet;
+
 use super::*;
 use crate::log::Canceler;
+use crate::samples::{declared, plugin};
 use crate::state::Happened;
 
 /// A client with a call of `action` that runs in the board.
@@ -305,14 +308,14 @@ fn has_read(world: &mut World, client: ClientNumber) -> bool {
     let grants = &mut world.state.grants;
     if !grants.granted(&who).contains(&app.key) {
         let asks = Asks::Access { words: "mail", folded: "mail", matches: &[&app] };
-        let request = Request { who: &who, own: None, asks };
+        let request = Request { who: &who, own: None, asks, number: 0 };
         let Before::Card(needs) = grants.before(&request, world.now) else { panic!() };
         grants.answered(&request, &needs, Answer::Allowed, 0, world.now).unwrap();
     }
     let action = app.action("message.list").unwrap();
     let carries = Carries { data: true, notes: Vec::new() };
     let asks = Asks::Call { app: &app, action, carries: &carries, keeps: Keeps::Once };
-    grants.before(&Request { who: &who, own: None, asks }, world.now) != Before::Go
+    grants.before(&Request { who: &who, own: None, asks, number: 0 }, world.now) != Before::Go
 }
 
 #[test]
@@ -567,4 +570,28 @@ fn a_command_that_replies_keeps_its_ten_minutes_as_a_task() {
     world.calls.wants(&mut world.state, asker, client, Wants::Task, world.now);
     world.wait(10 * MINUTE);
     world.told(asker, Told::NoReply);
+}
+
+#[test]
+fn an_app_can_tell_clients_apart_for_good_though_names_and_numbers_come_again() {
+    let mut world = World::new("keys");
+    // Programs in the terminal have one name between them.
+    let named = [declared(), typing(5), typing(6), plugin("one", 9), plugin("two", 9)];
+    let keys =
+        |world: &World| named.each_ref().map(|named| world.state.clients.key(&named.identity));
+    let first = keys(&world);
+    assert_eq!(first.iter().collect::<BTreeSet<_>>().len(), named.len());
+    assert_eq!(keys(&world), first);
+
+    let client = world.person_with(5, &[&board()]);
+    world.call(client, &board(), "list.select", &json!({}));
+    let link = world.app_runs_with(&board(), vec![window(1)], Vec::new());
+    assert_eq!(world.app_gets(link).client.key, first[1]);
+
+    // Another run: an app is who it was, and a shell of the same number is
+    // another one.
+    world.state.clients.run = [1; 16];
+    let second = keys(&world);
+    assert_eq!(second[0], first[0]);
+    assert!(second[1..].iter().zip(&first[1..]).all(|(second, first)| second != first));
 }

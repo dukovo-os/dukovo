@@ -17,14 +17,20 @@
 //! writes before it has a name is not read.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use actions::Greeting;
+use actions::boxes::Boxed;
 use actions::manage::Reply;
+use actions::page::Act;
 use consent::App as Shown;
 use dukui_actions_protocol::FromApp;
 use manifest::bundle::actions::Actions;
+use mcp::rpc;
 use sysapi::lineage::{FileId, Lineage};
 use window_protocols::consent::{Answer, Rule};
 
@@ -39,11 +45,14 @@ use crate::now::Now;
 use crate::serve::{Desk, Showed, View, Wish};
 use crate::state::{Asker, CardNumber, ClientNumber, Conn, Does, Happened, Link, State, Wants};
 use crate::store::Store;
+use crate::told::Told;
 use crate::typed::TypedLines;
-use crate::who::{AppKey, Named};
+use crate::who::{AppKey, Identity, Named};
 
 mod data;
+mod page;
 mod person;
+mod stop;
 #[cfg(test)]
 mod tests;
 
@@ -61,7 +70,11 @@ const CONNS_OF_ONE: usize = 16;
 /// words of MCP, which most of them speak, and is not kept.
 const REFUSED_MOST: usize = 8;
 
-/// What a connection past those is told.
+/// What `actions box` hears when no line of the person's started it.
+const NOT_TYPED: &str = "this box was not started by a line typed in a terminal window of this \
+                         desktop";
+
+/// What a connection past [`CONNS_MOST`] or [`CONNS_OF_ONE`] is told.
 const TOO_MANY: &str = "Too many connections to this person's apps are open. Try again when some \
      are closed.";
 
@@ -77,6 +90,10 @@ const REMOTES_ARE_OFF: &str = "Only programs in the desktop session may use this
 /// once: more than the apps a person has open. One more is passed over, and
 /// the app asks again.
 const WANTING_MOST: usize = 64;
+
+/// How many things that the person took back are told as not on the disk yet:
+/// more than anybody takes back while it is full.
+const NOT_KEPT_MOST: usize = 100;
 
 /// How often what is old is looked for, in the log and among the grants.
 const TIDIES_EVERY: Duration = Duration::from_hours(1);
@@ -164,7 +181,7 @@ pub enum Heard {
         /// Which.
         link: Link,
         /// What.
-        message: FromApp,
+        message: Box<FromApp>,
     },
     /// An app took all it was told.
     AppTook {
@@ -182,6 +199,13 @@ pub enum Heard {
     Terminal(u64),
     /// The session was locked, or unlocked.
     Locked(bool),
+    /// The person stopped every client at the desktop, or lets them go on.
+    Stopped {
+        /// The number of this word of the window server's.
+        number: u32,
+        /// Whether they are stopped.
+        stopped: bool,
+    },
     /// An app was started, or why not.
     Started {
         /// The number of [`Does::Start`].
@@ -196,6 +220,13 @@ pub enum Heard {
         /// Whether they did.
         typed: bool,
     },
+    /// Whether the person pressed that themselves.
+    DidPress {
+        /// The number of [`Does::DidPress`].
+        serial: u32,
+        /// Whether they did.
+        did: bool,
+    },
     /// What the person's managers allow.
     Ruled {
         /// The number of [`Does::AskRule`].
@@ -203,8 +234,38 @@ pub enum Heard {
         /// What.
         rule: Rule,
     },
+    /// The window server hands over the connection to the desktop's own app,
+    /// in the place of any before.
+    DesktopCame {
+        /// The connection.
+        link: Link,
+    },
+    /// The answer to [`Does::Loosened`].
+    MayActLoosened {
+        /// Its number.
+        request: u32,
+        /// The serial for the acts, or none if the system does not allow
+        /// them.
+        serial: Option<NonZeroU32>,
+    },
     /// A card shows now.
     Shown(CardNumber),
+    /// The yes to a card that has acts, which comes next, is worth this
+    /// serial.
+    MayAct {
+        /// The card.
+        card: CardNumber,
+        /// The serial.
+        serial: NonZeroU32,
+    },
+    /// The person sent this picture for the call whose yes was worth this
+    /// serial: a PNG.
+    Picture {
+        /// The serial.
+        serial: u32,
+        /// The file.
+        png: Arc<[u8]>,
+    },
     /// A card was answered.
     Answered {
         /// The card.
@@ -245,11 +306,20 @@ pub struct Here {
     pub bundle: FileId,
     /// The file of `nukesh` in the sealed image.
     pub shell: FileId,
+    /// The file of Settings in the sealed image, if it has one.
+    pub settings: Option<FileId>,
+    /// The file of authd(8), likewise.
+    pub authd: Option<FileId>,
     /// The system's terminal, as cards name it.
     pub terminal: Shown,
     /// The commands of the system's apps that an administrator can set
     /// too, each by its app's ID and its own.
     pub managed: Vec<(String, String)>,
+    /// The queries of the system's apps for which "Don't ask again" holds in
+    /// one conversation alone, named the same way.
+    pub in_conversation: Vec<(String, String)>,
+    /// Random bytes, which no other run of the service has.
+    pub run: [u8; 16],
 }
 
 /// A connection.
@@ -281,9 +351,17 @@ enum Stage {
     Serves(ClientNumber, Box<Desk>),
     /// It is to ask one thing of the person's own.
     Manages(Named),
+    /// It is that of Settings, which runs as this process, and is to ask for
+    /// one thing that a page shows or that was pressed there.
+    Shows(u64),
+    /// Its page is told what it shows, as that changes.
+    Follows(Box<page::Follows>),
+    /// This was pressed on the page, and waits under this number to hear
+    /// whether it was the person.
+    Pressed(u32, Box<Act>),
     /// It gets the log, a part whenever the part before is out, which it is
-    /// if the next one is due.
-    Reads(log::Reading, bool),
+    /// if the next one is due: of each record what this makes of it.
+    Reads(log::Reading, bool, person::Tells),
     /// It waits for the person's answer to this card, about clients of
     /// other login sessions.
     Remotes(CardNumber),
@@ -302,6 +380,9 @@ pub struct Broker {
     /// What bundled said of each process that a client came through, for as
     /// long as the process runs.
     runs: BTreeMap<u64, Known>,
+    /// The boxes the person started, each by its runner's process, for as
+    /// long as that runs.
+    boxes: BTreeMap<u64, Boxed>,
     /// The processes bundled was asked about and has not answered for.
     asked: BTreeSet<u64>,
     /// The processes that asked for the service and may be an app's.
@@ -318,7 +399,10 @@ pub struct Broker {
     installed: bool,
     store: Store,
     /// Whether the last save of the grants failed, which is said once.
-    unsaved: bool,
+    unsaved: Option<String>,
+    /// What the person took back since the disk took it last, in words.
+    not_kept: Vec<String>,
+    stop: stop::Stop,
     /// When the marks are to be written, if they changed.
     saves_marks: Option<Duration>,
     tidies: Duration,
@@ -344,15 +428,20 @@ impl Broker {
         let (marks, lost_marks) = crate::marks::Marks::open(&store);
         calls.knows_marks(marks);
         let mut state = State::new(grants, log::Log::open(&store)?);
-        for what in lost_grants.into_iter().chain(lost_marks) {
+        state.clients.run = here.run;
+        state.in_conversation = std::mem::take(&mut here.in_conversation).into_iter().collect();
+        let (stopped, lost_stopped) = stop::open(&store);
+        state.stopped = stopped;
+        for what in lost_grants.into_iter().chain(lost_marks).chain(lost_stopped) {
             note(&mut state, By::Service, None, What::Lost { what }, now);
         }
-        Ok(Broker {
+        let mut broker = Broker {
             here,
             state,
             calls,
             conns: BTreeMap::new(),
             runs: BTreeMap::new(),
+            boxes: BTreeMap::new(),
             asked: BTreeSet::new(),
             wanting: BTreeSet::new(),
             typed: TypedLines::default(),
@@ -361,11 +450,15 @@ impl Broker {
             terminals: Vec::new(),
             installed: false,
             store,
-            unsaved: false,
+            unsaved: None,
+            not_kept: Vec::new(),
+            stop: stop::Stop::default(),
             saves_marks: None,
             tidies: now.tick,
             open,
-        })
+        };
+        broker.says_whether_stopped();
+        Ok(broker)
     }
 
     /// The apps, which the program reads files of.
@@ -384,14 +477,18 @@ impl Broker {
         let conns = self.conns.values().filter_map(|connected| match &connected.stage {
             Stage::Greets(until) | Stage::Refuses(_, until) => Some(*until),
             Stage::Serves(_, desk) => desk.next_tick(),
-            Stage::Reads(_, true) => Some(Duration::ZERO),
+            Stage::Reads(_, true, _) => Some(Duration::ZERO),
+            Stage::Follows(follows) => follows.next_tick(),
             _ => None,
         });
-        conns.chain(self.calls.next_tick()).chain(self.saves_marks).fold(self.tidies, Duration::min)
+        let others = [self.saves_marks, self.state.log.next_tick()].into_iter().flatten();
+        conns.chain(self.calls.next_tick()).chain(others).fold(self.tidies, Duration::min)
     }
 
     /// Takes in what came from outside.
     pub fn hears(&mut self, heard: Heard, now: Now) {
+        // Neither changes what a page shows by itself.
+        let is_quiet = matches!(heard, Heard::Ticked | Heard::Written { .. });
         let (state, calls) = (&mut self.state, &mut self.calls);
         match heard {
             Heard::Connected { conn, lineage } => self.connected(conn, lineage, now),
@@ -418,7 +515,7 @@ impl Broker {
                     calls.app_is(link, process);
                 }
             }
-            Heard::App { link, message } => calls.app(state, link, message, now),
+            Heard::App { link, message } => calls.app(state, link, *message, now),
             Heard::AppTook { link } => calls.app_took(state, link, now),
             Heard::AppGone { link } => calls.app_gone(state, link, now),
             Heard::Session(session) => {
@@ -433,10 +530,18 @@ impl Broker {
                     calls.locked(state, now);
                 }
             }
+            Heard::Stopped { number, stopped } => self.stopped_at_desktop(number, stopped, now),
             Heard::Started { serial, started } => calls.started(state, serial, started, now),
             Heard::WasTyped { serial, typed } => self.was_typed(serial, typed, now),
+            Heard::DidPress { serial, did } => self.did_press(serial, did, now),
             Heard::Ruled { serial, rule } => calls.rule(state, serial, rule, now),
+            Heard::DesktopCame { link } => calls.desktop_came(state, link, now),
+            Heard::MayActLoosened { request, serial } => {
+                calls.may_act_loosened(state, request, serial, now);
+            }
             Heard::Shown(card) => calls.shown(state, card, now),
+            Heard::MayAct { card, serial } => calls.may_act(card, serial),
+            Heard::Picture { serial, png } => calls.pictured(serial, png),
             Heard::Answered { card, answer, choice } => {
                 if !self.remotes_answered(card, answer, now)
                     && !self.data_answered(card, answer, now)
@@ -460,6 +565,22 @@ impl Broker {
             Heard::Ticked => self.ticked(now),
         }
         self.settle(now);
+        self.turns_pages(is_quiet);
+    }
+
+    /// Has the pages that are open looked at again, unless what came `is_quiet`
+    /// and no client began or ended anything.
+    fn turns_pages(&mut self, is_quiet: bool) {
+        let is_of_a_client =
+            |does: &Does| matches!(does, Does::Client { .. } | Does::ClientGone { .. });
+        if is_quiet && !self.state.does.iter().any(is_of_a_client) {
+            return;
+        }
+        for one in self.conns.values_mut() {
+            if let Stage::Follows(follows) = &mut one.stage {
+                follows.turns();
+            }
+        }
     }
 
     /// Names the client that had the app `app` ask for an administrator's
@@ -505,7 +626,8 @@ impl Broker {
         let of_one = served.iter().filter(|one| from(&one.lineage) == from(&lineage));
         let over = served.len() >= CONNS_MOST || of_one.count() >= CONNS_OF_ONE;
         if over && refused.len() >= REFUSED_MOST {
-            let line = refusal_of_none(TOO_MANY);
+            // It asked nothing yet, so the error names no request.
+            let line = rpc::answer(None, Err(rpc::Error::refused(TOO_MANY))).to_string();
             self.state.does.extend([Does::Write { conn, line }, Does::Close { conn }]);
             return;
         }
@@ -615,7 +737,15 @@ impl Broker {
             },
             typed: connected.typed,
             manage: *greeting == Greeting::Manage,
+            settings: self.here.settings,
+            authd: self.here.authd,
+            boxes: &self.boxes,
         };
+        if *greeting == Greeting::Manage && naming::is_settings(&connected.lineage, &facts) {
+            let settings = connected.lineage.processes.get(1).map(|process| process.number);
+            connected.stage = settings.map_or(Stage::Over, Stage::Shows);
+            return;
+        }
         match naming::name(&connected.lineage, &facts) {
             Err(Unnamed::Ask(process)) => {
                 if self.asked.insert(process) {
@@ -624,6 +754,10 @@ impl Broker {
             }
             Err(Unnamed::Refused(why)) => self.refuse(conn, &why.to_string(), now),
             Ok(named) if let Some(run) = run => self.asks_for_data(conn, named, run),
+            Ok(named) if let Greeting::Box(boxed) = greeting => {
+                let boxed = Boxed::clone(boxed);
+                self.starts_box(conn, &named, boxed);
+            }
             Ok(named) if !named.local && !self.state.grants.remotes_allowed() => {
                 self.refuse(conn, REMOTES_ARE_OFF, now);
             }
@@ -642,11 +776,31 @@ impl Broker {
         }
     }
 
+    /// Knows the process that connected as the runner of `boxed`, if the
+    /// person typed the line. A program that starts a box by itself could
+    /// call it by the name of one that has grants.
+    fn starts_box(&mut self, conn: Conn, named: &Named, boxed: Boxed) {
+        let Some(connected) = self.conns.get(&conn) else { return };
+        let typed = matches!(named.identity, Identity::Typed { .. });
+        let line = match connected.lineage.processes.first() {
+            Some(runner) if typed => {
+                let process = runner.number;
+                self.boxes.insert(process, boxed);
+                self.state.does.push(Does::Watch { process });
+                actions::BOX_KNOWN
+            }
+            _ => NOT_TYPED,
+        };
+        self.ends_with(conn, line.into());
+    }
+
     /// Refuses a connection in these words.
     fn refuse(&mut self, conn: Conn, why: &str, now: Now) {
         let Some(connected) = self.conns.get_mut(&conn) else { return };
         if matches!(connected.stage, Stage::Unnamed(Greeting::Manage | Greeting::Data(_))) {
             self.ends_with(conn, manage::line(&Reply::Error { why: why.into() }));
+        } else if matches!(connected.stage, Stage::Unnamed(Greeting::Box(_))) {
+            self.ends_with(conn, why.into());
         } else {
             connected.stage = Stage::Refuses(why.into(), now.tick + GREETS_WITHIN);
         }
@@ -655,6 +809,14 @@ impl Broker {
     fn said(&mut self, conn: Conn, line: &[u8], now: Now) {
         let Some(connected) = self.conns.get_mut(&conn) else { return };
         match &mut connected.stage {
+            // Its desk does not hear it either, so nothing is answered by
+            // what the service itself knows.
+            Stage::Serves(..) if self.state.stopped => {
+                let why = Told::StoppedByThePerson.to_string();
+                if let Some(answer) = mcp::server::refusal(line, &why) {
+                    self.state.does.push(Does::Write { conn, line: answer.to_string() });
+                }
+            }
             Stage::Serves(client, desk) => {
                 let client = *client;
                 let view = View {
@@ -668,19 +830,25 @@ impl Broker {
                 self.wishes(conn, client, wishes, now);
             }
             Stage::Refuses(why, _) => {
-                if let Some(refusal) = refusal(line, why) {
-                    self.ends_with(conn, refusal);
+                if let Some(refusal) = mcp::server::refusal(line, why) {
+                    self.ends_with(conn, refusal.to_string());
                 }
             }
             Stage::Manages(named) => {
                 let named = named.clone();
                 self.managed(conn, &named, line, now);
             }
+            Stage::Shows(process) => {
+                let process = *process;
+                self.shows(conn, process, line, now);
+            }
             // The program reads no line of a connection in these.
             Stage::Greets(_)
             | Stage::Unnamed(_)
             | Stage::Vouches(_)
             | Stage::Reads(..)
+            | Stage::Follows(_)
+            | Stage::Pressed(..)
             | Stage::Remotes(_)
             | Stage::Data(_)
             | Stage::Over => {}
@@ -715,7 +883,7 @@ impl Broker {
         for (kind, id) in &showed.ids {
             state.carried.handed(identity, &app.key, kind, id);
         }
-        let by = By::Client { name: client.named.name.clone(), owner: client.named.owner.clone() };
+        let by = state.by(&client.named);
         let app = InApp { key: app.key.clone(), name: app.name.clone() };
         note(state, by, Some(app), What::Read { what: showed.what }, now);
     }
@@ -744,7 +912,9 @@ impl Broker {
                     }
                     desk.is_busy()
                 }
-                Stage::Greets(_) | Stage::Refuses(..) | Stage::Manages(_) => false,
+                Stage::Greets(_) | Stage::Refuses(..) | Stage::Manages(_) | Stage::Shows(_) => {
+                    false
+                }
                 _ => true,
             };
             if holds != connected.held {
@@ -753,6 +923,7 @@ impl Broker {
             }
         }
         self.save_grants();
+        self.keeps_stopped();
         if self.saves_marks.is_none() && self.calls.marks().is_unsaved() {
             self.saves_marks = Some(now.tick + MARKS_SAVED_AFTER);
         }
@@ -762,6 +933,14 @@ impl Broker {
     pub fn ends(&mut self) {
         self.save_grants();
         self.save_marks();
+        self.settles_log();
+    }
+
+    /// Has the log hold all that happened, as somebody reads it or the
+    /// service ends.
+    fn settles_log(&mut self) {
+        let settled = self.state.log.settle();
+        reports(&mut self.state, settled);
     }
 
     /// Does `work` with the desk of `conn`, if it has one, and what it wants
@@ -813,14 +992,35 @@ impl Broker {
     /// only until the service ends.
     fn save_grants(&mut self) {
         match self.state.grants.save(&self.store) {
-            Ok(()) => self.unsaved = false,
-            Err(error) if !self.unsaved => {
-                self.unsaved = true;
+            Ok(()) => (self.unsaved, self.not_kept) = (None, Vec::new()),
+            Err(error) => {
                 let why = format!("what the person decided cannot be saved: {error}");
-                self.state.does.push(Does::Report { why });
+                if self.unsaved.replace(error.to_string()).is_none() {
+                    self.state.does.push(Does::Report { why });
+                }
             }
-            Err(_) => {}
         }
+    }
+
+    /// Saves at once that the person took back `what`, each in words: a
+    /// client has all of it again after the next start until it is saved, so
+    /// the list and the page say it for as long.
+    ///
+    /// # Errors
+    ///
+    /// Why the disk did not take it, in words for the person.
+    fn keeps_taken(&mut self, what: impl IntoIterator<Item = String>) -> Result<(), String> {
+        self.save_grants();
+        let Some(why) = &self.unsaved else { return Ok(()) };
+        for one in what {
+            if !self.not_kept.contains(&one) && self.not_kept.len() < NOT_KEPT_MOST {
+                self.not_kept.push(one);
+            }
+        }
+        Err(format!(
+            "this holds, but only until the desktop starts again, as it cannot be kept on the \
+             disk: {why}. The disk is tried again"
+        ))
     }
 
     fn save_marks(&mut self) {
@@ -833,6 +1033,7 @@ impl Broker {
 
     fn ended(&mut self, process: u64, now: Now) {
         self.runs.remove(&process);
+        self.boxes.remove(&process);
         self.asked.remove(&process);
         self.wanting.remove(&process);
         let is = |named: &Named| named.identity.ends_with() == Some(process);
@@ -924,7 +1125,10 @@ impl Broker {
             self.state.does.push(Does::Close { conn });
         }
         self.read_on();
+        let written = self.state.log.tick(now);
+        reports(&mut self.state, written);
         self.calls.tick(&mut self.state, now);
+        self.tells_pages(now);
         for conn in self.serving(None) {
             self.with_desk(conn, now, Desk::tick);
         }
@@ -940,24 +1144,6 @@ impl Broker {
             }
         }
     }
-}
-
-/// The line that answers the request in `line` with `why` it is refused, or
-/// nothing if it is no request.
-fn refusal(line: &[u8], why: &str) -> Option<String> {
-    let request: serde_json::Value = serde_json::from_slice(line).ok()?;
-    let id = request.get("id").filter(|id| id.is_string() || id.is_number())?;
-    // The code of a server's own that says nothing more.
-    let error = serde_json::json!({ "code": -32000, "message": why });
-    Some(serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": error }).to_string())
-}
-
-/// `why` a connection is refused that asked nothing yet, in the words of
-/// MCP: an error that names no request, as no revision's schema lets an ID
-/// be null.
-fn refusal_of_none(why: &str) -> String {
-    let error = serde_json::json!({ "code": -32000, "message": why });
-    serde_json::json!({ "jsonrpc": "2.0", "error": error }).to_string()
 }
 
 /// What a client has of an app: the app, its name, its version and folder,
@@ -977,7 +1163,21 @@ fn part<'a>(catalog: &'a Catalog, granted: &[AppKey], prefixes: &'a Prefixes) ->
 /// Writes a record that no call waits for. One that cannot be written is
 /// counted by the log, which says so in its next.
 fn note(state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
-    if let Err(error) = state.log.write(Record { at: now.wall, by, app, what }) {
+    let written = state.log.write(Record { at: now.wall, by, app, what });
+    reports(state, written);
+}
+
+/// The same of what changed nothing and that nobody was asked about, which is
+/// only counted where there is too much of it.
+fn note_quiet(state: &mut State, by: By, app: Option<InApp>, what: What, now: Now) {
+    let written = state.log.write_quiet(Record { at: now.wall, by, app, what }, now);
+    reports(state, written);
+}
+
+/// Says in the system's log why the log of clients was not `written`, if it
+/// was not.
+fn reports(state: &mut State, written: io::Result<()>) {
+    if let Err(error) = written {
         state.does.push(Does::Report { why: format!("the log cannot be written: {error}") });
     }
 }

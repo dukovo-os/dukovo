@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use dukui::access::Role;
+use dukui::layout::Edge;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
 
@@ -126,6 +127,47 @@ impl Component for Pantry {
     }
 }
 
+/// What the cook wrote down, the newest at the end.
+struct Log {
+    lines: u32,
+}
+
+#[derive(Commands)]
+#[commands(prefix = "log")]
+enum LogCommand {
+    /// Takes more lines.
+    #[command(internal)]
+    Wrote(u32),
+}
+
+impl Log {
+    fn lines(&self) -> Keys<u32> {
+        (1..=self.lines).collect()
+    }
+
+    fn line(&self, line: &u32) -> Element<LogCommand> {
+        text(t!("log-line", number = *line)).into_element()
+    }
+}
+
+impl Component for Log {
+    type Command = LogCommand;
+
+    fn view(&self) -> Element<LogCommand> {
+        // ANCHOR: log
+        list(Self::lines, Self::line)
+            .anchor(Edge::Bottom)
+            .tells_new(|lines| t!("log-new-lines", count = lines))
+            // ANCHOR_END: log
+            .accessible_name(t!("log-title"))
+    }
+
+    fn run(&mut self, command: LogCommand, _cx: &mut Cx<Self>) {
+        let LogCommand::Wrote(lines) = command;
+        self.lines += lines;
+    }
+}
+
 // ANCHOR: table
 #[derive(Clone, PartialEq)]
 struct Food {
@@ -163,6 +205,7 @@ impl Component for Stock {
             ],
         )
         .key_by(|food: &Food| food.name)
+        .steady()
         .accessible_name(t!("pantry-title"))
     }
 
@@ -221,6 +264,56 @@ impl Component for Shelves {
 }
 // ANCHOR_END: tree
 
+// ANCHOR: tree_table
+struct Cupboard {
+    open: Keys<usize>,
+}
+
+#[derive(Commands)]
+#[commands(prefix = "cupboard")]
+enum CupboardCommand {
+    #[command(internal)]
+    Expand(Keys<usize>),
+}
+
+impl Cupboard {
+    fn roots(&self) -> &[usize] {
+        &[0]
+    }
+
+    fn children(&self, shelf: &usize) -> TreeChildren<usize> {
+        match shelf {
+            0 => TreeChildren::Keys([1, 2].into_iter().collect()),
+            _ => TreeChildren::None,
+        }
+    }
+}
+
+impl Component for Cupboard {
+    type Command = CupboardCommand;
+
+    fn view(&self) -> Element<CupboardCommand> {
+        let name = |_: &Self, shelf: &usize| text(Text::data(SHELVES[*shelf]));
+        let letters = |_: &Self, shelf: &usize| text(format::number(SHELVES[*shelf].len()));
+        table(
+            Self::roots,
+            [
+                table_column(t!("stock-food"), name),
+                table_column(t!("stock-packets"), letters).cell_align(Align::End),
+            ],
+        )
+        .children(Self::children)
+        .expanded(&self.open, CupboardCommand::Expand)
+        .accessible_name(t!("pantry-title"))
+    }
+
+    fn run(&mut self, command: CupboardCommand, _cx: &mut Cx<Cupboard>) {
+        let CupboardCommand::Expand(open) = command;
+        self.open = open;
+    }
+}
+// ANCHOR_END: tree_table
+
 fn stock() -> Stock {
     let foods = vec![Food { name: "Beans", packets: 0 }, Food { name: "Rice", packets: 2 }];
     Stock { foods }
@@ -243,6 +336,25 @@ fn table_picture() -> App {
 #[dukui::preview]
 fn tree_picture() -> App {
     shown(shelves, 240.0, 200.0)
+}
+
+#[test]
+fn a_log_that_was_scrolled_back_tells_of_new_lines() {
+    let mut app = TestApp::showing(Log { lines: 100 });
+    app.click(Role::ListItem, "Line 100");
+    app.press("Ctrl+Home");
+    app.run(LogCommand::Wrote(3));
+    app.click(Role::Button, "3 new lines");
+    app.expect(Role::ListItem, "Line 103");
+}
+
+#[test]
+fn a_table_of_a_tree_shows_what_is_under_an_expanded_item() {
+    let mut app = TestApp::showing(Cupboard { open: Keys::new() });
+    app.expect_none(Role::RowHeader, "Cans");
+    app.click(Role::RowHeader, "Cupboard");
+    app.press("Right");
+    app.expect(Role::RowHeader, "Cans");
 }
 
 #[test]

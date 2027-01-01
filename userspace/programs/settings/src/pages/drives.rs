@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use super::folders::{Folder, listed, section};
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::key::Key::{self, Files};
 use crate::look::Ground;
 use crate::rows::{Row, choice, heading, note, own};
@@ -49,11 +50,14 @@ fn rows() -> Vec<Row> {
     ];
     vec![
         heading(t!("plugged")),
-        choice(Files("drives.stick"), t!("plugged-stick"), drive()),
-        choice(Files("drives.phone"), t!("plugged-phone"), phone),
-        choice(Files("drives.disc"), t!("plugged-disc"), drive()),
+        choice(Files("drives.stick"), t!("plugged-stick"), drive()).ai(Ai::Change),
+        choice(Files("drives.phone"), t!("plugged-phone"), phone).ai(Ai::Change),
+        choice(Files("drives.disc"), t!("plugged-disc"), drive()).ai(Ai::Change),
         note(t!("plugged-or")),
-        own("drives", [], Shown::new).words(t!("drives-never")).words(t!("drives-everyone")),
+        own("drives", [], Shown::new)
+            .words(t!("drives-everyone"))
+            .words(t!("drives-never"))
+            .ai(Ai::Read),
     ]
 }
 

@@ -30,11 +30,18 @@ A number in a sentence belongs in the message, which also picks the plural:
 {{#include ../../../userspace/programs/sdk/examples/i18n/en-US/app.ftl:message recipe-count}}
 ```
 
-For exact amounts, such as money, use `Decimal` and never `f64`, which has no
+A size of a file is `format::file_size`, below. For exact amounts, such as money, use `Decimal` and never `f64`, which has no
 exact 0.1:
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/formats/numbers.rs:Decimal}}
+```
+
+`format::currency` writes such an amount with its sign, where the person's
+language has it and with as many decimals as the currency has:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/formats/numbers.rs:currency}}
 ```
 
 A person types a number in a [`number_field`](reference:number_field), which reads it
@@ -96,6 +103,27 @@ The family name comes first in some languages, so keep the parts of a name apart
 and let `person_name` put them in order. Never ask for more parts than you need:
 many people have one name.
 
+## Files
+
+A file is said the same way in every app, so that a person knows it again:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/formats/files.rs:file_name}}
+
+{{#include ../../../userspace/programs/sdk/examples/src/reference/formats/files.rs:file_size}}
+
+{{#include ../../../userspace/programs/sdk/examples/src/reference/formats/files.rs:when}}
+```
+
+Anybody may have named a file that came with a download. `format::file_name` shows
+a small box for a letter that turns text around or cannot be seen, so that a
+program never looks like a picture. Show a name with it everywhere, and work with
+the name as it is. `FileRef::shown_name` does the same for a file you have.
+
+`format::file_size` counts in steps of 1,000 (KB, MB) or of 1,024 (KiB, MiB), as
+the person chose in Settings, and `format::when` says "Today, 9:12 AM", or
+"Today, 09:12" by a clock of 24 hours.
+
 ## Lists and order
 
 `format::list(["Ada", "Grace", "Alan"])` writes the commas and the "and" of the
@@ -103,6 +131,13 @@ language. To sort words as people expect, compare them with `collate`:
 
 ```rust
 {{#include ../../../userspace/programs/sdk/examples/src/reference/words/order.rs:compare}}
+```
+
+Names of files, rooms or chapters have numbers in them, which people read by their
+value:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/reference/formats/files.rs:sort_key}}
 ```
 
 ## Units

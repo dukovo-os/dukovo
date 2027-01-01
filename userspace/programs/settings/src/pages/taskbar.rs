@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use settings_file::desktop::{AreaIcon, Edge, SIZE_STEP, SIZES, TRANSPARENCIES, WAITS};
 
 use super::{Group, Page};
+use crate::ai::Ai;
 use crate::change::Edit;
 use crate::key::Key::{self, Desktop, Windows};
 use crate::rows::{Row, TARGET, choice, heading, own, screens, slider, ticks};
@@ -46,10 +47,12 @@ fn rows() -> Vec<Row> {
                 ("right", t!("edge-right"), Edge::Right),
                 ("top", t!("edge-top"), Edge::Top),
             ],
-        ),
+        )
+        .ai(Ai::Change),
         slider(Desktop("taskbar.size"), t!("bar-size"))
             .whole(SIZES, SIZE_STEP)
-            .ends(t!("small"), t!("large")),
+            .ends(t!("small"), t!("large"))
+            .ai(Ai::Change),
         slider(Desktop("taskbar.transparency"), t!("transparency"))
             .whole(TRANSPARENCIES, 1)
             .percent()
@@ -63,22 +66,26 @@ fn rows() -> Vec<Row> {
                 } else {
                     None
                 }
-            }),
+            })
+            .ai(Ai::Change),
         ticks([
             (Desktop("taskbar.locked"), t!("bar-locked")),
             (Desktop("taskbar.hide"), t!("bar-hide")),
-        ]),
+        ])
+        .ai(Ai::Change),
         choice(
             SCREENS,
             t!("bar-screens"),
             [("all", t!("screens-all")), ("main", t!("screens-main"))],
-        ),
+        )
+        .ai(Ai::Change),
         choice(
             WINDOWS,
             t!("other-screens"),
             [("this-screen", t!("windows-this-screen")), ("every", t!("windows-every"))],
         )
-        .dimmed(|store| (store.value(SCREENS) == "main").then(|| t!("one-bar"))),
+        .dimmed(|store| (store.value(SCREENS) == "main").then(|| t!("one-bar")))
+        .ai(Ai::Change),
         heading(t!("buttons")),
         choice(
             Desktop("taskbar.labels"),
@@ -88,7 +95,8 @@ fn rows() -> Vec<Row> {
                 ("when-room", t!("labels-when-room")),
                 ("always", t!("labels-always")),
             ],
-        ),
+        )
+        .ai(Ai::Change),
         choice(
             Desktop("taskbar.desktops_button"),
             t!("desktops-button"),
@@ -97,34 +105,42 @@ fn rows() -> Vec<Row> {
                 ("always", t!("desktops-button-always")),
                 ("never", t!("desktops-button-never")),
             ],
-        ),
+        )
+        .ai(Ai::Change),
         heading(t!("previews")),
-        ticks([(PREVIEWS, t!("previews-show"))]),
+        ticks([(PREVIEWS, t!("previews-show"))]).ai(Ai::Change),
         choice(
             Desktop("previews.size"),
             t!("preview-size"),
             [("small", t!("small")), ("medium", t!("preview-medium")), ("large", t!("large"))],
         )
         .spoken(t!("preview-size-spoken"))
-        .dimmed(no_previews),
+        .dimmed(no_previews)
+        .ai(Ai::Change),
         slider(Desktop("previews.wait_ms"), t!("preview-wait"))
             .whole(WAITS, 100)
             .seconds()
-            .dimmed_as_above(no_previews),
-        ticks([(Desktop("previews.peek"), t!("preview-peek"))]).dimmed_as_above(no_previews),
+            .dimmed_as_above(no_previews)
+            .ai(Ai::Change),
+        ticks([(Desktop("previews.peek"), t!("preview-peek"))])
+            .dimmed_as_above(no_previews)
+            .ai(Ai::Change),
         heading(t!("notification-area")),
         own("icons", [HIDDEN], Icons::new)
             .label(t!("icons"))
             .words(t!("icons-words"))
-            .only_with(|store| !store.area_icons().is_empty()),
+            .only_with(|store| !store.area_icons().is_empty())
+            .ai(Ai::Read),
         ticks([
             (Desktop("taskbar.date"), t!("clock-date")),
             (Desktop("taskbar.seconds"), t!("clock-seconds")),
         ])
-        .label(t!("clock")),
+        .label(t!("clock"))
+        .ai(Ai::Change),
         ticks([(Desktop("taskbar.battery_percent"), t!("battery-percent"))])
             .label(t!("battery"))
-            .only_with(|store| store.area_icons().contains(&AreaIcon::Battery)),
+            .only_with(|store| store.area_icons().contains(&AreaIcon::Battery))
+            .ai(Ai::Change),
     ]
 }
 

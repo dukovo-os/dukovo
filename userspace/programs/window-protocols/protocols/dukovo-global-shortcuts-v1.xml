@@ -38,9 +38,14 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     Only a bundle's program, which the window server knows by the
     socket it came through, may propose; the bundle's ID is what the
     person's answers are kept for, and no program can claim another's.
+
+    The person also reaches a program's commands from the program's page in
+    the Settings app, by the buttons that the bundle's signed manifest
+    has there. The window server tells the program with run, which needs
+    no proposal.
   </description>
 
-  <interface name="dukovo_global_shortcuts_v1" version="1">
+  <interface name="dukovo_global_shortcuts_v1" version="2">
     <description summary="a program's shortcuts that work from anywhere">
       The global a program binds to propose its shortcuts. Each object
       hears about its own program's commands alone.
@@ -148,6 +153,18 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
     <event name="released">
       <description summary="the command's key was let go">
         The key of command, or one of its modifiers, was let go.
+      </description>
+      <arg name="command" type="string"/>
+    </event>
+
+    <event name="run" since="2">
+      <description summary="the person runs a command from Settings">
+        The person pressed the button of command on the program's page in
+        Settings. command is as the program's own manifest has it, and
+        may never have been proposed. A program that runs has its window
+        brought in front, and one that does not is started and hears of
+        the command as it binds the global. It runs the command as if the
+        person had chosen it in the program itself.
       </description>
       <arg name="command" type="string"/>
     </event>

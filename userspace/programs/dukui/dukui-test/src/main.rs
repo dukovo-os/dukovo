@@ -95,6 +95,10 @@
 //! installs the program in a bundle. It is described in `mends.rs`, and
 //! takes no socket.
 //!
+//! `dukui-test asks` runs the app that asks for the screen, for control and
+//! for the fonts, for the `dukui-permissions` test. The test installs the
+//! program in a bundle. It is described in `asks.rs`, and takes no socket.
+//!
 //! The window server going away ends the program with status 1, but for
 //! the whole apps, which look for the next one for a minute. A window
 //! that is not visible has no frame drawn, and the timeline is read on a
@@ -122,6 +126,7 @@
 
 #![forbid(unsafe_code)]
 
+mod asks;
 mod frames;
 mod game;
 mod input;
@@ -143,7 +148,7 @@ use dukui_platform::{EventLoop, Platform, PlatformError, Wayland};
 use socket::Listening;
 use window::TestWindow;
 
-const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test game\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test slips [FILE]\n       dukui-test mends\n       dukui-test time FILE";
+const USAGE: &str = "usage: dukui-test window|frames [--name NAME]\n       dukui-test input pad|copier\n       dukui-test text\n       dukui-test widgets\n       dukui-test game\n       dukui-test notes [LINK]\n       dukui-test sample [LINK]\n       dukui-test slips [FILE]\n       dukui-test mends\n       dukui-test asks\n       dukui-test time FILE";
 
 /// How the window is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +175,8 @@ enum Mode {
     Slips,
     /// The app of the `text-system-file` test, run whole.
     Mends,
+    /// The app of the `dukui-permissions` test, run whole.
+    Asks,
 }
 
 /// What the command line asks for: the mode and the window's name.
@@ -203,6 +210,9 @@ fn command_of(words: &[String]) -> Result<(Mode, String), String> {
     }
     if words == [mends::MODE] {
         return Ok((Mode::Mends, mends::MODE.to_owned()));
+    }
+    if words == [asks::MODE] {
+        return Ok((Mode::Asks, asks::MODE.to_owned()));
     }
     if words.first().is_some_and(|word| word == "time") && words.len() == 2 {
         return Ok((Mode::Time, "time".to_owned()));
@@ -260,6 +270,7 @@ fn main() -> ExitCode {
         Mode::Sample => sample::run(),
         Mode::Slips => slips::run(),
         Mode::Mends => mends::run(),
+        Mode::Asks => asks::run(),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
@@ -341,6 +352,12 @@ mod tests {
     fn the_mends_mode_takes_nothing_else() {
         assert_eq!(command_of(&words("mends")), Ok((Mode::Mends, "mends".to_owned())));
         assert_eq!(command_of(&words("mends web.toml")), Err(USAGE.to_owned()));
+    }
+
+    #[test]
+    fn the_asks_mode_takes_nothing_else() {
+        assert_eq!(command_of(&words("asks")), Ok((Mode::Asks, "asks".to_owned())));
+        assert_eq!(command_of(&words("asks fonts")), Err(USAGE.to_owned()));
     }
 
     #[test]

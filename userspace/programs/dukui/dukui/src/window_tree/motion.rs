@@ -651,6 +651,10 @@ impl MotionBook {
             }
         } else {
             let mut change = self.change_motion(&modifiers);
+            let scales = (motion.shown[Channel::Scale as usize], modifiers.combined().scale);
+            if modifiers.leaps && !is_leap(scales) {
+                change = RenderMotion::None;
+            }
             if let Some(from) = motion.came_from.take() {
                 let shown = |channel: Channel| motion.shown[channel as usize];
                 let was = Point::new(shown(Channel::X), shown(Channel::Y));
@@ -1138,6 +1142,16 @@ pub(crate) fn opacity(node: &Retained, now: u64) -> Option<f64> {
         Some(motion) => Some(motion.sample(Channel::Opacity, now)).filter(|opacity| *opacity < 1.0),
         None => node.modifiers.opacity,
     }
+}
+
+/// The least that a scale grows or shrinks by for a leap: more than a notch
+/// of a wheel does it, and less than a step of Zoom In.
+const LEAP: f64 = 1.25;
+
+/// Whether an element goes from one scale to the other in a leap, which its
+/// motion is for ([`Modifiers::leaps`]).
+fn is_leap((from, to): (f64, f64)) -> bool {
+    from.max(to) >= from.min(to) * LEAP
 }
 
 /// The transform `node` is drawn with, at the time of `book`: its motion's

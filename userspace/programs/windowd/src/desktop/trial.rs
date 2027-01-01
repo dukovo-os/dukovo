@@ -39,7 +39,8 @@ use crate::screens::Failed;
 use crate::settings::screens::{ScreenSet, ScreensSet};
 use crate::settings::{OwnScreens, Settings};
 
-/// How long a change of a screen waits to be kept, in nanoseconds.
+/// How long a change of a screen waits to be kept, in nanoseconds, for a
+/// person who did not ask for more time.
 pub const TRIAL_NS: u64 = 15_000_000_000;
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -172,7 +173,8 @@ where
 
     /// The screens are to be `after`.
     fn screens_change(&mut self, after: &ScreensSet, own: OwnScreens, now_ns: u64) {
-        let until = now_ns.saturating_add(TRIAL_NS);
+        let trial_ns = self.shell.appearance.stays(TRIAL_NS);
+        let until = now_ns.saturating_add(trial_ns);
         let Some(running) = self.trial.running else {
             let own = self.trial.owed.take().unwrap_or(own);
             let now = Before { set: self.screens_set.clone(), own };
@@ -181,7 +183,7 @@ where
             self.trial_settled();
             if self.tries(&now.set, after) {
                 self.note(&now.own);
-                let says = TRIAL_NS / SECOND_NS;
+                let says = trial_ns / SECOND_NS;
                 let card = self.shell.cards.ask_at_once(monotonic_ns(), sheet(says));
                 self.trial.running = Some(Running { card, until, says });
                 self.shell.changed.windows = true;

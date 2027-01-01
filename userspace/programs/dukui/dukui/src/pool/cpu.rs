@@ -87,6 +87,9 @@ pub(crate) enum BlockingKind {
     PictureRead { volume: u64 },
     /// A read the app's start waits on, from the volume numbered `volume`.
     StartRead { volume: u64 },
+    /// A picture fetched from the web, which waits for a server that may be
+    /// anybody's.
+    Fetch,
 }
 
 /// The app's threads for its own blocking work.
@@ -99,17 +102,21 @@ const READS: usize = 6;
 /// ...and the most for reads from one volume, so a volume that stopped
 /// answering holds up no other.
 const READS_PER_VOLUME: usize = 2;
+/// The threads for pictures from the web, beside both: servers that answer
+/// slowly on purpose keep neither the app's work nor DukUI's from a thread,
+/// and a page of pictures opens no more connections at once.
+const FETCHES: usize = 6;
 
-/// The blocking pool: the app's 64 threads, DukUI's reserve of 8 that
-/// the app's work never takes, and the limits on reads within it.
-/// The blocking pool's counts. `Copy`, with room for the most volumes
-/// that reads can be on at once, so the engine's trial counts on a copy
-/// allocate nothing.
+/// The blocking pool's counts: of the app's 64 threads, of DukUI's reserve
+/// of 8 that the app's work never takes, with the limits on reads within it,
+/// and of the fetches. `Copy`, with room for the most volumes that reads can
+/// be on at once, so the engine's trial counts on a copy allocate nothing.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct BlockingRules {
     app: usize,
     reserve: usize,
     reads: usize,
+    fetches: usize,
     /// The reads running on each volume: `(volume, reads)`, a free place
     /// holding no reads.
     volumes: [(u64, usize); READS],
@@ -120,6 +127,7 @@ impl BlockingRules {
         let add = |count: &mut usize| *count = count.saturating_add_signed(step);
         match kind {
             BlockingKind::App => add(&mut self.app),
+            BlockingKind::Fetch => add(&mut self.fetches),
             BlockingKind::StoredWrite | BlockingKind::LatestWrite => add(&mut self.reserve),
             BlockingKind::PictureRead { volume } | BlockingKind::StartRead { volume } => {
                 add(&mut self.reserve);
@@ -150,6 +158,7 @@ impl Rules for BlockingRules {
     fn admits(&self, kind: &BlockingKind, _: Priority) -> bool {
         match *kind {
             BlockingKind::App => self.app < APP_THREADS,
+            BlockingKind::Fetch => self.fetches < FETCHES,
             BlockingKind::StoredWrite | BlockingKind::LatestWrite => self.reserve < RESERVE_THREADS,
             BlockingKind::PictureRead { volume } | BlockingKind::StartRead { volume } => {
                 self.reserve < RESERVE_THREADS
@@ -160,7 +169,7 @@ impl Rules for BlockingRules {
     }
 
     fn open(&self, _: Priority) -> bool {
-        self.app < APP_THREADS || self.reserve < RESERVE_THREADS
+        self.app < APP_THREADS || self.reserve < RESERVE_THREADS || self.fetches < FETCHES
     }
 
     fn started(&mut self, kind: &BlockingKind, _: Priority) {
@@ -222,6 +231,20 @@ mod tests {
         }
         assert!(!rules.admits(&BlockingKind::StoredWrite, Priority::Utility));
         assert!(rules.admits(&BlockingKind::App, Priority::Background));
+    }
+
+    #[test]
+    fn servers_that_never_answer_hold_up_fetches_alone() {
+        let mut rules = BlockingRules::default();
+        for _ in 0..super::FETCHES {
+            assert!(rules.admits(&BlockingKind::Fetch, Priority::UserInitiated));
+            rules.started(&BlockingKind::Fetch, Priority::UserInitiated);
+        }
+        assert!(!rules.admits(&BlockingKind::Fetch, Priority::UserInitiated));
+        assert!(rules.admits(&BlockingKind::App, Priority::Background));
+        assert!(rules.admits(&BlockingKind::StoredWrite, Priority::Utility));
+        rules.ended(&BlockingKind::Fetch, Priority::UserInitiated);
+        assert!(rules.admits(&BlockingKind::Fetch, Priority::Utility));
     }
 
     #[test]

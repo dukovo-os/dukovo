@@ -357,3 +357,82 @@ fn a_question_that_nobody_waits_for_is_not_put() {
     let gone = docd.service.asks(Ask::Unwrite { act: 1 }, None, &link);
     assert!(matches!(gone, Err(NotDone::Gone(_))), "{gone:?}");
 }
+
+#[test]
+fn authd_is_asked_by_what_is_written_and_answers_with_one_line() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    use super::link::asks_at;
+
+    let folder = Folder::new();
+    let socket = folder.0.join("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let answers = |says: &'static [u8]| {
+        std::thread::scope(|scope| {
+            let authd = scope.spawn(|| {
+                let mut link = listener.accept().unwrap().0;
+                let mut asked = Vec::new();
+                link.read_to_end(&mut asked).unwrap();
+                link.write_all(says).unwrap();
+                asked
+            });
+            let open = Open::default();
+            let said = asks_at(&socket, b"administrator\0\"look\"\0", &open.link());
+            assert_eq!(authd.join().unwrap(), b"administrator\0\"look\"\0");
+            said.ok()
+        })
+    };
+    assert_eq!(answers(b"ok {}\n").as_deref(), Some("ok {}"));
+    // One that ends before its line does said nothing that counts.
+    assert_eq!(answers(b"ok {\"came\""), None);
+    assert_eq!(answers(b""), None);
+    // Nobody waits any more, so nobody is asked.
+    let link = Open::default().link();
+    assert!(asks_at(&socket, b"x", &link).is_err());
+}
+
+#[test]
+fn what_lasts_is_kept_open_until_either_side_ends_it() {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+
+    use super::link::asks_lasting_at;
+
+    let folder = Folder::new();
+    let socket = folder.0.join("socket");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let asked = |says: &'static [u8]| {
+        let open = Open::default();
+        let link = open.link();
+        std::thread::scope(|scope| {
+            let authd = scope.spawn(|| {
+                let mut link = listener.accept().unwrap().0;
+                link.read_to_end(&mut Vec::new()).unwrap();
+                link.write_all(says).unwrap();
+                link
+            });
+            let said = asks_lasting_at(&socket, b"x", &link).ok();
+            (authd.join().unwrap(), said, link.lasts())
+        })
+    };
+    // Nobody waits any more, and what was allowed goes on.
+    let (mut authd, said, closer) = asked(b"ok {}\n");
+    let (said, lasting) = said.expect("an answer");
+    assert_eq!(said, "ok {}");
+    assert!(authd.write_all(b"x").is_ok(), "the connection is open");
+    drop(closer.expect("a closer"));
+    assert!(authd.write_all(b"x").is_err());
+    lasting.wait();
+    // authd ends it.
+    let (authd, said, _closer) = asked(b"ok {}\n");
+    drop(authd);
+    said.expect("an answer").1.wait();
+    // Whoever let go before the answer came keeps nothing open.
+    let open = Open::default();
+    let link = open.link();
+    drop(open);
+    assert!(asks_lasting_at(&socket, b"x", &link).is_err());
+    assert!(link.lasts().is_none());
+    assert!(asks_lasting_at(&socket, b"x", &link).is_err(), "it stays closed");
+}

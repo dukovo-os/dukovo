@@ -47,6 +47,18 @@ fn a_rect_at_a_scale_of_one_and_a_half_records_device_coordinates() {
 }
 
 #[test]
+fn a_painter_says_how_much_larger_things_show() {
+    let mut scene = Scene::new(2.0);
+    let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
+    assert_eq!(painter.magnified(), 1.0, "the screen's scale is not counted");
+    painter.transform(Transform::scale(3.0), |painter| {
+        painter.transform(Transform::rotate(0.7), |painter| {
+            assert!((painter.magnified() - 3.0).abs() < 1e-9);
+        });
+    });
+}
+
+#[test]
 fn a_translated_rect_stays_a_rect_and_a_rotated_one_becomes_a_path() {
     let mut scene = Scene::new(1.0);
     let mut painter = Painter::new(&mut scene, rect(0.0, 0.0, 100.0, 100.0));
