@@ -17,9 +17,8 @@
 
 use std::cell::Cell;
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{self, File, Metadata};
 use std::io::Write as _;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use font_index::folders::INDEX;
@@ -48,9 +47,8 @@ impl Tried {
     pub fn read(file: &Path, folders: &[PathBuf]) -> Tried {
         let mut bundles = String::new();
         for folder in folders.iter().skip(1) {
-            // An update unpacks each file anew, with a number of its own.
             let index = fs::metadata(folder.join(INDEX));
-            let (number, size) = index.map_or((0, 0), |index| (index.ino(), index.size()));
+            let (number, size) = index.map_or((0, 0), |index| (number_of(&index), index.len()));
             let _ = writeln!(bundles, "{} {number} {size}", folder.display());
         }
         let said = fs::read_to_string(file).unwrap_or_default();
@@ -82,4 +80,18 @@ impl Tried {
         self.failed = 0;
         let _ = fs::remove_file(&self.file);
     }
+}
+
+/// The number of a file, which an update makes another: it unpacks each file
+/// anew.
+#[cfg(unix)]
+fn number_of(file: &Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(file)
+}
+
+/// On a host with other files a preview has the image's fonts alone, so there
+/// are no bundles to tell apart.
+#[cfg(not(unix))]
+fn number_of(_: &Metadata) -> u64 {
+    0
 }

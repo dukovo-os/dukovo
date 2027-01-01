@@ -9,8 +9,7 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use super::{
-    BYTES_MAX, Failure, ImageError, WebFailure, checked, heard, in_the_log, is_a_picture,
-    may_reach, undecoded,
+    BYTES_MAX, Failure, ImageError, WebFailure, checked, heard, in_the_log, is_a_picture, may_reach,
 };
 
 const ADDRESS: Failure = Failure::Web(WebFailure::Address);
@@ -111,6 +110,7 @@ fn the_log_says_no_more_of_an_address_than_its_place() {
 
 #[test]
 fn a_decoder_that_does_not_start_is_no_fault_of_the_picture() {
+    use super::apart::undecoded;
     use file_work::inside::Nothing;
     assert_eq!(undecoded(Nothing::Busy), Failure::Unreadable);
     assert_eq!(undecoded(Nothing::Damaged), Failure::Image(ImageError::Damaged));

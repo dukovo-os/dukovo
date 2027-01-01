@@ -159,9 +159,6 @@ dukui-host = { path = "../dukui-host", optional = true }
 # The kinds of data that go between programs by a drag or the clipboard,
 # and the words of a preview's process and its window.
 window-protocols = { path = "../../window-protocols" }
-# Pictures from the web (image/web.rs) are decoded by file-worker(8), a
-# process without rights. web-picture(8) fetches them: DukUI links no TLS.
-file-inside = { path = "../../file-inside" }
 # The window server's color filter matrices, which the golden images take.
 screen-colors = { path = "../../screen-colors", optional = true }
 
@@ -170,6 +167,9 @@ screen-colors = { path = "../../screen-colors", optional = true }
 iana-time-zone = { version = "0.1.65", optional = true }
 
 [target.'cfg(any(target_os = "radix", target_os = "linux"))'.dependencies]
+# Pictures from the web (image/web.rs) are decoded by file-worker(8), a
+# process without rights. web-picture(8) fetches them: DukUI links no TLS.
+file-inside = { path = "../../file-inside" }
 # The names of the signals `dukovo run --watch` tells an app by.
 libc = "0.2.191"
 

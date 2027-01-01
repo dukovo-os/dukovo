@@ -20,20 +20,22 @@
 //! first ([`RemotePictures::Ask`](crate::RemotePictures::Ask)).
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use super::ImageError;
 use super::pictures::{Failure, Reader};
-use super::{Alpha, Image, ImageError};
 use crate::log;
-use file_work::inside::Nothing;
-use sysapi::memory::MemoryFile;
+
+#[cfg_attr(not(any(target_os = "linux", target_os = "radix")), path = "web/elsewhere.rs")]
+mod apart;
+
+pub(super) use apart::decoded_apart;
 
 /// The longest address that is asked for.
 const ADDRESS_MAX: usize = 2048;
@@ -288,34 +290,6 @@ pub(super) fn is_a_picture(bytes: &[u8]) -> bool {
         || bytes.starts_with(b"GIF87a")
         || bytes.starts_with(b"GIF89a")
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
-}
-
-/// The picture whose file `bytes` are, decoded by file-worker(8), which
-/// can reach nothing but the way back.
-pub(super) fn decoded_apart(bytes: &[u8]) -> Result<Image, Failure> {
-    static WORKERS: OnceLock<file_inside::Workers> = OnceLock::new();
-    let file = File::from(MemoryFile::sealed_with([bytes]).map_err(|_| Failure::Unreadable)?);
-    let pixels = WORKERS
-        .get_or_init(file_inside::Workers::new)
-        .picture(&file, "picture", u32::from(SIDE))
-        .map_err(undecoded)?;
-    let side = |side: u32| u16::try_from(side).map_err(|_| Failure::Image(ImageError::TooLarge));
-    let (width, height) = (side(pixels.picture.width)?, side(pixels.picture.height)?);
-    Image::new(width, height, pixels.bytes, Alpha::Premultiplied).map_err(Failure::Image)
-}
-
-/// Why file-worker(8) gave no picture. That none could be started, or none
-/// answered in time, is no fault of the file, and may pass.
-fn undecoded(why: Nothing) -> Failure {
-    match why {
-        Nothing::TooLarge => Failure::Image(ImageError::TooLarge),
-        Nothing::Unknown => Failure::Image(ImageError::Unknown),
-        Nothing::Busy | Nothing::Unread => {
-            log::info(format_args!("a picture from the web waits for file-worker(8): {why:?}"));
-            Failure::Unreadable
-        }
-        _ => Failure::Image(ImageError::Damaged),
-    }
 }
 
 #[cfg(test)]

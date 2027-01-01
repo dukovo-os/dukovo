@@ -92,8 +92,11 @@ fn target(tree: &str) -> std::io::Result<String> {
 pub fn configure(cargo: &mut Command) {
     cargo.args(["--config", "unstable.profile-rustflags=true"]);
     // The library calls its own functions directly, instead of looking up
-    // each of some 12,000 by its name whenever a program starts.
-    link(cargo, LIBRARY, &["-Clink-arg=-Wl,-Bsymbolic"]);
+    // each of some 12,000 by its name whenever a program starts. It has no
+    // build ID: that would be the sum of all that the linker writes, and so
+    // of rustc's hash of the crate too, which is another in each folder the
+    // tree is built in and is left out of the boot archive.
+    link(cargo, LIBRARY, &["-Clink-arg=-Wl,-Bsymbolic,--build-id=none"]);
     for program in PROGRAMS {
         link(cargo, program, &DYNAMIC);
     }
@@ -312,7 +315,7 @@ mod tests {
             .collect();
         assert_eq!(settings.len(), 1 + 2 * (1 + PROGRAMS.len()));
         for profile in ["dev", "release"] {
-            for (package, own) in [(LIBRARY, "-Bsymbolic"), ("atlas", "-dynamic")] {
+            for (package, own) in [(LIBRARY, "-Bsymbolic,--build-id=none"), ("atlas", "-dynamic")] {
                 let flags = settings
                     .iter()
                     .find_map(|all| all.get("profile")?.get(profile)?.get("package")?.get(package))

@@ -37,6 +37,10 @@ programs that are built, sealed, updated and rolled back together.
   now it looks up the 1,100 that the program itself calls. Its relocations are
   packed (`DT_RELR`), and all addresses are found at the start and read-only
   from then on (`-z now`).
+- **The library has no build ID.** The linker makes that of all it writes,
+  rustc's hash of the crate among it, which is another in each folder the tree
+  is built in. The hash itself stays out of the boot archive, and two builds of
+  one commit are the same bytes again (ADR 0535).
 - **An app that is made with the SDK has DukUI in itself, as before.** The
   library is not among what the SDK links with, and no page of the SDK's names
   it: an app from outside runs on systems older and newer than the one it was
