@@ -9,7 +9,7 @@
 //! `bundle.toml` (bundle.toml(5)), read and made into a bundle by
 //! [`app_build::project`] and [`app_build::stage`], as `dukovo` does on a
 //! developer's computer. It is built as the tree builds its programs on Rust's standard library
-//! ([`userspace::std_cargo_at`]), against the same toolchain, with its own
+//! ([`userspace::std_cargo_with`]), against the same toolchain, with its own
 //! `Cargo.lock`, which is brought to the versions the tree patches and
 //! given only the patched crates it reaches ([`app_build::patches`]), and its own
 //! target folder, `target/apps/<package>`. The icons are the tree's, and

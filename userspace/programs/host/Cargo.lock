@@ -740,6 +740,7 @@ dependencies = [
  "accounts",
  "acl",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -1481,6 +1482,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "dukui-code",
+ "dukui-shared",
 ]
 
 [[package]]
@@ -2218,6 +2220,7 @@ dependencies = [
  "desktop-keys",
  "dukui",
  "dukui-render",
+ "dukui-shared",
  "file-kit",
  "file-work",
  "finding",
@@ -2744,6 +2747,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "dukui-shared"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "dukui",
+]
+
+[[package]]
 name = "dukui-speed"
 version = "1.0.0-alpha.2"
 dependencies = [
@@ -2757,6 +2767,7 @@ dependencies = [
  "dukui-actions-protocol",
  "dukui-driver",
  "dukui-notes",
+ "dukui-shared",
  "file-inside",
  "file-kit",
  "file-work",
@@ -4006,6 +4017,7 @@ name = "help"
 version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
+ "dukui-shared",
  "help-pack",
  "serde_json",
 ]
@@ -5586,6 +5598,7 @@ name = "monitor"
 version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
+ "dukui-shared",
  "launchers",
  "libc",
  "processes",
@@ -8585,6 +8598,7 @@ dependencies = [
  "consent",
  "desktop-keys",
  "dukui",
+ "dukui-shared",
  "file-kit",
  "file-types",
  "file-versions",
@@ -9552,6 +9566,7 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "dukui",
  "dukui-code",
+ "dukui-shared",
  "file-kit",
  "serde_json",
  "text-checks",
