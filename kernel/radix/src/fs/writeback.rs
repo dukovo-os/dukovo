@@ -11,16 +11,16 @@
 //!
 //! The reclaim thread drops clean cached pages, which the disk has, when
 //! memory runs short: when less than a 32nd of memory is free at its look
-//! each second, when a writer finds it so ([`throttle`]), and whenever the
-//! out-of-memory policy asks ([`reclaim`]) before it stops a resource
-//! domain, as Linux's kswapd does beside its flushers. Dropping pages
-//! takes the caches' locks, so it runs in a thread that holds none, never
-//! inside an allocation, and in a thread of its own: a write-back of a
-//! fifth of memory takes seconds on a slow disk, and the out-of-memory
-//! policy waits a second at most for a reclaim. It waits for no cache that
-//! somebody uses, who may be the thread that waits for the memory: it
-//! passes over it and says so ([`Reclaimed::Held`]), and the policy asks
-//! again.
+//! each second, when who writes or reads a file finds it so ([`throttle`],
+//! [`keep_memory_free`]), and whenever the out-of-memory policy asks
+//! ([`reclaim`]) before it stops a resource domain, as Linux's kswapd does
+//! beside its flushers. Dropping pages takes the caches' locks, so it runs
+//! in a thread that holds none, never inside an allocation, and in a thread
+//! of its own: a write-back of a fifth of memory takes seconds on a slow
+//! disk, and the out-of-memory policy waits a second at most for a reclaim.
+//! It waits for no cache that somebody uses, who may be the thread that
+//! waits for the memory: it passes over it and says so
+//! ([`Reclaimed::Held`]), and the policy asks again.
 //!
 //! Unwritten changes cannot fill memory either, as they did when a program
 //! wrote a file, or made new ones, faster than the disk took them: once
@@ -306,12 +306,22 @@ pub fn throttle() {
 
 /// [`throttle`]'s look at free memory alone, for a thread that is about to
 /// read a file's pages into its cache without changing them: a fault of a
-/// program that reads through a mapping. The caller holds no lock.
+/// program that reads through a mapping, and a read ([`is_look_due`]). The
+/// caller holds no lock.
 #[inline]
 pub fn keep_memory_free() {
-    if grown_pages() >= NEXT_LOOK.load(Ordering::Relaxed) {
+    if is_look_due() {
         look_at_memory();
     }
+}
+
+/// Whether the caches have grown enough since the last look at free memory
+/// for [`keep_memory_free`] to look again. It takes no lock and never
+/// waits: a read asks it with its file's cache held, which it then lets go
+/// of for the look.
+#[inline]
+pub fn is_look_due() -> bool {
+    grown_pages() >= NEXT_LOOK.load(Ordering::Relaxed)
 }
 
 /// The pages that a filesystem's use makes memory shorter by: those of the

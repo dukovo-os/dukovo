@@ -1017,6 +1017,10 @@ pub fn init() {
     );
     radix_vfs::set_clock(|| <Arch as Timer>::wall_clock_ns().unwrap_or(0));
     radix_vfs::set_dirtied(disk::account::dirtied);
+    radix_vfs::set_room(radix_vfs::Room {
+        due: writeback::is_look_due,
+        make: writeback::keep_memory_free,
+    });
     radix_vfs::set_random(radix_random::fill);
     radix_vfs::owners::set_bad_record(|node| {
         warn!("Files: the owner record of node {node} does not parse; it shows its real owner");
