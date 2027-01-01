@@ -168,6 +168,7 @@ mod ectool;
 mod efiboot;
 mod eject;
 mod elevate;
+mod encrypt;
 mod facl;
 mod feature;
 mod findmnt;
@@ -390,6 +391,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("efiboot", efiboot::main),
     ("efibootmgr", efiboot::main),
     ("eject", eject::main),
+    ("encrypt", encrypt::main),
     ("elevate", elevate::main),
     ("feature", feature::main),
     ("findmnt", findmnt::main),

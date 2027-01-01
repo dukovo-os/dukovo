@@ -69,6 +69,11 @@ impl Passphrase {
         if same { Ok(passphrase) } else { Err(String::from("the two passphrases differ")) }
     }
 
+    /// The passphrase, for encrypt(8), which derives keys from it itself.
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+
     /// What age encrypts under.
     pub(super) fn secret(&self) -> SecretString {
         // `new` checked that it is UTF-8, so nothing is replaced.

@@ -815,6 +815,8 @@ static void storage(void) {
 	STATUS(1, "/bin/fstrim");
 	CONTAINS("avg-cpu:  %user   %nice %system %iowait  %steal   %idle\n", "/bin/iostat", "-c");
 	STATUS(0, "/bin/iostat", "-d", "-z");
+	// encrypt(8) finds no encrypted volume on this test's disks.
+	OUTPUT("", "There are no encrypted volumes.\n", "/bin/encrypt", "status");
 }
 
 // bundle(1): a new bundle's manifest, checked in its folder before and
