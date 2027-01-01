@@ -96,8 +96,6 @@ fn create<S: Store>(
 /// how the start asks for the passphrase, as the answers have the system,
 /// with `with_speech` when the installer speaks.
 fn root_token(answers: &Answers, uuid: &str, with_speech: bool) -> tokens::Root {
-        // No key server opens a disk before its system runs.
-        network: None,
     let size = match answers.accessibility.text_size {
         TextSize::Normal => "",
         larger => larger.id(),
@@ -108,6 +106,8 @@ fn root_token(answers: &Answers, uuid: &str, with_speech: bool) -> tokens::Root 
         text_size: size.into(),
         high_contrast: false,
         speech: answers.accessibility.screen_reader(with_speech),
+        // No key server opens a disk before its system runs.
+        network: None,
     }
 }
 
