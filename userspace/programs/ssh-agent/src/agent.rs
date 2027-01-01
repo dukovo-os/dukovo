@@ -4,7 +4,8 @@
 //! What the agent does with each request. Its keys are those of the
 //! person's keyring, asked for anew at each list and signature so that a
 //! locked keyring offers none, and those `ssh-add` gave it, which it holds
-//! in memory.
+//! in memory. It offers those of smart cards after them, and leaves their
+//! signatures to its caller, as a card takes its time.
 
 use std::collections::HashSet;
 use std::time::{Duration, Instant, SystemTime};
@@ -21,6 +22,7 @@ use ssh_key::public::KeyData;
 use ssh_key::{Algorithm, HashAlg, Mpint, PrivateKey, Signature};
 use zeroize::Zeroizing;
 
+use crate::cards::CardKey;
 use crate::protocol::{self, Request};
 
 /// The most keys held in memory.
@@ -79,6 +81,19 @@ pub struct Reply {
     pub frame: Vec<u8>,
     /// For wrong words at an unlock, so that guessing is slow.
     pub delay: Duration,
+    /// The signature that was asked for, if the agent does not have the key
+    /// and a smart card may. The frame is the refusal if none does.
+    pub wanted: Option<Wanted>,
+}
+
+/// A signature by a key that the agent does not have.
+pub struct Wanted {
+    /// The public key, as SSH sends one.
+    pub key: Vec<u8>,
+    /// What to sign.
+    pub data: Vec<u8>,
+    /// Which hash, for RSA.
+    pub flags: u32,
 }
 
 /// The public form of `key`.
@@ -138,15 +153,18 @@ impl Agent {
         !self.held.is_empty() || self.locked.is_some()
     }
 
-    /// Answers `request`.
+    /// Answers `request`. `cards` are the keys of smart cards, which it does
+    /// not need for a signature.
     pub fn answer(
         &mut self,
         request: Request,
         vault: &mut dyn Vault,
+        cards: &[CardKey],
         now: (Instant, SystemTime),
     ) -> Reply {
         self.held.retain(|held| !held.over(now));
         let mut delay = Duration::ZERO;
+        let mut wanted = None;
         let frame = if self.locked.is_some() {
             match request {
                 // A locked agent says it has no key, as OpenSSH's.
@@ -155,10 +173,10 @@ impl Agent {
                 _ => None,
             }
         } else {
-            self.unlocked(request, vault, now)
+            self.unlocked(request, vault, cards, &mut wanted, now)
         };
         let frame = frame.unwrap_or_else(|| protocol::frame(protocol::FAILURE, &[]));
-        Reply { frame, delay }
+        Reply { frame, delay, wanted }
     }
 
     fn unlock(&mut self, words: &[u8], delay: &mut Duration) -> Option<Vec<u8>> {
@@ -177,11 +195,22 @@ impl Agent {
         &mut self,
         request: Request,
         vault: &mut dyn Vault,
+        cards: &[CardKey],
+        wanted: &mut Option<Wanted>,
         now: (Instant, SystemTime),
     ) -> Option<Vec<u8>> {
         match request {
-            Request::List => Some(self.list(vault)),
-            Request::Sign { key, data, flags } => self.sign_with(&key, &data, flags, vault),
+            Request::List => Some(self.list(vault, cards)),
+            Request::Sign { key, data, flags } => {
+                let wants = Wanted { key, data, flags };
+                match self.sign_with(&wants, vault) {
+                    Found::Here(signed) => signed,
+                    Found::NotHere => {
+                        *wanted = Some(wants);
+                        None
+                    }
+                }
+            }
             Request::Add { key, comment, lifetime } => {
                 let public = public_of(&key)?;
                 self.held.retain(|held| held.public != public);
@@ -195,7 +224,8 @@ impl Agent {
             Request::Remove { key } => {
                 let before = self.held.len();
                 self.held.retain(|held| held.public != key);
-                let stored = vault.keys().iter().any(|stored| stored.public == key);
+                let stored = vault.keys().iter().any(|stored| stored.public == key)
+                    || cards.iter().any(|card| card.public == key);
                 if stored {
                     self.hidden.insert(key);
                 }
@@ -204,6 +234,7 @@ impl Agent {
             Request::RemoveAll => {
                 self.held.clear();
                 self.hidden.extend(vault.keys().into_iter().map(|stored| stored.public));
+                self.hidden.extend(cards.iter().map(|card| card.public.clone()));
                 Some(done())
             }
             Request::Lock(words) => {
@@ -214,13 +245,16 @@ impl Agent {
         }
     }
 
-    /// The keys offered: those in memory, then the keyring's.
-    fn list(&self, vault: &mut dyn Vault) -> Vec<u8> {
+    /// The keys offered: those in memory, then the keyring's, then the
+    /// cards'.
+    fn list(&self, vault: &mut dyn Vault, cards: &[CardKey]) -> Vec<u8> {
         let stored = vault.keys();
         let mut seen = HashSet::new();
         let held = self.held.iter().map(|held| (&held.public, held.comment.as_str()));
-        let kept = stored.iter().filter(|stored| !self.hidden.contains(&stored.public));
-        let all = held.chain(kept.map(|stored| (&stored.public, stored.name.as_str())));
+        let stored = stored.iter().map(|stored| (&stored.public, stored.name.as_str()));
+        let cards = cards.iter().map(|card| (&card.public, card.comment.as_str()));
+        let kept = stored.chain(cards).filter(|(public, _)| !self.hidden.contains(*public));
+        let all = held.chain(kept);
         let mut keys = Vec::new();
         let mut count = 0u32;
         for (public, comment) in all.filter(|(public, _)| seen.insert(*public)) {
@@ -238,30 +272,35 @@ impl Agent {
         protocol::frame(protocol::IDENTITIES_ANSWER, &fields)
     }
 
-    fn sign_with(
-        &self,
-        public: &[u8],
-        data: &[u8],
-        flags: u32,
-        vault: &mut dyn Vault,
-    ) -> Option<Vec<u8>> {
-        let field = if let Some(held) = self.held.iter().find(|held| held.public == public) {
-            sign(&held.key, data, flags)?
-        } else {
-            if self.hidden.contains(public) {
-                return None;
-            }
-            let stored = vault.keys().into_iter().find(|stored| stored.public == public)?;
-            let private = PrivateKey::from_openssh(vault.private(&stored.name)?.as_bytes()).ok()?;
+    fn sign_with(&self, wanted: &Wanted, vault: &mut dyn Vault) -> Found {
+        let Wanted { key: public, data, flags } = wanted;
+        let signed = |field: Vec<u8>| protocol::frame(protocol::SIGN_RESPONSE, &field);
+        if let Some(held) = self.held.iter().find(|held| held.public == *public) {
+            return Found::Here(sign(&held.key, data, *flags).map(signed));
+        }
+        if self.hidden.contains(public) {
+            return Found::Here(None);
+        }
+        let Some(stored) = vault.keys().into_iter().find(|stored| stored.public == *public) else {
+            return Found::NotHere;
+        };
+        let field = vault.private(&stored.name).and_then(|private| {
+            let private = PrivateKey::from_openssh(private.as_bytes()).ok()?;
             // The public line of an entry is the person's to write: the
             // signature must be by the key asked for.
-            if public_of(private.key_data())? != public {
-                return None;
-            }
-            sign(private.key_data(), data, flags)?
-        };
-        Some(protocol::frame(protocol::SIGN_RESPONSE, &field))
+            let same = public_of(private.key_data())? == *public;
+            if same { sign(private.key_data(), data, *flags) } else { None }
+        });
+        Found::Here(field.map(signed))
     }
+}
+
+/// Whether the agent has a key.
+enum Found {
+    /// It does, and this came of it, or nothing.
+    Here(Option<Vec<u8>>),
+    /// It does not.
+    NotHere,
 }
 
 fn done() -> Vec<u8> {
@@ -269,4 +308,4 @@ fn done() -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -17,6 +17,9 @@ path = "src/main.rs"
 [dependencies]
 # authd(8)'s requests and what is said of a keyring's entries.
 accounts = { path = "../accounts" }
+# The keys of the smart cards, and what one is given to sign (ADR 0989).
+keysd = { path = "../keysd" }
+smart-card = { path = "../smart-card" }
 # RSA's signatures, which ssh-key's own form asks of a release of rsa
 # that is not the tree's (Apache-2.0 OR MIT), blinded with the kernel's
 # random numbers.
@@ -30,6 +33,10 @@ signature = "3.0.0"
 ssh-key = { version = "0.7.0-rc.11", default-features = false, features = ["alloc", "ecdsa", "ed25519", "p256", "p384", "p521"] }
 sysapi = { path = "../sysapi" }
 zeroize = "1.9.1"
+
+[dev-dependencies]
+# A card's key, in software.
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdsa", "pkcs8"] }
 
 [lints]
 workspace = true

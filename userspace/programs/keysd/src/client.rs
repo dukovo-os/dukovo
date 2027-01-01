@@ -3,17 +3,39 @@
 
 //! Asking keysd, for a program that waits for the answer.
 
-use std::io::{self, BufRead as _, BufReader, Read as _, Write as _};
+use std::io::{self, BufRead as _, BufReader, Read, Write as _};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
+use sysapi::poll::wait_readable;
 use zeroize::Zeroizing;
 
 use crate::protocol::{Done, LINE_MAX, Line, Malformed, No, Reply, Request, SOCKET, Why};
 
 /// A connection to keysd.
 pub struct Client {
-    stream: BufReader<UnixStream>,
+    stream: BufReader<Stream>,
+    /// How long each request may take, if not as long as it takes.
+    within: Option<Duration>,
+}
+
+/// keysd's end, whose answer is waited for until `until`.
+struct Stream {
+    stream: UnixStream,
+    until: Option<Instant>,
+}
+
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if !wait_readable(&self.stream, left)? {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+        }
+        self.stream.read(buffer)
+    }
 }
 
 impl Client {
@@ -38,7 +60,14 @@ impl Client {
     /// One on the connection `stream`.
     #[must_use]
     pub fn on(stream: UnixStream) -> Client {
-        Client { stream: BufReader::new(stream) }
+        Client { stream: BufReader::new(Stream { stream, until: None }), within: None }
+    }
+
+    /// The connection, each of whose requests fails once it took `time`. It
+    /// is of no use after that, as the answer may still come.
+    #[must_use]
+    pub fn within(self, time: Duration) -> Client {
+        Client { within: Some(time), ..self }
     }
 
     /// Asks `request` and waits until it is done. `line` is told each line
@@ -50,7 +79,9 @@ impl Client {
     pub fn ask(&mut self, request: &Request, line: &mut dyn FnMut(Line)) -> Result<Done, No> {
         // A keysd with no room for a connection says so and closes it, which
         // may be before the request is written.
-        let sent = self.stream.get_mut().write_all(request.line().as_bytes());
+        let stream = self.stream.get_mut();
+        stream.until = self.within.map(|time| Instant::now() + time);
+        let sent = stream.stream.write_all(request.line().as_bytes());
         loop {
             let said = self.line().map_err(|err| broken(sent.as_ref().err().unwrap_or(&err)))?;
             match Reply::parse(&said).map_err(|err| broken(&err))? {

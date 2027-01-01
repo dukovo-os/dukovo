@@ -240,9 +240,9 @@ impl<'a> Connection<'a> {
     fn log(&self, what: &str, answer: &Result<Done, Stop>) {
         let end = match answer {
             Ok(_) if matches!(what, "list" | "card-keys") => return,
-            Ok(_) => "done",
-            Err(Stop::No(no)) => no.why.word(),
-            Err(Stop::Gone) => "the program hung up",
+            Ok(_) => "done".into(),
+            Err(Stop::No(no)) => format!("{}: {}", no.why.word(), no.words),
+            Err(Stop::Gone) => "the program hung up".into(),
         };
         let on = self.on.as_deref().map_or_default(|on| format!(" on {on}"));
         let Who { user, process, .. } = self.who;

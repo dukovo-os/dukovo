@@ -131,8 +131,7 @@ impl Piv {
             GET_DATA => self.get_data(p1, p2, data),
             VERIFY => self.verify(p1, p2, data),
             CHANGE_REFERENCE_DATA => self.change_pin(p1, p2, data),
-            GENERAL_AUTHENTICATE if p2 == 0x9c && !fresh => Err(sw::NOT_SATISFIED),
-            GENERAL_AUTHENTICATE => self.authenticate(p1, p2, data),
+            GENERAL_AUTHENTICATE => self.authenticate(p1, p2, data, fresh),
             GET_VERSION if p1 == 0 && p2 == 0 => Ok(vec![5, 2, 7]),
             _ => Err(sw::NO_INSTRUCTION),
         };
@@ -248,13 +247,13 @@ impl Piv {
 
     /// GENERAL AUTHENTICATE with a slot's key: a template that asks for a
     /// response and gives a hash to sign or a point to agree with.
-    fn authenticate(&mut self, p1: u8, p2: u8, data: &[u8]) -> Result<Vec<u8>, u16> {
+    fn authenticate(&self, p1: u8, p2: u8, data: &[u8], fresh: bool) -> Result<Vec<u8>, u16> {
         let slot = self.slots.iter().find(|slot| slot.number == p2);
         let slot = slot.ok_or(sw::WRONG_PARAMETERS)?;
         if p1 != ALGORITHM_P256 {
             return Err(sw::WRONG_PARAMETERS);
         }
-        if !self.verified {
+        if !self.verified || p2 == 0x9c && !fresh {
             return Err(sw::NOT_SATISFIED);
         }
         let mut template = only(data, 0x7c).ok_or(sw::WRONG_DATA)?;

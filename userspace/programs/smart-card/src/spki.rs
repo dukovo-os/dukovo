@@ -57,9 +57,21 @@ fn bits(input: &[u8]) -> Option<&[u8]> {
     string.value.strip_prefix(&[0])
 }
 
-/// Which kind of key `spki` holds; `None` for one that no PIV card of this
-/// system signs with.
-pub(crate) fn algorithm(spki: &[u8]) -> Option<Algorithm> {
+/// A public key, taken apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Public<'a> {
+    /// An RSA key's modulus and public exponent, without zeros before them.
+    Rsa(&'a [u8], &'a [u8]),
+    /// The uncompressed point of a key on P-256 or P-384.
+    Point(&'a [u8]),
+    /// An Ed25519 key.
+    Ed25519(&'a [u8; 32]),
+}
+
+/// Takes the DER SubjectPublicKeyInfo `spki` apart; `None` for a key that no
+/// PIV card of this system signs with.
+#[must_use]
+pub fn public(spki: &[u8]) -> Option<(Algorithm, Public<'_>)> {
     let (outer, _) = read(spki, SEQUENCE)?;
     let (identifier, rest) = read(outer.value, SEQUENCE)?;
     let (kind, parameters) = read(identifier.value, OBJECT)?;
@@ -67,8 +79,10 @@ pub(crate) fn algorithm(spki: &[u8]) -> Option<Algorithm> {
     match kind.value {
         RSA => {
             let (pair, _) = read(key, SEQUENCE)?;
-            let (modulus, _) = read(pair.value, INTEGER)?;
-            Algorithm::rsa(trimmed(modulus.value).len())
+            let (modulus, rest) = read(pair.value, INTEGER)?;
+            let (exponent, _) = read(rest, INTEGER)?;
+            let modulus = trimmed(modulus.value);
+            Some((Algorithm::rsa(modulus.len())?, Public::Rsa(modulus, trimmed(exponent.value))))
         }
         EC => {
             let algorithm = match read(parameters, OBJECT)?.0.value {
@@ -76,11 +90,26 @@ pub(crate) fn algorithm(spki: &[u8]) -> Option<Algorithm> {
                 P384 => Algorithm::P384,
                 _ => return None,
             };
-            algorithm.is_point(key).then_some(algorithm)
+            algorithm.is_point(key).then_some((algorithm, Public::Point(key)))
         }
-        ED25519 => (key.len() == 32).then_some(Algorithm::Ed25519),
+        ED25519 => Some((Algorithm::Ed25519, Public::Ed25519(key.try_into().ok()?))),
         _ => None,
     }
+}
+
+/// Which kind of key `spki` holds.
+pub(crate) fn algorithm(spki: &[u8]) -> Option<Algorithm> {
+    public(spki).map(|(algorithm, _)| algorithm)
+}
+
+/// The two numbers of an ECDSA signature, r and s, as the contents of their
+/// DER INTEGERs, which are also what an SSH `mpint` holds.
+#[must_use]
+pub fn ecdsa_numbers(signature: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (pair, _) = read(signature, SEQUENCE)?;
+    let (r, rest) = read(pair.value, INTEGER)?;
+    let (s, _) = read(rest, INTEGER)?;
+    Some((r.value, s.value))
 }
 
 fn wrap(identifier: &[&[u8]], key: &[u8]) -> Vec<u8> {

@@ -24,7 +24,7 @@ pub mod ccid;
 pub mod device;
 mod error;
 pub mod piv;
-mod spki;
+pub mod spki;
 pub mod t0;
 pub mod t1;
 mod tlv;
