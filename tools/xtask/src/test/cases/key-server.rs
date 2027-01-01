@@ -145,8 +145,8 @@ fn bound(vm: &mut Vm, case: &Case) -> Result<(), String> {
     opened_by(vm, &address)?;
     as_root(
         vm,
-        "i=0; while [ $i -lt 90 ] && ! journal encryption | grep -q \"bound to the new keys\"; do \
-         sleep 1; i=$((i + 1)); done; journal encryption | grep -c \"bound to the new keys\"; \
+        "i=0; while [ $i -lt 90 ] && ! log -s encryption | grep -q \"bound to the new keys\"; do \
+         sleep 1; i=$((i + 1)); done; log -s encryption | grep -c \"bound to the new keys\"; \
          echo moved $?",
         &["moved 0"],
         120,
