@@ -67,7 +67,8 @@ fn each_question_has_its_words_field_and_buttons() {
     type_in(&mut touch, "4711");
     let prompt = prompt_of(&touch);
     assert_eq!(prompt.words, "Touch your security key when it blinks.");
-    assert_eq!((prompt.password, prompt.keyboard, prompt.lines), (None, None, Vec::new()));
+    assert_eq!((prompt.password, prompt.lines), (None, Vec::new()));
+    assert!(prompt.keyboard.is_some(), "the secure key does nothing at the start");
     assert_eq!(prompt.choices, [Button::UsePassphrase]);
     let sent = touch.press(Press::Enter);
     assert!(matches!(sent, Done::Send(Reply::Other(What::Touch))), "{sent:?}");

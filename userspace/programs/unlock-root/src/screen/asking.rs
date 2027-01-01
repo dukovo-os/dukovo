@@ -288,7 +288,9 @@ impl Asking {
             lines,
             choices,
             checking: self.trying,
-            keyboard: field.map(|_| layout.to_owned()),
+            // Also where nothing is typed: without it the page would name the
+            // secure key, which nobody answers at the start.
+            keyboard: Some(layout.to_owned()),
         }
     }
 }
