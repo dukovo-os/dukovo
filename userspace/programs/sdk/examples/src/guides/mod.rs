@@ -28,6 +28,7 @@ mod permissions;
 mod printing;
 mod settings;
 mod tasks;
+mod terminal;
 mod testing;
 mod windows;
 mod words;

@@ -8,9 +8,11 @@
 //!
 //! A grid places each row's cells in the first free cells from its start,
 //! past the cells that a span from a row above covers. A column of its own
-//! length is as wide as its widest single cell; columns that fill share
-//! what is left. A row is as tall as its tallest cell, and a cell that
-//! spans rows lengthens the last of them when it needs more.
+//! length is as wide as its widest single cell; columns that fill share what
+//! is left. Where the room is too narrow for the columns of their own length,
+//! the widest of them give way, and their words wrap. A row is as tall as its
+//! tallest cell, and a cell that spans rows lengthens the last of them when
+//! it needs more.
 
 use std::any::Any;
 use std::rc::Rc;
@@ -179,6 +181,10 @@ fn column_widths(lengths: &[Length], natural: &[f64], avail: f64, gap: f64) -> V
             .filter(|(length, _)| length.shares().is_none())
             .map(|(_, width)| width)
             .sum();
+        let over = taken + gaps - avail;
+        if over > 0.0 {
+            give_way(lengths, &mut widths, over);
+        }
         let left = (avail - taken - gaps).max(0.0);
         for (length, width) in lengths.iter().zip(&mut widths) {
             if let Some(share) = length.shares() {
@@ -187,6 +193,33 @@ fn column_widths(lengths: &[Length], natural: &[f64], avail: f64, gap: f64) -> V
         }
     }
     widths
+}
+
+/// Takes `over` from the columns of their own length, the widest first.
+fn give_way(lengths: &[Length], widths: &mut [f64], over: f64) {
+    let own = |length: &Length| matches!(length, Length::Shrink);
+    let natural: Vec<f64> =
+        lengths.iter().zip(&*widths).filter(|(length, _)| own(length)).map(|(_, w)| *w).collect();
+    let most = widest(&natural, natural.iter().sum::<f64>() - over);
+    for (_, width) in lengths.iter().zip(widths).filter(|(length, _)| own(length)) {
+        *width = width.min(most);
+    }
+}
+
+/// How wide the widest of columns that want the widths `wanted` may be, for
+/// all of them to stand in `room`: the narrow ones keep what they want.
+pub(crate) fn widest(wanted: &[f64], room: f64) -> f64 {
+    let mut wanted = wanted.to_vec();
+    wanted.sort_by(f64::total_cmp);
+    let mut left = room.max(0.0);
+    for (at, width) in wanted.iter().enumerate() {
+        let share = left / (wanted.len() - at) as f64;
+        if *width > share {
+            return share;
+        }
+        left -= width;
+    }
+    f64::INFINITY
 }
 
 /// Where each track starts, with `gap` between them.
@@ -429,5 +462,17 @@ mod tests {
         let lengths = [Length::Fixed(120.0), Length::Fill, Length::Share(2), Length::Shrink];
         let widths = column_widths(&lengths, &[0.0, 0.0, 0.0, 40.0], 400.0, 10.0);
         assert_eq!(widths, [120.0, 70.0, 140.0, 40.0]);
+    }
+
+    #[test]
+    fn the_widest_columns_of_their_own_length_give_way_where_the_room_is_too_narrow() {
+        let lengths = [Length::Shrink, Length::Fixed(60.0), Length::Shrink, Length::Shrink];
+        let natural = [150.0, 0.0, 30.0, 90.0];
+        let widths = |avail| column_widths(&lengths, &natural, avail, 10.0);
+        assert_eq!(widths(360.0), [150.0, 60.0, 30.0, 90.0]);
+        assert_eq!(widths(330.0), [120.0, 60.0, 30.0, 90.0]);
+        assert_eq!(widths(240.0), [60.0, 60.0, 30.0, 60.0]);
+        assert_eq!(widths(150.0), [20.0, 60.0, 20.0, 20.0]);
+        assert_eq!(widths(50.0), [0.0, 60.0, 0.0, 0.0]);
     }
 }

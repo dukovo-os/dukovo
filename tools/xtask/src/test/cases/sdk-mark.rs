@@ -26,10 +26,10 @@
 //! is their own tests', which compare each with its picture.
 
 use super::super::*;
-use super::desktop_games::{DISKS, MACHINE, VOLUME, rubble_menu, said, shown};
 use super::desktop_start::{PANEL_SHOWS, alice_has_a_desktop, prepare_untouched, start};
 use super::desktop_terminal::window_shows;
 use super::desktop_windows::point;
+use super::games_play::{DISKS, MACHINE, VERSION, VOLUME, installs, playing, said, shown};
 use super::session_prompts::shell_is_hers;
 use super::session_sign_in::powers_off;
 
@@ -71,10 +71,8 @@ const REST: (i32, i32) = (1018, 4);
 
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
-    vm.expect_anywhere(&format!("spark: mounted the FAT filesystem of vdb at {VOLUME}"))?;
-    let file = format!("{VOLUME}/{GAME}-1.0.0.dkv");
-    answer_prompt(vm, "$", &format!("clear; bundle install --yes {file} | grep installed"))?;
-    vm.expect_screen(&[&format!("installed {GAME} 1.0.0, for you")])?;
+    installs(vm, [GAME])?;
+    let file = format!("{VOLUME}/{GAME}-{VERSION}.dkv");
     answer_prompt(
         vm,
         "$",
@@ -96,9 +94,9 @@ fn developed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     shell_is_hers(vm)?;
 
     vm.type_text("bundle develop rubble > /dev/null 2>&1 &\n")?;
-    vm.expect(&format!("bundled: alice runs {GAME}.dev 1.0.0 from /users/alice/rubble"))?;
+    vm.expect(&format!("bundled: alice runs {GAME}.dev {VERSION} from /users/alice/rubble"))?;
     said(vm, &format!("{NAME}, window"))?;
-    shown(vm, "the game's menu", rubble_menu)?;
+    shown(vm, "the game", playing)?;
 
     shows_in_settings(vm, alice)?;
     goes_from_the_taskbar(vm)?;
@@ -142,8 +140,8 @@ fn goes_from_the_taskbar(vm: &mut Vm) -> Result<(), String> {
     vm.press(&["ret"])?;
     said(vm, "Remove it, button")?;
     vm.press(&["ret"])?;
-    vm.expect(&format!(" removed {GAME}.dev 1.0.0, which ran from /users/alice/rubble"))?;
-    shown(vm, "the terminal, with the game gone", |image| !rubble_menu(image))
+    vm.expect(&format!(" removed {GAME}.dev {VERSION}, which ran from /users/alice/rubble"))?;
+    shown(vm, "the terminal, with the game gone", |image| !playing(image))
 }
 
 /// The folder is as it was, and the installed game is there without the

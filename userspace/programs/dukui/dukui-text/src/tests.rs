@@ -15,7 +15,8 @@ use dukui_render::tiles::TileWorkers;
 
 use crate::cache::Key;
 use crate::{
-    Direction, Fonts, Laid, Numerals, Options, Request, Shaper, TextAlign, TextStyle, Truncate,
+    BRAND_FAMILY, Direction, Fonts, Laid, Numerals, Options, Request, Shaper, TextAlign, TextStyle,
+    Truncate,
 };
 
 /// Lengths agree to a thousandth of a logical pixel: Parley's positions
@@ -252,14 +253,23 @@ fn trimming_the_end_keeps_the_start_and_an_ellipsis() {
     let laid = lay(text, &TextStyle::body(), &one_line(Truncate::End), Some(80.0));
     assert!(laid.truncated());
     assert_eq!(kept(text, &laid), "Quarterly r");
-    // Noto Sans here has no ellipsis, so three full stops stand for it.
-    assert_eq!(laid.glyphs, 11 + 3);
-    assert_close(laid.size().width, 77.428);
-    // JetBrains Mono has one, and a space before it goes.
+    assert_eq!(laid.glyphs, 11 + 1);
+    assert_close(laid.size().width, 77.259);
+    // A space before the ellipsis goes.
     let laid = lay(text, &TextStyle::mono(), &one_line(Truncate::End), Some(80.0));
     assert_eq!(kept(text, &laid), "Quarterly");
     assert_eq!(laid.glyphs, 9 + 1);
     assert_close(laid.size().width, 72.0);
+}
+
+#[test]
+fn three_full_stops_stand_for_the_ellipsis_a_font_does_not_have() {
+    // Noto Sans Arabic here has the digits and the full stop alone.
+    let text = "0123456789 0123456789";
+    let style = TextStyle::body().font("Noto Sans Arabic");
+    let laid = lay(text, &style, &one_line(Truncate::End), Some(80.0));
+    assert!(laid.truncated());
+    assert_eq!(laid.glyphs, kept(text, &laid).len() + 3);
 }
 
 #[test]
@@ -269,7 +279,7 @@ fn trimming_the_start_keeps_the_end() {
     assert!(laid.truncated());
     assert_eq!(kept(text, &laid), "otes.txt");
     // The ellipsis comes first.
-    assert_close(left(&laid, 13..14), 3.0 * 3.484);
+    assert_close(left(&laid, 13..14), 10.283);
 }
 
 #[test]
@@ -279,7 +289,7 @@ fn trimming_the_middle_keeps_both_ends() {
     assert!(laid.truncated());
     assert_eq!(kept(text, &laid), "Quarteft 3.pdf");
     let gap = left(&laid, 20..21) - (left(&laid, 5..6) + 7.332);
-    assert_close(gap, 3.0 * 3.484);
+    assert_close(gap, 10.283);
 }
 
 #[test]
@@ -530,6 +540,28 @@ fn the_same_request_gives_the_kept_layout() {
         &none,
         &shaper.layout("Hello", &style, &options, Some(f64::INFINITY), 1.0)
     ));
+}
+
+#[test]
+fn the_test_fonts_have_the_letters_and_marks_of_english_text() {
+    let shaper = shaper();
+    let style = TextStyle::body();
+    let picture =
+        |text: &str| picture(&shaper.layout(text, &style, &Options::default(), None, 1.0));
+    let missing = picture("\u{0E01}");
+    for mark in "‘’“”‹›–—…·•×÷±−°©®™¼½¾⅒£€¢éèêëïöüäçñ".chars()
+    {
+        assert_ne!(picture(&mark.to_string()), missing, "{mark}");
+    }
+}
+
+#[test]
+fn a_brand_title_stands_in_the_interfaces_font_where_the_system_has_no_other() {
+    let shaper = shaper();
+    let options = Options::default();
+    let plain = shaper.layout("Meander", &TextStyle::display(), &options, None, 1.0);
+    let brand = TextStyle::display().font(BRAND_FAMILY);
+    assert_eq!(picture(&shaper.layout("Meander", &brand, &options, None, 1.0)), picture(&plain));
 }
 
 #[test]

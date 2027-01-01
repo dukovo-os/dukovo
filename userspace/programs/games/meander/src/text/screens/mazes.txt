@@ -1,0 +1,24 @@
+
+  Mazes
+
+ > 1 Open Field*             11 –
+   2 Four Stones             12 –
+   3 –                       13 –
+   4 –                       14 –
+   5 –                       15 –
+   6 –                       16 –
+   7 –                       17 –
+   8 –                       18 –
+   9 –                       19 –
+  10 –                       20 –
+
+
+  Arrows choose · Enter starts · Esc home
+
+
+
+
+
+
+
+

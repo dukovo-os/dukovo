@@ -1,0 +1,40 @@
+format = 1
+prefix = "book"
+owner = "model"
+
+[commands.start-over]
+flags = ["destructive", "confirm", "always-ask"]
+description = "Empties the statistics: the counts, the runs of wins, the days and the deals that were won."
+
+[internal.opened]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.written]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.results-written]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.dismiss]
+
+[internal.keep]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.ended]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.put-back]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[queries.statistics]
+description = "The games played and won of each solitaire and its choices."
+returns = { type = "list", of = "row" }
+
+[types.row]
+fields = [{ name = "game", type = "string" }, { name = "played", type = "u32" }, { name = "won", type = "u32" }, { name = "fastest-seconds", type = "option", of = "u64" }, { name = "fewest-moves", type = "option", of = "u32" }]

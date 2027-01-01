@@ -250,6 +250,9 @@ fn a_program_that_holds_the_pointer_in_the_corner_keeps_it() {
     shell.changed.windows = true;
     driven.world.settle();
     driven.world.point(0, 0);
+    // A lock is for a mouse, which the person takes there.
+    let now = driven.world.now();
+    driven.world.desktop.moved(now, 0, 0);
     driven.pass(20);
     let program = &driven.programs[1];
     driven.world.ask(program, |client| client.lock(false)).unwrap();

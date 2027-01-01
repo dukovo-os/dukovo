@@ -27,7 +27,7 @@ use super::atlas_files::{
     DISKS, SHOWS, STICK, at_full_speed, comes_up, copies_slowly, goes_to, is_whole, keys,
     on_the_disk, opens_atlas, writes_large,
 };
-use super::desktop_games::{MACHINE, said};
+use super::games_play::{MACHINE, said};
 use super::desktop_glance::changed;
 use super::desktop_start::{alice_has_a_desktop, prepare_untouched};
 use super::desktop_usb::plugged;

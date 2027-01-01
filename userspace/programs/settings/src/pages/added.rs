@@ -642,6 +642,7 @@ impl List {
         let icons = dukui::choice(chosen, ListCommand::Icon)
             .of(ICONS.map(str::to_owned).into_iter().chain(own.cloned()))
             .label(|icon: &String| icon_name(icon))
+            .describe(|_| Text::verbatim(""))
             .drawn(|icon| {
                 let inside = col![picture(icon)]
                     .padding(5.0)

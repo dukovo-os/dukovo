@@ -26,7 +26,10 @@ impl Component for Text {
     fn view(&self) -> Element<TextCommand> {
         col![
             text(t!("text-display")).display(),
+            text(t!("text-large-title")).large_title(),
+            text(t!("text-title")).title(),
             text(t!("text-heading")).heading(),
+            text(t!("text-subheading")).subheading(),
             text(t!("text-group")).group_header(),
             text(t!("text-body")),
             text(t!("text-caption")).caption(),

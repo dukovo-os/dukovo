@@ -19,6 +19,7 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
+use crate::FileErrorKind;
 use crate::app::Folders;
 use crate::chain::Chain;
 use crate::command::AnyCommand;
@@ -27,7 +28,7 @@ use crate::element::Memos;
 use crate::ids::{Address, InstanceId, ModelId};
 use crate::log;
 use crate::model::AnyModel;
-use crate::stored::StoredStatus;
+use crate::stored::{StoredStatus, Turn};
 use crate::window::{UniqueKey, WindowId};
 
 #[derive(Default)]
@@ -72,6 +73,13 @@ struct Context {
     /// restart or Quit: nothing is asked of the person then that a window
     /// can come back with.
     ending: bool,
+    /// Whether the stored models' files are to be looked at.
+    look_at_stored: bool,
+    /// The failure a test gives every write of a stored file.
+    #[cfg(feature = "testing")]
+    refused_writes: Option<FileErrorKind>,
+    /// The turns that go once all is written.
+    turns: Vec<Turn>,
     /// How the last write of each stored model went.
     stored: HashMap<TypeId, StoredStatus>,
     /// Whether a view read one of them since the views were last built
@@ -458,6 +466,46 @@ pub(crate) fn set_ending(ending: bool) {
 /// Whether every window of the app is asked to close now.
 pub(crate) fn is_ending() -> bool {
     with(|context| context.ending).unwrap_or(false)
+}
+
+/// Has the stored models' files be looked at.
+pub(crate) fn look_at_stored() {
+    with(|context| context.look_at_stored = true);
+}
+
+/// Whether they are to be looked at, once.
+pub(crate) fn take_look_at_stored() -> bool {
+    with(|context| std::mem::take(&mut context.look_at_stored)).unwrap_or(false)
+}
+
+/// Has every write of a stored file that the app asks for fail as `kind`,
+/// or none.
+#[cfg(feature = "testing")]
+pub(crate) fn refuse_writes(kind: Option<FileErrorKind>) {
+    with(|context| context.refused_writes = kind);
+}
+
+/// The failure a test gives such a write.
+pub(crate) fn refused_writes() -> Option<FileErrorKind> {
+    #[cfg(feature = "testing")]
+    return with(|context| context.refused_writes).flatten();
+    #[cfg(not(feature = "testing"))]
+    None
+}
+
+/// Lets go of `turn` once all is written.
+pub(crate) fn let_go(turn: Turn) {
+    with(|context| context.turns.push(turn));
+}
+
+/// Whether a turn waits for the writes.
+pub(crate) fn lets_go() -> bool {
+    with(|context| !context.turns.is_empty()).unwrap_or(false)
+}
+
+/// The turns that go.
+pub(crate) fn take_turns() -> Vec<Turn> {
+    with(|context| std::mem::take(&mut context.turns)).unwrap_or_default()
 }
 
 /// Sets how the last write of the stored model of type `model` went.

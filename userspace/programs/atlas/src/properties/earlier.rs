@@ -172,7 +172,7 @@ impl Properties {
             text(size).color(Token::Muted),
         ];
         let line = line.spacing(SIDE).align(Align::Center).min_height(ROW);
-        line.padding(Inset::of(0.0, SIDE))
+        line.padding(Inset::default().horizontal(SIDE))
     }
 
     /// Why nothing can be put back: the file is so already.

@@ -1,0 +1,180 @@
+format = 1
+prefix = "meander"
+owner = "component"
+uses = ["preferences", "book"]
+
+[commands.new-game]
+description = "Starts a game with the choices of the home page, of the way to play that is named or else of the one that is chosen. With a game of more than a minute under way it answers that and does nothing; `replace-game` takes its place."
+args = [{ name = "value", type = "option", of = "mode" }]
+value = "value"
+bind = { "Ctrl+N" = { none = true } }
+
+[commands.new-today]
+flags = ["not-scriptable"]
+description = "Starts today's garden, or asks as [`AppCommand::NewGame`] does."
+
+[commands.replace-game]
+flags = ["always-ask"]
+description = "Starts a game in place of the one under way, which is lost."
+args = [{ name = "value", type = "option", of = "mode" }]
+value = "value"
+
+[commands.replace]
+flags = ["not-scriptable"]
+description = "Starts the game the person was asked about."
+
+[commands.pause]
+description = "Pauses the game under way."
+shortcut = ["Space", "P"]
+
+[commands.resume]
+description = "Shows the game under way, paused. The person goes on with it."
+
+[commands.go-home]
+description = "Shows the home page, and keeps the game under way."
+shortcut = ["Escape"]
+
+[commands.show-mazes]
+flags = ["view"]
+description = "Shows the mazes to choose from."
+
+[commands.go-on]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way."
+
+[commands.go-on-with]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way, which has these points."
+args = [{ name = "points", type = "u32", description = "The points." }]
+
+[commands.go-on-in]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way, which is in this maze."
+args = [{ name = "maze", type = "u8", description = "The maze's number." }]
+
+[commands.play-again]
+flags = ["not-scriptable"]
+description = "Starts the same way to play again after a game."
+
+[commands.start-again]
+flags = ["not-scriptable"]
+description = "Starts this garden or maze again from its beginning."
+shortcut = ["Ctrl+R"]
+
+[commands.onward]
+flags = ["not-scriptable"]
+description = "Does what the page's prominent button does."
+shortcut = ["Enter"]
+
+[commands.next-maze]
+flags = ["not-scriptable"]
+description = "Goes on with the next maze."
+
+[commands.next-round]
+flags = ["not-scriptable"]
+description = "Goes on with the next round."
+
+[commands.play-maze]
+flags = ["not-scriptable"]
+description = "Starts a game in the maze that is chosen on the page of mazes."
+
+[commands.show-days]
+flags = ["view"]
+description = "Shows the month's gardens, one for everybody each day."
+
+[commands.show-statistics]
+flags = ["view"]
+description = "Shows the best scores and what is counted of all games."
+
+[commands.how-to-play]
+flags = ["view"]
+description = "Shows how to play."
+shortcut = ["F1"]
+
+[commands.show-preferences]
+flags = ["not-scriptable"]
+description = "Shows the preferences."
+
+[commands.show-help]
+flags = ["not-scriptable"]
+description = "Shows the page of preferences that makes playing easier."
+
+[commands.no-help]
+flags = ["not-scriptable"]
+description = "Goes on without help."
+
+[commands.where-is-berry]
+flags = ["not-scriptable"]
+description = "Says where the berry is from the snake's head."
+shortcut = ["L"]
+
+[commands.place]
+flags = ["not-scriptable"]
+description = "Chooses the garden whose mazes show."
+args = [{ name = "value", type = "garden" }]
+value = "value"
+
+[commands.maze]
+flags = ["not-scriptable"]
+description = "Chooses the maze to start at."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[commands.save-picture]
+flags = ["not-scriptable"]
+description = "Saves the garden as it shows as a picture."
+shortcut = ["Ctrl+S"]
+
+[commands.bring-it-here]
+flags = ["not-scriptable"]
+description = "Brings the game that is in a terminal here, and shows it."
+
+[commands.understood]
+flags = ["not-scriptable"]
+description = "Goes on after a notice, which the person has read."
+
+[commands.new-game-here]
+flags = ["not-scriptable"]
+description = "Brings the game that is in a terminal here, for a new one."
+
+[internal.keep-it]
+
+[internal.play-day]
+args = [{ name = "value", type = "date" }]
+value = "value"
+
+[internal.pictured]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.save-to]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.picture-saved]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.book-changed]
+
+[internal.moves]
+
+[internal.holds]
+
+[internal.end-seen]
+
+[internal.stands]
+args = [{ name = "number", type = "u64" }, { name = "game", type = "native" }]
+
+[queries.status]
+description = "Which page shows, and how the game under way stands."
+returns = "standing"
+
+[types.garden]
+variants = ["hedges", "water", "locks", "night"]
+
+[types.mode]
+variants = ["classic", "mazes", "today", "two"]
+
+[types.standing]
+fields = [{ name = "page", type = "string" }, { name = "game", type = "option", of = "string" }, { name = "score", type = "u32" }, { name = "paused", type = "bool" }, { name = "helped", type = "bool" }, { name = "says", type = "list", of = "string" }]

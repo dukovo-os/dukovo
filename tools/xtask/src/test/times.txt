@@ -151,9 +151,7 @@ crontab 480
 desktop-apps 76
 desktop-braille 65
 desktop-files 178
-desktop-games 106
 desktop-glance 360
-desktop-more-games 121
 desktop-notify 300
 desktop-picture 300
 desktop-quick 300
@@ -184,6 +182,7 @@ dukui-actions 860
 dukui-documents 435
 dukui-frames 82
 dukui-gallery 149
+dukui-game-canvas 142
 dukui-input 55
 dukui-reconnect 52
 dukui-text 46
@@ -204,6 +203,10 @@ fpu 31
 framework-ec 29
 fuse 28
 fuzz 27
+# Estimates, not measured.
+games-ai 300
+games-play 230
+games-text 100
 git-https 25
 git-keyring 148
 go-commands 240

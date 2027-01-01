@@ -83,8 +83,41 @@ fn room_picture() -> App {
     responsive_picture()
 }
 
+#[derive(Default)]
+struct Strip;
+
+impl Component for Strip {
+    type Command = RoomCommand;
+
+    fn view(&self) -> Element<RoomCommand> {
+        // ANCHOR: first_fit
+        // The artist leaves where the strip has no room for both.
+        let song = || text(t!("room-song"));
+        let artist = text(t!("room-artist")).caption();
+        first_fit([row![song(), spacer(), artist], row![song()]])
+        // ANCHOR_END: first_fit
+    }
+
+    fn run(&mut self, command: RoomCommand, _cx: &mut Cx<Self>) {
+        match command {}
+    }
+}
+
+#[dukui::preview]
+fn first_fit_picture() -> App {
+    shown(Strip::default, 260.0, 60.0)
+}
+
 #[test]
 fn the_artist_shows_in_a_narrow_room() {
     let mut app = TestApp::showing(Player);
     app.expect(Role::Label, "The Harbor Lights");
+}
+
+#[test]
+fn the_artist_leaves_a_strip_too_narrow_for_both() {
+    let mut app = TestApp::showing(Strip);
+    app.expect(Role::Label, "The Harbor Lights");
+    app.resize(90, 60);
+    assert!(!app.has(Role::Label, "The Harbor Lights"));
 }

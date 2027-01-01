@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Moon Bay
+sky 0 #1a2660 34 #2a4a90 66 #4a88b8
+disc #e0d8a8 70 22 15
+disc #202f6c 78 17 13
+disc #c8c8b8 110 10 2
+disc #c8c8b8 132 22 2
+disc #c8c8b8 100 32 2
+disc #c8c8b8 30 14 2
+disc #c8c8b8 164 8 2
+poly #243a74 -40 66 24 26 70 66
+poly #2e4c8a 92 66 150 20 206 66
+poly #c8d4e0 137 30 150 20 164 31 156 29 150 34 144 29
+rect #1c4a7c -2000 64 4000 2000
+rect #163c68 -2000 80 4000 2000
+poly #e0c890 100 24 100 66 130 66
+poly #d0a060 96 32 96 66 72 66
+line #50382c 3 98 20 98 70
+poly #b84838 68 68 134 68 124 80 80 80
+line #d8c880 2 60 72 66 72
+line #d8c880 2 54 80 74 80
+line #d8c880 2 62 88 72 88
+line #88b8d8 2 100 86 126 86
+line #88b8d8 2 136 76 152 76

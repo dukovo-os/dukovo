@@ -33,7 +33,7 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::{NamedColor, Token};
 use icu_normalizer::ComposingNormalizerBorrowed;
 
-use super::look::{contrast, from_start};
+use super::look::{clearer_on, from_start};
 use crate::Text;
 use crate::access::{self, Role};
 use crate::element::{Element, ElementKind, IntoElement, Kind, MadeAt};
@@ -469,8 +469,7 @@ impl AnyWidget for Face {
 
 /// Black or white, whichever has the more contrast with `fill`.
 fn readable_on(fill: Color) -> Color {
-    let (black, white) = (Color::rgb8(0, 0, 0), Color::rgb8(255, 255, 255));
-    if contrast(black, fill) >= contrast(white, fill) { black } else { white }
+    clearer_on(fill, [Color::rgb8(0, 0, 0), Color::rgb8(255, 255, 255)])
 }
 
 fn paint_centered(painter: &mut Painter<'_>, laid: &Laid, place: Rect, ink: Color) {

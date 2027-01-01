@@ -42,7 +42,7 @@ type Drawn = (Shaper, Arc<Look>);
 
 /// The messages and the languages they are read in.
 struct Words {
-    catalog: Catalog,
+    catalog: Arc<Catalog>,
     languages: Vec<LanguageIdentifier>,
     formats: Option<LanguageIdentifier>,
     direction: Direction,
@@ -119,7 +119,7 @@ impl Kit {
             return kit;
         }
         let words = Arc::new(Words {
-            catalog: (*catalog).clone(),
+            catalog: Arc::clone(&catalog),
             languages: translations.languages().to_vec(),
             formats: translations.formats().cloned(),
             direction: translations.direction(),
@@ -158,7 +158,7 @@ impl Kit {
         let languages: Vec<String> = words.languages.iter().map(ToString::to_string).collect();
         let tags: Vec<&str> = languages.iter().map(String::as_str).collect();
         let made = Translations::formatted_in(&tags, words.formats.clone(), &words.catalog);
-        pieces::set_current(Rc::new(made), Rc::new(words.catalog.clone()));
+        pieces::set_current(Rc::new(made), Arc::clone(&words.catalog));
         ENTERED.set(Some(Arc::clone(words)));
     }
 

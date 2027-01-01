@@ -569,7 +569,7 @@ out; with *network.listen*, to listen on those ports, out of those you
 may (from 1024 for anyone but an administrator); and without either, no
 network at all, so it cannot make a socket. Its environment is clean:
 *HOME*, *USER*, *LOGNAME*, *PATH*=_/system/commands_, *TERM*, and your
-*LANG*, *LC\_\** and *TZ*, and for a program with a desktop
+*LANG*, *LC\_\**, *TZ* and *NO_COLOR*, and for a program with a desktop
 *WAYLAND_DISPLAY* and *XDG_RUNTIME_DIR* (PERMISSIONS). Its descriptors
 0 to 2 are yours; bundle waits for it and exits with its status.
 

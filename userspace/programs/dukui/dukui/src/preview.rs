@@ -33,7 +33,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, PROJECT};
+use dukui_host::report::{Ask, LIST, LIVE, Listed, MODE, NO_WINDOW, PROJECT, WINDOW_ASKED};
 use dukui_host::shown::{Allowed, Shown};
 use dukui_host::{Icon, Kit};
 use dukui_platform::Platform;
@@ -82,6 +82,14 @@ pub(crate) fn asked(what: &Previewed, make: &(dyn Fn() -> App + Sync)) -> bool {
 /// preview`, as one with no previews is.
 pub(crate) fn launches() -> bool {
     std::env::var_os(MODE).is_some_and(|mode| mode == LIVE)
+}
+
+/// Refuses the window that the app `id` launches, where `dukovo check`
+/// allows none, and says that it asked for one.
+pub(crate) fn refused(id: &str) -> Option<Error> {
+    std::env::var_os(MODE).filter(|mode| mode == NO_WINDOW)?;
+    println!("{WINDOW_ASKED}");
+    Some(Error::new(format!("{id} opened a window"), "`dukovo check` shows none"))
 }
 
 /// Runs the app of the app's own program alive.

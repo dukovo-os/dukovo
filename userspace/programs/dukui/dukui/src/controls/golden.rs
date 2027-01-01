@@ -12,6 +12,11 @@
 //! 200 percent. The sheets show the looks that need no pointer; the
 //! pointer's looks are held to their tokens in `tests`.
 //!
+//! The sheet at the scale 1 is a picture, to be looked at in a review. The
+//! others show the same at finer steps, so of them the checksum is kept, in
+//! `NAME.sums`; a few that hairlines and small letters matter most in are a
+//! picture at 1.25 too ([`SEEN`]).
+//!
 //! `DUKUI_BLESS=1 cargo test -p dukui --features testing golden` writes
 //! the images again.
 
@@ -20,22 +25,29 @@ use std::rc::Rc;
 
 use dukui_render::color::Color;
 use dukui_render::golden::{self, Golden, Picture};
-use dukui_render::tiles::{CallingThread, TileWorkers};
+use dukui_render::tiles::{CallingThread, Renderer, TileWorkers};
 use dukui_text::{TextStyle, Truncate};
 use dukui_tokens::Resolved;
 use toml::Table;
 
 use super::tests::{Cmd, E, locked};
-use super::{Mark, button, facts, image, progress, swatch, text, toggle};
+use super::{Mark, button, card, facts, image, progress, swatch, text, toggle};
 use crate::element::Element;
 use crate::image::{Alpha, DEFAULT_BUDGET, Image, ImageSource, Pictures};
 use crate::layout::{Length, Size};
-use crate::style::{Corner, Outline, Scheme};
+use crate::style::{ControlSize, Corner, Outline, Scheme};
 use crate::window_tree::WindowTree;
 use crate::window_tree::env::{Direction, Env, Shared};
 use crate::{IntoElement, Text, col, row};
 
 const SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// The sheets that are a picture at [`SEEN_AT`] too, so that a person sees
+/// how lines of one pixel and small letters come out between two pixels.
+const SEEN: [&str; 5] = ["button", "calendar", "form", "menu", "tabs"];
+
+/// The scale at which most lines fall between two pixels.
+const SEEN_AT: f64 = 1.25;
 
 /// The theme file that the tokens are read from.
 const THEME: &str = include_str!("../../../../window-frame/themes/dukovo.toml");
@@ -103,7 +115,7 @@ pub(crate) fn panel<C>(
     scale: f64,
     workers: &dyn TileWorkers,
 ) -> Picture {
-    panel_with(view, size, variant, scale, false, workers)
+    panel_with(view, size, variant, scale, false, &|_| {}, workers)
 }
 
 /// `panel`, with the person reducing motion where `reduce_motion`. Every
@@ -115,12 +127,14 @@ fn panel_with<C>(
     variant: (Scheme, f64, Direction),
     scale: f64,
     reduce_motion: bool,
+    prepare: &dyn Fn(&mut WindowTree),
     workers: &dyn TileWorkers,
 ) -> Picture {
     let (scheme, text_size, direction) = variant;
     let mut window = WindowTree::new(env_with(scheme, text_size, direction, scale, reduce_motion));
     window.show(&view.node);
     window.layout(size);
+    prepare(&mut window);
     let pictures = Rc::clone(&window.env().pictures);
     let start = std::time::Instant::now();
     loop {
@@ -160,6 +174,27 @@ pub(crate) fn sheets<C>(name: &str, size: Size, view: &Element<C>) {
 
 /// `sheets`, with the person reducing motion where `reduce_motion`.
 pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_motion: bool) {
+    drawn(name, size, view, reduce_motion, &|_| {});
+}
+
+/// `sheets`, after `prepare` has had each panel's tree, for a look that an
+/// event leaves a widget in.
+pub(crate) fn sheets_after<C>(
+    name: &str,
+    size: Size,
+    view: &Element<C>,
+    prepare: &dyn Fn(&mut WindowTree),
+) {
+    drawn(name, size, view, false, prepare);
+}
+
+fn drawn<C>(
+    name: &str,
+    size: Size,
+    view: &Element<C>,
+    reduce_motion: bool,
+    prepare: &dyn Fn(&mut WindowTree),
+) {
     let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut goldens = Golden::new(folder, std::env::temp_dir().join("dukui-golden"));
     let schemes = [Scheme::Dark, Scheme::Light, Scheme::HighContrast];
@@ -170,16 +205,24 @@ pub(crate) fn sheets_with<C>(name: &str, size: Size, view: &Element<C>, reduce_m
         (2.0, Direction::RightToLeft),
     ];
     for scale in SCALES {
-        goldens.check_with(&format!("{name}@{scale}x"), &[2, 8], |_, workers| {
+        let sheet = |_: &Renderer, workers: &dyn TileWorkers| {
             let panels: Vec<Picture> = rows
                 .iter()
                 .flat_map(|&(text_size, direction)| {
                     schemes.map(|scheme| (scheme, text_size, direction))
                 })
-                .map(|variant| panel_with(view, size, variant, scale, reduce_motion, workers))
+                .map(|variant| {
+                    panel_with(view, size, variant, scale, reduce_motion, prepare, workers)
+                })
                 .collect();
             Picture::sheet(&panels, schemes.len())
-        });
+        };
+        let at_scale = format!("{name}@{scale}x");
+        if scale == 1.0 || (scale == SEEN_AT && SEEN.contains(&name)) {
+            goldens.check_with(&at_scale, &[2, 8], sheet);
+        } else {
+            goldens.check_sum_with(name, &at_scale, &[2, 8], sheet);
+        }
     }
     goldens.finish();
 }
@@ -266,6 +309,18 @@ fn buttons_in_their_variants() {
     .padding(8.0)
     .spacing(7.0);
     sheets("button", Size::new(220.0, 190.0), &view);
+}
+
+#[test]
+fn a_plate_with_its_buttons_over_a_scene() {
+    let view: E = card(
+        row![button(Cmd::Save).prominent(), button(Cmd::Pin(true)), button(Cmd::Locked(false))]
+            .spacing(9.0)
+            .control_size(ControlSize::Scene),
+    )
+    .over_scene()
+    .into_element();
+    sheets("plate", Size::new(360.0, 70.0), &col![view].padding(12.0));
 }
 
 #[test]

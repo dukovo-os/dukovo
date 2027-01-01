@@ -37,6 +37,12 @@ pub(crate) fn section(unique: &str, records: &[String]) -> TokenStream {
         #[cfg(all(unix, not(target_vendor = "apple")))]
         #[allow(non_snake_case)]
         mod #module {
+            // The module can be an object file of its own, and of a library
+            // the linker takes only the files that something asks for: the
+            // compiler has it ask for each `#[used]` static. It is empty, so
+            // it takes no room in the app.
+            #[used]
+            static LINKED: [u8; 0] = [];
             ::core::arch::global_asm!(
                 ".pushsection .dukovo.facts,\"\",%progbits",
                 #bytes,
@@ -105,6 +111,12 @@ mod tests {
         let code = section("test", &records).to_string();
         assert!(code.contains("mod __dukui_facts_test"), "{code}");
         assert!(code.contains(".dukovo.facts") && code.contains("%progbits"), "{code}");
+    }
+
+    #[test]
+    fn a_library_keeps_its_records_when_it_is_linked() {
+        let code = section("test", &[stored("prefs", 3)]).to_string();
+        assert!(code.contains("# [used] static LINKED : [u8 ; 0] = [] ;"), "{code}");
     }
 
     #[test]

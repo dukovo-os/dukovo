@@ -112,6 +112,9 @@ pub enum Part<'a> {
     Glyphs(Glyphs<'a>),
     /// The shadow of an outline, which only [`Scene::piece`] draws.
     Shadow,
+    /// What is made of pixels, as a sprite is and what a game's loop drew
+    /// last, which only [`Scene::piece`] draws.
+    Picture,
     /// The start of a group that shows only inside an outline.
     Clip(Outline<'a>),
     /// The start of a group that is composited as one.
@@ -227,6 +230,7 @@ impl Scene {
             Item::Fill(fill, _) => Part::Fill(Filled { fill }),
             Item::Glyphs(run, _) => Part::Glyphs(Glyphs { run }),
             Item::Shadow(..) => Part::Shadow,
+            Item::Sprite(..) | Item::Live(..) => Part::Picture,
             Item::Begin(Group { kind, end, .. }) => match kind {
                 GroupKind::Clip(geometry) => Part::Clip(Outline { geometry }),
                 GroupKind::Layer { opacity, blend, mask } => Part::Layer {
@@ -236,6 +240,7 @@ impl Scene {
                 },
                 GroupKind::Blur { .. } => Part::Blur(*end),
                 GroupKind::Moved { by: (x, y) } => Part::Moved(*x, *y),
+                GroupKind::Part { .. } => Part::Moved(0, 0),
             },
             Item::End => Part::End,
         })

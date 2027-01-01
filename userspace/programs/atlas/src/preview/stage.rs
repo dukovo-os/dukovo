@@ -45,7 +45,7 @@ pub fn stage(staged: Option<Staged>, words: Text) -> Element<PreviewCommand> {
     let ground = if is_picture {
         ground
             .on_pointer(move |event| pointed(&event, is_large).map(PreviewCommand::See))
-            .gesture(double_tap_at(|at| PreviewCommand::See(OnSight::Toggle(at))))
+            .on_gesture(double_tap_at(|at| PreviewCommand::See(OnSight::Toggle(at))))
     } else {
         ground
     };

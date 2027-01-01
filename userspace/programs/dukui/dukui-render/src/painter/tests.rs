@@ -108,11 +108,14 @@ fn nested_clip_transform_and_opacity_restore_the_transform_and_balance_the_group
         .iter()
         .map(|item| match item {
             Item::Fill(..) => "fill",
+            Item::Sprite(..) => "sprite",
+            Item::Live(..) => "live",
             Item::Begin(group) => match group.kind {
                 GroupKind::Clip(_) => "clip",
                 GroupKind::Layer { .. } => "layer",
                 GroupKind::Blur { .. } => "blur",
                 GroupKind::Moved { .. } => "moved",
+                GroupKind::Part { .. } => "part",
             },
             Item::End => "end",
             Item::Shadow(..) => "shadow",

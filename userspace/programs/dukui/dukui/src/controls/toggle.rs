@@ -9,7 +9,8 @@
 //! shows is sent with the other value in its value field, and the view
 //! that follows shows what the state holds. A switch is a rounded track
 //! that fills blue when on, with a glossy thumb; a toggle button stays
-//! pressed while it is on, in the pressed-button colors.
+//! pressed while it is on, in the pressed-button colors. Where the room is too
+//! narrow for the label of a check box or a switch, the label wraps.
 
 use std::any::Any;
 use std::marker::PhantomData;
@@ -25,8 +26,8 @@ use dukui_text::{Laid, TextStyle};
 use dukui_tokens::Token;
 
 use super::look::{
-    Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face, same_act,
-    two_stops,
+    Emphasis, Face, Shown, Touch, button_face, control_height, face_ink, from_start, paint_on_face,
+    same_act, two_stops,
 };
 use crate::access::{self, Action, Role, State};
 use crate::command::{Commands, SetsValue, Uses};
@@ -246,7 +247,10 @@ impl ToggleWidget {
         let row = cx.token_size("control-size.row");
         let available =
             room.max.width.is_finite().then(|| (room.max.width - indicator.width - GAP).max(0.0));
-        let laid = cx.line(&self.label, &TextStyle::body(), available);
+        let mut laid = cx.line(&self.label, &TextStyle::body(), available);
+        if let Some(available) = available.filter(|_| laid.truncated()) {
+            laid = cx.lines(&self.label, &TextStyle::body(), available);
+        }
         let natural = laid.size().width + GAP + indicator.width;
         let width = natural.max(if room.min.width.is_finite() { room.min.width } else { 0.0 });
         let height = laid.size().height.max(indicator.height).max(row);
@@ -377,7 +381,7 @@ impl ToggleWidget {
         } else {
             Face::Rest
         };
-        button_face(cx, painter, bounds, face, false);
+        button_face(cx, painter, bounds, face, Emphasis::Plain);
         if self.has_content {
             paint_on_face(cx, painter, face);
             return;
@@ -405,11 +409,16 @@ impl ToggleWidget {
         let x = from_start(bounds, direction, self.label_at, size.width);
         let top = bounds.top() + ((bounds.height() - size.height) / 2.0).round();
         let ink = if self.shown.available { Token::Text } else { Token::Muted };
+        // Beside a label of several lines the indicator is at the first one.
+        let below = laid.lines().last().map_or(0.0, |last| last.top).round();
         laid.paint(painter, Point::new(x, top), cx.color(ink), Antialias::Gray);
         let indicator = if self.kind.look == Look::Switch { TRACK } else { Size::new(BOX, BOX) };
         let left = from_start(bounds, direction, self.indicator_at, indicator.width);
         let place = Rect::new(
-            Point::new(left, bounds.top() + ((bounds.height() - indicator.height) / 2.0).round()),
+            Point::new(
+                left,
+                bounds.top() + ((bounds.height() - below - indicator.height) / 2.0).round(),
+            ),
             indicator,
         );
         draw(self, cx, painter, place);

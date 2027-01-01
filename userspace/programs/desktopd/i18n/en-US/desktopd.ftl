@@ -302,7 +302,7 @@ window-private = { $name }, contents hidden
 window-edited = { $name }, not saved yet
 # What the previews say of a window that shows something not saved: the dot
 # before its title, and the words under its picture.
-window-edited-title = ● { $title }
+window-edited-title = • { $title }
 not-saved-yet = Not saved yet
 # What stands in place of a window's picture.
 minimized = Minimized

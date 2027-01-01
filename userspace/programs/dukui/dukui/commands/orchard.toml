@@ -1,0 +1,44 @@
+format = 1
+prefix = "orchard"
+
+[commands.set-playing]
+flags = ["view"]
+description = "Plays the game, or pauses it."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.new-game]
+description = "Begins a new game."
+
+[commands.where-is-apple]
+description = "Says where the apple is."
+
+[commands.save-picture]
+description = "Saves a picture of the orchard."
+
+[internal.counted]
+args = [{ name = "value", type = "seen" }]
+value = "value"
+
+[internal.apple-is]
+args = [{ name = "value", type = "f64" }]
+value = "value"
+
+[internal.left]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.pictured]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.place-chosen]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.saved]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[types.seen]
+fields = [{ name = "caught", type = "u32" }, { name = "fallen", type = "u32" }]
