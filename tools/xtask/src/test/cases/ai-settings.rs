@@ -133,23 +133,6 @@ fn uses_settings(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     hears(vm, "none", NONE)?;
     no_card(vm, from)?;
     comes_in_front(vm)?;
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    for (words, name) in [
-        ("ai assistants", "page-ai-assistants"),
-        ("permissions", "page-permissions"),
-        ("installed apps", "page-installed-apps"),
-        ("settings", "page-settings"),
-    ] {
-        vm.press(&["meta_l"])?;
-        std::thread::sleep(Duration::from_secs(3));
-        vm.type_text(words)?;
-        std::thread::sleep(Duration::from_secs(4));
-        vm.keep_screen(&folder.join(format!("{name}-search.ppm")))?;
-        vm.press(&["ret"])?;
-        std::thread::sleep(Duration::from_secs(9));
-        vm.keep_screen(&folder.join(format!("{name}.ppm")))?;
-    }
     powers_off(vm)
 }
 

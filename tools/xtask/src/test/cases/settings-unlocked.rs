@@ -58,13 +58,6 @@ const UNLOCK: &str = "Change these settings...";
 const LOCK: &str = "Lock now";
 const NETWORK: &str = "Set the clock over the network";
 
-/// Keeps a picture of the screen, for the drawings' sake.
-fn shot(vm: &mut Vm, name: &str) -> Result<(), String> {
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join(format!("{name}.ppm")))
-}
-
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
     powers_off(vm)
@@ -95,7 +88,6 @@ fn prompts(vm: &Vm) -> usize {
 fn answers(vm: &mut Vm, alice: u64, yes: bool) -> Result<(), String> {
     vm.expect(&format!("sessiond: the screens show the prompt of session {alice}"))?;
     std::thread::sleep(CARD_SHOWS);
-    shot(vm, if yes { "unlock-question" } else { "unlock-question-no" })?;
     if yes {
         vm.type_text(&format!("{ALICE_PASSWORD}\n"))?;
     } else {
@@ -139,8 +131,6 @@ fn is_unlocked(vm: &mut Vm, alice: u64) -> Result<(), String> {
     presses(vm, UNLOCK)?;
     answers(vm, alice, false)?;
     unlock(vm, alice)?;
-    std::thread::sleep(SHOWS);
-    shot(vm, "page-unlocked")?;
     let before = prompts(vm);
     changes(vm, "checked")?;
     let status = |service: &str| format!("timedatectl | grep -q 'NTP service: {service}'");
@@ -181,7 +171,6 @@ fn is_locked_again(vm: &mut Vm, alice: u64) -> Result<(), String> {
     std::thread::sleep(SHOWS);
     // It shows that it is locked, by the button that unlocks it.
     comes_to(vm, "tab", &format!("{UNLOCK}, button"))?;
-    shot(vm, "page-locked")?;
     Ok(())
 }
 

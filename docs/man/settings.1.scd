@@ -107,10 +107,11 @@ starts one of a setting that has a note.
 
 What you change here for the whole computer is noted for you too, as *You, as
 administrator*, or as *An administrator* where somebody else gave their
-password for it. An AI client that had it changed is named. The note has no
-*Put back*: the setting goes back on its page, where an administrator is asked
-again. The time zone, the clock, the keyboard's layout, power and sleep, the
-screen reader's voice and how long earlier versions are kept are such settings.
+password for it. An AI client that had it changed is named. Its *Put back* is
+gray and says why: the setting goes back on its page, where an administrator is
+asked again. The time zone, the clock, the keyboard's layout, power and sleep,
+the screen reader's voice and how long earlier versions are kept are such
+settings.
 
 # AI CLIENTS
 

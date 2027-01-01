@@ -77,13 +77,11 @@ fn finds_and_pauses(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     comes_to(vm, "tab", LIST)?;
     comes_to(vm, "down", "yes: ")?;
     says(vm, "yes works without a pause")?;
-    shot(vm, "monitor-busy")?;
 
     presses(vm, "Pause it")?;
     std::thread::sleep(LOOKS);
     comes_to(vm, "tab", "Go on, button")?;
     says(vm, "yes is paused")?;
-    shot(vm, "monitor-paused")?;
     // The row that the keyboard was at is still its own.
     comes_to(vm, "tab", PAUSED)?;
     presses(vm, "Go on")?;
@@ -102,13 +100,6 @@ fn finds_and_pauses(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     says(vm, "yes is paused")?;
     keys(vm, &["alt-f4"])?;
     powers_off(vm)
-}
-
-/// Keeps a picture of the screen, for the drawings' sake.
-fn shot(vm: &mut Vm, name: &str) -> Result<(), String> {
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join(format!("{name}.ppm")))
 }
 
 /// Has the screen reader go back from what has the keyboard to the sentence,

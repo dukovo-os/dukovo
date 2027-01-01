@@ -277,6 +277,7 @@ home-something = { $what }: changed
 home-something-in = { $page }: { $what }: changed
 home-and-more = { $change }, and { $count } more
 home-stays = It was changed again since, or what it was is not known.
+home-stays-of-computer = It is the whole computer's. An administrator changes it on its page.
 home-put-back-of = Put back { $what }
 home-all = All changes of the last 30 days
 home-no-changes = Nothing was changed in the last 30 days.

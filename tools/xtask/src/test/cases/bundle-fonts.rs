@@ -204,9 +204,6 @@ fn bundle_fonts(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     desktop(vm)?;
     words_are(vm, true)?;
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join("bundle-fonts.ppm"))?;
     let remove = as_root("bundle remove --for-everyone org.example.letters");
     vm.type_text(&format!("{remove}; logger removed $?\n"))?;
     vm.expect_anywhere("alice: removed 0")?;

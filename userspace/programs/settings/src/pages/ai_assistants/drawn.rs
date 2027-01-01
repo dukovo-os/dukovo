@@ -395,6 +395,7 @@ mod tests {
             icon: "starred",
             what: Vec::new(),
             can_go_back: true,
+            of_computer: false,
             service: None,
         }
     }

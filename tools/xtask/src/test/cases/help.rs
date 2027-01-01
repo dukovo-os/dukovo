@@ -50,13 +50,6 @@ const ANSWER: &str = "Get a deleted file back";
 /// The answer for the page Storage.
 const OF_STORAGE: &str = "Free room on a drive";
 
-/// Keeps a picture of the screen, for the drawings' sake.
-fn shot(vm: &mut Vm, name: &str) -> Result<(), String> {
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join(format!("{name}.ppm")))
-}
-
 fn set_up(vm: &mut Vm, case: &Case) -> Result<(), String> {
     prepare_untouched(vm, case)?;
     powers_off(vm)
@@ -74,7 +67,6 @@ fn helps(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         vm.press(&["f1"])?;
         said(vm, "Help, window").map_err(|why| format!("F1 on the page {page}: {why}"))?;
         comes_to(vm, "caps_lock-tab", &format!("{opens}, heading"))?;
-        shot(vm, &format!("help-f1-{page}"))?;
         // Help goes, then Settings, and the terminal has the keyboard.
         keys(vm, &["alt-f4", "alt-f4"])?;
     }
@@ -82,15 +74,12 @@ fn helps(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     start(vm, alice, "help")?;
     said(vm, "Help, window")?;
     std::thread::sleep(SHOWS);
-    shot(vm, "help-start")?;
     keys(vm, &["ctrl-f"])?;
     vm.type_text(ASKED)?;
     std::thread::sleep(SHOWS);
-    shot(vm, "help-search")?;
     comes_to(vm, "tab", &format!("{ANSWER}, link"))?;
     vm.press(&["ret"])?;
     std::thread::sleep(SHOWS);
-    shot(vm, "help-answer")?;
     presses(vm, "Do it")?;
     said(vm, "Settings, window")?;
     keys(vm, &["alt-f4", "alt-f4"])?;
@@ -98,7 +87,6 @@ fn helps(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     comes_up(vm, |vm| vm.type_text("/system/commands/help '--page=curl(1)' &\n"))?;
     said(vm, "Help, window")?;
     comes_to(vm, "caps_lock-tab", "curl(1), heading")?;
-    shot(vm, "help-curl")?;
     keys(vm, &["alt-f4"])?;
     powers_off(vm)
 }

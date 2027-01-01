@@ -289,7 +289,7 @@ fn change(line: &Line, now: DateTime) -> BoxLine<WindowCommand> {
     };
     let name = t!("home-put-back-of", what = line.what[0].title.clone());
     let back = match line.service {
-        _ if !line.can_go_back => WindowCommand::Stays,
+        _ if !line.can_go_back => WindowCommand::Stays { of_computer: line.of_computer },
         Some(service) => WindowCommand::TurnBack(service),
         None => WindowCommand::Store(line.put_back()),
     };

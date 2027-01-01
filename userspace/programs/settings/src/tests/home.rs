@@ -14,7 +14,7 @@ use dukui::prelude::Scheme;
 use dukui::testing::{Direction, Variants};
 use notifications::{Change, Quiet, Settings, Turned, Why};
 use serde_json::json;
-use settings_file::lately::{Who, note};
+use settings_file::lately::{OfComputer, Who, note, note_computer};
 
 use super::{FURTHER, Folder, Stage, notifyd, served};
 use crate::computer::tests::program;
@@ -219,7 +219,22 @@ fn a_change_of_the_person_s_has_no_pill_and_one_that_was_changed_again_stays() {
     let after = json!({"taskbar": {"size": 56}}).to_string();
     note(folder.path(), "desktop.json", &Who::Person, AT, Some("{}"), &after).unwrap();
     let mut stage = at_home(folder);
-    assert!(!stage.app.find(Role::Button, "Put back Size").is_enabled());
+    let back = stage.app.find(Role::Button, "Put back Size");
+    let why = "It was changed again since, or what it was is not known.";
+    assert_eq!((back.is_enabled(), back.reason()), (false, why.to_owned()));
+}
+
+#[test]
+fn a_change_of_the_whole_computer_s_stays_and_says_who_changes_it() {
+    let folder = Folder::with("", "");
+    let client = Who::Client { key: "k".into(), name: "Helper".into(), call: None };
+    let sleep =
+        OfComputer { key: "power.sleep".into(), from: Some("off".into()), to: "7200".into() };
+    note_computer(folder.path(), &client, AT, &[sleep]).unwrap();
+    let mut stage = at_home(folder);
+    let back = stage.app.find(Role::Button, "Put back Sleep, plugged in");
+    let why = "It is the whole computer's. An administrator changes it on its page.";
+    assert_eq!((back.is_enabled(), back.reason()), (false, why.to_owned()));
 }
 
 #[test]

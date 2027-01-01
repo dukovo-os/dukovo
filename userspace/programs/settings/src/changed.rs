@@ -40,6 +40,9 @@ pub struct Line {
     pub what: Vec<What>,
     /// Whether [`Line::put_back`] would put any of it back.
     pub can_go_back: bool,
+    /// Whether it is the whole computer's, which an administrator changes on
+    /// its page.
+    pub of_computer: bool,
     /// The service that keeps the setting and puts it back itself, for one
     /// that stands in no file. Such a line has no number.
     pub service: Option<Service>,
@@ -208,6 +211,7 @@ pub fn lines(store: &Store) -> Vec<Line> {
             icon: icon_of(&note.who, what.first().and_then(|what| what.page)),
             what,
             can_go_back: can_go_back(store, note),
+            of_computer: note.file == COMPUTER,
             service: None,
         }
     };
@@ -224,6 +228,7 @@ pub fn lines(store: &Store) -> Vec<Line> {
                 last.others.push(one.number);
                 last.what.extend(one.what);
                 last.can_go_back |= one.can_go_back;
+                last.of_computer &= one.of_computer;
             }
             _ => all.push(one),
         }

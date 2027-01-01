@@ -1381,7 +1381,7 @@ fn leave_out_tests(files: &mut Vec<(String, PathBuf)>) -> BTreeSet<String> {
 ///
 /// A release that needs more is a decision, made here with its reason, and
 /// after a look at what grew: the build names the largest files.
-const ARCHIVE_BUDGET: usize = 680 << 20;
+const ARCHIVE_BUDGET: usize = 600 << 20;
 
 /// Fails when the boot archive of `files` takes `size` bytes, more than
 /// `budget`, and names the ten largest files.

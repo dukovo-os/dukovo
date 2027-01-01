@@ -92,7 +92,6 @@ fn takes_two(vm: &mut Vm) -> Result<Image, String> {
     if bright(&vm.screenshot()?) >= bright(&before) {
         return Err("Print did not dim the screen".to_owned());
     }
-    shot(vm, "capture-bar")?;
     vm.press(&["ret"])?;
     std::thread::sleep(SHOWS);
     vm.press(&["print"])?;
@@ -101,18 +100,9 @@ fn takes_two(vm: &mut Vm) -> Result<Image, String> {
     // edges is nearer would be chance.
     let corner = |by: i32| (f64::from(left + by), f64::from(top + by));
     drag_within(vm, corner(0), corner(side))?;
-    std::thread::sleep(SHOWS);
-    shot(vm, "capture-taken")?;
     // The file of the first was written before the second was held.
     std::thread::sleep(STANDS + SHOWS);
     Ok(before)
-}
-
-/// Keeps a picture of the screen, for the drawings' sake.
-fn shot(vm: &mut Vm, name: &str) -> Result<(), String> {
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join(format!("{name}.ppm")))
 }
 
 /// Checks that alice's folder has two files of mode 600 that are hers, and

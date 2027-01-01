@@ -86,13 +86,6 @@ const PART: ((i32, i32), (i32, i32)) = ((600, 200), (200, 120));
 /// The most presses of Tab from one of the bar's controls to another.
 const TABS_MOST: usize = 9;
 
-/// Keeps a picture of the screen, for the drawings' sake.
-fn shot(vm: &mut Vm, name: &str) -> Result<(), String> {
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    vm.keep_screen(&folder.join(format!("{name}.ppm")))
-}
-
 fn captures(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     let (alice, _) = alice_has_a_desktop(vm)?;
     terminal(vm, alice)?;
@@ -114,14 +107,12 @@ fn captures(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// Print, the bar, and a drag over [`PART`], whose file has its size.
 fn takes_a_part(vm: &mut Vm) -> Result<(), String> {
     opens_the_bar(vm)?;
-    shot(vm, "capture-bar-area")?;
     let ((left, top), (width, height)) = PART;
     let at = |x: i32, y: i32| (f64::from(x), f64::from(y));
     drag_within(vm, at(left, top), at(left + width, top + height))?;
     said(vm, &format!("Picture of a part taken, {width} by {height} pixels"))?;
     said(vm, SMALL_COMES)?;
     said(vm, "On the clipboard")?;
-    shot(vm, "capture-bar-small")?;
     vm.press(&["meta_l-a"])?;
     said(vm, &format!("Picture of the screen, {width} by {height} pixels"))?;
     vm.press(&["meta_l-a"])?;
@@ -149,13 +140,11 @@ fn takes_a_window(vm: &mut Vm) -> Result<(), String> {
     if !window.contains("Terminal") {
         return Err(format!("the one window is not the terminal's: `{window}`"));
     }
-    shot(vm, "capture-bar-window")?;
     goes_to(vm, "At once")?;
     vm.press(&["spc"])?;
     said(vm, "At once")?;
     vm.press(&["down"])?;
     said(vm, "After 3 seconds")?;
-    shot(vm, "capture-bar-wait")?;
     vm.press(&["ret"])?;
     std::thread::sleep(SHOWS);
     goes_to(vm, "Take it")?;

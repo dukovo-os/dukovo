@@ -92,7 +92,10 @@ pub enum WindowCommand {
     /// Whether that began, or why not.
     Restarts(Result<(), String>),
     /// Put back, of a change that cannot be: it says why.
-    Stays,
+    Stays {
+        /// Whether it is the whole computer's.
+        of_computer: bool,
+    },
     /// Has the service that keeps a setting put it back.
     TurnBack(Service),
     /// Whether it did, or why not.
@@ -158,7 +161,7 @@ impl Commands for WindowCommand {
             WindowCommand::Restart => "window.restart",
             WindowCommand::NoRestart => "window.no-restart",
             WindowCommand::Restarts(_) => "window.restarts",
-            WindowCommand::Stays => "window.stays",
+            WindowCommand::Stays { .. } => "window.stays",
             WindowCommand::TurnBack(_) => "window.turn-back",
             WindowCommand::Turned(_) => "window.turned",
             WindowCommand::Facts(_) => "window.facts",
@@ -221,7 +224,7 @@ impl Commands for WindowCommand {
             WindowCommand::ShowStorage => t!("home-show-storage"),
             WindowCommand::AskRestart => t!("home-restart"),
             WindowCommand::Restart => t!("home-update-and-restart"),
-            WindowCommand::Stays | WindowCommand::TurnBack(_) => t!("lately-put-back"),
+            WindowCommand::Stays { .. } | WindowCommand::TurnBack(_) => t!("lately-put-back"),
             WindowCommand::Forget => t!("home-forget"),
             WindowCommand::PinsToo(_) => t!("pins-too"),
             WindowCommand::AppsToo(_) => t!("apps-too"),
@@ -902,7 +905,10 @@ impl Component for Frame {
         };
         match command {
             WindowCommand::Store(command) => self.store.get().command_state(command),
-            WindowCommand::Stays => CommandState::unavailable(t!("home-stays")),
+            WindowCommand::Stays { of_computer: true } => {
+                CommandState::unavailable(t!("home-stays-of-computer"))
+            }
+            WindowCommand::Stays { .. } => CommandState::unavailable(t!("home-stays")),
             WindowCommand::Back => goes(&self.back),
             WindowCommand::Forward => goes(&self.forward),
             _ => CommandState::available(),
@@ -983,7 +989,7 @@ impl Component for Frame {
             WindowCommand::Restarts(Err(why)) => {
                 cx.show_note(t!("home-not-restarted", why = why));
             }
-            WindowCommand::Stays => {}
+            WindowCommand::Stays { .. } => {}
             WindowCommand::TurnBack(service) => {
                 let computer = self.store.get().computer().clone();
                 cx.spawn_blocking(

@@ -60,25 +60,6 @@ for page in $($D/dukui-gallery --pages); do
   focused org.dukovo.DukuiGallery
   echo "dukui-gallery: page $page" >$L
 done
-# Pictures of what stands over a page, for the drawings' sake.
-shot() { sleep 2; echo "dukui-gallery: shot $1" >$L; sleep 3; }
-over() { shot "$1"; $D/dukui-driver keys esc >$L 2>&1; sleep 1; }
-try() { n=0; until $D/dukui-driver "$@" >$F 2>&1; do n=$((n + 1)); [ $n -gt 20 ] && { echo "dukui-gallery: missed $*" >$L; cat $F >$L; return 1; }; sleep 0.5; done; }
-$D/dukui-driver keys super+up >$L 2>&1; sleep 2
-for page in $($D/dukui-gallery --pages); do
-  retried click item $(title $page)
-  shot page-$page
-done
-retried click item Buttons
-try click popup-button More; over menu
-try click popup-button Print Options; over entries
-retried click item Bars and overlays
-try click popup-button Details; over popover
-try click button Delete Item; over question
-try click button Rename Item…; over rename
-try click button Copy Link; shot toast
-try click button Show the hint; shot hint
-echo 'dukui-gallery: shot done' >$L
 echo 'dukui-gallery: close' >$L
 $D/dukui-driver keys alt+f4 >$L 2>&1
 wait $P
@@ -146,18 +127,6 @@ fn dukui_gallery(vm: &mut Vm, case: &Case) -> Result<(), String> {
 
     for page in PAGES {
         vm.expect_anywhere(&format!("dukui-gallery: page {page}"))?;
-    }
-
-    let folder = std::env::current_dir().map_err(|err| err.to_string())?.join("out/tour-27");
-    std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
-    loop {
-        vm.expect("dukui-gallery: shot ")?;
-        let name = super::session_prompts::rest_of_line(vm)?;
-        if name == "done" {
-            break;
-        }
-        println!("    {name}");
-        vm.keep_screen(&folder.join(format!("{name}.ppm")))?;
     }
 
     // The window is closed, and the desktop ends with the script.

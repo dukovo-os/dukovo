@@ -69,6 +69,7 @@ fn line(at: u64, client: Option<&Asker>, what: What, service: Service) -> Line {
         icon: if client.is_some() { "starred" } else { "avatar-default" },
         what: vec![what],
         can_go_back: true,
+        of_computer: true,
         service: Some(service),
     }
 }
