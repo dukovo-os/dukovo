@@ -18,6 +18,7 @@ publish.workspace = true
 # long to open, and one made here would be a quarter as hard to guess.
 aes = { version = "0.9.3", features = ["zeroize"] }
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "parallel", "zeroize"] }
+hmac = "0.13.0"
 pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
 sha1 = "0.11.0"
 sha2 = "0.11.1"

@@ -53,7 +53,27 @@ pub struct Options {
     /// The bytes encrypted as one, 512 to 4096; 4096 if the device's size
     /// allows when `None`.
     pub unit: Option<u32>,
+    /// Whether discards reach the disk (cryptsetup's `allow-discards`):
+    /// they keep a solid-state disk fast, and show whoever has it which
+    /// sectors are free.
+    pub discards: bool,
+    /// Whether the device holds a plain Btrfs that is to be encrypted in
+    /// place (ADR 0982). The header is then written around what the Btrfs
+    /// has in front, which stays readable, and says [`CONVERTING`]. There is
+    /// room for three keyslots until the Btrfs has moved.
+    pub in_place: bool,
 }
+
+/// The requirement in the header of a volume that is being encrypted in
+/// place. Whoever does not know it, as Linux's cryptsetup, refuses the
+/// volume instead of taking all of it for encrypted.
+pub const CONVERTING: &str = "dukovo-convert";
+
+/// Where the keyslots of a volume being encrypted in place may be: after
+/// the superblock of its Btrfs, and before the first byte its Btrfs uses
+/// for anything else.
+const BESIDE_BTRFS: std::ops::Range<u64> = BTRFS_SUPERBLOCK as u64 + 4096..1 << 20;
+const BTRFS_SUPERBLOCK: usize = 64 << 10;
 
 /// The binary part of a copy, as far as it is kept.
 #[derive(Clone, Debug)]
@@ -115,6 +135,8 @@ struct Meta {
     /// Where the keyslots' areas end.
     areas_end: u64,
     flags: Vec<String>,
+    /// Whether it says [`CONVERTING`].
+    converting: bool,
 }
 
 /// A LUKS2 header that reads.
@@ -169,13 +191,14 @@ impl Meta {
     /// What `json` says, for copies of `size` bytes on a device of `len`.
     fn parse(json: &Value, size: u64, len: u64) -> Result<Meta, Error> {
         let config = json.get("config").ok_or_else(|| damaged("no config"))?;
-        if let Some(needed) = config.pointer("/requirements/mandatory").and_then(Value::as_array)
-            && !needed.is_empty()
-        {
-            let names: Vec<&str> = needed.iter().filter_map(Value::as_str).collect();
+        let needed = config.pointer("/requirements/mandatory").and_then(Value::as_array);
+        let needed: Vec<&str> =
+            needed.into_iter().flatten().map(|name| name.as_str().unwrap_or("?")).collect();
+        let converting = needed == [CONVERTING];
+        if !converting && !needed.is_empty() {
             return Err(Error::Unsupported(format!(
                 "a volume that needs {} (Linux's cryptsetup finishes a re-encryption)",
-                names.join(", ")
+                needed.join(", ")
             )));
         }
         let flags = config.get("flags").and_then(Value::as_array);
@@ -213,7 +236,7 @@ impl Meta {
             areas.push((slot.offset, end));
         }
         let digest = digest(object(json, "digests")?, &segment_name)?;
-        Ok(Meta { keyslots, digest, segment, areas_end, flags })
+        Ok(Meta { keyslots, digest, segment, areas_end, flags, converting })
     }
 
     /// Whether `key` is the volume's.
@@ -539,6 +562,16 @@ impl Header {
         let salt = crate::random::<32>()?;
         let mut digest = [0u8; 32];
         Hash::Sha256.pbkdf2(&key, &salt, DIGEST_ITERATIONS, &mut digest);
+        let mut config = json!({
+            "json_size": (NEW_SIZE - BINARY as u64).to_string(),
+            "keyslots_size": (DATA - 2 * NEW_SIZE).to_string(),
+        });
+        if options.discards {
+            config["flags"] = json!(["allow-discards"]);
+        }
+        if options.in_place {
+            config["requirements"] = json!({ "mandatory": [CONVERTING] });
+        }
         let json = json!({
             "keyslots": {},
             "tokens": {},
@@ -559,10 +592,7 @@ impl Header {
                 "salt": BASE64.encode(salt),
                 "digest": BASE64.encode(digest),
             } },
-            "config": {
-                "json_size": (NEW_SIZE - BINARY as u64).to_string(),
-                "keyslots_size": (DATA - 2 * NEW_SIZE).to_string(),
-            },
+            "config": config,
         });
         let mut header = Header {
             binary: Binary {
@@ -579,13 +609,15 @@ impl Header {
             first_is_current: true,
             damaged: false,
         };
-        // Nothing of what the device held is left where a header or a
-        // filesystem would be looked for.
-        let zeros = vec![0u8; 1 << 20];
-        for at in (0..DATA).step_by(zeros.len()) {
-            store.write_at(&zeros, at)?;
+        if !options.in_place {
+            // Nothing of what the device held is left where a header or a
+            // filesystem would be looked for.
+            let zeros = vec![0u8; 1 << 20];
+            for at in (0..DATA).step_by(zeros.len()) {
+                store.write_at(&zeros, at)?;
+            }
+            store.flush()?;
         }
-        store.flush()?;
         header.commit(store, json)?;
         Ok((header, VolumeKey(key)))
     }
@@ -613,6 +645,29 @@ impl Header {
 
     pub(crate) fn flags(&self) -> Vec<String> {
         self.meta.flags.clone()
+    }
+
+    pub(crate) fn is_converting(&self) -> bool {
+        self.meta.converting
+    }
+
+    /// Takes [`CONVERTING`] out of the header.
+    pub(crate) fn converted(&mut self, store: &impl Store) -> Result<(), Error> {
+        let mut json = self.json.clone();
+        if let Some(config) = json.get_mut("config").and_then(Value::as_object_mut) {
+            config.remove("requirements");
+        }
+        self.commit(store, json)
+    }
+
+    /// Overwrites the keyslots, and then the two copies of the text and what
+    /// is between them and the superblock of the Btrfs.
+    pub(crate) fn take_back(self, store: &impl Store) -> Result<(), Error> {
+        for slot in self.meta.keyslots.values() {
+            crypto::overwrite(store, slot.offset, slot.size)?;
+        }
+        store.write_at(&vec![0u8; BTRFS_SUPERBLOCK], 0)?;
+        Ok(store.flush()?)
     }
 
     pub(crate) fn damaged(&self) -> bool {
@@ -676,14 +731,21 @@ impl Header {
             .map(|slot| (slot.offset, slot.offset + slot.size))
             .collect();
         areas.sort_unstable();
-        let mut start = 2 * self.binary.size;
+        // Once the Btrfs has moved there is room for more, but it is only
+        // the record that says so; the header's word is enough here.
+        let place = if self.meta.converting {
+            BESIDE_BTRFS
+        } else {
+            2 * self.binary.size..self.meta.areas_end
+        };
+        let mut start = place.start;
         for (offset, end) in areas {
             if start + size <= offset {
                 break;
             }
             start = start.max(end.next_multiple_of(AREA_ALIGNMENT));
         }
-        if start.checked_add(size).is_some_and(|end| end <= self.meta.areas_end) {
+        if start.checked_add(size).is_some_and(|end| end <= place.end) {
             Ok(start)
         } else {
             Err(Error::NoRoom("passphrase"))

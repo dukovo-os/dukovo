@@ -190,7 +190,7 @@ fn what_is_made_here_cryptsetup_opens() {
     ];
     for (number, (unit, choice)) in choices.into_iter().enumerate() {
         let (path, file) = device(&dir, &format!("{number}.img"));
-        let options = Options { label: "ours".into(), unit: Some(unit) };
+        let options = Options { label: "ours".into(), unit: Some(unit), ..Options::default() };
         let (mut volume, key) = Volume::create(&file, &options).unwrap();
         volume.add_slot(&file, &key, Secret::Passphrase(OLD), &choice).unwrap();
         assert!(takes(&path, OLD), "{choice:?}");
@@ -211,6 +211,33 @@ fn what_is_made_here_cryptsetup_opens() {
     assert!(takes(&path, &random) && takes(&path, NEW));
     volume.remove_slot(&file, 0).unwrap();
     assert!(!takes(&path, OLD) && takes(&path, NEW) && takes(&path, &random));
+}
+
+/// cryptsetup refuses a volume that is being encrypted in place, which it
+/// would misread, and takes it once that is over. It is asked to add a
+/// passphrase: to open one it would need the machine's device mapper, and
+/// both start with the same check (`LUKS2_unmet_requirements`).
+#[test]
+fn cryptsetup_waits_for_the_end_of_an_encryption_in_place() {
+    if !cryptsetup_is_here() {
+        return;
+    }
+    let (path, file) = device(&folder("in-place"), "disk.img");
+    let options = Options { in_place: true, discards: true, ..Options::default() };
+    let (mut volume, key) = Volume::create(&file, &options).unwrap();
+    let choice = KdfChoice::Fixed(Kdf::Pbkdf2 { hash: Hash::Sha256, iterations: 1000 });
+    volume.add_slot(&file, &key, Secret::Passphrase(OLD), &choice).unwrap();
+    let quick = ["--pbkdf", "pbkdf2", "--pbkdf-force-iterations", "1000"];
+    let add = [&["luksAddKey", "-q"], &quick[..], &[path.to_str().unwrap()]].concat();
+    let typed = [OLD, b"\n", NEW, b"\n"].concat();
+    let (added, said) = cryptsetup(&add, &typed);
+    assert!(!added && said.contains("requirements"), "{said}");
+    volume.converted(&file).unwrap();
+    ran(&add, &typed);
+    assert!(takes(&path, NEW));
+    assert!(takes(&path, OLD));
+    let said = ran(&["luksDump", path.to_str().unwrap()], b"");
+    assert!(said.contains("allow-discards"), "{said}");
 }
 
 #[test]

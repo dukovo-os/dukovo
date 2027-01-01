@@ -5289,6 +5289,7 @@ dependencies = [
  "argon2 0.6.0",
  "base64 0.22.1",
  "getrandom 0.4.3",
+ "hmac 0.13.0",
  "pbkdf2 0.13.0",
  "radix-crypt",
  "serde_json",
@@ -7018,6 +7019,8 @@ name = "radix-crypt"
 version = "1.0.0-alpha.2"
 dependencies = [
  "aes 0.8.4",
+ "hmac 0.12.1",
+ "sha2 0.10.9",
 ]
 
 [[package]]

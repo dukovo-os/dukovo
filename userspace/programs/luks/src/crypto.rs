@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use aes::cipher::{BlockCipherDecrypt, BlockCipherEncrypt, KeyInit};
 use aes::{Aes128, Aes256, Block};
 use argon2::{Algorithm, Argon2, Params, Version};
+use hmac::{Hmac, Mac};
 use sha2::Digest;
 use zeroize::Zeroizing;
 
@@ -427,6 +428,18 @@ pub(crate) fn overwrite(store: &impl Store, offset: u64, len: u64) -> Result<(),
         done += piece as u64;
     }
     Ok(store.flush()?)
+}
+
+/// HMAC-SHA-256 of the `parts`, one after the other, with a `key` of any
+/// length.
+pub(crate) fn hmac_sha256(key: &[u8], parts: &[&[u8]]) -> Zeroizing<[u8; 32]> {
+    // HMAC takes a key of any length; the error is another MAC's.
+    let mut mac = <Hmac<sha2::Sha256> as hmac::KeyInit>::new_from_slice(key)
+        .unwrap_or_else(|_| unreachable!());
+    for part in parts {
+        mac.update(part);
+    }
+    Zeroizing::new(mac.finalize().into_bytes().into())
 }
 
 /// Whether two byte strings are the same, taking as long either way.

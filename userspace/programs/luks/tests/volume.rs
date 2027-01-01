@@ -26,7 +26,7 @@ const ARGON2: KdfChoice =
 /// A volume with one passphrase.
 fn volume() -> (Memory, Volume, luks::VolumeKey) {
     let store = Memory::from(vec![0u8; SIZE]);
-    let options = Options { label: "disk".into(), unit: None };
+    let options = Options { label: "disk".into(), ..Options::default() };
     let (mut volume, key) = Volume::create(&store, &options).unwrap();
     volume.add_slot(&store, &key, OLD, &PBKDF2).unwrap();
     (store, volume, key)
@@ -70,6 +70,45 @@ fn keyslots_are_added_and_removed_and_the_last_one_stays() {
     // The freed area is taken again.
     assert_eq!(volume.add_slot(&store, &key, OLD, &PBKDF2).unwrap(), 0);
     assert!(opens(&store, OLD) && opens(&store, NEW));
+}
+
+/// A header written around a Btrfs leaves its superblock and all from its
+/// first mebibyte as they were, is refused by what reads finished volumes,
+/// and goes again without a trace.
+#[test]
+fn a_header_around_a_btrfs_leaves_it_as_it_was() {
+    let before: Vec<u8> =
+        (0..SIZE).map(|at| if at < 64 << 10 { 0 } else { at as u8 | 1 }).collect();
+    let store = Memory::from(before.clone());
+    let options = Options { in_place: true, discards: true, ..Options::default() };
+    let (mut volume, key) = Volume::create(&store, &options).unwrap();
+    volume.add_slot(&store, &key, OLD, &PBKDF2).unwrap();
+    let recovery = Secret::Random(b"123456-123456");
+    volume.add_slot(&store, &key, recovery, &PBKDF2).unwrap();
+    volume.add_slot(&store, &key, Secret::Random(&[7; 32]), &PBKDF2).unwrap();
+    assert!(matches!(volume.add_slot(&store, &key, NEW, &PBKDF2), Err(Error::NoRoom(_))));
+    let untouched = [32 << 10..68 << 10, 1 << 20..SIZE];
+    for range in untouched.clone() {
+        assert!(store.bytes()[range.clone()] == before[range]);
+    }
+    assert!(matches!(Volume::read(&store), Err(Error::Unsupported(_))));
+    let mut volume = Volume::read_any(&store).unwrap();
+    assert!(volume.is_converting() && volume.open(&store, recovery, LIMIT).is_ok());
+    assert_eq!(volume.flags(), ["allow-discards"]);
+
+    // Taken back: nothing of it is left.
+    let copy = Memory::from(store.bytes());
+    Volume::read_any(&copy).unwrap().take_back(&copy).unwrap();
+    let after = copy.bytes();
+    assert!(after[..64 << 10].iter().all(|&byte| byte == 0));
+    assert!(after[64 << 10..68 << 10] == before[64 << 10..68 << 10]);
+    assert!(matches!(Volume::read_any(&copy), Err(Error::NotLuks)));
+
+    // Encrypted to the end, it is a volume as any other, with room.
+    volume.converted(&store).unwrap();
+    let mut volume = Volume::read(&store).unwrap();
+    assert!(volume.add_slot(&store, &key, NEW, &PBKDF2).is_ok());
+    assert!(matches!(volume.take_back(&store), Err(Error::Refused(_))));
 }
 
 #[test]

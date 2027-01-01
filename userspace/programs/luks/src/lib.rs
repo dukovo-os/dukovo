@@ -31,7 +31,7 @@ use std::io;
 use zeroize::Zeroizing;
 
 pub use crypto::{Hash, Kdf, KdfChoice, Variant};
-pub use luks2::Options;
+pub use luks2::{CONVERTING, Options};
 pub use store::{Memory, Store};
 
 /// The first six bytes of a LUKS1 header and of a LUKS2 header's first
@@ -109,17 +109,16 @@ fn damaged(why: impl Into<String>) -> Error {
 pub enum Secret<'a> {
     /// A passphrase a person types.
     Passphrase(&'a [u8]),
-    /// 32 random bytes, which a program keeps. Guessing them is hopeless,
-    /// so their keyslot is not made slow to open: PBKDF2 of
-    /// [`RANDOM_ITERATIONS`].
-    Random(&'a [u8; 32]),
+    /// At least 128 random bits, which a program keeps or a recovery key
+    /// spells. Guessing them is hopeless, so their keyslot is not made slow
+    /// to open: PBKDF2 of [`RANDOM_ITERATIONS`].
+    Random(&'a [u8]),
 }
 
 impl Secret<'_> {
     fn bytes(&self) -> &[u8] {
         match self {
-            Secret::Passphrase(bytes) => bytes,
-            Secret::Random(bytes) => *bytes,
+            Secret::Passphrase(bytes) | Secret::Random(bytes) => bytes,
         }
     }
 }
@@ -141,6 +140,17 @@ impl VolumeKey {
     #[must_use]
     pub fn bytes(&self) -> &[u8] {
         &self.0
+    }
+}
+
+impl VolumeKey {
+    /// 32 bytes derived from the key for the use `label` names, which say
+    /// nothing of the key or of another use's: HKDF-SHA-256 (RFC 5869) with
+    /// no salt.
+    #[must_use]
+    pub fn derive(&self, label: &str) -> Zeroizing<[u8; 32]> {
+        let pseudorandom = crypto::hmac_sha256(&[0; 32], &[&self.0]);
+        crypto::hmac_sha256(&*pseudorandom, &[label.as_bytes(), &[1]])
     }
 }
 
@@ -224,13 +234,33 @@ enum Form {
 }
 
 impl Volume {
-    /// Reads the header of the volume on `store`.
+    /// Reads the header of the volume on `store`, all of which is
+    /// encrypted.
     ///
     /// # Errors
     ///
     /// [`Error::NotLuks`], [`Error::Damaged`] when no copy of it reads,
     /// [`Error::Unsupported`] or [`Error::Io`].
     pub fn read(store: &impl Store) -> Result<Volume, Error> {
+        let volume = Volume::read_any(store)?;
+        if volume.is_converting() {
+            return Err(Error::Unsupported(
+                "a system disk that is still being encrypted: it opens when its own computer \
+                 starts"
+                    .into(),
+            ));
+        }
+        Ok(volume)
+    }
+
+    /// As [`Volume::read`], of a volume that may be one that is being
+    /// encrypted in place ([`Volume::is_converting`]). [`Volume::segment`]
+    /// does not say where the data of such a one is.
+    ///
+    /// # Errors
+    ///
+    /// As [`Volume::read`].
+    pub fn read_any(store: &impl Store) -> Result<Volume, Error> {
         let mut first = [0u8; 8];
         let len = store.len()?;
         if len >= 8 {
@@ -416,6 +446,38 @@ impl Volume {
         }
     }
 
+    /// Whether its data is a Btrfs that is being encrypted in place.
+    #[must_use]
+    pub fn is_converting(&self) -> bool {
+        match &self.0 {
+            Form::One(_) => false,
+            Form::Two(header) => header.is_converting(),
+        }
+    }
+
+    /// Says in the header that the data is encrypted to the end: from here
+    /// on it is a volume like any other, which Linux opens too.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Io`].
+    pub fn converted(&mut self, store: &impl Store) -> Result<(), Error> {
+        self.two()?.converted(store)
+    }
+
+    /// Takes the header away again from a Btrfs that it was written around
+    /// ([`Options::in_place`]) and of which nothing was encrypted yet.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] for another volume, or [`Error::Io`].
+    pub fn take_back(self, store: &impl Store) -> Result<(), Error> {
+        match self.0 {
+            Form::Two(header) if header.is_converting() => header.take_back(store),
+            _ => Err(Error::Refused("this volume is not one being encrypted in place".into())),
+        }
+    }
+
     /// The bytes at the start of the device that the header and the
     /// keyslots take.
     #[must_use]
@@ -483,4 +545,17 @@ fn random<const N: usize>() -> Result<[u8; N], Error> {
 
 fn fill_random(bytes: &mut [u8]) -> Result<(), Error> {
     getrandom::fill(bytes).map_err(|err| Error::Io(io::Error::other(err.to_string())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RFC 5869's test case 3, HKDF-SHA-256 with no salt and no label.
+    #[test]
+    fn keys_are_derived_as_rfc_5869_has_it() {
+        let derived = VolumeKey(Zeroizing::new(vec![0x0b; 22])).derive("");
+        let hex: String = derived.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(hex, "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d");
+    }
 }
