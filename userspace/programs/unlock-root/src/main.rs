@@ -110,14 +110,18 @@ fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Has the kernel open `member`, and takes the first step of an encryption
-/// in place, after which no other system takes the disk for a plain one.
+/// Has the kernel open `member`. An encryption in place takes its first step
+/// here, and what the root had in front goes: from then on nothing takes the
+/// disk for a plain root, which Spark and the kernel look for next.
 fn open_device(member: &mut Member) -> Result<(), String> {
     let record = member.record().map_err(|err| err.to_string())?;
     if member.volume.is_converting() && record.is_none() {
         return Err("its record of the encryption in place is missing or changed".into());
     }
     member.unlock().map_err(|err| err.to_string())?;
+    if !member.volume.is_converting() {
+        return Ok(());
+    }
     if record.is_some_and(|record| record.phase == Phase::Whole) {
         let path = Path::new("/devices").join(format!("{}{UNLOCKED}", member.name));
         let moved = OpenOptions::new()
@@ -132,8 +136,16 @@ fn open_device(member: &mut Member) -> Result<(), String> {
         match moved {
             Ok(_) => member.volume.front_has_moved(),
             // All of it is plain still, and is used as it is.
-            Err(why) => println!("unlock-root: {} is not encrypted yet: {why}", member.name),
+            Err(why) => {
+                println!("unlock-root: {} is not encrypted yet: {why}", member.name);
+                return Ok(());
+            }
         }
+    }
+    let front = convert::has_front(&member.store);
+    if front.map_err(|err| err.to_string())? {
+        convert::wipe_front(&member.store, &member.volume).map_err(|err| err.to_string())?;
+        println!("unlock-root: {} holds no plain start of the root any more", member.name);
     }
     Ok(())
 }

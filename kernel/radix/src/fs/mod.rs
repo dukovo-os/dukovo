@@ -1498,17 +1498,29 @@ pub fn btrfs_volumes() -> mem::KVec<BtrfsVolume> {
 
 /// Mounts the Btrfs filesystem on `device` with the disks of it among the
 /// others the kernel found, but those it swaps to, as with Linux's
-/// `degraded` mount option.
+/// `degraded` mount option. A device whose encrypted content is unlocked is
+/// none of them, though it may still start as the filesystem did before it
+/// was to be encrypted in place (ADR 0982): what is unlocked on it is.
 #[inline(never)]
 fn mount_btrfs_disks(
     device: &radix_block::DeviceRef,
     read_only: bool,
 ) -> radix_vfs::Result<radix_vfs::KArc<radix_btrfs::BtrfsFs>> {
+    let mut pushed = Ok(());
+    let mut unlocked = mem::vec();
+    disk::for_each(|entry| {
+        if pushed.is_ok() && entry.name.as_str().ends_with(disk::UNLOCKED) {
+            pushed = mem::push(&mut unlocked, entry.name.clone());
+        }
+    });
+    let locked = |name: &str| {
+        unlocked.iter().any(|other| other.as_str().strip_suffix(disk::UNLOCKED) == Some(name))
+    };
     let mut devices = mem::vec();
     mem::push(&mut devices, device.clone())?;
-    let mut pushed = Ok(());
     disk::for_each(|entry| {
-        if pushed.is_ok() && !radix_vfs::KArc::ptr_eq(&entry.device, device) {
+        let other = !radix_vfs::KArc::ptr_eq(&entry.device, device);
+        if pushed.is_ok() && other && !locked(entry.name.as_str()) {
             pushed = mem::push(&mut devices, entry.device.clone());
         }
     });

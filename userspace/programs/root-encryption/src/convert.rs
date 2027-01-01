@@ -20,6 +20,9 @@ use crate::control;
 /// key for.
 pub const LABEL: &str = "dukovo: the record of an encryption in place";
 
+/// Where a Btrfs has its superblock.
+const SUPERBLOCK: u64 = 65_536;
+
 /// Where the record's places end, and the header before them.
 const HEADER_END: u64 = PLACES[1] + LEN as u64;
 
@@ -93,15 +96,32 @@ pub fn step(unlocked: &File, most: u64) -> Result<Progress, Status> {
     Ok(Progress { left: long(0), all: long(8) })
 }
 
+/// Whether the superblock of the plain root is still in front, and with it
+/// the rest of what [`wipe_front`] wipes.
+///
+/// # Errors
+///
+/// If the disk fails.
+pub fn has_front(store: &impl Store) -> io::Result<bool> {
+    let mut magic = [0; 8];
+    store.read_at(&mut magic, SUPERBLOCK + 64)?;
+    Ok(&magic == b"_BHRfS_M")
+}
+
 /// Writes zeros over what the root had in front, once that has moved:
-/// around the two copies of the header, the record and the keyslots.
+/// around the two copies of the header, the record and the keyslots. The
+/// superblock goes last, so that [`has_front`] tells of a cut.
 ///
 /// # Errors
 ///
 /// If the disk fails.
 pub fn wipe_front(store: &impl Store, volume: &Volume) -> io::Result<()> {
     let zeros = vec![0; 1 << 20];
-    for gap in gaps(&volume.areas()) {
+    let gaps = gaps(&volume.areas());
+    for gap in gaps.into_iter().rev() {
+        if gap.contains(&SUPERBLOCK) {
+            store.flush()?;
+        }
         let mut at = gap.start;
         while at < gap.end {
             let len = (gap.end - at).min(zeros.len() as u64);
@@ -140,7 +160,7 @@ mod tests {
     /// and of what the root still has in front.
     #[test]
     fn what_is_written_in_front_keeps_clear_of_the_rest() {
-        const SUPERBLOCK: Range<usize> = 65_536..65_536 + 4096;
+        const FRONT: Range<usize> = 65_536..65_536 + 4096;
         let store = Memory::from(vec![0xbb; 64 << 20]);
         store.write_at(b"_BHRfS_M", 65_536 + 64).unwrap();
         let before = store.bytes();
@@ -153,9 +173,11 @@ mod tests {
         let record = || record(&store, &key).unwrap().unwrap();
         assert_eq!((record().phase, record().size), (Phase::Whole, 32 << 20));
         let (after, front) = (store.bytes(), 1 << 20);
-        assert!(after[SUPERBLOCK] == before[SUPERBLOCK] && after[front..] == before[front..]);
+        assert!(after[FRONT] == before[FRONT] && after[front..] == before[front..]);
 
+        assert!(has_front(&store).unwrap());
         wipe_front(&store, &volume).unwrap();
+        assert!(!has_front(&store).unwrap());
         assert_eq!(record().phase, Phase::Whole);
         let read = Volume::read_any(&store).unwrap();
         assert!(!read.damaged());
@@ -166,7 +188,7 @@ mod tests {
         let spared = volume.areas().iter().map(|area| area.end - area.start).sum::<u64>();
         let other = wiped[..shift].iter().filter(|byte| **byte != 0).count() as u64;
         assert!(other < HEADER_END + spared);
-        assert!(wiped[SUPERBLOCK].iter().all(|byte| *byte == 0));
+        assert!(wiped[FRONT].iter().all(|byte| *byte == 0));
         assert!(begin(&store, &key, room(64 << 20) + 4096).is_err());
     }
 

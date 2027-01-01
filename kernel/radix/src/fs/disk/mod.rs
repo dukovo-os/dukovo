@@ -83,7 +83,7 @@ pub type Name = TextBuf<24>;
 
 /// What follows the name of a device whose BitLocker volume is unlocked
 /// in the name of the volume unlocked (ADR 0240).
-const UNLOCKED: &str = "-unlocked";
+pub const UNLOCKED: &str = "-unlocked";
 
 /// What every disk has done since boot, for `/processes/stat` and vmstat(8):
 /// the reads and writes finished, and the 512-byte sectors they moved.

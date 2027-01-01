@@ -1324,12 +1324,16 @@ fn record_root(root: &Dir, disk: &str) {
         root.open_dir("devices", Rights::READ).and_then(|dev| dev.entries()).map_or_else(
             |_| Vec::new(),
             |entries| {
-                entries
+                let devices: Vec<String> = entries
                     .into_iter()
                     .filter(|entry| entry.kind == FileKind::BlockDevice)
                     .map(|entry| entry.name)
-                    .filter(|name| name == disk || btrfs_uuid(root, name).as_deref() == Some(&uuid))
-                    .collect()
+                    .collect();
+                let holds = |name: &String| {
+                    !encrypted::is_unlocked(&devices, name)
+                        && btrfs_uuid(root, name).as_deref() == Some(&uuid)
+                };
+                devices.iter().filter(|name| *name == disk || holds(name)).cloned().collect()
             },
         );
     if !partitions.iter().any(|name| name == disk) {
