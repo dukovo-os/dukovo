@@ -120,6 +120,25 @@ export function keyWords(key) {
   };
 }
 
+/** What a security key or card does in the password's place. */
+const KEY_USES = Object.freeze({ 'sign-in': 'signs in and unlocks the screen', elevate: 'elevates' });
+
+/**
+ * One of `user show`'s security keys and cards, `{number, kind, label, for,
+ * added_ms, used_ms}`, as `{name, detail}`.
+ */
+export function securityKeyWords(key, zone, now = Date.now()) {
+  return {
+    name: key.label,
+    detail: [
+      key.kind === 'card' ? 'Smart card' : 'Security key',
+      ...(Array.isArray(key.for) ? key.for : []).map((use) => KEY_USES[use] ?? use),
+      `added ${dayWords(key.added_ms, zone, now)}`,
+      Number.isFinite(key.used_ms) ? `last used ${dayWords(key.used_ms, zone, now)}` : 'never used',
+    ].join(' · '),
+  };
+}
+
 /** A scope's area in words: "snapshots" is "Snapshots", "ssh-keys" is "Ssh keys". */
 const areaWords = (area) => {
   const words = area.replaceAll('-', ' ');

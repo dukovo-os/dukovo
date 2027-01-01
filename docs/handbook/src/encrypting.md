@@ -70,7 +70,7 @@ meanwhile; it goes on at the next start. Until the restart,
 encryption off afterwards, short of restoring a backup to a plain install.
 
 The web console's *Storage* page links to *Encryption*, which does the
-same and shows the progress.
+same and shows the progress. Most of this page can be done there too.
 
 ## The TPM and a PIN
 
@@ -158,6 +158,9 @@ one. If a key is lost, take it off the disk:
 encrypt status system                            # numbers the keys
 elevate encrypt security-key remove --number 1
 ```
+
+The web console lists the keys under *Encryption* as well, and removes them. One
+is added only at the computer it is plugged into.
 
 With a fingerprint reader on the key, `add --finger` asks for your finger in
 the PIN's place. A wrong PIN costs one of the key's few tries. The start says

@@ -7,6 +7,7 @@
 // touches the page.
 
 import { bytesWords } from '../../lib/size-words.js';
+import { dayWords } from '../../lib/snapshot-words.js';
 import { duration } from '../../lib/time.js';
 
 /** The state in words. A state this console does not know is said as it is. */
@@ -51,6 +52,23 @@ export function keyServersOf(report) {
     const words = Number.isFinite(ago) ? `Last answered ${duration(ago)} ago` : 'Not asked yet';
     return [String(server.url), words, server.silent === true];
   });
+}
+
+/** What a security key wants before it opens the disk, by the state's `check`. */
+const CHECKS = Object.freeze({ pin: 'opens it with its PIN', finger: 'opens it with a fingerprint or its PIN' });
+
+/** The security keys as `{number, name, words, idle}`: `idle` is one that is not used. `zone` is the machine's. */
+export function securityKeysOf(report, zone, now = Date.now()) {
+  const all = Array.isArray(report.security_keys) ? report.security_keys : [];
+  return all.map((key) => ({
+    number: key.number,
+    name: `Security key ${key.number}`,
+    words: [
+      Number.isFinite(key.added) ? `added ${dayWords(key.added * 1000, zone, now)}` : 'added by Linux',
+      CHECKS[key.check] ?? 'not used, as it asks for no PIN',
+    ].join(', '),
+    idle: !Object.hasOwn(CHECKS, key.check ?? ''),
+  }));
 }
 
 /** The recovery key that the command printed, in the answer of an action, or null. */

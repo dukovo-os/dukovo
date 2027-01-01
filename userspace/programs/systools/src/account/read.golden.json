@@ -34,6 +34,24 @@
       "options": true
     }
   ],
+  "security_keys": [
+    {
+      "number": 1,
+      "kind": "security-key",
+      "label": "Blue key",
+      "for": ["sign-in", "elevate"],
+      "added_ms": 1764000000000,
+      "used_ms": 1764100000000
+    },
+    {
+      "number": 2,
+      "kind": "card",
+      "label": "Work",
+      "for": ["elevate"],
+      "added_ms": 1764000000000,
+      "used_ms": null
+    }
+  ],
   "steps": {
     "app": true,
     "passkeys": [{"name": "Security key", "id": "AbC-1"}],

@@ -199,6 +199,21 @@ export async function removeKeyServer(view, reader, url, { button, errors }) {
   if (result.ok) reader.read();
 }
 
+/** Takes the security key `key` off the disk, after asking. */
+export async function removeSecurityKey(view, reader, key, { button, errors }) {
+  const choice = await ask({
+    title: 'Remove this security key?',
+    words: `${key.name} (${key.words}) no longer opens the disk. The passphrase and the recovery key still do.`,
+    iconName: 'warn',
+    choices: [{ label: 'Keep it', value: 'keep', kind: 'default', safe: true }, { label: 'Remove it', value: 'remove', kind: 'danger' }],
+  });
+  if (choice !== 'remove') return;
+  const result = await view.api.run('encryption.security-key-remove', { number: key.number }, {
+    button, where: { slot: errors }, words: { unlock: 'remove a security key', done: 'The security key was removed.' },
+  });
+  if (result.ok) reader.read();
+}
+
 /** Have the TPM seal the secrets, or stop, after asking. */
 export async function sealSecrets(view, reader, on, { button, errors }) {
   const choice = await ask({

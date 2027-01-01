@@ -118,6 +118,31 @@ test('key servers are listed with when they answered, added with the thumbprint 
   ]);
 });
 
+test('security keys are listed with how each opens the disk, and one is removed after asking', async (context) => {
+  const page = await open(context, {
+    'encryption.show': status({
+      state: 'encrypted',
+      security_keys: [{ number: 1, added: 1_764_000_000, check: 'pin' }, { number: 2, added: null, check: null }],
+    }),
+    'encryption.security-key-remove': { ok: true, result: { done: true, output: [] } },
+  });
+  const card = page.card('disk');
+  assert.match(card.textContent, /Security key 1 added Nov 24, 2025, opens it with its PIN/);
+  assert.match(card.textContent, /Security key 2 added by Linux, not used, as it asks for no PIN Remove it and add it again\./);
+  assert.match(card.textContent, /elevate encrypt security-key add/);
+  control(card, 'encryption-security-key-remove').click();
+  await settle();
+  assert.match(page.dialog().textContent, /The passphrase and the recovery key still do\./);
+  buttonOf(page.dialog(), 'Keep it').click();
+  await settle();
+  assert.deepEqual(page.ran('encryption.security-key-remove'), []);
+  control(card, 'encryption-security-key-remove').click();
+  await settle();
+  buttonOf(page.dialog(), 'Remove it').click();
+  await settle();
+  assert.deepEqual(page.ran('encryption.security-key-remove'), [{ number: 1 }]);
+});
+
 test('secrets that the TPM cannot seal say why, and ones it has not opened offer no button', async (context) => {
   const secrets = (more) => ({ ok: true, result: { sealed: false, locked: false, why_not: null, files: [], ...more } });
   const page = await open(context, { 'encryption.show': status(), 'encryption.secrets': secrets() });

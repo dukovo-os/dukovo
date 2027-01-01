@@ -624,6 +624,7 @@ fn the_list_says_which_changes_compare_a_probe_and_which_always_changed() {
             "account.name",
             "account.key-add",
             "account.key-remove",
+            "account.security-key-remove",
             "security.sign-in-set",
             "security.never-block",
             "security.never-block-remove",
@@ -1000,6 +1001,10 @@ const GENERIC_BROWSER_TEST: &str = "web-console/actions";
 const NO_CONTROLLER: &str = "a RAID controller of QEMU's keeps no volume, and what a lab machine has \
      on its own is not a test's to change";
 
+/// Why no scenario takes a security key off an account.
+const NO_SECURITY_KEY: &str = "an account has a security key only once one was plugged into the \
+     machine and touched";
+
 /// Why no scenario drives the actions on a disk's bay, and the look for
 /// disks, which the Storage page offers only where a disk has a bay.
 const NO_BAY: &str = "a lab test's machine has no disk in a slot or on a SATA port that it may \
@@ -1036,6 +1041,9 @@ const NO_PAGE_DRIVES: &[(&str, &str)] = &[
     ("encryption.passphrase", NO_ENCRYPTING),
     ("encryption.key-server-add", NO_ENCRYPTING),
     ("encryption.key-server-remove", NO_ENCRYPTING),
+    ("encryption.security-key-remove", NO_ENCRYPTING),
+    ("accounts.security-key-remove", NO_SECURITY_KEY),
+    ("account.security-key-remove", NO_SECURITY_KEY),
 ];
 
 /// Whether `text` names the action `id` as a whole word: `updates.check`

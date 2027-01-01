@@ -9,7 +9,13 @@
 
 import { h, icon, sheet } from '../../dom.js';
 import { adminReader, makeCard, unlocked } from '../security/card.js';
-import { keyServersOf, opensIt, progressOf, stateWords } from './encryption-model.js';
+import {
+  keyServersOf, opensIt, progressOf, securityKeysOf, stateWords,
+} from './encryption-model.js';
+import { copyBox } from '../snapshots/copy-box.js';
+
+/** The command that adds a security key, for a terminal at the computer. */
+const KEY_COMMAND = 'elevate encrypt security-key add';
 
 /** How often the state is read again while the page is shown. */
 const READ_MS = 5_000;
@@ -81,6 +87,25 @@ export async function show(view) {
     ];
   }
 
+  /** A key is added at the computer, where it is plugged in and touched. */
+  function securityKeyRows(report) {
+    const keys = securityKeysOf(report, view.time.zone);
+    return [
+      h('h3', {}, 'Security keys'),
+      h('p', {}, keys.length
+        ? 'With one of them plugged in, the start asks for its PIN and a touch instead of the passphrase.'
+        : 'A security key and its PIN can open the disk at the start instead of the passphrase.'),
+      ...keys.map((key) => h('div', { class: 'btns' },
+        h('span', {}, h('b', {}, key.name), ' ', h('span', { class: 'muted' }, key.words)),
+        key.idle && h('span', {}, icon('warn'), ' Remove it and add it again.'),
+        h('button', {
+          class: 'btn', type: 'button', 'data-action': 'encryption-security-key-remove', 'aria-label': `Remove ${key.name}`, onclick: opening('remove a security key', (d, where) => d.removeSecurityKey(view, reader, key, where)),
+        }, 'Remove…'))),
+      h('p', { class: 'muted' }, 'To add one, plug it into this computer and run this in a terminal there:'),
+      copyBox(KEY_COMMAND, 'The command that adds a security key'),
+    ];
+  }
+
   function draw(report) {
     const disks = Array.isArray(report.disks) ? report.disks.join(' and ') : '';
     const head = h('p', {}, h('b', {}, stateWords(report.state)), disks && h('span', { class: 'muted' }, ` (${disks})`));
@@ -102,7 +127,7 @@ export async function show(view) {
         ];
       default: {
         const progress = report.state === 'encrypting' ? progressOf(report.progress) : null;
-        return [head, ...(progress ? bar(progress) : []), ...openingRows(report), ...keyServerRows(report)];
+        return [head, ...(progress ? bar(progress) : []), ...openingRows(report), ...securityKeyRows(report), ...keyServerRows(report)];
       }
     }
   }

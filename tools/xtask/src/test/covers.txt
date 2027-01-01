@@ -1876,6 +1876,7 @@ security-keys userspace/programs/keysd/ userspace/programs/accounts/ userspace/p
 security-keys userspace/programs/systools/src/authd/ userspace/programs/systools/src/account.rs
 security-keys userspace/programs/systools/src/account/ userspace/programs/systools/src/elevate.rs
 security-keys userspace/programs/systools/src/login.rs userspace/programs/consoled/
+security-keys userspace/posix/pkcs11/ userspace/posix/pkcs11test.c
 security-keys tools/xtask/src/security_key.rs tools/xtask/src/security_key/ tools/xtask/src/usbredir.rs
 encrypted-key userspace/programs/security-key/ userspace/programs/virtual-key/ userspace/programs/unlock-root/
 encrypted-key userspace/programs/root-encryption/ userspace/programs/keysd/ userspace/programs/systools/src/encrypt.rs

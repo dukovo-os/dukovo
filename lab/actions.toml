@@ -2483,6 +2483,18 @@ compares = false
 tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
 
 [[action]]
+id = "encryption.security-key-remove"
+title = "Stop a security key from unlocking the disk"
+area = "encryption"
+changes = true
+method = "POST"
+path = "/api/1/encryption/security-key/remove"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
+
+[[action]]
 id = "key-server.show"
 title = "Show the key server and its keys"
 area = "key-server"
@@ -2963,6 +2975,18 @@ compares = false
 tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
 
 [[action]]
+id = "accounts.security-key-remove"
+title = "Remove a security key or card from an account"
+area = "accounts"
+changes = true
+method = "POST"
+path = "/api/1/accounts/{name}/security-keys/remove"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::accounts::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
 id = "accounts.token-revoke"
 title = "Revoke an API token of an account"
 area = "accounts"
@@ -3281,6 +3305,18 @@ area = "account"
 changes = true
 method = "POST"
 path = "/api/1/account/keys/remove"
+runs = "as-the-person"
+long = false
+compares = true
+tests = { checks = "admind::actions::account::tests", route = "admin-accounts", same_as_command = "admin-accounts", browser = "web-console/accounts", ansible = "web-console/ansible" }
+
+[[action]]
+id = "account.security-key-remove"
+title = "Remove a security key or card from your account"
+area = "account"
+changes = true
+method = "POST"
+path = "/api/1/account/security-keys/remove"
 runs = "as-the-person"
 long = false
 compares = true

@@ -173,9 +173,10 @@ struct Keys {
     security_keys: Option<Vec<Shown>>,
 }
 
-/// A security key or card as `user key list --json` gives it.
-#[derive(Serialize)]
-struct Shown {
+/// A security key or card as `user key list --json` and `user show --json`
+/// give it.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+pub(super) struct Shown {
     number: u32,
     kind: &'static str,
     label: String,
@@ -185,7 +186,19 @@ struct Shown {
     used_ms: Option<i64>,
 }
 
-fn shown(keys: KeysShown) -> Vec<Shown> {
+impl Shown {
+    /// The key on a line for a person to read, with each time as `day` gives
+    /// it.
+    pub(super) fn line(&self, day: impl Fn(i64) -> String) -> String {
+        let used = self.used_ms.map_or("never used".into(), |ms| format!("last used {}", day(ms)));
+        let kind = if self.kind == KeyKind::Card.word() { "card" } else { "security key" };
+        let (number, label, uses) = (self.number, &self.label, self.uses.join(" and "));
+        let added = day(self.added_ms);
+        format!("{number}  {label} ({kind}), for {uses}; added {added}, {used}")
+    }
+}
+
+pub(super) fn shown(keys: KeysShown) -> Vec<Shown> {
     let keys = keys.keys.into_iter().map(|key| Shown {
         number: key.number,
         kind: key.kind.word(),
@@ -197,23 +210,32 @@ fn shown(keys: KeysShown) -> Vec<Shown> {
     keys.collect()
 }
 
+/// The security keys and cards of the account `name`, as authd tells them to
+/// root and to the account itself. None, and why on standard error, where it
+/// does not.
+pub(super) fn given(name: &str) -> Option<Vec<Shown>> {
+    let answer = match ask(&Request::SecurityKeys { name: name.into() }) {
+        Ok(Answer::Done(words)) => {
+            KeysShown::from_words(&words).ok_or_else(|| "authd's answer does not read".to_string())
+        }
+        Ok(Answer::Refused(why)) => Err(why),
+        Err(fail) => Err(fail.message),
+    };
+    answer
+        .map(shown)
+        .map_err(|why| eprintln!("user: the security keys of {name} are not given: {why}"))
+        .ok()
+}
+
 /// `user key list`.
 pub(super) fn list(user: &User, json: bool) -> Result<i32, Fail> {
     let ssh = sshkeys::read_authorized(user);
     let ssh = ssh.map(|text| read::keys_of(text.as_deref().unwrap_or_default()));
     let ssh =
         ssh.map_err(|why| eprintln!("user: the SSH keys of {} are not read: {why}", user.name));
-    let answer = match ask(&Request::SecurityKeys { name: user.name.clone() })? {
-        Answer::Done(words) => {
-            KeysShown::from_words(&words).ok_or_else(|| "authd's answer does not read".to_string())
-        }
-        Answer::Refused(why) => Err(why),
-    };
-    let security_keys = answer
-        .map(shown)
-        .map_err(|why| eprintln!("user: the security keys of {} are not given: {why}", user.name));
-    let whole = ssh.is_ok() && security_keys.is_ok();
-    let keys = Keys { format: 1, ssh: ssh.ok(), security_keys: security_keys.ok() };
+    let security_keys = given(&user.name);
+    let whole = ssh.is_ok() && security_keys.is_some();
+    let keys = Keys { format: 1, ssh: ssh.ok(), security_keys };
     if json {
         println!("{}", serde_json::to_string(&keys).map_err(|err| fail(err.to_string()))?);
     } else {
@@ -230,12 +252,7 @@ fn words(name: &str, keys: &Keys, day: impl Fn(i64) -> String) -> String {
             let _ = writeln!(text, "{name} has no security keys or cards.");
         }
         for key in keys {
-            let used =
-                key.used_ms.map_or("never used".into(), |ms| format!("last used {}", day(ms)));
-            let kind = if key.kind == KeyKind::Card.word() { "card" } else { "security key" };
-            let (number, label, uses) = (key.number, &key.label, key.uses.join(" and "));
-            let added = day(key.added_ms);
-            let _ = writeln!(text, "{number}  {label} ({kind}), for {uses}; added {added}, {used}");
+            let _ = writeln!(text, "{}", key.line(&day));
         }
     }
     if let Some(keys) = &keys.ssh {

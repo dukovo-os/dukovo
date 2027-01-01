@@ -151,7 +151,7 @@ SET_UP = {
     "hardware.profile-send", "hardware.profile-delete",
     # They would encrypt the lab's disk, or need one that is.
     "encryption.encrypt", "encryption.cancel", "encryption.tpm-on", "encryption.tpm-off",
-    "encryption.key-server-add", "encryption.key-server-remove",
+    "encryption.key-server-add", "encryption.key-server-remove", "encryption.security-key-remove",
     "encryption.recovery-key", "encryption.passphrase",
     # It would change how the lab's secrets are kept, and needs a TPM.
     "encryption.secrets-on",
@@ -202,6 +202,7 @@ WEBSITES = {
 ACCOUNTS = {
     "accounts.set", "accounts.password", "accounts.disable", "accounts.enable", "accounts.remove",
     "accounts.key-add", "accounts.key-remove", "accounts.token-revoke", "accounts.steps-reset", "accounts.end",
+    "accounts.security-key-remove",
     "accounts.screen-end", "accounts.add-managed", "accounts.manage", "accounts.unmanage", "accounts.rules-set", "accounts.answer",
     "accounts.group-remove", "accounts.group-rename", "accounts.group-members",
 }
@@ -219,7 +220,7 @@ OTHERS_SET_UP = {
     "machine.rename",
     "alerts.email", "alerts.email-remove", "alerts.webhook-add", "alerts.webhook-remove",
     "alerts.push-add", "alerts.push-remove", "alerts.channel-about",
-    "account.name", "account.password", "account.key-add", "account.key-remove",
+    "account.name", "account.password", "account.key-add", "account.key-remove", "account.security-key-remove",
     "security.unblock", "private.add", "private.remove",
     "updates.apply", "updates.unstage", "updates.undo", "updates.hold", "updates.unhold", "updates.later",
     "apps.update", "apps.update-all", "apps.tonight", "apps.tonight-all", "apps.not-tonight",

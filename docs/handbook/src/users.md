@@ -101,6 +101,8 @@ At the prompt for `elevate` on the bottom line of a console, press Tab.
 - **If you lose a key, take it away.** `user key list` shows your keys with
   their numbers, and `user key remove 1` takes one away. Whoever finds the
   key still lacks its PIN.
+  The web console does the same, under **Accounts** or on your own account,
+  from any computer.
 - **Two keys are better than one.** Add a second one and keep it somewhere
   else. You may have up to 16.
 - **The keyring stays locked.** It is sealed with your password, which a key

@@ -22,6 +22,7 @@ import { accountRows } from './change.js';
 import { avatar, bars, pictureEditsMade } from './avatar.js';
 import { dangerSection } from './danger.js';
 import { keysSection } from './keys.js';
+import { securityKeysSection } from './security-keys.js';
 import { managedSection } from './managed.js';
 import { keyCount, standingOf, viewOf } from './model.js';
 import { ownCards } from './own.js';
@@ -104,10 +105,10 @@ export async function showAccount(view, { name, route }) {
   /** The card of an account that the person sees whole. */
   function wholeCard() {
     const {
-      kind, account, keys, steps, tokens, rules,
+      kind, account, keys, securityKeys, steps, tokens, rules,
     } = model;
     const ctx = {
-      view, kind, own, name, account, steps, keys, tokens, rules, sshPasswords: ssh, admin: account.admin === true, reload,
+      view, kind, own, name, account, steps, keys, securityKeys, tokens, rules, sshPasswords: ssh, admin: account.admin === true, reload,
     };
     const rows = accountRows(ctx);
     const second = stepsRows(ctx);
@@ -120,6 +121,7 @@ export async function showAccount(view, { name, route }) {
       }),
       kind === 'full' && managedSection(ctx),
       keysSection(ctx),
+      securityKeysSection(ctx),
       tokensSection(ctx),
       (kind === 'full' || account.admin) && dangerSection(ctx));
   }
@@ -187,6 +189,7 @@ export async function showAccount(view, { name, route }) {
           kind,
           account: shown.account,
           keys: shown.keys ?? [],
+          securityKeys: shown.security_keys ?? null,
           steps: shown.steps ?? null,
           tokens: shown.tokens ?? [],
           machine: shown.sessions ?? [],

@@ -130,6 +130,9 @@ their own, with no _name_. With *--json* it writes one JSON object:
              "change_password": false, "password_changed_ms": 1764000000000},
  "keys": [{"type": "ssh-ed25519", "comment": "laptop",
            "fingerprint": "SHA256:...", "line": 3, "options": false}],
+ "security_keys": [{"number": 1, "kind": "security-key", "label": "Blue key",
+           "for": ["sign-in", "elevate"], "added_ms": 1764000000000,
+           "used_ms": null}],
  "steps": {"app": true, "passkeys": [{"name": "Security key", "id": "..."}],
            "recovery_left": 8, "trusted_browsers": 2},
  "tokens": [{"name": "ansible", "scopes": ["*"], "until_ms": 1765600000000}],
@@ -150,7 +153,9 @@ gave none, and *expires* and *password\_changed\_ms* are then null too.
 of _~/.ssh/authorized\_keys_, each with its _line_ in the file and
 *options* true for a line that has options before its key, which *authd*(8)
 passes over; it is null where the file cannot be read safely (not the
-person's, or reached through a link). *steps* and *tokens* are what
+person's, or reached through a link). *security\_keys* are the security keys
+and cards of SECURITY KEYS AND CARDS, null where *authd*(8) gives none.
+*steps* and *tokens* are what
 *authd*(8) keeps: for one's own, as the web console asks it; for another
 account, as root. *recovery\_left* is null while the account has no
 recovery codes, and *until\_ms* of a token is when it ends. Both are null

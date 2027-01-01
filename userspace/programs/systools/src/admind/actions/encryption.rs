@@ -422,6 +422,62 @@ impl Action for KeyServerRemove {
     }
 }
 
+/// The most security keys that the page's list could have: a disk has 32
+/// places for a passphrase or a key.
+const KEYS_MAX: i64 = 32;
+
+/// The security key to take off the disk.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Numbered {
+    pub number: i64,
+}
+
+impl Args for Numbered {
+    const FIELDS: &'static [Field] =
+        &[Field::number("number", "The key's number, as encryption.show gives it.", 1, KEYS_MAX)];
+
+    fn check(&self) -> Result<(), Bad> {
+        if (1..=KEYS_MAX).contains(&self.number) {
+            return Ok(());
+        }
+        Err(Bad {
+            field: "number",
+            why: "A security key's number is the one that encryption.show gives. Nothing was \
+                  removed."
+                .into(),
+        })
+    }
+}
+
+/// `encrypt security-key remove --number N`. None is added here: the key is
+/// plugged into the computer, and touched there.
+pub struct SecurityKeyRemove;
+
+impl Action for SecurityKeyRemove {
+    const ID: &'static str = "encryption.security-key-remove";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/encryption/security-key/remove";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const PERSON_ONLY: bool = true;
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Stop a security key from unlocking the disk";
+    type Args = Numbered;
+
+    fn argv(args: &Numbered) -> Vec<String> {
+        encrypt(&["security-key", "remove", "--number", &args.number.to_string()])
+    }
+
+    fn examples() -> Examples<Numbered> {
+        Examples {
+            good: vec![Numbered { number: 1 }],
+            bad: vec![json!({}), json!({ "number": 0 }), json!({ "number": "1" })],
+            undo: None,
+        }
+    }
+}
+
 /// A passphrase that opens the disk now, and the one that replaces it.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -592,7 +648,7 @@ mod tests {
     #[test]
     fn only_the_status_is_read_and_every_change_is_an_administrators_and_a_persons() {
         let all: Vec<_> = REGISTRY.iter().filter(|action| action.area() == AREA).collect();
-        assert_eq!(all.len(), 12);
+        assert_eq!(all.len(), 13);
         for one in all {
             assert_eq!(one.runs(), Runs::AsAdministrator, "{}", one.id());
             assert_eq!(one.person_only(), one.changes(), "{}", one.id());

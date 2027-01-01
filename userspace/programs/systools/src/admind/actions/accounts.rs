@@ -113,6 +113,29 @@ pub(super) const FINGERPRINT: Field = Field::text(
     Some(FINGERPRINT_PATTERN),
 );
 
+/// The number of a security key or card.
+pub(super) const KEY_NUMBER: Field = Field::number(
+    "number",
+    "The number of the security key or card, as user show gives it.",
+    1,
+    KEY_NUMBER_MAX,
+);
+
+/// The largest number that authd gives one, a `u32`'s.
+const KEY_NUMBER_MAX: i64 = 4_294_967_295;
+
+pub(super) fn check_key_number(number: i64) -> Result<(), Bad> {
+    if (1..=KEY_NUMBER_MAX).contains(&number) {
+        return Ok(());
+    }
+    Err(Bad {
+        field: "number",
+        why: "A security key's number is a whole number from 1, as user show gives it. Nothing \
+              was removed."
+            .into(),
+    })
+}
+
 /// What an end date matches: a day as `YYYY-MM-DD`, as far as a pattern can
 /// say a day.
 const DAY_PATTERN: &str = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$";
@@ -1004,6 +1027,61 @@ impl Action for KeyRemove {
             bad: vec![
                 json!({ "fingerprint": "SHA256:short", "name": "lab-made" }),
                 json!({ "fingerprint": "MD5:00", "name": "lab-made" }),
+                json!({ "name": "lab-made" }),
+            ],
+            undo: None,
+        }
+    }
+}
+
+/// A security key or card to take from an account.
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyNumber {
+    pub name: String,
+    pub number: i64,
+}
+
+impl Args for KeyNumber {
+    const FIELDS: &'static [Field] = &[NAME, KEY_NUMBER];
+
+    fn check(&self) -> Result<(), Bad> {
+        check_name(&self.name)?;
+        check_key_number(self.number)
+    }
+}
+
+/// `user key remove NAME NUMBER`: takes a security key or card from an
+/// account (ADR 0990). None is added from here: that is done at the computer
+/// the key is plugged into, with the account's password.
+pub struct SecurityKeyRemove;
+
+impl Action for SecurityKeyRemove {
+    const ID: &'static str = "accounts.security-key-remove";
+    const AREA: &'static str = AREA;
+    const CHANGES: bool = true;
+    const PATH: &'static str = "/api/1/accounts/{name}/security-keys/remove";
+    const RUNS: Runs = Runs::AsAdministrator;
+    const ERRORS: &'static [&'static str] = &["ACC-101"];
+    const TESTS: Tests = TESTS;
+    const TITLE: &'static str = "Remove a security key or card from an account";
+    type Args = KeyNumber;
+
+    fn argv(args: &KeyNumber) -> Vec<String> {
+        let number = args.number.to_string();
+        vec!["user".into(), "key".into(), "remove".into(), args.name.clone(), number]
+    }
+
+    fn subject(args: &KeyNumber) -> Option<String> {
+        Some(args.name.clone())
+    }
+
+    fn examples() -> Examples<KeyNumber> {
+        Examples {
+            good: vec![KeyNumber { name: "lab-made".into(), number: 1 }],
+            bad: vec![
+                json!({ "name": "lab-made", "number": 0 }),
+                json!({ "name": "lab-made", "number": "1" }),
                 json!({ "name": "lab-made" }),
             ],
             undo: None,
@@ -2087,6 +2165,7 @@ mod tests {
             "accounts.remove",
             "accounts.key-add",
             "accounts.key-remove",
+            "accounts.security-key-remove",
             "accounts.token-revoke",
             "accounts.end",
         ] {
@@ -2436,6 +2515,19 @@ mod tests {
     }
 
     #[test]
+    fn a_security_key_goes_by_its_number() {
+        let remove = action("accounts.security-key-remove");
+        let prepared = remove.prepare(json!({ "name": "ann", "number": 7 })).unwrap();
+        assert_eq!(prepared.argv, ["user", "key", "remove", "ann", "7"]);
+        assert!(prepared.files.is_empty() && prepared.probe.is_none() && !remove.compares());
+        for number in [0, -1, i64::from(u32::MAX) + 1] {
+            let args = json!({ "name": "ann", "number": number });
+            let (kind, field, _) = refused("accounts.security-key-remove", args);
+            assert_eq!((kind, field), (Kind::BadValue, Some("number")), "{number}");
+        }
+    }
+
+    #[test]
     fn a_line_that_is_no_key_dukovo_takes_is_refused_with_the_words_of_acc_103() {
         let with = |line: &str| json!({ "name": "ann", "line": line });
         let ends = "Dukovo takes Ed25519 and ECDSA (P-256 and P-384) keys, as one line the way \
@@ -2589,6 +2681,7 @@ mod tests {
             (true, "/api/1/accounts/ann/remove", "accounts.remove"),
             (true, "/api/1/accounts/ann/keys/add", "accounts.key-add"),
             (true, "/api/1/accounts/ann/keys/remove", "accounts.key-remove"),
+            (true, "/api/1/accounts/ann/security-keys/remove", "accounts.security-key-remove"),
             (true, "/api/1/accounts/ann/tokens/remove", "accounts.token-revoke"),
             (true, "/api/1/accounts/ann/second-step/reset", "accounts.steps-reset"),
             (true, "/api/1/accounts/ann/end", "accounts.end"),
@@ -2643,6 +2736,7 @@ mod tests {
             "accounts.remove",
             "accounts.key-add",
             "accounts.key-remove",
+            "accounts.security-key-remove",
             "accounts.token-revoke",
             "accounts.steps-reset",
             "accounts.end",
@@ -2678,6 +2772,7 @@ mod tests {
             "accounts.remove",
             "accounts.key-add",
             "accounts.key-remove",
+            "accounts.security-key-remove",
             "accounts.token-revoke",
             "accounts.steps-reset",
             "accounts.end",
@@ -2759,6 +2854,7 @@ mod tests {
         for id in [
             "accounts.key-add",
             "accounts.key-remove",
+            "accounts.security-key-remove",
             "accounts.token-revoke",
             "accounts.end",
             "accounts.remove",

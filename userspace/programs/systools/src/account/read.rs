@@ -7,8 +7,8 @@
 //!
 //! A field the machine does not give is null, never a value made up for
 //! it: whether an account is disabled and whether it has a password are
-//! root's to read, so they are null for anyone else; the second steps and
-//! tokens are null where authd does not answer; the keys where the file
+//! root's to read, so they are null for anyone else; the second steps, tokens
+//! and security keys are null where authd does not answer; the keys where the file
 //! cannot be read safely; the sessions where `/processes` cannot be read;
 //! and the end date, the mark to change the password and when it last
 //! changed (ADR 1115), which authd tells root and the account itself, are
@@ -30,6 +30,7 @@ use accounts::signins;
 use accounts::{Password, Table, User};
 use serde::Serialize;
 
+use super::security_keys;
 use super::session::{self, Found};
 use super::steps_json::{self, Steps, Token};
 use super::{Accounts, ask, own_name};
@@ -175,6 +176,9 @@ struct Show {
     /// The keys of `~/.ssh/authorized_keys`, null where the file cannot be
     /// read safely.
     keys: Option<Vec<Key>>,
+    /// The security keys and cards that stand in for the password at the
+    /// computer itself, null where authd gives none.
+    security_keys: Option<Vec<security_keys::Shown>>,
     /// What authd answers of the second steps, and of the tokens: null for
     /// both where it gives none, as for an account that is no person's.
     steps: Option<Steps>,
@@ -362,6 +366,7 @@ pub(super) fn show(args: &mut Args) -> Result<i32, Fail> {
                 .map(|at| at.saturating_mul(1000)),
         },
         keys,
+        security_keys: security_keys::given(&name),
         steps,
         tokens,
         sessions,
@@ -460,6 +465,16 @@ fn words(show: &Show, when: &dyn Fn(i64, &str) -> String) -> String {
         }
         None => out.push_str("  not read\n"),
     }
+    let _ = writeln!(out, "Security keys and cards:");
+    match &show.security_keys {
+        Some(keys) if keys.is_empty() => out.push_str("  none\n"),
+        Some(keys) => {
+            for key in keys {
+                let _ = writeln!(out, "  {}", key.line(day));
+            }
+        }
+        None => out.push_str("  not given\n"),
+    }
     let _ = writeln!(out, "Tokens:");
     match &show.tokens {
         Some(tokens) if tokens.is_empty() => out.push_str("  none\n"),
@@ -501,6 +516,7 @@ fn words(show: &Show, when: &dyn Fn(i64, &str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use accounts::security_keys::KeysShown;
     use serde_json::{Value, json};
 
     const PASSWD: &str = "root:x:0:0:root:/root:/system/commands/nukesh\n\
@@ -642,6 +658,11 @@ mod tests {
                 "made":1,"used":0,"expired":false}],"needed":true}"#,
         )
         .unwrap();
+        let security_keys = KeysShown::from_words(
+            "here\t1 security-key sign-in,elevate 1764000000 1764100000 Blue key\t\
+             2 card elevate 1764000000 0 Work",
+        )
+        .unwrap();
         let found = [Found {
             leader: 4123,
             terminal: "pts/3".into(),
@@ -659,6 +680,7 @@ mod tests {
                 password_changed_ms: Some(1_764_000_000_000),
             },
             keys: Some(keys_of(KEYS)),
+            security_keys: Some(security_keys::shown(security_keys)),
             steps: Some(steps),
             tokens: Some(tokens),
             sessions: Some(sessions_of(&found)),
@@ -675,6 +697,7 @@ mod tests {
     fn what_the_machine_does_not_give_is_null() {
         let show = Show {
             keys: None,
+            security_keys: None,
             steps: None,
             tokens: None,
             sessions: None,
@@ -688,7 +711,7 @@ mod tests {
             ..shown()
         };
         let value = serde_json::to_value(show).unwrap();
-        for field in ["keys", "steps", "tokens", "sessions"] {
+        for field in ["keys", "security_keys", "steps", "tokens", "sessions"] {
             assert_eq!(value[field], Value::Null, "{field}");
         }
         assert_eq!(value["account"]["since_ms"], Value::Null);
@@ -737,6 +760,10 @@ mod tests {
                  Keys:\n\
                  \x20 SHA256:ZkAslGjFiUHdGf/WUL8rQvkib4PTvQatUV0OUQSncCA  ssh-ed25519  laptop\n\
                  \x20 {job}  ssh-ed25519  a job  (with options: not taken)\n\
+                 Security keys and cards:\n\
+                 \x20 1  Blue key (security key), for sign-in and elevate; added 2025-11-24 \
+                 16:00, last used 2025-11-25 19:46\n\
+                 \x20 2  Work (card), for elevate; added 2025-11-24 16:00, never used\n\
                  Tokens:\n\
                  \x20 ansible  *  until 2025-12-13 04:26\n\
                  Sessions:\n\
@@ -751,6 +778,7 @@ mod tests {
         let utc = |seconds: i64, format: &str| util::time_text(seconds, format, true);
         let show = Show {
             keys: None,
+            security_keys: None,
             steps: None,
             tokens: None,
             sessions: None,
@@ -766,6 +794,7 @@ mod tests {
         let text = words(&show, &utc);
         assert!(text.contains("Second step           not given\n"), "{text}");
         assert!(text.contains("Keys:\n  not read\n"), "{text}");
+        assert!(text.contains("Security keys and cards:\n  not given\n"), "{text}");
         assert!(text.contains("Tokens:\n  not given\n"), "{text}");
         assert!(text.ends_with("Sessions:\n  not read\n"), "{text}");
         assert!(!text.contains("Disabled") && !text.contains("Password"));
