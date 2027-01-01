@@ -29,7 +29,7 @@ pub const CASE: Case = Case {
     reboot: true,
     image: TestImage::Live,
     cpu_model: None,
-    qemu: &[],
+    qemu: &[KEEPS_DISK],
     script: install,
     disks: DISKS,
     second: Some(SecondBoot { cmdline: "", before: nothing, script: encrypted }),

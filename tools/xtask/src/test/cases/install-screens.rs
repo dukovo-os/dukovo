@@ -92,7 +92,8 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.press(&["ret"])?;
 
     // Software: the Server profile, with the web console, and File
-    // sharing ticked; Tab goes on to Next past the web console and Back.
+    // sharing ticked; then Up past the three profiles and Help to Next, as
+    // below File sharing are as many boxes as the system has features.
     vm.expect_screen(&[
         "Step 4 of 6",
         "What is this machine for?",
@@ -103,7 +104,7 @@ fn screens(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     ])?;
     vm.press(&["down", "down", "down", "spc"])?;
     vm.expect_screen(&["[x] File sharing"])?;
-    vm.press(&["tab", "tab", "tab", "ret"])?;
+    vm.press(&["up", "up", "up", "up", "up", "ret"])?;
 
     // You: the name makes the user name.
     vm.expect_screen(&["Step 5 of 6", "The administrator account."])?;

@@ -30,13 +30,15 @@ pub const CASE: Case = Case {
     reboot: true,
     image: TestImage::Live,
     cpu_model: None,
-    // A hub joins this machine's card, the cable and QEMU's user network,
-    // which gives both machines their addresses.
+    // A hub joins this machine's card, the cable and the harness, which
+    // gives both machines their addresses. QEMU's user network would reset
+    // their connections to each other ([`super::super::addresses`]).
     qemu: &[
+        KEEPS_DISK,
         "-netdev",
-        "user,id=user0",
+        ADDRESSES,
         "-netdev",
-        "hubport,id=port0,hubid=0,netdev=user0",
+        "hubport,id=port0,hubid=0,netdev=addresses",
         "-netdev",
         CABLE[0],
         "-netdev",
@@ -58,7 +60,8 @@ pub const CASE: Case = Case {
 };
 
 /// The first boot, from the stick.
-fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+fn install(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    addresses::give(&addresses_line(vm.dir(), case.name))?;
     install_with(vm, "encrypted-rescue.json", "vda", &["vda4 is encrypted"])
 }
 
@@ -102,7 +105,8 @@ fn opened_by(vm: &mut Vm, address: &str) -> Result<(), String> {
 }
 
 /// The second boot, from the installed disk.
-fn bound(vm: &mut Vm, _case: &Case) -> Result<(), String> {
+fn bound(vm: &mut Vm, case: &Case) -> Result<(), String> {
+    addresses::give(&addresses_line(vm.dir(), case.name))?;
     open_at_start(vm)?;
     let (url, key) = serve(vm)?;
     let address = url.trim_start_matches("http://").trim_end_matches(":7500").to_owned();

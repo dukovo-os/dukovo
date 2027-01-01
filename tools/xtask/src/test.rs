@@ -112,6 +112,10 @@ const CABLE: [&str; 2] = ["<cable server>", "<cable client>"];
 /// comes before that of [`CABLE`] among its arguments, so that both are
 /// there once the peer boots.
 const SECOND_CABLE: [&str; 2] = ["<second cable server>", "<second cable client>"];
+/// A `-netdev` argument's value, a netdev `addresses` on a Unix socket
+/// `<case>.addresses` in the test's directory, at whose far end the script
+/// gives the machines on its network their addresses ([`addresses::give`]).
+const ADDRESSES: &str = "<addresses>";
 /// A `-object` argument that dumps what goes over the first machine's
 /// end of the cable to `<case>.pcap` in the test's directory.
 const CABLE_DUMP: &str = "<cable dump>";
@@ -144,6 +148,12 @@ pub const FIRST_BOOT_ONLY: &str = "<first boot only>";
 /// guest writes to it): an installed system's second boot keeps its root
 /// and its slot state.
 pub const AS_IT_WAS: &str = "<as it was>";
+/// In a case's `qemu`, what the second boot writes to the disk that Dukovo
+/// was installed on stays there, so that the host's check of it
+/// ([`Disk::check`]) sees it. Without this it is dropped, and the check
+/// sees the disk as the install left it. The boot has to end with the
+/// system off.
+pub const KEEPS_DISK: &str = "<keeps disk>";
 /// In a case's `qemu`, the machine runs as under Hyper-V (ADR 0423):
 /// with KVM, its CPU has [`HYPERV_CPU`]'s enlightenments and the machine
 /// QEMU's VMBus with [`HYPERV_DEVICES`] on it. Without KVM, whose SynIC
@@ -2184,6 +2194,7 @@ const MICROCODE_REVISION: u32 = 0x7f;
 // Each phase that is built in parallel with others adds its boot tests to
 // a file of its own, so that two pull requests do not add theirs at the
 // same place in CASES. They run after CASES, in the order of the phases.
+mod addresses;
 pub(crate) mod affected;
 mod console_client;
 pub(crate) mod container_bench;
@@ -5655,6 +5666,12 @@ pub fn port_line(dir: &Path, name: &str) -> PathBuf {
     dir.join(format!("{name}.port"))
 }
 
+/// The socket of case `name`'s netdev [`ADDRESSES`] in the test's directory
+/// `dir`.
+pub fn addresses_line(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.addresses"))
+}
+
 /// Starts swtpm for case `name` in the test's directory `dir`, with no
 /// state yet, and gives `-chardev`'s argument for it ([`TPM_LINE`]).
 fn start_tpm(dir: &Path, name: &str) -> Result<String, String> {
@@ -5844,6 +5861,9 @@ fn run_case(
         } else if let Some(end) = SECOND_CABLE.iter().position(|cable| arg == cable) {
             let server = if end == 0 { "on" } else { "off" };
             *arg = format!("stream,id=cable2,server={server},addr.type=unix,addr.path={cable2}");
+        } else if *arg == ADDRESSES {
+            let line = qemu::option_value(&addresses_line(dir, case.name));
+            *arg = format!("stream,id=addresses,server=on,addr.type=unix,addr.path={line}");
         } else if *arg == CABLE_DUMP {
             *arg = format!("filter-dump,id=dump,netdev=cable,file={dump}");
         } else if let Some(view) = screens::view_argument(arg, dir, case.name) {
@@ -5854,6 +5874,8 @@ fn run_case(
             *arg = ipmi_bmc_device(dir)?;
         }
     }
+    let keeps_image = extra.iter().any(|arg| arg == KEEPS_DISK);
+    extra.retain(|arg| arg != KEEPS_DISK);
     let hyperv = extra.iter().any(|arg| arg == HYPERV);
     extra.retain(|arg| arg != HYPERV);
     let hyperv = hyperv && kvm && case.cpu_model.is_none();
@@ -6043,6 +6065,7 @@ fn run_case(
         qmp: Some(qmp.clone()),
         extra: without_disk(&extra, 0),
         write_log: None,
+        keeps_image,
         direct: None,
     });
     let machine_with = |extra: Vec<String>| Machine {
@@ -6061,6 +6084,7 @@ fn run_case(
         qmp: Some(qmp.clone()),
         extra,
         write_log: replaying.and_then(|replaying| replaying.write_log.clone()),
+        keeps_image: false,
         direct: None,
     };
     // The second boot's machine lacks what was the first boot's alone.
@@ -6101,6 +6125,7 @@ fn run_case(
             qmp: Some(dir.join(format!("{}-peer.qmp", case.name))),
             extra: extra.to_vec(),
             write_log: None,
+            keeps_image: false,
             direct: None,
         })
     };
