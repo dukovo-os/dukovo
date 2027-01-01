@@ -28,6 +28,8 @@ Encryption of the system's disk is offered at the install and later
   changes when a disk is encrypted.
 - **`unlock-root` opens it.** It is a program in the startup archive, and
   Spark runs it before it mounts a disk, only if one starts as LUKS2 does.
+  The archive is mounted on `/system` for it, and unmounted again before
+  the root goes there.
   A computer with a plain disk pays one read of each disk. The header is
   not authenticated, so nothing in it can do more than make the start fail
   or ask; only AES-XTS is opened.

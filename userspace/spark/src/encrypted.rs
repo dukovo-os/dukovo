@@ -12,7 +12,7 @@ use alloc::vec;
 
 use libradix::abi::block;
 use libradix::abi::capability::Rights;
-use libradix::abi::directory::{FileKind, OpenFlags};
+use libradix::abi::directory::{FileKind, FilesystemKind, MountFlags, OpenFlags};
 use libradix::abi::startup::SLOT_RANDOM;
 use libradix::abi::{file, power, random};
 use radix_rt::fs::Dir;
@@ -23,6 +23,9 @@ use crate::{Given, NETWORK, POWER, run_posix};
 
 /// The program, in the startup archive.
 const UNLOCKER: &str = "/system/commands/unlock-root";
+
+/// Where the startup archive goes for it.
+const SYSTEM: &str = "system";
 
 /// How a LUKS2 header starts: its magic and its version.
 const LUKS2: &[u8; 8] = b"LUKS\xba\xbe\x00\x02";
@@ -46,12 +49,28 @@ const PAGE: usize = 4096;
 
 /// Opens the disks of an encrypted root, which may take as long as whoever
 /// is asked for the passphrase does. With no LUKS2 on any disk it costs a
-/// read of each. The machine is turned off if that person presses the power
-/// key: nothing is mounted yet.
+/// read of each. The startup archive, which the program is in, is on
+/// `/system` meanwhile, and gone when this returns: the root that was
+/// opened is mounted there.
 pub fn unlock(root: &Dir) {
     if !any_luks2(root) {
         return;
     }
+    if let Err(err) = root.mount(SYSTEM, FilesystemKind::Bootfs, None, MountFlags::READ_ONLY) {
+        println!(
+            "spark: cannot unlock the disks: cannot mount the startup archive on /{SYSTEM}: {err}"
+        );
+        return;
+    }
+    run_unlocker(root);
+    if let Err(err) = root.unmount(SYSTEM) {
+        println!("spark: cannot unmount the startup archive from /{SYSTEM}: {err}");
+    }
+}
+
+/// Runs the unlocker to its end. The machine is turned off if the person who
+/// is asked presses the power key: no disk is mounted yet.
+fn run_unlocker(root: &Dir) {
     // For the key servers the disks may be bound to (ADR 0983).
     let given = Given { network: Some(NETWORK), names: None, firewall: None, jit: None };
     match run_posix(root, UNLOCKER, &[UNLOCKER], given) {
