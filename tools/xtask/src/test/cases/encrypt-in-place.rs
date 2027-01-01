@@ -142,7 +142,7 @@ fn encrypted(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// encryption a volume that cryptsetup opens, with a sound Btrfs and no
 /// plain text of before.
 fn converted(disk: &DiskImage, log: &str) -> Result<(), String> {
-    if !log.contains("unlock-root: ") {
+    if !log.contains(PROMPT) {
         return Ok(());
     }
     if !is_luks(disk)? {

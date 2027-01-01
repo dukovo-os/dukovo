@@ -96,7 +96,7 @@ fn thumbprint(screen: &[String]) -> Result<String, String> {
 /// Waits until the key server at `address` opened the disk, with nobody to
 /// answer the question, and signs in.
 fn opened_by(vm: &mut Vm, address: &str) -> Result<(), String> {
-    vm.expect(&format!("unlock-root: opened by the key server at {address}"))?;
+    vm.expect(&format!("Unlocked by the key server at {address}."))?;
     vm.expect("spark: /system is Dukovo's root on ")?;
     sign_in(vm)
 }
