@@ -6,10 +6,11 @@
 # ($PORT_BUNDLE, ADR 0370): bin/xorriso, which the recipe's aliases run as
 # xorrisofs, xorrecord and osirrox, and the manual pages of the four. It
 # is built with libiconv for the names in an image, which are kept in an
-# encoding of their own beside the plain ones, with zlib for compressed files in an image, with bzip2 for the
-# templates jigdo downloads an image by, and with libedit for the lines
-# typed to it. Radix has neither ACLs as Linux stores them nor Linux's
-# file flags and project numbers, so that it is built without them.
+# encoding of their own beside the plain ones, with zlib for compressed
+# files in an image, with bzip2 for the templates jigdo downloads an image
+# by, and with libedit for the lines typed to it. Radix has neither ACLs as
+# Linux stores them nor Linux's file flags and project numbers, so that it
+# is built without them.
 # libtinfo is for libedit, a static library that its check links alone.
 set -eu
 
