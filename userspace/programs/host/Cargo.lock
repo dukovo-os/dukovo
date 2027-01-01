@@ -530,6 +530,7 @@ dependencies = [
  "blake2 0.11.0",
  "cpufeatures 0.3.1",
  "password-hash 0.6.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -5291,6 +5292,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "luks"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes 0.9.3",
+ "argon2 0.6.0",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "pbkdf2 0.13.0",
+ "serde_json",
+ "sha1",
+ "sha2 0.11.1",
+ "zeroize",
+]
+
+[[package]]
 name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9314,6 +9330,7 @@ dependencies = [
  "keymap",
  "launchers",
  "libc",
+ "luks",
  "manifest",
  "mcp",
  "md-5",

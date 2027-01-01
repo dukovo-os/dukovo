@@ -166,11 +166,14 @@ pub fn filesystem(read: &mut Read<'_>) -> Option<Filesystem> {
     if let Some(found) = iso9660(read) {
         return Some(found);
     }
-    // A LUKS2 volume whose first header is damaged, which its second one,
-    // 16 KiB on as Linux's tool puts it, still opens.
-    if let Some(found) = read(16 << 10, 512).and_then(|second| luks(&second)) {
-        return Some(found);
-    }
+    // Last, as another filesystem made over a LUKS2 volume may leave its
+    // second header: one whose first header is damaged, which its second
+    // one, 16 KiB on as Linux's tool puts it, still opens.
+    boot_sector(read).or_else(|| read(16 << 10, 512).and_then(|second| luks(&second)))
+}
+
+/// The filesystem that the first sector, a boot sector, is of.
+fn boot_sector(read: &mut Read<'_>) -> Option<Filesystem> {
     let boot = read(0, 512)?;
     if boot[510..512] != [0x55, 0xaa] {
         return None;

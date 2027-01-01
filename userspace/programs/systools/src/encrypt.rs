@@ -167,7 +167,7 @@ fn refuse_in_use(opened: &Opened, allow_unlocked: bool) -> Result<(), Fail> {
     let spared = if allow_unlocked { radix_abi::block::IN_USE_UNLOCKED } else { 0 };
     let mut uses = vec![(name.clone(), opened.uses())];
     for (_, part) in blockdev::partitions_of(name) {
-        let flags = blockdev::open(part.as_ref(), false, None)?.uses();
+        let flags = open(&format!("/devices/{part}"), false)?.uses();
         uses.push((part, flags));
     }
     match uses.into_iter().find(|(_, flags)| flags & !spared != 0) {
@@ -539,7 +539,7 @@ fn status(device: Option<&str>, as_json: bool) -> Result<i32, Fail> {
                 let found = probe::reader(name).and_then(|mut read| probe::filesystem(&mut read));
                 found.as_ref().and_then(probe::Filesystem::lock).is_some()
             })
-            .filter_map(|(name, _)| match entry(&name) {
+            .filter_map(|(name, _)| match entry(&format!("/devices/{name}")) {
                 Ok(entry) => Some(entry),
                 Err(why) => {
                     eprintln!("encrypt: {}", why.message);
