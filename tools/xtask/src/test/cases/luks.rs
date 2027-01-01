@@ -85,13 +85,18 @@ fn qemu_img(args: &[&str]) -> Result<(), String> {
     host_tool(qemu_img.args(["convert", "--object", &secret]).args(args)).map(drop)
 }
 
-/// Makes the stick at `path`: a FAT of the disk's size holding `hello.txt`,
-/// then a LUKS1 volume of it, whose header makes it a little larger.
+/// What QEMU puts before the data of a LUKS1 volume with a key of 512 bits:
+/// the header and room for eight keyslots.
+const HEADER_KIB: u64 = 2020;
+
+/// Makes the stick at `path`: a FAT holding `hello.txt`, and a LUKS1 volume
+/// of it, which with its header has the disk's size.
 pub fn make(disk: &Disk, path: &Path) -> Result<(), String> {
     let plain = path.with_extension("plain");
     let _ = std::fs::remove_file(&plain);
     let mut mkfs = Command::new(fat_tool("mkfs.fat"));
-    mkfs.args(["-F", "16", "-n", disk.label, "-C"]).arg(&plain).arg(disk.kib.to_string());
+    let room = disk.kib - HEADER_KIB;
+    mkfs.args(["-F", "16", "-n", disk.label, "-C"]).arg(&plain).arg(room.to_string());
     host_tool(&mut mkfs)?;
     let source = path.with_extension("hello");
     std::fs::write(&source, HELLO).map_err(|err| format!("writing {}: {err}", source.display()))?;
@@ -104,7 +109,12 @@ pub fn make(disk: &Disk, path: &Path) -> Result<(), String> {
     for made in [&plain, &source] {
         let _ = std::fs::remove_file(made);
     }
-    Ok(())
+    // The kernel is expected to say the size that the case gives.
+    match std::fs::metadata(path) {
+        Ok(made) if made.len() == disk.kib * 1024 => Ok(()),
+        Ok(made) => Err(format!("{to} has {} bytes: HEADER_KIB is not right", made.len())),
+        Err(err) => Err(format!("{to}: {err}")),
+    }
 }
 
 /// The stick, at the console as a person unlocks it.
