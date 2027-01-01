@@ -631,7 +631,7 @@ impl Ui {
         };
         if *by_key == ByKey::Asked {
             (*by_key, *checking) = (ByKey::Pin, false);
-            self.focus = Some(Control::Field(Field::SecurityKeyPin));
+            self.focus = Some(Control::Field(Field::KeyPin));
         }
     }
 
@@ -1770,7 +1770,7 @@ impl Ui {
             | Button::ShowAll
             | Button::UseRecoveryKey
             | Button::UsePassword
-            | Button::UsePin
+            | Button::UsePassphrase
             | Button::UseSecurityKey
             | Button::UseYourPassword
             | Button::Show
@@ -2389,10 +2389,10 @@ mod tests {
         ui.take_spoken();
         ui.click(Control::Button(Button::UseSecurityKey));
         let view = panel_view(&ui);
-        assert_eq!(view.password, Entry::Field(hidden(Field::SecurityKeyPin, &Secret::new())));
+        assert_eq!(view.password, Entry::Field(hidden(Field::KeyPin, &Secret::new())));
         assert!(view.lines[0].words.contains("touch it when it blinks"));
         assert_eq!(view.other_way, Some(Button::UseYourPassword));
-        let pin = Control::Field(Field::SecurityKeyPin);
+        let pin = Control::Field(Field::KeyPin);
         assert!(ui.take_spoken().ends_with(&[Speak::Focus(pin), Speak::Lines]));
         typed(&mut ui, "1234");
         let what = KeyFor::SignIn("ana".into());
@@ -2437,7 +2437,7 @@ mod tests {
     #[test]
     fn a_key_that_is_asked_is_left_by_escape_the_password_and_another_page() {
         let leaves = [
-            (None, Some(Field::SecurityKeyPin)),
+            (None, Some(Field::KeyPin)),
             (Some(Button::UseYourPassword), Some(Field::Password)),
             (Some(Button::Back), None),
         ];

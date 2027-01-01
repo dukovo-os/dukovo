@@ -2112,7 +2112,7 @@ mod tests {
         password.other_way = Some(Button::UseSecurityKey);
         let mut pin = password.clone();
         pin.other_way = Some(Button::UseYourPassword);
-        pin.password = Some(hidden(Field::SecurityKeyPin, 4));
+        pin.password = Some(hidden(Field::KeyPin, 4));
         pin.lines = lines();
         let asked = Prompt { checking: true, ..pin.clone() };
         [password, pin, asked]
@@ -2235,7 +2235,7 @@ mod tests {
                 Some(FieldView { field: Field::Name, text: FieldText::Shown("ana".into()) });
         }
         let mut by_key = panel(Purpose::SignIn, password.clone());
-        let mut asked = panel(Purpose::Unlock, Entry::Field(hidden(Field::SecurityKeyPin, 0)));
+        let mut asked = panel(Purpose::Unlock, Entry::Field(hidden(Field::KeyPin, 0)));
         for (page, way) in [
             (&mut by_key, Button::UseSecurityKey),
             (&mut hidden_list, Button::UseSecurityKey),

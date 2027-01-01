@@ -274,6 +274,19 @@ impl Locked {
         }
     }
 
+    /// Whether a security key opens it.
+    fn has_security_key(&self) -> bool {
+        matches!(&self.header, Header::Luks(volume) if crate::encrypt::has_key(volume))
+    }
+
+    /// Unlocks it with the security key that is plugged in, whose PIN is
+    /// asked for at the terminal.
+    fn unlock_with_key(&self) -> Result<(), String> {
+        let Header::Luks(volume) = &self.header else { return Err("it has none".into()) };
+        let key = crate::encrypt::open_by_key(volume, &self.device).map_err(|err| err.message)?;
+        self.unlock_luks(volume, &key)
+    }
+
     /// Hands `key`, the BitLocker volume's, to the kernel.
     fn unlock_bitlocker(&self, key: &Key) -> Result<(), String> {
         let flags = if self.read_only { block::UNLOCK_READ_ONLY } else { 0 };
@@ -376,13 +389,15 @@ fn read_header(device: &File) -> Result<Header, String> {
 }
 
 /// Asks for the volume's password or recovery key, whichever it takes, and
-/// unlocks it with what is typed: up to [`TRIES`] times at a terminal, once
-/// from a pipe.
+/// unlocks it with what is typed, or with its security key: up to [`TRIES`]
+/// times at a terminal, once from a pipe.
 fn ask_and_unlock(locked: &Locked) -> Result<(), Fail> {
     let name = &locked.name;
     let luks = matches!(locked.header, Header::Luks(_));
+    let has_key = locked.has_security_key();
     let wrong = if luks { "passphrase" } else { "password or recovery key" };
     let question = match locked.takes() {
+        _ if has_key => format!("Passphrase for {name}, or Enter for its security key: "),
         _ if luks => format!("Passphrase for {name}: "),
         Takes { password: true, recovery: true } => {
             format!("Password or recovery key for {name}: ")
@@ -404,7 +419,18 @@ fn ask_and_unlock(locked: &Locked) -> Result<(), Fail> {
             Answer::Line(line) => line,
             Answer::Stopped => return Err(util::fail(format!("{name} is left locked"))),
         };
-        let unlocked = locked.unlock(&line);
+        let unlocked = if has_key && line.is_empty() {
+            match locked.unlock_with_key() {
+                Ok(()) => return Ok(()),
+                // The passphrase still opens it.
+                Err(why) => {
+                    writeln!(io::stderr(), "unlock: {name}: {why}")?;
+                    continue;
+                }
+            }
+        } else {
+            locked.unlock(&line)
+        };
         accounts::wipe(&mut line);
         match unlocked {
             Ok(()) => return Ok(()),

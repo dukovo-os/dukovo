@@ -139,15 +139,15 @@ fn nothing_typed_comes_back_on_the_line_and_each_end_is_asked_anew() {
         shown.all
     });
     let pin = people.ask(&question(What::Pin, None, true)).unwrap();
-    let Reply::Secret(pin_typed) = pin.reply else { panic!("{pin:?}") };
+    let Reply::Secret(What::Pin, pin_typed) = pin.reply else { panic!("{pin:?}") };
     assert_eq!(*pin_typed, "QXZJ");
     people.tell(&Tell::Trying);
     let next = question(What::Passphrase, Some("That PIN is not right."), true);
-    assert!(matches!(people.ask(&next).unwrap().reply, Reply::Other));
+    assert!(matches!(people.ask(&next).unwrap().reply, Reply::Other(What::Passphrase)));
     people.tell(&Tell::Open(Some("on ttyS0".into())));
     let all = script.join().unwrap();
     assert!(all.contains("****") && all.contains("That PIN is not right."), "{all:?}");
-    assert!(all.contains("Press Ctrl-O to type the PIN instead."), "{all:?}");
+    assert!(all.contains("Press Ctrl-O to use the security key instead."), "{all:?}");
     for secret in ['Q', 'X', 'Z', 'J', 'V', 'W', '!'] {
         assert!(!all.contains(secret), "{secret} in {all:?}");
     }
@@ -163,8 +163,54 @@ fn what_is_typed_stays_for_the_same_question_and_goes_with_another() {
     console.told(Tell::Ask(first));
     assert_eq!(console.typed.chars(), 3);
     console.told(Tell::Ask(question(What::Passphrase, Some("No."), false)));
+    assert_eq!(console.typed.chars(), 3);
+    console.told(Tell::Trying);
     assert_eq!(console.typed.chars(), 0);
+    console.told(Tell::Ask(question(What::Passphrase, Some("No."), false)));
     typed(&mut console.typed, b"abc");
     console.told(Tell::Ask(question(What::Pin, None, false)));
     assert_eq!(console.typed.chars(), 0);
+}
+
+#[test]
+fn a_key_that_is_found_late_waits_for_what_is_typed() {
+    let (mut far, line, received) = terminal_and_line();
+    let (answers, answered) = mpsc::channel();
+    let mut console = Console::new(line);
+    let mut shown = Shown { received, all: String::new(), seen: 0 };
+    console.told(Tell::Ask(question(What::Passphrase, None, false)));
+    shown.until("Passphrase or recovery key: ");
+    far.write_all(b"ab").unwrap();
+    while console.typed.chars() < 2 {
+        console.read("here", &answers).unwrap();
+    }
+    console.told(Tell::Ask(question(What::KeyPin, None, true)));
+    shown.until("Your security key is plugged in.");
+    shown.until("Press Ctrl-O to use the security key instead.");
+    shown.until("Passphrase or recovery key: **");
+    // Unplugged again, nothing is left of it.
+    console.told(Tell::Ask(question(What::Passphrase, None, false)));
+    shown.until("Passphrase or recovery key: **");
+    assert!(console.next.is_none());
+    console.told(Tell::Ask(question(What::KeyPin, None, true)));
+    shown.until("Press Ctrl-O to use the security key instead.");
+    shown.until("Passphrase or recovery key: **");
+    far.write_all(b"\x0f").unwrap();
+    console.read("here", &answers).unwrap();
+    shown.until("Security key PIN: ");
+    assert!(answered.try_recv().is_err(), "nobody need know");
+    assert_eq!(console.typed.chars(), 0);
+
+    console.told(Tell::Trying);
+    console.told(Tell::Ask(question(What::Touch, None, true)));
+    shown.until("Touch your security key when it blinks.");
+    shown.until("Press Ctrl-O to type the passphrase or the recovery key instead.");
+    far.write_all(b"12\r\x0f").unwrap();
+    let answer = loop {
+        console.read("here", &answers).unwrap();
+        if let Ok(answer) = answered.try_recv() {
+            break answer;
+        }
+    };
+    assert!(matches!(answer.reply, Reply::Other(What::Touch)), "{answer:?}");
 }

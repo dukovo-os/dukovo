@@ -41,6 +41,10 @@ encrypt - encrypt a disk, partition or the system disk, and manage what opens it
 
 *encrypt key-server remove* _device_ _url_ [*--passphrase-file* _file_]
 
+*encrypt security-key add* [_device_] [*--finger*] [*--passphrase-file* _file_]
+
+*encrypt security-key remove* [_device_] [*--number* _n_] [*--passphrase-file* _file_]
+
 *encrypt passphrase add*|*change*|*remove system* [*--passphrase-file* _file_] [*--new-passphrase-file* _file_]
 
 *encrypt --serve*
@@ -102,8 +106,8 @@ unlock: sdb1 is unlocked as /devices/sdb1-unlocked
 
 Says what encrypted volumes there are, or what _device_ is: LUKS's
 version, UUID and label, whether it is unlocked, its keyslots and their
-costs, its tokens, and whether a copy of its header is damaged. A
-BitLocker volume is named, and no more.
+costs, its tokens, the security keys that open it, and whether a copy of its
+header is damaged. A BitLocker volume is named, and no more.
 
 ## passphrase
 
@@ -266,6 +270,46 @@ Is it the same? [y/N] y
 The system's disk opens by itself while http://10.0.0.2:7500 answers. The passphrase and the recovery key still open it.
 ```
 
+## security-key
+
+Has a disk open with a security key (FIDO2) and its PIN, or with a
+fingerprint on a key that has a reader (ADR 0990). A disk or a computer stays
+locked for whoever has not both. The passphrase and the recovery key still
+open it, so a key that is lost locks nobody out.
+
+*add* asks for the key's PIN, and then for a touch three times: to make a
+credential, to have the secret that opens the disk, and to see that the key
+gives the same one again. Nothing is changed before that. A key without a PIN
+is refused: *security-key pin* sets one. Leave only the key that you want to
+add plugged in.
+
+Without a _device_, *add* is about every disk of the system, which one touch
+at the start then opens together. The start asks for the key's PIN when it
+finds the key, and for the passphrase without it (*unlock-root*(8)). Rescue
+asks for the passphrase or the recovery key. With a _device_, it is about
+another LUKS2 disk, after its passphrase; *unlock*(8) then offers the key.
+
+Several keys can be added, one after the other. *encrypt status* numbers them
+and says when each was added. *remove* takes one away, by *--number* when
+there are several; the key itself need not be there. For another disk it asks
+for the passphrase first.
+
+The disk's header keeps the token that Linux's *systemd-cryptenroll*(1)
+writes, so that Linux opens the disk with the same key, and a key that was
+added on Linux opens it here. One that Linux added without asking for a PIN is
+listed and not used, since whoever finds the key could open the disk with it:
+remove it, and add it again.
+
+```
+# encrypt security-key add
+Your security key has to be touched three times: to make a credential, to give its secret, and to show that the secret stays the same. Touch it each time it blinks.
+Security key PIN:
+Touch your security key when it blinks (1 of 3).
+Touch your security key when it blinks (2 of 3).
+Touch your security key when it blinks (3 of 3).
+From the next start on, this security key and its PIN open the system's disk. The passphrase and the recovery key still open it.
+```
+
 ## The service
 
 *encrypt --serve* is the service *encryption*, which runs as root while the
@@ -314,6 +358,13 @@ the TPM up again.
 *--thumbprint* _t_
 	The thumbprint that a signing key of the key server is to have.
 
+*--finger*
+	Have the security key's own fingerprint reader check you, not its
+	PIN. The PIN still works where the finger does not.
+
+*--number* _n_
+	The security key that *remove* takes away, as *status* numbers them.
+
 *--cancel*
 	Take back an encryption of the system disk that a restart has not
 	begun.
@@ -329,7 +380,10 @@ the TPM up again.
 a list of objects with *device*, *type* (*LUKS* or *BitLocker*) and
 *unlocked*, and for LUKS, *null* otherwise: *version*, *uuid*, *label*
 (*null* if it has none), *sector_size*, *data_offset* in bytes,
-*header_damaged*, *flags*, *tokens* (their types) and *keyslots*. A
+*header_damaged*, *flags*, *tokens* (their types), *security_keys* and
+*keyslots*. A security key has *number*, *added* (in seconds since 1970, or
+*null* if Linux added it) and *check* (*pin*, *finger*, or *null* if it asks
+for nothing and is not used). A
 keyslot has *id*, *priority* (0 only by name, 1, or 2 tried first), *kdf*
 (*argon2id*, *argon2i*, *pbkdf2*, or *null* if not known), *time*,
 *memory_kib* and *lanes* for Argon2, and *hash* and *iterations* for
@@ -340,7 +394,8 @@ PBKDF2. A later version may add members.
 it cannot be encrypted, or *null*), *progress* (*left* and *all* in bytes,
 *seconds_left* and *stopped*, or *null*), *passphrases*, *recovery_key*,
 *tpm*, *pin*, *tpm_problem* and *key_servers*, a list of objects with *url*,
-*answered_seconds_ago* (or *null*) and *silent*.
+*answered_seconds_ago* (or *null*) and *silent*, and *security_keys*, as
+above.
 
 # EXIT STATUS
 
@@ -360,6 +415,9 @@ _/system/state/encryption/tpm_
 _/system/state/encryption/key-servers.json_
 	When each key server of the system's disks last answered.
 
+_/system/live/keysd/socket_
+	Where *keysd*(8) asks the security keys.
+
 _/system/live/encryption/control_
 	The socket of the service *encryption*.
 
@@ -368,6 +426,7 @@ _/system/live/encryption/progress_
 
 # SEE ALSO
 
-*key-server*(8), *unlock-root*(8), *dukovo-install*(8), *sysupdate*(8), *tpm*(8),
+*key-server*(8), *security-key*(1), *keysd*(8), *unlock-root*(8),
+*dukovo-install*(8), *sysupdate*(8), *tpm*(8),
 *dukovo-rescue*(8), *unlock*(8), *blkid*(8), *lsblk*(8), *mkfs*(8), *elevate*(8),
 *systools*(1)

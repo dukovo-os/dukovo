@@ -6,8 +6,9 @@
 //! said with the boot menu's recordings (`boot/speech`), which are built
 //! into the program, on _/devices/audio/speech_ as readerd(8) uses it.
 //!
-//! The recordings have no word for a passphrase, a recovery key or
-//! unlocking, so the nearest say it. How much is typed is never said.
+//! The recordings have no word for a passphrase, a recovery key, a security
+//! key or unlocking, so the nearest say it, and a PIN and a key are spelled.
+//! How much is typed is never said.
 //!
 //! When nothing is heard, the log says in a line that begins with
 //! `unlock-root:` why the speech file was not opened.
@@ -54,6 +55,9 @@ static ENTER: Clip = clip!("0087.ima", -41, 15, 7481);
 static P: Clip = clip!("0222.ima", 149, 27, 5191);
 static I: Clip = clip!("0215.ima", -289, 32, 5686);
 static N: Clip = clip!("0220.ima", -41, 16, 5725);
+static K: Clip = clip!("0217.ima", 91, 50, 5959);
+static E: Clip = clip!("0211.ima", 35, 14, 4442);
+static Y: Clip = clip!("0231.ima", 26, 8, 7385);
 static ACCESS_DENIED: Clip = clip!("0256.ima", 267, 37, 18939);
 static STARTING: Clip = clip!("0040.ima", 45, 37, 11801);
 
@@ -73,6 +77,9 @@ impl Saying {
         let asked = |what| match what {
             What::Passphrase => vec![&ENTER],
             What::Pin => vec![&ENTER, &P, &I, &N],
+            What::KeyPin => vec![&ENTER, &K, &E, &Y, &P, &I, &N],
+            // Nothing is typed: the key alone is wanted.
+            What::Touch => vec![&K, &E, &Y],
         };
         match self {
             Saying::Asked(what) => [vec![&DUKOVO], asked(what)].concat(),
@@ -206,6 +213,9 @@ mod tests {
             ("P", "0222", &P),
             ("I", "0215", &I),
             ("N", "0220", &N),
+            ("K", "0217", &K),
+            ("E", "0211", &E),
+            ("Y", "0231", &Y),
             ("Access Denied", "0256", &ACCESS_DENIED),
             ("Starting", "0040", &STARTING),
         ];

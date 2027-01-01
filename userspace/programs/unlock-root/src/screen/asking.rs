@@ -10,7 +10,7 @@ use session_screens::view::{
 use zeroize::{Zeroize as _, Zeroizing};
 
 use super::keys::Press;
-use crate::people::{Question, Reply, Tell, What};
+use crate::people::{KEY_IS_THERE, Question, Reply, TOUCH, Tell, What};
 use crate::voice::Saying;
 
 const HEADING: &str = "Unlock this computer";
@@ -28,6 +28,8 @@ pub enum Done {
     Nothing,
     /// Send this.
     Send(Reply),
+    /// Say this aloud.
+    Say(Saying),
     /// Take the other layout.
     SwitchLayout,
 }
@@ -35,6 +37,9 @@ pub enum Done {
 /// The question as it stands.
 pub struct Asking {
     question: Option<Question>,
+    /// What waits for the person to be done with `question`, which
+    /// [`Question::outlasts`] it, or to press the button for it.
+    next: Option<Question>,
     /// Never grown, so that no copy of it is left behind.
     typed: Zeroizing<String>,
     shown: bool,
@@ -48,11 +53,27 @@ fn room() -> Zeroizing<String> {
     Zeroizing::new(String::with_capacity(LONGEST))
 }
 
-fn field_of(what: What) -> Field {
+/// The field that `what` is typed in, if it is typed.
+fn field_of(what: What) -> Option<Field> {
     match what {
-        What::Passphrase => Field::Passphrase,
-        What::Pin => Field::Pin,
+        What::Passphrase => Some(Field::Passphrase),
+        What::Pin => Some(Field::Pin),
+        What::KeyPin => Some(Field::KeyPin),
+        What::Touch => None,
     }
+}
+
+/// The button for what may be used in place of `what`.
+fn instead_of(what: What) -> Button {
+    match what {
+        What::Passphrase => Button::UseSecurityKey,
+        What::Pin | What::KeyPin | What::Touch => Button::UsePassphrase,
+    }
+}
+
+/// What has the focus when `what` is asked for.
+fn first_control(what: What) -> Control {
+    field_of(what).map_or(Control::Button(instead_of(what)), Control::Field)
 }
 
 impl Asking {
@@ -60,6 +81,7 @@ impl Asking {
         let focus = Control::Field(Field::Passphrase);
         Asking {
             question: None,
+            next: None,
             typed: room(),
             shown: false,
             focus,
@@ -89,23 +111,38 @@ impl Asking {
 
     fn ask(&mut self, question: Question) -> Option<Saying> {
         if !self.trying && self.question.as_ref() == Some(&question) {
+            self.next = None;
             return None;
         }
-        let keeps = !self.trying
-            && question.wrong.is_none()
-            && self.question.as_ref().is_some_and(|old| old.what == question.what);
+        let old = self.question.as_ref().filter(|_| !self.trying);
+        if !self.typed.is_empty() && old.is_some_and(|old| old.outlasts(&question)) {
+            self.next = Some(question);
+            return None;
+        }
+        let keeps = old.is_some_and(|old| old.what == question.what);
+        self.next = None;
+        if keeps && question.wrong.is_none() {
+            self.question = Some(question);
+            return None;
+        }
+        Some(self.turn_to(question, keeps))
+    }
+
+    /// Asks `question`, with what was typed kept if it `keeps` that, and
+    /// gives what is to be said aloud.
+    fn turn_to(&mut self, question: Question, keeps: bool) -> Saying {
         if !keeps {
             self.typed.zeroize();
             self.shown = false;
+            self.focus = first_control(question.what);
         }
         self.trying = false;
-        self.focus = Control::Field(field_of(question.what));
         let saying = match question.wrong {
             Some(_) => Saying::Wrong(question.what),
             None => Saying::Asked(question.what),
         };
         self.question = Some(question);
-        Some(saying)
+        saying
     }
 
     /// What `press` does.
@@ -121,10 +158,11 @@ impl Asking {
         if self.trying {
             return Done::Nothing;
         }
-        let field = Control::Field(field_of(what));
+        let field = first_control(what);
+        let typing = field_of(what).is_some();
         match press {
-            Press::Char(' ') if self.focus != field => return self.activate(),
-            Press::Char(typed) => {
+            Press::Char(' ') if self.focus != field || !typing => return self.activate(),
+            Press::Char(typed) if typing => {
                 self.focus = field;
                 if self.typed.len() + typed.len_utf8() <= LONGEST {
                     self.typed.push(typed);
@@ -143,7 +181,7 @@ impl Asking {
                 self.focus = next.unwrap_or(field);
             }
             Press::Enter => return self.activate(),
-            Press::Switch | Press::CapsLock(_) | Press::PowerOff => {}
+            Press::Char(_) | Press::Switch | Press::CapsLock(_) | Press::PowerOff => {}
         }
         Done::Nothing
     }
@@ -157,16 +195,23 @@ impl Asking {
                 self.focus = Control::Button(toggled);
                 Done::Nothing
             }
-            Control::Button(Button::UseRecoveryKey | Button::UsePin) => {
+            Control::Button(Button::UsePassphrase | Button::UseSecurityKey) => {
+                if let Some(next) = self.next.take() {
+                    return Done::Say(self.turn_to(next, false));
+                }
                 self.typed.zeroize();
-                Done::Send(Reply::Other)
+                let what = self.question.as_ref().map(|question| question.what);
+                what.map_or(Done::Nothing, |what| Done::Send(Reply::Other(what)))
             }
             Control::Layout => Done::SwitchLayout,
-            _ if self.typed.is_empty() => Done::Nothing,
             _ => {
+                let Some(question) = self.question.as_ref().filter(|_| !self.typed.is_empty())
+                else {
+                    return Done::Nothing;
+                };
                 let typed = std::mem::replace(&mut self.typed, room());
                 self.trying = true;
-                Done::Send(Reply::Secret(typed))
+                Done::Send(Reply::Secret(question.what, typed))
             }
         }
     }
@@ -207,6 +252,8 @@ impl Asking {
             match what {
                 What::Passphrase => "Type the passphrase of its disk, or the recovery key.",
                 What::Pin => "Type the PIN of its disk.",
+                What::KeyPin => "Type the PIN of your security key.",
+                What::Touch => TOUCH,
             }
             .to_owned()
         });
@@ -214,18 +261,20 @@ impl Asking {
         let wrong = self.question.as_ref().and_then(|question| question.wrong.as_deref());
         let mut lines: Vec<Line> =
             wrong.map(|words| line(Mark::Wrong, words)).into_iter().collect();
+        if self.next.is_some() {
+            lines.push(line(Mark::Plain, KEY_IS_THERE));
+        }
         if self.keyboard_missing {
             lines.push(line(Mark::Warning, "Connect a keyboard to this computer"));
         }
-        if self.caps {
+        let field = field_of(what);
+        if self.caps && field.is_some() {
             lines.push(line(Mark::Warning, "Caps Lock is on"));
         }
-        let mut choices = vec![if self.shown { Button::Hide } else { Button::Show }];
-        if self.question.as_ref().is_some_and(|question| question.other) {
-            choices.push(match what {
-                What::Pin => Button::UseRecoveryKey,
-                What::Passphrase => Button::UsePin,
-            });
+        let show = if self.shown { Button::Hide } else { Button::Show };
+        let mut choices: Vec<Button> = field.map(|_| show).into_iter().collect();
+        if self.next.is_some() || self.question.as_ref().is_some_and(|question| question.other) {
+            choices.push(instead_of(what));
         }
         Prompt {
             heading: HEADING.to_owned(),
@@ -234,12 +283,14 @@ impl Asking {
             asked_by: None,
             words,
             warning: false,
-            password: Some(FieldView { field: field_of(what), text: self.field_text() }),
+            password: field.map(|field| FieldView { field, text: self.field_text() }),
             key: None,
             other_way: None,
             lines,
             choices,
             checking: self.trying,
+            // Also where nothing is typed: without it the page would name the
+            // secure key, which nobody answers at the start.
             keyboard: Some(layout.to_owned()),
         }
     }

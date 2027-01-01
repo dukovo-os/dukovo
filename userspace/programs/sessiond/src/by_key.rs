@@ -41,7 +41,7 @@ impl ByKey {
     pub fn field(self) -> Field {
         match self {
             ByKey::No => Field::Password,
-            ByKey::Pin | ByKey::Asked => Field::SecurityKeyPin,
+            ByKey::Pin | ByKey::Asked => Field::KeyPin,
         }
     }
 

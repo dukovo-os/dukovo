@@ -10148,11 +10148,13 @@ dependencies = [
  "radix-abi",
  "radix-crypt",
  "root-encryption",
+ "security-key",
  "session-screens",
  "slots",
  "socket2",
  "sysapi",
  "tpm2",
+ "virtual-key",
  "window-frame",
  "zeroize",
 ]

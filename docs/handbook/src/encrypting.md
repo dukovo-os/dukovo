@@ -133,6 +133,45 @@ Other disks can be bound with `encrypt key-server add DEVICE URL`, and
 `unlock` then opens them without asking. A disk bound this way opens on
 Linux with Clevis, and one bound by Clevis opens here.
 
+## A security key
+
+A security key (FIDO2), such as a YubiKey, can open the disk in the
+passphrase's place. Whoever wants to open it needs the key **and** its PIN.
+
+Set a PIN on the key first if it has none (`security-key pin`). Then plug it
+in, and as an administrator:
+
+```sh
+elevate encrypt security-key add
+```
+
+Type the key's PIN, and touch the key each of the three times it blinks. At
+the next start, leave it plugged in: the start asks for the **Security key
+PIN**, and then for a touch. You can also plug it in while the start already
+asks for the passphrase.
+
+The passphrase and the recovery key go on working: choose *Use the passphrase
+instead*, or leave the key out. So keep them, and add a second key if you have
+one. If a key is lost, take it off the disk:
+
+```sh
+encrypt status system                            # numbers the keys
+elevate encrypt security-key remove --number 1
+```
+
+With a fingerprint reader on the key, `add --finger` asks for your finger in
+the PIN's place. A wrong PIN costs one of the key's few tries. The start says
+how many are left, and before the last one it warns you: one more wrong PIN
+blocks the key for good, and then only the passphrase opens the disk.
+
+A TPM that opens the disk comes first. The start then asks for the security
+key only when the TPM gives no key. To be asked for it each time, turn that
+off with `elevate encrypt tpm off`.
+
+Another disk gets a key with `elevate encrypt security-key add DEVICE`. Linux
+opens these disks with the same key, and a key that `systemd-cryptenroll`
+added on Linux opens them here, if it asks for a PIN.
+
 ## Passphrases and recovery keys
 
 ```sh
@@ -172,8 +211,8 @@ can use it, as it speaks Tang's protocol.
 
 ## Rescue
 
-[Rescue](updates.md#rescue) does not use the TPM. It asks for the
-passphrase or the recovery key, opens the disk and goes on as usual. If
+[Rescue](updates.md#rescue) uses neither the TPM nor a security key. It asks
+for the passphrase or the recovery key, opens the disk and goes on as usual. If
 Rescue writes the startup files again, the next start asks for the
 passphrase once.
 
@@ -208,6 +247,8 @@ whether they are sealed. The full reference is tpm(8).
 The other computer's TPM has no key for the disk, so its first start asks
 for the passphrase or the recovery key. Once the system has started, that
 TPM is told the key, if the disk was set up for a TPM.
+
+A security key opens the disk on the other computer too.
 
 Linux opens the disk with `cryptsetup`, with the passphrase or the
 recovery key typed with its hyphens (unlock-root(8)). A disk that is still
