@@ -13,7 +13,7 @@ use libfuzzer_sys::fuzz_target;
 use ssh_agent::agent::{Agent, Stored, Vault};
 use ssh_agent::protocol;
 
-/// A keyring with nothing in it.
+/// A keyring with nothing in it. There is no card either.
 struct Empty;
 
 impl Vault for Empty {
@@ -29,7 +29,7 @@ impl Vault for Empty {
 fuzz_target!(|input: &[u8]| {
     let Ok(request) = protocol::parse(input) else { return };
     let now = (Instant::now(), SystemTime::now());
-    let reply = Agent::default().answer(request, &mut Empty, now).frame;
+    let reply = Agent::default().answer(request, &mut Empty, &[], now).frame;
     let length = reply.first_chunk::<4>().map(|length| u32::from_be_bytes(*length) as usize);
     assert_eq!(length, Some(reply.len() - 4));
 });
