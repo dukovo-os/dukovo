@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use smart_card::Error;
 use smart_card::atr::Atr;
 use smart_card::ccid::{Pipe, Reader};
-use smart_card::piv::{Algorithm, Hash, Piv, PivKey, Slot, prepared};
+use smart_card::piv::{Algorithm, Hash, Piv, PivKey, prepared};
 use sysapi::poll::{PollFd, poll_until};
 use sysapi::wake::Wake;
 
@@ -306,13 +306,13 @@ impl CardWorker {
             }
             Request::Sign { key, input, pin } => {
                 let key = card.key(key)?;
-                open_for(card, &key, user, pin.as_ref().map(|pin| pin.as_bytes()))?;
+                open_for(card, user, pin.as_ref().map(|pin| pin.as_bytes()))?;
                 let signature = card.piv.sign(key.slot, key.algorithm, input);
                 signature.map(Done::Signed).map_err(each_time)
             }
             Request::Decrypt { key, input, pin } => {
                 let key = card.key(key)?;
-                open_for(card, &key, user, pin.as_ref().map(|pin| pin.as_bytes()))?;
+                open_for(card, user, pin.as_ref().map(|pin| pin.as_bytes()))?;
                 let plain = card.piv.decrypt(key.slot, key.algorithm, input);
                 plain.map(Done::Decrypted).map_err(each_time)
             }
@@ -364,9 +364,9 @@ fn signed(card: &mut Card, key: &PivKey, message: &[u8]) -> Result<Vec<u8>, Erro
     card.piv.sign(key.slot, key.algorithm, &input)
 }
 
-/// Lets `user` use `key`: the card must be unlocked for them, and the key
-/// have its PIN if it wants one before each use.
-fn open_for(card: &mut Card, key: &PivKey, user: u32, pin: Option<&[u8]>) -> Result<(), No> {
+/// Lets `user` use the card's keys: it must be unlocked for them, and is given
+/// the `pin` of a key that wants it before each use.
+fn open_for(card: &mut Card, user: u32, pin: Option<&[u8]>) -> Result<(), No> {
     if !card.is_unlocked_for(user) {
         return Err(No::new(Why::PinNeeded, words::LOCKED));
     }
@@ -375,7 +375,8 @@ fn open_for(card: &mut Card, key: &PivKey, user: u32, pin: Option<&[u8]>) -> Res
             let given = card.spend(user, |piv, last| piv.verify(pin, last));
             given.map_err(|err| words::card(&err, false))
         }
-        None if key.slot == Slot::SIGNATURE => Err(No::new(Why::PinNeeded, words::EACH_TIME)),
+        // The card itself knows whether the PIN that unlocked it is still good
+        // for a key that wants one before each use.
         None => Ok(()),
     }
 }

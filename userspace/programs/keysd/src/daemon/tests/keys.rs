@@ -57,6 +57,24 @@ fn of_two_keys_the_registered_one_is_asked_and_neither_is_registered() {
 }
 
 #[test]
+fn a_disks_credential_that_a_key_hides_is_found_once_it_has_the_pin() {
+    let world = World::new();
+    let key =
+        Fake::new(Options { card: false, pin: Some("1234"), hides: true, ..Options::default() });
+    world.plug("fido0", &key);
+    let mut root = world.root();
+    let Request::Make { user, hash, person, exclude, .. } = make("1234") else { panic!() };
+    let disk = || "io.systemd.cryptsetup".to_string();
+    let made = root.ask(&Request::Make { rp: disk(), user, hash, person, exclude }).1;
+    let Ok(Done::Made { credential, .. }) = made else { panic!("no credential") };
+    let Request::Assert { hash, person, allow, .. } = assert("1234", &[credential.clone()]) else {
+        panic!()
+    };
+    let end = root.ask(&Request::Assert { rp: disk(), hash, person, salt: None, allow }).1;
+    assert_eq!(proven_by(end.ok().unwrap()), credential);
+}
+
+#[test]
 fn a_person_is_told_to_plug_the_key_in_and_has_time_for_it() {
     let world = World::with_times(Times { insert: Duration::from_secs(20), ..Times::default() });
     let mut root = world.root();

@@ -80,10 +80,13 @@ pub struct Authenticator {
     /// The key agreement key, new at each power-up and wrong PIN.
     agreement: SecretKey,
     token: Option<Token>,
+    /// Whether it says of none of its credentials that it has it before the
+    /// PIN was given, as `credProtect`'s third level asks.
+    hides: bool,
 }
 
 impl Authenticator {
-    pub fn new(pin: Option<&str>, protocols: &'static [u8]) -> Authenticator {
+    pub fn new(pin: Option<&str>, protocols: &'static [u8], hides: bool) -> Authenticator {
         Authenticator {
             protocols,
             secrets: credential::Secrets {
@@ -95,6 +98,7 @@ impl Authenticator {
             pin: client_pin::Pin::new(pin),
             agreement: crypto::new_key(),
             token: None,
+            hides,
         }
     }
 
@@ -161,9 +165,11 @@ impl Authenticator {
         ]);
         let protocols = self.protocols.iter().map(|&p| Value::Integer(p.into())).collect();
         let es256 = named([("alg", Value::Integer(-7)), ("type", Value::text("public-key"))]);
+        let extensions =
+            if self.hides { &["credProtect", "hmac-secret"][..] } else { &["hmac-secret"] };
         numbered([
             (1, texts(&["FIDO_2_0", "FIDO_2_1"])),
-            (2, texts(&["hmac-secret"])),
+            (2, texts(extensions)),
             (3, Value::bytes(&AAGUID)),
             (4, options),
             (5, Value::Integer(7609)),

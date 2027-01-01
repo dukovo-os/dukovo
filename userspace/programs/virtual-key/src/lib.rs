@@ -69,6 +69,9 @@ pub struct Options {
     /// The PIN/UV auth protocols the security key speaks, the one it likes
     /// best first.
     pub protocols: &'static [u8],
+    /// Whether the security key hides each credential from whoever did not
+    /// give the PIN, as Linux has keys do for disks (`credProtect`).
+    pub hides: bool,
 }
 
 impl Default for Options {
@@ -81,6 +84,7 @@ impl Default for Options {
             signature_key: false,
             level: Level::ShortApdu,
             protocols: &[2, 1],
+            hides: false,
         }
     }
 }
@@ -114,7 +118,7 @@ impl VirtualKey {
             card: options.card,
             level: options.level,
             configuration: 0,
-            authenticator: Authenticator::new(options.pin, options.protocols),
+            authenticator: Authenticator::new(options.pin, options.protocols, options.hides),
             hid: Hid::default(),
             reader,
         }

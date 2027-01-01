@@ -336,10 +336,9 @@ impl Authd {
         let account = user.map(|user| Account { name: user.name.clone(), number: user.uid });
         // Whether there is such an account does not show at a sign-in.
         let hidden = asks_for_anyone(files, peer) && purpose == KeyUse::SignIn;
-        let hidden = hidden.then_some(name);
         let started = self
             .may_ask_key(peer)
-            .and_then(|()| self.security_keys.prove(account, hidden, purpose, pin, now));
+            .and_then(|()| self.security_keys.prove(name, account, hidden, purpose, pin, now));
         self.asked_key(i, started, now)
     }
 
@@ -349,19 +348,16 @@ impl Authd {
         let (peer, Some(proving)) = (client.peer, &mut client.proving) else { return };
         let Some(answered) = proving.asking.go_on() else { return };
         // The account may have gone, or be another's, since it was asked.
-        let account = match &proving.job {
-            Job::Add { account, .. } => Some(account),
-            Job::Prove { account, .. } => account.as_ref(),
+        let (name, account) = match &proving.job {
+            Job::Add { account, .. } => (&account.name, Some(account)),
+            Job::Prove { name, account, .. } => (name, account.as_ref()),
         };
+        let name = name.clone();
         let files = Files::read();
         let stays = account.is_none_or(|account| {
             let user = files.as_ref().ok().and_then(|files| files.user(&account.name));
             user.is_some_and(|user| user.uid == account.number)
         });
-        let name = match (&proving.job, account) {
-            (_, Some(account)) => account.name.clone(),
-            _ => String::new(),
-        };
         let outcome = if stays {
             self.security_keys.answered(proving, answered, unix_now())
         } else {

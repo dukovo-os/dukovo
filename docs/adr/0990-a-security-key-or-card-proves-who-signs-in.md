@@ -59,6 +59,42 @@ in, and programs of the person's own are not to be trusted with the yes.
   key. The key is plugged in at the other computer, so this is another thing
   than the above, and stays in `authorized_keys`.
 
+### Encrypted disks
+
+- **systemd's token, field for field** (`systemd-fido2`), so that either
+  system opens what the other enrolled. The key derives a secret from the
+  token's 32-byte salt (CTAP2's `hmac-secret`), which goes to the key as it
+  is, unhashed, and the secret's base64 is the keyslot's passphrase. Dukovo
+  adds one field, the day a key was added, which systemd passes over.
+- **Always two factors.** A key has two secrets for each credential: one
+  for when it checked the person, by its PIN or its reader, and one for when
+  it did not. Dukovo only ever uses the first. So a token that Linux made
+  without a PIN is listed, kept and not used.
+- **One credential and one salt for all disks of the system**, so that one
+  PIN and one touch open a mirror. A second key gets a credential of its own
+  and the same salt: the secrets still differ, and one question to keysd
+  serves whichever key is plugged in.
+- **Nothing is written before the secret came twice the same.** That costs
+  three touches, each said before. A secret that is all one byte is refused.
+- **The passphrase and the recovery key always work too**, and adding or
+  losing a key changes neither.
+- **The start asks the key itself.** keysd is on the locked disk, so
+  `unlock-root` opens the keys' files, in one more of its places that answer
+  (ADR 0978). It asks each key, without a touch, which credential it knows,
+  and looks again when the kernel says that its devices changed.
+- **The PIN takes the passphrase's place on the screen, and nothing typed for
+  one goes to the other.** A key has eight tries, so what was typed as a
+  passphrase must not become a wrong PIN. What is typed when a key is found
+  stays until it is sent.
+- **The last try is never spent before the person was told that it is the
+  last**, also when the other tries went on another computer: the key is asked
+  for its count before each PIN.
+- **The TPM comes first.** A disk that opens by itself needs no key; whoever
+  wants the key each time turns the TPM off.
+- **Not offered yet**: a key at rescue and at `unlock` on the trusted
+  prompt, which take the passphrase or the recovery key, and a key together
+  with the TPM for one secret (`deferred.md`).
+
 ## Alternatives
 
 - **A touch alone, as pam_u2f does by default.** Whoever finds the key in the
@@ -81,3 +117,7 @@ in, and programs of the person's own are not to be trusted with the yes.
   or from the web console.
 - authd waits for a key while it goes on answering others; 4 keys are asked at
   once at the most, one for each person.
+- Whoever has an encrypted disk sees that it opens with a security key, and
+  the credential's ID, which says nothing of whose it is. Who watched the PIN
+  still needs the key, and who took the key still needs the PIN. Startup files
+  grow by the code that speaks to a key.

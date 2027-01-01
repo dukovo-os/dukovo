@@ -6,7 +6,7 @@
 //! and security-key lists them and sets the key's PIN. Alice registers the
 //! key, signs in at the console with its PIN and a touch, and elevates with
 //! it; a wrong PIN is refused. With the key out her password still works,
-//! and a request for the key waits until Ctrl+C. The card, once unlocked,
+//! and a request for the key waits until Esc. The card, once unlocked,
 //! gives its SSH key to the agent, signs her in to the machine itself and
 //! passes pkcs11test. Over SSH the key is not asked and the card is not
 //! unlocked. At the end the key is removed from her account.
@@ -23,15 +23,16 @@ pub(super) mod words {
     /// security-key's lines, once the PIN is set.
     pub const PIN_SET: &str = "Security key (fido0): PIN set";
     pub const CARD_LOCKED: &str = "Smart card (card0): locked";
-    /// Where a password is asked of somebody with a key: "Password, or
-    /// Enter for your security key".
-    pub const OR_ENTER: &str = "or Enter";
+    /// What the sign-in's question for the password says beside it, and
+    /// what elevate's says on a console's bottom line.
+    pub const ENTER_FOR_KEY: &str = "Enter to use your security key";
+    pub const TAB_FOR_KEY: &str = "Tab: use your security key";
     /// The question for a key's PIN, at a console and before the system
     /// runs.
     pub const KEY_PIN: &str = "Security key PIN";
     /// What a request says while no key is in.
     pub const PLUG_IN: &str = "Plug in your security key";
-    pub const WRONG_PIN: &str = "Wrong PIN";
+    pub const WRONG_PIN: &str = "That PIN is wrong";
     /// The SSH agent's comment for the card's key.
     pub const CARD_KEY: &str = "PIV slot 9a (card0)";
     /// The PKCS#11 module's test program, which takes the card's PIN.
@@ -46,7 +47,7 @@ const CARD_PIN: &str = "123456";
 
 pub const CASE: Case = Case {
     name: "security-keys",
-    about: "a USB security key and smart card (ADRs 0988 to 0990): security-key lists them and sets the PIN, account key add registers the key, which signs in at the console and elevates with PIN and touch, a wrong PIN is refused, the password works with the key out, the card's key signs in over SSH and passes pkcs11test, and over SSH neither is usable",
+    about: "a USB security key and smart card (ADRs 0988 to 0990): security-key lists them and sets the PIN, user key add registers the key, which signs in at the console and elevates with PIN and touch, a wrong PIN is refused, the password works with the key out, the card's key signs in over SSH and passes pkcs11test, and over SSH neither is usable",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "lockdep",
@@ -67,7 +68,7 @@ pub const CASE: Case = Case {
 };
 
 /// Answers the questions of what runs on the screen until it shows `done`:
-/// each question, a line that ends in a colon, gets the answer of the
+/// each question, a line with a colon before the cursor, gets the answer of the
 /// first of `answers` whose word it holds, in any case. The commands
 /// decide the order in which they ask. A line that is `failed` followed by
 /// a number other than that of `done` fails at once.
@@ -94,9 +95,9 @@ fn converse(
         }
         // The prompt as `answer_prompt` reads it, and how far down it is: a
         // question already answered is not answered again.
-        let (_, last) = prompt_waits(&screen, ":");
+        let (waits, last) = prompt_waits(&screen, ":");
         let question = (shown.len(), last.to_lowercase());
-        if question.1.ends_with(':')
+        if waits
             && question != answered
             && let Some((_, answer)) =
                 answers.iter().find(|(word, _)| question.1.contains(&word.to_lowercase()))
@@ -158,7 +159,7 @@ fn shows(vm: &mut Vm, command: &str, shown: &[&str]) -> Result<(), String> {
 /// of an earlier question, and gives the mark of its end.
 fn asks(vm: &mut Vm, command: &str) -> Result<String, String> {
     answer_prompt(vm, "$", "clear")?;
-    vm.expect_screen_without(words::OR_ENTER)?;
+    vm.expect_screen_without(words::TAB_FOR_KEY)?;
     vm.expect_screen_without("assword")?;
     let mark = mark();
     answer_prompt(vm, "$", &format!("{command}; echo \"{mark}$((40 + $?))\""))?;
@@ -198,23 +199,22 @@ fn registered(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     run(vm, "security-key pin fido0")?;
     shows(vm, "security-key list", &[words::PIN_SET])?;
     key.touch_when_it_blinks(true);
-    run(vm, "account key add --security-key --label test-key --for sign-in,elevate")?;
+    run(vm, "user key add --security-key --label test-key --for sign-in,elevate")?;
     key.touch_when_it_blinks(false);
-    shows(vm, "account key list", &["test-key"])
+    shows(vm, "user key list", &["test-key"])
 }
 
-/// At a question that offers the key, takes it up to its PIN, and gives
-/// `pin`.
+/// At elevate's question on the bottom line, goes to the key's PIN, and
+/// gives `pin`.
 fn give_the_pin(vm: &mut Vm, pin: &str) -> Result<(), String> {
-    wait_for_screen(vm, words::OR_ENTER, 60)?;
-    vm.type_text("\n")?;
+    wait_for_screen(vm, words::TAB_FOR_KEY, 60)?;
+    vm.press(&["tab"])?;
     wait_for_screen(vm, words::KEY_PIN, 60)?;
     vm.type_text(&format!("{pin}\n"))
 }
 
-/// [`give_the_pin`], and a touch once the key blinks.
-fn give_the_key(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
-    give_the_pin(vm, PIN)?;
+/// Touches the key once it blinks.
+fn touch(key: &SecurityKey) -> Result<(), String> {
     key.wait_for_touch(Duration::from_secs(30))?;
     key.touch();
     Ok(())
@@ -225,12 +225,17 @@ fn give_the_key(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
 fn signs_in_and_elevates(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     answer_prompt(vm, "$", "clear; exit")?;
     answer_prompt_within(vm, "Name:", "alice", 120)?;
-    give_the_key(vm, key)?;
+    wait_for_screen(vm, words::ENTER_FOR_KEY, 60)?;
+    vm.type_text("\n")?;
+    wait_for_screen(vm, words::KEY_PIN, 60)?;
+    vm.type_text(&format!("{PIN}\n"))?;
+    touch(key)?;
     vm.expect("authd: alice signed in on ")?;
     vm.expect_screen(&["$"])?;
 
     let mark = asks(vm, "elevate -k; elevate id -u")?;
-    give_the_key(vm, key)?;
+    give_the_pin(vm, PIN)?;
+    touch(key)?;
     vm.expect("authd: alice elevated on ")?;
     wait_for_screen(vm, &format!("{mark}40"), 60)?;
 
@@ -242,8 +247,8 @@ fn signs_in_and_elevates(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     failed(vm, &mark)
 }
 
-/// With the key out, the password works, and asking for the key waits until
-/// Ctrl+C.
+/// With the key out, the password works, and a request for the key waits
+/// until Esc.
 fn pulled_out(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     key.unplug();
     shows(
@@ -254,10 +259,9 @@ fn pulled_out(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
     run(vm, "elevate -k; elevate true")?;
 
     let mark = asks(vm, "elevate -k; elevate true")?;
-    wait_for_screen(vm, words::OR_ENTER, 60)?;
-    vm.type_text("\n")?;
+    give_the_pin(vm, PIN)?;
     wait_for_screen(vm, words::PLUG_IN, 60)?;
-    vm.press(&["ctrl-c"])?;
+    vm.press(&["esc"])?;
     failed(vm, &mark)?;
 
     key.plug_in_again();
@@ -302,7 +306,7 @@ fn over_ssh(vm: &mut Vm, key: &SecurityKey) -> Result<(), String> {
 
     asks(vm, "ssh -tt localhost 'elevate -k; elevate true && echo ssh-$((6 * 7))-elevated'")?;
     wait_for_screen(vm, "assword", 60)?;
-    // Enter takes the key where it is offered.
+    // Enter would take the key if this question offered it.
     vm.type_text("\n")?;
     if key.wait_for_touch(Duration::from_secs(10)).is_ok() {
         return Err("the security key was asked for from a session over SSH".into());
@@ -321,8 +325,8 @@ fn security_keys(vm: &mut Vm, case: &Case) -> Result<(), String> {
     pulled_out(vm, &key)?;
     card(vm)?;
     over_ssh(vm, &key)?;
-    run(vm, "account key remove 1")?;
-    shows(vm, "echo \"keys $(account key list | grep -c test-key)\"", &["keys 0"])?;
+    run(vm, "user key remove 1")?;
+    shows(vm, "echo \"keys $(user key list | grep -c test-key)\"", &["keys 0"])?;
     vm.press_power_button()?;
     vm.expect("spark: every service has stopped")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)

@@ -67,8 +67,8 @@ use the card's keys without asking: *ssh*(1) finds them in your SSH agent
 
 While it is unlocked for you, no one else uses the card or tries a PIN on it.
 
-A card's key for signing documents (slot 9c) wants the PIN for each
-signature, whether the card is unlocked or not.
+A card's key for signing documents (slot 9c) wants the PIN right before each
+signature. Unlocking the card is enough for one.
 
 ## lock
 

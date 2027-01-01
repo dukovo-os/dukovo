@@ -259,7 +259,8 @@ impl Bench {
     }
 
     fn prove(&self, who: &Account, purpose: KeyUse, pin: &[u8]) -> Outcome {
-        self.finish(self.keys.prove(Some(who.clone()), None, purpose, pin, Instant::now()))
+        let account = Some(who.clone());
+        self.finish(self.keys.prove(&who.name, account, false, purpose, pin, Instant::now()))
     }
 
     fn kept(&self, who: &Account) -> Kept {
@@ -513,7 +514,7 @@ fn a_name_without_a_key_is_asked_for_one_as_any_other_and_never_proves_it() {
         Ok((Vec::new(), done))
     });
     for (account, name) in [(None, "zoe"), (None, "zoe"), (Some(bob()), "bob")] {
-        let started = bench.keys.prove(account, Some(name), KeyUse::SignIn, PIN, Instant::now());
+        let started = bench.keys.prove(name, account, true, KeyUse::SignIn, PIN, Instant::now());
         let wrong = refused(bench.finish(started));
         assert_eq!((wrong.words.as_str(), wrong.counts), (NOT_TAKEN, true));
     }
@@ -525,7 +526,8 @@ fn a_name_without_a_key_is_asked_for_one_as_any_other_and_never_proves_it() {
 fn a_key_that_is_removed_while_it_is_asked_proves_nothing() {
     let mut bench = Bench::new("removed");
     let number = bench.added(&alice(), KeyKind::SecurityKey);
-    let started = bench.keys.prove(Some(alice()), None, KeyUse::SignIn, PIN, Instant::now());
+    let (account, now) = (Some(alice()), Instant::now());
+    let started = bench.keys.prove("alice", account, false, KeyUse::SignIn, PIN, now);
     let good_for = GoodFor { account: ALICE, purpose: KeyUse::SignIn, asker: 0 };
     let ticket = bench.keys.tickets.give(good_for, Instant::now()).unwrap();
     assert_eq!(bench.keys.remove(&alice(), number).unwrap().label, "Blue");

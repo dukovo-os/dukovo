@@ -14,6 +14,14 @@ A smart card holds keys that sign and decrypt, and wants a PIN as well.
 Dukovo takes PIV cards, as many companies and governments give out, in any
 USB card reader. Many security keys are a smart card too.
 
+With either you can:
+
+- [sign in, unlock the screen and elevate](users.md#signing-in-with-a-security-key)
+  in place of your password;
+- with a security key, [open an encrypted disk](encrypting.md#a-security-key);
+- with a smart card, [sign in over SSH](#ssh-with-a-smart-card) to other
+  computers.
+
 The full references are security-key(1), ssh-agent-keyring(1) and keysd(8).
 
 ## What is plugged in
@@ -113,6 +121,12 @@ generate`.
 
 Keys of a card are only for programs at the computer it is plugged into. In a
 session over SSH to this computer, `ssh-add -L` leaves them out.
+
+## Other programs
+
+Programs that support PKCS #11 can use a smart card's keys through
+`/system/libraries/pkcs11/dukovo-cards.so`, while you are at the computer. The
+card's private keys never leave it. See dukovo-pkcs11(7).
 
 ## Troubleshooting
 

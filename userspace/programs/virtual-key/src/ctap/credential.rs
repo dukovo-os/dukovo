@@ -261,6 +261,7 @@ impl Authenticator {
         let verified = self.verified(parameters, (6, 7), hash, ASSERT, rp_id)?;
         let rp_hash = crypto::sha256(&[rp_id.as_bytes()]);
         let found = find_credential(&self.secrets, optional(parameters, 3), &rp_hash)?;
+        let found = found.filter(|_| verified || !self.hides);
         // With no credentials stored, only a list can name one.
         let (id, key) = found.ok_or(status::NO_CREDENTIALS)?;
         let secret = optional(parameters, 4)

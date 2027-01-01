@@ -98,8 +98,15 @@ pub(super) struct Proving {
 enum Job {
     /// Registering a key.
     Add { account: Account, new: New, challenge: Challenge },
-    /// Proving who somebody is.
-    Prove { account: Option<Account>, purpose: KeyUse, challenge: Challenge, step: Step },
+    /// Proving who somebody is: `name`, as it was typed, whose account that is
+    /// if there is one.
+    Prove {
+        name: String,
+        account: Option<Account>,
+        purpose: KeyUse,
+        challenge: Challenge,
+        step: Step,
+    },
 }
 
 /// The key that is registered.
@@ -284,14 +291,15 @@ impl SecurityKeys {
         self.start(request, Job::Add { account, new, challenge }, now)
     }
 
-    /// Starts a proof for `purpose` that the person is `account`'s.
-    /// `hidden`, for a sign-in that takes any name, has one for an account
-    /// with no such key, or for none at all, go as it would with a key that
-    /// is not plugged in.
+    /// Starts a proof for `purpose` that the person is `name`, whose account
+    /// is `account`. `hidden`, for a sign-in that takes any name, has one for
+    /// an account with no such key, or for none at all, go as it would with a
+    /// key that is not plugged in.
     fn prove(
         &self,
+        name: &str,
         account: Option<Account>,
-        hidden: Option<&str>,
+        hidden: bool,
         purpose: KeyUse,
         pin: &[u8],
         now: Instant,
@@ -302,7 +310,7 @@ impl SecurityKeys {
             Ok(kept) => kept.flatten(),
             Err(why) => {
                 eprintln!("authd: {why}");
-                if hidden.is_none() {
+                if !hidden {
                     return Err("Your security keys cannot be read. Use your password".into());
                 }
                 None
@@ -313,8 +321,8 @@ impl SecurityKeys {
         let cards: Vec<&Key> = kept.iter().flat_map(|k| k.of(KeyKind::Card, purpose)).collect();
         let allow = kept.as_ref().map_or_default(|kept| kept.credentials(purpose));
         let (request, step) = match cards[..] {
+            [] if allow.is_empty() && !hidden => return Err(NO_KEY.into()),
             [] if allow.is_empty() => {
-                let name = hidden.ok_or(NO_KEY)?;
                 (assert(&challenge, &pin, vec![self.nobodys(name)]), Step::Keys)
             }
             [] => (assert(&challenge, &pin, allow), Step::Keys),
@@ -324,7 +332,8 @@ impl SecurityKeys {
             }
             _ => (protocol::Request::CardKeys, Step::Cards(pin)),
         };
-        self.start(request, Job::Prove { account, purpose, challenge, step }, now)
+        let job = Job::Prove { name: name.to_string(), account, purpose, challenge, step };
+        self.start(request, job, now)
     }
 
     /// The credential that a key is asked for in the name of `name`, who has
@@ -347,7 +356,7 @@ impl SecurityKeys {
             Job::Add { account, new, challenge } => {
                 self.added(account, new, challenge, answered, unix)
             }
-            Job::Prove { account, purpose, challenge, step } => {
+            Job::Prove { account, purpose, challenge, step, .. } => {
                 if let Step::Cards(pin) = step {
                     let pin = std::mem::take(pin);
                     let lines = match answered {

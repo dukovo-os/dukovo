@@ -25,6 +25,10 @@ use super::worker::{Answer, Call, Device, Knows, Seen, Ticket, Work, Worker};
 /// The longest that one request keeps a key, with all that goes before and
 /// after the 30 seconds a person has for the touch.
 const LONGEST: Duration = Duration::from_secs(60);
+/// The name that Linux's encrypted disks have for security keys, which
+/// encrypt(8) took over. Linux may have a key hide a credential of this name
+/// (`credProtect`).
+const HIDES: &str = "io.systemd.cryptsetup";
 /// The longest that a question without a person takes.
 const PROMPT: Duration = Duration::from_secs(10);
 
@@ -200,8 +204,13 @@ impl KeyWorker {
 
     fn knows(&self, request: &Request, wake: &Wake, call: &Call) -> Result<Knows, Error> {
         let Request::Assert { rp, allow, .. } = request else { return Ok(Knows::No) };
-        match self.open(wake, call, PROMPT)?.knows(rp, allow) {
+        let mut key = self.open(wake, call, PROMPT)?;
+        match key.knows(rp, allow) {
             Ok(Some(_)) => Ok(Knows::Yes),
+            // A name of its own alone, as the PIN costs another key a try.
+            Ok(None) if rp == HIDES && key.info().extensions.iter().any(|e| e == "credProtect") => {
+                Ok(Knows::WithPin)
+            }
             Ok(None) => Ok(Knows::No),
             Err(Error::PinNeeded) => Ok(Knows::WithPin),
             Err(err) => Err(err),

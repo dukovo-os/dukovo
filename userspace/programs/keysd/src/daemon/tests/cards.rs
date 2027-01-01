@@ -120,6 +120,8 @@ fn a_key_for_signatures_has_the_pin_each_time() {
     let key = alice.card_keys()["9c"];
     assert_eq!(alice.sign(key, Some("123456")).unwrap_err().why, Why::PinNeeded, "locked");
     alice.unlock("123456").unwrap();
+    // What unlocked the card is good for the first, as OpenSSH relies on.
+    alice.sign(key, None).unwrap();
     assert_eq!(alice.sign(key, None).unwrap_err().why, Why::PinNeeded);
     for _ in 0..2 {
         alice.sign(key, Some("123456")).unwrap();
