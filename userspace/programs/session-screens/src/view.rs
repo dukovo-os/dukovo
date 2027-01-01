@@ -333,6 +333,11 @@ pub struct Prompt {
     /// Whether the password is being checked: the field and the answers
     /// wait.
     pub checking: bool,
+    /// The keyboard's layout, of a question asked before anyone can sign
+    /// in: its name stands in the corner, where it is a button that changes
+    /// it, in place of the line about the secure key, which does nothing
+    /// there.
+    pub keyboard: Option<String>,
 }
 
 /// What a prompt for the key of a locked drive has under its field.
@@ -484,6 +489,10 @@ pub enum Field {
     DrivePassword,
     /// The recovery key of a locked drive: its digits, shown in groups.
     RecoveryKey,
+    /// The passphrase or the recovery key of the system's disk.
+    Passphrase,
+    /// The PIN of the system's disk.
+    Pin,
 }
 
 impl Field {
@@ -499,6 +508,8 @@ impl Field {
             Field::AdministratorName => "Administrator",
             Field::AdministratorPassword | Field::DrivePassword => "Password",
             Field::RecoveryKey => "The 48 digits of the recovery key",
+            Field::Passphrase => "Passphrase or recovery key",
+            Field::Pin => "PIN",
         }
     }
 }
@@ -556,6 +567,12 @@ pub enum Button {
     UseRecoveryKey,
     /// Type a locked drive's password and not its recovery key.
     UsePassword,
+    /// Type the PIN of the system's disk and not its passphrase.
+    UsePin,
+    /// Show what is typed.
+    Show,
+    /// Show dots again.
+    Hide,
 }
 
 impl Button {
@@ -591,6 +608,9 @@ impl Button {
             Button::WhenDone(Leaving::Restart) => "Restart when done",
             Button::UseRecoveryKey => "Use the recovery key instead",
             Button::UsePassword => "Use the password instead",
+            Button::UsePin => "Use the PIN",
+            Button::Show => "Show",
+            Button::Hide => "Hide",
         }
     }
 }
@@ -808,6 +828,7 @@ impl Page {
                         controls.extend(key.instead.map(Control::Button));
                     }
                     controls.extend(prompt.choices.iter().copied().map(Control::Button));
+                    controls.extend(prompt.keyboard.as_ref().map(|_| Control::Layout));
                 }
                 controls
             }

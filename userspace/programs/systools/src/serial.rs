@@ -25,13 +25,14 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use sysapi::serial_console::{self, Choice, is_primary};
+
 use slots::serial::{
     Console, Consoles, Log, MENU_PORTS, MenuPort, PATH as SERIAL_ENV, Settings, grub_name,
     menu_line, speed,
 };
 
 use crate::args::{Arg, Args};
-use crate::serial_console::{self, Choice, is_primary};
 use crate::sysupdate::place;
 use crate::util::{self, Fail, fail, usage};
 

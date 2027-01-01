@@ -9,10 +9,13 @@
 //!
 //! - 0 once the root's disks are open, each as `<name>-unlocked`, and
 //!   also when no encrypted disk holds the root, which is then a plain one;
-//! - 1 if nobody could be asked, or the kernel refused.
+//! - 1 if nobody could be asked, or the kernel refused;
+//! - [`POWER_OFF`] if somebody pressed a keyboard's power key while asked:
+//!   the disks stay locked, and the computer is to be turned off, which
+//!   Spark alone can do.
 //!
 //! The order is the TPM, then whoever is at the computer, in every place at
-//! once ([`opening`], [`people`]). While it waits for them the start takes
+//! once ([`opening`], [`people`], [`screen`], [`serial`]). While it waits for them the start takes
 //! none of an update's tries ([`tries`]). When a header names no key of the
 //! machine's own yet, one is made and left in [`HANDED`] for Spark to put on
 //! the root, which is not mounted yet.
@@ -41,7 +44,10 @@ use crate::tries::OnDisk;
 
 mod opening;
 mod people;
+mod screen;
+mod serial;
 mod tries;
+mod voice;
 
 /// Where the machine's key is left for Spark, in memory, for root alone.
 const HANDED: &str = "/tmp/unlock-root";
@@ -49,17 +55,33 @@ const HANDED: &str = "/tmp/unlock-root";
 /// How long an answer waits after the third wrong one, and at most.
 const DELAYS: (Duration, Duration) = (Duration::from_secs(2), Duration::from_secs(30));
 
+/// The status that asks for the computer to be turned off.
+const POWER_OFF: u8 = 3;
+
 fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
-        Err(why) => {
+        Err(Ended::PowerOff) => ExitCode::from(POWER_OFF),
+        Err(Ended::Locked(why)) => {
             println!("unlock-root: the encrypted disk stays locked: {why}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn run() -> Result<(), String> {
+/// Why the disks stay locked.
+enum Ended {
+    PowerOff,
+    Locked(String),
+}
+
+impl From<String> for Ended {
+    fn from(why: String) -> Ended {
+        Ended::Locked(why)
+    }
+}
+
+fn run() -> Result<(), Ended> {
     let line = fs::read_to_string("/kernel/cmdline").unwrap_or_default();
     let mut say = |what: String| println!("unlock-root: {what}");
     let mut members = members::find(named_root(&line).as_deref(), true, &mut say)
@@ -75,7 +97,11 @@ fn run() -> Result<(), String> {
     );
 
     let mut tpm = Tpm::open();
-    let mut people = Everywhere::new();
+    let asking = members[0].root.clone();
+    let mut people = Everywhere::when_asked(move |people| {
+        screen::add(people, asking);
+        serial::add(people, &line);
+    });
     let by = Opening {
         people: &mut people,
         tries: &mut OnDisk::beside(&names),
@@ -84,7 +110,9 @@ fn run() -> Result<(), String> {
         asked: false,
     }
     .open(&mut members, tpm.as_mut().map_err(|err| &*err))
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| {
+        if people::is_power_off(&err) { Ended::PowerOff } else { Ended::Locked(err.to_string()) }
+    })?;
     match by {
         By::Tpm => println!("unlock-root: opened by the TPM"),
         By::Person(place) => println!("unlock-root: opened {place}"),

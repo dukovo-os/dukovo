@@ -1020,6 +1020,7 @@ impl Ui {
                     lines,
                     choices: vec![Button::Allow, Button::Cancel],
                     checking: false,
+                    keyboard: None,
                 }
             }
             What::Files { name, again, work } => {
@@ -1046,6 +1047,7 @@ impl Ui {
                     lines,
                     choices: vec![Button::Allow, Button::Cancel],
                     checking: false,
+                    keyboard: None,
                 }
             }
             What::Drive(drive) => {
@@ -1066,6 +1068,7 @@ impl Ui {
                     lines,
                     choices: vec![Button::Unlock, Button::Cancel],
                     checking: false,
+                    keyboard: None,
                 }
             }
             What::Choose { question, text, .. } => {
@@ -1091,6 +1094,7 @@ impl Ui {
                     lines: Vec::new(),
                     choices,
                     checking: false,
+                    keyboard: None,
                 }
             }
             What::Verify { name, app, words, .. } => {
@@ -1112,6 +1116,7 @@ impl Ui {
                     lines: shown,
                     choices: vec![Button::Confirm, Button::Cancel],
                     checking: *checking,
+                    keyboard: None,
                 }
             }
             What::Unfinished { running, leaving } => {
@@ -1620,6 +1625,9 @@ impl Ui {
             | Button::ShowAll
             | Button::UseRecoveryKey
             | Button::UsePassword
+            | Button::UsePin
+            | Button::Show
+            | Button::Hide
             | Button::StopAnd(_)
             | Button::Stay
             | Button::WhenDone(_) => Vec::new(),
