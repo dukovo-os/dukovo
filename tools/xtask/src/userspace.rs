@@ -60,9 +60,14 @@ pub const STARTUP_PATH: &str = "/boot/startup";
 /// installed system's root and runs everything else from it.
 pub const STARTUP_PROGRAM: &str = "system/commands/spark";
 
-/// What the startup archive holds, of the boot archive's files: Spark, and
-/// unlock-root(8), which opens the disks of an encrypted root (ADR 0978).
-const STARTUP_FILES: &[&str] = &[STARTUP_PROGRAM, "system/commands/unlock-root"];
+/// What the startup archive holds, of the boot archive's files: Spark,
+/// unlock-root(8), which opens the disks of an encrypted root (ADR 0978),
+/// and the font its screen writes in, which is on the disk still locked.
+const STARTUP_FILES: &[&str] = &[
+    STARTUP_PROGRAM,
+    "system/commands/unlock-root",
+    "system/resources/fonts/noto-sans/NotoSans-Regular.ttf",
+];
 
 /// The Cargo profile a release builds Spark with (userspace/Cargo.toml):
 /// for size, so that the startup archive, which stays in memory, keeps
@@ -1879,7 +1884,7 @@ fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<V
 /// mounts memory on if no disk holds the root it is told to mount, dated
 /// `epoch` as the boot archive is. Everything else comes from the installed
 /// system's root, so the archive the boot loader keeps in memory for the
-/// machine's whole life is no bigger than what of its programs is loaded
+/// machine's whole life holds of its programs only what is loaded
 /// ([`loaded_part`]).
 fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
@@ -1889,10 +1894,12 @@ fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> 
         let (_, file) = files.iter().find(|(held, _)| held == path).ok_or_else(|| {
             crate::Error::new(format!("the startup archive: no {path} among the system's files"))
         })?;
-        let program = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
-        let program = loaded_part(program)
-            .map_err(|why| crate::Error::new(format!("{}: {why}", file.display())))?;
-        entries.insert(path.split('/').collect(), Some(program));
+        let mut data = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
+        if path.starts_with("system/commands/") {
+            data = loaded_part(data)
+                .map_err(|why| crate::Error::new(format!("{}: {why}", file.display())))?;
+        }
+        entries.insert(path.split('/').collect(), Some(data));
     }
     let names: Vec<Vec<&str>> = entries.keys().cloned().collect();
     for name in &names {
@@ -2768,6 +2775,10 @@ mod tests {
                 "system/commands/spark",
                 "system/commands/unlock-root",
                 "system/live",
+                "system/resources",
+                "system/resources/fonts",
+                "system/resources/fonts/noto-sans",
+                "system/resources/fonts/noto-sans/NotoSans-Regular.ttf",
                 "system/settings",
                 "system/state"
             ]
@@ -2776,5 +2787,8 @@ mod tests {
         assert_eq!(program.data.len(), loaded);
         assert!(program.data.ends_with(b"the spark program"));
         assert_eq!((program.mode, program.mtime), (0o755, 1_700_000_000));
+        // Only a program is cut to what is loaded of it.
+        let font = archive.find("/system/resources/fonts/noto-sans/NotoSans-Regular.ttf").unwrap();
+        assert_eq!(font.data, elf);
     }
 }
