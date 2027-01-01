@@ -26,7 +26,6 @@ use disk::{Scheme, types};
 
 use super::super::*;
 use super::install_uefi::{PASSWORD, live_shell, wait_for_screen};
-use super::rescue::alice_signs_in;
 
 pub const CASE: Case = Case {
     name: "encrypted-root",
@@ -154,17 +153,32 @@ pub fn as_root(vm: &mut Vm, script: &str, shown: &[&str], seconds: u64) -> Resul
     Ok(())
 }
 
+/// Waits up to `seconds` until the kernel's log holds `text`, as alice's
+/// shell sees it: the sign-in on the serial console keeps the log off the
+/// port, so [`Vm::expect`] finds nothing that comes after it.
+pub fn logged(vm: &mut Vm, text: &str, seconds: u64) -> Result<(), String> {
+    as_root(
+        vm,
+        &format!(
+            "until dmesg | grep -qF \"{text}\"; do sleep 1; done; echo \"logged: $((6 * 7))\""
+        ),
+        &["logged: 42"],
+        seconds,
+    )
+}
+
 /// Powers the machine off from alice's shell.
 pub fn power_off(vm: &mut Vm) -> Result<(), String> {
     as_root(vm, "poweroff", &[], 60)?;
-    vm.expect("spark: asked to power off the machine")?;
+    // The first line that goes out beside the sign-in on the port.
+    vm.expect("spark: shutting down to power off: stopping")?;
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
 /// Restarts the machine from alice's shell.
 pub fn restart(vm: &mut Vm) -> Result<(), String> {
     as_root(vm, "reboot", &[], 60)?;
-    vm.expect("spark: asked to restart the machine")
+    vm.expect("spark: shutting down to restart: stopping")
 }
 
 /// The first boot, from the stick.
@@ -191,7 +205,7 @@ fn updated(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("unlock-root: opened by the TPM")?;
     vm.expect("spark: /system is Dukovo's root on ")?;
     asked_nothing(vm, 0)?;
-    alice_signs_in(vm)?;
+    sign_in(vm)?;
     as_root(
         vm,
         "encrypt status system",
@@ -212,8 +226,8 @@ fn updated(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("unlock-root: opened by the TPM")?;
     vm.expect("spark: started slot b, @system.b")?;
     asked_nothing(vm, at)?;
-    vm.expect(&format!("sysupdate: slot B (Dukovo {version}) proved itself"))?;
     sign_in(vm)?;
+    logged(vm, &format!("sysupdate: slot B (Dukovo {version}) proved itself"), LONG_SECONDS)?;
 
     // A word more on the kernel's line, in the file that anyone with the
     // disk can write: the TPM gives no key.
