@@ -55,7 +55,7 @@ pub fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect("Init: the boot archive is ")?;
     // The rest of the line may not have come yet when its start has.
     vm.expect(" entries; starting ")?;
-    let archive = archive_kib(&vm.log())?;
+    let archive = kib_after(&vm.log(), "Init: the boot archive is ")?;
     eprintln!("          startup archive: {archive} KiB of {STARTUP_ARCHIVE_KIB} KiB");
     if archive > STARTUP_ARCHIVE_KIB {
         return Err(format!(
@@ -64,8 +64,13 @@ pub fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         ));
     }
     vm.expect("spark: /system is Dukovo's root on ")?;
-    // The kernel would not say so if anything had kept a file of it open.
+    // All of it, but for a page at each end that holds something else too.
     vm.expect("Boot archive: gave its memory back, ")?;
+    vm.expect(" KiB")?;
+    let freed = kib_after(&vm.log(), "Boot archive: gave its memory back, ")?;
+    if freed + 8 < archive {
+        return Err(format!("of the {archive} KiB startup archive only {freed} KiB came back"));
+    }
     vm.expect("spark: started consoled (/system/commands/consoled) as process ")?;
     vm.expect(TTY1_SHOWN)?;
     let shown = log_seconds(&vm.log(), TTY1_SHOWN)?;
@@ -104,14 +109,13 @@ pub fn installed(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     vm.expect_exit(QEMU_EXIT_POWER_OFF)
 }
 
-/// The size of the boot archive in the kernel's log line `Init: the boot
-/// archive is N KiB with M entries`.
-fn archive_kib(log: &str) -> Result<u64, String> {
+/// The `N` of the first line of `log` that holds `words` and then `N KiB`.
+fn kib_after(log: &str, words: &str) -> Result<u64, String> {
     log.lines()
-        .find_map(|line| line.split("Init: the boot archive is ").nth(1))
+        .find_map(|line| line.split(words).nth(1))
         .and_then(|rest| rest.split(" KiB").next())
         .and_then(|kib| kib.trim().parse().ok())
-        .ok_or_else(|| "the kernel did not say how big the boot archive is".to_string())
+        .ok_or_else(|| format!("the kernel gave no size after \"{words}\""))
 }
 
 /// The kernel's time, in seconds, on the first line of `log` that holds
