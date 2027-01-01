@@ -31,11 +31,12 @@ const OF_THE_DESKTOP: [&str; 4] = ["speed-atlas", "speed-desktop", "speed-docd",
 const THEIR_FEATURES: &str = "dukui-speed/atlas,dukui-speed/desktop";
 
 /// The apps, in both sorts.
-const APPS: [&str; 9] = [
+const APPS: [&str; 10] = [
     "speed-canvas",
     "speed-clock",
     "speed-counter",
     "speed-editor",
+    "speed-game",
     "speed-motion",
     "speed-notes",
     "speed-pictures",

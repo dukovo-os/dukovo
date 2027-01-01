@@ -55,7 +55,7 @@ use crate::stored::encode::{Tree, Unknown};
 use crate::stored::store::{FileId, OWN};
 #[cfg(feature = "testing")]
 use crate::testing::Ending;
-use crate::window::{MakeRoot, UniqueKey, WindowId as PublicId, WindowSpec};
+use crate::window::{MakeRoot, UniqueKey, WindowId as PublicId, WindowKind, WindowSpec};
 
 /// How long after a command the windows are saved.
 const SAVE_AFTER: Duration = Duration::from_secs(30);
@@ -621,6 +621,7 @@ impl<P: Platform> AppHost<P> {
     /// sign in. The app may end at any time from now on. A list saved
     /// while a window that has closed for the sign-out was open stands.
     pub(super) fn save_for_sign_out(&mut self) {
+        self.games_leave();
         if !self.session.closed_some(self.open_count()) {
             self.save_windows();
         }
@@ -764,6 +765,8 @@ impl WindowHost {
     }
 
     fn with_splits(&self, place: Place) -> Place {
-        Place { splits: self.here.splits.borrow().to_save(), ..place }
+        let game = self.lasting.spec.kind == WindowKind::Game;
+        let full_screen = game.then_some(self.full_screen);
+        Place { splits: self.here.splits.borrow().to_save(), full_screen, ..place }
     }
 }

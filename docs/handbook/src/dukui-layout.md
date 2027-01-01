@@ -22,11 +22,13 @@ things that belong together, `Space::Margin` for a window's edge. `Length::Fill`
 room that is left, `.min_width(..)` stops a column from getting narrower, and `spacer()` pushes
 what follows to the end.
 
-Room that is not the same on each side is an `Inset`: `Inset::of(4.0, 8.0)` has 4 above and below
-and 8 at both ends of the line, and `.start(20.0)` sets one side of it. `.height_of(other)` has an
+Room that is not the same on each side is an `Inset`: `Inset::vertical(4.0).horizontal(8.0)` has 4
+above and below and 8 at both ends of the line, and `.start(20.0)` sets one side of it. `.height_of(other)` has an
 element as high as another one would be, with letters of any size. `row_ends(start, end)` puts two
 parts at the ends of a line, and the second beneath the first where the line is too short for
-both, as with large text.
+both, as with large text. `first_fit([whole, shorter, shortest])` shows the first of several
+versions of a part that has room, as a strip of tools whose words leave in a narrow window. It goes
+by how long the words are in the person's language, which a width written in the code does not.
 
 ## Grids
 
@@ -38,7 +40,10 @@ both, as with large text.
 
 `grid_auto` fits as many equal columns as there is room for. `wrap` starts a new row when one
 is full, and `stack!` lays elements over one another. `facts([(label, value), ..])` lists what is
-known of something: labels in one column, what they say in the other.
+known of something: labels in one column, what they say in the other. `button_row!` has
+the buttons that end a form, the default one first. It puts
+them in the desktop style's order at the line's end, and one under the other
+where the line is too short for all of them, as a dialog does with its own.
 
 ## Splits and scrolls
 
@@ -65,6 +70,72 @@ of the window, so a narrow pane in a wide window is compact.
 
 `.expanded(..)` adds a third layout. `responsive(method)` hands your method the `Room` itself,
 and `system::size_class()` gives the window's class.
+`system::is_full_screen()` says whether the window has the whole screen; the
+view is built again when it goes there or comes back.
+
+Where a page picks its columns by its room and scrolls, put `scroll` inside of
+`responsive`: a closure that makes the columns for the `Room` it is handed gives them
+back in a `scroll`.
+
+With `scroll` around `responsive`, the scroll bar takes from the room: two columns
+that fit without a bar become one that is too tall, which brings the bar, and the
+page goes from one to the other.
+
+`Room::scale()` is how many device pixels a logical pixel is, the display's scale
+times the text size, as `cx.scale()` has it on a canvas. A board whose tiles begin on
+whole device pixels is laid out by it, and the presses, the canvas and the screen
+reader's nodes then take one and the same place for a tile:
+
+```rust
+{{#include ../../../userspace/programs/sdk/examples/src/guides/layout.rs:tiles}}
+```
+
+## A window of pages
+
+Settings, statistics and a guide are pages beside a list of them.
+`nav_pane(&open, make, rows)` is the list, and `.beside(page)` puts the page that
+is open next to it. The page scrolls by itself, begins at its top when another one
+opens, and has the room at its sides that a page has. In a narrow window a
+combo box above the page stands for the list.
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:pages}}
+```
+
+A page that scrolls and stands by itself has the same room at its sides with
+`scroll(page).around(Inset::page())`. `divider()` draws the line between a page and
+the buttons under it.
+
+## Numbers and days
+
+What an app counts reads the same in every app with these:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:week}}
+```
+
+- **`week(day).marked(days)`** is the week that `day` is in, with its days marked
+  that count. It begins with the first day of the person's week, and
+  `system::week_of(day)` gives its seven days in that order.
+- **`figure(label, value)`** is a number with what it counts, and `.tile()` puts it
+  on a tile. A screen reader reads both as one.
+- **`outcomes(went_well, letter, description)`** shows how the last ones went, the
+  oldest first. Each that went well has the letter, so it takes no eye for color.
+- **`facts(rows).at_ends()`** has the labels at one end and the values at the
+  other, as on a receipt.
+
+`text_table(titles, rows)` is a table of a few rows to read, with nothing to select
+and nothing to sort. What is under the first title begins its line, and the other
+columns end theirs. In a narrow room the widest columns give way, and their words
+wrap. `.as_text()` gives it for the clipboard, where a spreadsheet
+takes it as cells:
+
+```rust
+{{#include ../../../userspace/programs/dukui/dukui/examples/walks.rs:table}}
+```
+
+Lists that are long or that the person sorts are a `table`, as
+[Lists, tables and trees](dukui-lists.md) has it.
 
 ## Text styles
 
@@ -74,10 +145,32 @@ Text takes a style by name, not a font size, so it follows the person's text siz
 {{#include ../../../userspace/programs/sdk/examples/src/guides/layout.rs:text}}
 ```
 
+`.title()` is the head of a page, `.large_title()` the name of an app on its first
+page, `.heading()` the head of a section and `.subheading()` one of a part of it.
+
 `.max_lines(n)` cuts long text after `n` lines, and `.single_line()` keeps it to one.
 `.color(token)` draws it in a color of the theme, such as `Token::Bad` for what cannot be. Say it
 in the words too, since many people do not see the color. For what the text says, see
 [Words and languages](dukui-words.md).
+
+## Small round labels
+
+`badge(words)` sets a few words in a pill, such as "today" beside a day. It is
+muted until `.tone(..)` gives it the accent or the color of success, caution
+or danger; the words say it too, since not everyone sees a color.
+
+## Over a dark picture
+
+A photo, a video or a night sky stays dark in the light scheme, and words on it
+have to be light there too. `.scheme(Scheme::Dark)` draws an element and all in it
+in the dark scheme, whatever the person's: words, controls, plates, the focus ring,
+and the menus and popovers that open from it. In high contrast it stays high
+contrast. What a panel of the desktop opens, such as a menu of the taskbar, lies
+over the screen and stays in the person's scheme.
+
+It draws no ground of its own. A canvas in it hears of the scheme by
+`cx.scheme()`, and a game's loop by `frame.theme()`; `system::scheme()` is the
+person's.
 
 ## Troubleshooting
 

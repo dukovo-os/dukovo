@@ -9,9 +9,10 @@
 
 use std::path::PathBuf;
 
+use dukui_host::game::Game;
 use dukui_host::wire::{Notice, Painted, Say};
 use dukui_host::{Cursor, Field, News, Placed};
-use dukui_platform::{Offer, Size};
+use dukui_platform::{Offer, Rect, Size};
 
 use super::picture::Picture;
 use super::reading::{Line, Reading};
@@ -27,6 +28,9 @@ const NOTICES_MOST: usize = 8;
 const ID_MOST: usize = 1000;
 /// How many windows are kept, the front ones: more than fit on a screen.
 const WINDOWS_MOST: usize = 64;
+/// How many parts of a game's frame are kept, which is more than an app's
+/// window is drawn in.
+const PARTS_MOST: usize = 256;
 /// How many buttons a notification has.
 const BUTTONS_MOST: usize = 4;
 
@@ -90,6 +94,8 @@ pub struct Scene {
     pub notices: Vec<Notice>,
     /// The permission it asks for.
     pub question: Option<Question>,
+    /// The game that it shows, as it is.
+    pub game: Option<Game>,
     /// What the screen reader says of its windows, while that is wanted.
     reading: Reading,
 }
@@ -114,6 +120,13 @@ impl Scene {
                     reason: cut(&reason),
                 });
             }
+            Say::Game(game) => {
+                self.game = game.map(|mut game| {
+                    game.parts.truncate(PARTS_MOST);
+                    game.seed = game.seed.map(|seed| cut(&seed));
+                    *game
+                });
+            }
             Say::Made { file, line, column } => return Some(Errand::Edit { file, line, column }),
             Say::Path(path) => return Some(Errand::CopyPath(path)),
             Say::NoElement => return Some(Errand::NoElement),
@@ -126,6 +139,21 @@ impl Scene {
             | Say::Test { .. } => {}
         }
         None
+    }
+
+    /// What was drawn again for the frame of the game that shows, in the
+    /// pixels of the picture.
+    pub fn game_parts(&self) -> Vec<Rect> {
+        let Some(game) = &self.game else { return Vec::new() };
+        let Some(shown) = self.windows.iter().find(|shown| shown.window == game.window) else {
+            return Vec::new();
+        };
+        let place = |part: &Rect| {
+            let along = |from: i32, by: u32| from.checked_add_unsigned(by)?.try_into().ok();
+            let (x, y) = (along(shown.area.x, part.x)?, along(shown.area.y, part.y)?);
+            Some(Rect { x, y, ..*part })
+        };
+        game.parts.iter().filter_map(place).collect()
     }
 
     /// What the screen reader says of the windows that show.

@@ -59,6 +59,7 @@ fn what_the_person_does_comes_out_as_it_went_in() {
         })),
         Tell::Shown(Box::default()),
         Tell::Play("a file.dkr".into()),
+        Tell::Game(Plays::At(1204)),
         Tell::Past { file: "a file.dkr".into(), step: 118 },
         Tell::PastShows { kept: 117, stopped: Some("`AddNote` is gone".into()), differs: Some(3) },
         Tell::End,
@@ -84,6 +85,9 @@ fn what_the_window_was_not_told_yet_gives_way_to_what_follows_it() {
     assert!(gone("sync").replaces(&notice("sync", "Done")) && gone("sync").replaces(&gone("sync")));
     assert!(!notice("sync", "Again").replaces(&gone("sync")), "the one that shows is to go");
     assert!(!notice("sync", "Done").replaces(&notice("mail", "Done")));
+    let game = |frame| Say::Game(Some(Box::new(Game { frame, ..Game::default() })));
+    assert!(game(3).replaces(&game(2)) && Say::Game(None).replaces(&game(3)));
+    assert!(!game(3).replaces(&past(2)) && !past(2).replaces(&game(3)));
     let test = |step| Say::Test { file: "steps".into(), step };
     assert!(!test(2).replaces(&test(1)) && !past(2).replaces(&test(1)), "each is asked for");
 }

@@ -62,6 +62,13 @@ fn leave(folder: &Scratch, kind: Kind, package: &str, name: &str, shade: u8) {
     shaded(shade).write(&Kept::of(&place, name).now).unwrap();
 }
 
+/// Leaves the picture `name` as a test does that keeps its checksum in `file`.
+fn leave_for_sums(folder: &Scratch, file: &str, name: &str, shade: u8) {
+    leave(folder, Kind::Golden, "notes", name, shade);
+    let place = Kind::Golden.folder(&folder.at("target/dukovo"), "notes");
+    Kept::of(&place, name).keep_checksum_in(file).unwrap();
+}
+
 fn listed(test: &str) -> Listed {
     let test = format!("{test}{}", dukui_host::report::TEST);
     Listed {
@@ -112,6 +119,37 @@ fn what_the_tests_left_is_compared_with_the_pictures_of_the_project() {
 }
 
 #[test]
+fn a_picture_of_which_a_checksum_is_kept_is_compared_and_taken_by_that() {
+    let folder = Scratch::new("pictures-sums");
+    let pictures = Pictures::of(&package_of(&folder));
+    let sums = folder.at("tests/golden/home.sums");
+    sums::write(&sums, "home-light", &shaded(1)).unwrap();
+    sums::write(&sums, "home-same", &shaded(1)).unwrap();
+    leave_for_sums(&folder, "home", "home-light", 2);
+    leave_for_sums(&folder, "home", "home-same", 1);
+    leave_for_sums(&folder, "views/list", "views/list-light", 2);
+
+    let differing = pictures.differing().unwrap();
+    let other = "some of its 2 by 2 pixels are others".to_owned();
+    let new = "a new picture".to_owned();
+    assert_eq!(names_of(&differing), [("home-light", other), ("views/list-light", new)]);
+    assert_eq!(differing[0].before, sums);
+    assert!(differing.iter().all(|one| one.is_checksum && one.differs.is_none()));
+    assert_eq!(pictures.count().unwrap(), 2, "one for each line");
+
+    for one in &differing {
+        one.take().unwrap();
+    }
+    assert_eq!(pictures.differing().unwrap(), []);
+    assert_eq!(pictures.count().unwrap(), 3);
+    assert_eq!(sums::compared(&sums, "home-light", &shaded(2)), None);
+    assert_eq!(sums::compared(&sums, "home-same", &shaded(1)), None, "the others stay");
+    let list = folder.at("tests/golden/views/list.sums");
+    assert_eq!(sums::compared(&list, "views/list-light", &shaded(2)), None);
+    assert!(!folder.at("tests/golden/home-light.png").exists());
+}
+
+#[test]
 fn a_picture_is_taken_or_left_and_is_gone_from_the_list() {
     let folder = Scratch::new("pictures-taken");
     let pictures = Pictures::of(&package_of(&folder));
@@ -152,6 +190,7 @@ fn a_picture_is_of_the_preview_and_the_variant_that_its_name_says() {
         let difference = Difference {
             name: name.to_owned(),
             before: PathBuf::new(),
+            is_checksum: false,
             now: PathBuf::new(),
             differs: None,
             change: Change::New,

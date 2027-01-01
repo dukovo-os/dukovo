@@ -5,11 +5,16 @@
 //! drawn on the scalar path by one thread and by several, compared byte
 //! for byte with the PNG file kept beside a test.
 //!
-//! `DUKUI_BLESS=1` in the environment writes the files again; a changed
-//! image is reviewed as any other change is. A scene that does not match is
-//! kept in a folder the test names, with a copy that has a frame around each
-//! place that differs, and the failure names the files. [`Golden::finish`]
-//! reports every failure of a test at once.
+//! `DUKUI_BLESS=1` in the environment writes the files again whose pixels
+//! are others; a changed image is reviewed as any other change is. A scene
+//! that does not match is kept in a folder the test names, with a copy that
+//! has a frame around each place that differs, and the failure names the
+//! files. [`Golden::finish`] reports every failure of a test at once.
+//!
+//! A picture that says nothing new to a person, such as one that is there
+//! at another scale, is kept as the checksum of its pixels alone
+//! ([`Golden::check_sum_with`]): it catches as much, and the repository
+//! keeps a line in place of a file at each change ([`crate::sums`]).
 //!
 //! The harness is for DukUI's tests and for apps' own: it needs the
 //! `testing` feature, which draws at the scalar SIMD level.
@@ -20,10 +25,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use vello_common::fearless_simd::Level;
 
-use crate::kept::{KEEP, Kept, PICTURES, shown};
+use crate::kept::{ALL, KEEP, Kept, PICTURES, shown};
 use crate::picture::Differs;
 pub use crate::picture::{Picture, save};
 use crate::scene::Scene;
+use crate::sums::{self, Wrong};
 use crate::tiles::{CallingThread, Pixels, Renderer, TileWorkers};
 
 /// `count` threads taking tiles in turn.
@@ -146,6 +152,8 @@ pub struct Golden {
     folder: PathBuf,
     kept: PathBuf,
     bless: bool,
+    /// Whether a picture that matches is left in `kept` too.
+    keeps_all: bool,
     /// They are of an app's own test, whose developer has `dukovo`.
     of_app: bool,
     renderer: Renderer,
@@ -165,6 +173,7 @@ impl Golden {
             folder: folder.into(),
             kept: kept.into(),
             bless: std::env::var_os("DUKUI_BLESS").is_some_and(|value| value == "1"),
+            keeps_all: std::env::var_os(PICTURES).is_some_and(|value| value == ALL),
             of_app: false,
             renderer: scalar_renderer(),
             unsteady: Vec::new(),
@@ -209,23 +218,84 @@ impl Golden {
         thread_counts: &[usize],
         render: impl Fn(&Renderer, &dyn TileWorkers) -> Picture,
     ) {
+        let one = self.drawn(name, thread_counts, render);
+        let path = self.folder.join(format!("{name}.png"));
+        let kept = Kept::of(&self.kept, name);
+        let said = if self.bless {
+            // The same pixels in other bytes would be a change to review.
+            if Picture::read(&path).ok().as_ref() != Some(&one) {
+                write(&one, &path);
+            }
+            None
+        } else {
+            compared(&path, &one, &kept)
+        };
+        self.say(name, said, &one, &kept);
+    }
+
+    /// As [`Golden::check_with`] for an image of which only the checksum of
+    /// its pixels is kept, in the line `name` of the file `file` (without
+    /// its ending) in the folder.
+    ///
+    /// # Panics
+    ///
+    /// When the file or a picture cannot be written.
+    pub fn check_sum_with(
+        &mut self,
+        file: &str,
+        name: &str,
+        thread_counts: &[usize],
+        render: impl Fn(&Renderer, &dyn TileWorkers) -> Picture,
+    ) {
+        let one = self.drawn(name, thread_counts, render);
+        let path = sums::at(&self.folder, file);
+        let kept = Kept::of(&self.kept, name);
+        let said = if self.bless {
+            sums::write(&path, name, &one)
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+            None
+        } else {
+            sums::compared(&path, name, &one).map(|wrong| {
+                forget(&kept);
+                write(&one, &kept.now);
+                in_words(&wrong, &path, &kept)
+            })
+        };
+        self.say(name, said, &one, &kept);
+        if kept.now.is_file() {
+            kept.keep_checksum_in(file)
+                .unwrap_or_else(|why| panic!("{}: {why}", kept.sums.display()));
+        }
+    }
+
+    /// The image `name` as one thread draws it, which each of
+    /// `thread_counts` threads must too.
+    fn drawn(
+        &mut self,
+        name: &str,
+        thread_counts: &[usize],
+        render: impl Fn(&Renderer, &dyn TileWorkers) -> Picture,
+    ) -> Picture {
         let one = render(&self.renderer, &CallingThread);
         for &count in thread_counts {
             if render(&self.renderer, &Threads(count)) != one {
                 self.unsteady.push(format!("{name}: {count} threads drew other bytes than one"));
             }
         }
-        let path = self.folder.join(format!("{name}.png"));
-        let kept = Kept::of(&self.kept, name);
-        let said = if self.bless {
-            write(&one, &path);
-            None
-        } else {
-            compared(&path, &one, &kept)
-        };
+        one
+    }
+
+    /// Notes what is `said` of the image `name` that differs, and leaves
+    /// nothing in `kept` of one that does not, unless all are asked for.
+    fn say(&mut self, name: &str, said: Option<String>, drawn: &Picture, kept: &Kept) {
         match said {
             Some(said) => self.differing.push((name.to_owned(), format!("{name}: {said}"))),
-            None => forget(&kept),
+            None => {
+                forget(kept);
+                if self.keeps_all {
+                    write(drawn, &kept.now);
+                }
+            }
         }
     }
 
@@ -284,6 +354,22 @@ fn compared(path: &Path, drawn: &Picture, kept: &Kept) -> Option<String> {
         }
         _ => format!("there is no picture of it yet{now}"),
     })
+}
+
+/// What is `wrong` with an image that `kept` has as it is drawn now, and whose
+/// checksum is in the file `path`.
+fn in_words(wrong: &Wrong, path: &Path, kept: &Kept) -> String {
+    let path = shown(path).display();
+    let said = match wrong {
+        Wrong::New => "there is no checksum of it yet".to_owned(),
+        Wrong::Unread(why) => format!("{path} does not read: {why}"),
+        Wrong::Other(what) => format!(
+            "{what}\n  before   only its checksum is kept, in {path}. For the picture, run this \
+             test with {PICTURES}={ALL} on the commit before the change: it is left where this \
+             one is."
+        ),
+    };
+    format!("{said}\n  now      {}", shown(&kept.now).display())
 }
 
 /// Removes what an earlier run left in `kept`.
@@ -396,6 +482,57 @@ mod tests {
             panel(shades.get())
         });
         assert_eq!(golden.failure(true).unwrap(), "row: 2 threads drew other bytes than one");
+        fs::remove_dir_all(folders.0.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_blessing_leaves_a_file_with_the_same_pixels_as_it_is() {
+        let folders = folders("blessed");
+        let path = folders.0.join("row.png");
+        let same = Picture { width: 2, height: 1, data: panel(1).data };
+        fs::create_dir_all(&folders.0).unwrap();
+        save(&path, (2, 1), &same.data).unwrap();
+        let before = fs::read(&path).unwrap();
+        let bless = |shade| {
+            let mut golden = Golden::new(&folders.0, &folders.1);
+            golden.bless = true;
+            golden.check_with("row", &[], |_, _| panel(shade));
+            golden.finish();
+        };
+        bless(1);
+        assert_eq!(fs::read(&path).unwrap(), before);
+        bless(2);
+        assert_eq!(Picture::read(&path).unwrap(), panel(2));
+        fs::remove_dir_all(folders.0.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_picture_kept_as_a_checksum_fails_by_one_pixel_and_says_how_to_see_it() {
+        let folders = folders("sums");
+        let run = |bless, shade, keeps_all| {
+            let mut golden = Golden::new(&folders.0, &folders.1);
+            (golden.bless, golden.keeps_all) = (bless, keeps_all);
+            golden.check_sum_with("row", "row@2x", &[], |_, _| panel(shade));
+            golden.failure(false).unwrap_or_default()
+        };
+        let now = folders.1.join("row@2x.png");
+        assert!(run(false, 1, false).starts_with("row@2x: there is no checksum of it yet\n"));
+        assert_eq!(Picture::read(&now).unwrap(), panel(1));
+
+        assert_eq!(run(true, 1, false), "");
+        assert_eq!(run(false, 1, false), "");
+        assert!(!now.exists(), "it is as it was");
+        assert_eq!(Kept::of(&folders.1, "row@2x").checksum_in().unwrap(), None);
+        let said = run(false, 2, false);
+        assert!(said.starts_with("row@2x: some of its 2 by 1 pixels are others\n"), "{said}");
+        assert!(said.contains("DUKUI_PICTURES=all"), "{said}");
+        assert!(said.contains(&format!("  now      {}", now.display())), "{said}");
+        assert_eq!(Picture::read(&now).unwrap(), panel(2));
+        let kept = Kept::of(&folders.1, "row@2x");
+        assert_eq!(kept.checksum_in().unwrap().as_deref(), Some("row"), "for who takes it");
+
+        assert_eq!(run(false, 1, true), "");
+        assert_eq!(Picture::read(&now).unwrap(), panel(1), "it matches and was asked for");
         fs::remove_dir_all(folders.0.parent().unwrap()).unwrap();
     }
 }

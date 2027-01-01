@@ -39,12 +39,14 @@ use super::stay::Stay;
 use super::{allow, catalog, kit, no_window, project, shared};
 use crate::app::{App, Begin, Folders};
 use crate::file::within::keep_within;
+use crate::game::{bar, replay};
 use crate::host::{AppHost, News, OwnWindows};
 use crate::launch::Request;
 use crate::permission::{PermissionKind, PermissionState};
 use crate::recording::play::GoesOn;
 use crate::recording::{Played, Recording};
 use crate::rng::Rng;
+use crate::stored::store::OWN;
 use crate::time::settings;
 use crate::window_tree::env::Direction;
 use crate::{DateTime, log};
@@ -106,6 +108,13 @@ pub(super) fn run(mut app: App) -> io::Result<()> {
         Some(recording) => Begin::Played(recording.clone(), to),
         None => Begin::Recorded,
     };
+    if !is_past {
+        // The games of the app are held and gone back in from the window, and
+        // written down for a test.
+        let voice = painting.voice();
+        bar::begin(move |game| voice.say(Say::Game(game)));
+        replay::write_in(stay.data().join(OWN));
+    }
     let started = start(app, stage, &first.shown, &stay);
     let (mut host, windows, clock) = started.map_err(io::Error::other)?;
     let waker = host.waker();
@@ -335,6 +344,11 @@ impl Alive {
             Tell::Input(_) | Tell::Painted => {}
             Tell::Pressed { .. } => {}
             Tell::Element { at, wants } => self.element(host, at, wants),
+            Tell::Game(plays) => {
+                if let Some(bar) = bar::of_this_app() {
+                    bar.tell(plays);
+                }
+            }
             Tell::Save(file) => self.voice.say(match host.recording() {
                 Some(recording) => match recording.save(&file) {
                     Ok(()) => Say::Saved { steps: recording.steps() as u64 },

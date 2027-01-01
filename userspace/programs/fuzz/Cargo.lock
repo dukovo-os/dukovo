@@ -646,6 +646,7 @@ dependencies = [
  "toml",
  "unic-langid",
  "window-protocols",
+ "writeable",
 ]
 
 [[package]]
@@ -710,6 +711,7 @@ dependencies = [
  "peniko",
  "png",
  "resvg",
+ "serde",
  "skrifa 0.50.0",
  "tiff",
  "usvg",

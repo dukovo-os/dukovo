@@ -1,0 +1,23 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Snail
+sky 0 #a8c8b8 96 #c8d0a8
+disc #d8d0a0 54 16 9
+oval #5c9050 172 34 20 12
+line #487840 3 172 34 168 90
+rect #6c9c50 -2000 80 4000 2000
+rect #705038 -2000 90 4000 2000
+poly #c8a868 36 80 56 68 110 68 120 40 132 40 134 72 124 82 36 84
+disc #c8a868 126 42 12
+line #c8a868 4 122 34 118 16
+line #c8a868 4 130 34 138 16
+disc #e0d8c8 118 14 5
+disc #e0d8c8 138 14 5
+disc #282830 119 14 2
+disc #282830 139 14 2
+line #805038 2 126 48 132 47
+disc #a85838 78 46 30
+disc #d89048 80 47 23
+disc #a85838 83 49 16
+disc #d89048 85 50 10
+disc #a85838 86 51 4

@@ -35,5 +35,5 @@ fn cell(atlas: &Atlas, id: ListId, key: &Name) -> Element<AtlasCommand> {
     let Some(item) = atlas.row(id, key) else { return Element::empty() };
     let name = text(cells::name_of(atlas, id, item)).single_line();
     let line = row![cells::icon_of(atlas, id, item, ICON), name].spacing(6.0).align(Align::Center);
-    line.padding(Inset::of(2.0, 6.0)).tooltip(cells::tip(atlas, id, item))
+    line.padding(Inset::vertical(2.0).horizontal(6.0)).tooltip(cells::tip(atlas, id, item))
 }

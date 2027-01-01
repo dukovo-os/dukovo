@@ -4,4 +4,5 @@
 //! The desktop's colors, and the few choices a widget has.
 
 mod colors;
+mod own;
 mod surfaces;

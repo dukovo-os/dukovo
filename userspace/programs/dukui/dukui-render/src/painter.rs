@@ -10,6 +10,7 @@
 //! own. Colors and gradient stops are standard sRGB when recorded, so the
 //! pipeline never converts between color spaces (section 36.3).
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::vec::Vec;
 
@@ -18,15 +19,18 @@ use vello_common::kurbo::{self, Affine, BezPath, PathEl};
 use vello_common::paint::{self, ImageSource};
 use vello_common::peniko::{self, Extend, Fill as FillRule, ImageQuality, ImageSampler};
 
+use crate::backdrop::Backdrops;
 use crate::color::Color;
 use crate::geometry::{Path, Point, Rect, Shape, Size, Transform, Vector};
 use crate::glyph::{Antialias, Glyph, GlyphRun, Run, outline_path};
 use crate::gradient::{Gradient, Kind};
 use crate::image::Image;
+use crate::live::{self, LiveScene};
 use crate::paper::Spelled;
 use crate::scene::{
-    BlendMode, Brush, Fill, Geometry, GroupKind, Item, Scene, Shadow as SceneShadow,
+    BlendMode, Brush, Fill, Geometry, GroupKind, Item, Posed, Scene, Shadow as SceneShadow,
 };
+use crate::sprite::{Pose, Sprite};
 use crate::stroke::{self, Expanded, StrokeStyle};
 
 /// The widest a stroke's flattening may stray from the true outline, in
@@ -145,6 +149,7 @@ pub struct Painter<'a> {
     pub(crate) scene: &'a mut Scene,
     visible: Rect,
     transform: Transform,
+    backdrops: Option<&'a mut Backdrops>,
 }
 
 impl<'a> Painter<'a> {
@@ -152,7 +157,17 @@ impl<'a> Painter<'a> {
     /// scene in view, in logical pixels, which widgets skip drawing beyond.
     #[must_use]
     pub fn new(scene: &'a mut Scene, visible: Rect) -> Self {
-        Self { scene, visible, transform: Transform::identity() }
+        Self { scene, visible, transform: Transform::identity(), backdrops: None }
+    }
+
+    /// The painter with the backdrops kept since the view was drawn last,
+    /// which it adds to: those that this drawing does not show are dropped
+    /// at the next.
+    #[must_use]
+    pub fn keeping(mut self, backdrops: &'a mut Backdrops) -> Self {
+        backdrops.begin();
+        self.backdrops = Some(backdrops);
+        self
     }
 
     /// How many things its scene holds so far, which tells whether what was
@@ -209,6 +224,90 @@ impl<'a> Painter<'a> {
         let geometry = geometry(&rect.to_path(), &self.device());
         let brush = self.image_brush(image, Some(rect));
         self.scene.fill(Fill { geometry, rule: FillRule::NonZero, brush });
+    }
+
+    /// Shows `sprite` as `pose` puts it: its middle on a point, or turned,
+    /// sized, tinted or faded. It costs what its pixels do, however much was
+    /// drawn in it.
+    pub fn sprite(&mut self, sprite: &Sprite, pose: impl Into<Pose>) {
+        let pose = pose.into();
+        let to_space = pose.transform(sprite.size()).then(&self.transform);
+        let [a, b, c, d, e, f] = to_space.to_kurbo().as_coeffs();
+        let scale = self.scene.scale();
+        // Exactly 1 on the display it was drawn for.
+        let stretch = scale / sprite.scale();
+        let turned = [a, b, c, d].map(|part| part * stretch);
+        let [a, b, c, d] = turned;
+        let to_scene = Affine::new([a, b, c, d, e * scale, f * scale]);
+        if to_scene.as_coeffs().iter().all(|part| part.is_finite()) {
+            let (factors, light) = (pose.factors(), pose.is_light());
+            self.scene.sprite(Posed { sprite: sprite.clone(), to_scene, factors, light });
+        }
+    }
+
+    /// Shows in `rect` what `live` is given to show, from its top left corner
+    /// on, now and in later frames. Where the painter only moves what it
+    /// draws, `rect` is taken to whole device pixels, so that the live
+    /// scene's own land on them.
+    pub fn live(&mut self, live: &LiveScene, rect: Rect) {
+        let [a, b, c, d, ..] = self.transform.to_kurbo().as_coeffs();
+        let device = self.device();
+        let near = device.apply(rect.origin);
+        let (to_scene, far) = if [a, b, c, d] == [1.0, 0.0, 0.0, 1.0] {
+            let far = device.apply(Point::new(rect.right(), rect.bottom()));
+            let corner = Vector::new(near.x.round(), near.y.round());
+            let size = Point::new(far.x.round() - corner.x, far.y.round() - corner.y);
+            (Affine::translate((corner.x, corner.y)), size)
+        } else {
+            let scale = self.scene.scale();
+            let size = Point::new(rect.size.width * scale, rect.size.height * scale);
+            (Affine::new([a, b, c, d, near.x, near.y]), Point::new(size.x.round(), size.y.round()))
+        };
+        if !to_scene.is_finite() {
+            return;
+        }
+        // Held to what a target may measure, so the cast is exact.
+        #[expect(clippy::cast_possible_truncation, reason = "held inside u16's range")]
+        #[expect(clippy::cast_sign_loss, reason = "held above 0")]
+        let side = |length: f64| length.clamp(0.0, f64::from(u16::MAX)) as u16;
+        let size = (side(far.x), side(far.y));
+        self.scene.live(live::Placed { live: live.clone(), to_scene, size });
+    }
+
+    /// Shows what lies behind the rest of the view, over all of it. In a
+    /// game's loop, and wherever the painter keeps backdrops, `draw` is
+    /// called only when `key`, the view's size or the display's scale is
+    /// another than before, and its pixels are kept: `key` holds what it
+    /// looks like, as the level's number and the theme's do. Elsewhere it is
+    /// drawn as the rest is.
+    ///
+    /// It is drawn once however the painter moves it, so a view that shakes
+    /// or scrolls by a little moves it whole.
+    ///
+    /// The first one of a view is there at once. One that takes its place in
+    /// a game's loop, as the next level's does, is drawn on another thread,
+    /// and the one before it shows until it is there: some frames on a large
+    /// display. So what has to show in the very frame that it happens in, as
+    /// lightning does, is drawn over the backdrop and not in it.
+    pub fn backdrop(&mut self, key: impl Hash, draw: impl FnOnce(&mut Painter<'_>)) {
+        let shown_in = (self.visible, self.scale());
+        let Some(backdrops) = &mut self.backdrops else {
+            draw(self);
+            return;
+        };
+        let sprite = backdrops.show(key, shown_in, draw);
+        self.sprite(&sprite, Pose::from_corner(self.visible.origin));
+    }
+
+    /// Calls `f` to draw one thing among many, known by `id` from one
+    /// drawing to the next: a card, a falling brick, the score. What is
+    /// drawn again after a change is found by comparing each part with what
+    /// it was, so a part that stays the same costs nothing, whatever comes
+    /// or goes before it. A sprite is a part of itself.
+    pub fn part(&mut self, id: impl Hash, f: impl FnOnce(&mut Painter<'_>)) {
+        let mut hasher = DefaultHasher::new();
+        id.hash(&mut hasher);
+        self.group(GroupKind::Part { id: hasher.finish() }, f);
     }
 
     /// Draws `run` in `color`, each glyph's origin where the painter's space
@@ -311,6 +410,11 @@ impl<'a> Painter<'a> {
     }
 
     /// Calls `f` to draw what shows inside `shape` only.
+    ///
+    /// A rectangle whose sides lie on those of device pixels costs nothing.
+    /// Any other shape cuts through pixels, so that all inside it is drawn
+    /// apart first: many sprites in one take several times as long. A
+    /// field's rectangle is brought onto the pixels by `FieldFit::clip`.
     pub fn clip(&mut self, shape: &impl Shape, f: impl FnOnce(&mut Painter<'_>)) {
         let clip = geometry(&shape.to_path(), &self.device());
         self.group(GroupKind::Clip(clip), f);

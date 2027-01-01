@@ -14,13 +14,15 @@ use dukui_text::{TextStyle, Weight};
 
 use crate::access::Role;
 use crate::collection::{Selection, SelectionChange, grid_list, list};
-use crate::layout::{Align, Anchor, scroll};
-use crate::style::Outline;
+use crate::layout::{Align, Anchor, Inset, grid, scroll};
+use crate::style::{Ground, Outline};
 use crate::testing::{Modifiers, TestApp};
+use crate::time::Date;
 use crate::widget::Length;
 use crate::{
     Attributes, CommandState, Commands, Component, Cx, Element, InfoKind, IntoElement, Mark, Part,
-    Text, button, canvas, col, info_bar, row, stack, text,
+    SetsValue, Text, button, calendar, canvas, card, col, info_bar, row, stack, text, text_table,
+    toggle,
 };
 
 const WHITE: Color = Color::rgb8(255, 255, 255);
@@ -203,6 +205,38 @@ fn contrast_is_measured_on_what_is_behind_the_words() {
     assert!(faint.what.contains("on #ffffff"), "{}", faint.what);
 }
 
+/// A card has a ground of its own, on which the color for the words of a
+/// selected item, black in high contrast, does not read.
+#[test]
+fn the_words_of_a_card_read_in_a_selected_item() {
+    fn chosen() -> Element<Press> {
+        col![card(label("Autumn leaves"))].padding(8.0).ground(Ground::Chosen)
+    }
+    let shown = Shown { scheme: Scheme::HighContrast, ..Shown::default() };
+    assert_eq!(wrong(&shown, chosen), []);
+}
+
+/// What says more than a narrow room holds on one line wraps there.
+#[test]
+fn a_table_a_check_box_and_the_names_of_a_grid_wrap_in_a_narrow_room() {
+    fn sheet() -> Element<Press> {
+        let said = |words: &'static str| Text::verbatim(words);
+        let table = text_table(
+            [said("Played as"), said("Best"), said("Day")],
+            [[said("Draw one, can be won"), said("1:42"), said("Monday, December 7")]],
+        );
+        let keys = grid([Length::Shrink, Length::Fixed(60.0)])
+            .rows([[label("Turn over a leaf"), label("Space")]]);
+        let boxes = [toggle(true, |_| Press::Save), toggle(true, |_| Press::Save).switch()];
+        let [check, switch] = boxes;
+        col![table, check, switch, keys].spacing(12.0)
+    }
+    for width in [400, 200, 120] {
+        let size = Some(Points { width, height: 900 });
+        assert_eq!(wrong(&Shown { size, ..Shown::default() }, sheet), [], "{width} wide");
+    }
+}
+
 /// White words over a picture whose right half is white: half of them is
 /// lost, whatever the mean of the picture is.
 #[test]
@@ -223,6 +257,32 @@ fn words_that_are_lost_on_a_part_of_a_picture_are_found() {
     assert!(lost.what.contains("is #ffffff on #ffffff, a contrast of 1 to 1"), "{}", lost.what);
     // A rule or an edge behind a letter leaves the line to be read.
     assert_eq!(broken(|| on_halves(0.1)), []);
+}
+
+/// A note over the page lets a trace of the words under it through, and its
+/// shadow lies on those it cuts: nobody is to read them there. Words beside
+/// the note are measured as ever.
+#[test]
+fn words_that_a_note_covers_are_not_faint() {
+    fn under_a_note(wide: f64) -> Element<Press> {
+        let note = canvas(move |painter, cx| {
+            let plate = Rect::new(Point::default(), Size::new(wide, cx.size().height));
+            painter.fill(&plate, Color::rgb8(15, 24, 39).with_alpha(0.97));
+        });
+        stack![label("Autumn leaves").opacity(0.3), note.into_element()]
+            .width(Length::Fixed(300.0))
+            .height(Length::Fixed(60.0))
+    }
+    assert_eq!(broken(|| under_a_note(300.0)), []);
+    assert_eq!(broken(|| under_a_note(20.0)), []);
+    the_one(broken(|| under_a_note(0.0)), "contrast");
+    fn beside_a_note(below: f64) -> Element<Press> {
+        let note = card(label("Two leaves are gone"));
+        let note = col![note].padding(Inset::default().top(below));
+        stack![label("Autumn leaves").opacity(0.3), note].height(Length::Fixed(400.0))
+    }
+    assert_eq!(broken(|| beside_a_note(30.0)), []);
+    the_one(broken(|| beside_a_note(300.0)), "contrast");
 }
 
 #[test]
@@ -282,6 +342,35 @@ fn words_that_go_past_the_edge_of_their_own_element_are_found() {
     let found = the_one(broken(|| squeezed(Length::Fixed(2000.0))), "cut-words");
     assert!(found.what.contains(" pixels past the edge of its own element"), "{}", found.what);
     assert_eq!(broken(|| squeezed(Length::Fill)), []);
+}
+
+impl SetsValue<Date> for Press {
+    fn with_value(self, _: Date) -> Press {
+        self
+    }
+}
+
+impl SetsValue<bool> for Press {
+    fn with_value(self, _: bool) -> Press {
+        self
+    }
+}
+
+/// Large text leaves a calendar less room: its cells get narrower, and the
+/// month's name over the tiles as small as its line is short.
+#[test]
+fn a_calendar_fits_the_room_that_large_text_leaves_it() {
+    fn month(tiles: bool) -> Element<Press> {
+        let month = calendar(Date::new(2026, 9, 30).unwrap(), |_| Press::Save);
+        let page = col![if tiles { month.tiles() } else { month }.align_self(Align::Start)];
+        scroll(page).around(Inset::page()).into_element()
+    }
+    for size in [100, 125, 150, 175, 200] {
+        let narrow = Some(Points { width: 440, height: 520 });
+        let shown = Shown { text: size, size: narrow, ..Shown::default() };
+        assert_eq!(wrong(&shown, || month(false)), [], "at {size} percent");
+        assert_eq!(wrong(&shown, || month(true)), [], "tiles at {size} percent");
+    }
 }
 
 #[test]

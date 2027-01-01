@@ -1,0 +1,107 @@
+format = 1
+prefix = "preferences"
+owner = "model"
+
+[commands.mode]
+flags = ["not-scriptable"]
+description = "Sets the way to play."
+args = [{ name = "value", type = "mode" }]
+value = "value"
+
+[commands.speed]
+flags = ["not-scriptable"]
+description = "Sets the snake's speed."
+args = [{ name = "value", type = "speed" }]
+value = "value"
+
+[commands.edges]
+flags = ["not-scriptable"]
+description = "Sets what the sides of the garden are."
+args = [{ name = "value", type = "edges" }]
+value = "value"
+
+[commands.size]
+flags = ["not-scriptable"]
+description = "Sets how large the garden is."
+args = [{ name = "value", type = "board-size" }]
+value = "value"
+
+[commands.maze]
+flags = ["not-scriptable"]
+description = "Sets the maze to start at."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "1..=20"
+
+[commands.set-choices]
+description = "Sets the choices that the home page shows, for the next game. What is left out stays as it is."
+args = [{ name = "way", type = "option", of = "mode", description = "The way to play." }, { name = "speed", type = "option", of = "speed", description = "The snake's speed, in Classic and the mazes." }, { name = "edges", type = "option", of = "edges", description = "What the sides of the garden are, in Classic." }, { name = "garden", type = "option", of = "board-size", description = "How large the garden is, in Classic." }, { name = "maze", type = "option", of = "u8", description = "The maze to start at, from 1 to the highest one reached." }]
+
+[commands.effects]
+flags = ["not-scriptable"]
+description = "Sets how much moves beside the snakes."
+args = [{ name = "value", type = "effects" }]
+value = "value"
+
+[commands.flowers]
+flags = ["not-scriptable"]
+description = "Has flowers open where the snake eats, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.presses]
+flags = ["not-scriptable"]
+description = "Has a press in the garden turn the snake, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.first-keys]
+flags = ["not-scriptable"]
+description = "Puts the first keys back."
+
+[commands.game-speed]
+flags = ["not-scriptable"]
+description = "Sets how fast the game goes, in percent."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "60..=100"
+
+[commands.tries]
+flags = ["not-scriptable"]
+description = "Sets the tries each maze has."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "3..=9"
+
+[commands.no-edges]
+flags = ["not-scriptable"]
+description = "Has the sides of every garden lead round, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[commands.stop-before-crash]
+flags = ["not-scriptable"]
+description = "Has the snake hold for a second before a crash, or not."
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.key]
+args = [{ name = "way", type = "steer" }, { name = "second", type = "bool" }, { name = "key", type = "option", of = "key-code" }]
+value = "key"
+
+[internal.help-was-offered]
+
+[types.board-size]
+variants = ["small", "medium", "large"]
+
+[types.edges]
+variants = ["walls", "wrap-around"]
+
+[types.effects]
+variants = ["as-computer", "full", "calm"]
+
+[types.speed]
+variants = ["relaxed", "normal", "fast"]
+
+[types.steer]
+variants = ["up", "down", "left", "right"]

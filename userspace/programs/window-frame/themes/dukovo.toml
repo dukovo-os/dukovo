@@ -354,6 +354,8 @@ area-border = "#263852"
 sunken = "#0B131F"
 border = "#263852"
 control = "#6F88A8"
+# What stands out over a scene, as a prominent button does.
+highlight = "#FFB866"
 
 # A button at rest: a fill of four stops and its border. Then under the pointer,
 # and pressed.
@@ -372,6 +374,29 @@ button.pressed.2 = "#163254"
 button.pressed.3 = "#102845"
 button.pressed.4 = "#183B63"
 button.pressed.border = "#9CD0FF"
+
+# The one button that goes on, over a scene: its fill, its border and its words.
+button.prominent.1 = "#FFE2B0"
+button.prominent.2 = "#F8B75C"
+button.prominent.3 = "#E8912C"
+button.prominent.4 = "#FFC879"
+button.prominent.border = "#6B3B06"
+button.prominent.text = "#2A1500"
+
+# The chosen part of a segmented choice: its fill, its border and its words.
+segment.chosen.1 = "#A8D3FC"
+segment.chosen.2 = "#8CC4FA"
+segment.chosen.3 = "#6AACF1"
+segment.chosen.4 = "#68AAF0"
+segment.chosen.border = "#9CD0FF"
+segment.chosen.text = "#06121F"
+
+# The ground of a plate, which holds words over a scene that shows through a
+# little: words on it keep 7:1 over any scene. Its edge is a line of the
+# border's color with one of the line's inside it.
+plate.fill = "#0E1828E6"
+plate.border = "#000000BF"
+plate.line = "#AAD2FF3D"
 
 # An item of a list, a tree or a menu under the pointer, and a selected one.
 item.hover.1 = "#1C314F"
@@ -579,6 +604,7 @@ area-border = "#DAE1E9"
 sunken = "#ECF1F6"
 border = "#D4DDE7"
 control = "#6B7989"
+highlight = "#E08A1E"
 
 # A button at rest: a fill of four stops and its border. Then under the pointer,
 # and pressed.
@@ -597,6 +623,24 @@ button.pressed.2 = "#C6E3F5"
 button.pressed.3 = "#9ACDEB"
 button.pressed.4 = "#6BB0D8"
 button.pressed.border = "#2B5E8C"
+
+button.prominent.1 = "#FFE2B0"
+button.prominent.2 = "#F8B75C"
+button.prominent.3 = "#E8912C"
+button.prominent.4 = "#FFC879"
+button.prominent.border = "#6B3B06"
+button.prominent.text = "#2A1500"
+
+segment.chosen.1 = "#E4F2FB"
+segment.chosen.2 = "#C6E3F5"
+segment.chosen.3 = "#9ACDEB"
+segment.chosen.4 = "#6BB0D8"
+segment.chosen.border = "#2B5E8C"
+segment.chosen.text = "#1B1F24"
+
+plate.fill = "#FAFCFEF0"
+plate.border = "#2A4A6880"
+plate.line = "#FFFFFFCC"
 
 # An item of a list, a tree or a menu under the pointer, and a selected one.
 item.hover.1 = "#F6FAFE"
@@ -882,6 +926,7 @@ area-border = "#FFFFFF"
 sunken = "#000000"
 border = "#FFFFFF"
 control = "#FFFFFF"
+highlight = "#FFD166"
 
 # A button at rest: a fill of four stops and its border. Then under the pointer,
 # and pressed.
@@ -900,6 +945,24 @@ button.pressed.2 = "#FFD166"
 button.pressed.3 = "#FFD166"
 button.pressed.4 = "#FFD166"
 button.pressed.border = "#FFD166"
+
+button.prominent.1 = "#FFD166"
+button.prominent.2 = "#FFD166"
+button.prominent.3 = "#FFD166"
+button.prominent.4 = "#FFD166"
+button.prominent.border = "#FFFFFF"
+button.prominent.text = "#000000"
+
+segment.chosen.1 = "#FFD166"
+segment.chosen.2 = "#FFD166"
+segment.chosen.3 = "#FFD166"
+segment.chosen.4 = "#FFD166"
+segment.chosen.border = "#FFD166"
+segment.chosen.text = "#000000"
+
+plate.fill = "#000000"
+plate.border = "#FFFFFF"
+plate.line = "#FFFFFF"
 
 # An item of a list, a tree or a menu under the pointer, and a selected one.
 item.hover.1 = "#000000"

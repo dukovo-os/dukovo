@@ -8,7 +8,7 @@
 use crate::element::{Element, IntoElement};
 use crate::layout::{
     Align, Anchor, Children, Constraints, Inset, Layout, Length, Point, Rect, Size, Space, Vector,
-    grid, grid_auto, layout, row_ends, scroll, spacer,
+    first_fit, grid, grid_auto, layout, row_ends, scroll, spacer,
 };
 use crate::log;
 use crate::widget::probe::{probe, reading};
@@ -89,7 +89,7 @@ fn buttons_of_a_row_share_it_without_the_one_left_out() {
 
 #[test]
 fn padding_by_side_goes_by_the_way_text_runs() {
-    let inset = Inset::of(2.0, Space::Related).start(20.0).bottom(9.0);
+    let inset = Inset::vertical(2.0).horizontal(Space::Related).start(20.0).bottom(9.0);
     let view: E = col![probe(10.0, 10.0).height(Length::Fill).width(Length::Fill)].padding(inset);
     let inside = |env: Env| place(&shown_in(env, &view, 100.0, 50.0), &[0]);
     assert_eq!(inside(Env::for_tests()), rect(20.0, 2.0, 73.0, 39.0));
@@ -102,9 +102,9 @@ fn padding_by_side_goes_by_the_way_text_runs() {
 #[test]
 fn an_inset_is_written_as_the_call_that_makes_it() {
     let written = |inset: Inset| format!("{inset:?}");
-    assert_eq!(written(Space::Margin.into()), written(Inset::of(Space::Margin, Space::Margin)));
+    assert_eq!(written(Space::Margin.into()), written(Inset::from(Space::Margin)));
     assert_eq!(written(4.0.into()), format!("{:?}", crate::layout::Gap::from(4.0)));
-    assert!(written(Inset::of(4.0, 2.0)).starts_with("Inset {"));
+    assert!(written(Inset::vertical(4.0).horizontal(2.0)).starts_with("Inset {"));
 }
 
 #[test]
@@ -127,6 +127,28 @@ fn the_ends_of_a_line_go_beneath_each_other_where_it_has_no_room_for_both() {
         line(100.0, right_to_left())[1..],
         [rect(50.0, 5.0, 50.0, 10.0), rect(0.0, 0.0, 30.0, 20.0)]
     );
+}
+
+#[test]
+fn the_first_version_that_has_room_shows_across_the_whole_width() {
+    let tools = |width: f64| {
+        let ends = |start, end| row![probe(start, 10.0), spacer(), probe(end, 10.0)].spacing(0.0);
+        let versions: [E; 3] = [ends(80.0, 70.0), ends(80.0, 20.0), ends(40.0, 20.0)];
+        shown(&col![first_fit(versions)], width, 100.0)
+    };
+    let placed = |window: &WindowTree| {
+        (0..3).filter(|at| window.window_place(&[0, *at]).is_some()).collect::<Vec<_>>()
+    };
+    let whole = tools(150.0);
+    assert_eq!(placed(&whole), [0]);
+    assert_eq!(place(&whole, &[0, 0, 2]), rect(80.0, 0.0, 70.0, 10.0));
+    let shorter = tools(149.0);
+    assert_eq!(placed(&shorter), [1]);
+    assert_eq!(place(&shorter, &[0, 1, 2]), rect(129.0, 0.0, 20.0, 10.0));
+    assert_eq!(placed(&tools(99.0)), [2]);
+    assert_eq!(placed(&tools(30.0)), [2], "the last one has to do");
+    let none: [E; 0] = [];
+    assert_eq!(place(&shown(&col![first_fit(none)], 50.0, 50.0), &[0]).height(), 0.0);
 }
 
 #[test]
@@ -367,6 +389,18 @@ fn a_button_row_orders_its_buttons_by_the_desktop_style() {
     let window = shown_in(meridian, &view(), 200.0, 10.0);
     assert_eq!(place(&window, &[1]), rect(123.0, 0.0, 30.0, 10.0), "Meridian: the default last");
     assert_eq!(place(&window, &[0]), rect(160.0, 0.0, 40.0, 10.0));
+}
+
+#[test]
+fn buttons_that_do_not_fit_in_a_row_stand_one_under_the_other() {
+    let view = || button_row![probe(60.0, 10.0), None::<E>, probe(50.0, 12.0)];
+    let window = shown(&view(), 117.0, 12.0);
+    assert_eq!(place(&window, &[2]), rect(67.0, 0.0, 50.0, 12.0), "a gap of 7 px fits yet");
+    for style in [DesktopStyle::Horizon, DesktopStyle::Meridian] {
+        let window = shown_in(env(|env| env.style = style), &view(), 116.0, 29.0);
+        assert_eq!(place(&window, &[0]), rect(0.0, 0.0, 116.0, 10.0), "the first is on top");
+        assert_eq!(place(&window, &[2]), rect(0.0, 17.0, 116.0, 12.0));
+    }
 }
 
 #[test]

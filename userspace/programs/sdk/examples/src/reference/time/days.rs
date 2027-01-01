@@ -29,6 +29,10 @@ impl Component for Countdown {
         // ANCHOR_END: Weekday
         col![
             text(format::date(self.start, DateStyle::Full)).heading(),
+            // ANCHOR: full_month_day
+            // The year is plain here, so it is left out.
+            text(t!("countdown-back", day = format::full_month_day(self.start.plus_days(9)))),
+            // ANCHOR_END: full_month_day
             text(t!("countdown-days", days = days_left)),
             weekend.then(|| text(t!("countdown-weekend"))),
         ]

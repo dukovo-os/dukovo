@@ -132,7 +132,8 @@ pub fn for_report(pictures: &Pictures) -> Result<(usize, Vec<report::Picture>)> 
     let new = differing.iter().filter(|one| one.change == Change::New).count();
     let count = new + pictures.count().context(|| "counting the golden pictures".to_string())?;
     let differing = differing.into_iter().map(|one| report::Picture {
-        // One that does not read is not shown.
+        is_new: one.change == Change::New,
+        // One that does not read, or has only a checksum, is not shown.
         before: matches!(one.change, Change::Differs(_)).then_some(one.before),
         name: one.name,
         now: one.now,

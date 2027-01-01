@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Cactus
+sky 0 #5870b0 40 #c88890 70 #d8b070
+disc #d8c878 130 50 13
+poly #a06858 -40 76 20 46 44 46 70 76
+poly #b07860 126 76 146 56 170 56 196 76
+rect #c89860 -2000 74 4000 2000
+rect #b08050 -2000 90 4000 2000
+line #38784c 18 94 86 94 20
+line #38784c 10 94 58 74 58 72 34
+line #38784c 10 94 48 118 46 118 24
+line #58985c 2 90 82 90 18
+line #58985c 2 98 82 98 18
+disc #d86888 94 11 6
+disc #d8c050 94 11 2
+disc #d86888 72 29 4
+disc #d86888 118 19 4
+line #c8c090 2 84 28 80 26
+line #c8c090 2 104 66 108 64
+line #c8c090 2 84 72 80 70
+line #c8c090 2 104 32 108 30
+oval #808080 62 88 10 5
+oval #886858 130 86 8 4

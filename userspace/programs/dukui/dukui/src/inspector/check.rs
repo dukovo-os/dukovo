@@ -16,8 +16,9 @@
 //! and the window, or they do the same;
 //! the keyboard reaches every control that can be used, by focus or by a
 //! shortcut;
-//! and every element that can be dragged has a keyboard twin, a Cut,
-//! Copy or Move To command that does the same (section 16.4). The
+//! every element that can be dragged has a keyboard twin, a Cut,
+//! Copy or Move To command that does the same (section 16.4);
+//! and what a gesture does has another way (`host/other_way.rs`). The
 //! middle three are what switch access, voice control and braille lean
 //! on (section 17.7). Each failure names the element, by its role, its
 //! name or the nearest named element around it, and its place.
@@ -31,6 +32,7 @@ use dukui_render::geometry::Size;
 use reading::tree::{Node, Role as Reader, State, Tree};
 
 use super::read::{as_read, described};
+use crate::host::Lone;
 
 /// The smallest side of a touch target, in logical pixels: what WCAG 2.2
 /// asks for.
@@ -98,6 +100,8 @@ pub(crate) enum Rule {
     Labels,
     /// What can be dragged can be moved by keyboard.
     Drags,
+    /// What a gesture does, something else does too.
+    Gestures,
     /// An app that is refused everything still shows what to do.
     Refused,
     /// A window comes to rest.
@@ -117,6 +121,7 @@ impl Rule {
             Rule::Names => "names",
             Rule::Labels => "labels",
             Rule::Drags => "drags",
+            Rule::Gestures => "gestures",
             Rule::Refused => "refused",
             Rule::Restless => "restless",
         }
@@ -209,6 +214,15 @@ fn failures_of(tree: &Tree, node: &Node) -> Vec<Finding> {
         failures.push(Finding::of(tree, node, Rule::Nameless, wrong));
     }
     failures
+}
+
+/// The drawings, such as a drawn choice's, that nothing describes.
+fn unsaid(tree: &Tree, undescribed: &[u32]) -> Vec<Finding> {
+    let sentence = "is drawn and nothing describes it: `.describe(..)` says what the drawing \
+                    shows beyond the name";
+    let drawn = undescribed.iter().filter_map(|&id| tree.node(id));
+    let wrong = (sentence, "has no description");
+    drawn.map(|node| Finding::of(tree, node, Rule::Nameless, wrong)).collect()
 }
 
 /// The controls that leave a finger too little room: `rooms` holds the
@@ -410,6 +424,30 @@ fn out_of_reach(tree: &Tree, reachable: &[u32], parts: &[u32]) -> Vec<Finding> {
     failures
 }
 
+/// The element of the serial, named `name`, does with `gesture` what nothing
+/// else does.
+fn only_a_gesture((serial, name, gesture): (u64, String, Lone)) -> Finding {
+    let (what, short) = match gesture {
+        Lone::Pan => (
+            format!(
+                "{name} can be taken with the pointer and moved, but the keyboard works on nothing \
+                 there that could do the same: make it a button, or give the canvas that draws it \
+                 `.on_key`"
+            ),
+            "it can be moved with the pointer alone",
+        ),
+        Lone::LongPress => (
+            format!(
+                "{name} does something for a finger that rests on it that no control, menu or \
+                 shortcut the keyboard reaches does"
+            ),
+            "a finger that rests on it does what nothing else does",
+        ),
+    };
+    let (rule, culprit) = (Rule::Gestures, Culprit::Element(serial));
+    Finding { rule, culprit, what, short: short.to_owned() }
+}
+
 /// What the rules are held against beside the window's tree.
 pub(crate) struct Window<'a> {
     pub(crate) tree: &'a Tree,
@@ -432,25 +470,34 @@ pub(crate) struct Window<'a> {
     /// The numbers of the nodes that are rows of a list, a tree or a
     /// table, or cells of a grid.
     pub(crate) rows: &'a [u32],
+    /// The numbers of the nodes that stand for a drawing nothing
+    /// describes.
+    pub(crate) undescribed: &'a [u32],
     /// The serial of each element that drags with no keyboard twin, and
     /// what names it.
     pub(crate) twinless: Vec<(u64, String)>,
+    /// The serial of each element with a gesture that has no other way, what
+    /// names it, and the gesture.
+    pub(crate) gestures: Vec<(u64, String, Lone)>,
 }
 
 /// Every rule `window` breaks, each naming the element and the rule.
 pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
-    let Window { tree, text_size, reachable, parts, rooms, given, alike, rows, twinless } = window;
+    let Window {
+        tree, text_size, reachable, parts, rooms, given, alike, rows, undescribed, ..
+    } = window;
     let mut failures = Vec::new();
     for id in tree.order() {
         if let Some(node) = tree.node(id) {
             failures.extend(failures_of(tree, node));
         }
     }
+    failures.extend(unsaid(tree, undescribed));
     failures.extend(crowded(tree, rooms, reachable, text_size));
     failures.extend(lost_labels(tree, given));
     failures.extend(confusable(tree, rows, alike));
     failures.extend(out_of_reach(tree, reachable, parts));
-    failures.extend(twinless.into_iter().map(|(serial, name)| Finding {
+    failures.extend(window.twinless.into_iter().map(|(serial, name)| Finding {
         rule: Rule::Drags,
         culprit: Culprit::Element(serial),
         what: format!(
@@ -459,6 +506,7 @@ pub(crate) fn check(window: Window<'_>) -> Vec<Finding> {
         ),
         short: "it can be moved by dragging alone".to_owned(),
     }));
+    failures.extend(window.gestures.into_iter().map(only_a_gesture));
     failures
 }
 
@@ -737,6 +785,7 @@ mod tests {
             Names (names),
             Labels (labels),
             Drags (drags),
+            Gestures (gestures),
             Refused (refused),
             Restless (restless),
         }

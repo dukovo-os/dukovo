@@ -53,9 +53,23 @@ pub enum WindowKind {
     /// A window whose title is a document's name, and which shows whether
     /// the document has unsaved changes.
     Document,
-    /// Full screen when it opens, shown straight to the display, with the
-    /// system's help for games while it is in front (section 22.10).
+    /// A game's: it opens full screen, or in a window when it has a
+    /// [`size`](Window::size), and from then on as the person left it
+    /// (section 22.10). [`full_screen_when`](Window::full_screen_when) says
+    /// otherwise.
     Game,
+}
+
+/// What the press that gives a window the keyboard does in it: the click with
+/// which a person comes back from another program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FirstClick {
+    /// What every other press does.
+    #[default]
+    Acts,
+    /// Nothing but that.
+    Ignored,
 }
 
 /// Whether a window opens as a tab of another (section 7.8).
@@ -174,9 +188,12 @@ pub(crate) struct WindowSpec {
     pub(crate) aspect_ratio: Option<f64>,
     pub(crate) keep_above: bool,
     pub(crate) kind: WindowKind,
+    /// Whether it opens full screen, if the app says.
+    pub(crate) full_screen: Option<bool>,
     /// Never saved, as no private window is.
     #[serde(skip)]
     pub(crate) private: bool,
+    pub(crate) first_click: FirstClick,
     pub(crate) extend_glass: bool,
     pub(crate) tabbing: Tabbing,
     /// The group it tabs with; none for the windows of its factory.
@@ -209,6 +226,14 @@ impl WindowSpec {
             ..self
         }
     }
+
+    /// Whether the window opens full screen, where the last one the person
+    /// left was full screen or not as `kept` says. One that is `back` from
+    /// the app's last run is as it was, whatever the app says of a new one.
+    pub(crate) fn opens_full(&self, kept: Option<bool>, back: bool) -> bool {
+        let said = if back { kept.or(self.full_screen) } else { self.full_screen.or(kept) };
+        said.unwrap_or(self.kind == WindowKind::Game && self.size.is_none())
+    }
 }
 
 impl Default for WindowSpec {
@@ -219,8 +244,10 @@ impl Default for WindowSpec {
             max_size: None,
             aspect_ratio: None,
             keep_above: false,
+            full_screen: None,
             kind: WindowKind::Normal,
             private: false,
+            first_click: FirstClick::Acts,
             extend_glass: false,
             tabbing: Tabbing::Automatic,
             tab_group: None,
@@ -310,6 +337,40 @@ impl<C: Component> Window<C> {
     #[must_use]
     pub fn kind(mut self, kind: WindowKind) -> Window<C> {
         self.options.kind = kind;
+        self
+    }
+
+    /// Whether the window opens full screen, for an app that keeps the
+    /// person's choice in its preferences. Without this a game's window opens
+    /// as the person left the last one, and every other in a window. F11 and
+    /// Escape lead out of full screen whatever this says.
+    #[must_use]
+    pub fn full_screen_when(mut self, value: bool) -> Window<C> {
+        self.options.full_screen = Some(value);
+        self
+    }
+
+    /// What the press does that brings the window back from behind another
+    /// program's: [`FirstClick::Ignored`] has it give the window the keyboard
+    /// and nothing else, for a window in which a press in a wrong place costs
+    /// something, as it opens a tile or fires. Every press acts unless this
+    /// says otherwise. A finger's touch is a press.
+    ///
+    /// ```
+    /// # use dukui::prelude::*;
+    /// # #[derive(Commands)]
+    /// # enum BoardCommand {}
+    /// # struct Board;
+    /// # impl Component for Board {
+    /// #     type Command = BoardCommand;
+    /// #     fn view(&self) -> Element<BoardCommand> { text(Text::verbatim("Nine")).into_element() }
+    /// #     fn run(&mut self, _command: BoardCommand, _cx: &mut Cx<Self>) {}
+    /// # }
+    /// let window = Window::new(Board).first_click(FirstClick::Ignored);
+    /// ```
+    #[must_use]
+    pub fn first_click(mut self, does: FirstClick) -> Window<C> {
+        self.options.first_click = does;
         self
     }
 

@@ -79,11 +79,16 @@ impl WindowHost {
                 Effect::NoticeAnswered(answer) => self.answer_notice(app, answer),
                 Effect::Standard(standard) => self.surfaces.chosen = Some(standard),
                 Effect::Details(path) => self.details_chosen = Some(path),
+                Effect::FocusSelf => {
+                    if let Some(path) = self.tree.path_of_serial(serial) {
+                        self.tree.set_focus(Some(path));
+                    }
+                }
                 Effect::FocusChild(index) => {
                     if let Some(mut path) = self.tree.path_of_serial(serial) {
                         path.push(index);
                         self.tree.set_focus(Some(path));
-                        self.tree.show_ring(true);
+                        self.tree.note_led();
                     }
                 }
                 Effect::FocusSibling(index) => {
@@ -92,7 +97,7 @@ impl WindowHost {
                     {
                         path.push(index);
                         self.tree.set_focus(Some(path));
-                        self.tree.show_ring(true);
+                        self.tree.note_led();
                     }
                 }
                 Effect::FocusPage { back, content, title } => {

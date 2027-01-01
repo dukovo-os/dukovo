@@ -1,0 +1,24 @@
+
+
+  This game goes on in a window
+  A game is only in one place at a time.
+
+  Enter brings it here · q quits
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
