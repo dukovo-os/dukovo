@@ -40,11 +40,11 @@ use settings_file::lately::{self, Lately, Note, OfComputer, Who};
 use crate::ai::{Ai, Can, Setting, settings};
 use crate::change::{self, NotSet, Sets};
 use crate::changed::{in_effect, setting_of};
-use crate::key::word_of;
+use crate::key::{Files, word_of};
 use crate::last::Last;
 use crate::pages::Page;
 use crate::search::nearest;
-use crate::store::{FILTER, FILTERS_ON, Store, StoreCommand};
+use crate::store::{FILTER, FILTERS_ON, OnDisk, Store, StoreCommand};
 use crate::whole::{self, Changing};
 use crate::window::Frame;
 
@@ -152,9 +152,10 @@ pub enum SettingsCommand {
         /// What settings.set gave.
         changes: Vec<u64>,
     },
-    /// The files were written, or not, and why.
+    /// The files were written, or not, and why, as the store had counted so
+    /// many changes and readings, and what they hold after it.
     #[command(internal)]
-    Wrote(Result<Vec<u64>, Text>),
+    Wrote(Result<Vec<u64>, Text>, u64, Box<OnDisk>),
     /// The settings of the computer are changed, or not, and why.
     #[command(internal)]
     Allowed(Result<Changing, NotAdministered>),
@@ -375,6 +376,18 @@ impl Clients {
             _ => Who::Person,
         }
     }
+
+    /// Has a thread `write` what a client asked for, and read what the files
+    /// hold after it.
+    fn write(
+        store: &Store,
+        cx: &mut ModelCx<Clients>,
+        write: impl FnOnce(&Files) -> Result<Vec<u64>, Text> + Send + 'static,
+    ) {
+        let (files, stamp) = (store.at().clone(), store.stamp());
+        let work = move || (write(&files), Box::new(OnDisk::of(&files)));
+        cx.spawn_blocking(work, move |(done, read)| SettingsCommand::Wrote(done, stamp, read));
+    }
 }
 
 /// The notes of the calls `calls` of clients whose key is one that `is_of`
@@ -452,7 +465,7 @@ impl Model for Clients {
                     CommandState::gone(t!("client-no-change"))
                 }
             }
-            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {
+            SettingsCommand::Wrote(..) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {
                 CommandState::available()
             }
         }
@@ -491,7 +504,7 @@ impl Model for Clients {
                     Clients::say(its, &from, &to, on);
                 }
             }
-            SettingsCommand::Wrote(_) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {}
+            SettingsCommand::Wrote(..) | SettingsCommand::Allowed(_) | SettingsCommand::Noted => {}
         }
     }
 
@@ -535,13 +548,12 @@ impl Model for Clients {
                     let from = store.value(FILTERS_ON);
                     sets.push(Sets { key: FILTERS_ON, from, to: json!(true) });
                 }
-                let (files, built, who) = (store.at().clone(), store.as_built(), Clients::who(cx));
-                let work = move || {
-                    let noted = change::set_all(&files, &built, &sets, &who).map_err(not_set)?;
+                let (built, who) = (store.as_built(), Clients::who(cx));
+                Clients::write(&store, cx, move |files| {
+                    let noted = change::set_all(files, &built, &sets, &who).map_err(not_set)?;
                     // Nothing is noted where all of it was so before.
                     Ok(call_of(&who).filter(|_| !noted.is_empty()).into_iter().collect())
-                };
-                cx.spawn_blocking(work, SettingsCommand::Wrote);
+                });
             }
             SettingsCommand::SetForEveryone { settings } => {
                 let plan = self.plan(&settings).zip(self.of_computer(&settings));
@@ -566,9 +578,10 @@ impl Model for Clients {
             SettingsCommand::Allowed(Err(why)) => cx.fail(why.reason()),
             SettingsCommand::Noted => {}
             SettingsCommand::Undo { changes } => {
-                let (home, who) = (self.store.get().home().to_owned(), Clients::who(cx));
-                let work = move || {
-                    let notes = Lately::read(&home).ok().and_then(|lately| {
+                let who = Clients::who(cx);
+                Clients::write(&self.store.get(), cx, move |files| {
+                    let home = &files.home;
+                    let notes = Lately::read(home).ok().and_then(|lately| {
                         let is_of = |key: &str| match &who {
                             Who::Client { key: its, .. } => key == its,
                             _ => true,
@@ -578,13 +591,12 @@ impl Model for Clients {
                     // With the same words for one that is another's.
                     let notes = notes.ok_or_else(|| t!("client-no-change"))?;
                     let numbers: Vec<u64> = notes.iter().map(|note| note.number).collect();
-                    match lately::put_back(&home, &numbers, &who, change::now()) {
+                    match lately::put_back(home, &numbers, &who, change::now()) {
                         Ok(done) if done.back.is_empty() => Err(t!("client-changed-since")),
                         Ok(_) => Ok(Vec::new()),
                         Err(_) => Err(t!("client-no-change")),
                     }
-                };
-                cx.spawn_blocking(work, SettingsCommand::Wrote);
+                });
             }
             SettingsCommand::Show { setting } => {
                 let Some((page, row)) = self.offered(&setting).map(|its| (its.page, its.row))
@@ -594,8 +606,9 @@ impl Model for Clients {
                 cx.send(&self.store, StoreCommand::Lead(page, row));
                 cx.open_window(Frame::window(self.store.clone(), Shared::<Last>::of_app()));
             }
-            SettingsCommand::Wrote(done) => {
-                cx.send(&self.store, StoreCommand::Reread);
+            SettingsCommand::Wrote(done, stamp, read) => {
+                // Before the answer, after which the client may ask for it.
+                cx.send(&self.store, StoreCommand::Heard(stamp, read));
                 match done {
                     Ok(changes) => cx.reply(ClientChange { changes }),
                     Err(why) => cx.fail(why),

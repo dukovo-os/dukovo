@@ -30,8 +30,7 @@ returns = "client-change"
 card-leaves-out = ["changes"]
 
 [internal.wrote]
-args = [{ name = "value", type = "result", of = { type = "list", of = "u64" } }]
-value = "value"
+args = [{ name = "0", type = "result", of = { type = "list", of = "u64" } }, { name = "1", type = "u64" }, { name = "2", type = "native" }]
 
 [internal.allowed]
 args = [{ name = "value", type = "native" }]

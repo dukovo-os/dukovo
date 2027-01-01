@@ -59,6 +59,12 @@ impl Running {
         self.app.run(WindowCommand::Store(command));
     }
 
+    /// Has the store take what the files hold, as after a client's change.
+    pub(crate) fn reads_again(&mut self) {
+        let (stamp, read) = (self.store.get().stamp(), OnDisk::of(self.store.get().at()));
+        self.run(StoreCommand::Heard(stamp, Box::new(read)));
+    }
+
     fn value(&self, key: Key) -> Value {
         self.store.get().value(key)
     }
@@ -69,6 +75,32 @@ pub(crate) fn another_sets(folder: &Folder, key: Key, value: &Value) {
     let (group, name) = key.path();
     let file = folder.files().personal(key.file()).to_owned();
     change(&file, |text| with(text, group.as_slice(), name, value).map(Some)).unwrap();
+}
+
+/// A client that hears that its change was made asks for it at once.
+#[test]
+fn what_was_written_for_a_client_is_there_before_the_files_are_read_again() {
+    let folder = Folder::with("", "");
+    let mut running = Running::on(&folder);
+    another_sets(&folder, SIZE, &json!(48));
+    running.reads_again();
+    assert_eq!(running.value(SIZE), json!(48));
+}
+
+/// The person, or the desktop, may change the file again while a client's
+/// change is on its way: what the store read of that is newer.
+#[test]
+fn what_was_read_for_a_client_does_not_stay_where_the_files_changed_since() {
+    let folder = Folder::with("", "");
+    let mut running = Running::on(&folder);
+    another_sets(&folder, SIZE, &json!(48));
+    let (stamp, read) = (running.store.get().stamp(), OnDisk::of(running.store.get().at()));
+    another_sets(&folder, SIZE, &json!(56));
+    running.reads_again();
+    assert_eq!(running.value(SIZE), json!(56));
+    running.run(StoreCommand::Heard(stamp, Box::new(read)));
+    running.app.settle();
+    assert_eq!(running.value(SIZE), json!(56));
 }
 
 #[test]

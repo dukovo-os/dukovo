@@ -698,6 +698,29 @@ test('a yes is said with when it was given, and Take away takes it from the pers
   assert.deepEqual(app.ran('apps.revoke-machine'), [{ id: 'org.python.python', permission: ACCESS }]);
 });
 
+test('the notice that a permission is gone goes once it is allowed again', async (context) => {
+  const root = {
+    said: 'allow', since: NOW / 1000, id: 'org.python.python', name: 'Python', list: 'aa11', warning: true, asks_to: 'run',
+  };
+  const app = await openPython(context, { root, session: { kinds: [] } });
+  const shown = [];
+  app.view.notice = (words, { kind }) => {
+    shown.push([words, kind]);
+    return () => shown.pop();
+  };
+  root.said = 'never';
+  await app.press(control(app.fact('Permissions'), `take-machine-${ACCESS}`));
+  assert.deepEqual(shown, [['Python no longer has the permission.', 'ok']]);
+
+  await app.press(control(app.fact('Permissions'), `allow-machine-${ACCESS}`));
+  app.dialog().querySelector('input').value = 'open sesame';
+  root.said = 'allow';
+  await app.submit();
+  assert.ok(app.asked.some(([path]) => path === '/api/1/permissions/answer'));
+  assert.ok(control(app.fact('Permissions'), `take-machine-${ACCESS}`));
+  assert.deepEqual(shown, []);
+});
+
 test('a reader answers for their own account and is shown nothing of the machine\'s', async (context) => {
   const app = await openPython(context, { session: { admin: false } });
   assert.ok(control(app.fact('Permissions'), `allow-mine-${ACCESS}`));

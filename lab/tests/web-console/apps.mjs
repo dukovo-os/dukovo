@@ -164,6 +164,14 @@ const rowOf = (page, id) => page.locator(".apps-list tbody tr").filter({ has: pa
 /** What the key in hand does, by its `data-action`: the panel's buttons say what they do. */
 const focusedAction = (page) => page.evaluate(() => document.activeElement?.getAttribute("data-action") ?? "");
 
+/** Waits until the keyboard is on the button that does `action`: the page puts it there a moment after the dialog is gone or the panel is drawn again. */
+async function keyboardOn(page, action, after) {
+  const there = await page
+    .waitForFunction((wanted) => document.activeElement?.getAttribute("data-action") === wanted, action, { timeout: 5_000 })
+    .then(() => true, () => false);
+  ensure(there, `the keyboard is on ${JSON.stringify(await focusedAction(page))} after ${after}`);
+}
+
 /** The panel's rows of facts, by their names: `{Service: "nginx · Running, starts at boot", ...}`; a fact that is not there is not a member. */
 const factsOf = (page) =>
   panel(page).locator("dl.rows").evaluate((dl) => {
@@ -371,7 +379,7 @@ async function removeIsAsked(t, page, info) {
   await lookAll(t, page, "apps-remove");
   await cancelOf(dialog).click();
   await t.gone(dialog);
-  ensure((await focusedAction(page)) === "remove", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Cancel, not on Remove…`);
+  await keyboardOn(page, "remove", "Cancel, not on Remove…");
 }
 
 /** The data goes only when the app's name is typed: with none and with a wrong one, nothing is sent. */
@@ -424,7 +432,7 @@ async function holdAndRelease(t, page, info) {
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await t.gone(dialog);
   ensure((await readApp(page, info.id)).held !== true, `${info.id} was held by Cancel`);
-  ensure((await focusedAction(page)) === "hold", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Cancel, not on Hold`);
+  await keyboardOn(page, "hold", "Cancel, not on Hold");
 
   // The reason goes with the hold.
   dialog = await opensDialog(t, page, button(page, `Hold at ${info.version}`), title);
@@ -441,7 +449,7 @@ async function holdAndRelease(t, page, info) {
   ensure((await readApp(page, info.id)).held === true, `${info.id} is not held on the machine`);
   const listed = (await readApps(page)).find((bundle) => bundle.id === info.id);
   ensure(listed?.held_reason === REASON, `${ROUTES.list} says ${JSON.stringify(listed?.held_reason)} of why ${info.id} is held`);
-  ensure((await focusedAction(page)) === "hold", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Hold, not on the button that now releases`);
+  await keyboardOn(page, "hold", "Hold, not on the button that now releases");
   // The Hold row says since when, by whom and why.
   const facts = await factsOf(page);
   ensure(new RegExp(`^Held at ${info.version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} since .+ by \\S+: "${REASON}"$`).test(facts.Hold ?? ""), `the Hold row says ${JSON.stringify(facts.Hold)}`);
@@ -491,7 +499,7 @@ async function tonightAndNot(t, page, bundles) {
   await t.see(panel(page).getByText(/^Installs tonight, between /));
   await pressAndAnswer(t, page, button(page, "Not tonight"), pathOf(ROUTES.notTonight, info.id));
   await t.see(button(page, "Tonight"));
-  ensure((await focusedAction(page)) === "tonight", `the keyboard is on ${JSON.stringify(await focusedAction(page))} after Not tonight, not on Tonight`);
+  await keyboardOn(page, "tonight", "Not tonight, not on Tonight");
   const taken = (await readApps(page)).find((one) => one.id === info.id);
   ensure(taken.tonight == null, `${info.id} still installs tonight after Not tonight`);
   // Every update at once is the route of the Updates page's Install tonight.

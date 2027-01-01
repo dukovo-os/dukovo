@@ -23,7 +23,9 @@ export function makePermissions(view, act, focus) {
   // again after a change here: each read starts a program.
   let machine = null;
   let info = null;
-  const line = h('div', {});
+  const line = h('div', { class: 'apps-permission' });
+  // Closes the notice of what was taken away, which a yes outdates.
+  let closeNotice = null;
 
   function answerOf({ whose, permission, who, said, ms }) {
     const key = `${whose}-${permission}`;
@@ -36,7 +38,7 @@ export function makePermissions(view, act, focus) {
     const take = h('button', { class: 'btn link small', type: 'button', 'data-action': `take-${key}` }, 'Take away');
     onPress(take, () => takeAway(take, whose, permission));
     const action = whose === 'machine' ? 'apps.revoke-machine' : 'apps.revoke';
-    return [h('div', {}, words, ' ', take), view.api.inline(action, { id: info.id, permission })];
+    return [h('div', {}, words, h('span', { class: 'apps-gap' }, ' '), take), view.api.inline(action, { id: info.id, permission })];
   }
 
   function paintMachine(answer) {
@@ -59,16 +61,22 @@ export function makePermissions(view, act, focus) {
 
   async function ask(whose, permission) {
     const { askPermission } = await import('../../permission.js');
-    if (await askPermission(view, { whose, id: info.id, permission, name: info.name })) await changed(whose, permission, 'take');
-    else focus(`allow-${whose}-${permission}`);
+    if (await askPermission(view, { whose, id: info.id, permission, name: info.name })) {
+      closeNotice?.();
+      await changed(whose, permission, 'take');
+    } else {
+      focus(`allow-${whose}-${permission}`);
+    }
   }
 
   async function takeAway(button, whose, permission) {
     const words = `take a permission of ${info.name} away`;
     if (whose === 'machine' && !(await act.unlock(words))) return;
     const call = { action: whose === 'machine' ? 'apps.revoke-machine' : 'apps.revoke', args: { id: info.id, permission } };
-    const done = `${info.name} no longer has the permission.`;
-    if ((await act.run(call, button, { unlock: words, done, busy: 'Taking it away…' })).ok) await changed(whose, permission, 'allow');
+    const { ok, result } = await act.run(call, button, { unlock: words, done: '', busy: 'Taking it away…' });
+    if (!ok) return;
+    if (result?.changed !== false) closeNotice = view.notice(`${info.name} no longer has the permission.`, { kind: 'ok' });
+    await changed(whose, permission, 'allow');
   }
 
   return (next, admin) => {
@@ -80,7 +88,7 @@ export function makePermissions(view, act, focus) {
         if (machine === null) readMachine();
         else machine.then(paintMachine);
       }
-      return h('div', {},
+      return h('div', { class: 'apps-permission' },
         h('b', {}, title),
         answerOf({ whose: 'mine', permission: name, who: `You (${view.session.name})`, said: grant?.said, ms: Date.parse(grant?.since) }),
         forMachine && line);

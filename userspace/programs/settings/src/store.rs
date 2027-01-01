@@ -192,8 +192,9 @@ pub enum StoreCommand {
     PutBack(Vec<u64>),
     /// They were put back, or some were not, or why none was.
     WentBack(Result<lately::PutBack, String>),
-    /// The files were written for an AI client, and are to be read.
-    Reread,
+    /// The files were written for an AI client as this many changes and
+    /// readings had been, and hold this.
+    Heard(u64, Box<OnDisk>),
     /// An AI client leads the person to this row of this page.
     Lead(&'static str, &'static str),
     /// The window is there.
@@ -227,7 +228,7 @@ impl Commands for StoreCommand {
             StoreCommand::Noted(_) => "store.noted",
             StoreCommand::PutBack(_) => "store.put-back",
             StoreCommand::WentBack(_) => "store.went-back",
-            StoreCommand::Reread => "store.reread",
+            StoreCommand::Heard(..) => "store.heard",
             StoreCommand::Lead(..) => "store.lead",
             StoreCommand::Arrived => "store.arrived",
         }
@@ -330,7 +331,7 @@ pub struct OnDisk {
 
 impl OnDisk {
     /// Reads every file. It waits for the disk.
-    fn of(files: &Files) -> OnDisk {
+    pub(crate) fn of(files: &Files) -> OnDisk {
         // What cannot be read is as if it were not there. The program that
         // the file is for says it in the system's log, and a change of it
         // here says why it cannot be made.
@@ -1083,6 +1084,17 @@ impl Store {
         }
     }
 
+    /// Takes what the files held once a client's change was written, at once:
+    /// the client may ask for it as soon as it hears that it is done.
+    fn heard(&mut self, stamp: u64, read: OnDisk, now: DateTime) {
+        // What was changed or read since the count stood at `stamp` may be newer.
+        self.stale |= stamp != self.stamp || !self.is_at_rest();
+        if self.is_at_rest() {
+            self.see_unnoted(&read.lately, &read.personal, now);
+            self.take(read);
+        }
+    }
+
     /// Has the thread wait on the files. It ends when they cannot be waited
     /// on; what changes elsewhere then shows after the next change here.
     fn wait(&mut self) {
@@ -1261,7 +1273,7 @@ impl Model for Store {
                 self.went_back(done);
                 self.stale = true;
             }
-            StoreCommand::Reread => self.stale = true,
+            StoreCommand::Heard(stamp, read) => self.heard(stamp, *read, cx.now()),
             StoreCommand::Lead(page, row) => self.led = Some((page, row)),
             StoreCommand::Arrived => self.led = None,
         }

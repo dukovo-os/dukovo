@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 use std::io::{Read, Write};
+use std::net::Shutdown;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
@@ -103,11 +104,13 @@ fn an_app_whose_parser_ended_gets_another_but_not_without_end() {
 #[test]
 fn one_program_does_not_take_the_places_of_all() {
     let coded = Coded::new("many", PATIENCE);
-    let mut apps: Vec<UnixStream> = (0..4).map(|_| coded.connect()).collect();
+    let apps: Vec<UnixStream> = (0..4).map(|_| coded.connect()).collect();
     // The answer says that it was taken in.
     assert!(parser(&apps[3]).is_some());
     ends(&coded.connect());
-    apps.pop();
+    // Closed, it would stay open while another test starts a parser: fork(2)
+    // gives that all descriptors until it is cat(1).
+    apps[3].shutdown(Shutdown::Both).unwrap();
     // It hears that one is gone before it takes in another.
     assert!(parser(&coded.connect()).is_some());
 }

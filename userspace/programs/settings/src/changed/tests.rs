@@ -42,7 +42,7 @@ fn a_change_that_nobody_noted_has_no_name() {
     running.run(set(HIDE, json!(true)));
     running.app.settle();
     another_sets(&folder, SIZE, &json!(48));
-    running.run(StoreCommand::Reread);
+    running.reads_again();
     running.app.settle();
     let person = "You: Hide it until I need it: off to on";
     assert_eq!(said(&running), [person], "whoever did it has a moment to say so");
@@ -60,7 +60,7 @@ fn a_change_that_is_noted_within_a_moment_is_whose_it_is() {
     let folder = Folder::with("", "");
     let mut running = Running::on(&folder);
     another_sets(&folder, SIZE, &json!(48));
-    running.run(StoreCommand::Reread);
+    running.reads_again();
     running.app.settle();
     let after = std::fs::read_to_string(&folder.files().desktop.1).unwrap();
     let app = Who::App("org.example.desk".into());
@@ -123,7 +123,7 @@ fn what_no_words_say_is_said_to_be_changed() {
     let folder = Folder::with("", "");
     let mut running = Running::on(&folder);
     another_sets(&folder, FAVORITES, &json!([]));
-    running.run(StoreCommand::Reread);
+    running.reads_again();
     running.app.settle();
     running.app.advance(LATER);
     let line = lines(&running.store.get()).remove(0);
@@ -152,7 +152,7 @@ fn a_setting_of_the_computer_is_said_with_the_administrator_who_allowed_it() {
     let person = Who::Administrator { is_person: true };
     let lid = with_now(&running.store.get(), sets("power.lid-close", "lock"));
     Changing::new(&running.store.get(), person, lid).note();
-    running.run(StoreCommand::Reread);
+    running.reads_again();
     running.app.settle();
     let said = said(&running);
     assert_eq!(said[1], "An administrator: Time zone: Europe/Berlin to Asia/Tokyo");
