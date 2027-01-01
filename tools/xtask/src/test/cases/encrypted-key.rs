@@ -33,12 +33,15 @@ pub const CASE: Case = Case {
     reboot: true,
     image: TestImage::Live,
     cpu_model: None,
-    // The stick's boot has the port too, with nothing plugged into it.
+    // The key's own controller, as the start from the disk has no stick's.
+    // The stick's boot has it too, with nothing plugged into it.
     qemu: &[
         "-chardev",
         SECURITY_KEY_LINE,
         "-device",
-        "usb-redir,chardev=securitykey,bus=xhci.0,port=2",
+        "qemu-xhci,id=keys",
+        "-device",
+        "usb-redir,chardev=securitykey,bus=keys.0,port=2",
     ],
     script: install,
     disks: &[target("")],
