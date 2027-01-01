@@ -14,7 +14,18 @@
 //!
 //! Each error is authd's answer, which says what to do. authd's own log
 //! says when a keyring opens and closes, and why one did not open.
+//!
+//! What an entry is (its kind and details, ADR 0986) is in [`items`], the
+//! codes that change in [`code`], SSH keys in [`ssh`], and the forms that
+//! Python's `keyring` command has, which pip and twine call, in
+//! [`python`].
 
+mod code;
+mod items;
+mod python;
+mod ssh;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, IsTerminal, Read, Write};
 
@@ -27,12 +38,85 @@ use crate::prompt;
 use crate::util::{self, Fail, fail, usage};
 
 /// How it is used.
-const HELP: &str = "Usage: keyring set NAME\n       \
-                    keyring get NAME\n       \
-                    keyring list\n       \
-                    keyring remove NAME\n       \
-                    keyring unlock\n       \
-                    keyring lock";
+const HELP: &str = "Usage: keyring set NAME
+       keyring add KIND NAME [--user USER] [--site SITE]
+       keyring get NAME
+       keyring list [--kind KIND] [--json]
+       keyring show NAME [--secret]
+       keyring history NAME [--secret]
+       keyring code NAME
+       keyring remove NAME
+       keyring ssh new NAME
+       keyring ssh add FILE [--name NAME]
+       keyring ssh public NAME
+       keyring get SERVICE USER
+       keyring set SERVICE USER
+       keyring del SERVICE USER
+       keyring unlock
+       keyring lock
+
+A secret is typed unseen at a terminal, or read from standard input.
+The kinds: secret, password, passkey, ssh-key, openpgp-key, wifi,
+certificate, note and one-time-code.";
+
+/// What one subcommand's words were.
+#[derive(Default)]
+struct Words {
+    operands: Vec<String>,
+    /// The options with a value, by their names.
+    values: BTreeMap<String, String>,
+    /// The options without one.
+    given: BTreeSet<String>,
+}
+
+impl Words {
+    /// The rest of `args`: operands, the options `valued`, which take a
+    /// value, and `plain`, which take none.
+    fn read(args: &mut Args, valued: &[&str], plain: &[&str]) -> Result<Words, Fail> {
+        let mut words = Words::default();
+        while let Some(arg) = args.next()? {
+            match arg {
+                Arg::Long(long) if valued.contains(&long.as_str()) => {
+                    let value = text(args.value()?)?;
+                    words.values.insert(long, value);
+                }
+                Arg::Long(long) if plain.contains(&long.as_str()) => {
+                    words.given.insert(long);
+                }
+                Arg::Operand(operand) => words.operands.push(text(operand)?),
+                other => return Err(args.unknown(&other)),
+            }
+        }
+        Ok(words)
+    }
+
+    /// Exactly `N` operands, `what` being what is asked for if not.
+    fn operands<const N: usize>(&self, what: &str) -> Result<[&str; N], Fail> {
+        let operands: Vec<&str> = self.operands.iter().map(String::as_str).collect();
+        operands.try_into().map_err(|_| usage(format!("{what}\n{HELP}")))
+    }
+
+    /// One operand, an entry's name.
+    fn name(&self) -> Result<&str, Fail> {
+        let [name] = self.operands("which entry?")?;
+        checked(name)
+    }
+}
+
+fn text(word: OsString) -> Result<String, Fail> {
+    word.into_string().map_err(|_| fail("a name or an option's value is not text".into()))
+}
+
+/// `name`, if it may be an entry's.
+fn checked(name: &str) -> Result<&str, Fail> {
+    if request::keyring_name(name) {
+        return Ok(name);
+    }
+    Err(fail(format!(
+        "an entry's name is 1 to {} bytes of text, with no control characters",
+        request::KEYRING_NAME_MAX
+    )))
+}
 
 /// keyring(1).
 pub fn main(args: &mut Args) -> Result<i32, Fail> {
@@ -43,38 +127,36 @@ pub fn main(args: &mut Args) -> Result<i32, Fail> {
                 Ok(0)
             }
             Some(other) => Err(args.unknown(&other)),
-            None => Err(usage(format!("which? set, get, list, remove, unlock or lock\n{HELP}"))),
+            None => Err(usage(format!("which command?\n{HELP}"))),
         };
     };
     match subcommand.to_str() {
-        Some("set") => set(&name(args)?),
-        Some("get") => get(&name(args)?),
-        Some("list") => none(args).and_then(|()| list()),
-        Some("remove") => remove(&name(args)?),
+        Some("set") => {
+            let words = Words::read(args, &[], &[])?;
+            match words.operands.len() {
+                2 => python::set(&words),
+                _ => set(words.name()?),
+            }
+        }
+        Some("get") => {
+            let words = Words::read(args, &[], &[])?;
+            match words.operands.len() {
+                2 => python::get(&words),
+                _ => get(words.name()?),
+            }
+        }
+        Some("del") => python::del(&Words::read(args, &[], &[])?),
+        Some("add") => items::add(&Words::read(args, &["user", "site"], &[])?),
+        Some("list") => items::list(&Words::read(args, &["kind"], &["json"])?),
+        Some("show") => items::show(&Words::read(args, &[], &["secret"])?),
+        Some("history") => items::history(&Words::read(args, &[], &["secret"])?),
+        Some("code") => code::main(Words::read(args, &[], &[])?.name()?),
+        Some("ssh") => ssh::main(args),
+        Some("remove") => remove(Words::read(args, &[], &[])?.name()?),
         Some("unlock") => none(args).and_then(|()| unlock()),
         Some("lock") => none(args).and_then(|()| lock()),
         _ => Err(usage(format!("no such command: {}\n{HELP}", subcommand.to_string_lossy()))),
     }
-}
-
-/// The one operand, an entry's name.
-fn name(args: &mut Args) -> Result<String, Fail> {
-    let mut name: Option<OsString> = None;
-    while let Some(arg) = args.next()? {
-        match arg {
-            Arg::Operand(operand) if name.is_none() => name = Some(operand),
-            other => return Err(args.unknown(&other)),
-        }
-    }
-    let name = name.ok_or_else(|| usage(format!("which entry?\n{HELP}")))?;
-    let name = name.into_string().map_err(|_| fail("an entry's name is text".into()))?;
-    if !request::keyring_name(&name) {
-        return Err(fail(format!(
-            "an entry's name is 1 to {} bytes of text, with no control characters",
-            request::KEYRING_NAME_MAX
-        )));
-    }
-    Ok(name)
 }
 
 /// No operands.
@@ -95,8 +177,17 @@ fn answered(answer: Answer) -> Result<String, Fail> {
 
 /// `keyring set NAME`: keeps a secret, typed or from the standard input.
 fn set(name: &str) -> Result<i32, Fail> {
+    let secret = new_secret(&format!("Secret for {name}: "))?;
+    let answer = ask(&Request::KeyringSet { name: name.into(), secret });
+    answered(answer?)?;
+    Ok(0)
+}
+
+/// A secret to keep: typed unseen after `question` at a terminal, or whole
+/// from the standard input.
+fn new_secret(question: &str) -> Result<Vec<u8>, Fail> {
     let mut secret = if prompt::interactive() {
-        match prompt::ask(&format!("Secret for {name}: "), false) {
+        match prompt::ask(question, false) {
             Ok(prompt::Answer::Line(line)) => line,
             Ok(prompt::Answer::Stopped) => return Err(fail("stopped; nothing kept".into())),
             Err(err) => return Err(util::failed(&"the terminal", err)),
@@ -111,9 +202,7 @@ fn set(name: &str) -> Result<i32, Fail> {
             request::KEYRING_SECRET_MAX
         )));
     }
-    let answer = ask(&Request::KeyringSet { name: name.into(), secret });
-    answered(answer?)?;
-    Ok(0)
+    Ok(secret)
 }
 
 /// The secret on the standard input, whole, without its last newline.
@@ -143,15 +232,6 @@ fn get(name: &str) -> Result<i32, Fail> {
     let written = out.write_all(&secret).and_then(|()| out.flush());
     wipe(&mut secret);
     written.map_err(|err| util::failed(&"standard output", err))?;
-    Ok(0)
-}
-
-/// `keyring list`: the entries' names, a line each.
-fn list() -> Result<i32, Fail> {
-    let names = answered(ask(&Request::KeyringList)?)?;
-    for name in names.split('\t').filter(|name| !name.is_empty()) {
-        println!("{name}");
-    }
     Ok(0)
 }
 

@@ -2677,8 +2677,13 @@ impl Authd {
             None => (SSH_TERMINAL.to_string(), None),
         };
         let tty_path = terminal.is_some().then(|| format!("/dev/{tty}"));
-        let env =
+        let mut env =
             signin::ssh_environment(user, term, tty_path.as_deref(), asked.connection, &language);
+        // A client that forwards its agent is offered that one.
+        if let Some(agent) = signin::forwarded_agent(user, asked.language) {
+            env.retain(|setting| !setting.starts_with("SSH_AUTH_SOCK="));
+            env.push(agent.clone());
+        }
         // On a terminal, a shell's session first shows the last sign-in,
         // the wrong passwords since, and what happened while they were
         // away, as a console's does.

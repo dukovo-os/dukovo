@@ -54,6 +54,8 @@ pub struct Channel {
     pub pty: Option<pty::Asked>,
     /// The client's language settings, as `NAME=value`.
     pub language: Vec<String>,
+    /// The socket for its forwarded agent, which the session is to name.
+    pub agent: Option<String>,
     /// The session, once it runs.
     pub running: Option<Running>,
 }
@@ -188,7 +190,12 @@ pub async fn start(
         proof: who.proof.clone(),
         term: channel.pty.as_ref().map_or_default(|p| p.term.clone()),
         run,
-        language: channel.language.clone(),
+        language: channel
+            .language
+            .iter()
+            .cloned()
+            .chain(channel.agent.iter().map(|socket| format!("SSH_AUTH_SOCK={socket}")))
+            .collect(),
     };
     let fds: Vec<BorrowedFd<'_>> = given.iter().map(AsFd::as_fd).collect();
     let (answer, asked) = authd::ask(&request, &fds).await?;

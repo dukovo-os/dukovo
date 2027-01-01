@@ -396,6 +396,32 @@ impl Connection {
         Some(who.name.clone())
     }
 
+    /// Who signed in, if the settings let them forward their agent: if
+    /// not, why is logged. A helper and Rescue's menu have none.
+    fn may_forward_agent(&self) -> Option<String> {
+        let who = self.signed_in.as_ref()?;
+        if rescue::is_rescue() || !self.settings.agent_forwarding {
+            eprintln!(
+                "sshd: refused to forward the agent of {} from {}: {}",
+                who.name,
+                self.from,
+                if rescue::is_rescue() { "Rescue" } else { "AllowAgentForwarding" }
+            );
+            return None;
+        }
+        Some(who.name.clone())
+    }
+
+    /// The socket the connection's forwarder listens on for the client's
+    /// agent.
+    async fn agent_socket(&mut self, handle: Handle) -> Result<String, String> {
+        let forwarding = self.forwarding(handle).await.ok_or("no forwarder")?;
+        match tokio::time::timeout(LISTEN_TIME, forwarding.agent()).await {
+            Ok(listened) => listened,
+            Err(_) => Err("the forwarder did not answer".into()),
+        }
+    }
+
     /// The channel `id`, if it is one of ours and its session has not
     /// started.
     fn unstarted(&mut self, id: ChannelId) -> Option<&mut session::Channel> {
@@ -695,6 +721,24 @@ impl server::Handler for Connection {
             }
             _ => Ok(false),
         }
+    }
+
+    async fn agent_request(&mut self, id: ChannelId, session: &mut Session) -> Result<bool, Error> {
+        let wanted = self.unstarted(id).is_some();
+        if let Some(name) = wanted.then(|| self.may_forward_agent()).flatten() {
+            match self.agent_socket(session.handle()).await {
+                Ok(socket) => {
+                    if let Some(channel) = self.unstarted(id) {
+                        channel.agent = Some(socket);
+                    }
+                    session.channel_success(id)?;
+                    return Ok(true);
+                }
+                Err(why) => eprintln!("sshd: cannot forward the agent of {name}: {why}"),
+            }
+        }
+        session.channel_failure(id)?;
+        Ok(false)
     }
 
     async fn channel_open_session(

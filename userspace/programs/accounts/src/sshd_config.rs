@@ -60,6 +60,9 @@ pub struct Settings {
     pub allow_groups: Vec<String>,
     /// Which ports a client may forward (AllowTcpForwarding, ADR 0349).
     pub forwarding: Forwarding,
+    /// Whether a client may forward its SSH agent
+    /// (AllowAgentForwarding): yes, as OpenSSH's.
+    pub agent_forwarding: bool,
     /// Where a port forwarded from here to the client listens
     /// (GatewayPorts).
     pub gateway_ports: GatewayPorts,
@@ -101,6 +104,7 @@ impl Default for Settings {
             deny_groups: Vec::new(),
             allow_groups: Vec::new(),
             forwarding: Forwarding::Yes,
+            agent_forwarding: true,
             gateway_ports: GatewayPorts::No,
         }
     }
@@ -204,6 +208,7 @@ pub fn parse(text: &str) -> Result<Settings, Vec<Mistake>> {
     let mut settings = Settings::default();
     let (mut passwords, mut keys) = (None, None);
     let (mut forwarding, mut gateway_ports) = (None, None);
+    let mut agent_forwarding = None;
     let mut mistakes = Vec::new();
     for (number, line) in text.lines().enumerate() {
         let line_number = number + 1;
@@ -240,6 +245,10 @@ pub fn parse(text: &str) -> Result<Settings, Vec<Mistake>> {
             .map(|value| {
                 forwarding.get_or_insert(value);
             }),
+            "allowagentforwarding" => choice(&keyword, &values, &[("yes", true), ("no", false)])
+                .map(|value| {
+                    agent_forwarding.get_or_insert(value);
+                }),
             "gatewayports" => choice(
                 &keyword,
                 &values,
@@ -278,6 +287,7 @@ pub fn parse(text: &str) -> Result<Settings, Vec<Mistake>> {
     settings.passwords = passwords.unwrap_or(settings.passwords);
     settings.keys = keys.unwrap_or(settings.keys);
     settings.forwarding = forwarding.unwrap_or(settings.forwarding);
+    settings.agent_forwarding = agent_forwarding.unwrap_or(settings.agent_forwarding);
     settings.gateway_ports = gateway_ports.unwrap_or(settings.gateway_ports);
     Ok(settings)
 }
@@ -433,9 +443,10 @@ impl Settings {
         };
         let mut text = format!(
             "PasswordAuthentication {}\nPubkeyAuthentication {}\nAllowTcpForwarding \
-             {forwarding}\nGatewayPorts {gateway_ports}\n",
+             {forwarding}\nAllowAgentForwarding {}\nGatewayPorts {gateway_ports}\n",
             yes(self.passwords),
-            yes(self.keys)
+            yes(self.keys),
+            yes(self.agent_forwarding)
         );
         for (keyword, list) in [
             ("DenyUsers", &self.deny_users),
