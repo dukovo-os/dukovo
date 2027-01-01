@@ -5,6 +5,8 @@
 //! command chaining, and GET RESPONSE for what does not fit. Over T=0 a
 //! command carries data one way only, so a response to data is fetched.
 
+use zeroize::Zeroizing;
+
 use crate::piv::Piv;
 
 /// The most data a chain of commands gathers.
@@ -88,7 +90,7 @@ fn parse(apdu: &[u8]) -> Option<Command<'_>> {
 pub struct Card {
     piv: Piv,
     /// The head and data of a chain of commands so far.
-    chain: Option<([u8; 3], Vec<u8>)>,
+    chain: Option<([u8; 3], Zeroizing<Vec<u8>>)>,
     /// What of a response is still to be fetched.
     pending: Vec<u8>,
 }
@@ -147,17 +149,17 @@ impl Card {
     }
 
     /// The whole data of a command, or `None` while its chain goes on.
-    fn chained(&mut self, command: &Command<'_>) -> Result<Option<Vec<u8>>, u16> {
+    fn chained(&mut self, command: &Command<'_>) -> Result<Option<Zeroizing<Vec<u8>>>, u16> {
         let head = [command.instruction, command.p1, command.p2];
         let mut data = match self.chain.take() {
             Some((begun, data)) if begun == head => data,
             Some(_) => return Err(sw::CHAIN_BROKEN),
-            None => Vec::new(),
+            None => Zeroizing::default(),
         };
         if data.len() + command.data.len() > CHAIN_MAX && command.class & 0x10 != 0 {
             return Err(sw::NO_SPACE);
         }
-        data.extend(command.data);
+        data.extend_from_slice(command.data);
         if command.class & 0x10 == 0 {
             return Ok(Some(data));
         }

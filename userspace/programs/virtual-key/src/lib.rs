@@ -40,7 +40,8 @@ use hid::Hid;
 pub enum Level {
     /// Whole APDUs of at most 255 bytes of data.
     ShortApdu,
-    /// Whole APDUs of either length.
+    /// Whole APDUs of either length. Its messages are no longer than they
+    /// must be, 271 bytes, so that a longer APDU or response goes in parts.
     ExtendedApdu,
     /// The protocol data units of T=0.
     TpduT0,
