@@ -22,8 +22,8 @@ use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use radix_block::mem::{self, CachePage, KVec};
 use radix_block::{
-    BlockDevice, DeviceRef, Error, Health, Info, Page, SECTOR, Segment, SegmentMut, SelfTest,
-    SelfTestState, Write, check, check_discard,
+    BlockDevice, Converted, DeviceRef, Error, Health, Info, Page, SECTOR, Segment, SegmentMut,
+    SelfTest, SelfTestState, Write, check, check_discard,
 };
 use radix_sync::{Mutex, MutexGuard, SpinLock};
 use zeroize::Zeroizing;
@@ -474,6 +474,11 @@ impl BlockDevice for Converting {
             at = end;
         }
         Ok(())
+    }
+
+    fn convert(&self, most: u64) -> Result<Converted, Error> {
+        let record = if most == 0 { self.record() } else { self.step(most)? };
+        Ok(Converted { left: record.left(), all: record.work() })
     }
 
     fn health(&self, page: &mut Page) -> Result<Health, Error> {

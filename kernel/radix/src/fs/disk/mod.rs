@@ -1437,6 +1437,8 @@ pub fn control(
         request::REREAD_PARTITIONS => reread(device),
         request::UNLOCK => unlocked::unlock(device, argument, may_write),
         request::OPEN_ENCRYPTED => unlocked::open_encrypted(device, argument, may_write),
+        request::OPEN_CONVERTING => unlocked::open_converting(device, argument, may_write),
+        request::CONVERT => unlocked::convert(device, argument, may_write),
         request::LOCK => unlocked::lock(device, may_write),
         request::EJECT => eject(device, may_write),
         request::FORMAT_TRACK => format_track(device, argument),

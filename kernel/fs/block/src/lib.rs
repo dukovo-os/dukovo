@@ -168,6 +168,16 @@ pub struct Write<'a> {
     pub through: bool,
 }
 
+/// How far the encryption of a filesystem in place has come
+/// ([`BlockDevice::convert`]), in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Converted {
+    /// What is left to move: 0 once all of it is encrypted.
+    pub left: u64,
+    /// All that there was to move.
+    pub all: u64,
+}
+
 /// A disk, or part of one.
 pub trait BlockDevice: Send + Sync {
     /// What it is.
@@ -277,6 +287,14 @@ pub trait BlockDevice: Send + Sync {
     /// [`Error::Unsupported`] on a device that runs no self-test, which
     /// the default does.
     fn self_test(&self, _test: SelfTest, _page: &mut Page) -> Result<SelfTestState, Error> {
+        Err(Error::Unsupported)
+    }
+
+    /// Moves on the encryption of a filesystem in place by at most `most`
+    /// bytes, or by none with 0 (ADR 0982). Fails with
+    /// [`Error::Unsupported`] on a device that is not being encrypted, which
+    /// the default does.
+    fn convert(&self, _most: u64) -> Result<Converted, Error> {
         Err(Error::Unsupported)
     }
 

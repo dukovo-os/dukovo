@@ -126,8 +126,7 @@ pub(super) fn open_encrypted(
     may_write: bool,
 ) -> Result<(), Status> {
     use radix_block::SECTOR;
-    use radix_crypt::device::{Encrypted, OpenError, Spec};
-    use radix_crypt::xts::KeyError;
+    use radix_crypt::device::{Encrypted, Spec};
 
     let invalid = || Kernel::InvalidArgument.status(0);
     let asked = asked::<{ request::OPEN_ENCRYPTED_SIZE as usize }>(argument)?;
@@ -160,10 +159,7 @@ pub(super) fn open_encrypted(
     if in_use(name.as_str()) {
         return Err(FileError::InUse.status(0));
     }
-    let unlocked = Encrypted::open(device.clone(), spec, key).map_err(|err| match err {
-        OpenError::NoMemory | OpenError::Key(KeyError::NoMemory) => Kernel::NoMemory.status(0),
-        OpenError::Spec | OpenError::Key(KeyError::Length | KeyError::Same) => invalid(),
-    })?;
+    let unlocked = Encrypted::open(device.clone(), spec, key).map_err(encrypted_status)?;
     info!(
         "Disk: {unlocked_name}: the encrypted volume on {name} unlocked, AES-XTS {} {}, {}{}",
         key.len() * 4,
@@ -172,6 +168,84 @@ pub(super) fn open_encrypted(
         if read_only { ", read-only" } else { "" },
     );
     register(unlocked_name, unlocked)
+}
+
+/// Why an encrypted part was not opened, as radix-block(2) has it.
+fn encrypted_status(err: radix_crypt::device::OpenError) -> Status {
+    use radix_crypt::device::OpenError;
+    use radix_crypt::xts::KeyError;
+    match err {
+        OpenError::NoMemory | OpenError::Key(KeyError::NoMemory) => Kernel::NoMemory.status(0),
+        OpenError::Spec | OpenError::Key(KeyError::Length | KeyError::Same) => {
+            Kernel::InvalidArgument.status(0)
+        }
+        OpenError::Record => FileError::Corrupt.status(0),
+    }
+}
+
+/// OPEN_CONVERTING: as [`open_encrypted`], for a filesystem on `device` that
+/// is being encrypted in place (ADR 0982).
+#[inline(never)]
+pub(super) fn open_converting(
+    device: &DeviceRef,
+    argument: u64,
+    may_write: bool,
+) -> Result<(), Status> {
+    use radix_block::SECTOR;
+    use radix_crypt::convert::Converting;
+
+    let invalid = || Kernel::InvalidArgument.status(0);
+    let asked = asked::<{ request::OPEN_CONVERTING_SIZE as usize }>(argument)?;
+    let (cipher, flags) = (word(&*asked, 0), word(&*asked, 4));
+    if cipher != request::CIPHER_AES_XTS
+        || flags & !request::UNLOCK_DISCARDS != 0
+        || word(&*asked, 12) != 0
+    {
+        return Err(invalid());
+    }
+    if !may_write {
+        return Err(Kernel::MissingRights.status(0));
+    }
+    if device.info().read_only {
+        return Err(FileError::ReadOnly.status(0));
+    }
+    let keys = asked[16..].split_at_checked(64).ok_or_else(invalid)?;
+    let key = keys.0.get(..word(&*asked, 8) as usize).ok_or_else(invalid)?;
+    let mac_key = keys.1.first_chunk().ok_or_else(invalid)?;
+    let (name, unlocked_name) = names(device)?;
+    if in_use(name.as_str()) {
+        return Err(FileError::InUse.status(0));
+    }
+    let discards = flags & request::UNLOCK_DISCARDS != 0;
+    let unlocked =
+        Converting::open(device.clone(), key, mac_key, discards).map_err(encrypted_status)?;
+    let record = unlocked.record();
+    info!(
+        "Disk: {unlocked_name}: the volume on {name} unlocked, AES-XTS {} {}, {}; {} of it to encrypt",
+        key.len() * 4,
+        if unlocked.is_fast() { "with the processor's instructions" } else { "in software" },
+        Size(unlocked.info().sectors * SECTOR),
+        Size(record.left()),
+    );
+    register(unlocked_name, unlocked)
+}
+
+/// CONVERT: encrypts the next piece of the filesystem on `device`, at most
+/// as many bytes as the u64 at the caller's `argument` says, and puts how
+/// far it has come there.
+pub(super) fn convert(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), Status> {
+    if !may_write {
+        return Err(Kernel::MissingRights.status(0));
+    }
+    let most = long(&*asked::<8>(argument)?, 0);
+    let converted = device.convert(most).map_err(block_status)?;
+    let mut answer = [0u8; 16];
+    answer[..8].copy_from_slice(&converted.left.to_le_bytes());
+    answer[8..].copy_from_slice(&converted.all.to_le_bytes());
+    if !<Arch as UserMode>::copy_to_user(argument, &answer) {
+        return Err(Kernel::BadAddress.status(0));
+    }
+    Ok(())
 }
 
 /// LOCK: takes the unlocked volume `device` away, once its disk has what
