@@ -67,7 +67,9 @@ fn a_disks_credential_that_a_key_hides_is_found_once_it_has_the_pin() {
     let disk = || "io.systemd.cryptsetup".to_string();
     let made = root.ask(&Request::Make { rp: disk(), user, hash, person, exclude }).1;
     let Ok(Done::Made { credential, .. }) = made else { panic!("no credential") };
-    let Request::Assert { hash, person, allow, .. } = assert("1234", std::slice::from_ref(&credential)) else {
+    let Request::Assert { hash, person, allow, .. } =
+        assert("1234", std::slice::from_ref(&credential))
+    else {
         panic!()
     };
     let end = root.ask(&Request::Assert { rp: disk(), hash, person, salt: None, allow }).1;
