@@ -284,16 +284,18 @@ fn refuses_writes(path: &Path) -> bool {
         .is_err_and(|error| error.raw_os_error() == Some(libc::EROFS))
 }
 
-/// `text` safe to write to a terminal: a control character, or one that
-/// turns the text's direction or takes no room, shows as `?`, so that no
-/// file's name or app's name can move the cursor or make a line read as
-/// another.
+/// Whether `c` is a control character, or one that turns the text's
+/// direction or takes no room, which could make a line read as another.
+pub(crate) fn unprintable(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}')
+        || matches!(c, '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// `text` safe to write to a terminal: what is [`unprintable`] shows as
+/// `?`, so that no file's name or app's name can move the cursor or make a
+/// line read as another.
 pub(crate) fn printable(text: &str) -> String {
-    let unprintable = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}')
-            || matches!(c, '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-    };
     text.chars().map(|c| if unprintable(c) { '?' } else { c }).collect()
 }
 

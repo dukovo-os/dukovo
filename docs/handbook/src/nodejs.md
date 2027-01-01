@@ -31,7 +31,8 @@ start without it.
 The commands are `node`, `npm` and `npx`. They run with your access, in
 the folder you start them in, and the first time you run one Dukovo asks
 whether it may, as for any command of the catalog's that does; answer `A`
-to allow it always.
+to allow it always. Over SSH, allow it first in the web console (see
+[Allowing an app](web-console.md#allowing-an-app)).
 
 ```
 $ node -p 'process.version + " " + process.platform'

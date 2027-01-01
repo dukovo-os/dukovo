@@ -151,6 +151,7 @@ mod menus;
 mod openers;
 mod programs;
 mod runs;
+mod web;
 
 use self::app_data::{Store, Tree};
 use self::asks::Asks;
@@ -375,6 +376,13 @@ fn save_grants(grants: &Grants, uid: u32) -> Result<(), String> {
         };
     }
     write_whole(&grants_file(uid), &Grants::text(records), 0o600)
+}
+
+/// Forgets what `uid` said of app `id`, in memory and in their file, as the
+/// app goes with its data.
+fn forget_said(shared: &Shared, uid: u32, id: &str) -> Result<(), String> {
+    let mut grants = shared.grants();
+    if grants.forget(uid, id) { save_grants(&grants, uid) } else { Ok(()) }
 }
 
 /// Forgets every grant held for the account `uid`, in memory and in its
@@ -3055,6 +3063,13 @@ fn remove(
     let _ = link_commands(&registry, place);
     drop(registry);
     runs::changed(shared, place);
+    if purge {
+        // What they said of it goes with its data, and with its services'
+        // data what root said of it, which is the machine's answer. What
+        // other people keep of it stays, and so does what they said.
+        let whose = if let Place::User(uid) = place { uid } else { 0 };
+        forget_said(shared, whose, id)?;
+    }
     let mut data = String::new();
     let mut purged = false;
     if purge && let Place::User(uid) = place {
@@ -3068,12 +3083,6 @@ fn remove(
         if let Ok(tmps) = Dir::open(&format!("{}/{uid}", signin::APPS_TMP)) {
             let _ = tmps.remove_tree(&named, 0);
         }
-        // What they said of it goes with its data.
-        let mut grants = shared.grants();
-        if grants.forget(uid, id) {
-            save_grants(&grants, uid)?;
-        }
-        drop(grants);
         shared.openers.change(|who| who == uid, false, |choices| choices.forget(id))?;
     }
     audit!(
@@ -3502,7 +3511,11 @@ fn rename_app_data(
 /// The bundle `id` that `asker` runs: the one from their folder, then their
 /// own before everyone's.
 fn installed_for(shared: &Shared, asker: u32, id: &str) -> Result<Installed, String> {
-    let registry = shared.lock();
+    installed_in(&shared.lock(), asker, id)
+}
+
+/// [`installed_for`], for a caller that holds the registry.
+fn installed_in(registry: &Registry, asker: u32, id: &str) -> Result<Installed, String> {
     registry.runs(asker, id).cloned().ok_or_else(|| format!("{id} is not installed"))
 }
 
@@ -3512,8 +3525,11 @@ fn with_manifest(shared: &Shared, asker: u32, id: &str) -> Result<(Installed, Ma
     if let Some(app) = develop::with_manifest(shared, asker, id)? {
         return Ok(app);
     }
-    let installed = installed_for(shared, asker, id)?;
-    let manifest = installed_manifest(&shared.lock(), installed.place, id)?;
+    // Under one lock: an update between the two would put the words of one
+    // version beside the signed list of another.
+    let registry = shared.lock();
+    let installed = installed_in(&registry, asker, id)?;
+    let manifest = installed_manifest(&registry, installed.place, id)?;
     Ok((installed, manifest))
 }
 
@@ -3703,9 +3719,14 @@ fn grant(
     if let Some(twice) = folders.iter().enumerate().find(|(i, f)| folders[..*i].contains(f)) {
         return Err(format!("{} is named twice: give it to read, or to read and change", twice.1));
     }
-    let elsewhere = "bundle grant asks you on a console or the secure screen, where no program \
-                     can answer for you, and it was run from neither";
-    let at = asked_at(&connection.stream, asker).ok_or(elsewhere)?;
+    let elsewhere = || {
+        format!(
+            "bundle grant asks you on a console or the secure screen, where no program can \
+             answer for you, and it was run from neither. {}",
+            grants::how_to_allow(&sheet::shown(&manifest.name.0, NAME_SHOWN), id, permission)
+        )
+    };
+    let at = asked_at(&connection.stream, asker).ok_or_else(elsewhere)?;
     let terminal = place(&at);
     let user = account(asker)?;
     let text =
@@ -3717,7 +3738,7 @@ fn grant(
         None if word == accounts::request::CANCELLED => {
             return Err("not given: you closed the question".into());
         }
-        None => return Err(elsewhere.into()),
+        None => return Err(elsewhere()),
     }
     let shown = shown_words(&given);
     let grant =
@@ -6179,6 +6200,12 @@ fn serve(shared: &Shared, stream: UnixStream, asker: u32) -> Option<menus::Follo
         Ok(Request::Grant { id, permission, words }) => {
             grant(shared, &connection, asker, &id, &permission, words)
         }
+        Ok(Request::PermissionWords { uid, id, permission }) => {
+            web::words(shared, &mut connection, asker, (uid, &id, &permission))
+        }
+        Ok(Request::PermissionGive { uid, id, permission, list }) => {
+            web::give(shared, &connection, asker, (uid, &id, &permission), &list)
+        }
         Ok(Request::Revoke { id, permission }) => revoke(shared, asker, &id, &permission),
         Ok(Request::Watch { id }) => {
             let installed = installed_for(shared, asker, &id);
@@ -7335,6 +7362,34 @@ mod tests {
         assert_eq!(theirs.len(), WATCHERS_MAX);
         assert_eq!(theirs.last().map(String::as_str), Some("org.example.mail"));
         drop((runners, only));
+    }
+
+    #[test]
+    fn an_app_gone_with_its_data_leaves_nothing_that_was_said_of_it() {
+        let shared = Shared::empty();
+        let said = |id: &str| grants::Record {
+            id: id.into(),
+            key: PublicKey { id: dkv::minisign::KeyId([5; 8]), key: [5; 32] },
+            grant: Grant {
+                permission: "runs-with-your-access".into(),
+                said: Said::Allow,
+                since: 1,
+                given: Vec::new(),
+                asked: Vec::new(),
+            },
+        };
+        for uid in [0, 1000] {
+            let both = vec![said("org.example.notes"), said("org.example.mail")];
+            shared.grants().0.insert(uid, both);
+        }
+        forget_said(&shared, 0, "org.example.notes").unwrap();
+        let left = |uid: u32| -> Vec<String> {
+            shared.grants().0[&uid].iter().map(|r| r.id.clone()).collect()
+        };
+        assert_eq!(left(0), ["org.example.mail"]);
+        assert_eq!(left(1000), ["org.example.notes", "org.example.mail"]);
+        let kept = fs::read_to_string(grants_file(0)).unwrap();
+        assert!(kept.contains("org.example.mail") && !kept.contains("org.example.notes"));
     }
 
     #[test]

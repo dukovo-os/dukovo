@@ -34,6 +34,7 @@ use manifest::service::{PODMAN, live_folder, state_folder};
 use spark_api::run::{self as spark_run, Ran, Run};
 
 use crate::bundles::as_service;
+use crate::bundles::grants::{YOUR_ACCESS, how_to_allow};
 use crate::bundles::protocol::Find;
 use crate::bundles::run::{Target, allowed_your_access, locate};
 use crate::servicefiles;
@@ -200,11 +201,10 @@ pub fn refusal(standing: Standing) -> Option<Fail> {
              --for-everyone io.podman.podman (CTR-101)"
                 .into(),
         )),
-        Standing::NotAllowed => Some(fail(
-            "Podman has not been allowed to run with your access. Allow it at the machine's own \
-             console with: bundle grant io.podman.podman runs-with-your-access (CTR-102)"
-                .into(),
-        )),
+        Standing::NotAllowed => Some(fail(format!(
+            "Podman may not run with your access yet. {} (CTR-102)",
+            how_to_allow("Podman", BUNDLE_ID, YOUR_ACCESS)
+        ))),
     }
 }
 
@@ -406,7 +406,8 @@ mod tests {
         assert!(missing.starts_with("Podman is not installed for everyone. "), "{missing}");
         assert!(missing.ends_with("--for-everyone io.podman.podman (CTR-101)"), "{missing}");
         let not_allowed = refusal(Standing::NotAllowed).unwrap().message;
-        assert!(not_allowed.contains("at the machine's own console"), "{not_allowed}");
-        assert!(not_allowed.ends_with("runs-with-your-access (CTR-102)"), "{not_allowed}");
+        assert!(not_allowed.contains("web console, then Apps, Podman, Allow."), "{not_allowed}");
+        let command = "bundle grant io.podman.podman runs-with-your-access (CTR-102)";
+        assert!(not_allowed.ends_with(command), "{not_allowed}");
     }
 }

@@ -252,6 +252,7 @@ fn script(calls: Calls) -> Arc<fixture::Script> {
                 (owner, name) => vec![format!("ok {owner} {name} https * 1900000000")],
             },
             "client-read" => client_read(asked, fds, &calls),
+            "permission-words" | "permission-give" => permission(asked, fds),
             "elevate" => started("elevate", asked, fds, &calls),
             "run" => started("own", asked, fds, &calls),
             "terminal" => shell(asked, fds, &calls),
@@ -463,6 +464,39 @@ fn shell(asked: &Asked, mut fds: Vec<OwnedFd>, calls: &Calls) -> Vec<String> {
         }
     });
     vec!["ok 4242".into()]
+}
+
+/// What the program that authd starts for an app's permission does: it
+/// says the words of any app but `org.example.gone`, which is not
+/// installed, and takes a yes to the version `list` of 64 `a`s. As authd,
+/// it refuses the machine's access to carol, and a wrong proof.
+fn permission(asked: &Asked, mut fds: Vec<OwnedFd>) -> Vec<String> {
+    use std::io::Write;
+    let no = |why: &str| vec![format!("no {why}")];
+    if asked.text(1) == "machine" && asked.text(0).starts_with("0a0b07") {
+        return no("carol is not an administrator, and makes no changes");
+    }
+    let mut output = std::fs::File::from(fds.remove(1));
+    let mut errors = std::fs::File::from(fds.remove(1));
+    if asked.verb == "permission-give" {
+        match (asked.text(5).as_str(), asked.text(6).as_str()) {
+            ("password", "right") | ("code", "123456") => {}
+            ("code", _) => return no("that code is not right"),
+            _ => return no(WRONG_PASSWORD),
+        }
+        if asked.text(4) != "a".repeat(64) {
+            errors.write_all(b"bundle: org.example.app changed since you were asked\n").unwrap();
+            return vec!["ok 4321".into(), "ended 256".into()];
+        }
+        output.write_all(b"allowed\n").unwrap();
+    } else if asked.text(2) == "org.example.gone" {
+        errors.write_all(b"bundle: org.example.gone is not installed\n").unwrap();
+        return vec!["ok 4321".into(), "ended 256".into()];
+    } else {
+        let words = json!({ "format": 1, "id": asked.text(2), "list": "a".repeat(64) });
+        output.write_all(format!("{words}\n").as_bytes()).unwrap();
+    }
+    vec!["ok 4321".into(), "ended 0".into()]
 }
 
 /// A follow the test authd runs: its session, its process, and what
@@ -827,7 +861,7 @@ fn every_route_is_found_by_its_own_verb_and_no_other_and_no_route_is_in_the_tabl
         ];
         assert_eq!(entry.verb == Verb::Get, reads.contains(&entry.route), "{}", entry.path);
     }
-    assert_eq!(TABLE.len(), 67 + usize::from(cfg!(feature = "lab")));
+    assert_eq!(TABLE.len(), 70 + usize::from(cfg!(feature = "lab")));
     // The MCP server takes a POST and nothing else, and nothing under it.
     assert!(matches!(lookup(Verb::Get, MCP), Lookup::WrongVerb));
     assert!(
@@ -905,6 +939,9 @@ fn before_sign_in_only_health_fingerprint_the_description_and_the_sign_in_routes
         Route::UnlockPasskeyOptions,
         Route::UnlockExtend,
         Route::Lock,
+        Route::PermissionQuestion,
+        Route::PermissionAnswer,
+        Route::PermissionPasskeyOptions,
         Route::TokenAdd,
         Route::TokenRemove,
         Route::Preferences,
@@ -1714,6 +1751,9 @@ fn a_session_that_may_only_add_a_second_step_may_do_that_and_sign_out_and_nothin
             ("/api/1/unlock", json!({ "kind": "password", "password": "right" })),
             ("/api/1/unlock/extend", json!({})),
             ("/api/1/lock", json!({})),
+            ("/api/1/permissions/question", permission_of("mine", "org.example.app")),
+            ("/api/1/permissions/answer", yes("mine", json!({}))),
+            ("/api/1/permissions/passkey/options", yes("mine", json!({}))),
             (
                 "/api/1/account/tokens/add",
                 json!({ "proof": "", "name": "a", "scopes": ["*"], "days": 1 }),
@@ -1783,6 +1823,90 @@ fn signing_out_ends_the_session_for_authd_and_the_browser_and_is_logged_once() {
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(world.console.authd.verbs(), ["begin", "start", "end"]);
         assert!(world.console.shared.sessions.borrow().is_empty());
+    });
+}
+
+// An app's permission.
+
+/// The question about `whose` access for app `id`.
+fn permission_of(whose: &str, id: &str) -> Value {
+    json!({ "whose": whose, "id": id, "permission": "runs-with-your-access" })
+}
+
+/// A yes with `proof` to the version the test authd says.
+fn yes(whose: &str, proof: Value) -> Value {
+    let mut body = permission_of(whose, "org.example.app");
+    body["list"] = json!("a".repeat(64));
+    body["proof"] = proof;
+    body
+}
+
+#[test]
+fn a_permission_is_asked_in_bundleds_words_and_allowed_with_a_proof_each_time() {
+    run(async {
+        let world = world("permission");
+        let session = sign_in(&world, "chase").await;
+        let question = |id| post("/api/1/permissions/question", &permission_of("mine", id));
+        let words = send(&world, question("org.example.app").by(&session)).await;
+        assert_eq!(words.json()["list"], "a".repeat(64));
+        let gone = send(&world, question("org.example.gone").by(&session)).await;
+        assert_eq!(gone.error(), "ADM-123");
+        let detail = gone.json()["error"]["detail"].to_string();
+        assert!(detail.contains("org.example.gone is not installed"), "{detail}");
+
+        let right = json!({ "kind": "password", "password": "right" });
+        send(&world, post("/api/1/unlock", &right).by(&session)).await;
+        let answer = |body: &Value| post("/api/1/permissions/answer", body).by(&session);
+        // An unlocked session proves nothing here.
+        let mut bare = yes("mine", right.clone());
+        bare.as_object_mut().unwrap().remove("proof");
+        assert_eq!(send(&world, answer(&bare)).await.error(), "ADM-108");
+        assert_eq!(send(&world, answer(&yes("mine", json!({})))).await.error(), "ADM-108");
+        assert!(!world.console.authd.verbs().contains(&"permission-give".to_string()));
+        for (proof, error) in [
+            (json!({ "kind": "password", "password": "nope" }), "ADM-101"),
+            (json!({ "kind": "code", "code": "000000" }), "ADM-102"),
+        ] {
+            let wrong = send(&world, answer(&yes("machine", proof))).await;
+            assert_eq!((wrong.status, wrong.error().as_str()), (401, error));
+        }
+        for whose in ["mine", "machine"] {
+            let done = send(&world, answer(&yes(whose, right.clone()))).await;
+            assert_eq!(done.json(), json!({ "allowed": true }), "{whose}");
+        }
+        let mut other = yes("mine", right);
+        other["list"] = json!("b".repeat(64));
+        let changed = send(&world, answer(&other)).await;
+        assert_eq!(changed.error(), "ADM-123", "{}", changed.body);
+        assert!(world.console.shared.places.all_given_back());
+    });
+}
+
+#[test]
+fn the_machines_access_is_an_administrators_to_allow_and_a_token_allows_nothing() {
+    run(async {
+        let world = world("permission-whose");
+        let session = sign_in(&world, "carol").await;
+        let body = permission_of("machine", "org.example.app");
+        let refused = send(&world, post("/api/1/permissions/question", &body).by(&session)).await;
+        assert_eq!((refused.status, refused.error().as_str()), (403, "ADM-122"));
+        let body = permission_of("everyone", "org.example.app");
+        let refused = send(&world, post("/api/1/permissions/question", &body).by(&session)).await;
+        assert_eq!(refused.error(), "ADM-108");
+        let before = world.console.authd.verbs().len();
+        let right = json!({ "kind": "password", "password": "right" });
+        for (path, body) in [
+            ("/api/1/permissions/question", permission_of("mine", "org.example.app")),
+            ("/api/1/permissions/answer", yes("mine", right.clone())),
+            ("/api/1/permissions/passkey/options", yes("mine", right)),
+        ] {
+            let bearer = format!("Bearer {TOKEN_ALL}");
+            let request = post(path, &body).with("authorization", Some(&bearer));
+            let refused = send(&world, request).await;
+            assert_eq!((refused.status, refused.error().as_str()), (403, "ADM-124"), "{path}");
+        }
+        let asked = world.console.authd.verbs().split_off(before);
+        assert!(asked.iter().all(|verb| !verb.starts_with("permission")), "{asked:?}");
     });
 }
 

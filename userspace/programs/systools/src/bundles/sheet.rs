@@ -24,7 +24,9 @@ use super::grants::Grant;
 use super::minisign::PublicKey;
 use super::protocol::{DevelopedIn, WithdrawnBy};
 use super::registry::{Place, Trust};
+use super::run::asks_a_person;
 use super::sizes::DataSize;
+use crate::reach::unprintable;
 use crate::{json, util};
 
 /// What [`Facts::replaces`] names when a version runs a service the one
@@ -54,11 +56,11 @@ pub struct Facts<'a> {
 /// The most flaws the sheet names; `bundle info` names them all.
 const FLAWS_SHOWN: usize = 5;
 
-/// `text` as the bundle wrote it, on one line, without control
-/// characters, at most `max` characters.
+/// `text` as the bundle wrote it, on one line, without control characters
+/// and those that turn its direction, at most `max` characters.
 pub fn shown(text: &str, max: usize) -> String {
     let mut out: String =
-        text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(max + 1).collect();
+        text.chars().map(|c| if unprintable(c) { ' ' } else { c }).take(max + 1).collect();
     if out.chars().count() > max {
         out = out.chars().take(max.saturating_sub(3)).collect::<String>() + "...";
     }
@@ -470,6 +472,8 @@ struct PermissionDetails {
     name: String,
     lets: String,
     tier: String,
+    /// Whether a person who runs the app is asked for it.
+    asked: bool,
     need: String,
     folders: Vec<FolderDetails>,
     ports: Vec<String>,
@@ -564,6 +568,7 @@ fn permission_details(manifest: &Manifest) -> Vec<PermissionDetails> {
                 name: name.to_string(),
                 lets: lets(manifest, permission, request.need),
                 tier: permission.tier.words().to_string(),
+                asked: asks_a_person(manifest, name),
                 need: request.need.word().to_string(),
                 folders: request
                     .folders
@@ -1251,6 +1256,7 @@ mod tests {
         assert_eq!(size(2_500_000), "2.5 MB");
         assert_eq!(size(7_000_000_000_000), "7000.0 GB");
         assert_eq!(shown("a\tb\u{7}c", 10), "a b c");
+        assert_eq!(shown("a\u{202e}b\u{200b}c", 10), "a b c");
         assert_eq!(shown("abcdefghijk", 8), "abcde...");
         assert_eq!(shown("abcdefgh", 8), "abcdefgh");
     }
