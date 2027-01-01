@@ -29,7 +29,8 @@
 //! to registers that still hold its state, as Linux's does
 //! (`fpregs_state_valid`). Registers only ever hold the state of the last
 //! such context loaded on the CPU, which a kernel thread never reads, so
-//! no program sees another's (unlike lazy switching, `fpu.rs`).
+//! no program sees another's (unlike lazy switching, `fpu.rs`). Kernel code
+//! that needs the registers borrows them ([`lend_vectors`]).
 //!
 //! The area of a context that goes is kept, zeroed and still mapped, for
 //! the next new context of its size, up to [`SPARE_MOST`] of them, as Linux
@@ -52,6 +53,8 @@ use core::ops::Range;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use radix_hal::ExtendedError;
+use radix_hw::vectors::Vectors;
+use radix_sync::cpu::NoSwitch;
 use radix_sync::{Once, SpinLock};
 
 use crate::cpu::{self, msr};
@@ -192,6 +195,45 @@ pub fn claim_extended() {
     if were {
         cpu::enable_interrupts();
     }
+}
+
+/// Lends this CPU's vector registers to `work`
+/// ([`radix_hw::vectors::Lender`], ADR 0974).
+///
+/// What they hold is put away first and brought back afterwards: the
+/// running context's state, if it keeps any. Otherwise they hold that of
+/// the last context that does, saved as it left the CPU: that context
+/// loads it again when it comes back, and the registers go back to their
+/// initial state, so that they hold nothing of `work`'s keys.
+///
+/// An interrupt that comes meanwhile finds them in use, and its handler
+/// must not ask for them: interrupts do no work that needs them.
+pub fn lend_vectors(work: &mut dyn FnMut(&Vectors)) {
+    let _here = NoSwitch::begin();
+    let cpu = percpu::current();
+    assert!(!cpu.vectors_lent.swap(true, Ordering::Relaxed), "the vector registers lent twice");
+    let block = cpu.context.load(Ordering::Relaxed);
+    let extended = block != 0 && block_word(block, EXTENDED).load(Ordering::Relaxed) != 0;
+    if extended {
+        // SAFETY: the running context's own save area, set up by
+        // `init_area`; only a switch away from it saves there otherwise,
+        // and there is none until `_here` goes.
+        unsafe { fpu::save(block + AREA) };
+    } else {
+        cpu.fpu_holder.store(0, Ordering::Relaxed);
+    }
+    // SAFETY: the registers' values are put away or belong to nobody, and
+    // no other thread runs here nor does this one move until `_here` goes.
+    // The firmware's runtime services, which use them too, put them away
+    // themselves (`efi.rs`), and run in no interrupt.
+    work(&unsafe { Vectors::lent() });
+    if extended {
+        // SAFETY: the area holds what `save` wrote above.
+        unsafe { fpu::restore(block + AREA) };
+    } else {
+        fpu::load_initial();
+    }
+    cpu.vectors_lent.store(false, Ordering::Relaxed);
 }
 
 /// Records how the running context came in from user mode.

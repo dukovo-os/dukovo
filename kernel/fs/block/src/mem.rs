@@ -67,6 +67,18 @@ pub fn vec_with_capacity<T>(capacity: usize) -> Result<KVec<T>, NoMemory> {
     Ok(v)
 }
 
+/// As [`vec_with_capacity`], from memory that is free right now: nothing is
+/// given back, swapped out or ended for it, so that writing back, which is
+/// how memory becomes free, does not wait for memory.
+pub fn spare_vec<T>(capacity: usize) -> Result<KVec<T>, NoMemory> {
+    #[cfg(not(any(test, kani, feature = "host")))]
+    let mut v = Vec::new_in(radix_mm::HEAP.with(radix_mm::Flags::ATOMIC));
+    #[cfg(any(test, kani, feature = "host"))]
+    let mut v = vec();
+    v.try_reserve_exact(capacity).map_err(|_| NoMemory)?;
+    Ok(v)
+}
+
 /// Appends `value` to `v`, growing it if need be.
 pub fn push<T>(v: &mut KVec<T>, value: T) -> Result<(), NoMemory> {
     v.try_reserve(1).map_err(|_| NoMemory)?;
@@ -136,16 +148,26 @@ pub fn arc<T>(value: T) -> Result<KArc<T>, NoMemory> {
     Arc::try_new_in(value, alloc()).map_err(|_| NoMemory)
 }
 
-/// Where pages come from in the kernel.
-static PAGE_SOURCE: radix_sync::Once<fn() -> Option<Page>> = radix_sync::Once::new();
+/// A way to a new page, or `None` when there is none to be had.
+pub type Source = fn() -> Option<Page>;
+
+/// Where pages come from in the kernel: the first may wait for memory, the
+/// second takes only what is free right now.
+static PAGE_SOURCE: radix_sync::Once<[Source; 2]> = radix_sync::Once::new();
 /// Pages the caches hold, for statistics.
 static PAGES: AtomicU64 = AtomicU64::new(0);
 
 /// Registers the kernel's page allocator, once: a function that returns a
-/// zeroed page, or `None` when memory runs out.
-pub fn set_page_source(source: fn() -> Option<Page>) {
-    let _ = PAGE_SOURCE.set(source);
+/// zeroed page, or `None` when memory runs out, and one that gives a page,
+/// with whatever it holds, only if one is free right now.
+pub fn set_page_source(source: Source, spare: Source) {
+    let _ = PAGE_SOURCE.set([source, spare]);
 }
+
+/// Whether memory is short, for the tests of who can do without: set,
+/// [`CachePage::spare`] finds no page.
+#[cfg(any(test, feature = "host"))]
+pub static SHORT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// A page a cache holds: counted while it lives.
 pub struct CachePage(Page);
@@ -156,7 +178,22 @@ impl CachePage {
         #[cfg(any(test, feature = "host"))]
         let page = Some(Page::fake());
         #[cfg(not(any(test, feature = "host")))]
-        let page = PAGE_SOURCE.get().and_then(|source| source());
+        let page = PAGE_SOURCE.get().and_then(|[source, _]| source());
+        CachePage::counted(page)
+    }
+
+    /// A page that is free right now, which holds whatever was left there:
+    /// for writing back and swapping, which make memory free and so must
+    /// not wait for it. Whoever asks can do without.
+    pub fn spare() -> Result<CachePage, NoMemory> {
+        #[cfg(any(test, feature = "host"))]
+        let page = if SHORT.load(Ordering::Relaxed) { None } else { Some(Page::fake()) };
+        #[cfg(not(any(test, feature = "host")))]
+        let page = PAGE_SOURCE.get().and_then(|[_, spare]| spare());
+        CachePage::counted(page)
+    }
+
+    fn counted(page: Option<Page>) -> Result<CachePage, NoMemory> {
         let page = page.ok_or(NoMemory)?;
         PAGES.fetch_add(1, Ordering::Relaxed);
         Ok(CachePage(page))

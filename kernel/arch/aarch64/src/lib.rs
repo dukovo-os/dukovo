@@ -303,6 +303,10 @@ impl Devices for Arch {
         None
     }
 
+    fn alloc_spare_page() -> Option<radix_hal::Page> {
+        None
+    }
+
     fn allocate_interrupt(
         _source: radix_hal::PciAddress,
         _handler: fn(usize),

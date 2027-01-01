@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2026 The Dukovo contributors
+// SPDX-License-Identifier: Apache-2.0 OR MIT
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::{vec, vec::Vec};
+
+use radix_block::mem::{CachePage, SHORT};
+use radix_block::ram::RamDisk;
+use radix_block::{BlockDevice, DeviceRef, Error, Segment, SegmentMut, Write};
+
+use crate::device::{Encrypted, OpenError, RESERVE, Spec};
+use crate::xts::{KeyError, Units, Xts};
+
+/// Bytes that look random and are the same each time.
+fn noise(len: usize, seed: u64) -> Vec<u8> {
+    let mut state = seed.wrapping_mul(2).wrapping_add(1);
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+fn key(len: usize) -> Vec<u8> {
+    noise(len, 7)
+}
+
+const SPEC: Spec =
+    Spec { start: 64, sectors: 0, first: 0, unit: 4096, read_only: false, discards: false };
+
+/// A disk of `sectors`, and its part `spec` encrypted.
+fn disk(sectors: u64, spec: Spec, key: &[u8]) -> (Arc<RamDisk>, Encrypted) {
+    let disk = Arc::new(RamDisk::new(sectors, false));
+    let device: DeviceRef = disk.clone();
+    (disk, Encrypted::open(device, spec, key).unwrap())
+}
+
+fn write(device: &dyn BlockDevice, sector: u64, bytes: &[u8]) -> Result<(), Error> {
+    let pages = pages(bytes);
+    device.write(sector, &segments(&pages, bytes.len()))
+}
+
+fn pages(bytes: &[u8]) -> Vec<CachePage> {
+    let fill = |bytes: &[u8]| {
+        let mut page = CachePage::new().unwrap();
+        page.bytes_mut()[..bytes.len()].copy_from_slice(bytes);
+        page
+    };
+    bytes.chunks(4096).map(fill).collect()
+}
+
+fn segments(pages: &[CachePage], len: usize) -> Vec<Segment<'_>> {
+    (pages.iter().enumerate())
+        .map(|(at, page)| Segment { page, offset: 0, len: (len - 4096 * at).min(4096) })
+        .collect()
+}
+
+fn read(device: &dyn BlockDevice, sector: u64, len: usize) -> Vec<u8> {
+    let mut pages = pages(&vec![0; len]);
+    let mut parts: Vec<_> = pages
+        .iter_mut()
+        .enumerate()
+        .map(|(at, page)| SegmentMut { page, offset: 0, len: (len - 4096 * at).min(4096) })
+        .collect();
+    device.read(sector, &mut parts).unwrap();
+    pages.iter().flat_map(|page| page.bytes().iter().copied()).take(len).collect()
+}
+
+/// The processor's instructions and the software encrypt alike, for both
+/// key sizes, each unit and numbers near the end of their range, and each
+/// reads what the other wrote.
+#[test]
+fn both_engines_agree() {
+    for len in [32, 64] {
+        let (fast, soft) = (Xts::new(&key(len)).unwrap(), Xts::software(&key(len)).unwrap());
+        for (unit, first, step) in
+            [(512, 0, 1), (512, u64::MAX - 3, 1), (1024, 9, 2), (4096, 1 << 40, 8), (4096, 5, 1)]
+        {
+            // More pieces than go with the registers lent once.
+            let plain = noise(4096 * 35, first);
+            let units = Units { bytes: unit, first, step };
+            let mut a = plain.clone();
+            let mut b = plain.clone();
+            fast.encrypt(units, &mut a.chunks_mut(4096));
+            soft.encrypt(units, &mut b.chunks_mut(4096));
+            assert!(a == b, "{len} {unit}");
+            assert!(a != plain);
+            fast.decrypt(units, &mut b.chunks_mut(4096));
+            soft.decrypt(units, &mut a.chunks_mut(4096));
+            assert!(a == plain && b == plain, "{len} {unit}");
+        }
+    }
+}
+
+#[test]
+fn keys_that_cannot_be_are_refused() {
+    assert_eq!(Xts::new(&key(48)).err(), Some(KeyError::Length));
+    assert_eq!(Xts::new(&[3; 64]).err(), Some(KeyError::Same));
+}
+
+/// A write lands encrypted, where the part is and nowhere else, as Linux's
+/// dm-crypt would put it: each unit by the number of its first 512-byte
+/// sector.
+#[test]
+fn a_write_is_encrypted_in_its_place() {
+    let spec = Spec { sectors: 1024, first: 77, ..SPEC };
+    let (disk, device) = disk(2048, spec, &key(64));
+    assert_eq!(device.info().sectors, 1024);
+    assert_eq!(device.info().logical_block, 4096);
+    let plain = noise(3 * 4096, 1);
+    write(&device, 16, &plain).unwrap();
+    assert_eq!(read(&device, 16, plain.len()), plain);
+
+    let mut raw = vec![0; 2048 * 512];
+    disk.dump(0, &mut raw);
+    let from = (64 + 16) * 512;
+    assert!(raw[..from].iter().chain(&raw[from + plain.len()..]).all(|&b| b == 0));
+    let mut expected = plain;
+    let units = Units { bytes: 4096, first: 77 + 16, step: 8 };
+    Xts::software(&key(64)).unwrap().encrypt(units, &mut expected.chunks_mut(4096));
+    assert!(raw[from..][..expected.len()] == expected);
+}
+
+/// Parts of pages, a unit of 512 bytes each, go where they belong.
+#[test]
+fn small_units_in_parts_of_pages() {
+    let (_, device) = disk(1024, Spec { unit: 512, ..SPEC }, &key(32));
+    let bytes = noise(4096, 2);
+    let page = &pages(&bytes)[0];
+    device
+        .write(
+            9,
+            &[Segment { page, offset: 512, len: 1024 }, Segment { page, offset: 3072, len: 512 }],
+        )
+        .unwrap();
+    let back = read(&device, 9, 1536);
+    assert!(back[..1024] == bytes[512..1536] && back[1024..] == bytes[3072..3584]);
+}
+
+/// With no page free, writes still go out, through the pages kept for it.
+#[test]
+fn writes_go_on_with_memory_short() {
+    let (_, device) = disk(4096, SPEC, &key(64));
+    let plain = noise(4096 * (2 * RESERVE + 3), 3);
+    let source = pages(&plain);
+    let parts = segments(&source, plain.len());
+    SHORT.store(true, Ordering::Relaxed);
+    let wrote = device.write_through(8, &parts);
+    let (first, rest) = parts.split_at(2);
+    let all = device.write_all(&[
+        Write { sector: 1000, segments: first, through: false },
+        Write { sector: 2000, segments: rest, through: true },
+    ]);
+    SHORT.store(false, Ordering::Relaxed);
+    assert_eq!((wrote, all), (Ok(()), Ok(())));
+    assert!(read(&device, 8, plain.len()) == plain);
+    assert!(read(&device, 1000, 8192) == plain[..8192]);
+    assert!(read(&device, 2000, plain.len() - 8192) == plain[8192..]);
+}
+
+/// Several writes reach the device together.
+#[test]
+fn writes_go_together() {
+    let (_, device) = disk(4096, SPEC, &key(64));
+    let plain = noise(4096 * 6, 4);
+    let source = pages(&plain);
+    let parts = segments(&source, plain.len());
+    device
+        .write_all(&[
+            Write { sector: 0, segments: &parts[..1], through: false },
+            Write { sector: 800, segments: &parts[1..], through: true },
+        ])
+        .unwrap();
+    assert!(read(&device, 0, 4096) == plain[..4096]);
+    assert!(read(&device, 800, 4096 * 5) == plain[4096..]);
+}
+
+#[test]
+fn a_part_that_does_not_fit_is_refused() {
+    let open = |spec: Spec| {
+        let device: DeviceRef = Arc::new(RamDisk::new(1000, false));
+        Encrypted::open(device, spec, &key(64)).map(|device| device.info().sectors)
+    };
+    // The rest of the device, but for the last sectors that are no block.
+    assert_eq!(open(SPEC), Ok(1000 - 64));
+    assert_eq!(open(Spec { start: 8, ..SPEC }), Ok(992));
+    for spec in [
+        Spec { start: 1008, ..SPEC },
+        Spec { start: 1000, ..SPEC },
+        Spec { start: 63, ..SPEC },
+        Spec { sectors: 1000, ..SPEC },
+        Spec { sectors: 9, ..SPEC },
+        Spec { unit: 256, ..SPEC },
+        Spec { unit: 8192, ..SPEC },
+        Spec { unit: 3072, ..SPEC },
+        Spec { first: u64::MAX - 7, ..SPEC },
+    ] {
+        assert_eq!(open(spec), Err(OpenError::Spec), "{spec:?}");
+    }
+}
+
+#[test]
+fn what_it_refuses() {
+    let (disk, device) = disk(1000, Spec { read_only: true, ..SPEC }, &key(64));
+    assert_eq!(write(&device, 0, &[1; 4096]), Err(Error::ReadOnly));
+    assert_eq!(device.discard(0, 8), Err(Error::Unsupported));
+    assert_eq!(disk.discarded(), 0);
+
+    let other: DeviceRef = disk.clone();
+    let device = Encrypted::open(other, Spec { discards: true, ..SPEC }, &key(64)).unwrap();
+    assert_eq!(device.discard(8, 16), Ok(()));
+    assert_eq!(disk.discarded(), 16);
+    assert_eq!(device.discard(device.info().sectors, 8), Err(Error::OutOfRange));
+    assert_eq!(write(&device, 4, &[1; 4096]), Err(Error::OutOfRange));
+    assert_eq!(write(&device, 0, &[1; 512]), Err(Error::OutOfRange));
+
+    // Locked, it does nothing more.
+    device.retire();
+    let before = disk.requests();
+    assert_eq!(write(&device, 0, &[1; 4096]), Err(Error::Io));
+    let mut page = CachePage::new().unwrap();
+    let mut part = [SegmentMut { page: &mut page, offset: 0, len: 4096 }];
+    assert_eq!(device.read(0, &mut part), Err(Error::Io));
+    assert_eq!(device.discard(0, 8), Err(Error::Io));
+    assert_eq!(disk.requests(), before);
+}

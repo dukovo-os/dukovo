@@ -590,6 +590,10 @@ impl Devices for Arch {
         devices::alloc_cache_page()
     }
 
+    fn alloc_spare_page() -> Option<radix_hal::Page> {
+        devices::alloc_spare_page()
+    }
+
     fn isa_dma_buffer() -> Option<(u64, usize)> {
         memory::isa_dma_region().map(|start| (start, memory::ISA_DMA_SIZE as usize))
     }

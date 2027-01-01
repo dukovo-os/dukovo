@@ -30,7 +30,9 @@ type, dislocker and libbde.
   AES-CBC, with Windows 7's Elephant diffuser or without, of 128 or 256
   bits. The volume's first sectors are kept, encrypted, elsewhere; the
   metadata reads as zeros through the unlocked volume.
-- The kernel uses no SSE, so AES-NI is not open to it yet.
+- The kernel uses no SSE, so AES-NI is not open to it yet. (It is since
+  [0974](0974-kernel-code-borrows-the-vector-registers-for-a-moment.md),
+  for volumes with XTS.)
 
 ## Decision
 

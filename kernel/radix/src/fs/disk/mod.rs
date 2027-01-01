@@ -72,6 +72,7 @@ mod scsi_health;
 mod sdhci;
 mod selftest;
 pub mod storvsc;
+mod unlocked;
 pub mod usb;
 mod virtio;
 mod virtio_scsi;
@@ -1434,7 +1435,9 @@ pub fn control(
         request::SELF_TEST => self_test(device, argument, may_write),
         request::GET_IN_USE => put(&super::uses(device).to_le_bytes()),
         request::REREAD_PARTITIONS => reread(device),
-        request::UNLOCK => unlock(device, argument, may_write),
+        request::UNLOCK => unlocked::unlock(device, argument, may_write),
+        request::OPEN_ENCRYPTED => unlocked::open_encrypted(device, argument, may_write),
+        request::LOCK => unlocked::lock(device, may_write),
         request::EJECT => eject(device, may_write),
         request::FORMAT_TRACK => format_track(device, argument),
         request::READ_TOC => read_toc(device, argument),
@@ -1691,74 +1694,6 @@ fn eject(device: &DeviceRef, may_write: bool) -> Result<(), Status> {
         drive.release();
     }
     drive.eject().map_err(block_status)
-}
-
-/// UNLOCK: unlocks the BitLocker volume on `device` with the method and
-/// key at the caller's `argument`, and registers it unlocked, as a device
-/// of its own named after `device`'s (ADR 0240).
-#[inline(never)]
-fn unlock(device: &DeviceRef, argument: u64, may_write: bool) -> Result<(), Status> {
-    use radix_bitlocker::cipher::Method;
-    use radix_bitlocker::device::{OpenError, Unlocked};
-    use radix_block::BlockDevice;
-
-    const _: () = assert!(request::UNLOCK_SIZE == 72);
-    let mut asked = zeroize::Zeroizing::new([0u8; request::UNLOCK_SIZE as usize]);
-    if !<Arch as UserMode>::copy_from_user(&mut *asked, argument) {
-        return Err(Kernel::BadAddress.status(0));
-    }
-    let word =
-        |at: usize| u32::from_le_bytes([asked[at], asked[at + 1], asked[at + 2], asked[at + 3]]);
-    let (method, flags) = (word(0), word(4));
-    if flags & !request::UNLOCK_READ_ONLY != 0 {
-        return Err(Kernel::InvalidArgument.status(0));
-    }
-    let read_only = flags & request::UNLOCK_READ_ONLY != 0;
-    if !read_only && !may_write {
-        return Err(Kernel::MissingRights.status(0));
-    }
-    let Some(found) = u16::try_from(method).ok().and_then(Method::from_number) else {
-        return Err(Kernel::InvalidArgument.status(0));
-    };
-    let Some(name) = name_of(device) else { return Err(Kernel::InvalidArgument.status(0)) };
-    let mut unlocked_name = Name::new();
-    if write!(unlocked_name, "{name}{UNLOCKED}").is_err() || name.as_str().ends_with(UNLOCKED) {
-        return Err(Kernel::NotSupported.status(0));
-    }
-    if for_each_find(|entry| entry.name.as_str() == unlocked_name.as_str()) {
-        return Err(FileError::InUse.status(0));
-    }
-    let key = &asked[8..8 + found.key_bytes()];
-    let unlocked =
-        Unlocked::open(device.clone(), found.number(), key, read_only).map_err(|err| {
-            use radix_bitlocker::Error;
-            match err {
-                OpenError::BitLocker(Error::NotBitLocker) => FileError::UnknownFilesystem.status(0),
-                OpenError::BitLocker(Error::NotSupported) => Kernel::NotSupported.status(0),
-                OpenError::BitLocker(Error::Damaged) => FileError::Corrupt.status(0),
-                OpenError::BitLocker(Error::WrongKey | Error::NoProtector) => {
-                    Kernel::InvalidArgument.status(1)
-                }
-                OpenError::Device(err) => block_status(err),
-            }
-        })?;
-    let partly = !unlocked.layout().whole();
-    let ro = unlocked.info().read_only;
-    let size = unlocked.info().sectors * radix_block::SECTOR;
-    let device: DeviceRef =
-        radix_vfs::mem::arc(unlocked).map_err(|_| Kernel::NoMemory.status(0))?;
-    info!(
-        "Disk: {unlocked_name}: the BitLocker volume on {name} unlocked, {}, {}{}",
-        found.name(),
-        Size(size),
-        match (partly, ro) {
-            (true, _) => ", read-only: Windows is still encrypting or decrypting it",
-            (false, true) => ", read-only",
-            (false, false) => "",
-        }
-    );
-    register(Entry { name: unlocked_name, device, place: None, transport: None, ident: None });
-    Ok(())
 }
 
 /// Whether `f` holds for a disk or partition there is.

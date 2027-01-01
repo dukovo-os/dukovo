@@ -1008,7 +1008,10 @@ const ROOT_MAX: u64 = 1 << 20;
 
 /// Sets the storage compartments up and makes the tree's root.
 pub fn init() {
-    radix_block::mem::set_page_source(<Arch as Devices>::alloc_cache_page);
+    radix_block::mem::set_page_source(
+        <Arch as Devices>::alloc_cache_page,
+        <Arch as Devices>::alloc_spare_page,
+    );
     radix_vfs::set_clock(|| <Arch as Timer>::wall_clock_ns().unwrap_or(0));
     radix_vfs::set_dirtied(disk::account::dirtied);
     radix_vfs::set_random(radix_random::fill);

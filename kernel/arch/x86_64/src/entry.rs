@@ -109,6 +109,7 @@ fn init_boot_cpu() {
     interrupts::init();
     interrupts::load();
     crate::fpu::init_boot_cpu();
+    radix_hw::vectors::set_lender(crate::thread::lend_vectors);
 }
 
 /// Turns the boot information address into a byte slice, through the

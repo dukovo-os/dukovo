@@ -28,7 +28,10 @@
 //! - [`crc32c`], CRC-32C with the processor's instruction for it, which
 //!   checks what disks give the filesystems;
 //! - [`bmi2`], BMI2's shifts, with which the filesystems' zstd decoder
-//!   takes its bits.
+//!   takes its bits;
+//! - [`aes`], XTS-AES with the processor's instructions for it, which
+//!   encrypted volumes are read and written with, and [`vectors`], how
+//!   the vector registers it works in are lent to it.
 //!
 //! The architecture maps device memory uncached and allocates DMA memory
 //! (`radix_hal::Devices`); only it calls the `unsafe` constructors, whose
@@ -39,10 +42,12 @@
 #![cfg_attr(not(any(test, feature = "fake")), no_std)]
 #![deny(unsafe_code)]
 
+pub mod aes;
 pub mod bmi2;
 pub mod crc32c;
 pub mod pci;
 pub mod pcie;
+pub mod vectors;
 
 #[cfg(any(test, feature = "fake"))]
 extern crate std;

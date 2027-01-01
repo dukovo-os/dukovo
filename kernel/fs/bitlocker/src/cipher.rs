@@ -14,8 +14,9 @@
 //!   key, from its offset encrypted with the TWEAK key, and its 32-bit
 //!   words mixed by the diffusers A and B.
 
-use aes::cipher::{BlockDecrypt, BlockEncrypt, KeyInit};
-use aes::{Aes128, Aes256, Block};
+use radix_crypt::soft::{self, BATCH, Block};
+
+pub use radix_crypt::soft::Aes;
 
 /// How a volume's sectors are encrypted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,71 +101,6 @@ impl Method {
     }
 }
 
-/// An AES key, expanded. Its users keep it boxed, as the kernel does
-/// (`device::expand`): its variants are of 704 and 960 bytes.
-#[allow(clippy::large_enum_variant)]
-pub enum Aes {
-    /// Of 128 bits.
-    Aes128(Aes128),
-    /// Of 256 bits.
-    Aes256(Aes256),
-}
-
-impl Aes {
-    /// The key `key`, of 16 or 32 bytes; `None` for another length.
-    pub fn new(key: &[u8]) -> Option<Aes> {
-        match key.len() {
-            16 => Aes::new_128(key),
-            32 => Aes::new_256(key),
-            _ => None,
-        }
-    }
-
-    /// The key `key` of 128 bits; `None` for another length.
-    pub fn new_128(key: &[u8]) -> Option<Aes> {
-        Aes128::new_from_slice(key).ok().map(Aes::Aes128)
-    }
-
-    /// The key `key` of 256 bits; `None` for another length.
-    pub fn new_256(key: &[u8]) -> Option<Aes> {
-        Aes256::new_from_slice(key).ok().map(Aes::Aes256)
-    }
-
-    /// Encrypts `blocks`, each on its own.
-    pub fn encrypt(&self, blocks: &mut [Block]) {
-        match self {
-            Aes::Aes128(aes) => aes.encrypt_blocks(blocks),
-            Aes::Aes256(aes) => aes.encrypt_blocks(blocks),
-        }
-    }
-
-    /// Decrypts `blocks`, each on its own.
-    pub fn decrypt(&self, blocks: &mut [Block]) {
-        match self {
-            Aes::Aes128(aes) => aes.decrypt_blocks(blocks),
-            Aes::Aes256(aes) => aes.decrypt_blocks(blocks),
-        }
-    }
-
-    /// The bits of the key.
-    fn bits(&self) -> u32 {
-        match self {
-            Aes::Aes128(_) => 128,
-            Aes::Aes256(_) => 256,
-        }
-    }
-
-    /// `value`, little-endian, encrypted.
-    fn encrypt_value(&self, value: u128) -> u128 {
-        let mut block = [Block::from(value.to_le_bytes())];
-        self.encrypt(&mut block);
-        u128::from_le_bytes(block[0].into())
-    }
-}
-
-/// The blocks encrypted at once: the software AES takes four at a time.
-const BATCH: usize = 32;
-
 /// The Elephant diffusers' rotations, by word.
 const ROTATE_A: [u32; 4] = [9, 0, 13, 0];
 const ROTATE_B: [u32; 4] = [0, 10, 0, 25];
@@ -200,7 +136,7 @@ impl<'a> Sectors<'a> {
     pub fn decrypt(&self, offset: u64, sector: &mut [u8]) {
         match (self.method, self.tweak) {
             (Method::Xts128 | Method::Xts256, Some(tweak)) => {
-                self.xts(tweak, offset, sector, false);
+                soft::xts(self.data, tweak, offset / self.size, sector, false);
             }
             (Method::Cbc128 | Method::Cbc256, _) => self.cbc_decrypt(offset, sector),
             (_, Some(tweak)) => {
@@ -217,7 +153,9 @@ impl<'a> Sectors<'a> {
     /// Encrypts `sector`, which goes at `offset` on the volume.
     pub fn encrypt(&self, offset: u64, sector: &mut [u8]) {
         match (self.method, self.tweak) {
-            (Method::Xts128 | Method::Xts256, Some(tweak)) => self.xts(tweak, offset, sector, true),
+            (Method::Xts128 | Method::Xts256, Some(tweak)) => {
+                soft::xts(self.data, tweak, offset / self.size, sector, true);
+            }
             (Method::Cbc128 | Method::Cbc256, _) => self.cbc_encrypt(offset, sector),
             (_, Some(tweak)) => {
                 xor_sector_key(tweak, offset, sector);
@@ -227,32 +165,6 @@ impl<'a> Sectors<'a> {
                 self.cbc_encrypt(offset, sector);
             }
             (_, None) => {}
-        }
-    }
-
-    /// XTS: each block XORed with its tweak, encrypted or decrypted, and
-    /// XORed again; the first tweak is the sector's number encrypted, and
-    /// each next one the last times x in GF(2^128).
-    fn xts(&self, tweak: &Aes, offset: u64, sector: &mut [u8], encrypt: bool) {
-        let mut t = tweak.encrypt_value(u128::from(offset / self.size));
-        let mut blocks = [Block::default(); BATCH];
-        let mut tweaks = [0u128; BATCH];
-        for chunk in sector.chunks_mut(16 * BATCH) {
-            let (words, _) = chunk.as_chunks_mut::<16>();
-            for ((word, block), kept) in words.iter().zip(&mut blocks).zip(&mut tweaks) {
-                *kept = t;
-                *block = Block::from((u128::from_le_bytes(*word) ^ t).to_le_bytes());
-                t = (t << 1) ^ if t >> 127 != 0 { 0x87 } else { 0 };
-            }
-            let n = words.len();
-            if encrypt {
-                self.data.encrypt(&mut blocks[..n]);
-            } else {
-                self.data.decrypt(&mut blocks[..n]);
-            }
-            for ((word, block), kept) in words.iter_mut().zip(&blocks).zip(&tweaks) {
-                *word = (u128::from_le_bytes((*block).into()) ^ kept).to_le_bytes();
-            }
         }
     }
 

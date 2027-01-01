@@ -1,0 +1,36 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "radix-crypt"
+description = "Encrypted block devices for the Radix kernel: part of a disk read and written through AES-XTS, as LUKS volumes are (ADR 0976)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+bench = false
+
+[features]
+# The encrypted part as a block device, and AES with the processor's own
+# instructions, for the kernel.
+device = ["dep:radix-block", "dep:radix-hw", "dep:radix-sync"]
+
+[dependencies]
+# AES (MIT OR Apache-2.0), in software, for processors without
+# instructions for it and for what is not AES-XTS; its keys wiped when
+# dropped.
+aes = { version = "0.8.4", features = ["zeroize"] }
+radix-block = { path = "../block", optional = true }
+radix-hw = { path = "../../lib/hw", optional = true }
+radix-sync = { path = "../../lib/sync", optional = true }
+
+[dev-dependencies]
+radix-block = { path = "../block", features = ["host"] }
+radix-hw = { path = "../../lib/hw", features = ["fake"] }
+radix-sync = { path = "../../lib/sync" }
+
+[lints]
+workspace = true

@@ -60,6 +60,7 @@ members = [
     "fs/bitlocker",
     "fs/block",
     "fs/btrfs",
+    "fs/crypt",
     "fs/exfat",
     "fs/ext4",
     "fs/fat",

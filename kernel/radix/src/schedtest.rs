@@ -216,11 +216,63 @@ fn near(got_num: u64, got_den: u64, want_num: u64, want_den: u64, percent: u64) 
 const FPU_THREADS_PER_CPU: usize = 3;
 const FPU_ROUNDS: u64 = 1000;
 static FPU_BAD: AtomicU64 = AtomicU64::new(0);
+/// How many times a page was encrypted in borrowed vector registers, and
+/// how many times it did not come back right.
+static FPU_BORROWED: AtomicU64 = AtomicU64::new(0);
+static FPU_GARBLED: AtomicU64 = AtomicU64::new(0);
+
+/// A page that is encrypted and decrypted again, in the vector registers
+/// that the kernel's AES borrows from whoever has them (ADR 0974).
+struct Borrower {
+    key: radix_crypt::xts::Xts,
+    page: radix_block::mem::CachePage,
+}
+
+impl Borrower {
+    /// One with a key made from `seed`; `None` if memory ran out, and on a
+    /// processor whose AES is software, which borrows nothing.
+    fn new(seed: u8) -> Option<Borrower> {
+        use radix_crypt::xts::Xts;
+
+        let key: [u8; 64] = core::array::from_fn(|at| seed.wrapping_add(at as u8));
+        let key = Xts::new(&key).ok().filter(Xts::is_fast)?;
+        Some(Borrower { key, page: radix_block::mem::CachePage::new().ok()? })
+    }
+
+    /// Encrypts and decrypts the page, whose bytes are `seed`'s.
+    fn run(&mut self, seed: u64) {
+        let units = radix_crypt::xts::Units { bytes: 4096, first: seed, step: 8 };
+        let bytes = self.page.bytes_mut();
+        bytes.fill(seed as u8);
+        self.key.encrypt(units, &mut core::iter::once(&mut bytes[..]));
+        let hidden = bytes.iter().any(|&byte| byte != seed as u8);
+        self.key.decrypt(units, &mut core::iter::once(&mut bytes[..]));
+        if !hidden || bytes.iter().any(|&byte| byte != seed as u8) {
+            FPU_GARBLED.fetch_add(1, Ordering::Relaxed);
+        }
+        FPU_BORROWED.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// A thread that keeps nothing in the vector registers and borrows them,
+/// from the threads that do.
+fn fpu_borrower(index: usize) {
+    let Some(mut borrower) = Borrower::new(index as u8) else { return };
+    for round in 0..FPU_ROUNDS {
+        borrower.run(round);
+        sched::yield_now();
+    }
+}
 
 fn fpu_thread(index: usize) {
+    let mut borrower = Borrower::new(index as u8);
     for round in 0..FPU_ROUNDS {
         let seed = ((index as u64) << 32) | round;
         Arch::self_test_fill_vectors(seed);
+        // Its own pattern comes back after it borrows them itself.
+        if let Some(borrower) = borrower.as_mut().filter(|_| round % 4 == 0) {
+            borrower.run(round);
+        }
         match round % 64 {
             // Blocks and is woken by the timer.
             0 => sched::sleep_ns(200_000),
@@ -282,7 +334,9 @@ fn fpu_mover(cpus: usize) {
 /// `selftest=fpu`.
 pub fn fpu() {
     let mut outcome = Outcome::new("fpu");
-    FPU_BAD.store(0, Ordering::Relaxed);
+    for count in [&FPU_BAD, &FPU_BORROWED, &FPU_GARBLED] {
+        count.store(0, Ordering::Relaxed);
+    }
     FPU_STALE.store(0, Ordering::Relaxed);
     FPU_STUCK.store(false, Ordering::Relaxed);
     let mut crew = Crew::new();
@@ -292,6 +346,7 @@ pub fn fpu() {
             crew.spawn("fpu", fpu_thread, index, Options::new().pinned(cpu));
             index += 1;
         }
+        crew.spawn("fpu-borrow", fpu_borrower, index, Options::new().pinned(cpu));
     }
     for thread in crew.threads() {
         sched::join(thread);
@@ -303,6 +358,14 @@ pub fn fpu() {
     outcome.check(!failed, format_args!("not every thread started"));
     let bad = FPU_BAD.load(Ordering::Relaxed);
     outcome.check(bad == 0, format_args!("{bad} vector-register patterns were lost in a switch"));
+    let borrowed = FPU_BORROWED.load(Ordering::Relaxed);
+    let garbled = FPU_GARBLED.load(Ordering::Relaxed);
+    outcome.check(
+        garbled == 0,
+        format_args!(
+            "{garbled} of {borrowed} pages encrypted in borrowed registers came back wrong"
+        ),
+    );
 
     // Alone now, so that the CPU it comes back to has run no other thread
     // with registers of its own since it left.
@@ -332,7 +395,8 @@ pub fn fpu() {
         _ => false,
     };
     outcome.finish(format_args!(
-        "{threads} threads kept their vector registers through {switches} switches{} ({})",
+        "{threads} threads kept their vector registers through {switches} switches{}, and \
+         {borrowed} pages were encrypted in borrowed ones ({})",
         if moved { ", and one through moves between two CPUs" } else { "" },
         <Arch as Threads>::extended_state()
     ));

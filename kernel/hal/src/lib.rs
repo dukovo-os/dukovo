@@ -877,6 +877,11 @@ pub trait Devices {
     /// [`radix_hw::Page`] is dropped.
     fn alloc_cache_page() -> Option<radix_hw::Page>;
 
+    /// As [`Devices::alloc_cache_page`], with whatever the page held and
+    /// only if one is free right now above the reserves: nothing is given
+    /// back, swapped out or ended for it. For what writes back.
+    fn alloc_spare_page() -> Option<radix_hw::Page>;
+
     /// A buffer that ISA DMA reaches, kept at boot: below 16 MiB, within
     /// one 64 KiB line, and RAM that nothing else uses, for the floppy
     /// disk controller (ADR 0435). Its physical address and length;

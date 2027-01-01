@@ -264,6 +264,7 @@ dependencies = [
  "radix-cap",
  "radix-checkpoint",
  "radix-crosec",
+ "radix-crypt",
  "radix-display",
  "radix-elf",
  "radix-ena",
@@ -434,6 +435,7 @@ dependencies = [
  "aes",
  "ccm",
  "radix-block",
+ "radix-crypt",
  "radix-ntfs",
  "radix-vfs",
  "sha2",
@@ -506,6 +508,16 @@ version = "1.0.0-alpha.2"
 [[package]]
 name = "radix-crosec"
 version = "1.0.0-alpha.2"
+
+[[package]]
+name = "radix-crypt"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "aes",
+ "radix-block",
+ "radix-hw",
+ "radix-sync",
+]
 
 [[package]]
 name = "radix-display"

@@ -77,3 +77,37 @@ impl Drop for HeldCpu {
         radix_let_go_cpu(self.were);
     }
 }
+
+/// The running thread kept on its CPU, and every other thread off it,
+/// until this is dropped. Interrupts go on coming, unlike with
+/// [`HeldCpu`], so it may be held for longer: for what an interrupt does
+/// not touch, as the vector registers (ADR 0974). Its holder does not
+/// sleep.
+pub struct NoSwitch {
+    hooks: Option<&'static dyn crate::Hooks>,
+    /// The hold belongs to the CPU it was taken on.
+    _not_send: PhantomData<*const ()>,
+}
+
+impl NoSwitch {
+    /// Keeps the caller's thread running, and where it runs.
+    #[inline]
+    pub fn begin() -> NoSwitch {
+        let hooks = crate::hooks::active();
+        if let Some(hooks) = hooks {
+            crate::hooks::preempt_disable(hooks);
+        }
+        NoSwitch { hooks, _not_send: PhantomData }
+    }
+}
+
+impl Drop for NoSwitch {
+    #[inline]
+    fn drop(&mut self) {
+        // Of the hooks there were as it began: before the kernel has any
+        // threads, nothing was held off.
+        if let Some(hooks) = self.hooks {
+            crate::hooks::preempt_enable(hooks);
+        }
+    }
+}
