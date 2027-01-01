@@ -1,0 +1,33 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# Security keys and smart cards: keysd(8) is the one program that speaks to
+# them. The others ask it, and it decides who may: a card works only for the
+# person at this computer who gave its PIN (ADR 0989).
+#
+# service.toml(5) explains each setting. `service check keysd` checks
+# this file, and `service edit keysd` checks it as you save.
+
+service_version = 1
+description = "Security keys and smart cards"
+program = "/system/commands/keysd"
+# After consoled and before sessiond: whoever asks it waits for nothing
+# here.
+order = 11
+# Started again whenever it ends: always, on-failure or never.
+restart = "always"
+
+[limits]
+# 64 connections with a line of 64 KiB in and one out each are 8 MiB, the
+# certificates of 32 readers' cards, 24 of 16 KiB each, 12 MiB, and about
+# 100 threads' stacks a few MiB.
+memory = "48M"
+
+# What it holds beyond what every service reads (service.toml(5)): the
+# keys' and card readers' files; every process, to tell whose a connection
+# is and when that person is gone; sessiond's live folder, where it learns
+# who is at the screen; and its own folder, where it answers on a socket.
+# It reaches no network and keeps nothing on a disk.
+[permissions]
+files.read = ["/processes", "/system/live/sessiond"]
+files.read-write = ["/devices/keys", "/system/live/keysd"]

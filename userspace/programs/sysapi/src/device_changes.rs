@@ -25,13 +25,14 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sysapi::poll::{self, PollFd};
-
-use crate::util;
+use crate::poll::{self, PollFd};
+use crate::strip_os_error;
 use crate::wake::Wake;
 
 /// The kernel's file.
 pub const PATH: &str = "/kernel/device_changes";
+/// The one that counts what the power supplies do.
+const SUPPLIES: &str = "/kernel/supply_changes";
 
 /// How often a service looks at its devices when the kernel has no
 /// [`PATH`].
@@ -59,7 +60,7 @@ impl DeviceChanges {
     /// Opens the kernel's count of the changes to the power supplies, as
     /// [`open`](DeviceChanges::open) does that of the devices.
     pub fn supplies(say: impl FnOnce(&str)) -> DeviceChanges {
-        DeviceChanges::of(supplies::CHANGES, "power supplies", WITHOUT_SUPPLIES, say)
+        DeviceChanges::of(SUPPLIES, "power supplies", WITHOUT_SUPPLIES, say)
     }
 
     /// Opens the count at `path`, of the changes to `what`, which is looked
@@ -69,7 +70,7 @@ impl DeviceChanges {
             .map_err(|error| {
                 say(&format!(
                     "cannot open {path}: {}; looking at the {what} every {} seconds",
-                    util::strip_os_error(&error),
+                    strip_os_error(&error),
                     without.as_secs()
                 ));
             })
@@ -165,9 +166,8 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use sysapi::fd;
-
     use super::DeviceChanges;
+    use crate::fd;
     use crate::wake::Wake;
 
     /// Long enough that a wait which ends early was woken, not timed out.

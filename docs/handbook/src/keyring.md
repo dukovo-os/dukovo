@@ -112,6 +112,9 @@ $ git commit -S -m "signed"
 git runs `ssh-keygen -Y sign`, which asks the agent; nothing more is
 needed.
 
+The agent offers the keys of a smart card as well: see [Security keys and
+smart cards](security-keys.md#ssh-with-a-smart-card).
+
 When you sign in to another computer with `ssh -A`, programs there can
 use your keys while you are connected, and so can that computer's
 administrator: forward your agent only to computers you trust. Dukovo's

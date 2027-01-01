@@ -183,6 +183,7 @@ kdestroy
 key-server
 keymap
 keyring
+keysd
 kill
 kinit
 klist
@@ -320,6 +321,7 @@ scrub
 sdiff
 search
 secureboot
+security-key
 sed
 sendmail
 sensors

@@ -50,6 +50,7 @@ key-server = { path = "../key-server" }
 input = { path = "../input" }
 # keymap(1)'s layouts and their setting (ADR 0149).
 keymap = { path = "../keymap" }
+keysd = { path = "../keysd" }
 # bundled(8)'s lists of the apps the desktop's menus show (launchers(5),
 # ADR 1203).
 launchers = { path = "../launchers" }

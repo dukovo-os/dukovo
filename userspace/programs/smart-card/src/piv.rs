@@ -150,6 +150,19 @@ impl Algorithm {
         Algorithm::ALL.into_iter().find(|algorithm| algorithm.modulus() == Some(modulus))
     }
 
+    /// Its name in short, as keysd's protocol has it.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        match self {
+            Algorithm::Rsa2048 => "rsa2048",
+            Algorithm::Rsa3072 => "rsa3072",
+            Algorithm::Rsa4096 => "rsa4096",
+            Algorithm::P256 => "p256",
+            Algorithm::P384 => "p384",
+            Algorithm::Ed25519 => "ed25519",
+        }
+    }
+
     /// The bytes of one coordinate, and of a digest that is signed.
     fn field(self) -> Option<usize> {
         match self {
@@ -163,6 +176,63 @@ impl Algorithm {
     pub(crate) fn is_point(self, bytes: &[u8]) -> bool {
         self.field().is_some_and(|field| bytes.len() == 1 + 2 * field && bytes[0] == 4)
     }
+}
+
+/// The hash functions whose digests a key signs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hash {
+    /// SHA-256.
+    Sha256,
+    /// SHA-384.
+    Sha384,
+    /// SHA-512.
+    Sha512,
+}
+
+impl Hash {
+    /// The DER of a DigestInfo up to the digest (RFC 8017, 9.2, note 1), and
+    /// the digest's length. The functions' identifiers differ in one byte.
+    fn digest_info(self) -> ([u8; 19], usize) {
+        let (last, length) = match self {
+            Hash::Sha256 => (0x01, 32),
+            Hash::Sha384 => (0x02, 48),
+            Hash::Sha512 => (0x03, 64),
+        };
+        let identifier = [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, last];
+        let mut info =
+            [0x30, 17 + length, 0x30, 0x0d, 0x06, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 4, 0];
+        info[6..15].copy_from_slice(&identifier);
+        info[18] = length;
+        (info, length.into())
+    }
+}
+
+/// What a key of `algorithm` is given to sign `digest`, which `hash` made
+/// of a message: the padded block of PKCS#1 v1.5 (RFC 8017, 9.2) for RSA,
+/// and the digest itself for ECDSA.
+///
+/// # Errors
+///
+/// [`Error::Input`] for a digest that is not as long as the hash's, and for
+/// Ed25519, which signs the message and no digest of it.
+pub fn prepared(algorithm: Algorithm, hash: Hash, digest: &[u8]) -> Result<Vec<u8>, Error> {
+    let (info, length) = hash.digest_info();
+    if digest.len() != length {
+        return Err(Error::Input("a digest of that length"));
+    }
+    let Some(modulus) = algorithm.modulus() else {
+        return match algorithm {
+            Algorithm::Ed25519 => Err(Error::Input("a digest with an Ed25519 key")),
+            _ => Ok(digest.to_vec()),
+        };
+    };
+    let mut block = vec![0xff; modulus];
+    let end = modulus - info.len() - length;
+    block[..2].copy_from_slice(&[0, 1]);
+    block[end - 1] = 0;
+    block[end..end + info.len()].copy_from_slice(&info);
+    block[end + info.len()..].copy_from_slice(digest);
+    Ok(block)
 }
 
 /// A key a card holds.

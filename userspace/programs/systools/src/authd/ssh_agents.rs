@@ -72,6 +72,11 @@ impl Authd {
         let path = signin::ssh_agent_socket(user.uid);
         match on_demand::bind(&path, user) {
             Ok(listener) => {
+                // The agent offers a smart card's keys only to programs at
+                // the computer, the one that has it started included.
+                if let Err(err) = sysapi::lineage::keep(&listener) {
+                    eprintln!("authd: {path}: {}", util::strip_os_error(&err));
+                }
                 let name = user.name.clone();
                 let listener = Some(listener);
                 let agent = Agent { name, listener, process: None, rests: Rests::default() };

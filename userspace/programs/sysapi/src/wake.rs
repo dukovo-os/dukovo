@@ -21,9 +21,9 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::time::{Duration, Instant};
 
-use sysapi::fd;
-use sysapi::poll::{self, PollFd};
-use sysapi::signal::Caught;
+use crate::fd;
+use crate::poll::{self, PollFd};
+use crate::signal::Caught;
 
 /// The byte a [`Poke`] writes: no signal's number, which is what the
 /// handler writes.
@@ -160,9 +160,8 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use sysapi::signal::{self, Caught};
-
     use super::Wake;
+    use crate::signal::{self, Caught};
 
     /// Long enough that a wait which ends early was woken, not timed out.
     const LONG: Duration = Duration::from_secs(30);

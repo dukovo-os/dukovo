@@ -284,3 +284,26 @@ fn slots_are_the_ones_that_hold_keys() {
     assert!([0x00, 0x81, 0x96, 0x9b, 0x9f].into_iter().all(|n| Slot::new(n).is_none()));
     assert_eq!(Slot(0x95).object(), [0x5f, 0xc1, 0x20]);
 }
+
+#[test]
+fn an_rsa_key_is_given_the_padded_digest_info_and_a_curve_the_digest() {
+    // The prefixes as RFC 8017 prints them.
+    for (hash, length, info) in [
+        (Hash::Sha256, 32, "3031300d060960864801650304020105000420"),
+        (Hash::Sha384, 48, "3041300d060960864801650304020205000430"),
+        (Hash::Sha512, 64, "3051300d060960864801650304020305000440"),
+    ] {
+        let digest = vec![0xab; length];
+        let block = prepared(Algorithm::Rsa3072, hash, &digest).unwrap();
+        let byte = |at| u8::from_str_radix(&info[at..at + 2], 16).unwrap();
+        let info: Vec<u8> = (0..info.len()).step_by(2).map(byte).collect();
+        let padding = vec![0xff; 384 - 3 - 19 - length];
+        assert_eq!(block, [&[0, 1], &padding[..], &[0], &info, &digest].concat());
+        assert_eq!(prepared(Algorithm::P256, hash, &digest).unwrap(), digest);
+        for (algorithm, digest) in
+            [(Algorithm::Ed25519, &digest[..]), (Algorithm::Rsa2048, &digest[1..])]
+        {
+            assert!(matches!(prepared(algorithm, hash, digest), Err(Error::Input(_))));
+        }
+    }
+}

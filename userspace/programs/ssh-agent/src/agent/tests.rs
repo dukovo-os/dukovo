@@ -8,8 +8,8 @@ use ssh_key::private::Ed25519Keypair;
 use super::*;
 
 /// A keyring of one Ed25519 key, which can be locked.
-struct Ring {
-    locked: bool,
+pub(crate) struct Ring {
+    pub(crate) locked: bool,
 }
 
 fn private(seed: u8) -> PrivateKey {
@@ -32,12 +32,12 @@ impl Vault for Ring {
     }
 }
 
-fn now() -> (Instant, SystemTime) {
+pub(crate) fn now() -> (Instant, SystemTime) {
     (Instant::now(), SystemTime::now())
 }
 
 fn ask(agent: &mut Agent, ring: &mut Ring, request: Request) -> Vec<u8> {
-    agent.answer(request, ring, now()).frame
+    agent.answer(request, ring, &[], now()).frame
 }
 
 /// How many keys are listed.
@@ -109,7 +109,7 @@ fn a_locked_agent_does_nothing_until_the_same_words() {
     assert_eq!(listed(&mut agent, &mut ring), 0);
     assert_eq!(ask(&mut agent, &mut ring, sign_request(1))[4], protocol::FAILURE);
     assert_eq!(ask(&mut agent, &mut ring, add(2, None))[4], protocol::FAILURE);
-    let wrong = agent.answer(Request::Unlock(words("open")), &mut ring, now());
+    let wrong = agent.answer(Request::Unlock(words("open")), &mut ring, &[], now());
     assert_eq!(wrong.frame[4], protocol::FAILURE);
     assert!(wrong.delay > Duration::ZERO);
     let open = ask(&mut agent, &mut ring, Request::Unlock(words("open sesame")));

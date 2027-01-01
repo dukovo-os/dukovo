@@ -125,7 +125,6 @@ mod alertd;
 mod alerts;
 mod args;
 mod at;
-mod at_screen;
 mod audiocd;
 mod authd;
 mod backup;
@@ -153,7 +152,6 @@ mod crontab;
 mod database;
 mod devbox;
 mod device;
-mod device_changes;
 mod df;
 mod dhcp6;
 mod dhcp_server;
@@ -271,6 +269,7 @@ mod scrub;
 mod search;
 mod secret_files;
 mod secureboot;
+mod security_key;
 mod selftest;
 mod sendmail;
 mod sensors;
@@ -319,7 +318,6 @@ mod unlock;
 mod update;
 mod util;
 mod volumed;
-mod wake;
 mod watch;
 mod watchdog;
 mod website;
@@ -337,7 +335,7 @@ use std::process::ExitCode;
 
 use args::Args;
 use netproto::dhcp;
-use sysapi::prompt;
+use sysapi::{at_screen, device_changes, prompt, wake};
 use util::Fail;
 
 /// A tool: it takes its arguments and returns its exit status.
@@ -509,6 +507,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("scrub", scrub::main),
     ("search", search::main),
     ("secureboot", secureboot::main),
+    ("security-key", security_key::main),
     ("sendmail", sendmail::main),
     ("sensors", sensors::main),
     ("serial", serial::main),

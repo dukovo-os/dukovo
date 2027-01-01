@@ -12,14 +12,13 @@
 //! the file is not there or stays as it is, and nothing here waits for
 //! it.
 
+use std::ops::RangeInclusive;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::path::Path;
 
-use accounts::{FIRST_USER, LAST_USER};
-use sysapi::dir::Dir;
-use sysapi::watch::Watch;
-
-use crate::util;
+use crate::dir::Dir;
+use crate::strip_os_error;
+use crate::watch::Watch;
 
 /// sessiond's live folder.
 const FOLDER: &str = "/system/live/sessiond";
@@ -27,6 +26,8 @@ const FOLDER: &str = "/system/live/sessiond";
 /// The file in it.
 const FILE: &str = "front";
 
+/// The numbers of people's accounts, which the crate `accounts` gives out.
+const PEOPLE: RangeInclusive<u32> = 1000..=59999;
 /// More than an account's number and the end of its line take.
 const MOST: u64 = 16;
 
@@ -57,7 +58,7 @@ impl AtScreen {
             .map_err(|error| {
                 say(&format!(
                     "cannot watch {path}: {}; nobody is taken to be at the screen",
-                    util::strip_os_error(&error)
+                    strip_os_error(&error)
                 ));
             })
             .ok();
@@ -91,7 +92,7 @@ pub fn person() -> Option<u32> {
 fn front(folder: &Dir) -> Option<u32> {
     let (text, _) = folder.read(FILE, MOST).ok()?;
     let number = std::str::from_utf8(&text).ok()?.trim_end().parse().ok()?;
-    (FIRST_USER..=LAST_USER).contains(&number).then_some(number)
+    PEOPLE.contains(&number).then_some(number)
 }
 
 #[cfg(test)]
@@ -100,9 +101,8 @@ mod tests {
     use std::path::PathBuf;
     use std::time::Duration;
 
-    use sysapi::poll::{self, PollFd};
-
     use super::*;
+    use crate::poll::{self, PollFd};
 
     /// An empty folder in place of sessiond's, for the test `name`.
     fn folder(name: &str) -> PathBuf {
@@ -150,7 +150,7 @@ mod tests {
         say(&path, &"1".repeat(40));
         assert_eq!(front(&folder), None, "more than a number takes");
         say(&path, "59999\n");
-        assert_eq!(front(&folder), Some(LAST_USER));
+        assert_eq!(front(&folder), Some(59999));
         let _ = fs::remove_dir_all(&path);
     }
 

@@ -6,6 +6,11 @@
 //! (ADR 0987). It serves the person's own programs alone, and ends by
 //! itself when nobody has used it for a while and it holds no key, or when
 //! its socket is no longer the one at its path.
+//!
+//! The keys of a smart card (ADR 0989) are for programs at the computer
+//! alone: one in a session over SSH, in the web console or in a job of this
+//! person's is not told of them, as the card would work for somebody who is
+//! not there.
 
 #![forbid(unsafe_code)]
 
@@ -19,8 +24,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use accounts::request::{Answer, Request};
-use ssh_agent::agent::Agent;
+use keysd::client::Client;
+use ssh_agent::agent::{Agent, Wanted};
+use ssh_agent::cards::{self, CardKey};
 use ssh_agent::protocol;
+use sysapi::lineage::{self, LoginKind};
 use zeroize::Zeroizing;
 
 /// The most connections at once.
@@ -29,6 +37,12 @@ const CONNECTIONS_MAX: usize = 64;
 const IDLE: Duration = Duration::from_secs(600);
 /// How often it looks whether to end.
 const LOOK: Duration = Duration::from_secs(60);
+
+/// How long keysd has to name the cards' keys: a list is not to take longer
+/// for it. A card that is read for the first time is then in the next one.
+const CARDS_LISTED: Duration = Duration::from_millis(900);
+/// How long a card has to sign. Some wait for a touch.
+const CARD_SIGNS: Duration = Duration::from_secs(60);
 
 const HELP: &str = "Usage: ssh-agent-keyring\n\nThe SSH agent of your session, which the system \
                     starts when a program first asks it.\nAdd and list keys with ssh-add; make one \
@@ -78,6 +92,10 @@ fn file_at(path: &str) -> Option<(u64, u64)> {
 
 fn serve(listener: &UnixListener) -> io::Result<()> {
     listener.set_nonblocking(false)?;
+    // authd asked for it as well, for who connected before this.
+    if let Err(err) = lineage::keep(listener) {
+        eprintln!("ssh-agent-keyring: no smart cards: {err}");
+    }
     let state = Shared::default();
     let started = Instant::now();
     let path = std::env::var("SSH_AUTH_SOCK").unwrap_or_default();
@@ -150,6 +168,27 @@ fn allowed(stream: &UnixStream) -> bool {
     same_user && matches!(authd::ask(&Request::SshAgentServes { process }), Ok(Answer::Done(_)))
 }
 
+/// Whether the program at the other end of `stream` is at this computer, as
+/// far as its session says. keysd sees to it that the person is.
+fn at_computer(stream: &UnixStream) -> bool {
+    let kind = lineage::of(stream).ok().and_then(|lineage| lineage.processes.first()?.login_kind);
+    matches!(kind, Some(LoginKind::None | LoginKind::Screen | LoginKind::Console))
+}
+
+/// The keys of the smart cards, none without keysd.
+fn card_keys() -> Vec<CardKey> {
+    let keysd = Client::connect().map(|keysd| keysd.within(CARDS_LISTED));
+    keysd.map_or_default(|mut keysd| cards::keys(&mut keysd))
+}
+
+/// The answer with the signature `wanted`, if it is a card's to make.
+fn signed_by_card(wanted: &Wanted) -> Option<Vec<u8>> {
+    let key = card_keys().into_iter().find(|key| key.public == wanted.key)?;
+    let mut keysd = Client::connect().ok()?.within(CARD_SIGNS);
+    let signature = cards::sign(&mut keysd, &key, &wanted.data, wanted.flags)?;
+    Some(protocol::frame(protocol::SIGN_RESPONSE, &signature))
+}
+
 /// The next message of `stream`; `None` at its end, or for one too long.
 fn message(stream: &mut UnixStream) -> Option<Zeroizing<Vec<u8>>> {
     let mut length = [0u8; 4];
@@ -167,10 +206,23 @@ fn connection(mut stream: UnixStream, state: &Shared) {
     if !allowed(&stream) {
         return;
     }
+    let at_computer = at_computer(&stream);
     while let Some(body) = message(&mut stream) {
         let Ok(request) = protocol::parse(&body) else { return };
         let now = (Instant::now(), SystemTime::now());
-        let reply = lock(state).agent.answer(request, &mut authd::Keyring, now);
+        let names_keys = matches!(
+            request,
+            protocol::Request::List
+                | protocol::Request::Remove { .. }
+                | protocol::Request::RemoveAll
+        );
+        let cards = if at_computer && names_keys { card_keys() } else { Vec::new() };
+        let mut reply = lock(state).agent.answer(request, &mut authd::Keyring, &cards, now);
+        // The state is free meanwhile: a card takes its time.
+        let wanted = reply.wanted.take().filter(|_| at_computer);
+        if let Some(frame) = wanted.as_ref().and_then(signed_by_card) {
+            reply.frame = frame;
+        }
         std::thread::sleep(reply.delay);
         if stream.write_all(&reply.frame).is_err() {
             return;

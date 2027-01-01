@@ -4,6 +4,8 @@
 //! A whole card in a reader in software, at each of the levels at which a
 //! reader exchanges commands.
 
+#![forbid(unsafe_code)]
+
 use std::io;
 use std::time::Instant;
 

@@ -61,6 +61,9 @@ pub struct Options {
     pub pin: Option<&'static str>,
     /// The card's PIN, of 6 to 8 bytes.
     pub card_pin: &'static str,
+    /// Whether the card also has a key in slot 9C, which wants the PIN before
+    /// each signature.
+    pub signature_key: bool,
     /// What the reader exchanges with the card.
     pub level: Level,
     /// The PIN/UV auth protocols the security key speaks, the one it likes
@@ -75,6 +78,7 @@ impl Default for Options {
             card: true,
             pin: None,
             card_pin: "123456",
+            signature_key: false,
             level: Level::ShortApdu,
             protocols: &[2, 1],
         }
@@ -101,6 +105,10 @@ impl VirtualKey {
     /// If the system gives no random bytes.
     #[must_use]
     pub fn new(options: Options) -> VirtualKey {
+        let mut reader = ccid::Reader::new(options.level, options.card_pin);
+        if options.signature_key {
+            reader.add_signature_key();
+        }
         VirtualKey {
             fido: options.fido,
             card: options.card,
@@ -108,7 +116,7 @@ impl VirtualKey {
             configuration: 0,
             authenticator: Authenticator::new(options.pin, options.protocols),
             hid: Hid::default(),
-            reader: ccid::Reader::new(options.level, options.card_pin),
+            reader,
         }
     }
 

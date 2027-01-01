@@ -5084,7 +5084,11 @@ name = "keysd"
 version = "1.0.0-alpha.2"
 dependencies = [
  "base64 0.22.1",
+ "libc",
+ "p256",
+ "radix-abi",
  "security-key",
+ "sha2 0.11.1",
  "smart-card",
  "sysapi",
  "virtual-key",
@@ -9073,9 +9077,12 @@ version = "1.0.0-alpha.2"
 dependencies = [
  "accounts",
  "getrandom 0.4.3",
+ "keysd",
+ "p256",
  "rsa",
  "sha2 0.11.1",
  "signature",
+ "smart-card",
  "ssh-key",
  "sysapi",
  "zeroize",
@@ -9406,6 +9413,7 @@ dependencies = [
  "kerberos",
  "key-server",
  "keymap",
+ "keysd",
  "launchers",
  "libc",
  "luks",
