@@ -276,8 +276,7 @@ fn described(sealed: bool, locked: bool, why_not: Option<&str>, paths: &[String]
 fn seal(key: &Key) -> io::Result<String> {
     let mut tpm = Tpm::open().map_err(io::Error::other)?;
     let policy = Policy { registers: Vec::new(), pin: false };
-    let sealed =
-        tpm2::seal::seal(&mut tpm, &key[..], &policy, &[]).map_err(io::Error::other)?;
+    let sealed = tpm2::seal::seal(&mut tpm, &key[..], &policy, &[]).map_err(io::Error::other)?;
     Ok(kept(&sealed))
 }
 
@@ -285,8 +284,7 @@ fn unseal(text: &str) -> io::Result<Key> {
     let sealed =
         parsed(text).ok_or_else(|| io::Error::other(format!("{SEALED_KEY} is damaged")))?;
     let mut tpm = Tpm::open().map_err(io::Error::other)?;
-    let secret =
-        tpm2::seal::unseal(&mut tpm, &sealed, &[], None).map_err(io::Error::other)?;
+    let secret = tpm2::seal::unseal(&mut tpm, &sealed, &[], None).map_err(io::Error::other)?;
     let mut key = Zeroizing::new([0; 32]);
     if secret.len() != key.len() {
         return Err(io::Error::other(format!("{SEALED_KEY} is damaged")));
@@ -306,7 +304,11 @@ fn parsed(text: &str) -> Option<Sealed> {
         let numbers = value.get(name)?.as_array()?;
         numbers.iter().map(|n| u8::try_from(n.as_u64()?).ok()).collect::<Option<Vec<u8>>>()
     };
-    Some(Sealed { public: bytes("public")?, private: bytes("private")?, storage: bytes("storage")? })
+    Some(Sealed {
+        public: bytes("public")?,
+        private: bytes("private")?,
+        storage: bytes("storage")?,
+    })
 }
 
 #[cfg(test)]

@@ -119,7 +119,9 @@ fn run(
                 _ => clear(open, ask, json, out),
             }
         }
-        Some(other) => Err(usage(format!("there is no command '{other}': pcrs, log, clear or secrets"))),
+        Some(other) => {
+            Err(usage(format!("there is no command '{other}': pcrs, log, clear or secrets")))
+        }
     }
 }
 

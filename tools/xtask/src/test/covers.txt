@@ -1703,6 +1703,7 @@ tlb kernel/arch/ kernel/mm/
 tls kernel/net/ ports/ca-certificates/ userspace/programs/tls-test/
 tpm boot/measured/ boot/stub/ boot/efiapi/ kernel/drivers/tpm/ kernel/lib/acpi/src/tpm2.rs kernel/radix/src/tpm.rs
 tpm kernel/radix/src/fs/tpm.rs userspace/spark/src/tpm.rs userspace/programs/tpm2/ userspace/programs/systools/src/tpm.rs
+tpm-secrets userspace/programs/systools/src/secret_files.rs userspace/programs/systools/src/tpm/secrets.rs userspace/spark/src/views.rs userspace/defaults/spark/services/secrets.toml
 tpm-crb kernel/drivers/tpm/ kernel/lib/acpi/src/tpm2.rs kernel/radix/src/tpm.rs boot/efiapi/src/tcg2.rs
 troubleshoot userspace/defaults/spark/services/sysupdate.toml userspace/programs/systools/src/changes.rs
 troubleshoot userspace/programs/systools/src/sysupdate/ userspace/programs/systools/src/troubleshoot.rs
