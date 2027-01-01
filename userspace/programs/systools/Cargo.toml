@@ -236,6 +236,8 @@ measured = { path = "../../../boot/measured" }
 tpm2 = { path = "../tpm2" }
 # The system's own encrypted disks, for encrypt(8).
 root-encryption = { path = "../root-encryption" }
+# CBOR, which passkeys' proofs are in, and what keysd(8) answers.
+security-key = { path = "../security-key" }
 zeroize = "1.9.1"
 # The network stack's DHCP messages (0BSD), which netd(8) reads and
 # writes with it (ADR 0191); the socket feature only for the crate to

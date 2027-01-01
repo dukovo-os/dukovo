@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "virtual-key"
+description = "A USB security key and smart card in software, which the tests plug in: CTAP2 and PIV behind CCID, as bytes in and out"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# RustCrypto's, each Apache-2.0 OR MIT: what a key computes.
+aes = "0.9.3"
+cbc = "0.2.1"
+getrandom = "0.4.3"
+hmac = "0.13.0"
+p256 = { version = "0.14.0", default-features = false, features = ["alloc", "ecdh", "ecdsa"] }
+sha2 = "0.11.1"
+
+
+[lints]
+workspace = true

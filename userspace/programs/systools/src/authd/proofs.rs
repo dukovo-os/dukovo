@@ -9,14 +9,12 @@
 //! in the time, the secrets and the bytes the browser sent, and keeps
 //! what a check returns. So every rule is a unit test on the host.
 
-pub mod cbor;
-
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::{digest, hmac, signature};
 use serde::Deserialize;
 
-use cbor::Item;
+use security_key::cbor::{self, Item};
 
 /// The seconds of each step of an app's codes (RFC 6238's default).
 pub const STEP_SECONDS: u64 = 30;

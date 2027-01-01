@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "keysd"
+description = "keysd(8): the one program that speaks to security keys and smart cards, and what asks it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22.1"
+security-key = { path = "../security-key" }
+smart-card = { path = "../smart-card" }
+sysapi = { path = "../sysapi" }
+zeroize = "1.9.1"
+
+[dev-dependencies]
+virtual-key = { path = "../virtual-key" }
+
+[lints]
+workspace = true
