@@ -342,7 +342,9 @@ _target/userspace/_).
 	El Torito starts under either firmware, and which carries the same
 	release in its _release_ directory, on a disc labelled
 	*DUKOVO_LIVE* (ADR 0433). *dukovo-boot*(7) lists what the image
-	contains.
+	contains. The programs that test the system are not among it, and
+	_/system/tests_ is empty (ADR 1361), but with *--lab* and
+	*--disk-check*; *run* and *test boot* have them.
 
 	Both start Dukovo's boot manager under UEFI, which *ob* builds from
 	_boot/_ (ADR 0960), and GRUB 2.12 under a BIOS, which *ob* builds

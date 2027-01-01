@@ -12,6 +12,7 @@
 //! files the ports put there (ADR 0069) and the programs on Rust's
 //! standard library of userspace/programs (ADR 0070).
 
+use std::collections::BTreeSet;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
@@ -1127,25 +1128,55 @@ fn dukovo_catalog(ctx: &Ctx) -> Result<Vec<(String, PathBuf)>> {
     Ok(vec![(format!("{at}/url"), url), (format!("{at}/root.json"), root)])
 }
 
-/// Builds the ports, the C test programs and the user programs, installs
-/// the test image as `out/sysroot/boot/usertests`, and writes the boot
-/// archive to `out/sysroot/boot/bootfs`. The programs are the ones for
-/// people, without the lab's routes: [`build_for`] with `lab` false.
-pub fn build(ctx: &Ctx, profile: Profile) -> Result<Programs> {
-    build_for(ctx, profile, false)
+/// Whom a boot archive is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum For {
+    /// People: what is released. [`TESTS_DIR`] is empty in it (ADR 1361).
+    People,
+    /// The boot tests, the benchmarks and `ob run`: what people get, and the
+    /// programs that test it.
+    Tests,
+    /// The lab's machines: what the boot tests get, with systools' `lab`
+    /// feature ([`LAB_FEATURE`]), which gives admind the route the lab's
+    /// tests run an elevated command by, `POST /api/1/test/elevate`, and the
+    /// console the long action `lab.long` that its task tests run (ADRs 0514
+    /// and 0516).
+    Lab,
 }
 
-/// As [`build`], and with `lab` true builds systools with its `lab`
-/// feature ([`LAB_FEATURE`]), which gives admind the route the lab's tests
-/// run an elevated command by, `POST /api/1/test/elevate`, and the
-/// console the long action `lab.long` that its task tests run (ADRs 0514
-/// and 0516). Only the lab image is built so (`ob image --lab`,
-/// [`crate::image::build_release`]): a lab test runs on that image alone
-/// and needs those routes. Every other image, the boot tests' among them,
-/// is a build for people, so nothing that ships has them. A build with
-/// the feature and one without it share `target/programs`, and each puts
-/// its own systools in place.
-pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
+impl For {
+    /// Where the boot archive is written, beneath the sysroot: one run of
+    /// `ob` may make images for people and for the tests, and holds the path
+    /// of each archive until its last image is made.
+    fn archive(self) -> String {
+        match self {
+            For::Tests => BOOTFS_PATH.into(),
+            For::People => format!("{BOOTFS_PATH}.people"),
+            For::Lab => format!("{BOOTFS_PATH}.lab"),
+        }
+    }
+}
+
+/// The folder of the programs, services and files that test the system. It is
+/// there in every system: reportd's view has it, and a service whose view has
+/// a folder that is not there does not start.
+pub const TESTS_DIR: &str = "system/tests";
+
+/// Builds the ports, the C test programs and the user programs, installs
+/// the test image as `out/sysroot/boot/usertests`, and writes the boot
+/// archive to `out/sysroot/boot/bootfs`: [`build_for`] the tests.
+pub fn build(ctx: &Ctx, profile: Profile) -> Result<Programs> {
+    build_for(ctx, profile, For::Tests)
+}
+
+/// As [`build`], for `whom`. Only the lab image is built with the lab's
+/// routes (`ob image --lab`, [`crate::image::build_release`]): a lab test
+/// runs on that image alone and needs them. The boot tests' programs are
+/// those that people get, so nothing that ships has the routes. A build
+/// with the feature and one without it share `target/programs`, and each
+/// puts its own systools in place.
+pub fn build_for(ctx: &Ctx, profile: Profile, whom: For) -> Result<Programs> {
+    let lab = whom == For::Lab;
     install_headers(ctx)?;
     let ports = ports::build_all(ctx, &[])?;
     let mut files = build_posix(ctx, &ports.toolchain)?;
@@ -1222,7 +1253,7 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
         ctx.display(&installed),
         size / 1024
     ));
-    let bootfs = ctx.out.join("sysroot").join(BOOTFS_PATH.trim_start_matches('/'));
+    let bootfs = ctx.out.join("sysroot").join(whom.archive().trim_start_matches('/'));
     for (path, package) in ARCHIVE {
         let file = if *package == "spark" { spark.clone() } else { built.join(package) };
         files.push((path.to_string(), file));
@@ -1273,12 +1304,16 @@ pub fn build_for(ctx: &Ctx, profile: Profile, lab: bool) -> Result<Programs> {
     // runs it as a Linux program (ADR 0610).
     crate::personality::check("the system image", &files)?;
     shared_dukui::check(&files)?;
+    let empty = match whom {
+        For::People => leave_out_tests(&mut files),
+        For::Tests | For::Lab => BTreeSet::new(),
+    };
     // A crash report names their functions all the same (ADR 1359).
     if profile == Profile::Release {
         crate::names::pack(ctx, &ports.toolchain, &mut files)?;
     }
     let epoch = crate::image::source_date_epoch(ctx);
-    let archive = write_archive(&files, epoch.clone())?;
+    let archive = write_archive(&files, &empty, epoch.clone())?;
     // A debug build's programs are many times as large.
     if profile == Profile::Release {
         check_archive_size(&files, archive.len(), ARCHIVE_BUDGET)?;
@@ -1320,6 +1355,25 @@ fn defaults_sum(ctx: &Ctx, files: &[(String, PathBuf)]) -> Result<(String, PathB
     let hex = crate::identity::hex(&sum.finalize());
     std::fs::write(&file, format!("{hex}\n")).context(|| format!("writing {}", file.display()))?;
     Ok((DEFAULTS_SUM.into(), file))
+}
+
+/// Takes what is in [`TESTS_DIR`] out of `files`, the boot archive's by
+/// their paths in it, and gives the folders that held it. They stay in the
+/// archive, empty: sysupdate(8) up to 1.0.0-alpha.1 stages no release that
+/// lacks a folder of the running system with files in it, and the running
+/// system's sysupdate stages the next.
+fn leave_out_tests(files: &mut Vec<(String, PathBuf)>) -> BTreeSet<String> {
+    let mut folders = BTreeSet::new();
+    files.retain(|(path, _)| {
+        let path = Path::new(path);
+        let tests = path.starts_with(TESTS_DIR);
+        if tests {
+            let above = path.ancestors().skip(1).take_while(|above| above.starts_with(TESTS_DIR));
+            folders.extend(above.map(|folder| folder.display().to_string()));
+        }
+        !tests
+    });
+    folders
 }
 
 /// The most the boot archive may take. The installer's stick has all of it in
@@ -1881,17 +1935,21 @@ enum Entry<'a> {
 
 /// The boot archive: `files`, each a path in the archive and the file
 /// it holds (a symbolic link stays one, with its target), the
-/// directories above them, those of [`ARCHIVE_DIRS`], the links of
-/// [`ARCHIVE_LINKS`] and [`DEFAULT_LINKS`] and [`ARCHIVE_HIDDEN`], owned by root and dated
-/// `epoch` (the commit's time), so the same programs make the same
+/// directories above them, those of [`ARCHIVE_DIRS`] and `empty`, the
+/// links of [`ARCHIVE_LINKS`] and [`DEFAULT_LINKS`] and [`ARCHIVE_HIDDEN`],
+/// owned by root and dated `epoch` (the commit's time), so the same programs make the same
 /// bytes. A file is 0755 if its source may be run by anyone (a program
 /// or a script), and 0644 otherwise (settings, manual pages, a test's
 /// expected output), as Linux installs them. No file may be under one of
 /// the links: it belongs in the folder the link leads to.
-fn write_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> Result<Vec<u8>> {
+fn write_archive(
+    files: &[(String, PathBuf)],
+    empty: &BTreeSet<String>,
+    epoch: Option<String>,
+) -> Result<Vec<u8>> {
     let mtime = epoch.and_then(|epoch| epoch.parse().ok()).unwrap_or(0);
     let mut entries: Vec<(String, Entry<'_>)> = Vec::new();
-    for dir in ARCHIVE_DIRS {
+    for dir in ARCHIVE_DIRS.iter().copied().chain(empty.iter().map(String::as_str)) {
         entries.push((dir.to_string(), Entry::Directory));
     }
     let mut leaves: Vec<(String, Entry<'_>)> = Vec::new();
@@ -2291,6 +2349,28 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_for_people_has_the_folders_of_the_tests_and_nothing_in_them() {
+        let folder = std::env::temp_dir().join(format!("ob-archive-people-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let program = folder.join("program");
+        std::fs::write(&program, "a program").unwrap();
+        let mut files: Vec<(String, PathBuf)> =
+            ["system/commands/atlas", "system/tests/hello", "system/tests/posix/bench"]
+                .map(|path| (path.to_string(), program.clone()))
+                .into();
+        let empty = leave_out_tests(&mut files);
+        let bytes = write_archive(&files, &empty, None).unwrap();
+        let archive = radix_bootfs::open(&bytes).unwrap();
+        let below = |folder: &str| -> Vec<String> {
+            let paths = archive.entries().map(|entry| entry.path().to_string());
+            paths.filter(|path| path.trim_start_matches('/').starts_with(folder)).collect()
+        };
+        assert_eq!(below("system/commands").len(), 2);
+        assert_eq!(below(TESTS_DIR), ["system/tests", "system/tests/posix"]);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn an_archive_over_its_budget_names_its_largest_files() {
         let folder = std::env::temp_dir().join(format!("ob-archive-budget-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
@@ -2477,7 +2557,7 @@ mod tests {
         files.push(("system/settings/hosts".to_string(), dir.join("hosts")));
         std::os::unix::fs::symlink("spark", dir.join("init")).unwrap();
         files.push(("system/commands/init".to_string(), dir.join("init")));
-        let bytes = write_archive(&files, Some("1700000000".into())).unwrap();
+        let bytes = write_archive(&files, &BTreeSet::new(), Some("1700000000".into())).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
         let archive = radix_bootfs::open(&bytes).unwrap();
         let paths: Vec<String> = archive.entries().map(|e| e.path().to_string()).collect();
@@ -2536,9 +2616,16 @@ mod tests {
         }
         let hidden = archive.find("/system/.hidden").unwrap();
         assert_eq!((hidden.mode, hidden.data), (0o644, &b"bin\nlib\nshare\n"[..]));
-        assert_eq!(write_archive(&files, None).ok(), None, "the programs are gone");
+        assert_eq!(
+            write_archive(&files, &BTreeSet::new(), None).ok(),
+            None,
+            "the programs are gone"
+        );
         let under_a_link = [("system/bin/ls".to_string(), dir.join("ls"))];
-        assert!(write_archive(&under_a_link, None).is_err(), "a file under /system/bin");
+        assert!(
+            write_archive(&under_a_link, &BTreeSet::new(), None).is_err(),
+            "a file under /system/bin"
+        );
     }
 
     #[test]
@@ -2876,5 +2963,13 @@ mod tests {
         assert!(program.data.ends_with(b"the spark program"));
         assert_eq!((program.mode, program.mtime), (0o755, 1_700_000_000));
         assert!(write_startup_archive(&dir.join("gone"), None).is_err(), "no Spark to put in");
+    }
+
+    #[test]
+    fn each_kind_of_image_has_a_boot_archive_of_its_own() {
+        let mut paths = [For::People, For::Tests, For::Lab].map(For::archive);
+        assert_eq!(paths[1], BOOTFS_PATH);
+        paths.sort();
+        assert!(paths.windows(2).all(|two| two[0] != two[1]), "{paths:?}");
     }
 }
