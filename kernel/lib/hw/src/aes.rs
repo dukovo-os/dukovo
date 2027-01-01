@@ -530,6 +530,7 @@ mod none {
         key
     }
 
+    #[expect(clippy::unused_self, reason = "with the methods there is no key to use")]
     impl XtsKey {
         pub(super) fn first_tweak(&self, _: &Vectors, _: u64) -> u128 {
             0
