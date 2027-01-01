@@ -53,6 +53,7 @@ pub(crate) mod beside;
     path = "app/elsewhere.rs"
 )]
 mod desktop;
+mod outside;
 #[cfg(any(
     target_os = "radix",
     feature = "wayland",
@@ -62,6 +63,8 @@ mod desktop;
 pub(crate) mod past;
 #[cfg(any(target_os = "radix", feature = "wayland", all(test, target_os = "linux")))]
 mod told;
+
+pub use outside::data_folder_of;
 
 /// The priority of the line an app that cannot start writes to the
 /// system's log (logd(8)): the user facility's error, `<11>`.
@@ -278,6 +281,12 @@ impl App {
     /// second after a command changed it. Without a file, or with one that
     /// cannot be read, the model is its `Default`.
     ///
+    /// Another program of the app may write the file meanwhile, such as a
+    /// command in a terminal with [`stored::write`](crate::stored::write).
+    /// The model takes what is new in it before its next write and when the
+    /// person comes back to the app; a field that both changed stays as it
+    /// is here.
+    ///
     /// # Panics
     ///
     /// If the app has a model of that type already, or another in a file of
@@ -399,7 +408,9 @@ impl App {
     /// opened with, one for each request, and sends it to the component of
     /// [`App::window`], in the window the person used last, or to a model
     /// of the app: `.on_open(NotesCommand::Opened)`. A command that starts
-    /// the app comes once the window has started. In an app with
+    /// the app comes once the window has started, whether or not a model has
+    /// read its files by then, as [`Model::ready`](crate::Model::ready) holds
+    /// back scripts and clients alone. In an app with
     /// [`App::opens_files`] too, only the links come here, and with
     /// [`App::opens_links`] or [`App::opens_together`] those that they give
     /// no window.
@@ -569,6 +580,10 @@ impl App {
     pub fn launch(self) -> Result {
         crate::marks::start();
         #[cfg(feature = "preview")]
+        if let Some(refused) = crate::preview::refused(&self.id) {
+            return Err(refused);
+        }
+        #[cfg(feature = "preview")]
         if crate::preview::launches() {
             return crate::preview::launch(self);
         }
@@ -685,18 +700,20 @@ fn logged(fonts: dukui_text::Fonts) -> dukui_text::Fonts {
     fonts
 }
 
-/// The bundle `program` runs from, if it runs from one, its manifest
-/// checked to give `id`: a bundle holds its programs in `bin/`, beside its
-/// `manifest.json` (manifest.json(5)).
-fn checked_bundle(id: &str, program: &Path) -> Result<Option<(PathBuf, Manifest)>> {
-    let Some(bundle) = program
+/// The bundle `program` runs from, if it runs from one: a bundle holds its
+/// programs in `bin/`, beside its `manifest.json` (manifest.json(5)).
+pub(crate) fn bundle_of(program: &Path) -> Option<&Path> {
+    program
         .parent()
         .filter(|bin| bin.file_name().is_some_and(|name| name == "bin"))
         .and_then(Path::parent)
         .filter(|bundle| bundle.join("manifest.json").is_file())
-    else {
-        return Ok(None);
-    };
+}
+
+/// The bundle `program` runs from, as [`bundle_of`] finds it, its manifest
+/// checked to give `id`.
+fn checked_bundle(id: &str, program: &Path) -> Result<Option<(PathBuf, Manifest)>> {
+    let Some(bundle) = bundle_of(program) else { return Ok(None) };
     let path = bundle.join("manifest.json");
     let unread = |why: String| {
         Error::new(

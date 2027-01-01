@@ -1,0 +1,154 @@
+format = 1
+prefix = "zappers"
+owner = "component"
+uses = ["preferences", "book"]
+
+[commands.new-game]
+description = "Starts a game at the place that is named, or else after the last boss beaten, with the speed of the home page. With a game of more than a minute under way it answers that and does nothing; `replace-game` takes its place."
+args = [{ name = "value", type = "option", of = "start" }]
+value = "value"
+bind = { "Ctrl+N" = { none = true } }
+
+[commands.replace-game]
+flags = ["always-ask"]
+description = "Starts a game in place of the one under way, which is lost."
+args = [{ name = "value", type = "option", of = "start" }]
+value = "value"
+
+[commands.replace]
+flags = ["not-scriptable"]
+description = "Starts the game the person was asked about."
+
+[commands.play-stage]
+description = "Plays one stage by itself, one that was reached, or asks as [`AppCommand::NewGame`] does."
+args = [{ name = "value", type = "u8" }]
+value = "value"
+range = "1..=20"
+
+[commands.start-at]
+flags = ["not-scriptable"]
+description = "Starts a game at the stage after the last boss beaten."
+args = [{ name = "stage", type = "u8", description = "The stage's number." }]
+
+[commands.start-from-the-first]
+flags = ["not-scriptable"]
+description = "Starts a game at the first stage."
+
+[commands.play-endless]
+flags = ["not-scriptable"]
+description = "Starts Endless."
+
+[commands.pause]
+description = "Pauses the game under way."
+
+[commands.pause-or-go-on]
+flags = ["not-scriptable"]
+description = "Pauses the game, or goes on with it, by the key the person chose to pause with."
+
+[commands.resume]
+description = "Shows the game under way, paused. The person goes on with it."
+
+[commands.go-home]
+description = "Shows the home page, and keeps the game under way."
+
+[commands.back]
+flags = ["not-scriptable"]
+description = "Pauses the game, and from a pause shows the home page."
+shortcut = ["Escape"]
+
+[commands.go-on]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way."
+
+[commands.go-on-in]
+flags = ["not-scriptable"]
+description = "Goes on with the game under way, which is in this stage."
+args = [{ name = "stage", type = "u8", description = "The stage's number." }]
+
+[commands.play-again]
+flags = ["not-scriptable"]
+description = "Plays again after a game: from the last boss beaten, or the same stage."
+
+[commands.start-again]
+flags = ["not-scriptable"]
+description = "Starts the game or the stage in the field again from its beginning."
+shortcut = ["Ctrl+R"]
+
+[commands.onward]
+flags = ["not-scriptable"]
+description = "Does what the page's prominent button does."
+shortcut = ["Enter"]
+
+[commands.show-statistics]
+flags = ["view"]
+description = "Shows the best scores, the sky and what is counted of all games."
+
+[commands.how-to-play]
+flags = ["view"]
+description = "Shows how to play."
+shortcut = ["F1"]
+
+[commands.show-preferences]
+flags = ["not-scriptable"]
+description = "Shows the preferences."
+
+[commands.show-help]
+flags = ["not-scriptable"]
+description = "Shows the page of preferences that makes playing easier."
+
+[commands.no-help]
+flags = ["not-scriptable"]
+description = "Goes on without help."
+
+[commands.zap]
+flags = ["not-scriptable"]
+description = "Sends the Zap."
+
+[commands.bring-it-here]
+flags = ["not-scriptable"]
+description = "Brings the game that is in another window here, and shows it."
+
+[commands.understood]
+flags = ["not-scriptable"]
+description = "Goes on after a notice, which the person has read."
+
+[internal.keep-it]
+
+[internal.choose]
+args = [{ name = "value", type = "u8" }]
+value = "value"
+
+[internal.walk]
+args = [{ name = "by", type = "i8" }]
+
+[internal.book-changed]
+
+[internal.away]
+args = [{ name = "value", type = "native" }]
+value = "value"
+
+[internal.pointer-held]
+args = [{ name = "value", type = "bool" }]
+value = "value"
+
+[internal.end-seen]
+
+[internal.frames-late]
+
+[internal.late-said]
+
+[internal.counts]
+args = [{ name = "0", type = "u64" }, { name = "1", type = "native" }]
+
+[internal.stands]
+args = [{ name = "number", type = "u64" }, { name = "game", type = "native" }]
+
+[queries.status]
+description = "Which page shows, and how the game under way stands."
+returns = "standing"
+
+[types.standing]
+fields = [{ name = "page", type = "string" }, { name = "game", type = "option", of = "string" }, { name = "stage", type = "option", of = "string" }, { name = "score", type = "u32" }, { name = "ships", type = "u8" }, { name = "paused", type = "bool" }, { name = "helped", type = "bool" }, { name = "says", type = "option", of = "string" }]
+
+[types.start]
+variants = ["last-boss", "first-star", "endless"]

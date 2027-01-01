@@ -98,6 +98,7 @@ pub const KEYS: &[&str] = &[
     "runtime",
     "programs",
     "commands",
+    "terminal",
     "services",
     "permissions",
     "data",
@@ -186,6 +187,10 @@ pub struct Manifest {
     pub programs: Map<Name, Program>,
     /// The commands it adds to the terminal.
     pub commands: Vec<Command>,
+    /// Whether an app with windows works in a terminal too: its command is
+    /// then a way to use it where there is no desktop, and `display` can
+    /// be optional for it.
+    pub terminal: bool,
     /// The services it runs.
     pub services: Vec<Service>,
     /// The permissions it asks for, by name.
@@ -333,7 +338,7 @@ impl Manifest {
                 ),
             );
         }
-        for field in ["short_name", "actions", "arguments_reach_data", "entries"] {
+        for field in ["short_name", "actions", "arguments_reach_data", "entries", "terminal"] {
             if self.manifest_version < ACTIONS_VERSION && locate(text, &[Key(field)]).is_some() {
                 fail(
                     &[Key(field)],
@@ -494,6 +499,15 @@ impl Manifest {
                     ),
                 );
             }
+        }
+        // A terminal finds the app by a command that runs in its sandbox.
+        if self.terminal && !self.commands.iter().any(|c| c.runs_with == RunsWith::Sandbox) {
+            fail(
+                &[Key("terminal")],
+                "terminal needs a command that runs in the sandbox, by which a terminal \
+                 finds the app"
+                    .into(),
+            );
         }
         // The sockets Spark makes and holds for the services, by their names.
         let made: Vec<&str> = self
@@ -767,6 +781,7 @@ impl<'de> Deserialize<'de> for Top {
                 let mut architectures = None;
                 let mut programs = None;
                 let mut commands = None;
+                let mut terminal = false;
                 let mut services = None;
                 let mut permissions = None;
                 let mut data = None;
@@ -809,6 +824,7 @@ impl<'de> Deserialize<'de> for Top {
                         "runtime" => runtime = Some(map.next_value()?),
                         "programs" => programs = Some(map.next_value()?),
                         "commands" => commands = Some(map.next_value()?),
+                        "terminal" => terminal = map.next_value()?,
                         "services" => services = Some(map.next_value()?),
                         "permissions" => permissions = Some(map.next_value::<RawPermissions>()?),
                         "data" => data = Some(map.next_value()?),
@@ -878,6 +894,7 @@ impl<'de> Deserialize<'de> for Top {
                         runtime: runtime.unwrap_or(Runtime::Native),
                         programs,
                         commands: commands.unwrap_or_default(),
+                        terminal,
                         services: services.unwrap_or_default(),
                         permissions: Permissions(asked),
                         data: data.unwrap_or_default(),
@@ -2903,6 +2920,7 @@ struct Shape {
     runtime: Option<Runtime>,
     programs: Map<Name, Program>,
     commands: Option<Vec<Command>>,
+    terminal: Option<bool>,
     services: Option<Vec<Service>>,
     permissions: Option<PermissionsSchema>,
     data: Option<Data>,

@@ -1,0 +1,81 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The colors of the sky and of what flies in it. A night sky stays a night
+# sky, so a light window has these too. `draw/look.rs` reads them, and its
+# test holds everything that is played with to 3:1 against the brightest sky
+# under it. High contrast uses the computer's own colors and none of these.
+
+# A sky: its top and its foot, and the three lights in it. The planet has the
+# color of the last.
+[skies]
+teal = ["#03101A", "#0B2C46", "#1C7F8E", "#5FD0A8", "#3F62C8"]
+ice = ["#040A1C", "#12275A", "#3F7FD8", "#A9E2FF", "#7A5AD8"]
+violet = ["#070417", "#1B1048", "#5A2F9E", "#C0569E", "#3C6FD8"]
+ember = ["#12040F", "#3A1030", "#A83A4A", "#FFA25C", "#6A3AA8"]
+
+[stars]
+cold = "#E2EAFF"
+warm = "#FFE2BE"
+near = "#CFE0FF"
+# What a figure's lines and stars are drawn in: not lit, lit, and in gold for
+# a stage without a ship lost.
+figure = "#CFE4FF"
+lit = "#FFE3A8"
+gold = "#FFD58E"
+# The planet's edge, the lines beside the field and what lies on the sky
+# there.
+rim = "#D2EBFF"
+side = "#AABEFF"
+beyond = "#04020E"
+
+# The dark line round everything that flies.
+[line]
+edge = "#0C0720"
+white = "#FFFFFF"
+
+[ship]
+hull = ["#8FA7CA", "#FFFFFF", "#A9BDDA", "#6880A5"]
+left = ["#7D94B8", "#DDE9F8"]
+right = ["#53698D", "#B9CBE4"]
+tip = "#FFC45C"
+glass = ["#CFF3FF", "#2F8FE0", "#0F3A78"]
+flame = ["#FFFFFF", "#7CD0FF", "#3C78FF"]
+light = "#6FC8FF"
+core = ["#FFFFFF", "#7FF0FF"]
+shield = "#8CF0FF"
+bolt = "#8FE0FF"
+# The Zap: its light and its bolt.
+zap = ["#A98BFF", "#CFE0FF"]
+
+# Each kind of drone: lit, its own color, shaded, and its light.
+[drones]
+dart = ["#FFC2AE", "#F0563F", "#7E1D1C", "#FF7A6B"]
+kite = ["#FFF0BD", "#F2B03A", "#8A5208", "#FFC45C"]
+seed = ["#DBFFEF", "#37B98A", "#0E4F42", "#5FE0B0"]
+prism = ["#F1E4FF", "#C9A3FF", "#8E5FE0", "#5B31A8", "#7C4BD0", "#DCC2FF"]
+# What is bright in the middle of one, and what glows before it fires.
+heart = "#FFF3DC"
+# The heart of a shot and the light round it.
+shot = "#FF9A5C"
+
+[powers]
+twin = "#6FC4FF"
+fan = "#B48CFF"
+rapid = "#F0B23C"
+shield = "#40C9C0"
+life = "#FF7AA8"
+shade = "#101828"
+
+[bosses]
+lantern = ["#E6FFF3", "#3FA98A", "#10493F", "#8FE0C0"]
+lamp = ["#FFFFFF", "#FFE08A", "#E0762C"]
+loom = ["#E3ECFF", "#6C86C4", "#26355F", "#8FB4FF"]
+threads = ["#FFD58E", "#BBD0FF"]
+shuttle = ["#FFE9C4", "#F07A4A", "#7A2418"]
+orrery = ["#FFE9B8", "#D9933A", "#6B3D10", "#FFB25C"]
+moons = ["#8FE0FF", "#FF9C84", "#C9A3FF"]
+core = ["#FFFFFF", "#FFD98A", "#F07A2C", "#6B1F10"]
+zenith = ["#F0E4FF", "#8E5FE0", "#371A78", "#C49BFF"]
+hull = ["#9C7BE0", "#FFFFFF", "#6B46B8"]
+turret = "#FF9A7C"

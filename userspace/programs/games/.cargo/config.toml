@@ -1,0 +1,21 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The games are projects of their own, as an app outside the tree is: each
+# names DukUI by its version alone. Cargo reads this file for every folder
+# below it, so in the tree they are built with the tree's DukUI, and with
+# the crates that `./ob crates` patches for it. A game that is copied out of
+# the tree gets DukUI from the SDK.
+[patch.crates-io]
+dukui = { path = "../dukui/dukui" }
+fluent-bundle = { path = "../patched/fluent-bundle-0.16.0" }
+fluent-syntax = { path = "../patched/fluent-syntax-0.12.0" }
+image-webp = { path = "../patched/image-webp-0.2.5" }
+krilla = { path = "../patched/krilla-0.8.2" }
+parley = { path = "../patched/parley-0.14.0" }
+resvg = { path = "../patched/resvg-0.50.0" }
+simplecss = { path = "../patched/simplecss-0.2.2" }
+tiny-skia = { path = "../patched/tiny-skia-0.12.0" }
+usvg = { path = "../patched/usvg-0.50.0" }
+vello_common = { path = "../patched/vello_common-0.5.0" }
+vello_cpu = { path = "../patched/vello_cpu-0.5.0" }

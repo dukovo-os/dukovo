@@ -12,6 +12,7 @@ use std::fs::{self, File, Metadata};
 use std::hash::{BuildHasher, DefaultHasher, Hasher, RandomState};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 // What a developer's macOS or Windows does its own way, where an app is
 // previewed, has a file for each.
@@ -37,6 +38,8 @@ pub enum FileErrorKind {
     TooLarge,
     /// The disk could not read it.
     Damaged,
+    /// A newer version of the app wrote it, and this one leaves it as it is.
+    Newer,
     /// Anything else.
     Other,
 }
@@ -305,6 +308,30 @@ pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&made);
     }
     written
+}
+
+/// How old a copy is that no writer still fills: a write takes seconds.
+const LEFT_BEHIND: Duration = Duration::from_hours(1);
+
+/// Removes the copies that programs which crashed while they wrote the file
+/// at `path` left beside it. One of the last hour stays, since another program
+/// may be writing it.
+pub fn clear_left_behind(path: &Path) {
+    let Ok((folder, name)) = place_of(path) else { return };
+    let name = system::cut(name, NAME_MOST - 8);
+    let begin = [b".", name.as_encoded_bytes(), b"."].concat();
+    let is_copy = |name: &OsStr| {
+        let end = name.as_encoded_bytes().strip_prefix(&begin[..]);
+        end.is_some_and(|end| end.len() == 6 && end.iter().all(u8::is_ascii_hexdigit))
+    };
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let written = entry.metadata().and_then(|copy| copy.modified());
+        let age = written.ok().and_then(|written| written.elapsed().ok());
+        if is_copy(&entry.file_name()) && age.is_some_and(|age| age > LEFT_BEHIND) {
+            // One that stays takes some room and does no harm.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// The extended attribute `name` of the file at `path`: `Ok(None)` when it
@@ -665,6 +692,21 @@ mod tests {
             let Written::Whole(new) = put(&file, rename).unwrap() else { panic!("it was there") };
             assert!(!is_there(&new, &file), "{way}");
         }
+    }
+
+    #[test]
+    fn what_a_crash_left_beside_a_file_goes_and_nothing_else_does() {
+        let folder = Folder::new();
+        let names = [".note.txt.00ab3f", ".note.txt.00ab40", ".note.txt.backup", ".other.00ab3f"];
+        for name in names {
+            let made = File::create(folder.0.join(name)).unwrap();
+            let long_ago = std::time::SystemTime::now() - 2 * LEFT_BEHIND;
+            // The second one is as another program writes it at this moment.
+            made.set_modified(if name == names[1] { long_ago + 2 * LEFT_BEHIND } else { long_ago })
+                .unwrap();
+        }
+        clear_left_behind(&folder.0.join("note.txt"));
+        assert_eq!(folder.names(), &names[1..]);
     }
 
     #[test]

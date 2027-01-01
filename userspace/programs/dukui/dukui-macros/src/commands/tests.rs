@@ -4,8 +4,7 @@
 use proc_macro2::TokenStream;
 use syn::parse_quote;
 
-use super::expand;
-use crate::common::Context;
+use crate::common::{Context, Derived};
 
 const NOTES: &str = "\
 note-new = New Note
@@ -38,6 +37,10 @@ note-record = Record
 note-sort = Sort
 note-open = Open
 ";
+
+fn expand(input: &syn::DeriveInput, context: &Context) -> syn::Result<TokenStream> {
+    super::expand(input, context).and_then(Derived::whole)
+}
 
 fn derive(input: &syn::DeriveInput) -> syn::Result<TokenStream> {
     expand(input, &Context::for_tests(NOTES, None))
@@ -442,6 +445,29 @@ fn a_command_without_a_label_names_the_line_to_add() {
         "`note-save-again` is not in i18n/en-US. Add a line such as `note-save-again = Save \
          again` to i18n/en-US/main.ftl."
     );
+}
+
+#[test]
+fn a_group_without_its_words_has_its_trait_and_one_error_for_each_command() {
+    let input = parse_quote! {
+        enum NoteCommand {
+            /// Tries again to save.
+            SaveAgain,
+            /// Opens a note.
+            #[command(internal)]
+            Loaded,
+            /// Sends the notes.
+            SendAll,
+        }
+    };
+    let derived = super::expand(&input, &Context::for_tests("note-new = New", None)).unwrap();
+    let faults: Vec<String> = derived.faults.iter().map(ToString::to_string).collect();
+    assert!(faults[0].starts_with("`note-save-again` is not in"), "{faults:?}");
+    assert!(faults[1].starts_with("`note-send-all` is not in"), "{faults:?}");
+    assert_eq!(faults.len(), 2);
+    let told = derived.told().to_string().replace(' ', "");
+    assert!(told.contains("impl::dukui::CommandsforNoteCommand"), "{told}");
+    assert_eq!(told.matches("compile_error").count(), 2);
 }
 
 #[test]

@@ -43,6 +43,7 @@ mod licenses;
 mod own_settings;
 mod previews;
 mod takes;
+mod terminal;
 mod unrecorded;
 mod weight;
 
@@ -103,7 +104,8 @@ pub const CHECK: Command = Command {
            a permission the code uses and bundle.toml does not ask for, a command that\n\
            the last packed version had and this one lacks, a shortcut used twice, words\n\
            that are not translated. Then it shows every preview in each theme, size and\n\
-           language, and says what a person could not read, reach or make out. Errors\n\
+           language, and says what a person could not read, reach or make out. An app\n\
+           that works in a terminal must also answer --help with no display. Errors\n\
            end it with 1; advice does not. dukovo-check(7) has every rule.",
     flags: &[
         flag("fix", None, "change what has one sure change"),
@@ -615,8 +617,9 @@ pub fn of_icon(project: &Project, icons: &Path) -> Option<Finding> {
 
 /// What there is to say of the app of `read` before it is handed out, and that
 /// a run does not wait for: what its previews show, with `timed` how long they
-/// take to open, what the licenses of its crates ask for, and what the
-/// developer's own settings change in it. `ready` has built it.
+/// take to open, how one that works in a terminal answers there, what the
+/// licenses of its crates ask for, and what the developer's own settings change
+/// in it. `ready` has built it.
 ///
 /// # Errors
 ///
@@ -627,6 +630,9 @@ pub fn closer(env: &Env, read: &Read, ready: &work::Ready, timed: bool) -> Resul
     let unrecorded = unrecorded::look(&sources);
     let mut looked = previews::look(env, project, ready, sources, timed)?;
     looked.findings.extend(unrecorded);
+    if project.bundle.terminal {
+        looked.findings.extend(terminal::look(env, ready)?);
+    }
     looked.findings.extend(licenses::look(read, ready)?);
     looked.findings.extend(own_settings::look());
     cut(&mut looked.findings);

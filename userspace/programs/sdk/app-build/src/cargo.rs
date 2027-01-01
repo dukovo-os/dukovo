@@ -239,6 +239,13 @@ impl Cargo<'_> {
         cmd
     }
 
+    /// The name that the app's `Cargo.toml` has for DukUI, if its program
+    /// takes it.
+    #[must_use]
+    pub fn dukui(&self) -> Option<String> {
+        dukui_in(&read(&self.package.manifest).ok()?)
+    }
+
     /// Builds the app's program for the developer's own computer with
     /// `features`, as [`Self::host_with`] and with [`Profile::Watch`], and
     /// gives its file.

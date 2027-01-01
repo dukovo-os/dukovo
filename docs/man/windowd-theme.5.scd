@@ -431,6 +431,19 @@ written as a dotted key, with a value of the kind it has:
 	A button's four colors from top to bottom and its edge, and the
 	same under the pointer and pressed.
 
+*highlight*, *button.prominent.1* to *button.prominent.4*, *button.prominent.border*, *button.prominent.text*
+	What stands out over a scene, such as a game's: the ring around
+	what is chosen in it, and the four colors, the edge and the words
+	of the one button that goes on.
+
+*segment.chosen.1* to *segment.chosen.4*, *segment.chosen.border*, *segment.chosen.text*
+	The four colors, the edge and the words of the chosen part of a
+	choice whose parts stand side by side.
+
+*plate.fill*, *plate.border*, *plate.line*
+	The ground of words over a scene, which shows through it a little,
+	and the outer and the inner line of its edge.
+
 *item.hover.1*, *item.hover.2*, *item.hover.border*, *item.selected.\**
 	A list's item under the pointer and one that is chosen.
 

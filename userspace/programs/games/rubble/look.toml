@@ -1,0 +1,51 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# The colors of the walls and of the places they stand in. It is dusk or
+# night there in a light window too, so there is one set. `draw/look.rs`
+# reads it, and its tests hold everything that is played with to 3:1 against
+# each place. High contrast uses the computer's own colors and none of these.
+
+# Each brick is drawn from a lit, a middle and a shaded color.
+[bricks]
+clay = ["#FFB08C", "#E8744A", "#8E3517"]
+sandstone = ["#FFE0A0", "#E3A844", "#8A5A14"]
+stone = ["#C3D3E8", "#7F98B8", "#3B4F6B"]
+mossy-stone = ["#BFEBA9", "#62AE62", "#235B33"]
+glass = ["#DDF6FF", "#7FD3F5", "#2D7FA6"]
+iron = ["#8B97A7", "#454F5D", "#161C25"]
+
+# The sky of each place from its top to the ground.
+[places]
+quarry = ["#131C38", "#3A3560", "#8A4B4E", "#C9764A"]
+old-town = ["#101B33", "#23406A", "#3F6D8A", "#7FA98E"]
+glassworks = ["#0D1E2B", "#12474F", "#1E7472", "#E0A24A"]
+summit = ["#0C1030", "#25256A", "#5A4A9A", "#C78AB8"]
+# What lies over every place, so that a ball stands out from it.
+veil = "#060A16"
+window = "#FFCE78"
+fire = ["#FFBE64", "#FF9646"]
+
+[things]
+# A ball's face from its lit middle out, its edge, its trail and its glow.
+ball = ["#FFFFFF", "#E3F4FF", "#7FC4F5"]
+edge = "#0B1322"
+trail = "#BFE6FF"
+glow = "#8FD0FF"
+# The paddle and the band round its middle.
+paddle = ["#FFF6DC", "#EDB75A", "#9A5F18"]
+band = ["#D9F2FF", "#5FB4E8", "#1F5F93"]
+lamp = "#FFC36B"
+# The light a falling piece leaves behind, and the dust where it bursts.
+dust = "#FFEBCD"
+points = "#FFF1CC"
+# What the builder marks a cell and a fault with.
+mark = "#FFB866"
+fault = "#FF8A73"
+
+[powers]
+wide = "#4AA3FF"
+easy = "#5FD08A"
+triple = "#A584F0"
+catch = "#F2A03D"
+life = "#F0647C"

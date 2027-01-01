@@ -1,0 +1,24 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Windmill
+sky 0 #78a8d0 74 #c8d8c8
+oval #d8dce0 40 20 20 7
+oval #d8dce0 158 32 22 8
+rect #78a850 -2000 74 4000 2000
+rect #c8a848 -2000 84 4000 2000
+line #b85868 3 -100 88 300 88
+line #c8c0d0 2 -100 94 300 94
+poly #b07858 80 86 86 34 108 34 114 86
+poly #804838 82 36 97 18 112 36
+rect #503830 91 70 12 16
+disc #503830 97 70 6
+rect #e0c870 92 46 9 9
+line #504038 3 97 34 64 8
+line #504038 3 97 34 130 8
+line #504038 3 97 34 64 62
+line #504038 3 97 34 130 62
+poly #d8d0b8 64 8 74 4 92 22 85 29
+poly #d8d0b8 130 8 134 18 116 36 108 28
+poly #d8d0b8 130 62 120 66 102 46 109 40
+poly #d8d0b8 64 62 60 52 78 32 86 40
+disc #804838 97 34 5

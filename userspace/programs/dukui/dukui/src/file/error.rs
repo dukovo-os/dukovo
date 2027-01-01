@@ -77,6 +77,7 @@ impl Reason for FileError {
             FileErrorKind::Gone => "dukui-file-gone",
             FileErrorKind::TooLarge => "dukui-file-too-large",
             FileErrorKind::Damaged => "dukui-file-damaged",
+            FileErrorKind::Newer => "dukui-file-newer",
             // A kind added later reads as any other until it has words.
             _ => "dukui-file-failed",
         })
@@ -93,5 +94,6 @@ crate::recording::kept::own_variants!(FileErrorKind {
     Gone,
     TooLarge,
     Damaged,
+    Newer,
     Other
 });

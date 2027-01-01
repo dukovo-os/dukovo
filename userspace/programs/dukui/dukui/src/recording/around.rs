@@ -8,6 +8,7 @@
 //! as each batch begins, and what differs from the batch before is written
 //! down.
 
+use dukui_platform::KeyPrints;
 use serde_json::{Map, Value as Json};
 use unic_langid::LanguageIdentifier;
 
@@ -17,6 +18,7 @@ use crate::permission::{PermissionKind, PermissionState};
 use crate::power::Power;
 use crate::system::Accessibility;
 use crate::time::TimeSettings;
+use crate::widget::{hold_key_prints, key_prints};
 use crate::{clipboard, i18n, network, permission, power, system, time};
 
 /// The values there are now, on the UI thread.
@@ -29,6 +31,8 @@ pub(crate) struct Around {
     network: Network,
     clipboard: Vec<String>,
     permissions: Vec<PermissionState>,
+    /// What the keys print on the keyboard.
+    keys: KeyPrints,
 }
 
 /// What of [`Around`] a recording says is another, by name.
@@ -45,6 +49,7 @@ impl Around {
             network: network::current(),
             clipboard: clipboard::held(),
             permissions: PermissionKind::ALL.map(permission::current).to_vec(),
+            keys: key_prints(),
         }
     }
 
@@ -76,6 +81,10 @@ impl Around {
             };
             kinds.map(form).collect::<Option<Map<_, _>>>().map(Json::Object)
         });
+        put("keys", same(|a, b| a.keys == b.keys), &|| {
+            let form = |(code, print): (&u32, &char)| (code.to_string(), print.to_string().into());
+            Some(Json::Object(self.keys.iter().map(form).collect()))
+        });
         changes
     }
 
@@ -98,6 +107,12 @@ impl Around {
         read(changes, "power", &mut self.power);
         read(changes, "network", &mut self.network);
         read(changes, "clipboard", &mut self.clipboard);
+        if let Some(keys) = changes.get("keys").and_then(Json::as_object) {
+            let read = |(code, print): (&String, &Json)| {
+                Some((code.parse().ok()?, print.as_str()?.chars().next()?))
+            };
+            self.keys = keys.iter().filter_map(read).collect();
+        }
         if let Some(states) = changes.get("permissions").and_then(Json::as_object) {
             for (kind, state) in PermissionKind::ALL.iter().zip(&mut self.permissions) {
                 let name = kind.keep().ok();
@@ -118,6 +133,7 @@ impl Around {
         power::hold(self.power);
         network::hold(self.network);
         clipboard::hold(self.clipboard.clone());
+        hold_key_prints(&self.keys);
         for (kind, state) in PermissionKind::ALL.into_iter().zip(&self.permissions) {
             permission::hold(kind, *state);
         }

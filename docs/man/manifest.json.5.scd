@@ -50,7 +50,8 @@ prints its JSON Schema, for an editor that checks as you type.
 	with a message to update Dukovo.
 
 Version 2 adds *runtime* (ADR 0625), *actions*, *short_name* and
-*arguments_reach_data* (ADR 1044), and *entries* (ADR 1203); a version 1
+*arguments_reach_data* (ADR 1044), *entries* (ADR 1203), and *terminal*
+(ADR 1242); a version 1
 manifest is a version 2 manifest without them, and one that has any of
 them is refused.
 *bundle upgrade-manifest* changes a version 1 manifest's number to 2 and
@@ -202,6 +203,13 @@ below), and *plugins* (1.10).
 	program gets the command's name as its first argument (_argv[0]_),
 	so one program may be several commands, as _valkey-server_ is
 	_valkey-check-rdb_ too.
+
+*terminal* = _true_ | _false_
+	Whether an app with windows works in a terminal too, where there is
+	no desktop; _false_ unless given. It needs a command that runs in
+	the sandbox, by which a terminal finds the app, and *bundle
+	install* says that the app works without its window where it shows
+	an optional *display*. From manifest version 2.
 
 *services* = [ {...} ]
 	The services it runs, each with the settings of a service file

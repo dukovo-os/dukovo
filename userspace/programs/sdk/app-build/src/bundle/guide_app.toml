@@ -22,3 +22,8 @@ folders = ["images"]
 # ANCHOR: optional
 "files.folder" = { need = "optional", why = "Saves recipes among your documents.", folders = { documents = "write" } }
 # ANCHOR_END: optional
+
+# ANCHOR: terminal
+[app]
+terminal = true
+# ANCHOR_END: terminal

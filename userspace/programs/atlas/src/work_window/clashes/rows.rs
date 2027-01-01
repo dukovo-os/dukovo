@@ -48,9 +48,11 @@ impl Clashes {
         let common = self.common.get();
         let row = common.jobs().get(self.job);
         let above = col![self.heading(row), self.for_all()].spacing(9.0);
-        let top =
-            col![above.padding(Inset::of(9.0, SIDE).top(12.0)), columns(row, &common, narrow),]
-                .spacing(0.0);
+        let top = col![
+            above.padding(Inset::vertical(9.0).horizontal(SIDE).top(12.0)),
+            columns(row, &common, narrow),
+        ]
+        .spacing(0.0);
         let list = list(Clashes::ids, move |window: &Clashes, &id| window.clash_row(id, narrow))
             .row_name(|window: &Clashes, &id| window.clash_name(id))
             .accessible_name(t!("atlas-clash-list"))
@@ -186,7 +188,7 @@ impl Clashes {
             let choose = choose.width(Length::Fixed(CHOICES));
             row![coming, there, choose].spacing(APART).align(Align::Center)
         };
-        let row = both.padding(Inset::of(7.0, SIDE));
+        let row = both.padding(Inset::vertical(7.0).horizontal(SIDE));
         col![row, crate::work_window::separator_line()].spacing(0.0)
     }
 
@@ -285,5 +287,5 @@ fn columns(
         text(to).caption().width(Length::Fill),
         (!narrow).then(|| spacer().width(Length::Fixed(CHOICES))),
     ];
-    look::ground(Ground::Heads, heads.spacing(APART).padding(Inset::of(4.0, SIDE)))
+    look::ground(Ground::Heads, heads.spacing(APART).padding(Inset::vertical(4.0).horizontal(SIDE)))
 }

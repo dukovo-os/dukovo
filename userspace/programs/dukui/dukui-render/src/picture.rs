@@ -58,7 +58,8 @@ impl Picture {
     }
 
     /// Writes the picture to the PNG file `path`, as small as it gets, and
-    /// makes the folder it is in.
+    /// makes the folder it is in. One that nothing shows through is written
+    /// without its alpha, which `read` puts back.
     ///
     /// # Errors
     ///
@@ -68,7 +69,12 @@ impl Picture {
             fs::create_dir_all(folder)?;
         }
         let size = (self.width.into(), self.height.into());
-        write(path, size, &self.data, png::Compression::High)
+        let pixels = self.data.as_chunks::<4>().0;
+        if pixels.iter().all(|&[_, _, _, alpha]| alpha == u8::MAX) {
+            let opaque: Vec<u8> = pixels.iter().flat_map(|&[r, g, b, _]| [r, g, b]).collect();
+            return write(path, size, &opaque, png::ColorType::Rgb, png::Compression::High);
+        }
+        write(path, size, &self.data, png::ColorType::Rgba, png::Compression::High)
     }
 
     /// The color of the pixel at `x` and `y`, which is in the picture.
@@ -85,17 +91,18 @@ impl Picture {
 ///
 /// When the file cannot be written.
 pub fn save(path: &Path, (width, height): (u32, u32), pixels: &[u8]) -> io::Result<()> {
-    write(path, (width, height), pixels, png::Compression::Fast)
+    write(path, (width, height), pixels, png::ColorType::Rgba, png::Compression::Fast)
 }
 
 fn write(
     path: &Path,
     (width, height): (u32, u32),
     pixels: &[u8],
+    color: png::ColorType,
     compression: png::Compression,
 ) -> io::Result<()> {
     let mut encoder = png::Encoder::new(BufWriter::new(File::create(path)?), width, height);
-    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_color(color);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(compression);
     let mut writer = encoder.write_header()?;
@@ -119,6 +126,19 @@ mod tests {
         let read = Picture::read(&path).unwrap();
         fs::remove_file(&path).unwrap();
         read
+    }
+
+    #[test]
+    fn a_picture_reads_as_it_was_written_with_its_alpha_only_where_it_has_one() {
+        let path = std::env::temp_dir().join(format!("dukui-opaque-{}.png", std::process::id()));
+        for (alpha, color) in [(255, png::ColorType::Rgb), (254, png::ColorType::Rgba)] {
+            let picture = Picture { width: 2, height: 1, data: vec![1, 2, 3, alpha, 4, 5, 6, 255] };
+            picture.write(&path).unwrap();
+            assert_eq!(Picture::read(&path).unwrap(), picture);
+            let reader = png::Decoder::new(BufReader::new(File::open(&path).unwrap()));
+            assert_eq!(reader.read_info().unwrap().info().color_type, color);
+        }
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

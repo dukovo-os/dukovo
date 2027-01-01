@@ -4,10 +4,10 @@
 //! Tabs, a navigation pane, a stack of pages, a breadcrumb and a
 //! disclosure, by a mail program and a file list.
 
-use dukui::NavItem;
 use dukui::access::Role;
 use dukui::prelude::*;
 use dukui::testing::TestApp;
+use dukui::{NavItem, NavPane};
 
 use crate::reference::roles;
 use crate::shown;
@@ -58,46 +58,52 @@ impl Mail {
     fn signature(&self) -> Element<PostboxCommand> {
         text(t!("postbox-signature")).padding(Space::Margin)
     }
+
+    // ANCHOR: NavPane
+    /// The mailboxes with `page` beside them, or above it in a narrow window.
+    fn beside_mailboxes(&self, page: impl IntoElement<PostboxCommand>) -> NavPane<PostboxCommand> {
+        // ANCHOR: nav_pane
+        nav_pane(
+            &self.open,
+            PostboxCommand::Open,
+            [
+                nav_item("internet-mail", t!("postbox-inbox"), Mailbox::Inbox),
+                // ANCHOR: nav_section
+                nav_section(
+                    t!("postbox-folders"),
+                    [
+                        // ANCHOR: nav_item
+                        nav_item("message-rfc822", t!("postbox-sent"), Mailbox::Sent),
+                        // ANCHOR_END: nav_item
+                        self.mailbox("Receipts", Mailbox::Receipts),
+                    ],
+                ),
+                // ANCHOR_END: nav_section
+            ],
+        )
+        // ANCHOR_END: nav_pane
+        .beside(page)
+    }
+    // ANCHOR_END: NavPane
 }
 
 impl Component for Mail {
     type Command = PostboxCommand;
 
     fn view(&self) -> Element<PostboxCommand> {
-        row![
-            // ANCHOR: nav_pane
-            nav_pane(
-                &self.open,
-                PostboxCommand::Open,
-                [
-                    nav_item("internet-mail", t!("postbox-inbox"), Mailbox::Inbox),
-                    // ANCHOR: nav_section
-                    nav_section(
-                        t!("postbox-folders"),
-                        [
-                            // ANCHOR: nav_item
-                            nav_item("message-rfc822", t!("postbox-sent"), Mailbox::Sent),
-                            // ANCHOR_END: nav_item
-                            self.mailbox("Receipts", Mailbox::Receipts),
-                        ]
-                    ),
-                    // ANCHOR_END: nav_section
-                ]
-            ),
-            // ANCHOR_END: nav_pane
-            // ANCHOR: tabs
-            tabs(
-                &self.settings,
-                PostboxCommand::Settings,
-                [
-                    // ANCHOR: tab
-                    tab(t!("postbox-tab-general"), || self.general()).badge(2),
-                    // ANCHOR_END: tab
-                    tab(t!("postbox-tab-signature"), || self.signature()),
-                ]
-            ),
-            // ANCHOR_END: tabs
-        ]
+        // ANCHOR: tabs
+        let settings = tabs(
+            &self.settings,
+            PostboxCommand::Settings,
+            [
+                // ANCHOR: tab
+                tab(t!("postbox-tab-general"), || self.general()).badge(2),
+                // ANCHOR_END: tab
+                tab(t!("postbox-tab-signature"), || self.signature()),
+            ],
+        );
+        // ANCHOR_END: tabs
+        self.beside_mailboxes(settings).into_element()
     }
 
     fn run(&mut self, command: PostboxCommand, _cx: &mut Cx<Self>) {
@@ -110,7 +116,7 @@ impl Component for Mail {
 
 #[dukui::preview]
 fn nav_pane_picture() -> App {
-    shown(Mail::default, 440.0, 160.0)
+    shown(Mail::default, 600.0, 180.0)
 }
 
 #[dukui::preview]
@@ -182,6 +188,7 @@ impl Contents {
     /// Shown by `responsive(Self::contents)`, which tells the room there is.
     fn contents(&self, room: Room) -> Element<ContentsCommand> {
         nav_pane_within(room.height(), &self.open, ContentsCommand::Open, Self::chapters())
+            .into_element()
     }
     // ANCHOR_END: nav_pane_within
 }

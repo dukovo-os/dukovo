@@ -9,6 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dukui_platform::{
@@ -365,7 +366,7 @@ fn the_title_is_the_app_s_name_in_the_person_s_languages_or_as_the_window_opened
     catalog.add("en-US", "app-name = Counter\n");
     catalog.add("de", "app-name = Zähler\n");
     let mut shared = Shared::for_tests();
-    shared.catalog = Rc::new(catalog);
+    shared.catalog = Arc::new(catalog);
     let options = WindowOptions {
         title: "Counter".into(),
         app_id: "org.example.counter".into(),

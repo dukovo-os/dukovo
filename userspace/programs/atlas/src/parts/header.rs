@@ -85,7 +85,7 @@ fn tab(atlas: &Atlas, tab: &Tab<Halves>) -> Element<AtlasCommand> {
     let content = row![sized(icon::decorative(icon), TAB_ICON), words, close]
         .spacing(Space::Label)
         .align(Align::Center);
-    let content = content.padding(Inset::of(0.0, TAB.1));
+    let content = content.padding(Inset::default().horizontal(TAB.1));
     let turn = |by: isize| AtlasCommand::Tab(atlas.tabs.beside(id, by), OnTab::Show);
     press(Face::Tab { shown }, name.clone(), AtlasCommand::Tab(id, OnTab::Show))
         .middle(AtlasCommand::Tab(id, OnTab::Close))
@@ -125,7 +125,7 @@ pub fn header(atlas: &Atlas) -> Element<AtlasCommand> {
         search::field(atlas, pane),
     ];
     let row = row.spacing(Space::Related).align(Align::Center);
-    let row = row.padding(Inset::of(0.0, 2.0).bottom(5.0)).extend_glass();
+    let row = row.padding(Inset::default().horizontal(2.0).bottom(5.0)).extend_glass();
     // A window with one tab has no row of them: a tab of another window is
     // dropped here.
     row.drop(&[DataKind::own::<String>()], |data| AtlasCommand::Tab(BEHIND, OnTab::Dropped(data)))

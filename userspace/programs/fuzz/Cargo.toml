@@ -11,10 +11,11 @@
 # 1228), of what the programs that work on files read of each other (ADR 1224)
 # and of the insides of files (ADR 1229), of what an SFTP server sends and what
 # answers discoverd(8)'s WS-Discovery (ADR 1231), of what phones and cameras
-# send (ADR 1232), of docd(8)'s lists of earlier versions (ADR 1250), and of
-# the fonts that go into a PDF, run by `./ob test fuzz` with cargo-fuzz on the
-# pinned nightly. They build on the host, in a workspace and with a Cargo.lock
-# of their own, apart from the programs' for Radix and from their host builds.
+# send (ADR 1232), of docd(8)'s lists of earlier versions (ADR 1250), of the
+# fonts that go into a PDF, and of the walls that players of Rubble Rebound
+# send each other, run by `./ob test fuzz` with cargo-fuzz on the pinned
+# nightly. They build on the host, in a workspace and with a Cargo.lock of
+# their own, apart from the programs' for Radix and from their host builds.
 
 [package]
 name = "update-fuzz"
@@ -365,6 +366,13 @@ bench = false
 [[bin]]
 name = "dukui-pdf-font"
 path = "fuzz_targets/dukui-pdf-font.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rubble-wall"
+path = "fuzz_targets/rubble-wall.rs"
 test = false
 doc = false
 bench = false

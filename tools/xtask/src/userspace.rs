@@ -842,7 +842,6 @@ pub const HOST_TESTED: &[&str] = &[
     "finding",
     "folder-server",
     "font-index",
-    "game-kit",
     "git-https-test",
     "input",
     "inputd",
@@ -852,8 +851,6 @@ pub const HOST_TESTED: &[&str] = &[
     "linuxd",
     "manifest",
     "mcp",
-    "meander",
-    "mosaic",
     "netproto",
     "nfs",
     "nfsd",
@@ -862,7 +859,6 @@ pub const HOST_TESTED: &[&str] = &[
     "phone-files",
     "reading",
     "remote-files",
-    "rubble",
     "screen-check",
     "screen-colors",
     "screen-loan",
@@ -876,7 +872,6 @@ pub const HOST_TESTED: &[&str] = &[
     "smb",
     "smbd",
     "spark-api",
-    "suits",
     "supplies",
     "sysapi",
     "system-release",
@@ -894,7 +889,6 @@ pub const HOST_TESTED: &[&str] = &[
     "window-test",
     "windowd",
     "wire-times",
-    "zappers",
 ];
 
 /// More such programs, whose tests run apart from the others': each has a

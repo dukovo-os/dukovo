@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+name: Owl
+sky 0 #202a58 96 #3a4a7c
+disc #d8d4b0 132 20 16
+disc #bcb894 126 16 4
+disc #c8c8b8 60 12 2
+disc #c8c8b8 44 36 2
+disc #c8c8b8 156 50 2
+disc #c8c8b8 28 8 2
+line #5a3c30 8 -100 86 96 82 300 90
+line #5a3c30 5 130 84 148 70
+oval #3c7050 154 68 8 4
+oval #3c7050 52 76 8 4
+poly #8a5c40 68 30 70 4 92 18
+poly #8a5c40 124 30 122 4 100 18
+oval #8a5c40 96 48 30 34
+oval #c8a878 96 60 19 21
+poly #6a4430 66 40 58 66 74 76 78 52
+poly #6a4430 126 40 134 66 118 76 114 52
+disc #d8c498 83 34 15
+disc #d8c498 109 34 15
+disc #d8a030 83 34 9
+disc #d8a030 109 34 9
+disc #30242c 83 34 5
+disc #30242c 109 34 5
+disc #e0e0d8 85 32 2
+disc #e0e0d8 111 32 2
+poly #d07830 90 42 102 42 96 54
+line #8a5c40 2 86 60 90 64 94 60 98 64 102 60 106 64
+line #8a5c40 2 90 70 94 74 98 70 102 74
+line #d09040 4 84 80 84 86
+line #d09040 4 92 80 92 86
+line #d09040 4 100 80 100 86
+line #d09040 4 108 80 108 86
