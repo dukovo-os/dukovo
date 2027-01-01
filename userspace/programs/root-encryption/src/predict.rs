@@ -88,6 +88,36 @@ impl fmt::Display for NotPredicted {
 
 impl std::error::Error for NotPredicted {}
 
+/// The log of what the firmware and the boot programs measured.
+const EVENT_LOG: &str = "/kernel/tpm/event-log";
+
+/// The ways this computer may start `installed` next, as the TPM will see
+/// them: by the boot manager of any of them, and with `this_manager` also
+/// by the one that started this start.
+///
+/// # Errors
+///
+/// Why that cannot be told on this computer.
+pub fn next_starts(
+    tpm: &mut tpm2::Tpm,
+    installed: &[Installed],
+    this_manager: bool,
+) -> Result<Vec<Wanted>, String> {
+    let held = crate::seal::held(tpm).map_err(|err| err.to_string())?;
+    let log = std::fs::read(EVENT_LOG).map_err(|err| format!("the firmware's log: {err}"))?;
+    let start = Start::read(&log, &held).map_err(|err| err.to_string())?;
+    let also = start.manager().filter(|_| this_manager);
+    start.wanted(installed, also, &firmware_variable).map_err(|err| err.to_string())
+}
+
+/// A variable of the firmware's as it is now, for the prediction.
+fn firmware_variable(vendor: &[u8; 16], name: &str) -> std::io::Result<Option<Vec<u8>>> {
+    let (low, high) = vendor.split_at(8);
+    let half = |bytes: &[u8]| bytes.iter().rev().fold(0, |sum, &byte| sum << 8 | u64::from(byte));
+    let read = sysapi::firmware::variable(half(low), half(high), name);
+    read.map_err(sysapi::kernel::io_error)
+}
+
 /// The system in `slot`, whose files are in `folder`.
 #[derive(Clone, Debug)]
 pub struct Installed {

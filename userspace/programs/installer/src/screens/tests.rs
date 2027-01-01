@@ -80,6 +80,7 @@ fn machine() -> Machine {
         layouts: vec![("us".into(), "English (US)".into()), ("de".into(), "German".into())],
         zones: vec!["UTC".into(), "America/Denver".into(), "Europe/Berlin".into()],
         boot_entries: true,
+        tpm: false,
         serial_console: false,
         speech: false,
         edition: None,
@@ -112,8 +113,12 @@ fn offered() -> Vec<Offered> {
         .collect()
 }
 
-/// Goes on from the Software page as it is.
+/// Goes on from the Software page as it is, and from the encryption page
+/// before it.
 fn through_software(app: &mut App) {
+    if app.page == Page::Encryption {
+        press(app, KeyCode::Enter);
+    }
     assert_eq!(app.page, Page::Software, "{:?}", app.problem);
     focus(app, Id::Next);
     press(app, KeyCode::Enter);
@@ -712,6 +717,8 @@ fn the_manual_layout_is_chosen_on_the_rdisk_screen() {
     press(&mut app, KeyCode::Esc);
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.page, Page::Software);
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.page, Page::Encryption);
     press(&mut app, KeyCode::Esc);
     assert_eq!(app.page, Page::Rdisk);
     assert!(screen(&app).contains("Pending changes: 3"));
@@ -1434,4 +1441,243 @@ fn answer_you_here(app: &mut App) {
     type_text(app, "Alice Liddell");
     press(app, KeyCode::Enter);
     assert_eq!(app.page, Page::Review, "{:?}", app.problem);
+}
+
+/// Answers each page up to the encryption page.
+fn to_encryption(app: &mut App) {
+    press(app, KeyCode::Enter);
+    press(app, KeyCode::Enter);
+    focus(app, Id::Disk(2));
+    press(app, KeyCode::Enter);
+    assert_eq!(app.page, Page::Encryption, "{:?}", app.problem);
+}
+
+/// Ticks the encryption box and types the passphrase twice.
+fn encrypt(app: &mut App, passphrase: &str) {
+    focus(app, Id::Encrypt);
+    press(app, KeyCode::Char(' '));
+    for id in [Id::Passphrase, Id::PassphraseRepeat] {
+        focus(app, id);
+        type_text(app, passphrase);
+    }
+}
+
+/// Goes from the encryption page to the review, and says what it shows.
+fn encrypted_review(app: &mut App) -> String {
+    focus(app, Id::Next);
+    press(app, KeyCode::Enter);
+    answer_you(app);
+    assert_eq!(app.page, Page::Review, "{:?}", app.problem);
+    screen(app)
+}
+
+#[test]
+fn encryption_is_off_until_it_is_chosen() {
+    let mut app = app();
+    to_encryption(&mut app);
+    let shown = screen(&app);
+    for needle in [
+        "Step 3 of 6 · Encryption",
+        "[ ] Encrypt this computer's disk?",
+        "Nobody can read the disk without the passphrase, also not in another computer.",
+    ] {
+        assert!(shown.contains(needle), "{needle}:\n{shown}");
+    }
+    assert!(!shown.contains("Repeat passphrase"), "{shown}");
+    // Enter goes on with the box left as it is.
+    let shown = encrypted_review(&mut app);
+    assert!(shown.contains("Encrypted: no"), "{shown}");
+    assert!(app.answers().unwrap().encryption.is_none());
+}
+
+#[test]
+fn the_passphrase_is_typed_twice_and_a_weak_one_is_said_not_refused() {
+    let mut app = app();
+    to_encryption(&mut app);
+    focus(&mut app, Id::Encrypt);
+    press(&mut app, KeyCode::Char(' '));
+    focus(&mut app, Id::Passphrase);
+    type_text(&mut app, "abcdefg");
+    assert!(screen(&app).contains("At least 8 characters."));
+    focus(&mut app, Id::PassphraseRepeat);
+    type_text(&mut app, "abcdefg");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.problem.as_deref().is_some_and(|p| p.starts_with("encryption.passphrase")));
+    focus(&mut app, Id::Passphrase);
+    type_text(&mut app, "h");
+    let shown = screen(&app);
+    assert!(shown.contains("This passphrase is easy to guess. You can keep it."), "{shown}");
+    assert!(shown.contains("••••••••") && !shown.contains("abcdefg"), "{shown}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.page, Page::Encryption);
+    assert!(app.problem.as_deref().is_some_and(|p| p.contains("differ")));
+    focus(&mut app, Id::PassphraseRepeat);
+    type_text(&mut app, "h");
+    // No TPM, so nothing is asked about one.
+    assert!(!screen(&app).contains("TPM"));
+    let shown = encrypted_review(&mut app);
+    for needle in
+        ["Encrypted: yes, the passphrase at each start", "an encrypted disk does not start by BIOS"]
+    {
+        assert!(shown.contains(needle), "{needle}:\n{shown}");
+    }
+}
+
+#[test]
+fn with_a_tpm_it_can_open_the_disk_with_or_without_a_pin() {
+    let mut app = app_with(Machine { tpm: true, ..machine() });
+    to_encryption(&mut app);
+    encrypt(&mut app, "correct horse");
+    let shown = screen(&app);
+    assert!(shown.contains("[ ] Open it with this computer's TPM, without asking at each start?"));
+    assert!(!shown.contains("PIN"), "{shown}");
+    focus(&mut app, Id::UseTpm);
+    press(&mut app, KeyCode::Char(' '));
+    focus(&mut app, Id::Pin);
+    type_text(&mut app, "2468");
+    focus(&mut app, Id::PinRepeat);
+    type_text(&mut app, "2468");
+    press(&mut app, KeyCode::Enter);
+    assert!(app.problem.as_deref().is_some_and(|p| p.starts_with("encryption.pin")));
+    for id in [Id::Pin, Id::PinRepeat] {
+        focus(&mut app, id);
+        type_text(&mut app, "13");
+    }
+    let shown = encrypted_review(&mut app);
+    assert!(shown.contains("Encrypted: yes, opened by the TPM with a PIN"), "{shown}");
+    let wanted = app.answers().unwrap().encryption.unwrap();
+    assert_eq!((wanted.tpm, wanted.pin.as_deref()), (true, Some("246813")));
+    app.pin.clear();
+    assert!(screen(&app).contains("Encrypted: yes, opened by the TPM\u{20}"));
+}
+
+#[test]
+fn a_computer_that_starts_with_bios_is_told_why_not() {
+    let mut app = app_with(Machine { boot_entries: false, ..machine() });
+    to_encryption(&mut app);
+    let shown = screen(&app);
+    assert!(shown.contains("this computer starts with BIOS"), "{shown}");
+    assert!(!shown.contains("Encrypt this computer's disk?"), "{shown}");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.page, Page::Software);
+    // Nor does a setup file get past that.
+    let text = crate::answers::tests::EXAMPLE.replacen(
+        '{',
+        r#"{ "encryption": { "passphrase": "correct horse" },"#,
+        1,
+    );
+    app.setup_files = vec![SetupFile {
+        place: "setup.json".into(),
+        answers: Ok(Answers::parse(text.as_bytes()).unwrap()),
+    }];
+    app.page = Page::SetupFile;
+    focus(&mut app, Id::Load);
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.page, Page::SetupFile);
+    assert!(app.problem.as_deref().is_some_and(|p| p.contains("BIOS")), "{:?}", app.problem);
+}
+
+/// An encrypted install as it ends, with a recovery key that is known.
+fn installed_encrypted(app: &mut App) {
+    to_encryption(app);
+    encrypt(app, "correct horse");
+    encrypted_review(app);
+    let key = app.new_recovery_key().unwrap().unwrap();
+    assert_eq!(key.len(), 55);
+    app.recovery = Some(zeroize::Zeroizing::new(
+        "000011-111111-222222-333333-444444-555555-666666-123453".into(),
+    ));
+    app.forget_passwords();
+    assert!(app.passphrase.is_empty() && app.passphrase_repeat.is_empty());
+    app.page = Page::Installing;
+    app.finished(Ok("installed".into()));
+}
+
+#[test]
+fn the_recovery_key_is_shown_until_its_last_digits_are_typed_back() {
+    let mut app = app();
+    installed_encrypted(&mut app);
+    assert_eq!(app.page, Page::Recovery);
+    let shown = screen(&app);
+    for needle in [
+        "Recovery key",
+        "0 0 0 0 1 1    1 1 1 1 1 1    2 2 2 2 2 2    3 3 3 3 3 3",
+        "4 4 4 4 4 4    5 5 5 5 5 5    6 6 6 6 6 6    1 2 3 4 5 3",
+        "It is shown only now.",
+        "Last six digits",
+        "█▀",
+    ] {
+        assert!(shown.contains(needle), "{needle}:\n{shown}");
+    }
+    assert!(!shown.contains("Restart"), "{shown}");
+    // No code where there is no room for one, and none on a serial line.
+    let small = screen_of(&app, 80, 25);
+    assert!(small.contains("1 2 3 4 5 3") && !small.contains('█'), "{small}");
+    app.machine.serial_console = true;
+    assert!(!screen(&app).contains('█'));
+    app.machine.serial_console = false;
+    press(&mut app, KeyCode::Esc);
+    type_text(&mut app, "123456");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.page, Page::Recovery);
+    assert!(screen(&app).contains("Those are not its last six digits."));
+    for _ in 0..3 {
+        press(&mut app, KeyCode::Backspace);
+    }
+    type_text(&mut app, "453");
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.page, Page::Done, "{:?}", app.problem);
+    assert!(app.recovery.is_none() && app.recovery_typed.is_empty());
+    assert!(!screen(&app).contains("1 2 3 4 5 3"));
+}
+
+#[test]
+fn a_failed_install_shows_no_recovery_key_and_an_unsealed_tpm_is_said_at_the_end() {
+    let mut app = app();
+    to_encryption(&mut app);
+    encrypt(&mut app, "correct horse");
+    encrypted_review(&mut app);
+    app.new_recovery_key().unwrap();
+    app.page = Page::Installing;
+    app.told(Event::Step(Step::Encrypt));
+    assert!(screen(&app).contains("Encrypting the root"));
+    app.finished(Err("no".into()));
+    assert_eq!(app.page, Page::Failed);
+    assert!(app.recovery.is_none());
+    app.told(Event::Unsealed("the TPM is held".into()));
+    app.page = Page::Installing;
+    app.finished(Ok("installed".into()));
+    assert_eq!(app.page, Page::Done);
+    let shown = screen(&app);
+    assert!(shown.contains("the first start asks for the passphrase: the TPM is held"), "{shown}");
+}
+
+/// Writes the new pages as they are drawn, for a person to look at.
+#[test]
+#[ignore = "writes files"]
+fn shots() {
+    let dir = std::path::PathBuf::from(std::env::var("SHOTS").unwrap());
+    let write = |name: &str, app: &App| {
+        std::fs::write(dir.join(format!("installer-{name}.txt")), screen(app)).unwrap();
+    };
+    let mut app = app_with(Machine { tpm: true, ..machine() });
+    to_encryption(&mut app);
+    write("encryption-off", &app);
+    encrypt(&mut app, "password");
+    focus(&mut app, Id::UseTpm);
+    press(&mut app, KeyCode::Char(' '));
+    write("encryption-on", &app);
+    encrypted_review(&mut app);
+    write("review", &app);
+    let mut app = app_with(Machine { boot_entries: false, ..machine() });
+    to_encryption(&mut app);
+    write("encryption-bios", &app);
+    let mut app = self::app();
+    installed_encrypted(&mut app);
+    write("recovery", &app);
+    app.page = Page::Installing;
+    app.recovery = None;
+    app.told(Event::Unsealed("no TPM".into()));
+    app.finished(Ok("installed".into()));
+    write("done-unsealed", &app);
 }

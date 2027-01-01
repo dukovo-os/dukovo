@@ -2443,17 +2443,22 @@ dependencies = [
  "fluent-bundle 0.16.0",
  "keymap",
  "libc",
+ "luks",
  "manifest",
+ "qrcodegen",
  "ratatui",
  "ring",
+ "root-encryption",
  "serde",
  "serde_json",
  "slots",
  "sysapi",
  "system-release",
  "toml 0.9.12+spec-1.1.0",
+ "tpm2",
  "tuf",
  "unic-langid",
+ "zeroize",
 ]
 
 [[package]]

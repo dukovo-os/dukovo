@@ -95,6 +95,35 @@ it does not know is a problem, so that a mistyped one is not missed.
 	*changes*: for *manual* only, what becomes of each disk changed,
 	in a list (see *CHANGES* below).
 
+*encryption*
+	Encrypts the Dukovo root; left out, it is not encrypted. It needs
+	UEFI, and a release that can unlock the root at a start: on a
+	computer started with BIOS it is refused before anything is
+	written. A *mirror*'s two roots are both encrypted, with the same
+	passphrase. The EFI system partition, swap and data partitions
+	are not encrypted. An object of these keys:
+
+	*passphrase*: needed, at least 8 characters a keyboard can type.
+	Unlike an account's password, it is written as it is, as the disk
+	cannot be made with a hash of it: keep the file where only you
+	read it.++
+*tpm*: *true* also lets the computer's TPM 2.0 open the disk at each
+	start, without asking; *false* if left out. A computer without
+	such a TPM is installed without it, and the log says so. When
+	sealing fails, the install goes on, and the first start asks for
+	the passphrase.++
+*pin*: a PIN the TPM asks for, at least 6 characters; only with *tpm*
+	*true*.
+
+```
+"encryption": { "passphrase": "a long passphrase here", "tpm": true }
+```
+
+	The saved answers never keep the passphrase or the PIN. An
+	install from a file makes no recovery key, as nobody would see
+	it; *encrypt recovery-key* (*encrypt*(8)) makes one afterwards.
+	The screens make one and show it once.
+
 *hostname*
 	The machine's name (*hostname*(5)): letters, digits and *-*, not
 	at its start or end, 63 at most; *dukovo* if not given.
@@ -271,4 +300,4 @@ which this installer does not take yet.
 
 # SEE ALSO
 
-*dukovo-install*(8), *feature*(8), *feature.toml*(5), *rdisk-layout*(5), *hostname*(5), *network*(5), *serial-console*(8)
+*dukovo-install*(8), *encrypt*(8), *feature*(8), *feature.toml*(5), *rdisk-layout*(5), *hostname*(5), *network*(5), *serial-console*(8)
