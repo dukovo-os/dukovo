@@ -283,7 +283,7 @@ An install then runs these steps, each printed as it starts:
 It ends with the line to act on:
 
 ```
-dukovo-install: Dukovo 1.0.0-alpha.2 is installed on vda. Remove the install stick, then restart.
+dukovo-install: Dukovo 1.0.0-alpha.3 is installed on vda. Remove the install stick, then restart.
 ```
 
 From the DVD, it says to remove the install disc.

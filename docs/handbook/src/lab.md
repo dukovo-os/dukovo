@@ -58,7 +58,7 @@ PC has not loaded it. The machine's file needs a driver that boots it
 from the lab network and its MAC address.
 
 `./ob lab run` and `./ob lab ui` build the lab image,
-`out/dukovo-1.0.0-alpha.2-x86_64-lab.img`, first; `--no-build` tests the one
+`out/dukovo-1.0.0-alpha.3-x86_64-lab.img`, first; `--no-build` tests the one
 already there. The runner page picks machines and tests, runs them,
 shows each run as it goes and what failed, and lists past runs; each of
 its buttons is a `dukovo-lab` command, which it shows. After a rebuild,

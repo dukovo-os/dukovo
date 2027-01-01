@@ -12,7 +12,7 @@ resolver = "3"
 members = ["efiapi", "fatmap", "manager", "startup-image", "stub"]
 
 [workspace.package]
-version = "1.0.0-alpha.2"
+version = "1.0.0-alpha.3"
 edition = "2024"
 license = "Apache-2.0 OR MIT"
 repository = "https://github.com/dukovo-os/dukovo"

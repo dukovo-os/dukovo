@@ -24,11 +24,11 @@ the brand's colours.
 ```
 $ dukofetch --no-logo
 chase@dell
-OS: Dukovo Server 1.0.0-alpha.2 (x86-64)
-Kernel: Radix 1.0.0-alpha.2
+OS: Dukovo Server 1.0.0-alpha.3 (x86-64)
+Kernel: Radix 1.0.0-alpha.3
 Uptime: 3 days, 4 hours, 12 mins
 Apps: 14 bundles
-Shell: Nukesh 1.0.0-alpha.2
+Shell: Nukesh 1.0.0-alpha.3
 Terminal: consoled (pts/0)
 CPU: Intel Core i7-8550U (8) @ 4.00 GHz
 GPU: Intel UHD Graphics 620
@@ -99,7 +99,7 @@ plain text, without Duke, as *--no-logo* shows above.
 	$ dukofetch --json | jq .kernel
 	{
 	  "name": "Radix",
-	  "version": "1.0.0-alpha.2"
+	  "version": "1.0.0-alpha.3"
 	}
 	```
 

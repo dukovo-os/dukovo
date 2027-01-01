@@ -34,7 +34,7 @@ add devices and settings, and settings that can be changed.
 
 _/kernel/version_
 	The kernel's name and version, and the Dukovo release it is part
-	of: *Radix 1.0.0-alpha.2 (Dukovo Server 1.0.0-alpha.2)*. The C library gives the
+	of: *Radix 1.0.0-alpha.3 (Dukovo Server 1.0.0-alpha.3)*. The C library gives the
 	second word as the release, and the whole line as the version, in
 	uname(3)'s *struct utsname*.
 
