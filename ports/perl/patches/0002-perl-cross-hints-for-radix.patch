@@ -7,7 +7,7 @@ out by compiling and linking. They are its hints for Linux, without
 
 --- /dev/null
 +++ b/perl-cross/cnf/hints/radix
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,27 @@
 +# Radix, the kernel of Dukovo. What its C library, mlibc, has, which a
 +# build for another system cannot ask it.
 +d_voidsig='define'
@@ -31,3 +31,7 @@ out by compiling and linking. They are its hints for Linux, without
 +st_ino_size=8
 +
 +d_fcntl_can_lock='define'
++
++# select reads and writes whole 64-bit words of its sets, as Linux's;
++# perl-cross takes 32 bits where it is not told.
++selectminbits=64
