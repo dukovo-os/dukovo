@@ -64,7 +64,7 @@ const BUNDLES: &[(&str, &str, &str)] = &[
     ("org.ninja-build.ninja-1.13.2.dkv", "ninja --version", "1.13.2"),
     ("org.cmake.cmake-4.5.2.dkv", "cmake --version", "cmake version 4.5.2"),
     ("com.mesonbuild.meson-1.13.1.dkv", "meson --version", "1.13.1"),
-    ("org.gnu.bash-5.3.20.dkv", "bash --version", "GNU bash, version 5.3.20"),
+    ("org.gnu.bash-5.3.20.dkv", "gnubash --version", "GNU bash, version 5.3.20"),
     ("org.gnu.autoconf-2.73.dkv", "autoconf --version", "autoconf (GNU Autoconf) 2.73"),
     ("org.gnu.automake-1.20.dkv", "automake --version", "automake (GNU automake) 1.20"),
     ("org.gnu.libtool-2.6.2.dkv", "libtoolize --version", "libtoolize (GNU libtool) 2.6.2"),

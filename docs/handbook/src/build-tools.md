@@ -86,20 +86,20 @@ automake` lists the rest.
 
 ## Bash
 
-GNU Bash is the shell that most scripts on Linux are written for. Once
-it is installed, a script that starts with `#!/usr/bin/env bash` runs as
-it is:
+Dukovo's own shell, [Nukesh](nukesh.md), runs bash's scripts: it is what
+`bash` starts here, and a script that starts with `#!/usr/bin/env bash` or
+`#!/bin/bash` runs as it is. GNU Bash itself is in the catalog for a
+script that needs it, and for trying one in both. Its command is
+`gnubash`:
 
 ```
 $ bundle install org.gnu.bash
-$ bash build.sh
-$ bash
+$ gnubash build.sh
+$ gnubash
 ```
 
-Your own shell stays Nukesh, and `/bin/sh` stays Dukovo's. A script that
-starts with `#!/bin/bash` names a file that Dukovo does not have: run it
-as `bash SCRIPT`, or change its first line. Bash reads `~/.bashrc` when
-you start it by hand. `man bash` is its manual.
+It reads `~/.bashrc` when you start it by hand. `man gnubash` is its
+manual.
 
 <!-- guide: org.cmake.cmake -->
 

@@ -122,10 +122,11 @@ END
 	check meson-tests meson test -C build
 }
 
-# What bash has that /bin/sh has not.
+# GNU Bash, by its command and as the program a script's first line names:
+# what bash has that /bin/sh has not.
 bash_steps() {
 	cat >steps.bash <<'END'
-#!/usr/bin/env bash
+#!/usr/bin/env gnubash
 set -euo pipefail
 declare -A ages=([ann]=3 [bob]=4)
 names=("${!ages[@]}")
@@ -136,9 +137,9 @@ printf '%s ' "${#names[@]}" "$((ages[ann] + ages[bob]))" "${BASH_REMATCH[2]}" "$
 printf '%a %s\n' 1.5 "${names[0]:+set}"
 END
 	chmod +x steps.bash
-	check bash-version prints 'GNU bash, version 5.3.20(1)-release' bash --version
+	check bash-version prints 'GNU bash, version 5.3.20(1)-release' gnubash --version
 	check bash-script prints '2 7 25 two 143 0xcp-3 set' ./steps.bash
-	check bash-trap prints 'left' bash -c 'trap "echo left" EXIT; exit 0'
+	check bash-trap prints 'left' gnubash -c 'trap "echo left" EXIT; exit 0'
 }
 
 # The library's modules in Perl, and those with compiled code, which perl

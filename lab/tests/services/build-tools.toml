@@ -10,7 +10,7 @@
 #   Ninja     /applications/ninja/bin/ninja
 #   CMake     /applications/cmake/bin/cmake, ctest, cpack and ccmake
 #   Meson     /applications/meson/bin/meson
-#   Bash      /applications/bash/bin/bash
+#   Bash      /applications/bash/bin/gnubash
 #   Perl      /applications/perl/bin/perl, prove, pod2man, pod2text and
 #             the rest of its commands
 #   Autoconf  /applications/autoconf/bin/autoreconf, which runs autoconf,

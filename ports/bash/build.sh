@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # Builds GNU Bash for Radix (ob(1), PORTS) into the bundle's folder
-# ($PORT_BUNDLE, ADR 0370): bin/bash and its manual page, which the
+# ($PORT_BUNDLE, ADR 0370): bin/gnubash and its manual page, which the
 # release archive holds ready made. It is built without translations,
 # with the C library's malloc in place of its own, and without the
 # example builtins that it would load from files: it is a static
@@ -62,5 +62,5 @@ make -j"$JOBS" bash >make.log 2>&1 || {
 }
 
 mkdir -p "$PORT_BUNDLE/bin" "$PORT_BUNDLE/man/man1"
-$STRIP -o "$PORT_BUNDLE/bin/bash" bash
-install -m 0644 "$PORT_SRC/doc/bash.1" "$PORT_BUNDLE/man/man1/bash.1"
+$STRIP -o "$PORT_BUNDLE/bin/gnubash" bash
+install -m 0644 "$PORT_SRC/doc/bash.1" "$PORT_BUNDLE/man/man1/gnubash.1"

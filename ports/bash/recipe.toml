@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: 2026 The Dukovo contributors
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
-# GNU Bash (ADR 1440), the shell many scripts are written for: a script
-# whose first line is #!/usr/bin/env bash runs once it is installed.
-# Dukovo's own shells stay what they are: Nukesh for a person, and
-# /bin/sh, which is not bash. A bundle of the Dukovo catalog, not of the
-# image (ADR 0370), whose one command is bash: bashbug, which mails a
-# report, is left out.
+# GNU Bash (ADR 1440), for a script that needs bash itself. Its one command
+# is gnubash: on Dukovo, bash is Nukesh, which runs bash's scripts (ADR
+# 0103), and no bundle adds a command by the name of one of the system's.
+# A bundle of the Dukovo catalog, not of the image (ADR 0370). bashbug,
+# which mails a report, is left out.
 # The release archive holds the generated configure script, the parser
 # and the manual page, so that neither Autoconf, bison nor Texinfo is
 # needed to build it. It edits lines with the readline in its own source,
@@ -34,5 +33,5 @@ none = "its repository tags the release 5.3 alone, and not the patches to it tha
 [bundle]
 id = "org.gnu.bash"
 name = "Bash"
-commands = ["bash"]
+commands = ["gnubash"]
 links = ["mlibc", "ncurses"]
