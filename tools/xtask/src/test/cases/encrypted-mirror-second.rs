@@ -7,7 +7,7 @@
 
 use super::super::*;
 use super::encrypted_mirror::{DISKS, install, runs_on_one_disk};
-use super::encrypted_root::PASSPHRASE;
+use super::encrypted_root::{PASSPHRASE, PROMPT};
 
 pub const CASE: Case = Case {
     name: "encrypted-mirror-second",
@@ -37,7 +37,10 @@ fn second_disk_dies(_case: &Case, disks: &[DiskImage]) -> Result<(), String> {
 
 /// The second boot, from the first disk alone, opened at the screen.
 fn at_the_screen(vm: &mut Vm, _case: &Case) -> Result<(), String> {
-    vm.expect("unlock-root: asking at the screen")?;
+    // Every place asks at once. The serial console's keeps the log off the
+    // port, and the screen draws its own a little later.
+    vm.expect(PROMPT)?;
+    std::thread::sleep(Duration::from_secs(3));
     vm.keep_picture("asks")?;
     let asks = vm.screenshot()?;
     vm.type_text(PASSPHRASE)?;

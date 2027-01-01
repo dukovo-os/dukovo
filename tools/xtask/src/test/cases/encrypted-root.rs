@@ -123,7 +123,6 @@ pub fn answer_start(vm: &mut Vm, text: &str) -> Result<(), String> {
 
 /// Answers the start's question, which must come, and waits for the system.
 pub fn open_at_start(vm: &mut Vm) -> Result<(), String> {
-    vm.expect("unlock-root: the root ")?;
     answer_start(vm, PASSPHRASE)?;
     vm.expect("unlock-root: opened on the serial console ttyS0")?;
     vm.expect("spark: /system is Dukovo's root on ")?;
