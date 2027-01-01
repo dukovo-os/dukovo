@@ -4,6 +4,8 @@
 //! A conversation with a whole key in software, which is proven against the
 //! library of a maker of keys.
 
+#![forbid(unsafe_code)]
+
 use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
