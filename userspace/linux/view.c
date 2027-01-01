@@ -24,11 +24,15 @@
 // failed.
 //
 //   view [--restart] [--linuxd PID] [CASE...]
+//   view --connect PATH
 //
 // With case names it runs only those. `--restart` adds the case `restart`:
 // it ends linuxd with SIGKILL, which the program finds under /proc by the
 // name `linuxd` in its comm file, unless `--linuxd` names its process
 // number, and waits until a forwarded call is answered again.
+//
+// With `--connect` it runs no case: it connects to the socket PATH, and says
+// `view: connected` or why it could not, and exits with 1 then.
 //
 // It passes on a Linux machine, which is how its expectations are known to
 // be Linux's, but for the cases that check the sandbox: `hidden` and
@@ -65,6 +69,7 @@
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/types.h>
+#include <sys/un.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -864,8 +869,28 @@ static int find_self(const char *argv0) {
 
 // Runs the cases the arguments name, or all of them, and ends with how many
 // passed, skipped or failed.
+// Connects to the socket at `path` and says how that went: the program's
+// exit status.
+static int connect_to(const char *path) {
+	struct sockaddr_un name = {.sun_family = AF_UNIX};
+	if(strlen(path) >= sizeof name.sun_path) {
+		printf("view: %s is too long for a socket's name\n", path);
+		return 2;
+	}
+	strcpy(name.sun_path, path);
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if(fd < 0 || connect(fd, (const struct sockaddr *)&name, sizeof name) < 0) {
+		printf("view: not connected: %s\n", strerror(errno));
+		return 1;
+	}
+	printf("view: connected\n");
+	return 0;
+}
+
 int main(int argc, char **argv) {
 	setvbuf(stdout, NULL, _IOLBF, 0);
+	if(argc == 3 && !strcmp(argv[1], "--connect"))
+		return connect_to(argv[2]);
 	if(!find_self(argv[0])) {
 		printf("view: run it by its path, which the cases compare with the system's\n");
 		return 2;

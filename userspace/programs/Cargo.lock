@@ -11315,3 +11315,19 @@ dependencies = [
  "syn 3.0.9",
  "winnow 1.0.4",
 ]
+
+[[patch.unused]]
+name = "mac_address"
+version = "1.1.8"
+
+[[patch.unused]]
+name = "platform-info"
+version = "2.1.0"
+
+[[patch.unused]]
+name = "target-lexicon"
+version = "0.13.5"
+
+[[patch.unused]]
+name = "uucore"
+version = "0.9.0"
