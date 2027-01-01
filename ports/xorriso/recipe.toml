@@ -15,8 +15,11 @@
 # out.
 # Its commands run with the access of whoever runs them, as command-line
 # tools do.
+#
+# GNU calls the release 1.5.8.pl02, its second patch level, which a
+# bundle's version, numbers between dots, writes as a fourth number.
 name = "xorriso"
-version = "1.5.8.pl02"
+version = "1.5.8.2"
 summary = "GNU xorriso, which makes and reads ISO 9660 images"
 license = "GPL-3.0-or-later"
 homepage = "https://www.gnu.org/software/xorriso/"

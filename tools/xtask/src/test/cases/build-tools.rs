@@ -69,7 +69,7 @@ const BUNDLES: &[(&str, &str, &str)] = &[
     ("org.gnu.automake-1.20.dkv", "automake --version", "automake (GNU automake) 1.20"),
     ("org.gnu.libtool-2.6.2.dkv", "libtoolize --version", "libtoolize (GNU libtool) 2.6.2"),
     ("org.gnu.mtools-4.0.51.dkv", "mcopy --version", "mcopy (GNU mtools) 4.0.51"),
-    ("org.gnu.xorriso-1.5.8.pl02.dkv", "xorriso --version", "GNU xorriso 1.5.8"),
+    ("org.gnu.xorriso-1.5.8.2.dkv", "xorriso --version", "GNU xorriso 1.5.8"),
     ("io.github.rust-lang.mdbook-0.5.4.dkv", "mdbook --version", "mdbook v0.5.4"),
 ];
 
