@@ -639,13 +639,17 @@ fn try_update(vm: &mut Vm, version: &str, old: &str) -> Result<(), String> {
 /// takes its place, as a slot is sealed read-only. Every service runs with
 /// that, and the kernel refuses *authd* the session it starts, as it did
 /// after an update that left the file of Dukovo 1.0.0-alpha.1 as it was.
+/// The checksum of the default settings changes with the file, so that
+/// Spark brings it to the settings of a release that ships the same ones.
 fn break_update(vm: &mut Vm) -> Result<(), String> {
     let script = format!(
         "d=$(dirname /volumes/*/@system.b); f=$d/broken{}; subvolume snapshot \
          $d/@system.b $d/broken && sed -i \"s/^people = true/domain = true/\" $f && grep -q \
-         \"^domain = true\" $f && subvolume delete $d/@system.b && subvolume snapshot -r \
-         $d/broken $d/@system.b && subvolume delete $d/broken && echo \"broken: $((6 * 7))\"",
-        format!("{DEFAULT_SERVICES}/authd.toml").trim_start_matches("/system")
+         \"^domain = true\" $f && echo broken > $d/broken{} && subvolume delete $d/@system.b && \
+         subvolume snapshot -r $d/broken $d/@system.b && subvolume delete $d/broken && echo \
+         \"broken: $((6 * 7))\"",
+        format!("{DEFAULT_SERVICES}/authd.toml").trim_start_matches("/system"),
+        userspace::DEFAULTS_SUM.trim_start_matches("system")
     );
     run(vm, &as_root(&format!("sh -c '{script}'")), &["broken: 42"])
 }
