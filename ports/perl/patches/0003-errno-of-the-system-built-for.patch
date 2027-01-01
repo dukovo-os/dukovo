@@ -1,3 +1,7 @@
+SPDX-FileCopyrightText: 1987-2026 Larry Wall and others
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: Artistic-1.0-Perl OR GPL-1.0-or-later
+
 Take the numbers of errors from the system Perl is built for.
 
 Errno_pm.PL runs under miniperl, which is a program of the build machine,
