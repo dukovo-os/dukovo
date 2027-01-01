@@ -608,6 +608,10 @@ const ROWS: &[Row] = &[
     disk("posix_disk_write_64k", "Disk: 64 KiB written raw to a virtio disk"),
     disk("posix_disk_read_mib", "Disk: 1 MiB read raw from a virtio disk"),
     disk("posix_disk_write_mib", "Disk: 1 MiB written raw to a virtio disk"),
+    disk("posix_crypt_read_4k", "Disk: 4 KiB read from an encrypted virtio disk (`pread`)"),
+    disk("posix_crypt_write_4k", "Disk: 4 KiB written to an encrypted virtio disk (`pwrite`)"),
+    disk("posix_crypt_read_mib", "Disk: 1 MiB read from an encrypted virtio disk"),
+    disk("posix_crypt_write_mib", "Disk: 1 MiB written to an encrypted virtio disk"),
     disk("posix_nvme_read_4k", "Disk: 4 KiB read raw from an NVMe disk (`pread`)"),
     disk("posix_nvme_write_4k", "Disk: 4 KiB written raw to an NVMe disk (`pwrite`)"),
     disk("posix_nvme_read_64k", "Disk: 64 KiB read raw from an NVMe disk"),
@@ -2077,10 +2081,22 @@ pub(crate) fn linux_init(
 /// kernel has them as modules rather than built in: Btrfs's, to mount the
 /// Btrfs disk, NVMe's, for the NVMe disk, the SD host's and the MMC block
 /// driver's, to read the SD card, AHCI's and the SCSI CD driver's, to read
-/// the DVD drive, and the virtio graphics card's and input devices', for
-/// the display rows' boot.
-const LINUX_MODULES: [&str; 8] =
-    ["btrfs", "nvme", "sdhci-pci", "mmc_block", "ahci", "sr_mod", "virtio-gpu", "virtio_input"];
+/// the DVD drive, dm-crypt's with AES-XTS in the processor's own
+/// instructions, for the encrypted disk, and the virtio graphics card's and
+/// input devices', for the display rows' boot.
+const LINUX_MODULES: [&str; 11] = [
+    "btrfs",
+    "nvme",
+    "sdhci-pci",
+    "mmc_block",
+    "ahci",
+    "sr_mod",
+    "xts",
+    "aesni-intel",
+    "dm-crypt",
+    "virtio-gpu",
+    "virtio_input",
+];
 
 /// The modules the Linux kernel `kernel` loads for `names` (for the
 /// benchmarks, [`LINUX_MODULES`]), in the order they load: each it does

@@ -113,6 +113,10 @@ Init: /system/commands/spark is process 1
   and for this boot's volumes, as Linux's _/run/media_ is, and the *dev*,
   *proc* and *sys* trees on _/devices_, _/processes_ and _/kernel_
   (*radix-proc*(5), *radix-sysfs*(5)).
+. It extends the TPM's PCR 11, if the computer has a TPM 2.0, by
+  *dukovo:root-open*, before it mounts any disk, so that a secret sealed
+  to the moment before is out of reach of every program that runs after
+  (see *dukovo-start*(5) and *tpm*(8)).
 . It looks for disks in _/devices_ and mounts the FAT, exFAT, NTFS,
   Btrfs, ext4, UDF or ISO 9660 filesystem of each partition, or of each
   disk with no partition table, at _/volumes/_*name*, read-write, or
