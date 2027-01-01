@@ -111,6 +111,13 @@ impl Files {
         Files(root.join(FOLDER))
     }
 
+    /// Of a root whose `/system/state` is the folder `state`, as an
+    /// installer has the subvolume mounted.
+    #[must_use]
+    pub fn in_state(state: &Path) -> Files {
+        Files(state.join("encryption"))
+    }
+
     /// The machine's key, if there is one.
     ///
     /// # Errors

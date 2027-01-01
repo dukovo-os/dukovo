@@ -28,6 +28,9 @@ const ZONES: &str = "/system/resources/zoneinfo/zone1970.tab";
 /// The kernel's memory counts.
 const MEMINFO: &str = "/processes/meminfo";
 
+/// Which TPM the kernel drives: there only with a TPM 2.0 (radix-sysfs(5)).
+const TPM: &str = "/kernel/tpm/version";
+
 /// A disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiskInfo {
@@ -148,6 +151,9 @@ pub struct Machine {
     /// started by UEFI and the kernel reaches its variables, as efiboot(8)
     /// lists them. Installing next to Windows needs one.
     pub boot_entries: bool,
+    /// Whether it has a TPM 2.0 that the kernel drives, which can open an
+    /// encrypted disk.
+    pub tpm: bool,
     /// Whether the installer runs on a serial port, as the install stick's
     /// "Install Dukovo (serial console)" entry starts it: the installed
     /// system then keeps a console there (ADRs 0318 and 0481).
@@ -189,6 +195,7 @@ impl Machine {
             layouts: layouts(),
             zones: read_zones(Path::new(ZONES)),
             boot_entries: boot_entries(),
+            tpm: Path::new(TPM).exists(),
             serial_console: on_serial_console(),
             speech: with_speech(),
             edition: edition(),
@@ -507,6 +514,8 @@ fn read_disks(block: &Path, stick: Option<&str>) -> Vec<DiskInfo> {
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     names.sort();
+    // What is unlocked on a partition is no disk of its own.
+    names.retain(|name| !name.ends_with(sysapi::mounts::UNLOCKED));
     let (partitions, whole): (Vec<&String>, Vec<&String>) =
         names.iter().partition(|name| attribute(block, name, "partition").is_some());
     whole
@@ -585,6 +594,22 @@ fn read_memory(meminfo: &Path) -> u64 {
                 .flatten()
         })
         .map_or(0, |kib| kib * 1024)
+}
+
+/// The memory programs can still have, in KiB: what is free and the page
+/// cache, which the kernel drops for them.
+#[must_use]
+pub fn available_memory_kib() -> u64 {
+    available_in(&fs::read_to_string(MEMINFO).unwrap_or_default())
+}
+
+fn available_in(meminfo: &str) -> u64 {
+    let kib = |line: &str| {
+        let mut words = line.split_whitespace();
+        let key = words.next()?.trim_end_matches(':');
+        matches!(key, "free" | "page_cache").then(|| words.next()?.parse::<u64>().ok()).flatten()
+    };
+    meminfo.lines().filter_map(kib).sum()
 }
 
 /// The time zones in the tz database's `zone1970.tab`, the third column
@@ -784,6 +809,13 @@ mod tests {
                 addresses: vec!["10.0.2.15/24".into()],
             }]
         );
+    }
+
+    #[test]
+    fn what_is_available_is_the_free_memory_and_the_page_cache() {
+        let meminfo = "total 900\nfree 100\npage_cache 40\nkernel_heap 7\n";
+        assert_eq!(available_in(meminfo), 140);
+        assert_eq!(available_in(""), 0);
     }
 
     #[test]

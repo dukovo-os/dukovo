@@ -294,6 +294,19 @@ impl Member {
     }
 }
 
+/// Takes away the unlocked device of the partition `name`, which nothing
+/// may have in use.
+///
+/// # Errors
+///
+/// The kernel's status, as an error of a file, as while it is busy.
+pub fn lock(name: &str) -> Result<(), Error> {
+    let path = format!("/devices/{name}{UNLOCKED}");
+    let device = OpenOptions::new().read(true).write(true).open(path)?;
+    let done = control(&device, block::LOCK, &mut []);
+    Ok(done.map_err(sysapi::kernel::io_error)?)
+}
+
 /// Opens every one of `members` that `secret` opens, and gives how many
 /// they are.
 ///

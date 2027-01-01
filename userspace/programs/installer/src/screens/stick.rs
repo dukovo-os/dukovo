@@ -94,6 +94,8 @@ pub fn save(stick: Option<&str>, answers: &Answers) -> String {
     let Some(stick) = stick else { return messages::text("setup-no-esp") };
     let saved = with_esp(stick, true, |dir| fs::write(dir.join(SETUP_FILE), answers.to_saved()));
     match saved {
+        // The passphrase is never saved, so the file cannot encrypt by itself.
+        Ok(Ok(())) if answers.encryption.is_some() => messages::text("setup-saved-no-passphrase"),
         Ok(Ok(())) if answers.keep_password_hashes => messages::text("setup-saved"),
         Ok(Ok(())) => messages::text("setup-saved-no-hashes"),
         Ok(Err(err)) => format!("{SETUP_FILE}: {err}"),

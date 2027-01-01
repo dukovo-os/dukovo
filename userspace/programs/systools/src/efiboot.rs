@@ -27,6 +27,7 @@ use radix_abi::Status;
 use radix_abi::errors::{File as FileError, Kernel};
 use radix_abi::platform::{self, EfiAttributes};
 use radix_abi::startup::SLOT_PLATFORM;
+pub(crate) use sysapi::firmware::{ucs2, variable as get_of};
 
 use crate::args::{Arg, Args};
 use crate::blockdev;
@@ -117,45 +118,6 @@ impl Variables for Firmware {
             }
         }
     }
-}
-
-/// The variable `name` of the vendor `low`/`high` (its GUID as the kernel
-/// takes it), `None` where there is none.
-///
-/// # Errors
-///
-/// What the kernel refuses with.
-pub(crate) fn get_of(low: u64, high: u64, name: &str) -> Result<Option<Vec<u8>>, Status> {
-    let name = ucs2(name);
-    let mut data = vec![0; 1024];
-    loop {
-        let read = platform::efi_variable(&SYS, SLOT_PLATFORM, low, high, &name, &mut data);
-        match read {
-            Ok(read) if read.length as usize <= data.len() => {
-                data.truncate(read.length as usize);
-                return Ok(Some(data));
-            }
-            // Longer than the buffer: nothing was copied; again with
-            // room enough, which the kernel caps.
-            Ok(read) if read.length <= u64::from(platform::EFI_VARIABLE_MAX) => {
-                data.resize(read.length as usize, 0);
-            }
-            Ok(_) => return Err(FileError::TooBig.status(0)),
-            Err(status) if FileError::from_status(status) == Some(FileError::NotFound) => {
-                return Ok(None);
-            }
-            Err(status) => return Err(status),
-        }
-    }
-}
-
-/// `text` as UCS-2, little-endian, without a NUL: as the kernel takes
-/// names. Characters past UCS-2 become U+FFFD.
-pub(crate) fn ucs2(text: &str) -> Vec<u8> {
-    text.chars()
-        .map(|c| u16::try_from(u32::from(c)).unwrap_or(0xfffd))
-        .flat_map(u16::to_le_bytes)
-        .collect()
 }
 
 /// UCS-2 bytes as text, up to a NUL if there is one.

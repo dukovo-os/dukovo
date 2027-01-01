@@ -91,11 +91,10 @@ fn from_answers(from: &str, sha256: Option<&str>, release: Option<&Path>) -> u8 
     };
     log.note(&format!("answers from {source}:\n{}", String::from_utf8_lossy(&answers.to_saved())));
     let done = install::find_release(release, &mut log).and_then(|source| {
-        install::install(&answers, &source, machine::with_speech(), &mut log).map(|()| source)
+        install::install(&answers, &source, machine::with_speech(), None, &mut log).map(|()| source)
     });
     match done {
         Ok(source) => {
-            install::secure_boot(&answers, &mut log);
             log.finish(&messages::with(
                 "installed-line",
                 &[

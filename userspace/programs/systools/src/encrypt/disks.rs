@@ -8,13 +8,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
 use std::path::Path;
 
 use luks::Secret;
 use root_encryption::machine::Files;
 use root_encryption::members::{self, Member, UNLOCKED};
-use root_encryption::predict::{Installed, Start};
+use root_encryption::predict::{self, Installed};
 use root_encryption::tokens::{self, Token};
 use root_encryption::{Lock, seal};
 use slots::Slot;
@@ -24,10 +23,7 @@ use tpm2::Tpm;
 
 use crate::sysupdate::place::{self, Root};
 use crate::util::{Fail, fail, failed};
-use crate::{blockdev, df, efiboot};
-
-/// The log of what the firmware and the boot programs measured.
-const EVENT_LOG: &str = "/kernel/tpm/event-log";
+use crate::{blockdev, df};
 
 /// The settings the start asks with: those of the consoles and the screen
 /// reader, and the switches of the sign-in's accessibility menu.
@@ -193,17 +189,6 @@ pub(super) fn follow(root: &Root) -> Result<(), String> {
 ///
 /// Why that cannot be told on this computer.
 pub(super) fn wanted(root: &Root, tpm: &mut Tpm) -> Result<Vec<seal::Wanted>, String> {
-    let held = seal::held(tpm).map_err(|err| err.to_string())?;
-    let log = fs::read(EVENT_LOG).map_err(|err| format!("the firmware's log: {err}"))?;
-    let start = Start::read(&log, &held).map_err(|err| err.to_string())?;
     let installed = [Slot::A, Slot::B].map(|slot| Installed { slot, folder: root.slot(slot) });
-    let wanted = start.wanted(&installed, start.manager(), &variable);
-    wanted.map_err(|err| err.to_string())
-}
-
-/// A variable of the firmware's, for the prediction.
-fn variable(vendor: &[u8; 16], name: &str) -> io::Result<Option<Vec<u8>>> {
-    let (low, high) = vendor.split_at(8);
-    let half = |bytes: &[u8]| bytes.iter().rev().fold(0, |sum, &byte| sum << 8 | u64::from(byte));
-    efiboot::get_of(half(low), half(high), name).map_err(crate::sys::io_error)
+    predict::next_starts(tpm, &installed, true)
 }

@@ -45,7 +45,10 @@ choose.
    On the time zone, type the start of its name, such as `america/den`.
 3. At the review, check what will be erased or changed, type the
    disk's name in the box, and choose Install.
-4. When the Done page shows, remove the stick and press Enter to
+4. If you chose to encrypt the disk, write down the recovery key or take
+   a picture of it, keep it away from the computer, and type its last
+   six digits. It is shown only now.
+5. When the Done page shows, remove the stick and press Enter to
    restart, then sign in with the account you made.
 
 To hear the installer, start the stick and wait for a short rising tune
@@ -139,6 +142,21 @@ the file you meant, its SHA-256, which `sha256sum install.json` prints
 where you wrote it. The installer downloads it over HTTPS only, so that
 nobody can change it on the way, refuses it if its SHA-256 differs, and
 the review then says where it came from and whether it was checked.
+
+## Encrypting the disk
+
+The Disk step asks *Encrypt this computer's disk?*, off by default.
+With it on, nobody can read the disk without the passphrase, also not
+in another computer. It needs a computer that starts with UEFI. Type a
+passphrase of at least 8 characters twice. If the computer has a TPM
+2.0, you can let it open the disk at each start without asking, and set
+a PIN of at least 6 characters that it asks for. If the TPM cannot be
+set up during the install, the first start asks for the passphrase.
+
+Only the Dukovo root is encrypted, on both disks of a mirror; the EFI
+system partition, swap and data partitions are not. An answers file
+asks for the same with its `encryption` key (install-answers(5)). It
+makes no recovery key: make one afterwards with `encrypt recovery-key`.
 
 ## Writing the answers
 

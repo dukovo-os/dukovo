@@ -54,6 +54,8 @@ pub mod discovery;
 pub mod domain;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod fd;
+/// The firmware's variables.
+pub mod firmware;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod fs;
 #[cfg(any(target_os = "linux", target_os = "radix"))]

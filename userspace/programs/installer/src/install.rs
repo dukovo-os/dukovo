@@ -12,7 +12,9 @@
 //! its volume is shrunk before the disk is partitioned, and the firmware's
 //! boot entry for Dukovo comes first, whose menu starts Windows too (ADR
 //! 0314). The mirror layout gives two disks the same partitions and boot
-//! loaders, and makes their roots one Btrfs RAID1 (ADR 0315). Each step
+//! loaders, and makes their roots one Btrfs RAID1 (ADR 0315). An
+//! encrypted install makes each root partition a LUKS2 volume and the
+//! Btrfs on its unlocked device (ADR 0978). Each step
 //! runs the system's own tools (resize-ntfs, rdisk, mkfs-fat, mkswap,
 //! mkfs-btrfs, device, balance, mount, subvolume, rgrub-setup and
 //! boot-setup), so the log shows each command as it ran.
@@ -26,6 +28,7 @@ use system_release::list::Release;
 use crate::answers::{Answers, Change, Format, Layout, Role};
 use crate::copy;
 use crate::disks;
+use crate::encryption::{self, Volumes};
 use crate::features;
 use crate::log::{Log, Step};
 use crate::machine::{self, DiskInfo};
@@ -143,9 +146,14 @@ pub fn find_release(release: Option<&Path>, log: &mut Log) -> Result<Source, Str
     Ok(Source { repo, stick, disc, release: opened.release })
 }
 
+/// The program a slot's startup opens an encrypted root with.
+const UNLOCKER: &str = "/system/commands/unlock-root";
+
 /// Installs the release onto the disk the answers name. With `speech`, the
 /// installer was started with speech, and the installed system's boot menu
-/// speaks from its first start (`start_speech`).
+/// speaks from its first start (`start_speech`). An encrypted disk gets a
+/// keyslot for `recovery`, the recovery key's text, if a person is there to
+/// be shown it. Secure Boot is turned on last, if the answers ask.
 ///
 /// # Errors
 ///
@@ -155,6 +163,7 @@ pub fn install(
     answers: &Answers,
     source: &Source,
     speech: bool,
+    recovery: Option<&str>,
     log: &mut Log,
 ) -> Result<(), String> {
     let disk = answers.target();
@@ -163,19 +172,72 @@ pub fn install(
     // The live system is the release copied: what it lacks, the new
     // system would too, and this is the last moment nothing is written.
     features::check(answers, Path::new("/system"))?;
+    if answers.encryption.is_some() {
+        encryption::check(machine::boot_entries(), Path::new(UNLOCKER).is_file())?;
+    }
     let planned = plan_disks(answers, source)?;
     fs::create_dir_all(WORK).map_err(|err| format!("making {WORK}: {err}"))?;
     shrink(&planned, log)?;
-    let parts = partition(&planned, disk, log)?;
-    format(&planned, disk, log)?;
+    let mut parts = partition(&planned, disk, log)?;
+    format(&planned, disk, answers.encryption.is_some(), log)?;
+    let mut volumes = encrypt(answers, &mut parts, recovery, log)?;
+    let done = on_root(answers, source, &parts, volumes.as_mut(), speech, log);
+    // Locked again whatever happened, so that a second try finds the disks
+    // free.
+    if let Some(volumes) = &volumes {
+        volumes.lock(log);
+    }
+    done
+}
+
+/// Encrypts the root partitions of `parts`, if the answers say, and names
+/// their unlocked devices in `parts` in their place.
+fn encrypt(
+    answers: &Answers,
+    parts: &mut Parts,
+    recovery: Option<&str>,
+    log: &mut Log,
+) -> Result<Option<Volumes>, String> {
+    let Some(wanted) = &answers.encryption else { return Ok(None) };
+    log.step(Step::Encrypt);
+    let roots: Vec<&str> =
+        std::iter::once(parts.root.as_str()).chain(parts.mirror.as_deref()).collect();
+    let volumes = Volumes::make(&roots, wanted, recovery, log)?;
+    parts.root = encryption::unlocked(&parts.root);
+    parts.mirror = parts.mirror.as_deref().map(encryption::unlocked);
+    Ok(Some(volumes))
+}
+
+/// Makes the root's Btrfs if it is on `volumes`, which [`format`] left, and
+/// fills it.
+fn on_root(
+    answers: &Answers,
+    source: &Source,
+    parts: &Parts,
+    mut volumes: Option<&mut Volumes>,
+    speech: bool,
+    log: &mut Log,
+) -> Result<(), String> {
+    if volumes.is_some() {
+        log.run("mkfs-btrfs", &root_mkfs(&path(&disks::device(&parts.root))))?;
+    }
     let root = Path::new(WORK).join("root");
     mount(&parts.root, &root, &["-t", "btrfs", "-o", "compress"], log)?;
-    let done = mirror(&parts, &root, log)
-        .and_then(|()| fill_root(answers, source, &parts, &root, speech, log));
+    let done = mirror(parts, &root, log)
+        .and_then(|()| match volumes.as_deref_mut() {
+            Some(volumes) => volumes.holds(answers, &btrfs_uuid(&parts.root)?, speech),
+            None => Ok(()),
+        })
+        .and_then(|()| fill_root(answers, source, parts, volumes, &root, speech, log));
     // The root is unmounted whatever happened, so that its writes reach
     // the disk and the installer can run again.
     let unmounted = run_when_free(log, "umount", &[&path(&root)]);
     done.and(unmounted)
+}
+
+/// The arguments of mkfs-btrfs(8) that make the root on `device`.
+fn root_mkfs(device: &str) -> [&str; 4] {
+    ["-f", "-L", "dukovo-root", device]
 }
 
 /// The command that turns Secure Boot on with Dukovo's certificate and
@@ -187,7 +249,7 @@ const ENROLL: [&str; 4] = ["enroll", "dukovo", "--microsoft", "--yes"];
 /// the restart, and says how it went in the log and on the last page.
 /// What fails, a firmware that is not in setup mode among it, does not fail
 /// the install: the system then starts with Secure Boot off, as it was.
-pub fn secure_boot(answers: &Answers, log: &mut Log) {
+fn secure_boot(answers: &Answers, log: &mut Log) {
     secure_boot_by(answers, log, |log| log.run("secureboot", &ENROLL));
 }
 
@@ -215,7 +277,8 @@ fn secure_boot_by(
 fn plan_disks(answers: &Answers, source: &Source) -> Result<Vec<Planned>, String> {
     let target =
         machine::read_disk(answers.target()).map_err(|why| format!("disk.target: {why}"))?;
-    let root_bytes = source.release.bytes() + plan::ROOM;
+    let header = if answers.encryption.is_some() { encryption::HEADER } else { 0 };
+    let root_bytes = source.release.bytes() + plan::ROOM + header;
     let swap_gib = answers.disk.swap_gib;
     let changes = match answers.disk.layout {
         Layout::Guided => vec![plan::guided(&target, swap_gib)?],
@@ -357,19 +420,23 @@ fn boot_disk(p: &Planned) -> Result<BootDisk, String> {
 
 /// Makes the filesystems each change asks for: FAT32 on the EFI system
 /// partition, swap, the root's Btrfs on the `target`, and those of data
-/// partitions. The mirror layout's second root is left for [`mirror`].
-fn format(planned: &[Planned], target: &str, log: &mut Log) -> Result<(), String> {
+/// partitions. The mirror layout's second root is left for [`mirror`], and
+/// an `encrypted` root for [`on_root`].
+fn format(planned: &[Planned], target: &str, encrypted: bool, log: &mut Log) -> Result<(), String> {
     log.step(Step::Format);
     for p in planned {
         for part in &p.change.partitions {
-            if part.role == Role::Root && p.disk.name != target {
+            if part.role == Role::Root && (encrypted || p.disk.name != target) {
                 continue;
             }
             let device = path(&disks::device(&disks::partition(&p.disk.name, part.number)));
             let (program, args): (&str, &[&str]) = match (part.role, part.format) {
                 (Role::Efi, _) => ("mkfs-fat", &["-F", "32", "-n", ESP_LABEL]),
                 (Role::Swap, _) => ("mkswap", &["-L", "swap"]),
-                (Role::Root, _) => ("mkfs-btrfs", &["-f", "-L", "dukovo-root"]),
+                (Role::Root, _) => {
+                    log.run("mkfs-btrfs", &root_mkfs(&device))?;
+                    continue;
+                }
                 (Role::Data, Some(Format::Fat32)) => ("mkfs-fat", &["-F", "32"]),
                 (Role::Data, Some(Format::Exfat)) => ("mkfs-exfat", &[]),
                 (Role::Data, Some(Format::Btrfs)) => ("mkfs-btrfs", &["-f"]),
@@ -407,6 +474,7 @@ fn fill_root(
     answers: &Answers,
     source: &Source,
     parts: &Parts,
+    volumes: Option<&mut Volumes>,
     root: &Path,
     speech: bool,
     log: &mut Log,
@@ -429,6 +497,12 @@ fn fill_root(
     let console = answers.serial_console(machine::on_serial_console());
     install_startup(parts, root, console, speech, log)?;
     install_rescue(&parts.boot, source, log)?;
+    // Before the TPM's secret is sealed, which is to what the firmware
+    // measures with its keys as they are then.
+    secure_boot(answers, log);
+    if let (Some(volumes), Some(wanted)) = (volumes, &answers.encryption) {
+        volumes.keep(wanted, target.state, target.slot, log)?;
+    }
     save(answers, &target, log)
 }
 

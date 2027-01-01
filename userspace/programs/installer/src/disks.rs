@@ -86,15 +86,10 @@ pub fn is_disc(name: &str) -> bool {
     attribute(name, "disc").is_some()
 }
 
-/// The disk the partition `name` is on.
+/// The disk the partition `name` is on, or the one it is unlocked from.
 #[must_use]
 pub fn disk_of(name: &str) -> String {
-    let digits = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    match digits.strip_suffix('p') {
-        // nvme0n1p3 and mmcblk0p3: the disk's own name ends in a digit.
-        Some(disk) if disk.ends_with(|c: char| c.is_ascii_digit()) => disk.to_string(),
-        _ => digits.to_string(),
-    }
+    sysapi::mounts::disk_of(name).to_string()
 }
 
 /// The partition table of the disk `name`, of `bytes` in sectors of
@@ -249,9 +244,14 @@ mod tests {
         assert_eq!(partition("sdb", 1), "sdb1");
         assert_eq!(partition("nvme0n1", 2), "nvme0n1p2");
         assert_eq!(partition("mmcblk0", 4), "mmcblk0p4");
-        for (part, disk) in
-            [("vda3", "vda"), ("sdb12", "sdb"), ("nvme0n1p2", "nvme0n1"), ("mmcblk0p4", "mmcblk0")]
-        {
+        for (part, disk) in [
+            ("vda3", "vda"),
+            ("sdb12", "sdb"),
+            ("nvme0n1p2", "nvme0n1"),
+            ("mmcblk0p4", "mmcblk0"),
+            ("sda3-unlocked", "sda"),
+            ("nvme0n1p3-unlocked", "nvme0n1"),
+        ] {
             assert_eq!(disk_of(part), disk);
         }
     }
