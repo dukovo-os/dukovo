@@ -128,6 +128,8 @@ pub fn draw(view: &View, look: &Look<'_>, size: (u32, u32), panel_here: bool) ->
         if !prompt {
             scene.corners(view);
             scene.mark();
+        } else if let Page::Prompt(Prompt { keyboard: Some(name), .. }) = &view.page {
+            scene.keyboard(name);
         }
     }
     scene.focus_ring();
@@ -1191,7 +1193,10 @@ impl<'a> Scene<'a> {
             header_rows,
             command: prompt.command.as_ref().map(|command| self.command_box(command, room)),
             files: prompt.files.as_ref().map(|files| self.files_box(files, room, short)),
-            foot: self.hairline() + 2 * self.p(12) + self.kbd_height(),
+            foot: match prompt.keyboard {
+                Some(_) => 0,
+                None => self.hairline() + 2 * self.p(12) + self.kbd_height(),
+            },
             choices: self.hairline() + self.p(16) + self.p(40) + self.p(16),
             height: 0,
         };
@@ -1281,7 +1286,9 @@ impl<'a> Scene<'a> {
         self.prompt_body(prompt, &laid, (card.x + column, card.y + self.header(&laid)));
         let choices_top = card.bottom() - laid.foot - laid.choices;
         self.prompt_choices(&prompt.choices, card, choices_top, !prompt.checking);
-        self.prompt_foot(Rect::new(card.x, card.bottom() - laid.foot, card.w, laid.foot), pad);
+        if prompt.keyboard.is_none() {
+            self.prompt_foot(Rect::new(card.x, card.bottom() - laid.foot, card.w, laid.foot), pad);
+        }
         card.bottom()
     }
 
@@ -1650,20 +1657,7 @@ impl<'a> Scene<'a> {
         let side = self.p(56);
         let aids = Rect::new(margin, height - self.p(26) - side, side, side);
         self.aids_button(aids);
-        let face = self.face(16, 400);
-        let box_width = self.width(face, &view.corners.layout) + 2 * self.p(10);
-        let box_height = self.p(30);
-        let layout = Rect::new(
-            aids.right() + self.p(18),
-            aids.y + (side - box_height) / 2,
-            box_width,
-            box_height,
-        );
-        let (line, fill, ink) = self.colors(Kind::Plain);
-        self.boxed(layout, self.p(2), line, fill);
-        let top = middle(self.letters, face, layout.y, layout.h);
-        self.centered(layout.x + layout.w / 2, top, layout.w, face, &view.corners.layout, ink);
-        self.register(Control::Layout, layout, self.p(2));
+        self.layout_box(aids.right() + self.p(18), aids.y + side / 2, &view.corners.layout);
         let power = Rect::new(
             width - margin - self.p(70),
             height - self.p(30) - self.p(44),
@@ -1680,6 +1674,24 @@ impl<'a> Scene<'a> {
         if view.corners.power_menu {
             self.power_menu(power);
         }
+    }
+
+    /// The keyboard's layout in a box from column `left`, its middle at row
+    /// `mid`, which is a button.
+    fn layout_box(&mut self, left: i32, mid: i32, words: &str) {
+        let face = self.face(16, 400);
+        let (width, height) = (self.width(face, words) + 2 * self.p(10), self.p(30));
+        let layout = Rect::new(left, mid - height / 2, width, height);
+        let (line, fill, ink) = self.colors(Kind::Plain);
+        self.boxed(layout, self.p(2), line, fill);
+        let top = middle(self.letters, face, layout.y, layout.h);
+        self.centered(layout.x + layout.w / 2, top, layout.w, face, words, ink);
+        self.register(Control::Layout, layout, self.p(2));
+    }
+
+    /// The keyboard's layout alone in the bottom left corner.
+    fn keyboard(&mut self, name: &str) {
+        self.layout_box(self.p(34), self.size.1 - self.p(54), name);
     }
 
     /// The battery left of the power button: its picture and its
@@ -2037,6 +2049,7 @@ mod tests {
             lines: Vec::new(),
             choices: choices.to_vec(),
             checking: false,
+            keyboard: None,
         }
     }
 

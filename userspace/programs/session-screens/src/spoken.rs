@@ -279,6 +279,7 @@ mod tests {
             lines: Vec::new(),
             choices: vec![Button::Allow, Button::Cancel],
             checking: false,
+            keyboard: None,
         }
     }
 
