@@ -563,6 +563,7 @@ mod tests {
             "AllowTcpForwarding local\nGatewayPorts clientspecified\n",
             "AllowTcpForwarding remote\nGatewayPorts yes\n",
             "AllowTcpForwarding no\n",
+            "AllowAgentForwarding no\n",
         ] {
             let settings = parse(text).unwrap();
             assert_eq!(parse(&settings.text()).unwrap(), settings, "{text}");
@@ -570,7 +571,7 @@ mod tests {
         assert_eq!(
             Settings::default().text(),
             "PasswordAuthentication no\nPubkeyAuthentication yes\nAllowTcpForwarding yes\n\
-             GatewayPorts no\n"
+             AllowAgentForwarding yes\nGatewayPorts no\n"
         );
     }
 

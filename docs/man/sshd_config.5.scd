@@ -58,6 +58,12 @@ refuses a file with a mistake.
 	of theirs has: turning forwarding off keeps nothing from someone
 	who can run their own programs here.
 
+*AllowAgentForwarding* *yes*|*no*
+	Whether a client may forward its SSH agent, as *ssh -A* asks
+	(*sshd*(8)): the default is *yes*, as OpenSSH's. While it is
+	forwarded, this computer's administrator and the person's own
+	programs here can have the client's keys sign.
+
 *GatewayPorts* *no*|*yes*|*clientspecified*
 	Where a port a client forwards from here listens. The default:
 	*no*, on the loopback addresses alone, for this computer's

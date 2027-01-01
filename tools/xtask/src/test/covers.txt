@@ -1655,6 +1655,9 @@ spark-oom kernel/mm/ userspace/posix/hog.c userspace/spark/tests/services/hog.to
 spark-stop userspace/spark/tests/services/stop/ userspace/spark/src/supervisor.rs userspace/spark/src/supervisor/watch.rs userspace/programs/systools/src/service.rs
 sqlite kernel/fs/block/ kernel/fs/btrfs/ ports/sqlite/ userspace/programs/sqlite-test/
 ssh kernel/net/ ports/openssh/ userspace/posix/sshtest.c
+ssh-agent ports/openssh/ userspace/programs/ssh-agent/ userspace/programs/sshd/
+ssh-agent userspace/programs/systools/src/authd/ userspace/programs/systools/src/keyring.rs
+ssh-agent userspace/programs/systools/src/keyring/ userspace/programs/accounts/src/forwarding.rs
 ssh-keyring ports/openssh/ userspace/programs/systools/src/authd.rs
 ssh-keyring userspace/programs/systools/src/authd/ userspace/programs/systools/src/keyring.rs
 ssh-keyring userspace/programs/systools/src/ssh_askpass.rs

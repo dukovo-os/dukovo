@@ -770,6 +770,8 @@ _target/userspace/_).
 	*key-server-answer* (what a client asks a key server, ADR 0983),
 	*key-server-advertisement* (a key server's list of its keys, and the
 	token of a disk bound to one),
+	*keyring-items* (what authd says of a keyring's entry, ADR 0986),
+	*ssh-agent-message* (what a program asks the SSH agent, ADR 0987),
 	*color-profile* (the ICC profile of a DukUI picture, converted to sRGB),
 	*dukui-image* (a picture file DukUI decodes: PNG, JPEG, GIF, WebP or
 	SVG), *dukui-value* (a command sent by its ID, with its arguments

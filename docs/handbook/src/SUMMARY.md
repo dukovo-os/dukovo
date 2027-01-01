@@ -21,7 +21,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 - [Bundles and permissions](bundles.md)
 - [Command-line tools from the catalog](tools.md)
 - [Users and administration](users.md)
-- [Your keyring](keyring.md)
+- [Passwords and keys](keyring.md)
 - [Networking](networking.md)
   - [Checking the network](checking-the-network.md)
 - [Sound](sound.md)
