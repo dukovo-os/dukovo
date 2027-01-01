@@ -1920,7 +1920,7 @@ fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> 
         })?;
         let mut data = std::fs::read(file).context(|| format!("reading {}", file.display()))?;
         if path.starts_with("system/commands/") {
-            data = loaded_part(data)
+            data = loaded_part(data, *path == STARTUP_PROGRAM)
                 .map_err(|why| crate::Error::new(format!("{}: {why}", file.display())))?;
         }
         entries.insert(path.split('/').collect(), Some(data));
@@ -1957,21 +1957,38 @@ fn write_startup_archive(files: &[(String, PathBuf)], epoch: Option<String>) -> 
 /// names reads them in `/system/commands/spark` on the system's root, which
 /// keeps them.
 ///
+/// The kernel loads the `first` program itself, and reads the others as
+/// `exec` does, which takes what the first may not have: thread-local
+/// storage, which Rust's library and the C library set up. None may name an
+/// interpreter, as the archive holds no dynamic linker.
+///
 /// # Errors
 ///
 /// If the kernel would not take `elf`, whole or cut.
-fn loaded_part(mut elf: Vec<u8>) -> std::result::Result<Vec<u8>, String> {
+fn loaded_part(mut elf: Vec<u8>, first: bool) -> std::result::Result<Vec<u8>, String> {
     /// Where a 64-bit ELF file's header has `e_shoff`, and the two bytes
     /// each of `e_shentsize`, `e_shnum` and `e_shstrndx`.
     const SECTIONS_AT: std::ops::Range<usize> = 0x28..0x30;
     const SECTIONS_NUMBERS: std::ops::Range<usize> = 0x3a..0x40;
-    let refused = |err| format!("not a program the kernel starts: {err}");
-    let image = radix_elf::read(&elf).map_err(refused)?;
+    let image_of = |elf: &[u8]| {
+        let image = if first {
+            radix_elf::read(elf)
+        } else {
+            radix_elf::read_program(elf, elf.len() as u64).and_then(|program| {
+                match program.interpreter {
+                    Some(_) => Err(radix_elf::ElfError::Dynamic),
+                    None => Ok(program.image),
+                }
+            })
+        };
+        image.map_err(|err| format!("not a program the kernel starts: {err}"))
+    };
+    let image = image_of(&elf)?;
     let end = image.segments().map(|segment| segment.offset + segment.filesz).max();
     elf.truncate(usize::try_from(end.unwrap_or(0)).unwrap_or(usize::MAX));
     elf[SECTIONS_AT].fill(0);
     elf[SECTIONS_NUMBERS].fill(0);
-    radix_elf::read(&elf).map_err(refused)?;
+    image_of(&elf)?;
     Ok(elf)
 }
 
@@ -2742,7 +2759,15 @@ mod tests {
     /// and then what a linker puts at the end: the names and the headers of
     /// the sections, which nothing loads.
     fn program_with_names(text: &[u8]) -> (Vec<u8>, usize) {
-        const HEADERS: u64 = 64 + 56;
+        /// `PT_NULL`, which nobody reads.
+        const UNUSED: u32 = 0;
+        program_with_a_header(text, UNUSED)
+    }
+
+    /// The same, with a second program header of the type `kind` that
+    /// covers `text`.
+    fn program_with_a_header(text: &[u8], kind: u32) -> (Vec<u8>, usize) {
+        const HEADERS: u64 = 64 + 2 * 56;
         const LINKED_AT: u64 = 0x40_0000;
         let loaded = HEADERS + text.len() as u64;
         let mut elf = b"\x7fELF\x02\x01\x01".to_vec();
@@ -2754,12 +2779,18 @@ mod tests {
         }
         // No flags; the sizes and numbers of the headers.
         elf.extend([0; 4]);
-        for number in [64_u16, 56, 1, 64, 5, 4] {
+        for number in [64_u16, 56, 2, 64, 5, 4] {
             elf.extend(number.to_le_bytes());
         }
         // A segment to load, which can be read and run.
         elf.extend([1, 0, 0, 0, 5, 0, 0, 0]);
         for number in [0, LINKED_AT, LINKED_AT, loaded, loaded, 0x1000] {
+            elf.extend(number.to_le_bytes());
+        }
+        elf.extend(kind.to_le_bytes());
+        elf.extend([4, 0, 0, 0]);
+        let (at, size) = (LINKED_AT + HEADERS, text.len() as u64);
+        for number in [HEADERS, at, at, size, size, 8] {
             elf.extend(number.to_le_bytes());
         }
         elf.extend(text);
@@ -2770,7 +2801,7 @@ mod tests {
     #[test]
     fn a_program_in_the_startup_archive_is_what_its_segments_load() {
         let (elf, loaded) = program_with_names(b"the spark program");
-        let cut = loaded_part(elf.clone()).unwrap();
+        let cut = loaded_part(elf.clone(), true).unwrap();
         assert_eq!(cut.len(), loaded);
         assert!(cut.ends_with(b"the spark program"));
         // The same program to the kernel, with no section named.
@@ -2778,7 +2809,26 @@ mod tests {
         assert_eq!((&cut[..0x28], &cut[0x30..0x3a]), (&elf[..0x28], &elf[0x30..0x3a]));
         assert_eq!((&cut[0x28..0x30], &cut[0x3a..0x40]), (&[0; 8][..], &[0; 6][..]));
         assert_eq!(&cut[0x40..], &elf[0x40..loaded]);
-        assert!(loaded_part(b"the spark program".to_vec()).is_err());
+        for first in [true, false] {
+            assert!(loaded_part(b"the spark program".to_vec(), first).is_err());
+        }
+        assert_eq!(loaded_part(elf, false).unwrap(), cut);
+    }
+
+    #[test]
+    fn only_the_first_program_is_refused_for_thread_local_storage() {
+        const INTERPRETER: u32 = 3;
+        const THREAD_LOCAL: u32 = 7;
+        let (elf, loaded) = program_with_a_header(b"each thread's own", THREAD_LOCAL);
+        let refused = loaded_part(elf.clone(), true).unwrap_err();
+        assert!(refused.contains("thread-local storage"), "{refused}");
+        let cut = loaded_part(elf.clone(), false).unwrap();
+        assert_eq!((&cut[0x40..], cut.len()), (&elf[0x40..loaded], loaded));
+        // No program of the archive can wait for a dynamic linker.
+        let (elf, _) = program_with_a_header(b"/system/libraries/ld.so\0", INTERPRETER);
+        for first in [true, false] {
+            assert!(loaded_part(elf.clone(), first).is_err());
+        }
     }
 
     #[test]
