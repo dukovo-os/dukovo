@@ -520,6 +520,17 @@ fn requirements() -> Vec<Requirement> {
             fallback: None,
         },
         Requirement {
+            name: "cryptsetup",
+            purpose: "Linux's LUKS tool, beside which the luks crate's tests make and open volumes",
+            found: |_| program_version("/usr/sbin/cryptsetup", "--version"),
+            packages: Packages {
+                apt: Some("cryptsetup-bin"),
+                dnf: Some("cryptsetup"),
+                pacman: Some("cryptsetup"),
+            },
+            fallback: None,
+        },
+        Requirement {
             name: "OpenSSH's server",
             purpose: "answers the ssh test's client, through QEMU's network, as the computer it signs in to",
             found: |_| program_version("/usr/sbin/sshd", "-V"),
