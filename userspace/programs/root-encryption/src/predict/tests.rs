@@ -172,7 +172,7 @@ fn what_is_not_understood_foretells_nothing() {
     let one = log(&[(4, STARTED_PROGRAM, [1; 32], Vec::new())]);
     assert!(matches!(predict(&one, &same), Err(NotPredicted::Programs)));
     let failing = |_: &[u8; 16], _: &str| Err(std::io::ErrorKind::PermissionDenied.into());
-    assert!(matches!(predict(&now.log(), &failing), Err(NotPredicted::Variable(_))));
+    assert!(matches!(predict(&now.log(), &failing), Err(NotPredicted::Unread(..))));
 
     // A firmware that hashes the value alone: fine until it changes.
     let programs = [(4, STARTED_PROGRAM, [1; 32], vec![]), (4, STARTED_PROGRAM, [2; 32], vec![])];

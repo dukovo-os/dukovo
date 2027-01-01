@@ -32,6 +32,8 @@ memory = "96M"
 # What it holds: the whole tree, as Spark does. It writes the headers of
 # the disks the root is on, which is as much as writing every file, and
 # reads the key that opens them; it is a service of its own so that
-# sysupdate's services hold neither, nor the TPM.
+# sysupdate's services hold neither, nor the TPM. And the hardware, for the
+# firmware's variables, which the firmware measures as the computer starts.
 [permissions]
 runs-with-your-access = true
+admin.hardware = true
