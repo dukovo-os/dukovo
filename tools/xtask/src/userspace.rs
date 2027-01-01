@@ -308,6 +308,7 @@ pub const STD_LINKS: &[(&str, &str)] = &[
     ("system/commands/iostat", "systools"),
     ("system/commands/ip", "systools"),
     ("system/commands/journalctl", "systools"),
+    ("system/commands/key-server", "systools"),
     ("system/commands/kdestroy", "systools"),
     ("system/commands/keymap", "systools"),
     ("system/commands/keyring", "systools"),

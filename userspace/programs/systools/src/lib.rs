@@ -203,6 +203,7 @@ mod jobs;
 mod journalctl;
 mod json;
 mod kerberos;
+mod key_server;
 mod keymaps;
 mod keyring;
 mod label;
@@ -431,6 +432,7 @@ const TOOLS: &[(&str, Tool)] = &[
     ("journalctl", journalctl::main),
     ("kdestroy", kerberos::kdestroy),
     ("keymap", keymaps::main),
+    ("key-server", key_server::main),
     ("keyring", keyring::main),
     ("kill", signals::kill),
     ("kinit", kerberos::kinit),

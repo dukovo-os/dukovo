@@ -63,6 +63,7 @@ mod firewall;
 mod groups;
 mod hardware;
 mod hardware_profiles;
+mod key_server;
 #[cfg(any(test, feature = "lab"))]
 pub mod lab;
 mod links;
@@ -1396,6 +1397,11 @@ registry![
     encryption::TpmOff,
     encryption::RecoveryKey,
     encryption::Passphrase,
+    key_server::Show,
+    key_server::On,
+    key_server::Off,
+    key_server::Rotate,
+    key_server::Forget,
     snapshots::List,
     snapshots::Browse,
     snapshots::BrowseAll,

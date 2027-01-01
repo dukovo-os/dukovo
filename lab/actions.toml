@@ -2459,6 +2459,66 @@ compares = false
 tests = { checks = "admind::actions::encryption::tests", route = "admin-storage", same_as_command = "admin-storage", browser = "web-console/encryption", ansible = "web-console/ansible" }
 
 [[action]]
+id = "key-server.show"
+title = "Show the key server and its keys"
+area = "key-server"
+changes = false
+method = "GET"
+path = "/api/1/key-server"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::key_server::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/actions", ansible = "web-console/ansible" }
+
+[[action]]
+id = "key-server.on"
+title = "Turn the key server on"
+area = "key-server"
+changes = true
+method = "POST"
+path = "/api/1/key-server/on"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::key_server::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/actions", ansible = "web-console/ansible" }
+
+[[action]]
+id = "key-server.off"
+title = "Turn the key server off"
+area = "key-server"
+changes = true
+method = "POST"
+path = "/api/1/key-server/off"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::key_server::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/actions", ansible = "web-console/ansible" }
+
+[[action]]
+id = "key-server.rotate"
+title = "Make new keys for the key server"
+area = "key-server"
+changes = true
+method = "POST"
+path = "/api/1/key-server/rotate"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::key_server::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/actions", ansible = "web-console/ansible" }
+
+[[action]]
+id = "key-server.forget"
+title = "Remove an old key of the key server"
+area = "key-server"
+changes = true
+method = "POST"
+path = "/api/1/key-server/forget"
+runs = "as-administrator"
+long = false
+compares = false
+tests = { checks = "admind::actions::key_server::tests", route = "admin-actions", same_as_command = "admin-actions", browser = "web-console/actions", ansible = "web-console/ansible" }
+
+[[action]]
 id = "snapshots.list"
 title = "List the snapshots"
 area = "snapshots"

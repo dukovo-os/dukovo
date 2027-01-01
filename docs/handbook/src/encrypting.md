@@ -110,6 +110,33 @@ elevate encrypt recovery-key               # a new one; the old stops working
 Keep at least one passphrase or recovery key you can find. Without either,
 and without a TPM that still gives the key, nobody can read the disk.
 
+## A key server for other computers
+
+A computer with an encrypted disk asks for its passphrase at each start.
+For a server that nobody sits at, another computer on the same network can
+answer instead: the **key server**. While it answers, the disk opens by
+itself; carried away, it stays locked.
+
+At home, one key server is enough, on a computer that is always on. At
+work, set up two, and bind each computer to both, so that one being off
+stops nobody. On the computer that is to be the server:
+
+```sh
+sudo key-server on
+sudo key-server status
+```
+
+`status` shows the address to give the other computers and the
+**thumbprint** of the server's key. Compare it with what the other computer
+shows when you set it up there. The web console's *Networking* page links
+to *Key server*, which does the same. `sudo key-server rotate` makes new
+keys (key-server(8)).
+
+A key server does not protect against somebody who takes a computer **and**
+sits on your network. Encrypt the server's own disk too, with a passphrase
+or the TPM: its keys are what opens the others. Linux computers with Clevis
+can use it, as it speaks Tang's protocol.
+
 ## Rescue
 
 [Rescue](updates.md#rescue) does not use the TPM. It asks for the

@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The key server (key-server(8)), which lets other computers on the network
+# open their encrypted disks by themselves. It is part of the base system,
+# so the feature installs no bundle. feature.toml(5) explains each setting.
+
+feature_version = 1
+name = "Key server"
+about = "Lets other computers on your network open their encrypted disks by themselves, while this computer answers them. `key-server status` shows the address and key to give them."
+services = ["key-server"]

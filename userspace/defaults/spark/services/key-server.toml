@@ -1,0 +1,20 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+#
+# The key server (key-server(8)), which lets other computers on the network
+# open their encrypted disks by themselves. Off until `key-server on`.
+
+service_version = 1
+description = "Key server for other computers' disks"
+program = "/system/commands/key-server"
+arguments = ["--serve", "--port", "7500"]
+enabled = false
+order = 40
+restart = "always"
+
+[limits]
+memory = "32M"
+
+[permissions]
+network.listen = [7500]
+files.read-write = ["/system/state/key-server"]

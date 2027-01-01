@@ -27,6 +27,7 @@ const SHIPPED: &[(&str, &str)] = &[
     ("e1000d", include_str!("../../../defaults/spark/services/e1000d.toml")),
     ("e1000d", include_str!("../../../spark/tests/services/e1000d/e1000d.toml")),
     ("netd", include_str!("../../../spark/tests/services/e1000d/netd.toml")),
+    ("key-server", include_str!("../../../defaults/spark/services/key-server.toml")),
     ("authd", include_str!("../../../defaults/spark/services/authd.toml")),
     ("firewall", include_str!("../../../defaults/spark/services/firewall.toml")),
     ("sysupdate", include_str!("../../../defaults/spark/services/sysupdate.toml")),
