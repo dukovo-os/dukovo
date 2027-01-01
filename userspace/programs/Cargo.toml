@@ -103,6 +103,12 @@ usvg = { path = "patched/usvg-0.50.0" }
 vello_common = { path = "patched/vello_common-0.5.0" }
 vello_cpu = { path = "patched/vello_cpu-0.5.0" }
 
+# A backtrace names each function and its line, and a debugger knows no
+# variable: with those the largest test program takes over a GiB, more than
+# reportd(8) reads of a file, and its tests read their own program.
+[profile.dev]
+debug = "line-tables-only"
+
 # `ob image` packs Rescue's files with zstd (ADR 0939): minutes in a debug
 # build, which the host's system-release is.
 [profile.dev.package.zstd-sys]
