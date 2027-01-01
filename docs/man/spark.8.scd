@@ -227,7 +227,8 @@ Init: /system/commands/spark is process 1
   in *SWAPSPACE2*, as when another system's Linux hibernated into it, is
   left off, and Spark says why. Once the root is mounted it writes which
   root this is to _/system/live/spark/root_ (see *WHAT A SERVICE'S VIEW
-  HOLDS*).
+  HOLDS*), and has the kernel give back the memory of the boot archive,
+  from which nothing is read any more (ADR 0978).
   With no such disk, with *--no-volumes* or with *live*, it mounts the boot archive
   read-only on _/system_ and tmpfs on _/system/settings_, _/system/state_
   and _/system/live_, which the next boot starts without. Then it makes

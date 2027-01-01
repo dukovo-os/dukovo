@@ -101,7 +101,7 @@ use libradix::abi::startup::{
     SLOT_FD_BASE, SLOT_FIREWALL, SLOT_FIRST_EXTRA, SLOT_JIT, SLOT_LOG, SLOT_NETWORK, SLOT_PROCESS,
     SLOT_RANDOM, SLOT_ROOT, Startup,
 };
-use libradix::abi::{file, memory, process, syscalls, terminal};
+use libradix::abi::{file, memory, platform, process, syscalls, terminal};
 use manifest::update::{DEFAULTS, SETTINGS};
 use radix_rt::fs::{Dir, File};
 use radix_rt::spawn::{self, Spawn};
@@ -135,8 +135,10 @@ const POWER: u32 = SLOT_FIRST_EXTRA + 2;
 /// Where the kernel gave Spark its network capability.
 const NETWORK: u32 = SLOT_FIRST_EXTRA + 3;
 
-/// Where the kernel gave Spark the names capability, after the network
-/// and the platform capability.
+/// Where the kernel gave Spark the platform capability.
+const PLATFORM: u32 = SLOT_FIRST_EXTRA + 4;
+
+/// Where the kernel gave Spark the names capability.
 const NAMES: u32 = SLOT_FIRST_EXTRA + 5;
 
 /// Where the kernel gave Spark the firewall capability (ADR 0334), after
@@ -607,6 +609,7 @@ fn build(root: &Dir, volumes: bool, compress: &[&str]) -> bool {
                 boot.system().letter(),
                 boot.system().subvolume()
             );
+            end_startup_archive();
             swap::turn_on(root, &disk);
             ON_DISK.len() + 1 + snapshots
         }
@@ -1443,6 +1446,14 @@ fn mount_root(root: &Dir, disk: &str, slot: Slot) -> Option<usize> {
         }
     }
     None
+}
+
+/// Gives the memory of the startup archive back: nothing is read from it
+/// once a disk is `/system`.
+fn end_startup_archive() {
+    if let Err(status) = platform::release_boot_archive(&SYS, PLATFORM) {
+        println!("spark: the startup archive stays in memory: {:#x}", status.0);
+    }
 }
 
 /// Where the root's snapshots are, and where they are mounted (ADR 0461).

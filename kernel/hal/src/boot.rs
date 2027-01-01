@@ -36,8 +36,12 @@ pub struct BootModule {
     /// What follows the file's name on its boot loader line, such as
     /// `/boot/usertests` or `microcode`.
     pub command_line: &'static str,
-    /// Its contents, which stay in memory for the kernel's whole life.
+    /// Its contents, which stay in memory for the kernel's whole life,
+    /// unless whoever they are for gives their memory to the allocator and
+    /// reads them no more.
     pub bytes: &'static [u8],
+    /// The physical address they are at.
+    pub start: u64,
 }
 
 impl BootModule {

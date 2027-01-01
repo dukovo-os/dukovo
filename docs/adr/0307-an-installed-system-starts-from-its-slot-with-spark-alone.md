@@ -5,7 +5,7 @@ SPDX-License-Identifier: Apache-2.0 OR MIT
 
 # 0307. An installed system starts from its slot, with Spark alone
 
-- Status: Accepted
+- Status: Accepted; the startup archive's memory is given back once the root is mounted, since [0978](0978-the-system-s-disk-can-be-encrypted-and-is-opened-before-any-disk-is-mounted.md)
 - Date: 2026-11-06
 
 ## Context

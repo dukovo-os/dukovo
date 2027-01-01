@@ -4,8 +4,9 @@
 //! The methods of the platform capability (Phase 11, radix-platform(2),
 //! ADR 0208): the controls the machine's embedded controller keeps, its
 //! fans' duties and curves, its LEDs and its ARGB header, through
-//! [`crate::crosec`]; the firmware's SMBIOS tables whole (ADR 0231); and
-//! its UEFI variables (ADR 0313), through the firmware's runtime services.
+//! [`crate::crosec`]; the firmware's SMBIOS tables whole (ADR 0231); its
+//! UEFI variables (ADR 0313), through the firmware's runtime services; and
+//! the end of the startup archive ([`boot_archive::release`], ADR 0978).
 //!
 //! The arguments are checked here before anything reaches the EC, which
 //! takes what it is sent as it is: Framework's EC copies a fan curve
@@ -29,8 +30,9 @@ use radix_abi::platform::{
     self as abi, AutoFanArgs, AutoLedArgs, Controls, DescribeArgs, DescribeResults, EfiAttributes,
     EfiVariableArgs, EfiVariableResults, EfiVariableSpaceArgs, EfiVariableSpaceResults,
     FanCurveArgs, FanCurveResults, LedArgs, LedResults, NextEfiVariableArgs,
-    NextEfiVariableResults, SetEfiVariableArgs, SetFanCurveArgs, SetFanDutyArgs, SetLedArgs,
-    SetRgbArgs, SmbiosArgs, SmbiosResults, SmbiosTable,
+    NextEfiVariableResults, ReleaseBootArchiveArgs, ReleaseBootArchiveResults, SetEfiVariableArgs,
+    SetFanCurveArgs, SetFanDutyArgs, SetLedArgs, SetRgbArgs, SmbiosArgs, SmbiosResults,
+    SmbiosTable,
 };
 use radix_cap::{Capability, ObjectKind, Rights};
 use radix_crosec::{Error, FanCurve};
@@ -41,6 +43,7 @@ use super::methods::{Answer, answer};
 use super::{Result, UserRef, cap_error, error};
 use crate::Arch;
 use crate::crosec::{self, Failed};
+use crate::fs::boot_archive;
 
 /// The addressable LEDs a request to the EC takes at most, copied from
 /// the caller a request at a time.
@@ -248,6 +251,14 @@ pub fn method(user: &UserRef, cap: &Capability, label: u32, args: &[u64; 8]) -> 
                 largest: space.largest,
             };
             answer(label, EfiVariableSpaceResults::WORDS, results.encode())
+        }
+        abi::RELEASE_BOOT_ARCHIVE => {
+            ReleaseBootArchiveArgs::decode(args)?;
+            check(Rights::CONTROL)?;
+            let freed = boot_archive::release().map_err(boot_archive::NotReleased::status)?;
+            radix_klog::info!("Boot archive: gave its memory back, {} KiB", freed / 1024);
+            let results = ReleaseBootArchiveResults { freed };
+            answer(label, ReleaseBootArchiveResults::WORDS, results.encode())
         }
         _ => Err(error(Kernel::NoSuchMethod)),
     }

@@ -63,7 +63,7 @@ pub static SECURE_BOOT: Once<SecureBoot> = Once::new();
 const MAX_MODULES: usize = 16;
 
 static MODULES: TakeOnce<[BootModule; MAX_MODULES]> =
-    TakeOnce::new([BootModule { command_line: "", bytes: &[] }; MAX_MODULES]);
+    TakeOnce::new([BootModule { command_line: "", bytes: &[], start: 0 }; MAX_MODULES]);
 
 /// The kernel log's view of the machine.
 struct KlogPlatform;
@@ -356,9 +356,11 @@ extern "C" fn radix_arch_entry(magic: u32, info_phys: u32, slide: u64) -> ! {
         let len = module.end.saturating_sub(module.start) as usize;
         // SAFETY: as for the microcode module above: GRUB loaded it below
         // 4 GiB in RAM, which the direct map reaches, and it was reserved,
-        // so it stays as it is for the kernel's whole life.
+        // so it stays as it is for the kernel's whole life, or until the
+        // one who reads it gives its memory away (`BootModule::bytes`).
         let bytes = unsafe { core::slice::from_raw_parts(virt as *const u8, len) };
-        modules[count] = BootModule { command_line: module.command_line, bytes };
+        let start = u64::from(module.start);
+        modules[count] = BootModule { command_line: module.command_line, bytes, start };
         count += 1;
     }
     let params = BootParams {

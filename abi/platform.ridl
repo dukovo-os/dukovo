@@ -114,7 +114,7 @@ flags EfiAttributes: u32 {
 
 /// The machine's platform controls. Each method needs the read right to
 /// ask, or the control right to change something.
-interface platform = 0x0010 version 3 {
+interface platform = 0x0010 version 4 {
     kind = platform;
     /// What the embedded controller has: its controls, its fans and its
     /// temperature sensors (a bit for each, by its number from 0 in the
@@ -246,4 +246,12 @@ interface platform = 0x0010 version 3 {
         -> (total: u64, remaining: u64, largest: u64)
         raises [no_such_slot, empty_slot, wrong_kind, missing_rights, invalid_argument,
                 not_supported, io];
+    /// Ends the startup archive and gives the memory it is in to the
+    /// system. Returns how many bytes that was. Spark calls it once a disk
+    /// is `/system`; from then on a `bootfs` cannot be mounted (ADR 0978).
+    /// Fails with busy while the archive is mounted, or a file in it is
+    /// open or runs as a program, and with not_found where there is none
+    /// any more. Needs the control right.
+    method release_boot_archive = 15 () -> (freed: u64)
+        raises [no_such_slot, empty_slot, wrong_kind, missing_rights, not_found, busy];
 }
