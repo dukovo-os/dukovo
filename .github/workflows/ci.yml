@@ -643,10 +643,10 @@ jobs:
     needs: [scope, ports]
     if: needs.scope.outputs.wheels == 'true' && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    # The ports' fallback (120 minutes, below), the wheels' own build, of
+    # The ports' fallback (180 minutes, below), the wheels' own build, of
     # which gRPC's core and NumPy are the longest (about 30 minutes each),
     # and the Python applications' ports.
-    timeout-minutes: 240
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
@@ -730,7 +730,7 @@ jobs:
       # restored: without the Python applications', which need the wheels.
       - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       - name: ./ob wheels
@@ -932,7 +932,7 @@ jobs:
       # the Python applications', as there, which come with the wheels.
       - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       # The system the tests boot, built before them so that the build,
@@ -1068,6 +1068,19 @@ jobs:
     needs: [scope, ports]
     if: github.event_name == 'pull_request' && needs.scope.outputs.linux == 'true'
     uses: ./.github/workflows/linux-suite.yml
+    with:
+      ports-key: ${{ needs.ports.outputs.key }}
+      ports-prefix: ${{ needs.ports.outputs.prefix }}
+      std-stamp: ${{ needs.ports.outputs.std }}
+
+  # LLVM and Rust for Dukovo, built and tried there (`ob test boot --case
+  # compilers`, ADR 1442), three hours or more, so a pull request runs it
+  # only when it changes what they are built from, or the test.
+  compilers:
+    name: Compilers
+    needs: [scope, ports]
+    if: github.event_name == 'pull_request' && needs.scope.outputs.compilers == 'true'
+    uses: ./.github/workflows/compilers.yml
     with:
       ports-key: ${{ needs.ports.outputs.key }}
       ports-prefix: ${{ needs.ports.outputs.prefix }}
@@ -1275,6 +1288,7 @@ jobs:
       render: ${{ steps.scope.outputs.render }}
       go: ${{ steps.scope.outputs.go }}
       linux: ${{ steps.scope.outputs.linux }}
+      compilers: ${{ steps.scope.outputs.compilers }}
       wheels: ${{ steps.scope.outputs.wheels }}
       sdk: ${{ steps.scope.outputs.sdk }}
       developer-site: ${{ steps.scope.outputs.developer-site }}
@@ -1294,13 +1308,18 @@ jobs:
         run: |
           # `needs <pattern>` says true unless this is a pull request none
           # of whose files match the pattern. Workflow changes run all.
-          needs() {
+          # `needs_only <pattern>` is the same, but for the workflows, which
+          # count only when the pattern names them.
+          needs_only() {
             if [ "$GITHUB_EVENT_NAME" != pull_request ] \
-              || git diff --name-only "$BASE" HEAD | grep -qE "$1|^\.github/"; then
+              || git diff --name-only "$BASE" HEAD | grep -qE "$1"; then
               echo true
             else
               echo false
             fi
+          }
+          needs() {
+            needs_only "$1|^\.github/"
           }
           # `needs_code` says false only for a pull request whose files
           # are all documentation that no build or test reads, such as
@@ -1346,6 +1365,11 @@ jobs:
             # run, the Linux base, the suite's programs or the suite
             # itself.
             echo "linux=$(needs '^(kernel/radix/src/(user|fs|net|sched)/|kernel/(arch|cap|fs|ipc|mm|net|sched)/|kernel/lib/(bpf|linux|posix|tty|vdso)/|userspace/programs/linuxd/|userspace/programs/systools/src/linux/|userspace/linux/|userspace/posix/linux/|ports/linux-base/|tools/xtask/src/test/linux(_suite\.rs|-suite-skips\.txt))')"
+            # The compilers are built for a pull request that changes their
+            # ports, the toolchain they are the version of, or their test.
+            # They take three hours, so of the workflows only their own
+            # counts.
+            echo "compilers=$(needs_only '^(ports/(llvm|rust)/|rust-toolchain\.toml$|lab/tests/services/compilers\.|tools/xtask/src/test/cases/compilers\.rs$|\.github/workflows/compilers\.yml$)')"
             # The wheels are built for a pull request that changes the recipes,
             # the Python ports and what they are built on (the kernel's
             # interface, from which the C library and Rust's standard library
@@ -1753,7 +1777,7 @@ jobs:
       github.event_name != 'push' && needs.scope.outputs.sdk == 'true'
       && needs.scope.outputs.code == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -1789,7 +1813,7 @@ jobs:
 
       - name: ./ob ports --no-python-apps
         if: steps.ports.outputs.cache-hit != 'true'
-        timeout-minutes: 120
+        timeout-minutes: 180
         run: ./ob ports --no-python-apps
 
       - name: ./ob sdk
@@ -2073,7 +2097,7 @@ jobs:
   passed:
     name: CI passed
     if: always()
-    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, dukui-speed, go-suite, linux-suite, scope, ports, kani, tla, corpus, container, checks, workflows, sdk-packages, sdk-hosts, sdk-same-bytes]
+    needs: [lint, build, docs, unit, chkdsk, smb-windows, render-crates, render-hosts, virtualbox, boot, wheels, instructions, dukui-speed, go-suite, linux-suite, compilers, scope, ports, kani, tla, corpus, container, checks, workflows, sdk-packages, sdk-hosts, sdk-same-bytes]
     runs-on: ubuntu-24.04
     steps:
       - name: Check that every job passed or was skipped

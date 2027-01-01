@@ -1,0 +1,31 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+# Ninja (ADR 1440), a build system that runs the commands of a build in
+# parallel, and only those whose inputs have changed: the one that CMake
+# and Meson write build files for. A bundle of the Dukovo catalog, not of
+# the image (ADR 0370), whose one command is ninja. The repository holds
+# the scanners re2c writes, so that re2c is not needed to build it. Its
+# browse tool shows a build's graph in a web browser from a server in
+# Python: it runs python3, found on PATH, so the catalog's Python
+# (ports/python) where that is installed.
+# Its command runs with the access of whoever runs it, as command-line
+# tools do.
+name = "ninja"
+version = "1.13.2"
+summary = "Ninja, a small build system with a focus on speed"
+license = "Apache-2.0"
+homepage = "https://ninja-build.org/"
+depends = ["mlibc", "llvm-runtimes"]
+notices = ["COPYING"]
+
+[source]
+git = "https://github.com/ninja-build/ninja.git"
+commit = "3441b633c2fe2c494e958780ba0f4227b1327634"
+tag = "v1.13.2"
+
+[bundle]
+id = "org.ninja-build.ninja"
+name = "Ninja"
+commands = ["ninja"]
+links = ["mlibc", "llvm-runtimes"]

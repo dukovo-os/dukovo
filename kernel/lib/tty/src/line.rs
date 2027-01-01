@@ -17,6 +17,9 @@ pub mod cflag {
     pub const CBAUD: u32 = 0o10017;
     /// The speed is the one `c_ospeed` holds, not a code.
     pub const BOTHER: u32 = 0o10000;
+    /// How far up the input speed's code is (`IBSHIFT`), which has
+    /// [`CBAUD`]'s bits; 0 there means the output speed.
+    pub const IBSHIFT: u32 = 16;
     /// The character size (`CSIZE`): `CS5` is 0, `CS6`, `CS7`, `CS8`.
     pub const CSIZE: u32 = 0o60;
     /// Two stop bits.
@@ -82,6 +85,12 @@ pub const B115200: u32 = 0o10002;
 /// The bits per second of Linux's speed code `code`, if it is one.
 pub fn rate_of(code: u32) -> Option<u32> {
     RATES.iter().find(|&&(c, _)| c == code).map(|&(_, rate)| rate)
+}
+
+/// The bits per second the speed code `code` says, with `other` the number
+/// that [`cflag::BOTHER`] stands for; a code Linux does not have is 9600.
+pub fn rate(code: u32, other: u32) -> u32 {
+    if code == cflag::BOTHER { other } else { rate_of(code).unwrap_or(9600) }
 }
 
 /// A parity.
@@ -202,8 +211,7 @@ impl Line {
     /// second if the cflag's code is [`cflag::BOTHER`]; a code Linux does
     /// not have is 9600.
     pub fn from_cflag(flags: u32, ospeed: u32) -> Line {
-        let code = flags & cflag::CBAUD;
-        let rate = if code == cflag::BOTHER { ospeed } else { rate_of(code).unwrap_or(9600) };
+        let rate = rate(flags & cflag::CBAUD, ospeed);
         let data_bits = 5 + ((flags & cflag::CSIZE) >> 4) as u8;
         let parity = match (
             flags & cflag::PARENB != 0,

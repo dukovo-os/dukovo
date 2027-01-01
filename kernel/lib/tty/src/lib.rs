@@ -30,7 +30,7 @@ mod ring;
 mod tests;
 
 pub use ldisc::{
-    COLUMN_MAX, LINES, LINUX_TERMIOS_SIZE, Ldisc, Received, Saved, Settings, TERMIOS_SIZE,
-    termios_size,
+    COLUMN_MAX, LINES, LINUX_TERMIOS_SIZE, LINUX_TERMIOS2_SIZE, Ldisc, Received, Saved, Settings,
+    TERMIOS_SIZE, termios_size,
 };
 pub use ring::Ring;

@@ -1,0 +1,95 @@
+SPDX-FileCopyrightText: 2000-2026 Kitware, Inc. and Contributors
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: BSD-3-Clause
+
+Radix, the kernel of Dukovo, as a platform of CMake. On Dukovo, CMake
+builds for the platform named Radix, the name ob's toolchain file gives
+when it builds for Dukovo elsewhere, and not for Dukovo, which uname(1)
+says: so a project asks for one name, wherever it is built. The platform
+is a Unix whose compilers and linker take Linux's settings, and it looks
+in /system first; its two modules say what those that ob writes do.
+
+CMake finds its modules from where its program is. A command of a Dukovo
+bundle is run by the program's path in the bundle's folder, which may be
+in /applications or in a person's own applications folder, with only the
+command's name as argv[0], so the search of PATH finds the link
+bundled(8) made, which does not lead there. The kernel gives the path a
+program was run as in the auxiliary vector (AT_EXECFN), as Linux does:
+this takes it when it is absolute, as macOS's _NSGetExecutablePath is
+taken.
+
+diff --git a/Modules/CMakeDetermineSystem.cmake b/Modules/CMakeDetermineSystem.cmake
+index 777deadf..9696ab28 100644
+--- a/Modules/CMakeDetermineSystem.cmake
++++ b/Modules/CMakeDetermineSystem.cmake
+@@ -57,7 +57,7 @@ if(CMAKE_HOST_UNIX)
+         ERROR_QUIET
+         RESULT_VARIABLE _uname_result)
+     endif()
+-    if(CMAKE_HOST_SYSTEM_NAME MATCHES "Linux|CYGWIN.*|MSYS.*|^GNU$|Android")
++    if(CMAKE_HOST_SYSTEM_NAME MATCHES "Linux|CYGWIN.*|MSYS.*|^GNU$|Android|^Radix$")
+       execute_process(COMMAND ${CMAKE_UNAME} -m
+         OUTPUT_VARIABLE CMAKE_HOST_SYSTEM_PROCESSOR
+         RESULT_VARIABLE val
+diff --git a/Modules/Platform/Radix-Initialize.cmake b/Modules/Platform/Radix-Initialize.cmake
+new file mode 100644
+index 00000000..39c6416b
+--- /dev/null
++++ b/Modules/Platform/Radix-Initialize.cmake
+@@ -0,0 +1,4 @@
++# Radix, the kernel of Dukovo: a Unix whose compilers and linker take the
++# settings they have for Linux.
++set(UNIX 1)
++set(CMAKE_EFFECTIVE_SYSTEM_NAME Linux)
+diff --git a/Modules/Platform/Radix.cmake b/Modules/Platform/Radix.cmake
+new file mode 100644
+index 00000000..4872e60a
+--- /dev/null
++++ b/Modules/Platform/Radix.cmake
+@@ -0,0 +1,4 @@
++# Radix, the kernel of Dukovo: Linux's settings, with /system, where Dukovo
++# keeps its programs and libraries, first among the places to look.
++include(Platform/Linux)
++list(PREPEND CMAKE_SYSTEM_PREFIX_PATH /system)
+diff --git a/Source/cmSystemTools.cxx b/Source/cmSystemTools.cxx
+index fad720a3..f2f28830 100644
+--- a/Source/cmSystemTools.cxx
++++ b/Source/cmSystemTools.cxx
+@@ -130,6 +130,10 @@
+ #  include <malloc.h> /* for malloc/free on QNX */
+ #endif
+ 
++#ifdef __radix__
++#  include <sys/auxv.h>
++#endif
++
+ #ifdef __linux__
+ #  include <linux/fs.h>
+ 
+@@ -3259,6 +3263,15 @@ std::string FindOwnExecutable(char const* argv0)
+       exe = cmStrCat(dir, "/cmake-gui");
+     }
+   }
++#elif defined(__radix__)
++  // A command of a Dukovo bundle is run by its path in the bundle's folder,
++  // with only its name as argv[0]: a search of PATH for that name finds a
++  // link that does not lead to the folder.  The kernel gives the path in
++  // the auxiliary vector, as Linux does.
++  auto const* path = reinterpret_cast<char const*>(getauxval(AT_EXECFN));
++  std::string exe = path && cmSystemTools::FileIsFullPath(path)
++    ? path
++    : cmsys::SystemTools::FindProgram(argv0);
+ #else
+   std::string exe = cmsys::SystemTools::FindProgram(argv0);
+ #endif
+@@ -4549,6 +4562,10 @@ cm::string_view cmSystemTools::GetSystemName()
+   return "CYGWIN";
+ #elif defined(__ANDROID__)
+   return "Android";
++#elif defined(__radix__)
++  // The system calls itself Dukovo (uname -s).  The platform is named for
++  // its kernel, as a toolchain file that builds for it names it.
++  return "Radix";
+ #else
+   static struct utsname uts_name;
+   static bool initialized = false;

@@ -10,17 +10,20 @@
 //! uses): a program is Linux's unless it names Dukovo's dynamic linker or
 //! carries Dukovo's note, and only one that names an interpreter has
 //! libraries to load. A static Linux program runs as it is, the kernel's
-//! Linux table serving it. A file whose headers or notes the first bytes do
-//! not show is run as it always was, not through the view: it is the one
-//! the shell cannot tell is Linux's. In a Linux view already, the shell
-//! starts every program as it is (ADR 0626).
+//! Linux table serving it. A file whose headers the first bytes do not show,
+//! or whose notes cannot be read, is run as it always was, not through the
+//! view: it is the one the shell cannot tell is Linux's. In a Linux view
+//! already, the shell starts every program as it is (ADR 0626).
 
+use std::borrow::Cow;
 use std::ffi::{CStr, CString};
+use std::io;
 
 use radix_elf::{Abi, NOTE_MAX};
 
-/// How much of the file the shell reads to tell: as the kernel does, the
-/// first bytes hold the headers and, where linkers put them, the notes.
+/// How much of the file the shell reads first to tell: as the kernel does,
+/// the first bytes hold the headers and, where most linkers put them, the
+/// interpreter's path and the notes.
 pub const HEAD: usize = 4096;
 
 /// The command that runs a program in a Linux view.
@@ -38,26 +41,33 @@ pub fn in_linux_view() -> bool {
 
 /// Whether the file of `size` bytes that starts with `head` is a program
 /// for Linux that names an interpreter, and so runs in a Linux view.
-pub fn runs_in_linux_view(head: &[u8], size: u64) -> bool {
+/// `read_at` fills a buffer from an offset in the file: GNU ld 2.46 puts
+/// some notes behind the code, beyond any first bytes.
+pub fn runs_in_linux_view(
+    head: &[u8],
+    size: u64,
+    read_at: impl Fn(&mut [u8], u64) -> io::Result<()>,
+) -> bool {
+    let bytes_at = |offset: u64, len: u64| -> Option<Cow<'_, [u8]>> {
+        let (start, len) = (usize::try_from(offset).ok()?, usize::try_from(len).ok()?);
+        if let Some(bytes) = head.get(start..start.checked_add(len)?) {
+            return Some(Cow::Borrowed(bytes));
+        }
+        let mut bytes = vec![0; len];
+        read_at(&mut bytes, offset).ok()?;
+        Some(Cow::Owned(bytes))
+    };
     let Ok(program) = radix_elf::read_program(head, size) else { return false };
     let Some((offset, len)) = program.interpreter else { return false };
-    let Some(path) = bytes_at(head, offset, len) else { return false };
+    let Some(path) = bytes_at(offset, len) else { return false };
     // The path ends at its NUL, as the kernel reads it.
-    let path = path.split(|&b| b == 0).next().unwrap_or(path);
+    let path = path.split(|&b| b == 0).next().unwrap_or(&path);
     let mut marked = false;
     for note in program.notes() {
-        let Some(bytes) = bytes_at(head, note.offset, note.size.min(NOTE_MAX)) else {
-            return false;
-        };
-        marked |= radix_elf::marks_dukovo(bytes, note.align);
+        let Some(bytes) = bytes_at(note.offset, note.size.min(NOTE_MAX)) else { return false };
+        marked |= radix_elf::marks_dukovo(&bytes, note.align);
     }
     Abi::of(Some(path), marked) == Abi::Linux
-}
-
-/// The `len` bytes at `offset` in `head`, if it holds them.
-fn bytes_at(head: &[u8], offset: u64, len: u64) -> Option<&[u8]> {
-    let start = usize::try_from(offset).ok()?;
-    head.get(start..start.checked_add(usize::try_from(len).ok()?)?)
 }
 
 /// What the shell runs for the program at `path` that `argv` names: `linux
@@ -84,12 +94,22 @@ mod tests {
     const PT_INTERP: u32 = 3;
     const PT_NOTE: u32 = 4;
 
-    /// Whether the head is a program that runs in the view, as a file of
-    /// its own length, and of a megabyte, which a program's segments may
-    /// reach into beyond the head.
-    fn runs(head: &[u8]) -> bool {
-        let short = runs_in_linux_view(head, head.len() as u64);
-        assert_eq!(short, runs_in_linux_view(head, 1 << 20), "the file's size matters");
+    /// Whether the file is a program that runs in the view, as the shell
+    /// asks: with its first [`HEAD`] bytes, and the rest to be read.
+    fn runs_from(file: &[u8], size: u64) -> bool {
+        runs_in_linux_view(&file[..file.len().min(HEAD)], size, |bytes, offset| {
+            let rest = file.get(offset as usize..).unwrap_or_default();
+            let found = rest.get(..bytes.len()).ok_or(io::ErrorKind::UnexpectedEof)?;
+            bytes.copy_from_slice(found);
+            Ok(())
+        })
+    }
+
+    /// Whether the file is a program that runs in the view, as one of its
+    /// own length, and as one that says it is a megabyte but ends sooner.
+    fn runs(file: &[u8]) -> bool {
+        let short = runs_from(file, file.len() as u64);
+        assert_eq!(short, runs_from(file, 1 << 20), "the file's size matters");
         short
     }
 
@@ -199,20 +219,42 @@ mod tests {
         }
     }
 
+    /// `file` with what its segment `index`, after the code's, holds moved
+    /// to `offset`, as a linker may lay it out.
+    fn moved(mut file: Vec<u8>, index: usize, offset: usize) -> Vec<u8> {
+        let header = HEADER_SIZE + (index + 1) * PHDR_SIZE;
+        let word = |at: usize| u64::from_le_bytes(file[at..at + 8].try_into().unwrap()) as usize;
+        let (from, len) = (word(header + 8), word(header + 32));
+        let bytes = file[from..from + len].to_vec();
+        file[from..from + len].fill(0);
+        file[header + 8..header + 16].copy_from_slice(&(offset as u64).to_le_bytes());
+        file.resize(file.len().max(offset + len), 0);
+        file[offset..offset + len].copy_from_slice(&bytes);
+        file
+    }
+
     #[test]
-    fn what_the_first_bytes_do_not_show_is_left_alone() {
+    fn notes_and_an_interpreter_beyond_the_first_bytes_are_read() {
+        // Where GNU ld 2.46 puts a build ID, and across the end of the
+        // first bytes.
+        for offset in [36_536, HEAD - 8] {
+            let build_id = note(b"GNU\0", 3, &[0xab; 20], 4);
+            assert!(runs(&moved(program(Some(GLIBC), &[build_id]), 1, offset)), "{offset}");
+            assert!(!runs(&moved(program(Some(GLIBC), &[dukovo_note(4)]), 1, offset)), "{offset}");
+            assert!(runs(&moved(program(Some(GLIBC), &[]), 0, offset)), "{offset}");
+            assert!(!runs(&moved(program(Some(DUKOVO_LOADER), &[]), 0, offset)), "{offset}");
+        }
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_left_alone() {
         let linux = program(Some(GLIBC), &[]);
         // Cut off in its headers, or where the interpreter is.
         assert!(!runs(&linux[..HEADER_SIZE + PHDR_SIZE]));
         assert!(!runs(&linux[..linux.len() - 5]));
-        // A note beyond them, which may be Dukovo's.
-        let phdr = |i: usize| HEADER_SIZE + (i + 1) * PHDR_SIZE;
-        let mut far = program(None, &[dukovo_note(4)]);
-        far[phdr(0) + 8..phdr(0) + 16].copy_from_slice(&1_000_000u64.to_le_bytes());
-        assert!(!runs(&far));
-        let mut far = program(Some(GLIBC), &[dukovo_note(4)]);
-        far[phdr(1) + 8..phdr(1) + 16].copy_from_slice(&1_000_000u64.to_le_bytes());
-        assert!(!runs(&far));
+        // A note the file ends before, which may be Dukovo's.
+        let far = moved(program(Some(GLIBC), &[dukovo_note(4)]), 1, 36_536);
+        assert!(!runs(&far[..36_536]));
     }
 
     #[test]

@@ -116,7 +116,7 @@ pub fn command(ctx: &Ctx, args: Vec<String>) -> Result<()> {
     if signing && packs_first(&args) {
         crate::userspace::install_headers(ctx)?;
         // The wheels signed are this tree's too, built with the ports.
-        let ports = crate::ports::build_and_pack_with_wheels(ctx, &[])?;
+        let ports = crate::ports::build_and_pack_with_wheels(ctx, &[], false)?;
         if let Some(next) = &next {
             crate::bundles::pack_next_builds(ctx, &ports, &planned, &next.reason)?;
         }

@@ -1,0 +1,19 @@
+SPDX-FileCopyrightText: 2026 The Dukovo contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+
+Reads @pkgdatadir@ in autom4te.cfg as the folder autom4te finds its
+library in, as it reads the other names of that folder in its scripts:
+the file is in a bundle, which may be in /applications or in a person's
+own applications folder, so it cannot name the folder in full.
+
+--- a/bin/autom4te.in
++++ b/bin/autom4te.in
+@@ -322,6 +322,8 @@
+ 	if /^\s*(\#.*)?$/;
+ 
+       my @words = shellwords ($_);
++      # The data directory is where this script finds it.
++      s/\@pkgdatadir\@/$pkgdatadir/ foreach @words;
+       my $type = shift @words;
+       if ($type eq 'begin-language:')
+ 	{
