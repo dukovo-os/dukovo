@@ -105,6 +105,8 @@ struct Screen<'a> {
     answers: &'a Sender<Answer>,
     /// Whether the screens are to be drawn again.
     dirty: bool,
+    /// Whether the log says that the question is on a screen.
+    is_said: bool,
 }
 
 /// What poll(2) found ready.
@@ -128,6 +130,7 @@ fn serve(root: &tokens::Root, mut ear: Ear, answers: &Sender<Answer>) -> io::Res
         voice: root.speech.then(Voice::new).flatten(),
         answers,
         dirty: false,
+        is_said: false,
     };
     let keyboard_by = Instant::now() + KEYBOARD_WAIT;
     loop {
@@ -214,8 +217,13 @@ impl Screen<'_> {
         let view = self.asking.view(self.keys.layout());
         let (theme, letters) = (&self.theme, &*self.letters);
         let shown = self.display.show(|at, size| pixels(&view, theme, letters, size, at == 0));
-        if let Err(why) = shown {
-            println!("unlock-root: cannot show on the screens: {why}");
+        match shown {
+            Err(why) => println!("unlock-root: cannot show on the screens: {why}"),
+            Ok(()) if !self.is_said && self.display.any() => {
+                self.is_said = true;
+                println!("unlock-root: asking at the screen");
+            }
+            Ok(()) => {}
         }
     }
 }

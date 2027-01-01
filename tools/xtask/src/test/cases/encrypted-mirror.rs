@@ -51,6 +51,12 @@ pub fn install(vm: &mut Vm, _case: &Case) -> Result<(), String> {
 /// The second boot, from one disk of the two.
 pub fn one_disk(vm: &mut Vm, _case: &Case) -> Result<(), String> {
     open_at_start(vm)?;
+    runs_on_one_disk(vm)
+}
+
+/// That the opened system runs from the one disk, and says so, until alice
+/// turns it off.
+pub fn runs_on_one_disk(vm: &mut Vm) -> Result<(), String> {
     vm.expect_anywhere(ONE_MISSING)?;
     // The alert stays on the screen's last line until a key is pressed.
     wait_for_screen(vm, "dukovo-root is missing 1 of its 2 disks", 120)?;

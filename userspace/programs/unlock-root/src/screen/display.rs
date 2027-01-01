@@ -154,6 +154,11 @@ impl Display {
         Ok(())
     }
 
+    /// Whether there is a screen to show anything on.
+    pub fn any(&self) -> bool {
+        !self.screens.is_empty()
+    }
+
     /// Shows on each screen what `draw` gives for its number and size.
     ///
     /// # Errors

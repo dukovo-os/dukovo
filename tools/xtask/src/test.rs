@@ -8442,6 +8442,13 @@ impl Vm {
         screen::Image::parse_ppm(&bytes)
     }
 
+    /// Keeps what the screen shows now for a person to look at: beside the
+    /// test's screenshot, with `what` at the end of its name.
+    pub fn keep_picture(&self, what: &str) -> Result<(), String> {
+        let name = self.screenshot.file_stem().unwrap_or_default().to_string_lossy();
+        self.keep_screen(&self.screenshot.with_file_name(format!("{name}-{what}.ppm")))
+    }
+
     /// Writes what the screen shows now to `to`, through QMP's
     /// `screendump`.
     fn keep_screen(&self, to: &Path) -> Result<(), String> {
