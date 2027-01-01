@@ -151,7 +151,7 @@ kernel's command line carries *root=UUID=*_uuid_ and *slot=*_a_ or
 everything else from it, *panic=10*, so that a machine nobody is at
 restarts by itself, onto an update's next try, and *loader=dukovo* and
 *image=*_version_, which the stub adds. The startup archive holds Spark
-alone.
+and *unlock-root*(8), with its font (ADR 0978).
 
 A BIOS machine starts GRUB instead. GRUB finds the Dukovo root by its
 Btrfs UUID, reads the slot state, and hands over to the boot menu of the

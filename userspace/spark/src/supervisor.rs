@@ -1082,7 +1082,7 @@ impl Supervisor {
         let domain = SLOT_FIRST_EXTRA + 1;
         let power = crate::POWER;
         let network = SLOT_FIRST_EXTRA + 3;
-        let platform = SLOT_FIRST_EXTRA + 4;
+        let platform = crate::PLATFORM;
         let names = SLOT_FIRST_EXTRA + 5;
         let clock = SLOT_FIRST_EXTRA + 6;
         let devices = SLOT_FIRST_EXTRA + 7;

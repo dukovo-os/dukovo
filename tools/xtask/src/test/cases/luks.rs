@@ -1,19 +1,23 @@
 // SPDX-FileCopyrightText: 2026 The Dukovo contributors
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
-//! Two encrypted disks (ADRs 0975 to 0977). The first is a USB stick that
+//! Three encrypted disks (ADRs 0975 to 0977). The first is a USB stick that
 //! QEMU's tools made a LUKS1 volume, with code of their own, of a FAT holding
 //! a file. Spark must find it locked and say how to unlock it; *unlock* must
 //! refuse a wrong passphrase and take the right one, showing neither; and
 //! the file must read back from where volumed mounts the volume. The second
 //! disk *encrypt* makes a LUKS2 volume: a Btrfs on it must hold a program's
 //! bytes over a lock and an unlock, with a passphrase added and the first one
-//! removed between them.
+//! removed between them. The third holds a swap area once it is encrypted
+//! and unlocked, as the swap partition of an encrypted system does (ADR
+//! 0978): *swaptest* fills more memory than the machine has and gets it all
+//! back.
 //!
 //! On the host, QEMU's tools must decrypt the stick and mtools find in it both
 //! the file it had and the one Dukovo wrote; cryptsetup must open the second
 //! disk with the passphrase it has now and not with the one it had; and no
-//! plain byte of what was written may be on either.
+//! plain byte of what was written may be on either. No page of swaptest's
+//! may be on the third, and many that are encrypted must be.
 
 use std::process::{Command, Stdio};
 
@@ -23,7 +27,7 @@ use super::update_stage::{power_off, run, type_command};
 /// The test.
 pub const CASE: Case = Case {
     name: "luks",
-    about: "a USB stick that QEMU's tools encrypted as LUKS1: Spark finds it locked, unlock refuses a wrong passphrase and takes the right one, showing neither, and volumed mounts it; and a disk that encrypt makes LUKS2, whose Btrfs keeps a program's bytes over a lock, a passphrase added and the first removed; the host's QEMU and cryptsetup open both (ADRs 0975 to 0977)",
+    about: "a USB stick that QEMU's tools encrypted as LUKS1: Spark finds it locked, unlock refuses a wrong passphrase and takes the right one, showing neither, and volumed mounts it; and a disk that encrypt makes LUKS2, whose Btrfs keeps a program's bytes over a lock, a passphrase added and the first removed; the host's QEMU and cryptsetup open both; and a third disk, encrypted, takes and gives back the pages swapped out to it (ADRs 0975 to 0977)",
     firmware: Firmware::Uefi,
     media: Media::Usb,
     cmdline: "console-sign-in=off",
@@ -65,7 +69,27 @@ const LUKS_DISKS: &[Disk] = &[
         read_only: false,
         check: disk_opens,
     },
+    Disk {
+        kib: SWAP_KIB,
+        fat: 0,
+        cluster: 0,
+        label: "",
+        table: Table::None,
+        bus: Bus::Virtio,
+        sector: 512,
+        device: "",
+        errors: None,
+        read_only: false,
+        check: swapped_encrypted,
+    },
 ];
+
+/// The third disk's size: more than what swaptest swaps out.
+const SWAP_KIB: u64 = 3 << 19;
+/// The MiB swaptest fills, of the 1,024 the machine has.
+const FILLED_MIB: u64 = 1152;
+/// Where the data of a LUKS2 volume that *encrypt* makes starts.
+const DATA: u64 = 16 << 20;
 
 /// The stick's passphrase.
 const PASSPHRASE: &str = "correct horse battery staple";
@@ -125,8 +149,12 @@ fn unlock_stick(vm: &mut Vm, name: &str, label: &str) -> Result<(), String> {
     vm.expect_screen(&["that passphrase does not open it"])?;
     vm.type_text(&format!("{PASSPHRASE}\n"))?;
     vm.expect_screen(&[&format!("unlock: {name} is unlocked as /devices/{name}-unlocked")])?;
-    vm.expect(&format!("Disk: {name}-unlocked: the encrypted volume on {name} unlocked, AES-XTS 256 "))?;
-    vm.expect(&format!("volumed: mounted the FAT filesystem of {name}-unlocked at /volumes/{label}"))?;
+    vm.expect(&format!(
+        "Disk: {name}-unlocked: the encrypted volume on {name} unlocked, AES-XTS 256 "
+    ))?;
+    vm.expect(&format!(
+        "volumed: mounted the FAT filesystem of {name}-unlocked at /volumes/{label}"
+    ))?;
     // Typed without an echo.
     vm.expect_screen_without(PASSPHRASE)?;
     vm.expect_screen_without("not the passphrase")
@@ -151,10 +179,14 @@ fn encrypt_disk(vm: &mut Vm, name: &str) -> Result<(), String> {
     )?;
     run(
         vm,
-        &format!("unlock {name} < /tmp/first && mkfs-btrfs -L DATA /devices/{name}-unlocked > /tmp/made; echo \"made: $?\""),
+        &format!(
+            "unlock {name} < /tmp/first && mkfs-btrfs -L DATA /devices/{name}-unlocked > /tmp/made; echo \"made: $?\""
+        ),
         &[&format!("unlock: {name} is unlocked as /devices/{name}-unlocked"), "made: 0"],
     )?;
-    vm.expect(&format!("volumed: mounted the Btrfs filesystem of {name}-unlocked at /volumes/DATA"))?;
+    vm.expect(&format!(
+        "volumed: mounted the Btrfs filesystem of {name}-unlocked at /volumes/DATA"
+    ))?;
     // In use, it is neither locked nor encrypted again.
     run(
         vm,
@@ -179,6 +211,31 @@ fn encrypt_disk(vm: &mut Vm, name: &str) -> Result<(), String> {
             "No such file or directory",
         ],
     )
+}
+
+/// The third disk, encrypted, with a swap area on what it unlocks as, which
+/// swaptest turns on, fills, reads back and turns off.
+fn swap_on(vm: &mut Vm, name: &str) -> Result<(), String> {
+    run(
+        vm,
+        &format!(
+            "encrypt format {name} --yes --passphrase-file /tmp/first && unlock {name} < \
+             /tmp/first && mkswap -q /devices/{name}-unlocked && echo \"area: $((6 * 7))\""
+        ),
+        &["area: 42"],
+    )?;
+    run(
+        vm,
+        &format!("/system/tests/posix/swaptest /devices/{name}-unlocked {FILLED_MIB}"),
+        &[
+            &format!("swaptest: filled {FILLED_MIB} MiB"),
+            "swaptest: read it back, ",
+            "swaptest: a child changed its copy",
+            "swaptest: swap is off",
+            "swaptest: every check passed",
+        ],
+    )?;
+    run(vm, &format!("unlock --lock {name}"), &[&format!("unlock: {name} is locked")])
 }
 
 fn luks(vm: &mut Vm, case: &Case) -> Result<(), String> {
@@ -207,13 +264,16 @@ fn luks(vm: &mut Vm, case: &Case) -> Result<(), String> {
         &["that passphrase does not open it", "first: 1", "second: 0"],
     )?;
     // Where it was before, though umount left its folder.
-    vm.expect(&format!("volumed: mounted the Btrfs filesystem of {disk}-unlocked at /volumes/DATA\n"))?;
+    vm.expect(&format!(
+        "volumed: mounted the Btrfs filesystem of {disk}-unlocked at /volumes/DATA\n"
+    ))?;
     run(
         vm,
         "cmp /system/commands/systools /volumes/DATA/program && cat /volumes/DATA/written.txt && \
          echo \"kept: $((6 * 7))\"",
         &[WRITTEN.trim_end(), "kept: 42"],
     )?;
+    swap_on(vm, &names[2])?;
     type_command(vm, "sync")?;
     power_off(vm)
 }
@@ -258,7 +318,14 @@ fn disk_opens(disk: &DiskImage, _log: &str) -> Result<(), String> {
     holds_no(&disk.path, WRITTEN)?;
     for (passphrase, opens) in [(SECOND, true), (FIRST, false)] {
         let mut cryptsetup = Command::new("cryptsetup")
-            .args(["open", "--type", "luks2", "--test-passphrase", "--disable-locks", "--key-file=-"])
+            .args([
+                "open",
+                "--type",
+                "luks2",
+                "--test-passphrase",
+                "--disable-locks",
+                "--key-file=-",
+            ])
             .arg(&disk.path)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
@@ -266,11 +333,48 @@ fn disk_opens(disk: &DiskImage, _log: &str) -> Result<(), String> {
             .spawn()
             .map_err(|err| format!("cryptsetup does not start: {err}"))?;
         // Dropped once written, which ends the passphrase.
-        let written = cryptsetup.stdin.take().map(|mut input| input.write_all(passphrase.as_bytes()));
+        let written =
+            cryptsetup.stdin.take().map(|mut input| input.write_all(passphrase.as_bytes()));
         let status = cryptsetup.wait().map_err(|err| format!("cryptsetup: {err}"))?;
         if !matches!(written, Some(Ok(()))) || status.success() != opens {
-            return Err(format!("cryptsetup with {passphrase:?}: {status}, and it should open: {opens}"));
+            return Err(format!(
+                "cryptsetup with {passphrase:?}: {status}, and it should open: {opens}"
+            ));
         }
     }
     Ok(())
+}
+
+/// Checks the third disk after the boot: pages were swapped out to it, and
+/// none of them is there as swaptest filled it, nor is the area's header.
+fn swapped_encrypted(disk: &DiskImage, _log: &str) -> Result<(), String> {
+    let shown = disk.path.display();
+    let file = std::fs::File::open(&disk.path).map_err(|err| format!("opening {shown}: {err}"))?;
+    let mut pages = vec![0; 1 << 20];
+    let mut written = 0;
+    for at in (DATA..disk.bytes).step_by(pages.len()) {
+        std::os::unix::fs::FileExt::read_exact_at(&file, &mut pages, at)
+            .map_err(|err| format!("reading {shown}: {err}"))?;
+        for (index, page) in pages.as_chunks::<4096>().0.iter().enumerate() {
+            if is_plain(page) {
+                let at = at + index as u64 * 4096;
+                return Err(format!("{shown} holds a page that is not encrypted, at {at:#x}"));
+            }
+            written += u64::from(page.iter().any(|&byte| byte != 0));
+        }
+    }
+    // What the machine's memory has no room for, at the least.
+    if written * 4096 < (FILLED_MIB - 1024) << 20 {
+        return Err(format!("only {written} pages were swapped out to {shown}"));
+    }
+    Ok(())
+}
+
+/// Whether `page` is the header of a swap area, or one that swaptest filled:
+/// its words then rise by the same step, but for the fill's number, 1 or 2.
+fn is_plain(page: &[u8]) -> bool {
+    const STEP: u64 = 0x9e37_79b9_7f4a_7c15;
+    let word = |at: usize| page[at..].first_chunk().map_or(0, |bytes| u64::from_le_bytes(*bytes));
+    let filled = |seed: u64| (word(8) ^ seed).wrapping_sub(word(0) ^ seed) == STEP;
+    page.ends_with(b"SWAPSPACE2") || filled(1) || filled(2)
 }

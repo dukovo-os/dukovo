@@ -126,7 +126,7 @@ pub(super) fn open_encrypted(
     may_write: bool,
 ) -> Result<(), Status> {
     use radix_block::SECTOR;
-    use radix_crypt::device::{Encrypted, Spec};
+    use radix_crypt::device::{Encrypted, Lent, Spec};
 
     let invalid = || Kernel::InvalidArgument.status(0);
     let asked = asked::<{ request::OPEN_ENCRYPTED_SIZE as usize }>(argument)?;
@@ -159,7 +159,10 @@ pub(super) fn open_encrypted(
     if in_use(name.as_str()) {
         return Err(FileError::InUse.status(0));
     }
-    let unlocked = Encrypted::open(device.clone(), spec, key).map_err(encrypted_status)?;
+    // A swap area on it reads and writes by frames.
+    let lent = Lent { read: Arch::read_frames, write: Arch::write_frames };
+    let unlocked =
+        Encrypted::open(device.clone(), spec, key).map_err(encrypted_status)?.with_lent(lent);
     info!(
         "Disk: {unlocked_name}: the encrypted volume on {name} unlocked, AES-XTS {} {}, {}{}",
         key.len() * 4,

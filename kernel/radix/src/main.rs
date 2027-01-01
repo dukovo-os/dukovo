@@ -390,7 +390,7 @@ pub extern "Rust" fn radix_kernel_main(mut params: BootParams) -> ! {
     // `init-after-selftest` starts it after the test too, for the disk
     // check that also runs the benchmarks (ADR 0124).
     let init = settings.selftest.is_none() || flags.has("init-after-selftest");
-    if init && user::init::has_archive() {
+    if init && fs::boot_archive::is_loaded() {
         let path = flags.value("init").unwrap_or(user::init::DEFAULT_INIT);
         user::init::start(path, flags.init_args());
     }

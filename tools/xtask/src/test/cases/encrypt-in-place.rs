@@ -42,6 +42,9 @@ const DISKS: &[Disk] = &[Disk { check: converted, ..target("") }];
 /// that no command holds it.
 const MARKER: &str = "dukovo-plaintext-marker";
 
+/// The file the passphrase is in, in memory.
+const PASS: &str = "/tmp/pass";
+
 /// How long the encryption may take, in seconds: it rewrites the whole
 /// root, and rests while the disk is in use.
 const ENCRYPT_SECONDS: u64 = 900;
@@ -97,15 +100,13 @@ fn encrypted(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         60,
     )?;
     write_file(vm, "before", 256)?;
-    answer_prompt(
-        vm,
-        "$",
-        &format!("clear; echo '{PASSPHRASE}' > /users/alice/pass"),
-    )?;
+    // A file that root owns and no one else may read: no other is taken.
     as_root(
         vm,
-        "encrypt system --yes --no-tpm --passphrase-file /users/alice/pass && rm \
-         /users/alice/pass && sync",
+        &format!(
+            "umask 077; echo \"{PASSPHRASE}\" > {PASS} && encrypt system --yes --no-tpm \
+             --passphrase-file {PASS} && rm {PASS} && sync"
+        ),
         &["Restart to begin."],
         LONG_SECONDS,
     )?;
@@ -133,8 +134,6 @@ fn encrypted(vm: &mut Vm, _case: &Case) -> Result<(), String> {
         &["sums: 0"],
         LONG_SECONDS,
     )?;
-    answer_prompt(vm, "$", "clear; echo \"pw\"\": $(ls /users/alice/pass 2>/dev/null | wc -l)\"")?;
-    vm.expect_screen(&["pw: 0"])?;
     as_root(vm, "sync", &[], 60)?;
     power_off(vm)
 }
