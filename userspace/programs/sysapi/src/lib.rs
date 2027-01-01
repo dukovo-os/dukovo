@@ -85,6 +85,8 @@ pub mod process;
 pub mod random;
 pub mod scope;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
+pub mod serial_console;
+#[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod signal;
 #[cfg(any(target_os = "linux", target_os = "radix"))]
 pub mod space;

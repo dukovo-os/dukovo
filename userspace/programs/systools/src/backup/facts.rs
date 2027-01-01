@@ -29,9 +29,9 @@ use super::record::{
 use crate::dhcp_server::mac_of;
 use crate::ip::{self, Kind};
 use crate::serial::{self, TTY_CLASS};
-use crate::serial_console::{self, Choice};
 use crate::util::{self, Fail};
 use crate::{firewall, netd, probe};
+use sysapi::serial_console::{self, Choice};
 
 /// Where the machine says what it has, so that the tests can read their
 /// own.
