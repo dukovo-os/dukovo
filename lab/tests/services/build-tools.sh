@@ -134,11 +134,11 @@ names=("${!ages[@]}")
 mapfile -t lines < <(printf 'one\ntwo\n')
 sleep 5 & kill %1; wait %1 2>/dev/null || ended=$?
 printf '%s ' "${#names[@]}" "$((ages[ann] + ages[bob]))" "${BASH_REMATCH[2]}" "${lines[1]}" "$ended"
-printf '%a %s\n' 1.5 "${names[0]:+set}"
+printf '%.3f %s\n' 1.5 "${names[0]:+set}"
 END
 	chmod +x steps.bash
 	check bash-version prints 'GNU bash, version 5.3.20(1)-release' gnubash --version
-	check bash-script prints '2 7 25 two 143 0xcp-3 set' ./steps.bash
+	check bash-script prints '2 7 25 two 143 1.500 set' ./steps.bash
 	check bash-trap prints 'left' gnubash -c 'trap "echo left" EXIT; exit 0'
 }
 
