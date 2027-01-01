@@ -1,0 +1,41 @@
+# SPDX-FileCopyrightText: 2026 The Dukovo contributors
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+[package]
+name = "root-encryption"
+description = "The encrypted system disk: finding its volumes, what their headers say of them, the recovery key, the machine's own key, and secrets the TPM gives back only to the system that was sealed to"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# The hash that firmware measures of a program it starts.
+authenticode = { path = "../authenticode" }
+luks = { path = "../luks" }
+# What the startup image measures, and the log of it.
+measured = { path = "../../../boot/measured" }
+radix-abi = { path = "../../../kernel/abi" }
+# The record of an encryption in place.
+radix-crypt = { path = "../../../kernel/fs/crypt" }
+slots = { path = "../slots" }
+sysapi = { path = "../sysapi" }
+startup-image = { path = "../../../boot/startup-image" }
+tpm2 = { path = "../tpm2" }
+# What the headers' tokens hold.
+base64 = "0.22.1"
+serde_json = "1.0.140"
+# The proof of a PIN (Apache-2.0 OR MIT).
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+sha2 = "0.11.1"
+# The machine's key and sealed secrets, from the kernel, and wiped.
+getrandom = "0.4.3"
+zeroize = "1.9.1"
+
+[dev-dependencies]
+startup-image = { path = "../../../boot/startup-image", features = ["test-stub"] }
+tpm2 = { path = "../tpm2", features = ["swtpm"] }
+
+[lints]
+workspace = true

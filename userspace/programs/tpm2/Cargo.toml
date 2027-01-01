@@ -10,6 +10,10 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+# swtpm, a TPM in software, for other crates' tests.
+swtpm = []
+
 [dependencies]
 # RustCrypto's, each Apache-2.0 OR MIT: the sessions' key agreement with
 # the TPM, their key derivation and proofs, and the encryption of what

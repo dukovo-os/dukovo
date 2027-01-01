@@ -860,6 +860,7 @@ pub const HOST_TESTED: &[&str] = &[
     "phone-files",
     "reading",
     "remote-files",
+    "root-encryption",
     "screen-check",
     "screen-colors",
     "screen-loan",

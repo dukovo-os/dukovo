@@ -455,6 +455,25 @@ impl Volume {
         }
     }
 
+    /// Notes of a volume being encrypted in place that the Btrfs in front
+    /// has moved, as its record says: from then on there is room for more
+    /// than three keyslots.
+    pub fn front_has_moved(&mut self) {
+        if let Form::Two(header) = &mut self.0 {
+            header.front_has_moved();
+        }
+    }
+
+    /// The bytes of the device that hold each of a LUKS2 volume's keyslots'
+    /// material, in order.
+    #[must_use]
+    pub fn areas(&self) -> Vec<std::ops::Range<u64>> {
+        match &self.0 {
+            Form::One(_) => Vec::new(),
+            Form::Two(header) => header.areas(),
+        }
+    }
+
     /// Says in the header that the data is encrypted to the end: from here
     /// on it is a volume like any other, which Linux opens too.
     ///
@@ -555,7 +574,7 @@ mod tests {
     #[test]
     fn keys_are_derived_as_rfc_5869_has_it() {
         let derived = VolumeKey(Zeroizing::new(vec![0x0b; 22])).derive("");
-        let hex: String = derived.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex = derived.iter().fold(String::new(), |hex, byte| format!("{hex}{byte:02x}"));
         assert_eq!(hex, "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d");
     }
 }

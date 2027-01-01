@@ -144,6 +144,19 @@ fn name(public: &[u8]) -> Vec<u8> {
     name
 }
 
+/// The name of the storage key as it is now, which a secret that
+/// [`unseal`] can open has in [`Sealed::storage`]: clearing the TPM makes
+/// it another.
+///
+/// # Errors
+///
+/// As [`seal`] until the secret would be sealed.
+pub fn storage_name(tpm: &mut Tpm) -> Result<Vec<u8>, Error> {
+    let storage = storage_key(tpm)?;
+    tpm.flush(storage.object.handle)?;
+    Ok(storage.object.name)
+}
+
 /// The TPM's storage key, which everything sealed is under: made anew from
 /// the owner's seed each time, and the same each time until the TPM is
 /// cleared. It is the key the TCG's provisioning guidance describes (7.5.1,

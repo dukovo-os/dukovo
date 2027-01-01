@@ -151,6 +151,9 @@ pub(crate) struct Header {
     /// The first copy reads and is the newest: it is written last.
     first_is_current: bool,
     damaged: bool,
+    /// Whether the Btrfs in front has moved, which leaves room for more
+    /// keyslots before the header says so.
+    moved: bool,
 }
 
 fn object<'a>(value: &'a Value, name: &str) -> Result<&'a Map<String, Value>, Error> {
@@ -479,6 +482,7 @@ impl Header {
             uuid,
             first_is_current,
             damaged,
+            moved: false,
         })
     }
 
@@ -520,7 +524,7 @@ impl Header {
             if let Err(err) = written {
                 // Which copy is whole now is what the device says.
                 if let Ok(read) = Header::read(store) {
-                    *self = read;
+                    *self = Header { moved: self.moved, ..read };
                 }
                 return Err(err.into());
             }
@@ -608,6 +612,7 @@ impl Header {
             uuid,
             first_is_current: true,
             damaged: false,
+            moved: false,
         };
         if !options.in_place {
             // Nothing of what the device held is left where a header or a
@@ -649,6 +654,18 @@ impl Header {
 
     pub(crate) fn is_converting(&self) -> bool {
         self.meta.converting
+    }
+
+    pub(crate) fn front_has_moved(&mut self) {
+        self.moved = true;
+    }
+
+    /// Where the keyslots' areas are, in order.
+    pub(crate) fn areas(&self) -> Vec<std::ops::Range<u64>> {
+        let slots = self.meta.keyslots.values();
+        let mut areas: Vec<_> = slots.map(|slot| slot.offset..slot.offset + slot.size).collect();
+        areas.sort_by_key(|area| area.start);
+        areas
     }
 
     /// Takes [`CONVERTING`] out of the header.
@@ -731,9 +748,7 @@ impl Header {
             .map(|slot| (slot.offset, slot.offset + slot.size))
             .collect();
         areas.sort_unstable();
-        // Once the Btrfs has moved there is room for more, but it is only
-        // the record that says so; the header's word is enough here.
-        let place = if self.meta.converting {
+        let place = if self.meta.converting && !self.moved {
             BESIDE_BTRFS
         } else {
             2 * self.binary.size..self.meta.areas_end

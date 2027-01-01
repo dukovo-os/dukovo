@@ -7609,6 +7609,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "root-encryption"
+version = "1.0.0-alpha.2"
+dependencies = [
+ "authenticode",
+ "base64 0.22.1",
+ "getrandom 0.4.3",
+ "luks",
+ "measured",
+ "pbkdf2 0.13.0",
+ "radix-abi",
+ "radix-crypt",
+ "serde_json",
+ "sha2 0.11.1",
+ "slots",
+ "startup-image",
+ "sysapi",
+ "tpm2",
+ "zeroize",
+]
+
+[[package]]
 name = "ropey"
 version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -27,6 +27,8 @@ mod error;
 pub mod policy;
 pub mod seal;
 pub mod session;
+#[cfg(any(test, feature = "swtpm"))]
+pub mod swtpm;
 mod tpm;
 mod wire;
 
