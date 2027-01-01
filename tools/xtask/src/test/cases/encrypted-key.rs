@@ -74,7 +74,7 @@ fn open_with_the_key(vm: &mut Vm, key: &SecurityKey, picture: &str) -> Result<()
     vm.send(&format!("{PIN}\r"))?;
     key.wait_for_touch(Duration::from_secs(60))?;
     key.touch();
-    vm.expect("unlock-root: opened ")?;
+    vm.expect("Unlocked ")?;
     vm.expect("spark: /system is Dukovo's root on ")?;
     sign_in(vm)
 }
