@@ -189,16 +189,22 @@ impl Server {
             kept.changed = true;
         }
         self.write_uses();
+        self.may_log(address)
+            .then(|| format!("key-server: gave {address} its answer for the key {name}"))
+    }
+
+    /// Whether a line about `address` may be logged now, as none just was.
+    fn may_log(&self, address: IpAddr) -> bool {
         let mut logged = lock(&self.logged);
         let at = Instant::now();
         if logged.get(&address).is_some_and(|before| at.duration_since(*before) < LOG_GAP) {
-            return None;
+            return false;
         }
         if logged.len() >= LOGGED_MAX {
             logged.retain(|_, before| at.duration_since(*before) < LOG_GAP);
         }
         logged.insert(address, at);
-        Some(format!("key-server: gave {address} its answer for the key {name}"))
+        true
     }
 
     /// Writes `uses` if it changed and was not just written.
@@ -255,8 +261,14 @@ impl Server {
                 continue;
             }
             let counted = Counted { server: Arc::clone(self), address };
+            let talk = move || counted.server.talk(stream, address);
             // Without a thread for it, the connection is closed.
-            let _ = thread::Builder::new().spawn(move || counted.server.talk(stream, address));
+            if let Err(why) = thread::Builder::new().spawn(talk)
+                && self.may_log(address)
+            {
+                let why = util::strip_os_error(&why);
+                println!("key-server: cannot answer {address}: no thread for it: {why}");
+            }
         }
     }
 }
